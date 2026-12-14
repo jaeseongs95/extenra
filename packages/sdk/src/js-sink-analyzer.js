@@ -3443,7 +3443,7 @@ function evalArrayFilterTransform(baseItems, safeArgs, state, depth) {
 
 function evalArrayFlatMapTransform(baseItems, safeArgs, state, depth) {
   const mapped = evalArrayMapTransform(baseItems, safeArgs, state, depth);
-  return mapped.map(evalArrayFlatTransform);
+  return mapped.map((items) => evalArrayFlatTransform(items, 1));
 }
 
 function appendArrOverflowIfPresent(arr, arrOverflow, atStart = false) {

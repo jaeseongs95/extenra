@@ -776,6 +776,10 @@ function createSettingsBridge({
       }
     }
 
+    return commitBindingSnapshot(pluginId, entry, raw, emitIfChanged);
+  }
+
+  function commitBindingSnapshot(pluginId, entry, raw, emitIfChanged) {
     const nextKey = snapshotKey(raw);
     if (entry.lastKey === nextKey && entry.lastSnapshot) {
       return { changed: false, snapshot: entry.lastSnapshot };
@@ -1058,30 +1062,7 @@ function createSettingsBridge({
       { fileName: entry.fileName, maxBytes: entry.maxBytes, rejectSecrets: entry.rejectSecrets },
       { reservedFilePaths, fsImpl }
     );
-    const nextKey = snapshotKey(raw);
-    let snapshot = entry.lastSnapshot;
-    if (entry.lastKey !== nextKey || !snapshot) {
-      entry.revision += 1;
-      snapshot = {
-        status: raw.status,
-        data: raw.data,
-        sha256: raw.sha256,
-        reason: raw.reason,
-        ...(raw.status === CONFIG_SNAPSHOT_STATUSES.ERROR
-          ? { diagnostic: raw.diagnostic || normalizeHostDiagnostic(raw.reason || 'ERR_SETTINGS_READ_FAILED', { fallbackCode: 'ERR_SETTINGS_READ_FAILED' }) }
-          : {}),
-        revision: entry.revision,
-        updatedAt: raw.updatedAt,
-      };
-      entry.lastKey = nextKey;
-      entry.lastSnapshot = snapshot;
-      try {
-        onSnapshotChange(pluginId, snapshot);
-      } catch (err) {
-        const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_SETTINGS_CALLBACK_FAILED' });
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_BRIDGE_CALLBACK_ERR', diag.code);
-      }
-    }
+    const { snapshot } = commitBindingSnapshot(pluginId, entry, raw, true);
     await ensureWatcherAsync();
     return { ok: true, reason: null, snapshot };
   }

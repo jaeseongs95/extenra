@@ -760,60 +760,7 @@ function extractTarGzSafe(
   fs.mkdirSync(resolvedTargetDir, { recursive: true });
   const realTarget = fs.realpathSync(resolvedTargetDir);
 
-  const parsedEntries = [];
-  let offset = 0;
-  let nextPaxPath = null;
-  let nextLongName = null;
-
-  while (offset + 512 <= tarBuf.length) {
-    const header = tarBuf.subarray(offset, offset + 512);
-    offset += 512;
-    if (header.every((b) => b === 0)) {
-      break;
-    }
-    const nameField = readTarString(header, 0, 100);
-    const prefixField = readTarString(header, 345, 155);
-    const typeFlagByte = header[156];
-    const typeFlag = typeFlagByte === 0 ? '0' : String.fromCharCode(typeFlagByte);
-    const size = readTarOctal(header, 124, 12);
-    if (!Number.isFinite(size) || size > maxFileBytes || offset + size > tarBuf.length) {
-      throw new Error('ERR_ARCHIVE_INVALID_ENTRY_SIZE');
-    }
-    const dataBuf = tarBuf.subarray(offset, offset + size);
-    const paddedSize = Math.ceil(size / 512) * 512;
-    offset += paddedSize;
-
-    if (typeFlag === 'x') {
-      nextPaxPath = parsePaxPathAttribute(dataBuf);
-      continue;
-    }
-    if (typeFlag === 'g') {
-      continue;
-    }
-    if (typeFlag === 'L') {
-      const rawLong = dataBuf.toString('utf8');
-      const nulIdx = rawLong.indexOf('\0');
-      nextLongName = nulIdx === -1 ? rawLong : rawLong.slice(0, nulIdx);
-      continue;
-    }
-
-    const baseName = prefixField ? `${prefixField}/${nameField}` : nameField;
-    const rawName = (nextPaxPath || nextLongName || baseName).replace(/^\.\//, '');
-    nextPaxPath = null;
-    nextLongName = null;
-
-    // Skip non-regular links/devices silently (symlinks, hardlinks, FIFOs, etc.)
-    if (typeFlag === '1' || typeFlag === '2' || (typeFlag !== '0' && typeFlag !== '5')) {
-      continue;
-    }
-
-    parsedEntries.push({
-      rawName,
-      isDir: typeFlag === '5' || rawName.endsWith('/'),
-      data: typeFlag === '0' ? dataBuf : null,
-    });
-  }
-
+  const parsedEntries = parseTarEntriesFromBuffer(tarBuf, maxFileBytes);
   const rootPrefix = detectCommonRootPrefix(parsedEntries);
   let writtenFiles = 0;
   let totalWrittenBytes = 0;

@@ -59,7 +59,7 @@ node ./bin/addon-host.js --doctor
 {
   "ok": true,
   "healthy": true,
-  "installedBuildSha8": "1707f303"
+  "installedBuildSha8": "019182a8"
 }
 ```
 

@@ -378,6 +378,46 @@ function isSafeBundleFilename(name) {
   );
 }
 
+function isValidBundleRegularStat(st, maxBytes) {
+  if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) return false;
+  const sizeBig = typeof st.size === 'bigint' ? st.size : BigInt(st.size);
+  return sizeBig > 0n && sizeBig <= BigInt(maxBytes);
+}
+
+function parseRemoteBundleManifestRead(manRead) {
+  if (!manRead.ok || typeof manRead.text !== 'string') {
+    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
+  }
+  const parsed = parseSafeJson(manRead.text);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
+  }
+  const fileKeys = parsed.files && typeof parsed.files === 'object' ? Object.keys(parsed.files) : [];
+  const userscriptFile =
+    parsed.userscript && typeof parsed.userscript.file === 'string'
+      ? parsed.userscript.file
+      : fileKeys.find((n) => typeof n === 'string' && n.endsWith('.user.js')) || null;
+  const metaFile =
+    parsed.userscript && typeof parsed.userscript.metaFile === 'string'
+      ? parsed.userscript.metaFile
+      : fileKeys.find((n) => typeof n === 'string' && n.endsWith('.meta.js')) || null;
+  if (!isSafeBundleFilename(userscriptFile) || !isSafeBundleFilename(metaFile)) {
+    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILENAME_INVALID' };
+  }
+  return { ok: true, userscriptFile, metaFile };
+}
+
+function buildResolvedBundleDescriptor(userscriptFile, metaFile, userscriptPath, scriptStat) {
+  const mtimeMs = Number.isFinite(Number(scriptStat.mtimeMs)) ? Number(scriptStat.mtimeMs) : 1000;
+  return {
+    ok: true,
+    userscriptFile,
+    metaFile,
+    userscriptPath,
+    mtimeSec: Math.max(1, Math.floor(mtimeMs / 1000)),
+  };
+}
+
 /**
  * Resolves remote bundle descriptor.
  *
@@ -401,60 +441,19 @@ function resolveRemoteBundleDescriptor(remoteDistDir) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_UNSAFE_DIR' };
     }
     const manifestPath = path.join(absDir, 'build-manifest.json');
-    const manStat = lstatSafeNoFollow(manifestPath);
-    if (
-      !manStat ||
-      manStat.isSymbolicLink() ||
-      !manStat.isFile() ||
-      statNlinkExceedsOne(manStat) ||
-      manStat.size <= 0 ||
-      manStat.size > MAX_BUNDLE_MANIFEST_BYTES
-    ) {
+    if (!isValidBundleRegularStat(lstatSafeNoFollow(manifestPath, fs, { bigint: true }), MAX_BUNDLE_MANIFEST_BYTES)) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
     }
-    const manRead = readFileBoundedNoFollowSync(manifestPath, {
-      maxBytes: MAX_BUNDLE_MANIFEST_BYTES,
-      encoding: 'utf8',
-    });
-    if (!manRead.ok || typeof manRead.text !== 'string') {
-      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
-    }
-    const parsed = parseSafeJson(manRead.text);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
-    }
-    const fileKeys = parsed.files && typeof parsed.files === 'object' ? Object.keys(parsed.files) : [];
-    const userscriptFile =
-      parsed.userscript && typeof parsed.userscript.file === 'string'
-        ? parsed.userscript.file
-        : fileKeys.find((n) => typeof n === 'string' && n.endsWith('.user.js')) || null;
-    const metaFile =
-      parsed.userscript && typeof parsed.userscript.metaFile === 'string'
-        ? parsed.userscript.metaFile
-        : fileKeys.find((n) => typeof n === 'string' && n.endsWith('.meta.js')) || null;
-    if (!isSafeBundleFilename(userscriptFile) || !isSafeBundleFilename(metaFile)) {
-      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILENAME_INVALID' };
-    }
-    const userscriptPath = path.join(absDir, userscriptFile);
-    const scriptStat = lstatSafeNoFollow(userscriptPath);
-    if (
-      !scriptStat ||
-      scriptStat.isSymbolicLink() ||
-      !scriptStat.isFile() ||
-      statNlinkExceedsOne(scriptStat) ||
-      scriptStat.size <= 0 ||
-      scriptStat.size > MAX_BUNDLE_FILE_BYTES
-    ) {
+    const parsedMan = parseRemoteBundleManifestRead(
+      readFileBoundedNoFollowSync(manifestPath, { maxBytes: MAX_BUNDLE_MANIFEST_BYTES, encoding: 'utf8' })
+    );
+    if (!parsedMan.ok) return parsedMan;
+    const userscriptPath = path.join(absDir, parsedMan.userscriptFile);
+    const scriptStat = lstatSafeNoFollow(userscriptPath, fs, { bigint: true });
+    if (!isValidBundleRegularStat(scriptStat, MAX_BUNDLE_FILE_BYTES)) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILE_INVALID' };
     }
-    const mtimeMs = Number.isFinite(scriptStat.mtimeMs) ? scriptStat.mtimeMs : 1000;
-    return {
-      ok: true,
-      userscriptFile,
-      metaFile,
-      userscriptPath,
-      mtimeSec: Math.max(1, Math.floor(mtimeMs / 1000)),
-    };
+    return buildResolvedBundleDescriptor(parsedMan.userscriptFile, parsedMan.metaFile, userscriptPath, scriptStat);
   } catch (_err) {
     return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_AVAILABLE' };
   }
@@ -474,60 +473,19 @@ async function resolveRemoteBundleDescriptorAsync(remoteDistDir) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_UNSAFE_DIR' };
     }
     const manifestPath = path.join(absDir, 'build-manifest.json');
-    const manStat = await lstatSafeNoFollowAsync(manifestPath, fs.promises, { bigint: true });
-    if (
-      !manStat ||
-      manStat.isSymbolicLink() ||
-      !manStat.isFile() ||
-      statNlinkExceedsOne(manStat) ||
-      manStat.size <= 0n ||
-      manStat.size > BigInt(MAX_BUNDLE_MANIFEST_BYTES)
-    ) {
+    if (!isValidBundleRegularStat(await lstatSafeNoFollowAsync(manifestPath, fs.promises, { bigint: true }), MAX_BUNDLE_MANIFEST_BYTES)) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
     }
-    const manRead = await readFileBoundedNoFollowAsync(manifestPath, {
-      maxBytes: MAX_BUNDLE_MANIFEST_BYTES,
-      encoding: 'utf8',
-    });
-    if (!manRead.ok || typeof manRead.text !== 'string') {
-      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
-    }
-    const parsed = parseSafeJson(manRead.text);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_MANIFEST_INVALID' };
-    }
-    const fileKeys = parsed.files && typeof parsed.files === 'object' ? Object.keys(parsed.files) : [];
-    const userscriptFile =
-      parsed.userscript && typeof parsed.userscript.file === 'string'
-        ? parsed.userscript.file
-        : fileKeys.find((n) => typeof n === 'string' && n.endsWith('.user.js')) || null;
-    const metaFile =
-      parsed.userscript && typeof parsed.userscript.metaFile === 'string'
-        ? parsed.userscript.metaFile
-        : fileKeys.find((n) => typeof n === 'string' && n.endsWith('.meta.js')) || null;
-    if (!isSafeBundleFilename(userscriptFile) || !isSafeBundleFilename(metaFile)) {
-      return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILENAME_INVALID' };
-    }
-    const userscriptPath = path.join(absDir, userscriptFile);
+    const parsedMan = parseRemoteBundleManifestRead(
+      await readFileBoundedNoFollowAsync(manifestPath, { maxBytes: MAX_BUNDLE_MANIFEST_BYTES, encoding: 'utf8' })
+    );
+    if (!parsedMan.ok) return parsedMan;
+    const userscriptPath = path.join(absDir, parsedMan.userscriptFile);
     const scriptStat = await lstatSafeNoFollowAsync(userscriptPath, fs.promises, { bigint: true });
-    if (
-      !scriptStat ||
-      scriptStat.isSymbolicLink() ||
-      !scriptStat.isFile() ||
-      statNlinkExceedsOne(scriptStat) ||
-      scriptStat.size <= 0n ||
-      scriptStat.size > BigInt(MAX_BUNDLE_FILE_BYTES)
-    ) {
+    if (!isValidBundleRegularStat(scriptStat, MAX_BUNDLE_FILE_BYTES)) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILE_INVALID' };
     }
-    const mtimeMs = Number.isFinite(Number(scriptStat.mtimeMs)) ? Number(scriptStat.mtimeMs) : 1000;
-    return {
-      ok: true,
-      userscriptFile,
-      metaFile,
-      userscriptPath,
-      mtimeSec: Math.max(1, Math.floor(mtimeMs / 1000)),
-    };
+    return buildResolvedBundleDescriptor(parsedMan.userscriptFile, parsedMan.metaFile, userscriptPath, scriptStat);
   } catch (_err) {
     return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_AVAILABLE' };
   }

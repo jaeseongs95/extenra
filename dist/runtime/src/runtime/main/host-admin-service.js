@@ -493,6 +493,52 @@ function findCliCommandResolutionOnPath(safeCmd, envOpts) {
   return unrunnableFallback;
 }
 
+function parseCliSubcommandInputs(subcommandFlag, remoteDistDir, cliCommandName) {
+  const safeCmd =
+    typeof cliCommandName === 'string' && cliCommandName.trim() && !UNSAFE_SHELL_PATH_RE.test(cliCommandName.trim())
+      ? cliCommandName.trim()
+      : DEFAULT_CLI_COMMAND_NAME;
+  const distTrimmed = typeof remoteDistDir === 'string' ? remoteDistDir.trim() : '';
+  const safeDistDir = distTrimmed && !UNSAFE_SHELL_PATH_RE.test(distTrimmed) ? distTrimmed : null;
+  const argsSuffix = safeDistDir ? `${subcommandFlag} --out-dir "${safeDistDir}"` : subcommandFlag;
+  return { safeCmd, argsSuffix };
+}
+
+function finalizeCliSubcommandResult(safeCmd, argsSuffix, pathRes, candidateCli, cliMetaError) {
+  if (candidateCli) {
+    return {
+      command: `node "${candidateCli}" ${argsSuffix}`,
+      source: CLI_COMMAND_SOURCES.CLI_ENTRY,
+      runnable: true,
+      cliEntryPath: candidateCli,
+      cliMetaError: null,
+    };
+  }
+  if (pathRes && pathRes.found) {
+    return {
+      command: `${pathRes.command} ${argsSuffix}`,
+      source: CLI_COMMAND_SOURCES.PATH,
+      runnable: false,
+      cliEntryPath: null,
+      cliMetaError: cliMetaError || 'ERR_HOST_CLI_WRAPPER_NOT_RUNNABLE',
+    };
+  }
+  return {
+    command: `${safeCmd} ${argsSuffix}`,
+    source: CLI_COMMAND_SOURCES.FALLBACK,
+    runnable: false,
+    cliEntryPath: null,
+    cliMetaError,
+  };
+}
+
+function extractCliMetaResolution(meta) {
+  if (meta.ok && meta.cliEntryPath) return { candidateCli: meta.cliEntryPath, cliMetaError: null };
+  if (meta.error) return { candidateCli: null, cliMetaError: meta.error };
+  if (!meta.exists) return { candidateCli: null, cliMetaError: 'ERR_HOST_CLI_META_MISSING' };
+  return { candidateCli: null, cliMetaError: null };
+}
+
 function resolveCliSubcommand({
   subcommandFlag = '--build-remote',
   remoteDistDir = null,
@@ -502,14 +548,7 @@ function resolveCliSubcommand({
   pathEnv = undefined,
   pathExtEnv = undefined,
 } = {}) {
-  const safeCmd =
-    typeof cliCommandName === 'string' && cliCommandName.trim() && !UNSAFE_SHELL_PATH_RE.test(cliCommandName.trim())
-      ? cliCommandName.trim()
-      : DEFAULT_CLI_COMMAND_NAME;
-  const distTrimmed = typeof remoteDistDir === 'string' ? remoteDistDir.trim() : '';
-  const safeDistDir = distTrimmed && !UNSAFE_SHELL_PATH_RE.test(distTrimmed) ? distTrimmed : null;
-  const argsSuffix = safeDistDir ? `${subcommandFlag} --out-dir "${safeDistDir}"` : subcommandFlag;
-
+  const { safeCmd, argsSuffix } = parseCliSubcommandInputs(subcommandFlag, remoteDistDir, cliCommandName);
   const pathRes = findCliCommandResolutionOnPath(safeCmd, { pathEnv, pathExtEnv });
   if (pathRes && (pathRes.directlyExecutable || pathRes.jsEntryPath)) {
     return {
@@ -520,7 +559,6 @@ function resolveCliSubcommand({
       cliMetaError: null,
     };
   }
-
   let candidateCli = null;
   let cliMetaError = null;
   if (isSafeShellQuotedPath(cliEntryPath) && !isUnsafePlatformPath(cliEntryPath.trim())) {
@@ -528,52 +566,18 @@ function resolveCliSubcommand({
     try {
       if (!hasUnsafeAncestorDirectory(resolvedExplicit)) {
         const cliStat = lstatSafeNoFollow(resolvedExplicit);
-        if (cliStat && !cliStat.isSymbolicLink() && cliStat.isFile()) {
-          candidateCli = resolvedExplicit;
-        }
+        if (cliStat && !cliStat.isSymbolicLink() && cliStat.isFile()) candidateCli = resolvedExplicit;
       }
     } catch (_err) {
       candidateCli = null;
     }
   }
   if (!candidateCli && hostCliMetaPath) {
-    const meta = readHostCliMetaFile(hostCliMetaPath);
-    if (meta.ok && meta.cliEntryPath) {
-      candidateCli = meta.cliEntryPath;
-    } else if (meta.error) {
-      cliMetaError = meta.error;
-    } else if (!meta.exists) {
-      cliMetaError = 'ERR_HOST_CLI_META_MISSING';
-    }
+    const metaRes = extractCliMetaResolution(readHostCliMetaFile(hostCliMetaPath));
+    candidateCli = metaRes.candidateCli;
+    cliMetaError = metaRes.cliMetaError;
   }
-
-  if (candidateCli) {
-    return {
-      command: `node "${candidateCli}" ${argsSuffix}`,
-      source: CLI_COMMAND_SOURCES.CLI_ENTRY,
-      runnable: true,
-      cliEntryPath: candidateCli,
-      cliMetaError: null,
-    };
-  }
-
-  if (pathRes && pathRes.found) {
-    return {
-      command: `${pathRes.command} ${argsSuffix}`,
-      source: CLI_COMMAND_SOURCES.PATH,
-      runnable: false,
-      cliEntryPath: null,
-      cliMetaError: cliMetaError || 'ERR_HOST_CLI_WRAPPER_NOT_RUNNABLE',
-    };
-  }
-
-  return {
-    command: `${safeCmd} ${argsSuffix}`,
-    source: CLI_COMMAND_SOURCES.FALLBACK,
-    runnable: false,
-    cliEntryPath: null,
-    cliMetaError,
-  };
+  return finalizeCliSubcommandResult(safeCmd, argsSuffix, pathRes, candidateCli, cliMetaError);
 }
 
 async function resolveCliSubcommandAsync({
@@ -585,14 +589,7 @@ async function resolveCliSubcommandAsync({
   pathEnv = undefined,
   pathExtEnv = undefined,
 } = {}) {
-  const safeCmd =
-    typeof cliCommandName === 'string' && cliCommandName.trim() && !UNSAFE_SHELL_PATH_RE.test(cliCommandName.trim())
-      ? cliCommandName.trim()
-      : DEFAULT_CLI_COMMAND_NAME;
-  const distTrimmed = typeof remoteDistDir === 'string' ? remoteDistDir.trim() : '';
-  const safeDistDir = distTrimmed && !UNSAFE_SHELL_PATH_RE.test(distTrimmed) ? distTrimmed : null;
-  const argsSuffix = safeDistDir ? `${subcommandFlag} --out-dir "${safeDistDir}"` : subcommandFlag;
-
+  const { safeCmd, argsSuffix } = parseCliSubcommandInputs(subcommandFlag, remoteDistDir, cliCommandName);
   const pathRes = await findCliCommandResolutionOnPathAsync(safeCmd, { pathEnv, pathExtEnv });
   if (pathRes && (pathRes.directlyExecutable || pathRes.jsEntryPath)) {
     return {
@@ -603,7 +600,6 @@ async function resolveCliSubcommandAsync({
       cliMetaError: null,
     };
   }
-
   let candidateCli = null;
   let cliMetaError = null;
   if (isSafeShellQuotedPath(cliEntryPath) && !isUnsafePlatformPath(cliEntryPath.trim())) {
@@ -611,45 +607,18 @@ async function resolveCliSubcommandAsync({
     try {
       if (!(await hasUnsafeAncestorDirectoryAsync(resolvedExplicit))) {
         const cliStat = await lstatSafeNoFollowAsync(resolvedExplicit);
-        if (cliStat && !cliStat.isSymbolicLink() && cliStat.isFile()) {
-          candidateCli = resolvedExplicit;
-        }
+        if (cliStat && !cliStat.isSymbolicLink() && cliStat.isFile()) candidateCli = resolvedExplicit;
       }
     } catch (_err) {
       candidateCli = null;
     }
   }
   if (!candidateCli && hostCliMetaPath) {
-    const meta = await readHostCliMetaFileAsync(hostCliMetaPath);
-    if (meta.ok && meta.cliEntryPath) candidateCli = meta.cliEntryPath;
-    else if (meta.error) cliMetaError = meta.error;
-    else if (!meta.exists) cliMetaError = 'ERR_HOST_CLI_META_MISSING';
+    const metaRes = extractCliMetaResolution(await readHostCliMetaFileAsync(hostCliMetaPath));
+    candidateCli = metaRes.candidateCli;
+    cliMetaError = metaRes.cliMetaError;
   }
-  if (candidateCli) {
-    return {
-      command: `node "${candidateCli}" ${argsSuffix}`,
-      source: CLI_COMMAND_SOURCES.CLI_ENTRY,
-      runnable: true,
-      cliEntryPath: candidateCli,
-      cliMetaError: null,
-    };
-  }
-  if (pathRes && pathRes.found) {
-    return {
-      command: `${pathRes.command} ${argsSuffix}`,
-      source: CLI_COMMAND_SOURCES.PATH,
-      runnable: false,
-      cliEntryPath: null,
-      cliMetaError: cliMetaError || 'ERR_HOST_CLI_WRAPPER_NOT_RUNNABLE',
-    };
-  }
-  return {
-    command: `${safeCmd} ${argsSuffix}`,
-    source: CLI_COMMAND_SOURCES.FALLBACK,
-    runnable: false,
-    cliEntryPath: null,
-    cliMetaError,
-  };
+  return finalizeCliSubcommandResult(safeCmd, argsSuffix, pathRes, candidateCli, cliMetaError);
 }
 
 /**
@@ -686,6 +655,49 @@ function readSafePreferencesJsonObject(prefsPath, empty, opts) {
   return parseSafePreferencesReadResult(readRes, empty, opts);
 }
 
+const REMOTE_PREFS_READ_OPTS = Object.freeze({
+  maxBytes: MAX_REMOTE_PREFS_BYTES,
+  nonRegularCode: 'ERR_REMOTE_PREFS_NON_REGULAR_OR_SYMLINK',
+  tooLargeCode: 'ERR_REMOTE_PREFS_TOO_LARGE',
+  invalidRootCode: 'ERR_REMOTE_PREFS_INVALID_ROOT',
+  readFailedCode: 'ERR_REMOTE_PREFS_READ_FAILED',
+});
+
+const HOST_PREFS_READ_OPTS = Object.freeze({
+  maxBytes: MAX_HOST_PREFS_BYTES,
+  nonRegularCode: 'ERR_HOST_PREFS_NON_REGULAR_OR_SYMLINK',
+  tooLargeCode: 'ERR_HOST_PREFS_TOO_LARGE',
+  invalidRootCode: 'ERR_HOST_PREFS_INVALID_ROOT',
+  readFailedCode: 'ERR_HOST_PREFS_READ_FAILED',
+});
+
+function buildRemotePreferencesResult(parsed, prefsPath) {
+  const addons = {};
+  if (parsed.addons && typeof parsed.addons === 'object' && !Array.isArray(parsed.addons)) {
+    for (const [id, rec] of Object.entries(parsed.addons)) {
+      if (!PLUGIN_ID_RE.test(id)) continue;
+      if (rec && typeof rec === 'object' && typeof rec.enabled === 'boolean') {
+        addons[id] = { enabled: rec.enabled, updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : null };
+      } else if (typeof rec === 'boolean') {
+        addons[id] = { enabled: rec, updatedAt: null };
+      }
+    }
+  }
+  return { ok: true, exists: true, path: prefsPath, addons, updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null, error: null };
+}
+
+function buildHostPreferencesResult(parsed, prefsPath, forbiddenHosts) {
+  return {
+    ok: true,
+    exists: true,
+    path: prefsPath,
+    hostLocale: normalizeHostLocaleValue(parsed.hostLocale),
+    netApprovals: normalizeNetApprovalsMap(parsed.netApprovals, forbiddenHosts),
+    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+    error: null,
+  };
+}
+
 /**
  * Reads remote preferences file.
  *
@@ -693,45 +705,10 @@ function readSafePreferencesJsonObject(prefsPath, empty, opts) {
  * @returns {Record<string, unknown>}
  */
 function readRemotePreferencesFile(prefsPath) {
-  const empty = {
-    ok: true,
-    exists: false,
-    path: prefsPath || null,
-    addons: {},
-    updatedAt: null,
-    error: null,
-  };
-  const loaded = readSafePreferencesJsonObject(prefsPath, empty, {
-    maxBytes: MAX_REMOTE_PREFS_BYTES,
-    nonRegularCode: 'ERR_REMOTE_PREFS_NON_REGULAR_OR_SYMLINK',
-    tooLargeCode: 'ERR_REMOTE_PREFS_TOO_LARGE',
-    invalidRootCode: 'ERR_REMOTE_PREFS_INVALID_ROOT',
-    readFailedCode: 'ERR_REMOTE_PREFS_READ_FAILED',
-  });
+  const empty = { ok: true, exists: false, path: prefsPath || null, addons: {}, updatedAt: null, error: null };
+  const loaded = readSafePreferencesJsonObject(prefsPath, empty, REMOTE_PREFS_READ_OPTS);
   if (loaded.done) return loaded.result;
-  const { parsed } = loaded;
-  const addons = {};
-  if (parsed.addons && typeof parsed.addons === 'object' && !Array.isArray(parsed.addons)) {
-    for (const [id, rec] of Object.entries(parsed.addons)) {
-      if (!PLUGIN_ID_RE.test(id)) continue;
-      if (rec && typeof rec === 'object' && typeof rec.enabled === 'boolean') {
-        addons[id] = {
-          enabled: rec.enabled,
-          updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : null,
-        };
-      } else if (typeof rec === 'boolean') {
-        addons[id] = { enabled: rec, updatedAt: null };
-      }
-    }
-  }
-  return {
-    ok: true,
-    exists: true,
-    path: prefsPath,
-    addons,
-    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
-    error: null,
-  };
+  return buildRemotePreferencesResult(loaded.parsed, prefsPath);
 }
 
 /**
@@ -816,49 +793,16 @@ async function readSafePreferencesJsonObjectAsync(prefsPath, empty, opts) {
 
 async function readRemotePreferencesFileAsync(prefsPath) {
   const empty = { ok: true, exists: false, path: prefsPath || null, addons: {}, updatedAt: null, error: null };
-  const loaded = await readSafePreferencesJsonObjectAsync(prefsPath, empty, {
-    maxBytes: MAX_REMOTE_PREFS_BYTES,
-    nonRegularCode: 'ERR_REMOTE_PREFS_NON_REGULAR_OR_SYMLINK',
-    tooLargeCode: 'ERR_REMOTE_PREFS_TOO_LARGE',
-    invalidRootCode: 'ERR_REMOTE_PREFS_INVALID_ROOT',
-    readFailedCode: 'ERR_REMOTE_PREFS_READ_FAILED',
-  });
+  const loaded = await readSafePreferencesJsonObjectAsync(prefsPath, empty, REMOTE_PREFS_READ_OPTS);
   if (loaded.done) return loaded.result;
-  const { parsed } = loaded;
-  const addons = {};
-  if (parsed.addons && typeof parsed.addons === 'object' && !Array.isArray(parsed.addons)) {
-    for (const [id, rec] of Object.entries(parsed.addons)) {
-      if (!PLUGIN_ID_RE.test(id)) continue;
-      if (rec && typeof rec === 'object' && typeof rec.enabled === 'boolean') {
-        addons[id] = { enabled: rec.enabled, updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : null };
-      } else if (typeof rec === 'boolean') {
-        addons[id] = { enabled: rec, updatedAt: null };
-      }
-    }
-  }
-  return { ok: true, exists: true, path: prefsPath, addons, updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null, error: null };
+  return buildRemotePreferencesResult(loaded.parsed, prefsPath);
 }
 
 async function readHostPreferencesFileAsync(prefsPath, { forbiddenHosts = [] } = {}) {
   const empty = { ok: true, exists: false, path: prefsPath || null, hostLocale: null, netApprovals: {}, updatedAt: null, error: null };
-  const loaded = await readSafePreferencesJsonObjectAsync(prefsPath, empty, {
-    maxBytes: MAX_HOST_PREFS_BYTES,
-    nonRegularCode: 'ERR_HOST_PREFS_NON_REGULAR_OR_SYMLINK',
-    tooLargeCode: 'ERR_HOST_PREFS_TOO_LARGE',
-    invalidRootCode: 'ERR_HOST_PREFS_INVALID_ROOT',
-    readFailedCode: 'ERR_HOST_PREFS_READ_FAILED',
-  });
+  const loaded = await readSafePreferencesJsonObjectAsync(prefsPath, empty, HOST_PREFS_READ_OPTS);
   if (loaded.done) return loaded.result;
-  const { parsed } = loaded;
-  return {
-    ok: true,
-    exists: true,
-    path: prefsPath,
-    hostLocale: normalizeHostLocaleValue(parsed.hostLocale),
-    netApprovals: normalizeNetApprovalsMap(parsed.netApprovals, forbiddenHosts),
-    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
-    error: null,
-  };
+  return buildHostPreferencesResult(loaded.parsed, prefsPath, forbiddenHosts);
 }
 
 /**
@@ -932,33 +876,10 @@ function normalizeNetApprovalsMap(rawMap, forbiddenHosts = []) {
  * @returns {Record<string, unknown>}
  */
 function readHostPreferencesFile(prefsPath, { forbiddenHosts = [] } = {}) {
-  const empty = {
-    ok: true,
-    exists: false,
-    path: prefsPath || null,
-    hostLocale: null,
-    netApprovals: {},
-    updatedAt: null,
-    error: null,
-  };
-  const loaded = readSafePreferencesJsonObject(prefsPath, empty, {
-    maxBytes: MAX_HOST_PREFS_BYTES,
-    nonRegularCode: 'ERR_HOST_PREFS_NON_REGULAR_OR_SYMLINK',
-    tooLargeCode: 'ERR_HOST_PREFS_TOO_LARGE',
-    invalidRootCode: 'ERR_HOST_PREFS_INVALID_ROOT',
-    readFailedCode: 'ERR_HOST_PREFS_READ_FAILED',
-  });
+  const empty = { ok: true, exists: false, path: prefsPath || null, hostLocale: null, netApprovals: {}, updatedAt: null, error: null };
+  const loaded = readSafePreferencesJsonObject(prefsPath, empty, HOST_PREFS_READ_OPTS);
   if (loaded.done) return loaded.result;
-  const { parsed } = loaded;
-  return {
-    ok: true,
-    exists: true,
-    path: prefsPath,
-    hostLocale: normalizeHostLocaleValue(parsed.hostLocale),
-    netApprovals: normalizeNetApprovalsMap(parsed.netApprovals, forbiddenHosts),
-    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
-    error: null,
-  };
+  return buildHostPreferencesResult(loaded.parsed, prefsPath, forbiddenHosts);
 }
 
 /**
@@ -1114,8 +1035,8 @@ async function inspectContainedPluginDirAsync(pluginsRootDir, pluginId) {
   return { ok: true, reason: null, dir: realPluginRoot };
 }
 
-async function readRemoteBundleStatusAsync(remoteDistDir) {
-  const empty = {
+function createEmptyRemoteBundleStatus(remoteDistDir) {
+  return {
     built: false,
     distDir: remoteDistDir || null,
     buildSha8: null,
@@ -1132,83 +1053,114 @@ async function readRemoteBundleStatusAsync(remoteDistDir) {
     hasUserscriptMeta: false,
     userscriptMetaPath: null,
   };
-  if (!(await isRegularNonSymlinkDirAsync(remoteDistDir))) return empty;
-  const manifestPath = path.join(remoteDistDir, 'build-manifest.json');
-  const manifestRead = await readFileBoundedNoFollowAsync(manifestPath, { maxBytes: 1024 * 1024, encoding: 'utf8' });
-  if (!manifestRead.ok || typeof manifestRead.text !== 'string') return empty;
+}
+
+function parseRemoteBundleManifestPlan(remoteDistDir, manifestRead) {
+  if (!manifestRead.ok || typeof manifestRead.text !== 'string') return null;
+  const parsed = parseSafeJson(manifestRead.text);
+  if (!parsed || typeof parsed !== 'object' || typeof parsed.buildSha8 !== 'string' || !parsed.buildSha8) return null;
+  const packedAddonsById = {};
+  const rawPackedAddons = Array.isArray(parsed.addons) ? parsed.addons : [];
+  const packedPluginIds = rawPackedAddons
+    .map((a) => {
+      if (!a || typeof a !== 'object' || typeof a.pluginId !== 'string' || !a.pluginId) return null;
+      packedAddonsById[a.pluginId] = {
+        version: typeof a.version === 'string' && a.version ? a.version : null,
+        rendererSha256: typeof a.rendererSha256 === 'string' && a.rendererSha256 ? a.rendererSha256 : null,
+      };
+      return a.pluginId;
+    })
+    .filter(Boolean)
+    .sort();
+  const manifestFiles = parsed.files && typeof parsed.files === 'object' ? Object.keys(parsed.files) : [];
+  const findChild = (suffix) => {
+    const name = manifestFiles.find((n) => typeof n === 'string' && n.endsWith(suffix)) || null;
+    return name ? resolveSafeChildPath(remoteDistDir, name) : null;
+  };
+  const extDirRel =
+    parsed.extension && typeof parsed.extension === 'object' && typeof parsed.extension.dir === 'string'
+      ? parsed.extension.dir
+      : 'extension';
+  const extManifestRel =
+    parsed.extension && typeof parsed.extension === 'object' && typeof parsed.extension.manifestFile === 'string'
+      ? parsed.extension.manifestFile
+      : `${extDirRel}/manifest.json`;
+  const extScriptRel =
+    parsed.extension && typeof parsed.extension === 'object' && typeof parsed.extension.contentScriptFile === 'string'
+      ? parsed.extension.contentScriptFile
+      : `${extDirRel}/content-script.js`;
+  return {
+    parsed,
+    packedAddonsById,
+    packedPluginIds,
+    candidateUserscriptPath: findChild('.user.js'),
+    candidateHostLibPath: findChild('.lib.js'),
+    candidateMetaPath: findChild('.meta.js'),
+    candidateExtDir: resolveSafeChildPath(remoteDistDir, extDirRel),
+    candidateExtManifest: resolveSafeChildPath(remoteDistDir, extManifestRel),
+    candidateExtScript: resolveSafeChildPath(remoteDistDir, extScriptRel),
+  };
+}
+
+function isValidExtensionMv3Read(extRead) {
+  if (!extRead.ok || typeof extRead.text !== 'string' || extRead.text.length === 0) return false;
   try {
-    const parsed = parseSafeJson(manifestRead.text);
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.buildSha8 !== 'string' || !parsed.buildSha8) return empty;
-    const packedAddonsById = {};
-    const rawPackedAddons = Array.isArray(parsed.addons) ? parsed.addons : [];
-    const packedPluginIds = rawPackedAddons
-      .map((a) => {
-        if (!a || typeof a !== 'object' || typeof a.pluginId !== 'string' || !a.pluginId) return null;
-        packedAddonsById[a.pluginId] = {
-          version: typeof a.version === 'string' && a.version ? a.version : null,
-          rendererSha256: typeof a.rendererSha256 === 'string' && a.rendererSha256 ? a.rendererSha256 : null,
-        };
-        return a.pluginId;
-      })
-      .filter(Boolean)
-      .sort();
-    const manifestFiles = parsed.files && typeof parsed.files === 'object' ? Object.keys(parsed.files) : [];
-    const userscriptFileName = manifestFiles.find((name) => typeof name === 'string' && name.endsWith('.user.js')) || null;
-    const candidateUserscriptPath = userscriptFileName ? resolveSafeChildPath(remoteDistDir, userscriptFileName) : null;
-    const hasUserscript = Boolean(candidateUserscriptPath && (await isRegularNonSymlinkFileAsync(candidateUserscriptPath)));
-    const hostLibFileName = manifestFiles.find((name) => typeof name === 'string' && name.endsWith('.lib.js')) || null;
-    const candidateHostLibPath = hostLibFileName ? resolveSafeChildPath(remoteDistDir, hostLibFileName) : null;
-    const hasHostLib = Boolean(candidateHostLibPath && (await isRegularNonSymlinkFileAsync(candidateHostLibPath)));
-    const metaFileName = manifestFiles.find((name) => typeof name === 'string' && name.endsWith('.meta.js')) || null;
-    const candidateMetaPath = metaFileName ? resolveSafeChildPath(remoteDistDir, metaFileName) : null;
-    const hasUserscriptMeta = Boolean(candidateMetaPath && (await isRegularNonSymlinkFileAsync(candidateMetaPath)));
-    const extDirRel = parsed.extension && typeof parsed.extension === 'object' && typeof parsed.extension.dir === 'string' ? parsed.extension.dir : 'extension';
-    const extManifestRel = parsed.extension && typeof parsed.extension === 'object' && typeof parsed.extension.manifestFile === 'string' ? parsed.extension.manifestFile : `${extDirRel}/manifest.json`;
-    const extScriptRel = parsed.extension && typeof parsed.extension === 'object' && typeof parsed.extension.contentScriptFile === 'string' ? parsed.extension.contentScriptFile : `${extDirRel}/content-script.js`;
-    const candidateExtDir = resolveSafeChildPath(remoteDistDir, extDirRel);
-    const candidateExtManifest = resolveSafeChildPath(remoteDistDir, extManifestRel);
-    const candidateExtScript = resolveSafeChildPath(remoteDistDir, extScriptRel);
+    const extManifest = parseSafeJson(extRead.text);
+    return Boolean(extManifest && typeof extManifest === 'object' && extManifest.manifest_version === 3);
+  } catch (_extErr) {
+    return false;
+  }
+}
+
+function buildRemoteBundleStatusPayload(remoteDistDir, plan, checks) {
+  return {
+    built: true,
+    distDir: remoteDistDir,
+    buildSha8: plan.parsed.buildSha8,
+    mode: typeof plan.parsed.mode === 'string' ? plan.parsed.mode : null,
+    addonCount: plan.packedPluginIds.length,
+    packedPluginIds: plan.packedPluginIds,
+    packedAddonsById: plan.packedAddonsById,
+    hasExtension: checks.hasExtension,
+    extensionDir: checks.hasExtension ? plan.candidateExtDir : null,
+    hasUserscript: checks.hasUserscript,
+    userscriptPath: checks.hasUserscript ? plan.candidateUserscriptPath : null,
+    hasHostLib: checks.hasHostLib,
+    hostLibPath: checks.hasHostLib ? plan.candidateHostLibPath : null,
+    hasUserscriptMeta: checks.hasUserscriptMeta,
+    userscriptMetaPath: checks.hasUserscriptMeta ? plan.candidateMetaPath : null,
+  };
+}
+
+async function readRemoteBundleStatusAsync(remoteDistDir) {
+  const empty = createEmptyRemoteBundleStatus(remoteDistDir);
+  if (!(await isRegularNonSymlinkDirAsync(remoteDistDir))) return empty;
+  const manifestRead = await readFileBoundedNoFollowAsync(path.join(remoteDistDir, 'build-manifest.json'), {
+    maxBytes: 1024 * 1024,
+    encoding: 'utf8',
+  });
+  try {
+    const plan = parseRemoteBundleManifestPlan(remoteDistDir, manifestRead);
+    if (!plan) return empty;
+    const hasUserscript = Boolean(plan.candidateUserscriptPath && (await isRegularNonSymlinkFileAsync(plan.candidateUserscriptPath)));
+    const hasHostLib = Boolean(plan.candidateHostLibPath && (await isRegularNonSymlinkFileAsync(plan.candidateHostLibPath)));
+    const hasUserscriptMeta = Boolean(plan.candidateMetaPath && (await isRegularNonSymlinkFileAsync(plan.candidateMetaPath)));
     let hasExtension = false;
-    let extensionDir = null;
     if (
-      candidateExtDir &&
-      candidateExtManifest &&
-      candidateExtScript &&
-      (await isRegularNonSymlinkDirAsync(candidateExtDir)) &&
-      (await isRegularNonSymlinkFileAsync(candidateExtManifest)) &&
-      (await isRegularNonSymlinkFileAsync(candidateExtScript))
+      plan.candidateExtDir &&
+      plan.candidateExtManifest &&
+      plan.candidateExtScript &&
+      (await isRegularNonSymlinkDirAsync(plan.candidateExtDir)) &&
+      (await isRegularNonSymlinkFileAsync(plan.candidateExtManifest)) &&
+      (await isRegularNonSymlinkFileAsync(plan.candidateExtScript))
     ) {
-      try {
-        const extRead = await readFileBoundedNoFollowAsync(candidateExtManifest, { maxBytes: MAX_EXTENSION_MANIFEST_BYTES, encoding: 'utf8' });
-        if (extRead.ok && typeof extRead.text === 'string' && extRead.text.length > 0) {
-          const extManifest = parseSafeJson(extRead.text);
-          if (extManifest && typeof extManifest === 'object' && extManifest.manifest_version === 3) {
-            hasExtension = true;
-            extensionDir = candidateExtDir;
-          }
-        }
-      } catch (_extErr) {
-        hasExtension = false;
-        extensionDir = null;
-      }
+      const extRead = await readFileBoundedNoFollowAsync(plan.candidateExtManifest, {
+        maxBytes: MAX_EXTENSION_MANIFEST_BYTES,
+        encoding: 'utf8',
+      });
+      hasExtension = isValidExtensionMv3Read(extRead);
     }
-    return {
-      built: true,
-      distDir: remoteDistDir,
-      buildSha8: parsed.buildSha8,
-      mode: typeof parsed.mode === 'string' ? parsed.mode : null,
-      addonCount: packedPluginIds.length,
-      packedPluginIds,
-      packedAddonsById,
-      hasExtension,
-      extensionDir,
-      hasUserscript,
-      userscriptPath: hasUserscript ? candidateUserscriptPath : null,
-      hasHostLib,
-      hostLibPath: hasHostLib ? candidateHostLibPath : null,
-      hasUserscriptMeta,
-      userscriptMetaPath: hasUserscriptMeta ? candidateMetaPath : null,
-    };
+    return buildRemoteBundleStatusPayload(remoteDistDir, plan, { hasUserscript, hasHostLib, hasUserscriptMeta, hasExtension });
   } catch (_err) {
     return empty;
   }
@@ -1221,131 +1173,34 @@ async function readRemoteBundleStatusAsync(remoteDistDir) {
  * @returns {Record<string, unknown>}
  */
 function readRemoteBundleStatus(remoteDistDir) {
-  const empty = {
-    built: false,
-    distDir: remoteDistDir || null,
-    buildSha8: null,
-    mode: null,
-    addonCount: 0,
-    packedPluginIds: [],
-    packedAddonsById: {},
-    hasExtension: false,
-    extensionDir: null,
-    hasUserscript: false,
-    userscriptPath: null,
-    hasHostLib: false,
-    hostLibPath: null,
-    hasUserscriptMeta: false,
-    userscriptMetaPath: null,
-  };
-  if (!isRegularNonSymlinkDir(remoteDistDir)) {
-    return empty;
-  }
-  const manifestPath = path.join(remoteDistDir, 'build-manifest.json');
-  const manifestRead = readFileBoundedNoFollowSync(manifestPath, {
+  const empty = createEmptyRemoteBundleStatus(remoteDistDir);
+  if (!isRegularNonSymlinkDir(remoteDistDir)) return empty;
+  const manifestRead = readFileBoundedNoFollowSync(path.join(remoteDistDir, 'build-manifest.json'), {
     maxBytes: 1024 * 1024,
     encoding: 'utf8',
   });
-  if (!manifestRead.ok || typeof manifestRead.text !== 'string') {
-    return empty;
-  }
   try {
-    const parsed = parseSafeJson(manifestRead.text);
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.buildSha8 !== 'string' || !parsed.buildSha8) {
-      return empty;
-    }
-    const packedAddonsById = {};
-    const rawPackedAddons = Array.isArray(parsed.addons) ? parsed.addons : [];
-    const packedPluginIds = rawPackedAddons
-      .map((a) => {
-        if (!a || typeof a !== 'object' || typeof a.pluginId !== 'string' || !a.pluginId) return null;
-        packedAddonsById[a.pluginId] = {
-          version: typeof a.version === 'string' && a.version ? a.version : null,
-          rendererSha256: typeof a.rendererSha256 === 'string' && a.rendererSha256 ? a.rendererSha256 : null,
-        };
-        return a.pluginId;
-      })
-      .filter(Boolean)
-      .sort();
-    const manifestFiles = parsed.files && typeof parsed.files === 'object' ? Object.keys(parsed.files) : [];
-    const userscriptFileName = manifestFiles.find((name) => typeof name === 'string' && name.endsWith('.user.js')) || null;
-    const candidateUserscriptPath = userscriptFileName
-      ? resolveSafeChildPath(remoteDistDir, userscriptFileName)
-      : null;
-    const hasUserscript = Boolean(candidateUserscriptPath && isRegularNonSymlinkFile(candidateUserscriptPath));
-    const userscriptPath = hasUserscript ? candidateUserscriptPath : null;
-
-    const hostLibFileName = manifestFiles.find((name) => typeof name === 'string' && name.endsWith('.lib.js')) || null;
-    const candidateHostLibPath = hostLibFileName ? resolveSafeChildPath(remoteDistDir, hostLibFileName) : null;
-    const hasHostLib = Boolean(candidateHostLibPath && isRegularNonSymlinkFile(candidateHostLibPath));
-    const hostLibPath = hasHostLib ? candidateHostLibPath : null;
-
-    const metaFileName = manifestFiles.find((name) => typeof name === 'string' && name.endsWith('.meta.js')) || null;
-    const candidateMetaPath = metaFileName ? resolveSafeChildPath(remoteDistDir, metaFileName) : null;
-    const hasUserscriptMeta = Boolean(candidateMetaPath && isRegularNonSymlinkFile(candidateMetaPath));
-    const userscriptMetaPath = hasUserscriptMeta ? candidateMetaPath : null;
-
-    const extDirRel =
-      parsed.extension && typeof parsed.extension === 'object' && typeof parsed.extension.dir === 'string'
-        ? parsed.extension.dir
-        : 'extension';
-    const extManifestRel =
-      parsed.extension && typeof parsed.extension === 'object' && typeof parsed.extension.manifestFile === 'string'
-        ? parsed.extension.manifestFile
-        : `${extDirRel}/manifest.json`;
-    const extScriptRel =
-      parsed.extension && typeof parsed.extension === 'object' && typeof parsed.extension.contentScriptFile === 'string'
-        ? parsed.extension.contentScriptFile
-        : `${extDirRel}/content-script.js`;
-
-    const candidateExtDir = resolveSafeChildPath(remoteDistDir, extDirRel);
-    const candidateExtManifest = resolveSafeChildPath(remoteDistDir, extManifestRel);
-    const candidateExtScript = resolveSafeChildPath(remoteDistDir, extScriptRel);
+    const plan = parseRemoteBundleManifestPlan(remoteDistDir, manifestRead);
+    if (!plan) return empty;
+    const hasUserscript = Boolean(plan.candidateUserscriptPath && isRegularNonSymlinkFile(plan.candidateUserscriptPath));
+    const hasHostLib = Boolean(plan.candidateHostLibPath && isRegularNonSymlinkFile(plan.candidateHostLibPath));
+    const hasUserscriptMeta = Boolean(plan.candidateMetaPath && isRegularNonSymlinkFile(plan.candidateMetaPath));
     let hasExtension = false;
-    let extensionDir = null;
     if (
-      candidateExtDir &&
-      candidateExtManifest &&
-      candidateExtScript &&
-      isRegularNonSymlinkDir(candidateExtDir) &&
-      isRegularNonSymlinkFile(candidateExtManifest) &&
-      isRegularNonSymlinkFile(candidateExtScript)
+      plan.candidateExtDir &&
+      plan.candidateExtManifest &&
+      plan.candidateExtScript &&
+      isRegularNonSymlinkDir(plan.candidateExtDir) &&
+      isRegularNonSymlinkFile(plan.candidateExtManifest) &&
+      isRegularNonSymlinkFile(plan.candidateExtScript)
     ) {
-      try {
-        const extRead = readFileBoundedNoFollowSync(candidateExtManifest, {
-          maxBytes: MAX_EXTENSION_MANIFEST_BYTES,
-          encoding: 'utf8',
-        });
-        if (extRead.ok && typeof extRead.text === 'string' && extRead.text.length > 0) {
-          const extManifest = parseSafeJson(extRead.text);
-          if (extManifest && typeof extManifest === 'object' && extManifest.manifest_version === 3) {
-            hasExtension = true;
-            extensionDir = candidateExtDir;
-          }
-        }
-      } catch (_extErr) {
-        hasExtension = false;
-        extensionDir = null;
-      }
+      const extRead = readFileBoundedNoFollowSync(plan.candidateExtManifest, {
+        maxBytes: MAX_EXTENSION_MANIFEST_BYTES,
+        encoding: 'utf8',
+      });
+      hasExtension = isValidExtensionMv3Read(extRead);
     }
-
-    return {
-      built: true,
-      distDir: remoteDistDir,
-      buildSha8: parsed.buildSha8,
-      mode: typeof parsed.mode === 'string' ? parsed.mode : null,
-      addonCount: packedPluginIds.length,
-      packedPluginIds,
-      packedAddonsById,
-      hasExtension,
-      extensionDir,
-      hasUserscript,
-      userscriptPath,
-      hasHostLib,
-      hostLibPath,
-      hasUserscriptMeta,
-      userscriptMetaPath,
-    };
+    return buildRemoteBundleStatusPayload(remoteDistDir, plan, { hasUserscript, hasHostLib, hasUserscriptMeta, hasExtension });
   } catch (_err) {
     return empty;
   }
@@ -1606,19 +1461,22 @@ function createHostAdminService({
     return { pluginId, activeManifest, displayName, version, loadOrder, trustLevel, capabilities };
   }
 
-  function buildAddonStateItem(entry, stateCtx) {
+  function prepareAddonStatePrefix(entry, stateCtx) {
     const rawId =
       typeof entry?.manifest?.pluginId === 'string' && entry.manifest.pluginId.trim()
         ? entry.manifest.pluginId.trim()
         : path.basename(String(entry?.source || 'unknown'), '.json');
     if (stateCtx.seenIds.has(rawId)) return null;
     stateCtx.seenIds.add(rawId);
-
     const desktopActive = stateCtx.desktopMaps.activeById.get(rawId) || null;
     const base = extractBasicAddonFields(entry, desktopActive);
     const privReqs = getPrivilegedRequirements(base.activeManifest);
     const candidateAddon = desktopActive || stateCtx.remoteMaps.activeById.get(base.pluginId) || null;
-    const trustInfo = evaluateAddonTrustAndHashes(base.pluginId, base.activeManifest, base.trustLevel, stateCtx.policy, candidateAddon);
+    return { desktopActive, base, privReqs, candidateAddon };
+  }
+
+  function assembleAddonStateItem(prefix, trustInfo, stateCtx) {
+    const { desktopActive, base, privReqs } = prefix;
     const liveState = getOwnString(stateCtx.lifecycleMap, base.pluginId);
     const { desktopStatus, desktopReason } = deriveDesktopAddonStatus(
       stateCtx.desktopMaps.disabledById.get(base.pluginId) || null,
@@ -1648,7 +1506,6 @@ function createHostAdminService({
       stateCtx.cachedPluginsMap,
       stateCtx.pluginSourcesMap
     );
-
     return {
       pluginId: base.pluginId,
       displayName: base.displayName,
@@ -1677,6 +1534,19 @@ function createHostAdminService({
     };
   }
 
+  function buildAddonStateItem(entry, stateCtx) {
+    const prefix = prepareAddonStatePrefix(entry, stateCtx);
+    if (!prefix) return null;
+    const trustInfo = evaluateAddonTrustAndHashes(
+      prefix.base.pluginId,
+      prefix.base.activeManifest,
+      prefix.base.trustLevel,
+      stateCtx.policy,
+      prefix.candidateAddon
+    );
+    return assembleAddonStateItem(prefix, trustInfo, stateCtx);
+  }
+
   function computeStaleRemotePluginIds(remoteBundle, remoteEnabledIds, liveRemoteSnapshotById) {
     const stalePluginIds = [];
     if (!remoteBundle.built) return stalePluginIds;
@@ -1700,15 +1570,8 @@ function createHostAdminService({
     };
   }
 
-  function buildRemoteBundleStatusView(remoteEnabledIds, liveRemoteSnapshotById) {
-    const remoteBundle = readRemoteBundleStatus(effectiveRemoteDistDir);
-    const stalePluginIds = computeStaleRemotePluginIds(remoteBundle, remoteEnabledIds, liveRemoteSnapshotById);
-    const needsRebuild =
-      !remoteBundle.built ||
-      !remoteBundle.hasUserscript ||
-      !sameStringArray(remoteBundle.packedPluginIds, remoteEnabledIds) ||
-      stalePluginIds.length > 0;
-    const cmdOpts = {
+  function getRemoteCliCmdOpts() {
+    return {
       remoteDistDir: effectiveRemoteDistDir,
       cliCommandName,
       cliEntryPath,
@@ -1716,8 +1579,15 @@ function createHostAdminService({
       pathEnv,
       pathExtEnv,
     };
-    const resolvedBuildCmd = resolveBuildRemoteCommand(cmdOpts);
-    const resolvedServeCmd = resolveServeRemoteCommand(cmdOpts);
+  }
+
+  function assembleRemoteBundleStatusView(remoteBundle, remoteEnabledIds, liveRemoteSnapshotById, resolvedBuildCmd, resolvedServeCmd) {
+    const stalePluginIds = computeStaleRemotePluginIds(remoteBundle, remoteEnabledIds, liveRemoteSnapshotById);
+    const needsRebuild =
+      !remoteBundle.built ||
+      !remoteBundle.hasUserscript ||
+      !sameStringArray(remoteBundle.packedPluginIds, remoteEnabledIds) ||
+      stalePluginIds.length > 0;
     const canRebuildInApp = Boolean(
       typeof runBuildRemote === 'function' ||
         resolvedBuildCmd.cliEntryPath ||
@@ -1737,6 +1607,18 @@ function createHostAdminService({
       serveCommandSource: resolvedServeCmd.source,
       serveCommandRunnable: resolvedServeCmd.runnable,
     };
+  }
+
+  function buildRemoteBundleStatusView(remoteEnabledIds, liveRemoteSnapshotById) {
+    const remoteBundle = readRemoteBundleStatus(effectiveRemoteDistDir);
+    const cmdOpts = getRemoteCliCmdOpts();
+    return assembleRemoteBundleStatusView(
+      remoteBundle,
+      remoteEnabledIds,
+      liveRemoteSnapshotById,
+      resolveBuildRemoteCommand(cmdOpts),
+      resolveServeRemoteCommand(cmdOpts)
+    );
   }
 
   async function evaluateAddonTrustAndHashesAsync(pluginId, activeManifest, trustLevel, policy, candidateAddon) {
@@ -1798,114 +1680,32 @@ function createHostAdminService({
   }
 
   async function buildAddonStateItemAsync(entry, stateCtx) {
-    const rawId =
-      typeof entry?.manifest?.pluginId === 'string' && entry.manifest.pluginId.trim()
-        ? entry.manifest.pluginId.trim()
-        : path.basename(String(entry?.source || 'unknown'), '.json');
-    if (stateCtx.seenIds.has(rawId)) return null;
-    stateCtx.seenIds.add(rawId);
-
-    const desktopActive = stateCtx.desktopMaps.activeById.get(rawId) || null;
-    const base = extractBasicAddonFields(entry, desktopActive);
-    const privReqs = getPrivilegedRequirements(base.activeManifest);
-    const candidateAddon = desktopActive || stateCtx.remoteMaps.activeById.get(base.pluginId) || null;
-    const trustInfo = await evaluateAddonTrustAndHashesAsync(base.pluginId, base.activeManifest, base.trustLevel, stateCtx.policy, candidateAddon);
-    const liveState = getOwnString(stateCtx.lifecycleMap, base.pluginId);
-    const { desktopStatus, desktopReason } = deriveDesktopAddonStatus(
-      stateCtx.desktopMaps.disabledById.get(base.pluginId) || null,
-      stateCtx.desktopMaps.rejectedById.get(base.pluginId) || null,
-      base.trustLevel,
-      trustInfo.trustApproved,
-      trustInfo.trustRejectReason,
-      liveState,
-      desktopActive
+    const prefix = prepareAddonStatePrefix(entry, stateCtx);
+    if (!prefix) return null;
+    const trustInfo = await evaluateAddonTrustAndHashesAsync(
+      prefix.base.pluginId,
+      prefix.base.activeManifest,
+      prefix.base.trustLevel,
+      stateCtx.policy,
+      prefix.candidateAddon
     );
-    const { remoteEligible, remoteBlockedReason } = deriveRemoteAddonEligibility(
-      base.pluginId,
-      base.activeManifest,
-      base.trustLevel,
-      trustInfo.trustApproved,
-      trustInfo.trustRejectReason,
-      stateCtx.remoteMaps
-    );
-    const remoteEnabled = remoteEligible && isAddonEnabledInRemotePreferences(stateCtx.remotePrefs, base.pluginId);
-    if (remoteEnabled) {
-      stateCtx.liveRemoteSnapshotById.set(base.pluginId, { version: base.version, rendererSha256: trustInfo.liveRendererSha256 });
-    }
-    const updateView = resolveAddonUpdateView(
-      base.pluginId,
-      base.activeManifest,
-      base.version,
-      stateCtx.cachedPluginsMap,
-      stateCtx.pluginSourcesMap
-    );
-    return {
-      pluginId: base.pluginId,
-      displayName: base.displayName,
-      version: base.version,
-      loadOrder: base.loadOrder,
-      trustLevel: base.trustLevel,
-      trustApproved: trustInfo.trustApproved,
-      trustRejectReason: trustInfo.trustRejectReason,
-      liveRendererSha256: trustInfo.liveRendererSha256,
-      approvedRendererSha256: trustInfo.approvedEntry?.rendererSha256 || null,
-      liveMainHookBundleSha256: trustInfo.liveMainHookBundleSha256,
-      approvedMainHookBundleSha256: trustInfo.approvedEntry?.mainHookBundleSha256 || null,
-      approvedVersion: trustInfo.approvedEntry?.version || null,
-      hasMainHook: trustInfo.hasMainHookEntry,
-      capabilities: base.capabilities,
-      hasSettingsBridge: privReqs.hasSettingsBridge,
-      hasConfigBridge: privReqs.hasConfigBridge,
-      desktopStatus,
-      desktopLifecycleState: liveState,
-      desktopReason,
-      remoteEligible,
-      remoteEnabled,
-      remoteToggleable: remoteEligible,
-      remoteBlockedReason,
-      ...updateView,
-    };
+    return assembleAddonStateItem(prefix, trustInfo, stateCtx);
   }
 
   async function buildRemoteBundleStatusViewAsync(remoteEnabledIds, liveRemoteSnapshotById) {
     const remoteBundle = await readRemoteBundleStatusAsync(effectiveRemoteDistDir);
-    const stalePluginIds = computeStaleRemotePluginIds(remoteBundle, remoteEnabledIds, liveRemoteSnapshotById);
-    const needsRebuild =
-      !remoteBundle.built ||
-      !remoteBundle.hasUserscript ||
-      !sameStringArray(remoteBundle.packedPluginIds, remoteEnabledIds) ||
-      stalePluginIds.length > 0;
-    const cmdOpts = {
-      remoteDistDir: effectiveRemoteDistDir,
-      cliCommandName,
-      cliEntryPath,
-      hostCliMetaPath: effectiveHostCliMetaPath,
-      pathEnv,
-      pathExtEnv,
-    };
+    const cmdOpts = getRemoteCliCmdOpts();
     const [resolvedBuildCmd, resolvedServeCmd] = await Promise.all([
       resolveCliSubcommandAsync({ ...cmdOpts, subcommandFlag: '--build-remote' }),
       resolveCliSubcommandAsync({ ...cmdOpts, subcommandFlag: '--serve-remote' }),
     ]);
-    const canRebuildInApp = Boolean(
-      typeof runBuildRemote === 'function' ||
-        resolvedBuildCmd.cliEntryPath ||
-        (resolvedBuildCmd.source === CLI_COMMAND_SOURCES.PATH && resolvedBuildCmd.runnable)
+    return assembleRemoteBundleStatusView(
+      remoteBundle,
+      remoteEnabledIds,
+      liveRemoteSnapshotById,
+      resolvedBuildCmd,
+      resolvedServeCmd
     );
-    return {
-      ...remoteBundle,
-      needsRebuild,
-      expectedPluginIds: remoteEnabledIds,
-      stalePluginIds,
-      canRebuildInApp,
-      cliMetaError: resolvedBuildCmd.cliMetaError || null,
-      buildCommand: resolvedBuildCmd.command,
-      buildCommandSource: resolvedBuildCmd.source,
-      buildCommandRunnable: resolvedBuildCmd.runnable,
-      serveCommand: resolvedServeCmd.command,
-      serveCommandSource: resolvedServeCmd.source,
-      serveCommandRunnable: resolvedServeCmd.runnable,
-    };
   }
 
   async function getHostLocaleAsync() {
@@ -1913,18 +1713,8 @@ function createHostAdminService({
     return res.ok ? res.hostLocale : null;
   }
 
-  async function getStateAsync() {
-    const rawEntries = loadRawManifests(addonsDir);
-    const desktopPlan = planDesktopAddons();
-    const policy = readCurrentPolicy();
-    const lifecycleMap = getLifecycleStates() || {};
-    const remotePrefs = await readRemotePreferencesFileAsync(effectiveRemotePrefsPath);
-    const remotePlan = planRemoteAddonsIfConfigured(rawEntries);
-    const updatesState =
-      typeof activeUpdateManager.getCachedStateAsync === 'function'
-        ? await activeUpdateManager.getCachedStateAsync()
-        : activeUpdateManager.getCachedState();
-    const stateCtx = {
+  function createAdminStateContext(desktopPlan, remotePlan, policy, lifecycleMap, remotePrefs, updatesState) {
+    return {
       seenIds: new Set(),
       desktopMaps: indexPlanByPluginId(desktopPlan),
       remoteMaps: indexPlanByPluginId(remotePlan),
@@ -1935,20 +1725,17 @@ function createHostAdminService({
       cachedPluginsMap: updatesState?.plugins || {},
       pluginSourcesMap: updatesState?.pluginSources || {},
     };
-    const addons = [];
-    for (const entry of rawEntries) {
-      const item = await buildAddonStateItemAsync(entry, stateCtx);
-      if (item) addons.push(item);
-    }
+  }
+
+  function sortAndExtractRemoteEnabledIds(addons) {
     addons.sort((a, b) => (a.loadOrder !== b.loadOrder ? a.loadOrder - b.loadOrder : a.pluginId.localeCompare(b.pluginId)));
-    const remoteEnabledIds = addons
+    return addons
       .filter((a) => a.remoteEnabled)
       .map((a) => a.pluginId)
       .sort((a, b) => (a < b ? -1 : Number(a > b)));
-    const [hostLocale, remoteBundle] = await Promise.all([
-      getHostLocaleAsync(),
-      buildRemoteBundleStatusViewAsync(remoteEnabledIds, stateCtx.liveRemoteSnapshotById),
-    ]);
+  }
+
+  function assembleAdminStateSnapshot(addons, remoteEnabledIds, hostLocale, remoteBundle, remotePrefs, updatesState) {
     return {
       ok: true,
       host: {
@@ -1971,6 +1758,31 @@ function createHostAdminService({
       remotePreferences: { ok: remotePrefs.ok, updatedAt: remotePrefs.updatedAt, error: remotePrefs.error },
       updates: updatesState,
     };
+  }
+
+  async function getStateAsync() {
+    const rawEntries = loadRawManifests(addonsDir);
+    const desktopPlan = planDesktopAddons();
+    const policy = readCurrentPolicy();
+    const lifecycleMap = getLifecycleStates() || {};
+    const remotePrefs = await readRemotePreferencesFileAsync(effectiveRemotePrefsPath);
+    const remotePlan = planRemoteAddonsIfConfigured(rawEntries);
+    const updatesState =
+      typeof activeUpdateManager.getCachedStateAsync === 'function'
+        ? await activeUpdateManager.getCachedStateAsync()
+        : activeUpdateManager.getCachedState();
+    const stateCtx = createAdminStateContext(desktopPlan, remotePlan, policy, lifecycleMap, remotePrefs, updatesState);
+    const addons = [];
+    for (const entry of rawEntries) {
+      const item = await buildAddonStateItemAsync(entry, stateCtx);
+      if (item) addons.push(item);
+    }
+    const remoteEnabledIds = sortAndExtractRemoteEnabledIds(addons);
+    const [hostLocale, remoteBundle] = await Promise.all([
+      getHostLocaleAsync(),
+      buildRemoteBundleStatusViewAsync(remoteEnabledIds, stateCtx.liveRemoteSnapshotById),
+    ]);
+    return assembleAdminStateSnapshot(addons, remoteEnabledIds, hostLocale, remoteBundle, remotePrefs, updatesState);
   }
 
   function planRemoteAddonsIfConfigured(rawEntries) {
@@ -1997,51 +1809,21 @@ function createHostAdminService({
     const remotePrefs = readRemotePreferencesFile(effectiveRemotePrefsPath);
     const remotePlan = planRemoteAddonsIfConfigured(rawEntries);
     const updatesState = activeUpdateManager.getCachedState();
-    const stateCtx = {
-      seenIds: new Set(),
-      desktopMaps: indexPlanByPluginId(desktopPlan),
-      remoteMaps: indexPlanByPluginId(remotePlan),
-      policy,
-      lifecycleMap,
-      remotePrefs,
-      liveRemoteSnapshotById: new Map(),
-      cachedPluginsMap: updatesState?.plugins || {},
-      pluginSourcesMap: updatesState?.pluginSources || {},
-    };
-
+    const stateCtx = createAdminStateContext(desktopPlan, remotePlan, policy, lifecycleMap, remotePrefs, updatesState);
     const addons = [];
     for (const entry of rawEntries) {
       const item = buildAddonStateItem(entry, stateCtx);
       if (item) addons.push(item);
     }
-    addons.sort((a, b) => (a.loadOrder !== b.loadOrder ? a.loadOrder - b.loadOrder : a.pluginId.localeCompare(b.pluginId)));
-    const remoteEnabledIds = addons
-      .filter((a) => a.remoteEnabled)
-      .map((a) => a.pluginId)
-      .sort((a, b) => (a < b ? -1 : Number(a > b)));
-
-    return {
-      ok: true,
-      host: {
-        version: hostVersion,
-        buildSha8,
-        profileId: profile.id || null,
-        remoteProfileId: effectiveRemoteProfileId,
-        strictTrustPolicy,
-        hostLocale: getHostLocale(),
-      },
-      summary: {
-        totalCount: addons.length,
-        desktopActiveCount: addons.filter((a) => a.desktopStatus === DESKTOP_ADDON_STATUSES.ACTIVE).length,
-        remoteEligibleCount: addons.filter((a) => a.remoteEligible).length,
-        remoteEnabledCount: remoteEnabledIds.length,
-      },
+    const remoteEnabledIds = sortAndExtractRemoteEnabledIds(addons);
+    return assembleAdminStateSnapshot(
       addons,
-      remoteBridge: getSanitizedRemoteBridgeStatus(),
-      remoteBundle: buildRemoteBundleStatusView(remoteEnabledIds, stateCtx.liveRemoteSnapshotById),
-      remotePreferences: { ok: remotePrefs.ok, updatedAt: remotePrefs.updatedAt, error: remotePrefs.error },
-      updates: updatesState,
-    };
+      remoteEnabledIds,
+      getHostLocale(),
+      buildRemoteBundleStatusView(remoteEnabledIds, stateCtx.liveRemoteSnapshotById),
+      remotePrefs,
+      updatesState
+    );
   }
 
   function getSanitizedRemoteBridgeStatus() {

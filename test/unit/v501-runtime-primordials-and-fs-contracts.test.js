@@ -1872,7 +1872,17 @@ test('async security and error boundaries: OS-neutral alias check, atomic write,
     const cfgTarget = path.join(cfgDir, 'config.json');
     fs.writeFileSync(cfgTarget, '{"step":0}\n', 'utf8');
     const cfgScope = { path: cfgTarget, backupDir: cfgBackupDir, maxBytes: 4096, maxBackups: 1 };
+    const wCasBad = await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"step":1}', { expectedSha256: 12345 });
+    assert.equal(wCasBad.ok, false);
+    assert.equal(wCasBad.reason, 'ERR_INVALID_EXPECTED_SHA256');
+    const wCasMismatch = await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"step":1}', { expectedSha256: '0'.repeat(64) });
+    assert.equal(wCasMismatch.ok, false);
+    assert.equal(wCasMismatch.reason, 'ERR_CONFIG_CAS_CONFLICT');
     const w1 = await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"step":1}');
+
+    // Also verify flatMap index-0 flattening regression in static sink analyzer
+    const flatMapRes = scanUnsafeSinksAst("const k = [['ev'], ['al']].flatMap((x) => x).join(''); globalThis[k]('1');");
+    assert.equal(flatMapRes.ok, false);
     assert.equal(w1.ok, true);
     assert.ok(w1.backupFileName);
     const w2 = await writeFileScopeSnapshotAsync('main', cfgScope, 4096, '{"step":2}');
