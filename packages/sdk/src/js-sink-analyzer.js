@@ -894,12 +894,23 @@ function mergeRegexVals(target, source) {
   return changed;
 }
 
-function mergeFnNodes(target, source) {
-  if (source.length === 0 || target.length >= MAX_FN_NODES) return false;
+function mergeFnNodes(target, source, ownerTarget = null, onOverflow = null) {
+  if (source.length === 0) return false;
   let changed = false;
-  for (let i = 0; i < source.length && target.length < MAX_FN_NODES; i += 1) {
-    if (!target.includes(source[i])) {
+  let overflowed = false;
+  for (let i = 0; i < source.length; i += 1) {
+    if (target.includes(source[i])) continue;
+    if (target.length < MAX_FN_NODES) {
       target.push(source[i]);
+      changed = true;
+    } else {
+      overflowed = true;
+    }
+  }
+  if (overflowed) {
+    if (typeof onOverflow === 'function') onOverflow();
+    if (ownerTarget && !ownerTarget.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) {
+      ownerTarget.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
       changed = true;
     }
   }
@@ -1011,8 +1022,8 @@ function mergeRecScalarFields(target, source, depth, mergeCtx) {
     addSetItems(target.exportOriginPaths, source.exportOriginPaths, MAX_EXPORT_ORIGIN_PATHS),
     mergeBoundCalls(target.boundCalls, source.boundCalls, depth, target, mergeCtx),
     mergeRegexVals(target.regexVals, source.regexVals),
-    mergeFnNodes(target.fnNodes, source.fnNodes),
-    mergeFnNodes(target.classNodes, source.classNodes),
+    mergeFnNodes(target.fnNodes, source.fnNodes, target),
+    mergeFnNodes(target.classNodes, source.classNodes, target),
     mergeBoundFnNodes(target.boundFnNodes, source.boundFnNodes, depth, target, mergeCtx),
   ];
   return results.some(Boolean);
@@ -3188,7 +3199,9 @@ function evalUserFnCallReturnRec(fnNode, argRecs, state, depth = 0, thisRec = nu
 function mergeRecFnTargets(rec, out) {
   if (!rec) return;
   if (rec.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) out.overflow = true;
-  mergeFnNodes(out.fnNodes, rec.fnNodes);
+  mergeFnNodes(out.fnNodes, rec.fnNodes, null, () => {
+    out.overflow = true;
+  });
   for (const bf of rec.boundFnNodes) {
     if (out.boundFns.length < MAX_BOUND_CALLS) out.boundFns.push(bf);
     else out.overflow = true;
@@ -6727,8 +6740,12 @@ function populateComplexCandidate(rec, c, state, depth) {
     populateNewMapOrTypedArrayRec(rec, c, state, depth);
   } else if (c.type === 'ClassExpression') {
     mergeRecInto(rec, evalClassStaticRec(c, state, depth + 1), 0);
-  } else if (AST_FUNCTION_TYPES.has(c.type) && rec.fnNodes.length < MAX_FN_NODES) {
-    rec.fnNodes.push(c);
+  } else if (AST_FUNCTION_TYPES.has(c.type)) {
+    if (rec.fnNodes.length < MAX_FN_NODES) {
+      rec.fnNodes.push(c);
+    } else {
+      rec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+    }
     if (c.id && c.id.type === 'Identifier' && c.id.name) {
       setPropOnTargetRec(rec, 'name', makeStringRec(c.id.name));
     }
@@ -6747,7 +6764,7 @@ function populateComplexCandidate(rec, c, state, depth) {
     const r = getBindingRec(state, c.name);
     if (r) {
       mergeRegexVals(rec.regexVals, r.regexVals);
-      mergeFnNodes(rec.fnNodes, r.fnNodes);
+      mergeFnNodes(rec.fnNodes, r.fnNodes, rec);
       mergeBoundFnNodes(rec.boundFnNodes, r.boundFnNodes, 0, rec);
       addSetItems(rec.cjsExportMods, r.cjsExportMods, MAX_CJS_MOD_REFS);
       addSetItems(rec.cjsModuleMods, r.cjsModuleMods, MAX_CJS_MOD_REFS);

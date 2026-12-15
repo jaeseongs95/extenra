@@ -6190,3 +6190,450 @@ test('TC-V600-55: js-sink-analyzer catches TypedArray meta calls, dynamic/unreso
   });
   assert.equal(badSyntax.ok, false);
 });
+
+test('TC-V600-56: remote AST smuggling guards, Set/Map meta-bind, class fields, globalThis overflow, and async lock/snapshot edge guards', async () => {
+  const { LOCK_ERROR_CODES } = require('../../src/core/domain-enums');
+  const {
+    acquireExclusiveLockDetailed,
+    acquireExclusiveLockDetailedAsync,
+    releaseExclusiveLockAsync,
+  } = require('../../src/adapters/fs-lock-atomic');
+
+  // 1. verifyRemoteBundleAst additional smuggling/wrapper rejections
+  const arrowRegMod = verifyRemoteBundleAst(
+    '(function(){ "use strict"; const rt = globalThis.__EXTENRA_REMOTE_RUNTIME__; const d = Object.freeze({ pluginId: "com.ex.a", registerModules: () => 1 }); rt.registerAddon(d); })();'
+  );
+  assert.equal(arrowRegMod.ok, false);
+
+  const unresolvedDesc = verifyRemoteBundleAst(
+    '(function(){ "use strict"; const rt = globalThis.__EXTENRA_REMOTE_RUNTIME__; const unknownDesc = getExt(); rt.registerAddon(unknownDesc); })();'
+  );
+  assert.equal(unresolvedDesc.ok, false);
+
+  const badPackedArg = verifyRemoteBundleAst(
+    '(function(){ "use strict"; bootRemoteHost(Object.freeze({}), [{ pluginId: "com.ex.p", registerModules: function(){} }]); })();',
+    { isHostBundle: true }
+  );
+  assert.equal(badPackedArg.ok, false);
+
+  const dynRegAssign = verifyRemoteBundleAst(
+    '(function(){ "use strict"; const o = {}; o.registerModules = function(){}; })();',
+    { isHostBundle: true }
+  );
+  assert.equal(dynRegAssign.ok, false);
+
+  const missingRegisterCall = verifyRemoteBundleAst(
+    '(function(){ "use strict"; const rt = globalThis.__EXTENRA_REMOTE_RUNTIME__; const d = Object.freeze({ pluginId: "com.ex.a", registerModules: function(reg){ reg("index.js", function(){}); } }); })();'
+  );
+  assert.equal(missingRegisterCall.ok, false);
+
+  // buildAddonUserscript rejects missing manifestPath fail-closed
+  assert.throws(
+    () => buildAddonUserscript({}),
+    /ERR_MANIFEST_PATH_REQUIRED/
+  );
+
+  // 2. js-sink-analyzer: Set.prototype.add.bind / Map.prototype.set.call, class expression & PropertyDefinition,
+  // globalThis key overflow (>32 keys), string prefix widening in loop, and acorn parse failure after vm pass
+  const mkGraph = (files, opts = {}) => {
+    const map = new Map();
+    for (const [k, src] of Object.entries(files)) {
+      map.set(k, { buf: Buffer.from(src, 'utf8') });
+    }
+    return analyzeModuleGraph(map, 'index.js', { acorn, ...opts });
+  };
+
+  const setBindAttack = mkGraph({
+    'index.js': `
+      const s = new Set(['safe']);
+      const adder = Set.prototype.add.bind(s);
+      adder('eval');
+      for (const item of s) { globalThis[item]('1'); }
+    `,
+  });
+  assert.equal(setBindAttack.ok, false, 'Set.prototype.add.bind must taint Set elements');
+
+  const mapCallAttack = mkGraph({
+    'index.js': `
+      const m = new Map();
+      Map.prototype.set.call(m, 'fn', 'eval');
+      globalThis[m.get('fn')]('1');
+    `,
+  });
+  assert.equal(mapCallAttack.ok, false, 'Map.prototype.set.call must taint Map values');
+
+  const classFieldAttack = mkGraph({
+    'index.js': `
+      const Cls = class NamedCls {
+        runner = eval;
+      };
+      new Cls().runner('1');
+    `,
+  });
+  assert.equal(classFieldAttack.ok, false, 'named class expression PropertyDefinition must be analyzed');
+
+  const globalManyKeys = Array.from({ length: 40 }, (_, i) => `globalThis.g${i} = 'v${i}';`).join('\n');
+  const globalOverflow = mkGraph({
+    'mod.js': `
+      ${globalManyKeys}
+      globalThis.g99 = 'eval';
+    `,
+    'index.js': `
+      require('./mod.js');
+      const k = getDynKey();
+      globalThis[globalThis[k]]('1');
+    `,
+  });
+  assert.equal(globalOverflow.ok, false, 'cross-module globalThis overflow must propagate and fail closed');
+
+  const loopPrefixWidening = mkGraph({
+    'index.js': `
+      let s = 'prefix_';
+      for (let i = 0; i < 6; i += 1) {
+        s += 'x';
+      }
+      module.exports = { s };
+    `,
+  });
+  assert.equal(loopPrefixWidening.ok, true, 'benign loop string prefix widening must converge cleanly');
+
+  const acornFailAfterVm = mkGraph(
+    { 'index.js': 'module.exports = { ok: true };' },
+    { acorn: { parse() { throw new Error('INJECTED_ACORN_BOOM'); } } }
+  );
+  assert.equal(acornFailAfterVm.ok, false, 'acorn.parse failure must fail closed');
+
+  // 3. Async lock: release sync-acquired lock via releaseExclusiveLockAsync + ancestor symlink rejection
+  const tmpDir = makeTempDir('extenra-v600-56-');
+  try {
+    const syncLockPath = path.join(tmpDir, 'sync-to-async.lock');
+    const syncAcq = acquireExclusiveLockDetailed(syncLockPath, 10000);
+    assert.equal(syncAcq.ok, true);
+    await releaseExclusiveLockAsync(syncLockPath, syncAcq.token);
+    assert.equal(fs.existsSync(syncLockPath), false);
+
+    const subDir = path.join(tmpDir, 'anc', 'nested.lock');
+    const ancSymFsp = {
+      ...fs.promises,
+      lstat: async (p) => {
+        if (path.basename(String(p)) === 'anc') {
+          return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+        }
+        return fs.promises.lstat(p);
+      },
+    };
+    const ancReject = await acquireExclusiveLockDetailedAsync(subDir, 2000, {
+      retryDelaysMs: [],
+      fsPromises: ancSymFsp,
+    });
+    assert.equal(ancReject.ok, false);
+    assert.equal(ancReject.code, LOCK_ERROR_CODES.SYMLINK_REJECTED);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-V600-57: analyzer folding/bound-cycle/defineProperty overflow guards, async mainHook integrity/escape/exec faults, and stat-vector exclusion/collision edges', async () => {
+  const {
+    loadTrustPolicyFileAsync,
+    loadVerifiedMainHookModuleAsync,
+    snapshotPluginBundleInMemoryAsync,
+  } = require('../../src/runtime/main/trust-verifier');
+  const {
+    computeBundleStatVector,
+    computeBundleStatVectorAsync,
+  } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+
+  const mkGraph = (files) => {
+    const map = new Map();
+    for (const [k, src] of Object.entries(files)) {
+      map.set(k, { buf: Buffer.from(src, 'utf8') });
+    }
+    return analyzeModuleGraph(map, 'index.js', { acorn });
+  };
+
+  // 1. Analyzer overflow guards: excessive string union (>16 candidates), deep binary concat, Object.assign/defineProperty dynamic taint, cyclic bound functions
+  const manyBranches = Array.from({ length: 24 }, (_, i) => `if (c === ${i}) k = 'v${i}';`).join('\n');
+  const strUnionOverflow = mkGraph({
+    'index.js': `
+      let k = 'safe';
+      ${manyBranches}
+      k = c === 99 ? 'eval' : k;
+      globalThis[k]('1');
+    `,
+  });
+  assert.equal(strUnionOverflow.ok, false, 'const-string union overflow must fail closed on privileged lookup');
+
+  const deepAssign = mkGraph({
+    'index.js': `
+      const target = {};
+      const dynProp = getDynKey();
+      Object.defineProperty(target, dynProp, { value: 'eval' });
+      globalThis[target[getDynKey2()]]('1');
+    `,
+  });
+  assert.equal(deepAssign.ok, false, 'Object.defineProperty with dynamic key must taint target and fail closed');
+
+  const assignOverflow = mkGraph({
+    'index.js': `
+      const src = getExternalObj();
+      const dst = {};
+      Object.assign(dst, src);
+      globalThis[dst.fn]('1');
+    `,
+  });
+  assert.equal(assignOverflow.ok, false, 'Object.assign from unresolved source must fail closed');
+
+  const cyclicBound = mkGraph({
+    'index.js': `
+      function f(a) { return a; }
+      let g = f.bind(null, 'a');
+      for (let i = 0; i < 6; i += 1) {
+        g = g.bind(null, 'b' + i);
+      }
+      const res = g();
+      module.exports = { res };
+    `,
+  });
+  assert.equal(cyclicBound.ok, true, 'benign iterated Function.prototype.bind chain must converge without budget crash');
+
+  const longStrAttack = mkGraph({
+    'index.js': `
+      const pad = 'a'.repeat(500);
+      const s = pad + 'eval';
+      globalThis[s.slice(500)]('1');
+    `,
+  });
+  assert.equal(longStrAttack.ok, false, 'over-length string folding overflow must fail closed on privileged lookup');
+
+  // 2. Async trust-verifier fault boundaries: unsafe policy path, manifest integrity mismatch, entry escape, and mainHook exec throw
+  const unsafePolicy = await loadTrustPolicyFileAsync('bad\0trust-policy.json');
+  assert.equal(unsafePolicy.ok, false);
+  assert.equal(unsafePolicy.reason, 'ERR_TRUST_POLICY_READ_FAILED');
+
+  const tmpDir = makeTempDir('extenra-v600-57-');
+  try {
+    const plugDir = path.join(tmpDir, 'plug');
+    const outsideFile = path.join(tmpDir, 'outside.cjs');
+    fs.mkdirSync(path.join(plugDir, 'src', 'sub'), { recursive: true });
+    fs.mkdirSync(path.join(plugDir, 'src', 'ignored-dir'), { recursive: true });
+    fs.writeFileSync(path.join(plugDir, 'src', 'index.js'), 'module.exports = { ok: 1 };\n', 'utf8');
+    fs.writeFileSync(path.join(plugDir, 'src', 'sub', 'helper.js'), 'module.exports = 2;\n', 'utf8');
+    fs.writeFileSync(path.join(plugDir, 'src', 'ignored-dir', 'skip.js'), 'module.exports = 3;\n', 'utf8');
+    fs.writeFileSync(path.join(plugDir, 'hook.cjs'), 'throw new Error("HOOK_INIT_BOOM");\n', 'utf8');
+    fs.writeFileSync(outsideFile, 'module.exports = {};\n', 'utf8');
+
+    const snap = await snapshotPluginBundleInMemoryAsync(plugDir);
+    const validPolicy = { approved: { 'com.ex.m57': { mainHookBundleSha256: snap.bundleSha256 } } };
+
+    const badIntegrity = await loadVerifiedMainHookModuleAsync(
+      path.join(plugDir, 'hook.cjs'),
+      plugDir,
+      { pluginId: 'com.ex.m57', trustLevel: 'trusted', integrity: { mainHookBundleSha256: '0'.repeat(64) } },
+      validPolicy,
+      { strictTrustPolicy: true }
+    );
+    assert.equal(badIntegrity.ok, false);
+    assert.equal(badIntegrity.reason, 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH');
+
+    const escapedEntry = await loadVerifiedMainHookModuleAsync(
+      outsideFile,
+      plugDir,
+      { pluginId: 'com.ex.m57', trustLevel: 'trusted' },
+      validPolicy,
+      { strictTrustPolicy: true }
+    );
+    assert.equal(escapedEntry.ok, false);
+    assert.equal(escapedEntry.reason, 'ERR_MAIN_HOOK_ESCAPES_PLUGIN_ROOT');
+
+    const execThrow = await loadVerifiedMainHookModuleAsync(
+      path.join(plugDir, 'hook.cjs'),
+      plugDir,
+      { pluginId: 'com.ex.m57', trustLevel: 'trusted' },
+      validPolicy,
+      { strictTrustPolicy: true }
+    );
+    assert.equal(execThrow.ok, false);
+    assert.equal(execThrow.reason, 'ERR_MAIN_HOOK_COMPILE_OR_EXEC_FAILED');
+
+    // 3. computeBundleStatVector / Async: excludeDirs honored + parity between sync and async
+    const spec = { format: 'cjs', rootDir: 'src', entryFile: 'index.js', excludeDirs: ['ignored-dir'] };
+    const svSync = computeBundleStatVector(plugDir, spec);
+    const svAsync = await computeBundleStatVectorAsync(plugDir, spec);
+    assert.ok(svSync && svAsync);
+    assert.equal(svSync.statVector, svAsync.statVector);
+    assert.equal(svSync.cacheKey, svAsync.cacheKey);
+    assert.equal(svSync.statVector.includes('ignored-dir'), false);
+
+    // Sync stat-vector fails closed on invalid root
+    assert.equal(computeBundleStatVector(path.join(tmpDir, 'missing'), spec), null);
+    assert.equal(await computeBundleStatVectorAsync(path.join(tmpDir, 'missing'), spec), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-V600-58: host-admin trust-policy lock/mode guards, snapshot/stat-vector collision & EACCES fail-closed edges, and analyzer TypedArray/callback-cap bounds', async () => {
+  const {
+    snapshotRendererBundleInMemory,
+    computeBundleStatVector,
+    computeBundleStatVectorAsync,
+  } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+  const { acquireExclusiveLockDetailed, releaseExclusiveLock } = require('../../src/adapters/fs-lock-atomic');
+
+  const tmpDir = makeTempDir('extenra-v600-58-');
+  try {
+    // 1. host-admin-service: lock contention on approve/revoke + rendererMode mismatch + no-lock path
+    const addonsDir = path.join(tmpDir, 'addons');
+    const pluginsRoot = path.join(tmpDir, 'plugins');
+    const plugDir = path.join(pluginsRoot, 'com.ex.ha58');
+    const trustPolicyPath = path.join(tmpDir, 'trust-policy.json');
+    const lockPath = path.join(tmpDir, 'addons.lock');
+    fs.mkdirSync(addonsDir, { recursive: true });
+    fs.mkdirSync(path.join(plugDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(plugDir, 'src', 'index.js'), 'module.exports = { activate() {} };\n', 'utf8');
+    fs.writeFileSync(path.join(plugDir, 'hook.cjs'), 'module.exports = { onMainReady() {} };\n', 'utf8');
+    const mainOnlyManifest = {
+      schemaVersion: 4,
+      pluginId: 'com.ex.ha58',
+      displayName: 'HA58',
+      version: '1.0.0',
+      trustLevel: 'trusted',
+      capabilities: ['mainHook'],
+      compatibility: { minHostVersion: '6.0.0' },
+      entry: { mainHookScript: 'hook.cjs' },
+    };
+    fs.writeFileSync(path.join(addonsDir, 'com.ex.ha58.json'), JSON.stringify(mainOnlyManifest), 'utf8');
+
+    const svcWithLock = createHostAdminService({
+      addonsDir,
+      pluginsRootDir: pluginsRoot,
+      trustPolicyPath,
+      addonsLockPath: lockPath,
+      configJsonPath: path.join(tmpDir, 'config.json'),
+    });
+    // Expected renderer SHA when addon has rendererMode === 'none' -> ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH
+    const modeMismatch = await svcWithLock.approveAddonTrust('com.ex.ha58', {
+      expectedRendererBundleSha256: 'a'.repeat(64),
+    });
+    assert.equal(modeMismatch.ok, false);
+    assert.equal(modeMismatch.reason, 'ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH');
+
+    // Busy lock contention fails closed cleanly
+    const held = acquireExclusiveLockDetailed(lockPath, 60000);
+    assert.equal(held.ok, true);
+    try {
+      const busyRevoke = await svcWithLock.revokeAddonTrust('com.ex.ha58');
+      assert.equal(busyRevoke.ok, false);
+    } finally {
+      releaseExclusiveLock(lockPath, held.token);
+    }
+
+    // Service without addonsLockPath succeeds cleanly via direct serialized write
+    const svcNoLock = createHostAdminService({
+      addonsDir,
+      pluginsRootDir: pluginsRoot,
+      trustPolicyPath,
+      addonsLockPath: null,
+      configJsonPath: path.join(tmpDir, 'config.json'),
+    });
+    const okApprove = await svcNoLock.approveAddonTrust('com.ex.ha58');
+    assert.equal(okApprove.ok, true);
+    const okRevoke = await svcNoLock.revokeAddonTrust('com.ex.ha58');
+    assert.equal(okRevoke.ok, true);
+
+    // 2. snapshotRendererBundleInMemory: trailing dot/space segment rejection + mainHook non-ENOENT realpath failure
+    assert.throws(
+      () => snapshotRendererBundleInMemory(plugDir, { format: 'cjs', rootDir: 'src ', entryFile: 'index.js' }),
+      /ERR_BUNDLE_UNSAFE_PATH/
+    );
+    const origRealpathSync = fs.realpathSync;
+    fs.realpathSync = (p, ...rest) => {
+      if (String(p).endsWith('hook.cjs')) {
+        const e = new Error('EACCES');
+        e.code = 'EACCES';
+        throw e;
+      }
+      return origRealpathSync.call(fs, p, ...rest);
+    };
+    try {
+      assert.throws(
+        () =>
+          snapshotRendererBundleInMemory(
+            plugDir,
+            { format: 'cjs', rootDir: 'src', entryFile: 'index.js' },
+            { mainHookScript: 'hook.cjs' }
+          ),
+        /ERR_BUNDLE_SYMLINK_ESCAPE/
+      );
+    } finally {
+      fs.realpathSync = origRealpathSync;
+    }
+
+    // computeBundleStatVector / Async: lstat returning null fails closed (returns null)
+    const spec = { format: 'cjs', rootDir: 'src', entryFile: 'index.js' };
+    const origLstatSync = fs.lstatSync;
+    fs.lstatSync = (p, opts) => {
+      if (path.basename(String(p)) === 'index.js') {
+        const e = new Error('ENOENT');
+        e.code = 'ENOENT';
+        throw e;
+      }
+      return origLstatSync.call(fs, p, opts);
+    };
+    try {
+      assert.equal(computeBundleStatVector(plugDir, spec), null);
+    } finally {
+      fs.lstatSync = origLstatSync;
+    }
+
+    const origLstatAsync = fs.promises.lstat;
+    fs.promises.lstat = async (p, opts) => {
+      if (path.basename(String(p)) === 'index.js') {
+        const e = new Error('ENOENT');
+        e.code = 'ENOENT';
+        throw e;
+      }
+      return origLstatAsync.call(fs.promises, p, opts);
+    };
+    try {
+      assert.equal(await computeBundleStatVectorAsync(plugDir, spec), null);
+    } finally {
+      fs.promises.lstat = origLstatAsync;
+    }
+
+    // 3. js-sink-analyzer: Uint16Array.prototype.set.call + >20 deferred callback target overflow
+    const mkGraph = (files) => {
+      const map = new Map();
+      for (const [k, src] of Object.entries(files)) {
+        map.set(k, { buf: Buffer.from(src, 'utf8') });
+      }
+      return analyzeModuleGraph(map, 'index.js', { acorn });
+    };
+
+    const u16Call = mkGraph({
+      'index.js': `
+        const b = new Uint16Array(4);
+        Uint16Array.prototype.set.call(b, [101, 118, 97, 108]);
+        const k = new TextDecoder('utf-16le').decode(b);
+        globalThis[k]('1');
+      `,
+    });
+    assert.equal(u16Call.ok, false, 'Uint16Array.prototype.set.call must taint target buffer');
+
+    const manyFns = Array.from({ length: 40 }, (_, i) => `function f${i}() { return '${i === 39 ? 'eval' : `v${i}`}'; }`).join('\n');
+    const manyBranches = Array.from({ length: 40 }, (_, i) => `if (c === ${i}) fn = f${i};`).join('\n');
+    const fnUnionCap = mkGraph({
+      'index.js': `
+        ${manyFns}
+        let fn = f0;
+        ${manyBranches}
+        const k = fn();
+        globalThis[k]('1');
+      `,
+    });
+    assert.equal(fnUnionCap.ok, false, 'exceeding function-union call target cap must fail closed');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
