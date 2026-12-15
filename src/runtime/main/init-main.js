@@ -159,7 +159,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   const updateSurvivalHook = createUpdateSurvivalHook({
     updateSurvival: profile.updateSurvival || null,
     hostDataDir: settingsDataDir,
-    platform: deps.platform || process.platform,
+    platform: deps.platform,
     moduleApi: deps.moduleApi,
     spawnFn: deps.spawnFn,
     sleepSyncFn: deps.sleepSyncFn,

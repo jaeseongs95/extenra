@@ -2875,6 +2875,50 @@ test('TC-V600-36: verifyRemoteBundleAst blocks host-closure descriptors, registe
   `;
   assert.equal(verifyRemoteBundleAst(hostClosureSrc, { isHostBundle: true }).ok, false);
 
+  // 1b. Host bundle canonical 2nd IIFE argument capturing top-level outer binding or registerModules params (defineJs/defineJson)
+  const hostOuterLexicalSrc = `
+    const __leakedSecret = { token: 'secret' };
+    (function(__hostMods, __packedAddons) {
+      'use strict';
+      void __hostMods;
+      void __packedAddons;
+    })({}, Object.freeze([{
+      pluginMeta: { pluginId: "com.ex.outercap" },
+      entryKey: "index.js",
+      registerModules: function(defineJs, defineJson) {
+        'use strict';
+        defineJs("index.js", function(${REMOTE_PARAM_STR}) {
+          'use strict';
+          module.exports = function() { return __leakedSecret.token; };
+        });
+      }
+    }]));
+  `;
+  const outerLexRes = verifyRemoteBundleAst(hostOuterLexicalSrc, { isHostBundle: true });
+  assert.equal(outerLexRes.ok, false);
+  assert.ok(outerLexRes.violations.some((v) => v.includes('FORBIDDEN_OUTER_LEXICAL_CAPTURE')));
+
+  const hostDefineParamCaptureSrc = `
+    (function(__hostMods, __packedAddons) {
+      'use strict';
+      void __hostMods;
+      void __packedAddons;
+    })({}, Object.freeze([{
+      pluginMeta: { pluginId: "com.ex.defparamcap" },
+      entryKey: "index.js",
+      registerModules: function(defineJs, defineJson) {
+        'use strict';
+        defineJs("index.js", function(${REMOTE_PARAM_STR}) {
+          'use strict';
+          module.exports = function() { return [defineJs, defineJson]; };
+        });
+      }
+    }]));
+  `;
+  const defParamRes = verifyRemoteBundleAst(hostDefineParamCaptureSrc, { isHostBundle: true });
+  assert.equal(defParamRes.ok, false);
+  assert.ok(defParamRes.violations.some((v) => v.includes('FORBIDDEN_OUTER_LEXICAL_CAPTURE')));
+
   // 2. Non-host module capturing registerModules parameter defineJs / defineJson
   const captureDefineJsSrc = `
     (function(d) {
@@ -3605,6 +3649,369 @@ test('TC-V600-40: ag-addon dist swap AggregateError & --from-esm overlap, async 
     } finally {
       fs.promises.realpath = origRealpathAsync;
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-V600-41: js-sink-analyzer blocks string-replace callback $ literal/stateful vectors, __proto__ prototype chains, and non-linear regex unions across single-file and module-graph modes', () => {
+  const { scanUnsafeSinksAst } = agAddonCli;
+  const singleAndGraphCases = [
+    ['replace-$$', "const k = ({ '$$': 'eval', '$': 'safe' })['x'.replace('x', () => '$$')]; globalThis[k]('1');"],
+    ['replace-$&', "const k = ({ '$&': 'innerHTML', 'x': 'id' })['x'.replace('x', () => '$&')]; document.body[k] = '<img>';"],
+    ['replaceAll-$$', "const k = ({ '$$': 'eval', '$': 'safe' })['x'.replaceAll('x', () => '$$')]; globalThis[k]('1');"],
+    ['replace-$\'', `const k = ({ "$'z": 'eval', 'zz': 'safe' })['xz'.replace('x', () => "$'")]; globalThis[k]('1');`],
+    ['replace-$`', "const k = ({ 'a$`': 'eval', 'aa': 'safe' })['ax'.replace('x', () => '$`')]; globalThis[k]('1');"],
+    ['replace-call-$$', "const k = ({ '$$': 'eval', '$': 'safe' })[String.prototype.replace.call('x','x',()=>'$$')]; globalThis[k]('1');"],
+    ['replace-empty-pat', "const k = ({ '$$x': 'eval', '$x': 'safe' })['x'.replace('',()=>'$$')]; globalThis[k]('1');"],
+    ['replaceAll-stateful-counter', "let c = 0; const k = ({ 'ab': 'eval', 'aa': 'safe' })['xx'.replaceAll('x', () => (c++ === 0 ? 'a' : 'b'))]; globalThis[k]('1');"],
+    ['replaceAll-rest-offset', "const k = ({ 'ab': 'eval', 'aa': 'safe' })['xx'.replaceAll('x', (...a) => a[1] === 0 ? 'a' : 'b')]; globalThis[k]('1');"],
+    ['replaceAll-arguments-offset', "const k = ({ 'ab': 'eval', 'aa': 'safe' })['xx'.replaceAll('x', function() { return arguments[1] === 0 ? 'a' : 'b'; })]; globalThis[k]('1');"],
+    ['replaceAll-queue-shift', "const q = ['a', 'b']; const k = ({ 'ab': 'eval', 'aa': 'safe' })['xx'.replaceAll('x', () => q.shift())]; globalThis[k]('1');"],
+    ['proto-async-desc', 'const k = globalThis.unk; Object.getOwnPropertyDescriptor((async()=>{}).__proto__, k);'],
+    ['proto-async-computed', 'const k = globalThis.unk; ((async()=>{}).__proto__)[k];'],
+    ['proto-arrow-bracket', "const k = globalThis.unk; (()=>{})['__proto__'][k];"],
+    ['proto-reflect-desc', 'const k = globalThis.unk; Reflect.getOwnPropertyDescriptor((async()=>{}).__proto__, k);'],
+    ['proto-reflect-get', 'const k = globalThis.unk; Reflect.get((async()=>{}).__proto__, k);'],
+    ['proto-dom-body', 'const k = globalThis.unk; Object.getOwnPropertyDescriptor(document.body.__proto__, k);'],
+    ['proto-dom-chain2', 'const k = globalThis.unk; document.body.__proto__.__proto__[k];'],
+    ['proto-location-static-href', "Object.getOwnPropertyDescriptor(location.__proto__, 'href');"],
+    ['proto-location-dyn', 'const k = globalThis.unk; Object.getOwnPropertyDescriptor(location.__proto__, k);'],
+    ['proto-anchor-static-href', "Object.getOwnPropertyDescriptor(document.createElement('a').__proto__, 'href');"],
+    ['proto-document-dyn', 'const k = globalThis.unk; Object.getOwnPropertyDescriptor(document.__proto__, k);'],
+    ['proto-reflect-getter', "const k = globalThis.unk; Object.getOwnPropertyDescriptor(Reflect.get(async()=>{}, '__proto__'), k);"],
+    ['regex-union-replace', "const re = Math.random() > 2 ? /NOMATCH/ : /(a+)+$/; const k = ({ 'eval': 'eval', 'aaa': 'safe' })['aaa'.replace(re, 'eval')]; globalThis[k]('1');"],
+    ['regex-union-split', "const re = Math.random() > 2 ? /NOMATCH/ : /(a+)+$/; const parts = 'aaa'.split(re); const k = ({ '': 'eval', 'aaa': 'safe' })[parts[0]]; globalThis[k]('1');"],
+    ['regex-union-match', "const re = Math.random() > 2 ? /NOMATCH/ : /(a+)+$/; const m = 'aaa'.match(re); const k = ({ 'aaa': 'eval', 'none': 'safe' })[m ? m[0] : 'none']; globalThis[k]('1');"],
+    ['regex-union-exec', "const re = Math.random() > 2 ? /NOMATCH/ : /(a+)+$/; const m = re.exec('aaa'); const k = ({ 'aaa': 'eval', 'none': 'safe' })[m ? m[0] : 'none']; globalThis[k]('1');"],
+  ];
+
+  for (const [label, code] of singleAndGraphCases) {
+    const singleRes = scanUnsafeSinksAst(code);
+    assert.equal(singleRes.ok, false, `Single-file scan must block ${label}`);
+    assert.ok(singleRes.violations.length > 0, `Single-file violations non-empty for ${label}`);
+
+    const files = new Map([['index.js', { buf: Buffer.from(code, 'utf8'), sha256: '0'.repeat(64) }]]);
+    const graphRes = analyzeModuleGraph(files, 'index.js');
+    assert.equal(graphRes.ok, false, `Module-graph scan must block ${label}`);
+    assert.ok(graphRes.violations.length > 0, `Module-graph violations non-empty for ${label}`);
+  }
+
+  const crossModFiles = new Map([
+    ['helper.js', { buf: Buffer.from("module.exports = 'x'.replace('x', () => '$$');\n", 'utf8'), sha256: '1'.repeat(64) }],
+    ['index.js', { buf: Buffer.from("const s = require('./helper.js'); const k = ({ '$$': 'eval', '$': 'safe' })[s]; globalThis[k]('1');\n", 'utf8'), sha256: '2'.repeat(64) }],
+  ]);
+  const crossRes = analyzeModuleGraph(crossModFiles, 'index.js');
+  assert.equal(crossRes.ok, false, 'Cross-module string replace callback $$ must be blocked');
+
+  const benignRes = scanUnsafeSinksAst("const safeA = 'hello'.replace('h', () => 'H'); const safeB = 'aaa'.replace(/(a+)+$/, 'x'); void [safeA, safeB];");
+  assert.equal(benignRes.ok, true);
+  assert.deepEqual(benignRes.violations, []);
+});
+
+test('TC-V600-42: reconcileElectronHost honors real ctx.activeProfile detectOnly policy without hardcoded darwin branching and enforces single-profile process.platform boundary', () => {
+  const { resolveElectronPaths } = require('../../src/adapters/electron/electron-host-lifecycle-port');
+  const { reconcileElectronHost } = require('../../src/adapters/electron/update-reconciler');
+  const { createUpdateSurvivalHook } = require('../../src/runtime/main/update-survival-hook');
+  const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
+
+  const tmpDir = makeTempDir('extenra-v600-42-');
+  try {
+    const baseCtx = resolveElectronPaths(ANTIGRAVITY_HOST_PROFILE, {
+      appDir: path.join(tmpDir, 'app'),
+      hostDataDir: path.join(tmpDir, 'data'),
+    });
+    assert.ok(baseCtx.activeProfile, 'real ctx must expose activeProfile');
+    assert.equal(typeof baseCtx.activeProfile.updateSurvival.resolveDetectOnly, 'function');
+
+    const fakeDiag = {
+      asarExists: true,
+      updatedUnpatched: true,
+      status: 'UPDATED_UNPATCHED',
+      asarSha256: 'a'.repeat(64),
+      appVersion: '6.0.0',
+      rolledBackAt: null,
+    };
+
+    let installCalls1 = 0;
+    const detectOnlyCtx = {
+      ...baseCtx,
+      activeProfile: {
+        ...baseCtx.activeProfile,
+        updateSurvival: {
+          ...baseCtx.activeProfile.updateSurvival,
+          resolveDetectOnly: () => true,
+        },
+      },
+    };
+    const res1 = reconcileElectronHost(
+      detectOnlyCtx,
+      {
+        diagnoseHost: () => fakeDiag,
+        installHost: () => {
+          installCalls1 += 1;
+          return { ok: true, reason: 'INSTALLED' };
+        },
+      },
+      { hostVersion: '6.0.0' }
+    );
+    assert.equal(res1.action, 'SKIPPED');
+    assert.equal(res1.reason, 'MACOS_DETECT_ONLY');
+    assert.equal(installCalls1, 0);
+
+    let installCalls2 = 0;
+    const allowDarwinCtx = {
+      ...baseCtx,
+      activeProfile: {
+        ...baseCtx.activeProfile,
+        updateSurvival: {
+          ...baseCtx.activeProfile.updateSurvival,
+          resolveDetectOnly: () => false,
+        },
+      },
+    };
+    const res2 = reconcileElectronHost(
+      allowDarwinCtx,
+      {
+        diagnoseHost: () => fakeDiag,
+        installHost: () => {
+          installCalls2 += 1;
+          return { ok: true, reason: 'INSTALLED' };
+        },
+      },
+      { hostVersion: '6.0.0', platform: 'darwin' }
+    );
+    assert.equal(res2.action, 'REPATCHED');
+    assert.equal(installCalls2, 1);
+
+    let installCalls3 = 0;
+    const res3 = reconcileElectronHost(
+      baseCtx,
+      {
+        diagnoseHost: () => fakeDiag,
+        installHost: () => {
+          installCalls3 += 1;
+          return { ok: true, reason: 'INSTALLED' };
+        },
+      },
+      { hostVersion: '6.0.0', platform: 'darwin' }
+    );
+    assert.equal(res3.action, 'SKIPPED');
+    assert.equal(res3.reason, 'MACOS_DETECT_ONLY');
+    assert.equal(installCalls3, 0);
+
+    assert.equal(typeof ANTIGRAVITY_HOST_PROFILE.updateSurvival.isEnabledForPlatform, 'function');
+    const hookWin = createUpdateSurvivalHook({
+      updateSurvival: ANTIGRAVITY_HOST_PROFILE.updateSurvival,
+      hostDataDir: path.join(tmpDir, 'data'),
+      platform: 'win32',
+    });
+    assert.equal(hookWin.getStatus().enabledForPlatform, true);
+    const hookMac = createUpdateSurvivalHook({
+      updateSurvival: ANTIGRAVITY_HOST_PROFILE.updateSurvival,
+      hostDataDir: path.join(tmpDir, 'data'),
+      platform: 'darwin',
+    });
+    assert.equal(hookMac.getStatus().enabledForPlatform, false);
+
+    const srcRoot = path.resolve(__dirname, '..', '..', 'src');
+    const platformHits = [];
+    const walkJs = (dir) => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) walkJs(full);
+        else if (ent.name.endsWith('.js')) {
+          const text = fs.readFileSync(full, 'utf8');
+          if (text.includes('process.platform')) {
+            platformHits.push(path.relative(srcRoot, full).replace(/\\/g, '/'));
+          }
+        }
+      }
+    };
+    walkJs(srcRoot);
+    assert.deepEqual(platformHits, ['profiles/antigravity.js']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-V600-43: async Main runtime paths execute with zero fs.*Sync hits, storage-v3 handles null-proto throws safely, and host-admin preserves colon-suffixed diagnostics', async () => {
+  const zlib = require('node:zlib');
+  const crypto = require('node:crypto');
+  const { installAddonFromGitHub } = require('../../src/runtime/main/github-addon-installer');
+  const { createUpdateManager } = require('../../src/runtime/main/update-manager');
+  const { createDefaultTrustedSourcesPolicy } = require('../../src/runtime/main/trusted-asset-verifier');
+  const { createLoopbackPortAllocator } = require('../../src/runtime/main/loopback-port-allocator');
+  const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
+
+  const makeTarEntry = (name, contentBuf) => {
+    const header = Buffer.alloc(512, 0);
+    header.write(name, 0, Math.min(100, name.length), 'utf8');
+    header.write('0000644\0', 100, 8, 'utf8');
+    header.write('0000000\0', 108, 8, 'utf8');
+    header.write('0000000\0', 116, 8, 'utf8');
+    header.write(contentBuf.length.toString(8).padStart(11, '0') + '\0', 124, 12, 'utf8');
+    header.write(Math.floor(Date.now() / 1000).toString(8).padStart(11, '0') + '\0', 136, 12, 'utf8');
+    header.fill(0x20, 148, 156);
+    header.write('0', 156, 1, 'utf8');
+    header.write('ustar\0', 257, 6, 'utf8');
+    header.write('00', 263, 2, 'utf8');
+    let sum = 0;
+    for (let i = 0; i < 512; i += 1) sum += header[i];
+    header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'utf8');
+    const pad = (512 - (contentBuf.length % 512)) % 512;
+    return Buffer.concat([header, contentBuf, Buffer.alloc(pad, 0)]);
+  };
+
+  const makeAddonTarGz = (pluginId, version) => {
+    const manifest = {
+      schemaVersion: 4,
+      pluginId,
+      displayName: 'Zero Sync Addon',
+      version,
+      trustLevel: 'restricted',
+      capabilities: ['renderer'],
+      entry: { rendererBundle: { format: 'cjs', rootDir: 'dist', entryFile: 'index.js' } },
+      update: { github: 'trusted-owner/zerosync-repo' },
+    };
+    const tar = Buffer.concat([
+      makeTarEntry('pkg/addon-manifest.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8')),
+      makeTarEntry('pkg/dist/index.js', Buffer.from('module.exports = { activate() {} };\n', 'utf8')),
+      Buffer.alloc(1024, 0),
+    ]);
+    return zlib.gzipSync(tar);
+  };
+
+  const runWithZeroSyncSpy = async (label, fn) => {
+    const syncKeys = Object.keys(fs).filter((k) => k.endsWith('Sync') && typeof fs[k] === 'function');
+    const orig = Object.create(null);
+    const hits = [];
+    for (const k of syncKeys) {
+      orig[k] = fs[k];
+      fs[k] = function (...args) {
+        hits.push(k);
+        return orig[k].apply(this, args);
+      };
+    }
+    try {
+      const res = await fn();
+      assert.deepEqual(hits, [], `${label} must execute 0 fs.*Sync calls`);
+      return res;
+    } finally {
+      for (const k of syncKeys) fs[k] = orig[k];
+    }
+  };
+
+  const tmpDir = makeTempDir('extenra-v600-43-');
+  try {
+    const addonsDir = path.join(tmpDir, 'addons');
+    const pluginsRootDir = path.join(tmpDir, 'plugins');
+    const hostDataDir = path.join(tmpDir, 'data');
+    fs.mkdirSync(addonsDir, { recursive: true });
+    fs.mkdirSync(pluginsRootDir, { recursive: true });
+    fs.mkdirSync(hostDataDir, { recursive: true });
+
+    const policy = { ...createDefaultTrustedSourcesPolicy(), trustedOwners: ['trusted-owner'] };
+    const tgz1 = makeAddonTarGz('zerosync-addon', '1.0.0');
+    const sha1 = crypto.createHash('sha256').update(tgz1).digest('hex');
+    const tgz2 = makeAddonTarGz('zerosync-addon', '1.1.0');
+    const sha2 = crypto.createHash('sha256').update(tgz2).digest('hex');
+    let activeTgz = tgz1;
+    let activeSha = sha1;
+    let activeTag = 'v1.0.0';
+
+    const fetchJson = async () => ({
+      ok: true,
+      status: 200,
+      data: {
+        tag_name: activeTag,
+        draft: false,
+        prerelease: false,
+        html_url: `https://github.com/trusted-owner/zerosync-repo/releases/tag/${activeTag}`,
+        published_at: '2026-12-15T00:00:00Z',
+        assets: [
+          { name: `zerosync-repo-${activeTag}.tar.gz`, browser_download_url: `https://release-assets.githubusercontent.com/zerosync-repo-${activeTag}.tar.gz`, digest: `sha256:${activeSha}` },
+          { name: 'SHA256SUMS.txt', browser_download_url: 'https://release-assets.githubusercontent.com/SHA256SUMS.txt' },
+        ],
+      },
+    });
+    const fetchBuffer = async (url) => {
+      if (url.endsWith('SHA256SUMS.txt')) {
+        return { ok: true, status: 200, buffer: Buffer.from(`${activeSha}  zerosync-repo-${activeTag}.tar.gz\n`, 'utf8') };
+      }
+      return { ok: true, status: 200, buffer: activeTgz };
+    };
+
+    const instRes = await runWithZeroSyncSpy('installAddonFromGitHub', () =>
+      installAddonFromGitHub({
+        repoUrl: 'trusted-owner/zerosync-repo',
+        addonsDir,
+        pluginsRootDir,
+        profile: ANTIGRAVITY_HOST_PROFILE,
+        trustedSourcesPolicy: policy,
+        fetchJson,
+        fetchBuffer,
+      })
+    );
+    assert.equal(instRes.ok, true);
+
+    const um = createUpdateManager({
+      hostDataDir,
+      addonsDir,
+      pluginsRootDir,
+      profile: ANTIGRAVITY_HOST_PROFILE,
+      trustedSourcesPolicy: policy,
+      fetchJson,
+      fetchBuffer,
+      disableScheduler: true,
+    });
+    activeTgz = tgz2;
+    activeSha = sha2;
+    activeTag = 'v1.1.0';
+    const checkRes = await runWithZeroSyncSpy('checkPluginSelfUpdate', () => um.checkPluginSelfUpdate('zerosync-addon'));
+    assert.equal(checkRes.ok, true);
+    const applyRes = await runWithZeroSyncSpy('applyPluginUpdate', () => um.applyPluginUpdate('zerosync-addon'));
+    assert.equal(applyRes.ok, true);
+    await um.dispose();
+
+    const alloc = createLoopbackPortAllocator({ hostDataDir, pluginsRootDir });
+    const binding = { pluginId: 'zerosync-addon', allowLoopback: true, localLoopback: ['api'] };
+    const allocRes = await runWithZeroSyncSpy('allocateForPlugin', () => alloc.allocateForPlugin(binding, 'api'));
+    assert.equal(allocRes.ok, true);
+    const relRes = await runWithZeroSyncSpy('releaseForPlugin', () => alloc.releaseForPlugin(binding, 'api'));
+    assert.equal(relRes.ok, true);
+    const recRes = await runWithZeroSyncSpy('reconcileActiveAddons', () =>
+      alloc.reconcileActiveAddons([], { approved: {} }, { strictTrustPolicy: false })
+    );
+    assert.equal(recRes.ok, true);
+    await alloc.dispose();
+
+    const admin = createHostAdminService({
+      addonsDir,
+      pluginsRootDir,
+      hostDataDir,
+      profile: ANTIGRAVITY_HOST_PROFILE,
+      githubInstaller: async () => {
+        throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE:evil.js');
+      },
+    });
+    const adminErrRes = await admin.installAddonFromGitHub('trusted-owner/zerosync-repo');
+    assert.equal(adminErrRes.ok, false);
+    assert.equal(adminErrRes.reason, 'ERR_BUNDLE_SYMLINK_ESCAPE');
+
+    const storageErrors = [];
+    const st = createStorageV3(null, {
+      getHostBridge: () => ({
+        writePluginStorage: () => Promise.resolve({ ok: true }),
+        getStoragePersistenceMode: () => {
+          throw Object.create(null);
+        },
+      }),
+      onError: (scope, msg) => storageErrors.push([scope, msg]),
+    });
+    const plugStore = st.createPluginStorage('com.ex.nullthrow');
+    assert.equal(plugStore.getPersistenceMode(), 'host-file');
+    assert.ok(storageErrors.some(([sc, msg]) => sc === 'storage' && msg.includes('[unstringifiable_error]')));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

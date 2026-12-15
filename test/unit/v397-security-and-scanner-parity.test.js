@@ -34,9 +34,9 @@ function rmSafe(dirPath) {
 // ============================================================================
 test('TC-V397-01: loopback-port-allocator fails closed, preserves existing allocations, and compensates across all 4 stat/read paths', async () => {
   const root = makeTmpDir('extenra-v397-alloc-');
-  const origLstat = fs.lstatSync;
+  const origLstat = fs.promises.lstat;
   const origReadFile = fs.readFileSync;
-  const origOpen = fs.openSync;
+  const origOpen = fs.promises.open;
   let nextPort = 49200;
   const probePortFn = async (port) => ({ ok: true, port: port || (nextPort += 1) });
   let allocator = null;
@@ -53,22 +53,22 @@ test('TC-V397-01: loopback-port-allocator fails closed, preserves existing alloc
     const p1LeasePath = path.join(portLeasesDir, 'eacces-p1.json');
     const p2LeasePath = path.join(portLeasesDir, 'eacces-p2.json');
 
-    // (1a) First allocation when no prior port-allocations.json exists: lstatSync EACCES on lease file
+    // (1a) First allocation when no prior port-allocations.json exists: lstat EACCES on lease file
     //      must fail closed with ERR_PORT_LEASE_READ_FAILED:EACCES and remove the newly written allocations file
-    fs.lstatSync = (p, ...rest) => {
+    fs.promises.lstat = async (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p).toLowerCase() === p1LeasePath.toLowerCase()) {
         const err = new Error('EACCES simulated on initial lease stat');
         err.code = 'EACCES';
         throw err;
       }
-      return origLstat.call(fs, p, ...rest);
+      return origLstat.call(fs.promises, p, ...rest);
     };
     const initFail = await allocator.allocateForPlugin(binding1, 'api');
     assert.equal(initFail.ok, false, 'initial allocateForPlugin must fail closed on lease lstat EACCES');
     assert.equal(initFail.reason, 'ERR_PORT_LEASE_READ_FAILED:EACCES');
     assert.equal(allocator.getStatus().leaseCount, 0, 'in-memory lease must be rolled back');
     assert.equal(fs.existsSync(allocPath), false, 'newly created port-allocations.json must be unlinked on failure');
-    fs.lstatSync = origLstat;
+    fs.promises.lstat = origLstat;
 
     // Establish valid p1 allocation on disk
     const r1 = await allocator.allocateForPlugin(binding1, 'api');
@@ -79,62 +79,59 @@ test('TC-V397-01: loopback-port-allocator fails closed, preserves existing alloc
 
     // (1b) Pre-snapshot read EBUSY on existing port-allocations.json during p2 allocation
     //      must fail closed BEFORE writing and MUST NOT delete existing port-allocations.json
-    const failAllocEbusy = (origFn) => (p, ...rest) => {
+    fs.promises.open = async (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p).toLowerCase() === allocPath.toLowerCase()) {
         const err = new Error('EBUSY simulated on pre-snapshot read');
         err.code = 'EBUSY';
         throw err;
       }
-      return origFn.call(fs, p, ...rest);
+      return origOpen.call(fs.promises, p, ...rest);
     };
-    fs.openSync = failAllocEbusy(origOpen);
-    fs.readFileSync = failAllocEbusy(origReadFile);
     const r2Busy = await allocator.allocateForPlugin(binding2, 'api');
-    fs.openSync = origOpen;
-    fs.readFileSync = origReadFile;
+    fs.promises.open = origOpen;
     assert.equal(r2Busy.ok, false, 'allocateForPlugin must fail closed on pre-snapshot read EBUSY');
     assert.equal(r2Busy.reason, 'ERR_PORT_ALLOC_READ_FAILED:EBUSY');
     assert.equal(allocator.getStatus().leaseCount, 1, 'p1 lease must remain in memory');
     assert.equal(fs.existsSync(allocPath), true, 'existing port-allocations.json must NOT be deleted');
     assert.equal(origReadFile.call(fs, allocPath, 'utf8'), savedAllocRaw, 'existing port-allocations.json content must be intact');
 
-    // (1c) lstatSync EACCES on p2 lease file in readExistingRegularUtf8 while p1 exists
+    // (1c) lstat EACCES on p2 lease file in readExistingRegularUtf8Async while p1 exists
     //      must restore p1 port-allocations.json and roll back p2 in memory
-    fs.lstatSync = (p, ...rest) => {
+    fs.promises.lstat = async (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p).toLowerCase() === p2LeasePath.toLowerCase()) {
         const err = new Error('EACCES simulated on p2 lease stat');
         err.code = 'EACCES';
         throw err;
       }
-      return origLstat.call(fs, p, ...rest);
+      return origLstat.call(fs.promises, p, ...rest);
     };
     const r2Stat = await allocator.allocateForPlugin(binding2, 'api');
-    fs.lstatSync = origLstat;
+    fs.promises.lstat = origLstat;
     assert.equal(r2Stat.ok, false);
     assert.equal(r2Stat.reason, 'ERR_PORT_LEASE_READ_FAILED:EACCES');
     assert.equal(allocator.getStatus().leaseCount, 1);
     assert.equal(origReadFile.call(fs, allocPath, 'utf8'), savedAllocRaw);
     assert.equal(fs.existsSync(p2LeasePath), false);
 
-    // (2) removeStaleLeaseFiles: lstatSync EACCES on port-leases dir during stale-file sweep
+    // (2) removeStaleLeaseFilesAsync: lstat EACCES on port-leases dir during stale-file sweep
     //     must fail closed, restore port-allocations.json, keep p1 lease file & in-memory lease intact (REG/REG)
     let portLeasesStatCalls = 0;
-    fs.lstatSync = (p, ...rest) => {
+    fs.promises.lstat = async (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p).toLowerCase() === portLeasesDir.toLowerCase()) {
         portLeasesStatCalls += 1;
-        // 1st call is inside persistSnapshot pre-check; 2nd call is inside removeStaleLeaseFiles
+        // 1st call is inside persistSnapshotAsync pre-check; 2nd call is inside removeStaleLeaseFilesAsync
         if (portLeasesStatCalls >= 2) {
-          const err = new Error('EACCES simulated in removeStaleLeaseFiles');
+          const err = new Error('EACCES simulated in removeStaleLeaseFilesAsync');
           err.code = 'EACCES';
           throw err;
         }
       }
-      return origLstat.call(fs, p, ...rest);
+      return origLstat.call(fs.promises, p, ...rest);
     };
     const relAll = await allocator.releaseAllForPlugin('eacces-p1');
-    fs.lstatSync = origLstat;
-    assert.ok(portLeasesStatCalls >= 2, 'test must exercise removeStaleLeaseFiles lstatSync path');
-    assert.equal(relAll.ok, false, 'removeStaleLeaseFiles EACCES must fail closed');
+    fs.promises.lstat = origLstat;
+    assert.ok(portLeasesStatCalls >= 2, 'test must exercise removeStaleLeaseFilesAsync lstat path');
+    assert.equal(relAll.ok, false, 'removeStaleLeaseFilesAsync EACCES must fail closed');
     assert.equal(relAll.reason, 'ERR_PORT_LEASE_REMOVE_FAILED:EACCES');
     assert.equal(allocator.getStatus().leaseCount, 1, 'in-memory lease must roll back on stale lease purge failure');
     assert.equal(
@@ -150,21 +147,21 @@ test('TC-V397-01: loopback-port-allocator fails closed, preserves existing alloc
     assert.equal(allocator.getStatus().leaseCount, 0);
     assert.equal(fs.existsSync(p1LeasePath), false);
 
-    // (3) isTrustedAddonEligible: ancestor lstatSync EACCES on trusted mainHook pluginDir
+    // (3) isTrustedAddonEligibleAsync: ancestor lstat EACCES on trusted mainHook pluginDir
     //     must fail closed (addon denied, no unhandled exception from reconcileActiveAddons)
     const pluginDir = path.join(root, 'plugins', 'mh-eacces');
     const hookFile = path.join(pluginDir, 'hook.js');
     fs.mkdirSync(pluginDir, { recursive: true });
     fs.writeFileSync(hookFile, 'module.exports = {};\n', 'utf8');
     let ancestorChecked = false;
-    fs.lstatSync = (p, ...rest) => {
+    fs.promises.lstat = async (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p).toLowerCase() === path.join(root, 'plugins').toLowerCase()) {
         ancestorChecked = true;
         const err = new Error('EACCES simulated on pluginDir ancestor');
         err.code = 'EACCES';
         throw err;
       }
-      return origLstat.call(fs, p, ...rest);
+      return origLstat.call(fs.promises, p, ...rest);
     };
     const eligRec = await allocator.reconcileActiveAddons(
       [
@@ -182,7 +179,7 @@ test('TC-V397-01: loopback-port-allocator fails closed, preserves existing alloc
       { approved: { 'mh-eacces': { trustLevel: 'trusted', mainHookBundleSha256: 'a'.repeat(64) } } },
       { strictTrustPolicy: true }
     );
-    fs.lstatSync = origLstat;
+    fs.promises.lstat = origLstat;
     assert.equal(ancestorChecked, true, 'test must exercise isTrustedAddonEligible ancestor check');
     assert.equal(eligRec.ok, true);
     assert.equal(eligRec.leaseCount, 0, 'trusted addon whose ancestor lstat fails EACCES must fail closed');
@@ -216,9 +213,8 @@ test('TC-V397-01: loopback-port-allocator fails closed, preserves existing alloc
     assert.equal(allocator.getStatus().leaseCount, 0);
     assert.equal(fs.lstatSync(allocPath).isDirectory(), true);
   } finally {
-    fs.lstatSync = origLstat;
-    fs.openSync = origOpen;
-    fs.readFileSync = origReadFile;
+    fs.promises.lstat = origLstat;
+    fs.promises.open = origOpen;
     if (allocator) await allocator.dispose();
     rmSafe(root);
   }

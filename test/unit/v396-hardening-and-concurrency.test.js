@@ -95,14 +95,14 @@ test('TC-V396-01: writeAtomicUtf8FileSafe and loopback-port-allocator return fai
       probePortFn: async (port) => ({ ok: true, port: port || 49152 }),
     });
 
-    const origMkdirSync = fs.mkdirSync;
-    fs.mkdirSync = (targetPath, opts) => {
+    const origMkdirAsync = fs.promises.mkdir;
+    fs.promises.mkdir = async (targetPath, opts) => {
       if (path.resolve(String(targetPath)) === path.resolve(portLeasesDir)) {
         const err = new Error('EACCES: permission denied');
         err.code = 'EACCES';
         throw err;
       }
-      return origMkdirSync.call(fs, targetPath, opts);
+      return origMkdirAsync.call(fs.promises, targetPath, opts);
     };
     let allocRes;
     try {
@@ -117,7 +117,7 @@ test('TC-V396-01: writeAtomicUtf8FileSafe and loopback-port-allocator return fai
         'api'
       );
     } finally {
-      fs.mkdirSync = origMkdirSync;
+      fs.promises.mkdir = origMkdirAsync;
     }
 
     assert.equal(allocRes.ok, false);
@@ -126,15 +126,15 @@ test('TC-V396-01: writeAtomicUtf8FileSafe and loopback-port-allocator return fai
     assert.equal(fs.existsSync(allocFile), false, 'compensating rollback must remove port-allocations.json on failure');
     assert.equal(allocator.getStatus().leaseCount, 0, 'in-memory leasesByKey must roll back on persistence exception');
 
-    // 3. persistSnapshot catches lstatSync errors inside portLeasesDir check as well
-    const origLstatSync = fs.lstatSync;
-    fs.lstatSync = (targetPath) => {
+    // 3. persistSnapshotAsync catches lstat errors inside portLeasesDir check as well
+    const origLstatAsync = fs.promises.lstat;
+    fs.promises.lstat = async (targetPath, ...rest) => {
       if (path.resolve(String(targetPath)) === path.resolve(portLeasesDir)) {
         const err = new Error('EACCES: stat blocked');
         err.code = 'EACCES';
         throw err;
       }
-      return origLstatSync.call(fs, targetPath);
+      return origLstatAsync.call(fs.promises, targetPath, ...rest);
     };
     let statFailRes;
     try {
@@ -149,7 +149,7 @@ test('TC-V396-01: writeAtomicUtf8FileSafe and loopback-port-allocator return fai
         'api'
       );
     } finally {
-      fs.lstatSync = origLstatSync;
+      fs.promises.lstat = origLstatAsync;
     }
     assert.equal(statFailRes.ok, false);
     assert.equal(statFailRes.reason, 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK');
@@ -578,6 +578,7 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
           waitTimeoutMs: 500,
         },
         hostDataDir,
+        platform: process.platform,
         moduleApi: fakeModuleApi,
         spawnFn(_bin, args) {
           const ackIdx = args.indexOf('--ack-file');
@@ -631,6 +632,7 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
             waitTimeoutMs: 500,
           },
           hostDataDir,
+          platform: process.platform,
           moduleApi: symModApi,
           spawnFn(_bin, args) {
             symAckPath = args[args.indexOf('--ack-file') + 1];
@@ -671,6 +673,7 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
           waitTimeoutMs: 500,
         },
         hostDataDir,
+        platform: process.platform,
         moduleApi: modApi2,
         spawnFn(_bin, args) {
           ackPathSeen = args[args.indexOf('--ack-file') + 1];

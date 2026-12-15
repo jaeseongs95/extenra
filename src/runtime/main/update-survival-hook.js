@@ -233,7 +233,7 @@ function matchesUpdaterCacheKey(cacheKey, updaterModule) {
 function createUpdateSurvivalHook({
   updateSurvival = null,
   hostDataDir = null,
-  platform = process.platform,
+  platform = undefined,
   moduleApi = Module,
   spawnFn = spawn,
   sleepSyncFn = sleepSyncBounded,
@@ -433,9 +433,17 @@ function createUpdateSurvivalHook({
     }
   }
 
+  function isEnabledForCurrentPlatform() {
+    if (!config) return false;
+    if (typeof config.isEnabledForPlatform === 'function') {
+      return Boolean(platform === undefined ? config.isEnabledForPlatform() : config.isEnabledForPlatform(platform));
+    }
+    return typeof platform === 'string' && config.platforms.includes(platform);
+  }
+
   function install() {
     if (installed) return true;
-    if (!config || !config.platforms.includes(platform)) {
+    if (!isEnabledForCurrentPlatform()) {
       return false;
     }
     if (!moduleApi || typeof moduleApi._load !== 'function') {
@@ -496,8 +504,8 @@ function createUpdateSurvivalHook({
     return {
       configured: Boolean(config),
       installed,
-      platform,
-      enabledForPlatform: Boolean(config && config.platforms.includes(platform)),
+      platform: typeof platform === 'string' ? platform : null,
+      enabledForPlatform: isEnabledForCurrentPlatform(),
       updaterModule: config ? config.updaterModule : null,
       method: config ? config.method : null,
       ackTimeoutMs: config ? config.ackTimeoutMs : null,

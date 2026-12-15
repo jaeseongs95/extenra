@@ -6,7 +6,7 @@
  * Launches real Chromium via the already-installed `electron` devDependency
  * (`nodeIntegration: false`, `contextIsolation: true`) against two local HTTP origins:
  *   1. Allowed mock Remote Web origin (`http://127.0.0.1:<allowedPort>/workspace`):
- *      - Packs two compliant `AddonManifest.v3` (`antigravity-desktop`) plugins via `buildDistRemote`.
+ *      - Packs two compliant `AddonManifest.v4` (`antigravity-desktop`) plugins via `buildDistRemote`.
  *      - Verifies Option B2 ShadowRoot mounting, CSS isolation (`document.body` stays white),
  *        `addonHost.hostProfileId === 'antigravity-remote-web'`, Settings Tab registration,
  *        Shadow-DOM Remote Host Drawer open + keyboard Escape close,

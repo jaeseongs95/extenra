@@ -36,6 +36,7 @@ const {
 } = require('../fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
 const { ASAR_STATUSES, RECONCILE_ACTIONS } = require('./asar-enums');
+const { ANTIGRAVITY_HOST_PROFILE } = require('../../profiles/antigravity');
 
 const MAX_RECONCILE_STATE_BYTES = 256 * 1024;
 
@@ -293,14 +294,15 @@ function reconcileElectronHost(
   const statePath = resolveReconcileStatePath(ctx && ctx.paths);
   const state = readReconcileState(statePath);
   const diag = lifecyclePort.diagnoseHost(ctx);
-  const resolveDetectOnlyFn = ctx?.profile?.updateSurvival?.resolveDetectOnly;
+  const resolveDetectOnlyFn =
+    ctx?.activeProfile?.updateSurvival?.resolveDetectOnly ||
+    ctx?.profile?.updateSurvival?.resolveDetectOnly ||
+    ANTIGRAVITY_HOST_PROFILE.updateSurvival.resolveDetectOnly;
   let effectiveDetectOnly = false;
   if (typeof detectOnly === 'boolean') {
     effectiveDetectOnly = detectOnly;
   } else if (typeof resolveDetectOnlyFn === 'function') {
     effectiveDetectOnly = Boolean(platform === undefined ? resolveDetectOnlyFn() : resolveDetectOnlyFn(platform));
-  } else if (typeof platform === 'string') {
-    effectiveDetectOnly = platform === 'darwin';
   }
   const elig = evaluateReconcileEligibility({
     diag,
@@ -617,7 +619,7 @@ async function runDetachedHandoffReconcile(
     relaunch = false,
     waitTimeoutMs = DEFAULT_WAIT_TIMEOUT_MS,
     pollIntervalMs = 200,
-    platform = process.platform,
+    platform = undefined,
     forceMacAutoRepatch = false,
     isPidAliveFn = isPidAlive,
     sleepFn = sleepMs,
@@ -813,7 +815,7 @@ function launchHostWithReconcile(
   lifecyclePort,
   {
     hostVersion,
-    platform = process.platform,
+    platform = undefined,
     forceMacAutoRepatch = false,
     spawnFn = spawn,
   } = {}

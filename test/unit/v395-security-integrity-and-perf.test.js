@@ -1115,18 +1115,18 @@ test('TC-V395-08: loopback-port-allocator handles OS write errors in reconcileAc
       },
     ];
 
-    // 1. Single-batch persist: count renameSync calls finalizing port-allocations.json during 3-target reconcile
-    const origRenameCountSync = fs.renameSync;
+    // 1. Single-batch persist: count fs.promises.rename calls finalizing port-allocations.json during 3-target reconcile
+    const origRenameAsync = fs.promises.rename;
     let allocWriteCount = 0;
-    fs.renameSync = function spyRename(src, dst) {
+    fs.promises.rename = async function spyRename(src, dst) {
       if (String(dst).endsWith('port-allocations.json')) allocWriteCount += 1;
-      return origRenameCountSync.call(this, src, dst);
+      return origRenameAsync.call(this, src, dst);
     };
     let recOk;
     try {
       recOk = await allocator.reconcileActiveAddons(addons, { schemaVersion: 1, approved: {} }, { strictTrustPolicy: false });
     } finally {
-      fs.renameSync = origRenameCountSync;
+      fs.promises.rename = origRenameAsync;
     }
     assert.equal(recOk.ok, true);
     assert.equal(recOk.leaseCount, 3);
@@ -1140,14 +1140,14 @@ test('TC-V395-08: loopback-port-allocator handles OS write errors in reconcileAc
     fs.writeFileSync(path.join(pluginsDir, 'plug-z', 'index.js'), '/* z */\n', 'utf8');
     fs.mkdirSync(path.join(pluginsDir, 'plug-c'), { recursive: true });
     fs.writeFileSync(path.join(pluginsDir, 'plug-c', 'index.js'), '/* c */\n', 'utf8');
-    const origRenameSync = fs.renameSync;
-    fs.renameSync = function failLeaseRename(src, dst) {
+    const origFailRenameAsync = fs.promises.rename;
+    fs.promises.rename = async function failLeaseRename(src, dst) {
       if (String(dst).includes('plug-z.json')) {
         const err = new Error('EACCES: permission denied');
         err.code = 'EACCES';
         throw err;
       }
-      return origRenameSync.call(this, src, dst);
+      return origFailRenameAsync.call(this, src, dst);
     };
     let recFail;
     try {
@@ -1185,7 +1185,7 @@ test('TC-V395-08: loopback-port-allocator handles OS write errors in reconcileAc
         { strictTrustPolicy: false }
       );
     } finally {
-      fs.renameSync = origRenameSync;
+      fs.promises.rename = origFailRenameAsync;
     }
 
     assert.equal(recFail.ok, false);

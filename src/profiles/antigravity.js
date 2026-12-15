@@ -358,6 +358,7 @@ const ANTIGRAVITY_HOST_PROFILE = Object.freeze({
     method: 'quitAndInstall',
     platforms: Object.freeze(['win32']),
     resolveDetectOnly: (platform = process.platform) => platform === 'darwin',
+    isEnabledForPlatform: (platform = process.platform) => platform === 'win32',
     ackTimeoutMs: 250,
     waitTimeoutMs: 45000,
   }),

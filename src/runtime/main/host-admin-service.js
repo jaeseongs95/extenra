@@ -2461,6 +2461,10 @@ function createHostAdminService({
     const installerFn = typeof githubInstaller === 'function' ? githubInstaller : defaultInstallAddonFromGitHub;
     githubInstallInFlight = (async () => {
       try {
+        const existingSourcesRes =
+          typeof activeUpdateManager.getPluginSourcesAsync === 'function'
+            ? await activeUpdateManager.getPluginSourcesAsync()
+            : activeUpdateManager.getPluginSources();
         const res = await installerFn({
           repoUrl,
           ref: opts && typeof opts.ref === 'string' ? opts.ref : null,
@@ -2469,7 +2473,7 @@ function createHostAdminService({
           profile,
           hostVersion,
           trustedSourcesPath: effectiveTrustedSourcesPath,
-          existingPluginSources: activeUpdateManager.getPluginSources().plugins,
+          existingPluginSources: existingSourcesRes ? existingSourcesRes.plugins : {},
           fsPort,
           httpsModule,
           lookupFn,
@@ -2477,15 +2481,19 @@ function createHostAdminService({
           recordDiag,
         });
         if (res && res.ok) {
-          activeUpdateManager.recordPluginSource(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED });
+          if (typeof activeUpdateManager.recordPluginSourceAsync === 'function') {
+            await activeUpdateManager.recordPluginSourceAsync(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED });
+          } else {
+            activeUpdateManager.recordPluginSource(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED });
+          }
           if (res.trustLevel !== TRUST_LEVELS.TRUSTED) {
             await notifyPolicyOrAddonsChanged();
           }
         }
         return { ...(res || { ok: false, reason: 'ERR_GITHUB_INSTALL_FAILED' }), state: await getStateAsync() };
       } catch (err) {
-        const rawMsg = err && typeof err.message === 'string' ? err.message : '';
-        const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_GITHUB_INSTALL_FAILED';
+        const extractedCode = extractSnapshotErrorReason(err, '');
+        const reason = extractedCode && isStrictDiagnosticCode(extractedCode) ? extractedCode : 'ERR_GITHUB_INSTALL_FAILED';
         return {
           ok: false,
           reason,

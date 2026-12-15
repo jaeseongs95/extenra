@@ -41,14 +41,19 @@ const {
   BOUNDED_READ_FAILURE_KINDS,
   DIAGNOSTIC_LOG_LEVELS,
 } = require('../../core/domain-enums');
-const { readVerifiedRendererBundle, snapshotPluginBundleInMemory } = require('./trust-verifier');
+const {
+  readVerifiedRendererBundleAsync,
+  snapshotPluginBundleInMemoryAsync,
+} = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
   lstatSafeNoFollowAsync,
-  readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
   hasUnsafeAncestorDirectory,
+  hasUnsafeAncestorDirectoryAsync,
   writeAtomicUtf8FileSafe,
+  writeAtomicUtf8FileSafeAsync,
 } = require('./fs-safety');
 
 const MAX_EPHEMERAL_PROBE_ATTEMPTS = 16;
@@ -254,67 +259,7 @@ function createLoopbackPortAllocator({
     return `ERR_PORT_LEASE_REMOVE_FAILED${code}`;
   }
 
-  function restoreRemovedLeaseSnapshots(removedSnapshots, atomicOpts) {
-    for (let i = removedSnapshots.length - 1; i >= 0; i -= 1) {
-      const entry = removedSnapshots[i];
-      restorePersistedFileBestEffort(entry.filePath, entry.prevSnap, atomicOpts);
-    }
-  }
-
-  function readStaleLeaseDirEntries() {
-    try {
-      if (isUnsafePlatformPath(portLeasesDir) || hasUnsafeAncestorDirectory(portLeasesDir)) {
-        return { ok: false, names: null, reason: 'ERR_PORT_LEASE_REMOVE_NON_REGULAR_OR_SYMLINK' };
-      }
-      const dirStat = lstatSafeNoFollow(portLeasesDir);
-      if (!dirStat) return { ok: true, names: [], reason: null };
-      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-        return { ok: false, names: null, reason: 'ERR_PORT_LEASE_REMOVE_NON_REGULAR_OR_SYMLINK' };
-      }
-      return { ok: true, names: fs.readdirSync(portLeasesDir), reason: null };
-    } catch (err) {
-      return { ok: false, names: null, reason: formatLeaseRemoveError(err) };
-    }
-  }
-
-  function unlinkSingleStaleLeaseFile(filePath, removedSnapshots) {
-    const prevSnap = readExistingRegularUtf8(filePath, 'ERR_PORT_LEASE_REMOVE');
-    if (!prevSnap || !prevSnap.ok) {
-      return { ok: false, reason: (prevSnap && prevSnap.reason) || 'ERR_PORT_LEASE_REMOVE_FAILED' };
-    }
-    if (!prevSnap.exists) return { ok: true, reason: null };
-    try {
-      fs.unlinkSync(filePath);
-      removedSnapshots.push({ filePath, prevSnap });
-      return { ok: true, reason: null };
-    } catch (unlinkErr) {
-      if (unlinkErr && unlinkErr.code === 'ENOENT') return { ok: true, reason: null };
-      return { ok: false, reason: formatLeaseRemoveError(unlinkErr) };
-    }
-  }
-
-  function removeStaleLeaseFiles(activePluginsSet, atomicOpts) {
-    if (!portLeasesDir) return { ok: true, reason: null };
-    const dirRes = readStaleLeaseDirEntries();
-    if (!dirRes.ok) return { ok: false, reason: dirRes.reason };
-    const removedSnapshots = [];
-    for (let i = 0; i < dirRes.names.length; i += 1) {
-      const name = dirRes.names[i];
-      if (!name.endsWith('.json') || activePluginsSet.has(name.slice(0, -5))) continue;
-      const unlinkRes = unlinkSingleStaleLeaseFile(path.join(portLeasesDir, name), removedSnapshots);
-      if (!unlinkRes.ok) {
-        restoreRemovedLeaseSnapshots(removedSnapshots, atomicOpts);
-        return { ok: false, reason: unlinkRes.reason };
-      }
-    }
-    return { ok: true, reason: null };
-  }
-
-  function readExistingRegularUtf8(filePath, errPrefix = 'ERR_PORT_ALLOC') {
-    const readRes = readFileBoundedNoFollowSync(filePath, {
-      maxBytes: 1024 * 1024,
-      encoding: 'utf8',
-    });
+  function classifyBoundedReadResult(readRes, errPrefix) {
     if (readRes.ok) {
       return { ok: true, exists: true, raw: readRes.text, reason: null };
     }
@@ -335,51 +280,89 @@ function createLoopbackPortAllocator({
     return { ok: false, exists: null, raw: null, reason: detail };
   }
 
-  function restorePersistedFileBestEffort(filePath, prevSnap, atomicOpts) {
+  async function readExistingRegularUtf8Async(filePath, errPrefix = 'ERR_PORT_ALLOC') {
+    const readRes = await readFileBoundedNoFollowAsync(filePath, {
+      maxBytes: 1024 * 1024,
+      encoding: 'utf8',
+    });
+    return classifyBoundedReadResult(readRes, errPrefix);
+  }
+
+  async function restorePersistedFileBestEffortAsync(filePath, prevSnap, atomicOpts) {
     try {
       if (!prevSnap || prevSnap.ok !== true) return;
-      if (isUnsafePlatformPath(filePath) || hasUnsafeAncestorDirectory(filePath)) return;
+      if (isUnsafePlatformPath(filePath) || (await hasUnsafeAncestorDirectoryAsync(filePath))) return;
       if (prevSnap.exists === true && typeof prevSnap.raw === 'string') {
-        writeAtomicUtf8FileSafe(filePath, prevSnap.raw, atomicOpts);
+        await writeAtomicUtf8FileSafeAsync(filePath, prevSnap.raw, atomicOpts);
       } else if (prevSnap.exists === false) {
-        const curStat = lstatSafeNoFollow(filePath);
+        const curStat = await lstatSafeNoFollowAsync(filePath);
         if (curStat && !curStat.isSymbolicLink() && curStat.isFile()) {
-          fs.unlinkSync(filePath);
+          await fs.promises.unlink(filePath);
         }
       }
     } catch (_rollbackErr) {}
   }
 
-  function persistSnapshot({ clearAll = false, skipIfDirMissing = false } = {}) {
-    if (!cleanHostDataDir || !allocationsFilePath || !portLeasesDir) return { ok: true, reason: null };
-    try {
-      if (skipIfDirMissing) {
-        if (isUnsafePlatformPath(cleanHostDataDir) || hasUnsafeAncestorDirectory(cleanHostDataDir)) {
-          return { ok: false, reason: 'ERR_PORT_ALLOC_NON_REGULAR_OR_SYMLINK' };
-        }
-        const hostDirStat = lstatSafeNoFollow(cleanHostDataDir);
-        if (!hostDirStat || hostDirStat.isSymbolicLink() || !hostDirStat.isDirectory()) {
-          return { ok: true, reason: null };
-        }
-      }
-      if (isUnsafePlatformPath(allocationsFilePath) || hasUnsafeAncestorDirectory(allocationsFilePath)) {
-        return { ok: false, reason: 'ERR_PORT_ALLOC_NON_REGULAR_OR_SYMLINK' };
-      }
-      if (isUnsafePlatformPath(portLeasesDir) || hasUnsafeAncestorDirectory(portLeasesDir)) {
-        return { ok: false, reason: 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK' };
-      }
-      const leasesDirStat = lstatSafeNoFollow(portLeasesDir);
-      if (leasesDirStat && (leasesDirStat.isSymbolicLink() || !leasesDirStat.isDirectory())) {
-        return { ok: false, reason: 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK' };
-      }
-    } catch (_dirStatErr) {
-      return { ok: false, reason: 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK' };
+  async function restoreRemovedLeaseSnapshotsAsync(removedSnapshots, atomicOpts) {
+    for (let i = removedSnapshots.length - 1; i >= 0; i -= 1) {
+      const entry = removedSnapshots[i];
+      await restorePersistedFileBestEffortAsync(entry.filePath, entry.prevSnap, atomicOpts);
     }
+  }
 
+  async function readStaleLeaseDirEntriesAsync() {
+    try {
+      if (isUnsafePlatformPath(portLeasesDir) || (await hasUnsafeAncestorDirectoryAsync(portLeasesDir))) {
+        return { ok: false, names: null, reason: 'ERR_PORT_LEASE_REMOVE_NON_REGULAR_OR_SYMLINK' };
+      }
+      const dirStat = await lstatSafeNoFollowAsync(portLeasesDir);
+      if (!dirStat) return { ok: true, names: [], reason: null };
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+        return { ok: false, names: null, reason: 'ERR_PORT_LEASE_REMOVE_NON_REGULAR_OR_SYMLINK' };
+      }
+      return { ok: true, names: await fs.promises.readdir(portLeasesDir), reason: null };
+    } catch (err) {
+      return { ok: false, names: null, reason: formatLeaseRemoveError(err) };
+    }
+  }
+
+  async function unlinkSingleStaleLeaseFileAsync(filePath, removedSnapshots) {
+    const prevSnap = await readExistingRegularUtf8Async(filePath, 'ERR_PORT_LEASE_REMOVE');
+    if (!prevSnap || !prevSnap.ok) {
+      return { ok: false, reason: (prevSnap && prevSnap.reason) || 'ERR_PORT_LEASE_REMOVE_FAILED' };
+    }
+    if (!prevSnap.exists) return { ok: true, reason: null };
+    try {
+      await fs.promises.unlink(filePath);
+      removedSnapshots.push({ filePath, prevSnap });
+      return { ok: true, reason: null };
+    } catch (unlinkErr) {
+      if (unlinkErr && unlinkErr.code === 'ENOENT') return { ok: true, reason: null };
+      return { ok: false, reason: formatLeaseRemoveError(unlinkErr) };
+    }
+  }
+
+  async function removeStaleLeaseFilesAsync(activePluginsSet, atomicOpts) {
+    if (!portLeasesDir) return { ok: true, reason: null };
+    const dirRes = await readStaleLeaseDirEntriesAsync();
+    if (!dirRes.ok) return { ok: false, reason: dirRes.reason };
+    const removedSnapshots = [];
+    for (let i = 0; i < dirRes.names.length; i += 1) {
+      const name = dirRes.names[i];
+      if (!name.endsWith('.json') || activePluginsSet.has(name.slice(0, -5))) continue;
+      const unlinkRes = await unlinkSingleStaleLeaseFileAsync(path.join(portLeasesDir, name), removedSnapshots);
+      if (!unlinkRes.ok) {
+        await restoreRemovedLeaseSnapshotsAsync(removedSnapshots, atomicOpts);
+        return { ok: false, reason: unlinkRes.reason };
+      }
+    }
+    return { ok: true, reason: null };
+  }
+
+  function buildSnapshotPayloads(clearAll) {
     const updatedAt = new Date(nowFn()).toISOString();
     const publicAllocations = Object.create(null);
     const pluginBuckets = new Map();
-
     if (!clearAll) {
       const sortedEntries = Array.from(leasesByKey.values()).sort((a, b) => {
         if (a.pluginId !== b.pluginId) return a.pluginId < b.pluginId ? -1 : 1;
@@ -417,87 +400,102 @@ function createLoopbackPortAllocator({
         };
       }
     }
-
-    const allocWriteOpts = {
-      maxBytes: 256 * 1024,
-      tmpPrefix: 'port-alloc',
-      errPrefix: 'ERR_PORT_ALLOC',
-      chmodAfterRename: true,
+    return {
+      updatedAt,
+      pluginBuckets,
+      publicJson: JSON.stringify({ schemaVersion: 1, hostPid, hostInstanceId, updatedAt, allocations: publicAllocations }, null, 2) + '\n',
+      allocWriteOpts: { maxBytes: 256 * 1024, tmpPrefix: 'port-alloc', errPrefix: 'ERR_PORT_ALLOC', chmodAfterRename: true },
+      leaseWriteOpts: { maxBytes: 64 * 1024, dirMode: 0o700, tmpPrefix: 'port-lease', errPrefix: 'ERR_PORT_LEASE', chmodAfterRename: true },
     };
-    const prevAllocSnap = clearAll ? null : readExistingRegularUtf8(allocationsFilePath, 'ERR_PORT_ALLOC');
-    if (!clearAll && (!prevAllocSnap || !prevAllocSnap.ok)) {
+  }
+
+  function validatePluginLeaseFilePath(pluginId) {
+    if (!isValidPortPluginId(pluginId)) return null;
+    const pluginFilePath = path.join(portLeasesDir, `${pluginId}.json`);
+    return path.dirname(path.resolve(pluginFilePath)) === path.resolve(portLeasesDir) ? pluginFilePath : null;
+  }
+
+  function clearPersistedStateSync() {
+    if (!cleanHostDataDir || !allocationsFilePath || !portLeasesDir) return;
+    if (isUnsafePlatformPath(cleanHostDataDir) || hasUnsafeAncestorDirectory(cleanHostDataDir)) return;
+    const hostDirStat = lstatSafeNoFollow(cleanHostDataDir);
+    if (!hostDirStat || hostDirStat.isSymbolicLink() || !hostDirStat.isDirectory()) return;
+    if (isUnsafePlatformPath(allocationsFilePath) || hasUnsafeAncestorDirectory(allocationsFilePath)) return;
+    if (isUnsafePlatformPath(portLeasesDir) || hasUnsafeAncestorDirectory(portLeasesDir)) return;
+    const { publicJson, allocWriteOpts } = buildSnapshotPayloads(true);
+    writeAtomicUtf8FileSafe(allocationsFilePath, publicJson, allocWriteOpts);
+    const leasesDirStat = lstatSafeNoFollow(portLeasesDir);
+    if (!leasesDirStat || leasesDirStat.isSymbolicLink() || !leasesDirStat.isDirectory()) return;
+    for (const name of fs.readdirSync(portLeasesDir)) {
+      if (!name.endsWith('.json')) continue;
+      const full = path.join(portLeasesDir, name);
+      const st = lstatSafeNoFollow(full);
+      if (st && !st.isSymbolicLink() && st.isFile()) {
+        try {
+          fs.unlinkSync(full);
+        } catch (_rmErr) {}
+      }
+    }
+  }
+
+  async function validatePersistDirsAsync() {
+    try {
+      if (isUnsafePlatformPath(allocationsFilePath) || (await hasUnsafeAncestorDirectoryAsync(allocationsFilePath))) {
+        return { ok: false, reason: 'ERR_PORT_ALLOC_NON_REGULAR_OR_SYMLINK' };
+      }
+      if (isUnsafePlatformPath(portLeasesDir) || (await hasUnsafeAncestorDirectoryAsync(portLeasesDir))) {
+        return { ok: false, reason: 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK' };
+      }
+      const leasesDirStat = await lstatSafeNoFollowAsync(portLeasesDir);
+      if (leasesDirStat && (leasesDirStat.isSymbolicLink() || !leasesDirStat.isDirectory())) {
+        return { ok: false, reason: 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK' };
+      }
+      return { ok: true, reason: null };
+    } catch (_dirStatErr) {
+      return { ok: false, reason: 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK' };
+    }
+  }
+
+  async function persistSnapshotAsync() {
+    if (!cleanHostDataDir || !allocationsFilePath || !portLeasesDir) return { ok: true, reason: null };
+    const dirCheck = await validatePersistDirsAsync();
+    if (!dirCheck.ok) return { ok: false, reason: dirCheck.reason };
+
+    const { updatedAt, pluginBuckets, publicJson, allocWriteOpts, leaseWriteOpts } = buildSnapshotPayloads(false);
+    const prevAllocSnap = await readExistingRegularUtf8Async(allocationsFilePath, 'ERR_PORT_ALLOC');
+    if (!prevAllocSnap || !prevAllocSnap.ok) {
       return { ok: false, reason: (prevAllocSnap && prevAllocSnap.reason) || 'ERR_PORT_ALLOC_READ_FAILED' };
     }
-    const publicPayload = {
-      schemaVersion: 1,
-      hostPid,
-      hostInstanceId,
-      updatedAt,
-      allocations: publicAllocations,
-    };
-    const allocWrite = writeAtomicUtf8FileSafe(allocationsFilePath, JSON.stringify(publicPayload, null, 2) + '\n', allocWriteOpts);
+    const allocWrite = await writeAtomicUtf8FileSafeAsync(allocationsFilePath, publicJson, allocWriteOpts);
     if (!allocWrite || !allocWrite.ok) {
       return { ok: false, reason: (allocWrite && allocWrite.reason) || 'ERR_PORT_ALLOC_WRITE_FAILED' };
     }
 
-    const leaseWriteOpts = {
-      maxBytes: 64 * 1024,
-      dirMode: 0o700,
-      tmpPrefix: 'port-lease',
-      errPrefix: 'ERR_PORT_LEASE',
-      chmodAfterRename: true,
-    };
-
-    if (clearAll) {
-      const clearPurge = removeStaleLeaseFiles(new Set(), leaseWriteOpts);
-      if (!clearPurge.ok) {
-        return { ok: false, reason: clearPurge.reason };
-      }
-      return { ok: true, reason: null };
-    }
-
     const writtenLeases = [];
-    const failWithCompensation = (reason) => {
+    const failWithCompensationAsync = async (reason) => {
       for (let i = writtenLeases.length - 1; i >= 0; i -= 1) {
-        const entry = writtenLeases[i];
-        restorePersistedFileBestEffort(entry.filePath, entry.prevSnap, leaseWriteOpts);
+        await restorePersistedFileBestEffortAsync(writtenLeases[i].filePath, writtenLeases[i].prevSnap, leaseWriteOpts);
       }
-      restorePersistedFileBestEffort(allocationsFilePath, prevAllocSnap, allocWriteOpts);
+      await restorePersistedFileBestEffortAsync(allocationsFilePath, prevAllocSnap, allocWriteOpts);
       return { ok: false, reason };
     };
 
-    const activePluginIds = new Set(pluginBuckets.keys());
     for (const [pluginId, targets] of pluginBuckets.entries()) {
-      if (!isValidPortPluginId(pluginId)) {
-        return failWithCompensation(CORE_ERROR_CODES.INVALID_PLUGIN_ID);
-      }
-      const pluginFilePath = path.join(portLeasesDir, `${pluginId}.json`);
-      if (path.dirname(path.resolve(pluginFilePath)) !== path.resolve(portLeasesDir)) {
-        return failWithCompensation(CORE_ERROR_CODES.INVALID_PLUGIN_ID);
-      }
-      const prevLeaseSnap = readExistingRegularUtf8(pluginFilePath, 'ERR_PORT_LEASE');
+      const pluginFilePath = validatePluginLeaseFilePath(pluginId);
+      if (!pluginFilePath) return failWithCompensationAsync(CORE_ERROR_CODES.INVALID_PLUGIN_ID);
+      const prevLeaseSnap = await readExistingRegularUtf8Async(pluginFilePath, 'ERR_PORT_LEASE');
       if (!prevLeaseSnap || !prevLeaseSnap.ok) {
-        return failWithCompensation((prevLeaseSnap && prevLeaseSnap.reason) || 'ERR_PORT_LEASE_READ_FAILED');
+        return failWithCompensationAsync((prevLeaseSnap && prevLeaseSnap.reason) || 'ERR_PORT_LEASE_READ_FAILED');
       }
-      const leasePayload = {
-        schemaVersion: 1,
-        hostPid,
-        hostInstanceId,
-        pluginId,
-        updatedAt,
-        targets,
-      };
-      const leaseWrite = writeAtomicUtf8FileSafe(pluginFilePath, JSON.stringify(leasePayload, null, 2) + '\n', leaseWriteOpts);
+      const leaseJson = JSON.stringify({ schemaVersion: 1, hostPid, hostInstanceId, pluginId, updatedAt, targets }, null, 2) + '\n';
+      const leaseWrite = await writeAtomicUtf8FileSafeAsync(pluginFilePath, leaseJson, leaseWriteOpts);
       if (!leaseWrite || !leaseWrite.ok) {
-        return failWithCompensation((leaseWrite && leaseWrite.reason) || 'ERR_PORT_LEASE_WRITE_FAILED');
+        return failWithCompensationAsync((leaseWrite && leaseWrite.reason) || 'ERR_PORT_LEASE_WRITE_FAILED');
       }
       writtenLeases.push({ filePath: pluginFilePath, prevSnap: prevLeaseSnap });
     }
-    const purgeRes = removeStaleLeaseFiles(activePluginIds, leaseWriteOpts);
-    if (!purgeRes.ok) {
-      return failWithCompensation(purgeRes.reason || 'ERR_PORT_LEASE_REMOVE_FAILED');
-    }
-    return { ok: true, reason: null };
+    const purgeRes = await removeStaleLeaseFilesAsync(new Set(pluginBuckets.keys()), leaseWriteOpts);
+    return purgeRes.ok ? { ok: true, reason: null } : failWithCompensationAsync(purgeRes.reason || 'ERR_PORT_LEASE_REMOVE_FAILED');
   }
 
   async function allocateUnsafe(
@@ -566,7 +564,7 @@ function createLoopbackPortAllocator({
       lastRotateAtByKey.set(key, nowMs);
     }
     if (!deferPersist) {
-      const persisted = persistSnapshot();
+      const persisted = await persistSnapshotAsync();
       if (!persisted || !persisted.ok) {
         if (prevLease) leasesByKey.set(key, prevLease);
         else leasesByKey.delete(key);
@@ -634,7 +632,7 @@ function createLoopbackPortAllocator({
       const prevRotateAt = hadPrevRotate ? lastRotateAtByKey.get(key) : null;
       leasesByKey.delete(key);
       lastRotateAtByKey.set(key, nowFn());
-      const persisted = persistSnapshot();
+      const persisted = await persistSnapshotAsync();
       if (!persisted || !persisted.ok) {
         leasesByKey.set(key, prevLease);
         if (hadPrevRotate) lastRotateAtByKey.set(key, prevRotateAt);
@@ -673,7 +671,7 @@ function createLoopbackPortAllocator({
         leasesByKey.delete(item.key);
         lastRotateAtByKey.set(item.key, releaseTs);
       }
-      const persisted = persistSnapshot();
+      const persisted = await persistSnapshotAsync();
       if (!persisted || !persisted.ok) {
         for (let i = 0; i < removed.length; i += 1) {
           const item = removed[i];
@@ -711,7 +709,7 @@ function createLoopbackPortAllocator({
     return Object.freeze({ ok: true, ports: Object.freeze(out), reason: null });
   }
 
-  function isTrustedAddonEligible(addon, policy, strictTrustPolicy) {
+  async function isTrustedAddonEligibleAsync(addon, policy, strictTrustPolicy) {
     const manifest = addon && addon.manifest;
     if (!manifest || manifest.trustLevel !== TRUST_LEVELS.TRUSTED) return false;
     if (!isValidPortPluginId(addon.pluginId)) return false;
@@ -737,7 +735,7 @@ function createLoopbackPortAllocator({
     if (rendererBundleRoot) {
       if (!resolvedPluginDir || !manifest.entry || !manifest.entry.rendererBundle) return false;
       const checkManifest = { ...manifest, pluginId: addon.pluginId };
-      const rCheck = readVerifiedRendererBundle(resolvedPluginDir, checkManifest, policy, {
+      const rCheck = await readVerifiedRendererBundleAsync(resolvedPluginDir, checkManifest, policy, {
         strictTrustPolicy: true,
         mainHookScript,
       });
@@ -749,10 +747,10 @@ function createLoopbackPortAllocator({
         return false;
       }
       try {
-        if (hasUnsafeAncestorDirectory(pluginDir)) {
+        if (await hasUnsafeAncestorDirectoryAsync(pluginDir)) {
           return false;
         }
-        const snap = snapshotPluginBundleInMemory(pluginDir);
+        const snap = await snapshotPluginBundleInMemoryAsync(pluginDir);
         if (
           manifest.integrity &&
           manifest.integrity.mainHookBundleSha256 &&
@@ -786,7 +784,7 @@ function createLoopbackPortAllocator({
 
       for (const addon of activeAddons || []) {
         if (!addon || typeof addon.pluginId !== 'string') continue;
-        if (!isTrustedAddonEligible(addon, policy, strictTrustPolicy)) continue;
+        if (!(await isTrustedAddonEligibleAsync(addon, policy, strictTrustPolicy))) continue;
         const netPerm =
           addon.manifest &&
           addon.manifest.permissions &&
@@ -871,7 +869,7 @@ function createLoopbackPortAllocator({
         }
       }
       if (changed || needsClearPersist) {
-        const persisted = persistSnapshot();
+        const persisted = await persistSnapshotAsync();
         if (!persisted || !persisted.ok) {
           restoreReconcileState();
           return {
@@ -949,7 +947,7 @@ function createLoopbackPortAllocator({
     leasesByKey.clear();
     lastRotateAtByKey.clear();
     try {
-      persistSnapshot({ clearAll: true, skipIfDirMissing: true });
+      clearPersistedStateSync();
     } catch (_err) {}
   }
 
