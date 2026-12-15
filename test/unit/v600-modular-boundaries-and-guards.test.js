@@ -7123,3 +7123,97 @@ test('TC-V600-60: async lock corrupted-owner/rm/unlink fault recovery, async con
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('TC-V600-61: ESM transpiler export/import matrix & dynamic-import rejection, analyzer callback/Blob/Reflect/indirect-eval guards, and async config-bridge/update-manager boundaries', async () => {
+  const { createConfigBridge } = require('../../src/runtime/main/config-bridge');
+  const { compareSemver } = require('../../src/core/manifest-validator');
+
+  const tmpDir = makeTempDir('extenra-v600-61-');
+  try {
+    // 1. ESM transpiler: default function/class, namespace re-export, side-effect import, named alias, and forbidden ESM forms
+    const esmDir = path.join(tmpDir, 'esm');
+    const cjsDir = path.join(tmpDir, 'cjs');
+    fs.mkdirSync(esmDir, { recursive: true });
+    fs.writeFileSync(path.join(esmDir, 'dep.js'), 'export const val = 42;\nexport default function greet() { return "hi"; }\n', 'utf8');
+    fs.writeFileSync(path.join(esmDir, 'cls.js'), 'export default class Box { constructor(v) { this.v = v; } }\n', 'utf8');
+    fs.writeFileSync(path.join(esmDir, 'reexp.js'), 'export { val as renamedVal } from "./dep.js";\n', 'utf8');
+    fs.writeFileSync(path.join(esmDir, 'side.js'), 'export const touched = true;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(esmDir, 'index.js'),
+      'import "./side.js";\nimport greet, { val as v } from "./dep.js";\nimport Box from "./cls.js";\nimport * as re from "./reexp.js";\nexport const out = { g: greet(), v, b: new Box(re.renamedVal).v };\n',
+      'utf8'
+    );
+    const tr = transpileEsmTreeToCjsDir(esmDir, cjsDir, { acorn });
+    assert.ok(tr && fs.existsSync(path.join(cjsDir, 'index.js')));
+    const loadedOut = require(path.join(cjsDir, 'index.js')).out;
+    assert.deepEqual(loadedOut, { g: 'hi', v: 42, b: 42 });
+
+    // Forbidden ESM syntax fails closed cleanly
+    for (const bad of [
+      'const m = import("./dep.js");',
+      'export const u = import.meta.url;',
+      'const x = await Promise.resolve(1);',
+      'export * as depNs from "./dep.js";',
+    ]) {
+      assert.throws(() => transpileSingleEsmModule(bad, { acorn, filename: 'bad.js' }));
+    }
+
+    // 2. js-sink-analyzer: Array flatMap/reduce/map/filter callbacks, indirect eval, Reflect.construct, Blob HTML URL, createContextualFragment
+    const mkGraph = (files) => {
+      const map = new Map();
+      for (const [k, src] of Object.entries(files)) {
+        map.set(k, { buf: Buffer.from(src, 'utf8') });
+      }
+      return analyzeModuleGraph(map, 'index.js', { acorn });
+    };
+
+    const cases = [
+      ['flatMap', 'const a = [1].flatMap(() => ["eval"]); globalThis[a[0]]("1");'],
+      ['reduce', 'const k = ["ev", "al"].reduce((acc, s) => acc + s, ""); globalThis[k]("1");'],
+      ['map', 'const a = ["eval"].map((x) => x); globalThis[a[0]]("1");'],
+      ['filter', 'const a = ["safe", "eval"].filter((x) => x.length === 4); globalThis[a[1]]("1");'],
+      ['indirect-eval', '(0, eval)("1");'],
+      ['reflect-construct', 'Reflect.construct(Function, ["return 1"])();'],
+      ['blob-html', 'const u = URL.createObjectURL(new Blob(["<script>alert(1)</script>"], { type: "text/html" })); location.href = u;'],
+      ['contextual-fragment', 'document.createRange().createContextualFragment("<img src=x onerror=1>");'],
+      ['dom-parser', 'new DOMParser().parseFromString("<svg onload=1>", "text/html");'],
+    ];
+    for (const [label, src] of cases) {
+      const r = mkGraph({ 'index.js': src });
+      assert.equal(r.ok, false, `analyzer must block ${label}`);
+    }
+
+    // 3. config-bridge readScopeForPluginAsync error handling & listBackupsForPluginAsync empty/missing dir
+    const cfgTarget = path.join(tmpDir, 'cfg.json');
+    fs.writeFileSync(cfgTarget, '{"ok":1}\n', 'utf8');
+    const diags = [];
+    const failReadFsp = {
+      ...fs.promises,
+      open: async () => { throw new Error('EIO_READ_BOOM'); },
+    };
+    const cb = createConfigBridge({
+      configScopes: {
+        's:rw': { kind: 'file', path: cfgTarget, access: 'rw', maxBytes: 4096, backupDir: path.join(tmpDir, 'backups-missing') },
+      },
+      fsImpl: { ...fs, promises: failReadFsp },
+      recordDiag: (lvl, code) => diags.push(`${lvl}:${code}`),
+    });
+    const scopeBinding = {
+      pluginId: 'com.ex.cb61',
+      scopes: [{ scopeId: 's:rw', access: 'rw', maxBytes: 4096 }],
+    };
+    const readBad = await cb.readScopeForPluginAsync('com.ex.cb61', scopeBinding, 's:rw');
+    assert.equal(readBad.ok, false);
+    const listMiss = await cb.listBackupsForPluginAsync('com.ex.cb61', scopeBinding, 's:rw');
+    assert.equal(listMiss.ok, true);
+    assert.deepEqual(listMiss.backups, []);
+
+    // 4. compareSemver prerelease & invalid boundaries
+    assert.ok(compareSemver('1.0.0-alpha.1', '1.0.0') < 0);
+    assert.ok(compareSemver('1.0.0-alpha.2', '1.0.0-alpha.1') > 0);
+    assert.equal(compareSemver('1.0.0', '1.0.0'), 0);
+    assert.equal(compareSemver('not-a-ver', '1.0.0'), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
