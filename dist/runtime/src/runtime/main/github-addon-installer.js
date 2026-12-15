@@ -74,16 +74,17 @@ const {
   normalizeTrustedSourcesPolicy,
 } = require('./trusted-asset-verifier');
 
-function readManifestsInDir(addonsDir) {
+async function readManifestsInDirAsync(addonsDir) {
   const out = [];
   if (!addonsDir || typeof addonsDir !== 'string' || isUnsafePlatformPath(addonsDir)) return out;
-  if (hasUnsafeAncestorDirectory(addonsDir)) return out;
-  const dirStat = lstatSafeNoFollow(addonsDir);
+  if (await hasUnsafeAncestorDirectoryAsync(addonsDir)) return out;
+  const dirStat = await lstatSafeNoFollowAsync(addonsDir);
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return out;
-  const files = fs.readdirSync(addonsDir).filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
+  const rawNames = await fs.promises.readdir(addonsDir);
+  const files = rawNames.filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
   for (let i = 0; i < files.length; i += 1) {
     const full = path.join(addonsDir, files[i]);
-    const readRes = readFileBoundedNoFollowSync(full, { maxBytes: 512 * 1024, encoding: 'utf8' });
+    const readRes = await readFileBoundedNoFollowAsync(full, { maxBytes: 512 * 1024, encoding: 'utf8' });
     if (!readRes.ok || typeof readRes.text !== 'string') continue;
     try {
       const manifest = parseSafeJson(readRes.text);
@@ -832,14 +833,94 @@ function parseSafeContainedRelativeSegments(relPath) {
   return segs;
 }
 
-function resolveContainedRelativeFile(rootDir, relPath) {
+async function resolveContainedRelativeFileAsync(rootDir, relPath) {
   const segs = parseSafeContainedRelativeSegments(relPath);
   if (!segs) return null;
-  const realRoot = fs.realpathSync(rootDir);
+  const realRoot = await fs.promises.realpath(rootDir);
   const full = path.join(realRoot, ...segs);
   const rel = path.relative(realRoot, full);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
   return full;
+}
+
+function collectStagedManifestInspectPaths(stagedPluginsRoot, pluginId, manifest) {
+  const resolvedRoot = path.resolve(stagedPluginsRoot);
+  const pluginDir = path.resolve(resolvedRoot, pluginId);
+  const targets = new Set([resolvedRoot, pluginDir]);
+  const addWithAncestors = (absPath) => {
+    let cur = path.resolve(absPath);
+    while (cur && !targets.has(cur)) {
+      targets.add(cur);
+      if (cur === resolvedRoot) break;
+      const parent = path.dirname(cur);
+      if (!parent || parent === cur) break;
+      cur = parent;
+    }
+  };
+  const entry = manifest && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : {};
+  if (typeof entry.mainHookScript === 'string' && entry.mainHookScript.trim()) {
+    addWithAncestors(path.resolve(pluginDir, entry.mainHookScript.trim()));
+  }
+  const bundle = entry.rendererBundle && typeof entry.rendererBundle === 'object' ? entry.rendererBundle : null;
+  if (bundle && typeof bundle.rootDir === 'string' && bundle.rootDir.trim()) {
+    const bundleRoot = path.resolve(pluginDir, bundle.rootDir.trim());
+    addWithAncestors(bundleRoot);
+    const entryFile = typeof bundle.entryFile === 'string' ? bundle.entryFile.trim() : '';
+    if (entryFile) {
+      addWithAncestors(path.resolve(bundleRoot, entryFile));
+    }
+  }
+  return targets;
+}
+
+async function buildStagedPluginMemoryFsPortAsync(stagedPluginsRoot, pluginId, manifest) {
+  const statMap = new Map();
+  const realMap = new Map();
+  const targets = collectStagedManifestInspectPaths(stagedPluginsRoot, pluginId, manifest);
+  for (const candidate of targets) {
+    const key = path.resolve(candidate);
+    const st = await lstatSafeNoFollowAsync(key);
+    statMap.set(key, st || null);
+    if (st) {
+      try {
+        realMap.set(key, await fs.promises.realpath(key));
+      } catch (_realErr) {
+        realMap.set(key, null);
+      }
+    }
+  }
+  const lookup = (targetPath) => statMap.get(path.resolve(String(targetPath || ''))) || null;
+  return Object.freeze({
+    sep: path.sep,
+    existsSync(targetPath) {
+      return Boolean(lookup(targetPath));
+    },
+    isFileSync(targetPath) {
+      const st = lookup(targetPath);
+      return Boolean(st && !st.isSymbolicLink() && st.isFile());
+    },
+    isDirectorySync(targetPath) {
+      const st = lookup(targetPath);
+      return Boolean(st && !st.isSymbolicLink() && st.isDirectory());
+    },
+    isSymbolicLinkSync(targetPath) {
+      const st = lookup(targetPath);
+      return Boolean(st && st.isSymbolicLink());
+    },
+    realpathSync(targetPath) {
+      const key = path.resolve(String(targetPath || ''));
+      const rp = realMap.get(key);
+      if (typeof rp === 'string') return rp;
+      const err = new Error(`ENOENT: no such file or directory, realpath '${key}'`);
+      err.code = 'ENOENT';
+      throw err;
+    },
+    resolve: (...parts) => path.resolve(...parts),
+    normalize: (p) => path.normalize(p),
+    relative: (from, to) => path.relative(from, to),
+    isAbsolute: (p) => path.isAbsolute(p),
+    join: (...parts) => path.join(...parts),
+  });
 }
 
 const EXTRA_TRANSIENT_FS_CODES = new Set(['ENOTEMPTY', 'EMFILE', 'ENFILE']);
@@ -2405,11 +2486,11 @@ function checkInstallVersionDowngrade(minVersionExclusive, expectedPluginId, exi
   return { ok: false, reason: 'ERR_UPDATE_DOWNGRADE_BLOCKED', pluginId, currentVersion: effectiveMinVersion, candidateVersion };
 }
 
-function checkAddonInstallCollision(entries, { pluginId, parsed, pluginsRootDir, expectedPluginId, minVersionExclusive, allowDowngrade, existingPluginSources, candidateVersion }) {
+async function checkAddonInstallCollisionAsync(entries, { pluginId, parsed, pluginsRootDir, expectedPluginId, minVersionExclusive, allowDowngrade, existingPluginSources, candidateVersion }) {
   const sourceConflict = checkBoundPluginSourceConflict(existingPluginSources, pluginId, parsed);
   if (sourceConflict) return sourceConflict;
   const existingManifestEntry = entries.find((e) => typeof e?.manifest?.pluginId === 'string' && e.manifest.pluginId.trim() === pluginId);
-  const existingDirStat = lstatSafeNoFollow(path.join(pluginsRootDir, pluginId));
+  const existingDirStat = await lstatSafeNoFollowAsync(path.join(pluginsRootDir, pluginId));
   if (existingDirStat && (existingDirStat.isSymbolicLink() || !existingDirStat.isDirectory())) {
     return { ok: false, reason: 'ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK', pluginId };
   }
@@ -2450,7 +2531,7 @@ async function ensureExtractedPrebuiltEntries(extractDir, preCheck, pluginId, ct
     }
   }
   if (entry.mainHookScript) {
-    const targetMainPath = resolveContainedRelativeFile(extractDir, entry.mainHookScript);
+    const targetMainPath = await resolveContainedRelativeFileAsync(extractDir, entry.mainHookScript);
     const mainStat = targetMainPath ? await lstatSafeNoFollowAsync(targetMainPath, fs.promises, { bigint: true }) : null;
     if (!mainStat || !mainStat.isFile()) {
       return { ok: false, reason: 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING', pluginId, missingEntry: entry.mainHookScript };
@@ -2471,8 +2552,9 @@ async function verifyDeclaredManifestIntegrityAsync(extractDir, preCheck, plugin
       if (snap.bundleSha256 !== declaredBundleSha) {
         return { ok: false, reason: 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH', pluginId };
       }
-    } catch (_snapErr) {
-      return { ok: false, reason: 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH', pluginId };
+    } catch (snapErr) {
+      const reason = toSafeClosedErrorCode(snapErr, 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH');
+      return { ok: false, reason, pluginId };
     }
   }
   const declaredMainSha = typeof integrity.mainHookBundleSha256 === 'string' ? integrity.mainHookBundleSha256 : null;
@@ -2524,8 +2606,8 @@ async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, man
     return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }), pluginId };
   }
   try {
-    const lockedEntries = readManifests(addonsDir);
-    const lockedCollisionErr = checkAddonInstallCollision(lockedEntries, collisionOpts);
+    const lockedEntries = (await Promise.resolve(readManifests(addonsDir))) || [];
+    const lockedCollisionErr = await checkAddonInstallCollisionAsync(lockedEntries, collisionOpts);
     if (lockedCollisionErr) return lockedCollisionErr;
     try {
       await syncPluginDirectoryPreservingData(stagedPluginDir, targetPluginDir, { lockHeld: true });
@@ -2645,7 +2727,7 @@ async function prepareAndValidateStagedAddon(tmpRoot, fetched, ctx) {
   });
   if (!preCheck.ok) return { ok: false, reason: preCheck.reason, pluginId, errors: preCheck.errors };
 
-  const existingEntries = ctx.readManifests(ctx.addonsDir);
+  const existingEntries = (await Promise.resolve(ctx.readManifests(ctx.addonsDir))) || [];
   const collisionOpts = {
     pluginId,
     parsed: ctx.parsed,
@@ -2656,7 +2738,7 @@ async function prepareAndValidateStagedAddon(tmpRoot, fetched, ctx) {
     existingPluginSources: ctx.existingPluginSources,
     candidateVersion: preCheck.manifest.version,
   };
-  const preCollisionErr = checkAddonInstallCollision(existingEntries, collisionOpts);
+  const preCollisionErr = await checkAddonInstallCollisionAsync(existingEntries, collisionOpts);
   if (preCollisionErr) return preCollisionErr;
 
   if (ctx.disallowPermissionExpansionFrom) {
@@ -2688,8 +2770,11 @@ async function prepareAndValidateStagedAddon(tmpRoot, fetched, ctx) {
   await fs.promises.mkdir(stagedPluginsRoot, { recursive: true });
   await renamePathWithRetries(extractDir, stagedPluginDir);
 
+  const effectiveFullFsPort =
+    ctx.explicitFsPort || (await buildStagedPluginMemoryFsPortAsync(stagedPluginsRoot, pluginId, manifest));
   const fullCheck = validateAddonManifest(manifest, {
     ...ctx.validateOptsBase,
+    fsPort: effectiveFullFsPort,
     pluginsRootDir: stagedPluginsRoot,
     checkFilesExist: true,
   });
@@ -2796,7 +2881,7 @@ async function installAddonFromGitHub({
 
   const tmpRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'extenra-gh-'));
   try {
-    const readManifests = typeof loadRawManifests === 'function' ? loadRawManifests : readManifestsInDir;
+    const readManifests = typeof loadRawManifests === 'function' ? loadRawManifests : readManifestsInDirAsync;
     const prepared = await prepareAndValidateStagedAddon(tmpRoot, fetched, {
       parsed,
       activePolicy: policyRes.policy,
@@ -2808,6 +2893,7 @@ async function installAddonFromGitHub({
       existingPluginSources,
       disallowPermissionExpansionFrom,
       readManifests,
+      explicitFsPort: fsPort || null,
       validateOptsBase: {
         hostProfileId: profile.id,
         hostSurface: profile.surface || null,

@@ -29,7 +29,7 @@ const {
   readFileBoundedNoFollowAsync,
 } = require('../../adapters/fs-safety');
 const { parseSafeJson } = require('./safe-json');
-const { RENDERER_BUNDLE_FORMATS } = require('../../core/domain-enums');
+const { RENDERER_BUNDLE_FORMATS, BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 
 const ALLOWED_RENDERER_BUNDLE_EXTS = new Set(['.js', '.cjs', '.json']);
 const TEST_SPEC_FILE_RE = /\.(?:test|spec)\.(?:js|cjs)$/i;
@@ -356,7 +356,7 @@ function prepareSnapshotFileRead(entName, posixRel, st, ctx) {
 
 function commitSnapshotFileBuffer(realFull, entName, posixRel, ext, readRes, ctx) {
   if (!readRes.ok || !readRes.buffer) {
-    if (readRes.kind === 'TOO_LARGE') throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
     throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${entName}`);
   }
   const buf = readRes.buffer;
