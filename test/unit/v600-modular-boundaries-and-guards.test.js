@@ -4185,6 +4185,8 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
   const repoRoot = path.resolve(__dirname, '..', '..');
   const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   const sdkPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'packages', 'sdk', 'package.json'), 'utf8'));
+  assert.equal(rootPkg.name, '@extenra/host');
+  assert.equal(sdkPkg.name, '@extenra/sdk');
   assert.equal(rootPkg.publishConfig && rootPkg.publishConfig.access, 'public');
   assert.equal(sdkPkg.publishConfig && sdkPkg.publishConfig.access, 'public');
   assert.ok(Array.isArray(rootPkg.files) && rootPkg.files.length >= 10, 'root package.json must declare a files whitelist');

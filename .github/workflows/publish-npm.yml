@@ -182,7 +182,7 @@ jobs:
           npm publish "$TGZ_PATH" --provenance --access public --registry=https://registry.npmjs.org
 
   publish-host:
-    name: Publish extenra (OIDC)
+    name: Publish @extenra/host (OIDC)
     needs: pack-and-verify
     timeout-minutes: 10
     if: github.event_name == 'release' || inputs.package_target == 'all' || inputs.package_target == 'host'
@@ -213,7 +213,7 @@ jobs:
           echo "Using npm ${NPM_VER}"
           node -e "const [maj,min,pat]=process.argv[1].split('.').map(Number); if (maj<11 || (maj===11 && (min<5 || (min===5 && pat<1)))) { console.error('npm >= 11.5.1 required for OIDC Trusted Publishing'); process.exit(1); }" "$NPM_VER"
 
-      - name: Publish extenra with provenance
+      - name: Publish @extenra/host with provenance
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -231,8 +231,8 @@ jobs:
             npm publish "$TGZ_PATH" --dry-run --access public --registry=https://registry.npmjs.org
             exit 0
           fi
-          if npm view "extenra@${PKG_VERSION}" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
-            echo "extenra@${PKG_VERSION} is already published on registry.npmjs.org; skipping."
+          if npm view "@extenra/host@${PKG_VERSION}" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "@extenra/host@${PKG_VERSION} is already published on registry.npmjs.org; skipping."
             exit 0
           fi
           npm publish "$TGZ_PATH" --provenance --access public --registry=https://registry.npmjs.org
