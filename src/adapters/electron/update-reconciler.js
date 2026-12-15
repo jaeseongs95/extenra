@@ -34,7 +34,6 @@ const {
   writeAtomicUtf8FileSafeAsync,
   sanitizeChildSpawnEnv,
   isFilesystemCaseInsensitiveAtPath,
-  unlinkTempNoFollowSafe,
   unlinkTempNoFollowSafeAsync,
 } = require('../fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
@@ -382,26 +381,32 @@ function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function probeAsarReady(asarPath, prevAsarSha = null) {
-  if (!asarPath || typeof asarPath !== 'string' || isUnsafePlatformPath(asarPath)) {
-    return { ready: false, reason: 'ASAR_MISSING' };
-  }
-  let st;
-  try {
-    if (hasUnsafeAncestorDirectory(asarPath)) {
-      return { ready: false, reason: 'ASAR_STAT_FAILED' };
-    }
-    st = lstatSafeNoFollow(asarPath);
-  } catch (_err) {
-    return { ready: false, reason: 'ASAR_STAT_FAILED' };
-  }
-  if (!st) {
-    return { ready: false, reason: 'ASAR_MISSING' };
-  }
-  if (st.isSymbolicLink() || !st.isFile() || st.size <= 0) {
-    return { ready: false, reason: 'ASAR_EMPTY' };
-  }
+function evaluateAsarProbeStat(st, prevAsarSha) {
+  if (!st) return { ready: false, reason: 'ASAR_MISSING' };
+  if (st.isSymbolicLink() || !st.isFile() || st.size <= 0) return { ready: false, reason: 'ASAR_EMPTY' };
   return { ready: true, size: st.size, mtimeMs: st.mtimeMs, prevAsarSha };
+}
+
+function evaluateAsarArchiveReady(archive, prevBundleSha, ctx, lifecyclePort) {
+  const sha = sha256Hex(archive.buf);
+  if (prevBundleSha && sha.toLowerCase() === String(prevBundleSha).toLowerCase()) {
+    return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_CHANGE, sha };
+  }
+  if (!verifyAllAsarIntegrity(archive)) {
+    return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_INTEGRITY, sha };
+  }
+  // Never treat an already-patched archive as ready when prevBundleSha is absent/stale.
+  if (lifecyclePort && typeof lifecyclePort.diagnoseHost === 'function' && ctx) {
+    try {
+      const diag = lifecyclePort.diagnoseHost(ctx);
+      if (diag && diag.hostInstalled === true) {
+        return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_UNPATCHED_ASAR, sha };
+      }
+    } catch (_diagErr) {
+      return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_DIAG };
+    }
+  }
+  return { ok: true, sha, appVersion: archive.appVersion };
 }
 
 /**
@@ -414,26 +419,7 @@ function probeAsarReady(asarPath, prevAsarSha = null) {
  */
 function verifyAsarReadyForPatch(asarPath, prevBundleSha = null, { ctx = null, lifecyclePort = null } = {}) {
   try {
-    const archive = readAsarArchive(asarPath);
-    const sha = sha256Hex(archive.buf);
-    if (prevBundleSha && sha.toLowerCase() === String(prevBundleSha).toLowerCase()) {
-      return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_CHANGE, sha };
-    }
-    if (!verifyAllAsarIntegrity(archive)) {
-      return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_INTEGRITY, sha };
-    }
-    // Never treat an already-patched archive as ready when prevBundleSha is absent/stale.
-    if (lifecyclePort && typeof lifecyclePort.diagnoseHost === 'function' && ctx) {
-      try {
-        const diag = lifecyclePort.diagnoseHost(ctx);
-        if (diag && diag.hostInstalled === true) {
-          return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_UNPATCHED_ASAR, sha };
-        }
-      } catch (_diagErr) {
-        return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_DIAG };
-      }
-    }
-    return { ok: true, sha, appVersion: archive.appVersion };
+    return evaluateAsarArchiveReady(readAsarArchive(asarPath), prevBundleSha, ctx, lifecyclePort);
   } catch (_err) {
     return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_READABLE };
   }
@@ -445,56 +431,43 @@ async function probeAsarReadyAsync(asarPath, prevAsarSha = null) {
   }
   let st = null;
   try {
-    if (await hasUnsafeAncestorDirectoryAsync(asarPath)) {
-      return { ready: false, reason: 'ASAR_STAT_FAILED' };
-    }
+    if (await hasUnsafeAncestorDirectoryAsync(asarPath)) return { ready: false, reason: 'ASAR_STAT_FAILED' };
     st = await lstatSafeNoFollowAsync(asarPath);
   } catch (_err) {
     return { ready: false, reason: 'ASAR_STAT_FAILED' };
   }
-  if (!st) {
-    return { ready: false, reason: 'ASAR_MISSING' };
-  }
-  if (st.isSymbolicLink() || !st.isFile() || st.size <= 0) {
-    return { ready: false, reason: 'ASAR_EMPTY' };
-  }
-  return { ready: true, size: st.size, mtimeMs: st.mtimeMs, prevAsarSha };
+  return evaluateAsarProbeStat(st, prevAsarSha);
 }
 
 async function verifyAsarReadyForPatchAsync(asarPath, prevBundleSha = null, { ctx = null, lifecyclePort = null } = {}) {
   try {
-    const archive = await readAsarArchiveAsync(asarPath);
-    const sha = sha256Hex(archive.buf);
-    if (prevBundleSha && sha.toLowerCase() === String(prevBundleSha).toLowerCase()) {
-      return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_CHANGE, sha };
-    }
-    if (!verifyAllAsarIntegrity(archive)) {
-      return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_INTEGRITY, sha };
-    }
-    if (lifecyclePort && typeof lifecyclePort.diagnoseHost === 'function' && ctx) {
-      try {
-        const diag = lifecyclePort.diagnoseHost(ctx);
-        if (diag && diag.hostInstalled === true) {
-          return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_UNPATCHED_ASAR, sha };
-        }
-      } catch (_diagErr) {
-        return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_DIAG };
-      }
-    }
-    return { ok: true, sha, appVersion: archive.appVersion };
+    return evaluateAsarArchiveReady(await readAsarArchiveAsync(asarPath), prevBundleSha, ctx, lifecyclePort);
   } catch (_err) {
     return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_READABLE };
   }
 }
 
-async function isHandoffCancelledAsync(ackFilePath) {
-  if (typeof ackFilePath !== 'string' || !ackFilePath.trim()) return false;
+function resolveHandoffCancelPath(ackFilePath) {
+  if (typeof ackFilePath !== 'string' || !ackFilePath.trim()) return null;
   const cancelPath = `${ackFilePath}.cancel`;
-  if (isUnsafePlatformPath(cancelPath)) return false;
+  return isUnsafePlatformPath(cancelPath) ? null : cancelPath;
+}
+
+function isRegularNonSymlinkStat(st) {
+  return Boolean(st && !st.isSymbolicLink() && st.isFile());
+}
+
+function buildExecNotFoundError(err) {
+  const message = err && err.message ? err.message : String(err);
+  return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FOUND', error: message };
+}
+
+async function isHandoffCancelledAsync(ackFilePath) {
+  const cancelPath = resolveHandoffCancelPath(ackFilePath);
+  if (!cancelPath) return false;
   try {
     if (await hasUnsafeAncestorDirectoryAsync(cancelPath)) return false;
-    const st = await lstatSafeNoFollowAsync(cancelPath);
-    return Boolean(st && !st.isSymbolicLink() && st.isFile());
+    return isRegularNonSymlinkStat(await lstatSafeNoFollowAsync(cancelPath));
   } catch (_err) {
     return false;
   }
@@ -506,8 +479,7 @@ async function cleanupHandoffSignalsAsync(ackFilePath) {
     if (isUnsafePlatformPath(p)) continue;
     try {
       if (await hasUnsafeAncestorDirectoryAsync(p)) continue;
-      const st = await lstatSafeNoFollowAsync(p);
-      if (st && !st.isSymbolicLink() && st.isFile()) await unlinkTempNoFollowSafeAsync(p);
+      if (isRegularNonSymlinkStat(await lstatSafeNoFollowAsync(p))) await unlinkTempNoFollowSafeAsync(p);
     } catch (_err) {
       continue;
     }
@@ -520,41 +492,11 @@ async function validateExecutableForRealSpawnAsync(appExecutablePath) {
   }
   try {
     const st = await fs.promises.stat(appExecutablePath);
-    if (!st.isFile()) {
-      return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FILE', error: 'ERR_APP_EXECUTABLE_NOT_FILE' };
-    }
+    if (!st.isFile()) return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FILE', error: 'ERR_APP_EXECUTABLE_NOT_FILE' };
     await fs.promises.access(appExecutablePath, fs.constants.X_OK);
     return { ok: true };
   } catch (err) {
-    const message = err && err.message ? err.message : String(err);
-    return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FOUND', error: message };
-  }
-}
-
-function isHandoffCancelled(ackFilePath) {
-  if (typeof ackFilePath !== 'string' || !ackFilePath.trim()) return false;
-  const cancelPath = `${ackFilePath}.cancel`;
-  if (isUnsafePlatformPath(cancelPath)) return false;
-  try {
-    if (hasUnsafeAncestorDirectory(cancelPath)) return false;
-    const st = lstatSafeNoFollow(cancelPath);
-    return Boolean(st && !st.isSymbolicLink() && st.isFile());
-  } catch (_err) {
-    return false;
-  }
-}
-
-function cleanupHandoffSignals(ackFilePath) {
-  if (typeof ackFilePath !== 'string' || !ackFilePath.trim()) return;
-  for (const p of [ackFilePath, `${ackFilePath}.cancel`]) {
-    if (isUnsafePlatformPath(p)) continue;
-    try {
-      if (hasUnsafeAncestorDirectory(p)) continue;
-      const st = lstatSafeNoFollow(p);
-      if (st && !st.isSymbolicLink() && st.isFile()) unlinkTempNoFollowSafe(p);
-    } catch (_err) {
-      continue;
-    }
+    return buildExecNotFoundError(err);
   }
 }
 
@@ -564,14 +506,11 @@ function validateExecutableForRealSpawn(appExecutablePath) {
   }
   try {
     const st = fs.statSync(appExecutablePath);
-    if (!st.isFile()) {
-      return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FILE', error: 'ERR_APP_EXECUTABLE_NOT_FILE' };
-    }
+    if (!st.isFile()) return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FILE', error: 'ERR_APP_EXECUTABLE_NOT_FILE' };
     fs.accessSync(appExecutablePath, fs.constants.X_OK);
     return { ok: true };
   } catch (err) {
-    const message = err && err.message ? err.message : String(err);
-    return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FOUND', error: message };
+    return buildExecNotFoundError(err);
   }
 }
 

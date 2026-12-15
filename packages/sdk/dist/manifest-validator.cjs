@@ -3885,14 +3885,51 @@ function isConfinedWithinRealDir(io, baseReal, targetReal) {
   return Boolean(rel) && !rel.startsWith('..') && !io.isAbsolute(rel);
 }
 
-function resolveConfinedRendererBundleOnDisk(io, pluginDir, staticSpec, { pluginsRootDir, mainHookRealPath }) {
-  const resolvedBase = io.resolve(pluginDir);
-  if (pluginsRootDir) {
-    const resolvedRoot = io.resolve(pluginsRootDir);
-    if (!isConfinedWithinRealDir(io, resolvedRoot, resolvedBase)) {
-      return { ok: false, reason: 'ERR_PLUGIN_DIR_ESCAPES_ROOT' };
+function checkRealBundleConfinement(io, realRoot, realBase, realBundleRoot, realEntry, mainHookRealPath, staticSpec) {
+  if (realRoot !== null && !isConfinedWithinRealDir(io, realRoot, realBase)) {
+    return { ok: false, reason: 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE' };
+  }
+  if (!isConfinedWithinRealDir(io, realBase, realBundleRoot)) {
+    return { ok: false, reason: 'ERR_BUNDLE_SYMLINK_ESCAPE' };
+  }
+  const relBundleFromBase = io.relative(realBase, realBundleRoot).replace(/\\/g, '/');
+  if (hasPathPrefixCaseInsensitive(relBundleFromBase, 'data')) {
+    return { ok: false, reason: 'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN' };
+  }
+  if (!isConfinedWithinRealDir(io, realBundleRoot, realEntry)) {
+    return { ok: false, reason: 'ERR_RENDERER_BUNDLE_ENTRY_ESCAPE' };
+  }
+  if (mainHookRealPath) {
+    const mhRel = io.relative(realBundleRoot, mainHookRealPath).replace(/\\/g, '/');
+    if (mhRel === '' || (!mhRel.startsWith('..') && !io.isAbsolute(mhRel))) {
+      return { ok: false, reason: 'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN' };
+    }
+    const normMh = mainHookRealPath.replace(/\\/g, '/');
+    const normRoot = realBundleRoot.replace(/\\/g, '/');
+    if (hasPathPrefixCaseInsensitive(normMh, normRoot)) {
+      return { ok: false, reason: 'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN' };
     }
   }
+  return {
+    ok: true,
+    rendererBundleRoot: realBundleRoot,
+    rendererBundleEntry: realEntry,
+    rendererBundleEntryKey: staticSpec.entryPosix,
+  };
+}
+
+function precheckBundleRootConfinement(io, pluginDir, pluginsRootDir) {
+  const resolvedBase = io.resolve(pluginDir);
+  if (pluginsRootDir && !isConfinedWithinRealDir(io, io.resolve(pluginsRootDir), resolvedBase)) {
+    return { ok: false, reason: 'ERR_PLUGIN_DIR_ESCAPES_ROOT' };
+  }
+  return { ok: true, resolvedBase };
+}
+
+function resolveConfinedRendererBundleOnDisk(io, pluginDir, staticSpec, { pluginsRootDir, mainHookRealPath }) {
+  const baseCheck = precheckBundleRootConfinement(io, pluginDir, pluginsRootDir);
+  if (!baseCheck.ok) return baseCheck;
+  const { resolvedBase } = baseCheck;
   if (checkAncestorSymlinksWithPort(io, resolvedBase, staticSpec.rootSegments)) {
     return { ok: false, reason: 'ERR_BUNDLE_SYMLINK_ESCAPE' };
   }
@@ -3909,41 +3946,10 @@ function resolveConfinedRendererBundleOnDisk(io, pluginDir, staticSpec, { plugin
   }
   try {
     const realBase = io.realpathSync(resolvedBase);
-    if (pluginsRootDir) {
-      const realRoot = io.realpathSync(io.resolve(pluginsRootDir));
-      if (!isConfinedWithinRealDir(io, realRoot, realBase)) {
-        return { ok: false, reason: 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE' };
-      }
-    }
+    const realRoot = pluginsRootDir ? io.realpathSync(io.resolve(pluginsRootDir)) : null;
     const realBundleRoot = io.realpathSync(bundleRootCand);
-    if (!isConfinedWithinRealDir(io, realBase, realBundleRoot)) {
-      return { ok: false, reason: 'ERR_BUNDLE_SYMLINK_ESCAPE' };
-    }
-    const relBundleFromBase = io.relative(realBase, realBundleRoot).replace(/\\/g, '/');
-    if (hasPathPrefixCaseInsensitive(relBundleFromBase, 'data')) {
-      return { ok: false, reason: 'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN' };
-    }
     const realEntry = io.realpathSync(entryCand);
-    if (!isConfinedWithinRealDir(io, realBundleRoot, realEntry)) {
-      return { ok: false, reason: 'ERR_RENDERER_BUNDLE_ENTRY_ESCAPE' };
-    }
-    if (mainHookRealPath) {
-      const mhRel = io.relative(realBundleRoot, mainHookRealPath).replace(/\\/g, '/');
-      if (mhRel === '' || (!mhRel.startsWith('..') && !io.isAbsolute(mhRel))) {
-        return { ok: false, reason: 'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN' };
-      }
-      const normMh = mainHookRealPath.replace(/\\/g, '/');
-      const normRoot = realBundleRoot.replace(/\\/g, '/');
-      if (hasPathPrefixCaseInsensitive(normMh, normRoot)) {
-        return { ok: false, reason: 'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN' };
-      }
-    }
-    return {
-      ok: true,
-      rendererBundleRoot: realBundleRoot,
-      rendererBundleEntry: realEntry,
-      rendererBundleEntryKey: staticSpec.entryPosix,
-    };
+    return checkRealBundleConfinement(io, realRoot, realBase, realBundleRoot, realEntry, mainHookRealPath, staticSpec);
   } catch (_err) {
     return { ok: false, reason: 'ERR_ENTRY_REALPATH_FAILED' };
   }
@@ -4309,13 +4315,9 @@ async function resolveConfinedRendererBundleOnDiskAsync(io, pluginDir, staticSpe
   ) {
     return resolveConfinedRendererBundleOnDisk(io, pluginDir, staticSpec, { pluginsRootDir, mainHookRealPath });
   }
-  const resolvedBase = io.resolve(pluginDir);
-  if (pluginsRootDir) {
-    const resolvedRoot = io.resolve(pluginsRootDir);
-    if (!isConfinedWithinRealDir(io, resolvedRoot, resolvedBase)) {
-      return { ok: false, reason: 'ERR_PLUGIN_DIR_ESCAPES_ROOT' };
-    }
-  }
+  const baseCheck = precheckBundleRootConfinement(io, pluginDir, pluginsRootDir);
+  if (!baseCheck.ok) return baseCheck;
+  const { resolvedBase } = baseCheck;
   if (await checkAncestorSymlinksWithPortAsync(io, resolvedBase, staticSpec.rootSegments)) {
     return { ok: false, reason: 'ERR_BUNDLE_SYMLINK_ESCAPE' };
   }
@@ -4332,36 +4334,10 @@ async function resolveConfinedRendererBundleOnDiskAsync(io, pluginDir, staticSpe
   }
   try {
     const realBase = await io.realpathAsync(resolvedBase);
-    if (pluginsRootDir) {
-      const realRoot = await io.realpathAsync(io.resolve(pluginsRootDir));
-      if (!isConfinedWithinRealDir(io, realRoot, realBase)) {
-        return { ok: false, reason: 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE' };
-      }
-    }
+    const realRoot = pluginsRootDir ? await io.realpathAsync(io.resolve(pluginsRootDir)) : null;
     const realBundleRoot = await io.realpathAsync(bundleRootCand);
-    if (!isConfinedWithinRealDir(io, realBase, realBundleRoot)) {
-      return { ok: false, reason: 'ERR_BUNDLE_SYMLINK_ESCAPE' };
-    }
-    const relBundleFromBase = io.relative(realBase, realBundleRoot).replace(/\\/g, '/');
-    if (hasPathPrefixCaseInsensitive(relBundleFromBase, 'data')) {
-      return { ok: false, reason: 'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN' };
-    }
     const realEntry = await io.realpathAsync(entryCand);
-    if (!isConfinedWithinRealDir(io, realBundleRoot, realEntry)) {
-      return { ok: false, reason: 'ERR_RENDERER_BUNDLE_ENTRY_ESCAPE' };
-    }
-    if (mainHookRealPath) {
-      const mhRel = io.relative(realBundleRoot, mainHookRealPath).replace(/\\/g, '/');
-      if (mhRel === '' || (!mhRel.startsWith('..') && !io.isAbsolute(mhRel))) {
-        return { ok: false, reason: 'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN' };
-      }
-    }
-    return {
-      ok: true,
-      rendererBundleRoot: realBundleRoot,
-      rendererBundleEntry: realEntry,
-      rendererBundleEntryKey: staticSpec.entryPosix,
-    };
+    return checkRealBundleConfinement(io, realRoot, realBase, realBundleRoot, realEntry, mainHookRealPath, staticSpec);
   } catch (_err) {
     return { ok: false, reason: 'ERR_ENTRY_REALPATH_FAILED' };
   }
@@ -4444,6 +4420,73 @@ function validateManifestEnvelope(manifest, validateV4, hostVersion) {
   return null;
 }
 
+function validateManifestStaticPhases(manifest, validateV4, opts) {
+  const {
+    hostProfileId = null,
+    hostSurface = null,
+    compatibleHostProfiles = null,
+    supportedCapabilities = null,
+    forbiddenNetHosts = null,
+    hostVersion = undefined,
+  } = opts;
+  const envErr = validateManifestEnvelope(manifest, validateV4, hostVersion);
+  if (envErr) return { ok: false, err: envErr };
+
+  const compatErr = validateCompatibilityBlock(manifest.compatibility, {
+    hostSurface,
+    hostProfileId,
+    compatibleHostProfiles,
+    hostVersion,
+  });
+  if (compatErr) return { ok: false, err: compatErr };
+
+  const capRes = validateCapabilitiesAndEntries(manifest, supportedCapabilities);
+  if (!capRes.ok) return { ok: false, err: capRes };
+
+  const perms = manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
+  const bridgeErr = validateSettingsBridgeDecl(manifest.settingsBridge) || validateConfigBridgeDecl(manifest);
+  if (bridgeErr) return { ok: false, err: bridgeErr };
+
+  const slotRes = validateUiSlotsAndDomTransform(manifest, perms);
+  if (!slotRes.ok) return { ok: false, err: slotRes };
+
+  const declaredTrust = manifest.trustLevel || null;
+  const reqs = getPrivilegedRequirements(manifest);
+  const effectiveTrustLevel = declaredTrust || TRUST_LEVELS.RESTRICTED;
+  if (effectiveTrustLevel === TRUST_LEVELS.RESTRICTED) {
+    const trustErr = validateRestrictedTrustPolicy(capRes.caps, slotRes.hasDocumentTransformSlot, reqs);
+    if (trustErr) return { ok: false, err: trustErr };
+  }
+
+  const permErr = validateManifestPermissions(manifest, perms, effectiveTrustLevel, forbiddenNetHosts);
+  if (permErr) return { ok: false, err: permErr };
+
+  return { ok: true, capRes, slotRes, declaredTrust, reqs, effectiveTrustLevel };
+}
+
+function buildValidatedManifestResult(manifest, pre, entryRes) {
+  const normalizedManifest = normalizeManifest(manifest);
+  return {
+    ok: true,
+    pluginId: manifest.pluginId,
+    sourceSchemaVersion: normalizedManifest.sourceSchemaVersion,
+    rendererMode: normalizedManifest.rendererMode,
+    loadOrder: normalizedManifest.loadOrder,
+    trustLevel: pre.effectiveTrustLevel,
+    implicitTrustLevel: !pre.declaredTrust,
+    requiresTrustApproval: pre.reqs.requiresTrustApproval,
+    privilegedCapabilities: pre.reqs.privilegedCapabilities,
+    hasDocumentTransformSlot: pre.slotRes.hasDocumentTransformSlot,
+    hasSettingsBridge: pre.reqs.hasSettingsBridge,
+    hasConfigBridge: pre.reqs.hasConfigBridge,
+    hasSecrets: pre.reqs.hasSecrets,
+    skippedCapabilities: pre.capRes.skippedCapabilities,
+    resolvedEntries: entryRes.resolvedEntries,
+    manifest: normalizedManifest,
+    rawManifest: manifest,
+  };
+}
+
 /**
  * Creates a reusable `AddonManifest.v4` validator bound to optional schema validators and a {@link import('./fs-port').FileSystemPort}.
  *
@@ -4454,156 +4497,30 @@ function createManifestValidator({ validators = null, fsPort = null } = {}) {
   const defaultFsPort = fsPort ? assertFileSystemPort(fsPort) : null;
   const validateV4 = (validators && validators[4]) || defaultValidateV4;
 
-  function validate(
-    manifest,
-    {
-      pluginsRootDir = null,
-      checkFilesExist = false,
-      hostProfileId = null,
-      hostSurface = null,
-      compatibleHostProfiles = null,
-      supportedCapabilities = null,
-      forbiddenNetHosts = null,
-      hostVersion = undefined,
-      fsPort: callFsPort = null,
-    } = {}
-  ) {
-    const envErr = validateManifestEnvelope(manifest, validateV4, hostVersion);
-    if (envErr) return envErr;
-
-    const compatErr = validateCompatibilityBlock(manifest.compatibility, {
-      hostSurface,
-      hostProfileId,
-      compatibleHostProfiles,
-      hostVersion,
-    });
-    if (compatErr) return compatErr;
-
-    const capRes = validateCapabilitiesAndEntries(manifest, supportedCapabilities);
-    if (!capRes.ok) return capRes;
-
-    const perms = manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
-    const bridgeErr = validateSettingsBridgeDecl(manifest.settingsBridge) || validateConfigBridgeDecl(manifest);
-    if (bridgeErr) return bridgeErr;
-
-    const slotRes = validateUiSlotsAndDomTransform(manifest, perms);
-    if (!slotRes.ok) return slotRes;
-
-    const declaredTrust = manifest.trustLevel || null;
-    const reqs = getPrivilegedRequirements(manifest);
-    const effectiveTrustLevel = declaredTrust || TRUST_LEVELS.RESTRICTED;
-    if (effectiveTrustLevel === TRUST_LEVELS.RESTRICTED) {
-      const trustErr = validateRestrictedTrustPolicy(capRes.caps, slotRes.hasDocumentTransformSlot, reqs);
-      if (trustErr) return trustErr;
-    }
-
-    const permErr = validateManifestPermissions(manifest, perms, effectiveTrustLevel, forbiddenNetHosts);
-    if (permErr) return permErr;
-
-    const activeFsPort = callFsPort ? assertFileSystemPort(callFsPort) : defaultFsPort;
-    const entryRes = resolveManifestEntryPaths(manifest, capRes.entry, capRes.skippedCapabilities, {
-      pluginsRootDir,
-      checkFilesExist,
+  function validate(manifest, opts = {}) {
+    const pre = validateManifestStaticPhases(manifest, validateV4, opts);
+    if (!pre.ok) return pre.err;
+    const activeFsPort = opts.fsPort ? assertFileSystemPort(opts.fsPort) : defaultFsPort;
+    const entryRes = resolveManifestEntryPaths(manifest, pre.capRes.entry, pre.capRes.skippedCapabilities, {
+      pluginsRootDir: opts.pluginsRootDir ?? null,
+      checkFilesExist: opts.checkFilesExist ?? false,
       activeFsPort,
     });
     if (!entryRes.ok) return entryRes;
-
-    const normalizedManifest = normalizeManifest(manifest);
-    return {
-      ok: true,
-      pluginId: manifest.pluginId,
-      sourceSchemaVersion: normalizedManifest.sourceSchemaVersion,
-      rendererMode: normalizedManifest.rendererMode,
-      loadOrder: normalizedManifest.loadOrder,
-      trustLevel: effectiveTrustLevel,
-      implicitTrustLevel: !declaredTrust,
-      requiresTrustApproval: reqs.requiresTrustApproval,
-      privilegedCapabilities: reqs.privilegedCapabilities,
-      hasDocumentTransformSlot: slotRes.hasDocumentTransformSlot,
-      hasSettingsBridge: reqs.hasSettingsBridge,
-      hasConfigBridge: reqs.hasConfigBridge,
-      hasSecrets: reqs.hasSecrets,
-      skippedCapabilities: capRes.skippedCapabilities,
-      resolvedEntries: entryRes.resolvedEntries,
-      manifest: normalizedManifest,
-      rawManifest: manifest,
-    };
+    return buildValidatedManifestResult(manifest, pre, entryRes);
   }
 
-  async function validateAsync(
-    manifest,
-    {
-      pluginsRootDir = null,
-      checkFilesExist = false,
-      hostProfileId = null,
-      hostSurface = null,
-      compatibleHostProfiles = null,
-      supportedCapabilities = null,
-      forbiddenNetHosts = null,
-      hostVersion = undefined,
-      fsPort: callFsPort = null,
-    } = {}
-  ) {
-    const envErr = validateManifestEnvelope(manifest, validateV4, hostVersion);
-    if (envErr) return envErr;
-
-    const compatErr = validateCompatibilityBlock(manifest.compatibility, {
-      hostSurface,
-      hostProfileId,
-      compatibleHostProfiles,
-      hostVersion,
-    });
-    if (compatErr) return compatErr;
-
-    const capRes = validateCapabilitiesAndEntries(manifest, supportedCapabilities);
-    if (!capRes.ok) return capRes;
-
-    const perms = manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
-    const bridgeErr = validateSettingsBridgeDecl(manifest.settingsBridge) || validateConfigBridgeDecl(manifest);
-    if (bridgeErr) return bridgeErr;
-
-    const slotRes = validateUiSlotsAndDomTransform(manifest, perms);
-    if (!slotRes.ok) return slotRes;
-
-    const declaredTrust = manifest.trustLevel || null;
-    const reqs = getPrivilegedRequirements(manifest);
-    const effectiveTrustLevel = declaredTrust || TRUST_LEVELS.RESTRICTED;
-    if (effectiveTrustLevel === TRUST_LEVELS.RESTRICTED) {
-      const trustErr = validateRestrictedTrustPolicy(capRes.caps, slotRes.hasDocumentTransformSlot, reqs);
-      if (trustErr) return trustErr;
-    }
-
-    const permErr = validateManifestPermissions(manifest, perms, effectiveTrustLevel, forbiddenNetHosts);
-    if (permErr) return permErr;
-
-    const activeFsPort = callFsPort ? assertFileSystemPort(callFsPort) : defaultFsPort;
-    const entryRes = await resolveManifestEntryPathsAsync(manifest, capRes.entry, capRes.skippedCapabilities, {
-      pluginsRootDir,
-      checkFilesExist,
+  async function validateAsync(manifest, opts = {}) {
+    const pre = validateManifestStaticPhases(manifest, validateV4, opts);
+    if (!pre.ok) return pre.err;
+    const activeFsPort = opts.fsPort ? assertFileSystemPort(opts.fsPort) : defaultFsPort;
+    const entryRes = await resolveManifestEntryPathsAsync(manifest, pre.capRes.entry, pre.capRes.skippedCapabilities, {
+      pluginsRootDir: opts.pluginsRootDir ?? null,
+      checkFilesExist: opts.checkFilesExist ?? false,
       activeFsPort,
     });
     if (!entryRes.ok) return entryRes;
-
-    const normalizedManifest = normalizeManifest(manifest);
-    return {
-      ok: true,
-      pluginId: manifest.pluginId,
-      sourceSchemaVersion: normalizedManifest.sourceSchemaVersion,
-      rendererMode: normalizedManifest.rendererMode,
-      loadOrder: normalizedManifest.loadOrder,
-      trustLevel: effectiveTrustLevel,
-      implicitTrustLevel: !declaredTrust,
-      requiresTrustApproval: reqs.requiresTrustApproval,
-      privilegedCapabilities: reqs.privilegedCapabilities,
-      hasDocumentTransformSlot: slotRes.hasDocumentTransformSlot,
-      hasSettingsBridge: reqs.hasSettingsBridge,
-      hasConfigBridge: reqs.hasConfigBridge,
-      hasSecrets: reqs.hasSecrets,
-      skippedCapabilities: capRes.skippedCapabilities,
-      resolvedEntries: entryRes.resolvedEntries,
-      manifest: normalizedManifest,
-      rawManifest: manifest,
-    };
+    return buildValidatedManifestResult(manifest, pre, entryRes);
   }
 
   return Object.freeze({ validate, validateAsync });

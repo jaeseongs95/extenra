@@ -17505,7 +17505,11 @@ function createAddonContextV3({
         chromeCleanup = null;
       }
       if (tracker) {
-        tracker.dispose();
+        try {
+          tracker.dispose();
+        } catch (err) {
+          reportNonFatal('overlay_tracker_dispose_failed', err);
+        }
         tracker = null;
       }
       if (outsideCleanup) {
