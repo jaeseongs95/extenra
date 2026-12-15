@@ -4102,8 +4102,9 @@ test('TC-V600-44: snapshotRendererBundleInMemoryAsync enforces non-directory roo
     // 4. realpath redirecting bundle root outside pluginRootDir or into data/ fails closed
     const origRealpathAsync = fs.promises.realpath;
     const realPlug = fs.realpathSync(plugDir);
+    const realDistDir = fs.realpathSync(distDir);
     fs.promises.realpath = async (p) => {
-      if (path.resolve(String(p)) === path.resolve(distDir)) return path.join(realPlug, 'data', 'nested');
+      if (path.resolve(String(p)) === path.resolve(realDistDir)) return path.join(realPlug, 'data', 'nested');
       return origRealpathAsync.call(fs.promises, p);
     };
     try {
@@ -4113,7 +4114,7 @@ test('TC-V600-44: snapshotRendererBundleInMemoryAsync enforces non-directory roo
     }
 
     fs.promises.realpath = async (p) => {
-      if (path.resolve(String(p)) === path.resolve(distDir)) return outsideDir;
+      if (path.resolve(String(p)) === path.resolve(realDistDir)) return outsideDir;
       return origRealpathAsync.call(fs.promises, p);
     };
     try {
