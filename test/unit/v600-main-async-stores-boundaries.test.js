@@ -41,7 +41,7 @@ const {
 } = require('../../src/adapters/fs-lock-atomic');
 
 function makeTempDir(prefix) {
-  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
 function makeFakeStat({
@@ -930,7 +930,7 @@ test('config-bridge: readPluginFilesScopeSnapshotAsync handles sync fallback, in
 test('config-bridge: readPluginFilesScopeSnapshotAsync enforces per-entry symlink, escape, reserved, stat, size, TOCTOU, truncation, and sibling meta boundaries', async () => {
   const tmpDir = makeTempDir('extenra-cfg-pf-entries-');
   try {
-    const realRoot = fs.realpathSync(tmpDir);
+    const realRoot = fs.realpathSync.native(tmpDir);
     const dirs = [
       '01-lstat-err-dir',
       '02-sym-dir',
@@ -1321,7 +1321,7 @@ test('plugin-storage-store: readBucketAsync maps TOCTOU symlink, hardlink, non-r
   const tmpDir = makeTempDir('extenra-pstore-read-');
   try {
     const pluginId = 'com.example.kv';
-    const filePath = path.join(fs.realpathSync(tmpDir), `${pluginId}.json`);
+    const filePath = path.join(fs.realpathSync.native(tmpDir), `${pluginId}.json`);
     fs.writeFileSync(filePath, JSON.stringify({ k: { v: 'val', exp: null } }), 'utf8');
 
     // Sync-only fsImpl fallback for readBucketAsync & writeBucketAsync
@@ -1471,7 +1471,7 @@ test('plugin-storage-store: writeBucketAsync enforces post-normalization quota, 
     });
 
     // 6. Plugin file lstat throws non-ENOENT -> ERR_STORAGE_STAT_FAILED
-    const realTmp = fs.realpathSync(tmpDir);
+    const realTmp = fs.realpathSync.native(tmpDir);
     const targetFile = path.join(realTmp, `${pluginId}.json`);
     const fileStatFailFs = createRealFsWrapper({
       promises: {
