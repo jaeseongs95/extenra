@@ -420,8 +420,6 @@ function createLoopbackPortAllocator({
     if (isUnsafePlatformPath(cleanHostDataDir) || hasUnsafeAncestorDirectory(cleanHostDataDir)) return;
     const hostDirStat = lstatSafeNoFollow(cleanHostDataDir);
     if (!hostDirStat || hostDirStat.isSymbolicLink() || !hostDirStat.isDirectory()) return;
-    if (isUnsafePlatformPath(allocationsFilePath) || hasUnsafeAncestorDirectory(allocationsFilePath)) return;
-    if (isUnsafePlatformPath(portLeasesDir) || hasUnsafeAncestorDirectory(portLeasesDir)) return;
     const { publicJson, allocWriteOpts } = buildSnapshotPayloads(true);
     writeAtomicUtf8FileSafe(allocationsFilePath, publicJson, allocWriteOpts);
     const leasesDirStat = lstatSafeNoFollow(portLeasesDir);
@@ -463,12 +461,12 @@ function createLoopbackPortAllocator({
 
     const { updatedAt, pluginBuckets, publicJson, allocWriteOpts, leaseWriteOpts } = buildSnapshotPayloads(false);
     const prevAllocSnap = await readExistingRegularUtf8Async(allocationsFilePath, 'ERR_PORT_ALLOC');
-    if (!prevAllocSnap || !prevAllocSnap.ok) {
-      return { ok: false, reason: (prevAllocSnap && prevAllocSnap.reason) || 'ERR_PORT_ALLOC_READ_FAILED' };
+    if (!prevAllocSnap.ok) {
+      return { ok: false, reason: prevAllocSnap.reason || 'ERR_PORT_ALLOC_READ_FAILED' };
     }
     const allocWrite = await writeAtomicUtf8FileSafeAsync(allocationsFilePath, publicJson, allocWriteOpts);
-    if (!allocWrite || !allocWrite.ok) {
-      return { ok: false, reason: (allocWrite && allocWrite.reason) || 'ERR_PORT_ALLOC_WRITE_FAILED' };
+    if (!allocWrite.ok) {
+      return { ok: false, reason: allocWrite.reason || 'ERR_PORT_ALLOC_WRITE_FAILED' };
     }
 
     const writtenLeases = [];
@@ -484,13 +482,13 @@ function createLoopbackPortAllocator({
       const pluginFilePath = validatePluginLeaseFilePath(pluginId);
       if (!pluginFilePath) return failWithCompensationAsync(CORE_ERROR_CODES.INVALID_PLUGIN_ID);
       const prevLeaseSnap = await readExistingRegularUtf8Async(pluginFilePath, 'ERR_PORT_LEASE');
-      if (!prevLeaseSnap || !prevLeaseSnap.ok) {
-        return failWithCompensationAsync((prevLeaseSnap && prevLeaseSnap.reason) || 'ERR_PORT_LEASE_READ_FAILED');
+      if (!prevLeaseSnap.ok) {
+        return failWithCompensationAsync(prevLeaseSnap.reason || 'ERR_PORT_LEASE_READ_FAILED');
       }
       const leaseJson = JSON.stringify({ schemaVersion: 1, hostPid, hostInstanceId, pluginId, updatedAt, targets }, null, 2) + '\n';
       const leaseWrite = await writeAtomicUtf8FileSafeAsync(pluginFilePath, leaseJson, leaseWriteOpts);
-      if (!leaseWrite || !leaseWrite.ok) {
-        return failWithCompensationAsync((leaseWrite && leaseWrite.reason) || 'ERR_PORT_LEASE_WRITE_FAILED');
+      if (!leaseWrite.ok) {
+        return failWithCompensationAsync(leaseWrite.reason || 'ERR_PORT_LEASE_WRITE_FAILED');
       }
       writtenLeases.push({ filePath: pluginFilePath, prevSnap: prevLeaseSnap });
     }

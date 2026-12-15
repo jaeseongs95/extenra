@@ -849,25 +849,21 @@ function collectStagedManifestInspectPaths(stagedPluginsRoot, pluginId, manifest
   const targets = new Set([resolvedRoot, pluginDir]);
   const addWithAncestors = (absPath) => {
     let cur = path.resolve(absPath);
-    while (cur && !targets.has(cur)) {
+    while (!targets.has(cur)) {
       targets.add(cur);
-      if (cur === resolvedRoot) break;
-      const parent = path.dirname(cur);
-      if (!parent || parent === cur) break;
-      cur = parent;
+      cur = path.dirname(cur);
     }
   };
-  const entry = manifest && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : {};
+  const entry = manifest.entry || {};
   if (typeof entry.mainHookScript === 'string' && entry.mainHookScript.trim()) {
     addWithAncestors(path.resolve(pluginDir, entry.mainHookScript.trim()));
   }
-  const bundle = entry.rendererBundle && typeof entry.rendererBundle === 'object' ? entry.rendererBundle : null;
+  const bundle = entry.rendererBundle;
   if (bundle && typeof bundle.rootDir === 'string' && bundle.rootDir.trim()) {
     const bundleRoot = path.resolve(pluginDir, bundle.rootDir.trim());
     addWithAncestors(bundleRoot);
-    const entryFile = typeof bundle.entryFile === 'string' ? bundle.entryFile.trim() : '';
-    if (entryFile) {
-      addWithAncestors(path.resolve(bundleRoot, entryFile));
+    if (typeof bundle.entryFile === 'string' && bundle.entryFile.trim()) {
+      addWithAncestors(path.resolve(bundleRoot, bundle.entryFile.trim()));
     }
   }
   return targets;
@@ -876,44 +872,32 @@ function collectStagedManifestInspectPaths(stagedPluginsRoot, pluginId, manifest
 async function buildStagedPluginMemoryFsPortAsync(stagedPluginsRoot, pluginId, manifest) {
   const statMap = new Map();
   const realMap = new Map();
-  const targets = collectStagedManifestInspectPaths(stagedPluginsRoot, pluginId, manifest);
-  for (const candidate of targets) {
+  for (const candidate of collectStagedManifestInspectPaths(stagedPluginsRoot, pluginId, manifest)) {
     const key = path.resolve(candidate);
     const st = await lstatSafeNoFollowAsync(key);
-    statMap.set(key, st || null);
-    if (st) {
-      try {
-        realMap.set(key, await fs.promises.realpath(key));
-      } catch (_realErr) {
-        realMap.set(key, null);
-      }
-    }
+    statMap.set(key, st);
+    if (st) realMap.set(key, await fs.promises.realpath(key));
   }
-  const lookup = (targetPath) => statMap.get(path.resolve(String(targetPath || ''))) || null;
+  const lookup = (targetPath) => statMap.get(path.resolve(targetPath)) || null;
   return Object.freeze({
     sep: path.sep,
-    existsSync(targetPath) {
-      return Boolean(lookup(targetPath));
-    },
-    isFileSync(targetPath) {
+    existsSync: (targetPath) => Boolean(lookup(targetPath)),
+    isFileSync: (targetPath) => {
       const st = lookup(targetPath);
       return Boolean(st && !st.isSymbolicLink() && st.isFile());
     },
-    isDirectorySync(targetPath) {
+    isDirectorySync: (targetPath) => {
       const st = lookup(targetPath);
       return Boolean(st && !st.isSymbolicLink() && st.isDirectory());
     },
-    isSymbolicLinkSync(targetPath) {
+    isSymbolicLinkSync: (targetPath) => {
       const st = lookup(targetPath);
       return Boolean(st && st.isSymbolicLink());
     },
-    realpathSync(targetPath) {
-      const key = path.resolve(String(targetPath || ''));
-      const rp = realMap.get(key);
+    realpathSync: (targetPath) => {
+      const rp = realMap.get(path.resolve(targetPath));
       if (typeof rp === 'string') return rp;
-      const err = new Error(`ENOENT: no such file or directory, realpath '${key}'`);
-      err.code = 'ENOENT';
-      throw err;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     },
     resolve: (...parts) => path.resolve(...parts),
     normalize: (p) => path.normalize(p),

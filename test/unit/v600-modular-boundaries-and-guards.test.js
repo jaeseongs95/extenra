@@ -4011,6 +4011,12 @@ test('TC-V600-43: async Main runtime paths execute with zero fs.*Sync hits, stor
     const disposedApplyRes = await um.applyPluginUpdate('zerosync-addon');
     assert.equal(disposedApplyRes.ok, false);
     assert.equal(disposedApplyRes.reason, 'ERR_UPDATE_MANAGER_DISPOSED');
+    const disposedCheckRes = await um.checkAllUpdates();
+    assert.equal(disposedCheckRes.ok, false);
+    assert.equal(disposedCheckRes.reason, 'ERR_UPDATE_MANAGER_DISPOSED');
+    const disposedHostRes = await um.applyHostUpdate();
+    assert.equal(disposedHostRes.ok, false);
+    assert.equal(disposedHostRes.reason, 'ERR_UPDATE_MANAGER_DISPOSED');
 
     const alloc = createLoopbackPortAllocator({ hostDataDir, pluginsRootDir });
     const binding = { pluginId: 'zerosync-addon', allowLoopback: true, localLoopback: ['api', 'ws'] };
