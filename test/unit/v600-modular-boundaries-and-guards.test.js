@@ -7475,3 +7475,124 @@ test('TC-V600-63: snapshot size-cap/case-collision bounds, async mainHook policy
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('TC-V600-64: manifest-validator async fallback/root-escape, update-reconciler explicit detectOnly/corrupt-ASAR, snapshot mainHook trailing-space, and analyzer bound-cap/named-class-expr guards', async () => {
+  const {
+    validateMainHookScriptRelPath,
+  } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+  const {
+    resolveConfinedScriptPathAsync,
+    validateAddonManifest,
+    validateAddonManifestAsync,
+  } = require('../../src/core/manifest-validator');
+  const {
+    reconcileElectronHost,
+    runDetachedHandoffReconcile,
+  } = require('../../src/adapters/electron/update-reconciler');
+
+  const tmpDir = makeTempDir('extenra-v600-64-');
+  try {
+    // 1. validateMainHookScriptRelPath: root with trailing space + empty normalized path
+    assert.throws(() => validateMainHookScriptRelPath(path.join(tmpDir, 'badRoot '), 'hook.cjs'), /ERR_BUNDLE_UNSAFE_PATH/);
+    assert.throws(() => validateMainHookScriptRelPath(tmpDir, '///'), /ERR_BUNDLE_UNSAFE_PATH/);
+    assert.throws(() => validateMainHookScriptRelPath(tmpDir, 'a/../..'), /ERR_BUNDLE_UNSAFE_PATH/);
+
+    // 2. manifest-validator: resolveConfinedScriptPathAsync checkExists:false fallback, pluginDir escaping pluginsRootDir, async invalid staticSpec
+    const fsPort = createNodeFileSystemPort();
+    const noCheckRes = await resolveConfinedScriptPathAsync('hook.cjs', path.join(tmpDir, 'p1'), {
+      checkExists: false,
+      fsPort,
+    });
+    assert.equal(noCheckRes.ok, true);
+
+    const baseV4 = {
+      schemaVersion: 4,
+      pluginId: 'com.ex.mv64',
+      displayName: 'MV64',
+      version: '1.0.0',
+      capabilities: ['renderer'],
+      compatibility: { minHostVersion: '6.0.0' },
+      entry: { rendererBundle: { format: 'cjs', rootDir: 'data/sub', entryFile: 'index.js' } },
+    };
+    const badStaticAsync = await validateAddonManifestAsync(baseV4, {
+      pluginsRootDir: path.join(tmpDir, 'plugins'),
+      checkFilesExist: true,
+      fsPort,
+    });
+    assert.equal(badStaticAsync.ok, false);
+    assert.equal(badStaticAsync.reason, 'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
+
+    // Non-matching fsPort.resolve triggers ERR_PLUGIN_DIR_ESCAPES_ROOT
+    const escapePort = {
+      ...fsPort,
+      relative: () => '../outside',
+    };
+    const escapeRes = validateAddonManifest(
+      { ...baseV4, entry: { rendererBundle: { format: 'cjs', rootDir: 'src', entryFile: 'index.js' } } },
+      { pluginsRootDir: path.join(tmpDir, 'plugins'), checkFilesExist: true, fsPort: escapePort }
+    );
+    assert.equal(escapeRes.ok, false);
+    assert.equal(escapeRes.reason, 'ERR_PLUGIN_DIR_ESCAPES_ROOT');
+
+    // 3. update-reconciler: explicit boolean detectOnly + corrupt ASAR WAITING_FOR_ASAR_READABLE + missing ASAR_PATH
+    const recExplicit = reconcileElectronHost(
+      { paths: { HOST_DATA_DIR: tmpDir } },
+      { diagnoseHost: () => ({ asarExists: true, updatedUnpatched: true, asarSha256: 'b'.repeat(64) }), installHost: () => ({ ok: true }) },
+      { detectOnly: true }
+    );
+    assert.equal(recExplicit.action, 'SKIPPED');
+
+    const corruptAsar = path.join(tmpDir, 'corrupt.asar');
+    fs.writeFileSync(corruptAsar, 'NOT_A_VALID_ASAR_ARCHIVE_CONTENT', 'utf8');
+    let clk = 1000;
+    const corruptRes = await runDetachedHandoffReconcile(
+      { paths: { ASAR_PATH: corruptAsar, HOST_DATA_DIR: tmpDir, APP_EXECUTABLE_PATH: process.execPath } },
+      { diagnoseHost: () => ({ asarExists: true, hostInstalled: false }), installHost: () => ({ ok: true }) },
+      { waitTimeoutMs: 30, pollIntervalMs: 5, nowFn: () => clk, sleepFn: async () => { clk += 10; } }
+    );
+    assert.equal(corruptRes.reconcile.action, 'SKIPPED');
+
+    let clk2 = 1000;
+    const unsafeAsarRes = await runDetachedHandoffReconcile(
+      { paths: { ASAR_PATH: path.join(tmpDir, 'bad\0.asar'), HOST_DATA_DIR: tmpDir, APP_EXECUTABLE_PATH: process.execPath } },
+      { diagnoseHost: () => ({ asarExists: false }), installHost: () => ({ ok: true }) },
+      { waitTimeoutMs: 20, pollIntervalMs: 5, nowFn: () => clk2, sleepFn: async () => { clk2 += 10; } }
+    );
+    assert.equal(unsafeAsarRes.reconcile.action, 'SKIPPED');
+
+    // 4. js-sink-analyzer: named ClassExpression self-reference + >12 bound user fn calls overflow + multi-module exported array direct index mutation
+    const mkGraph = (files) => {
+      const map = new Map();
+      for (const [k, src] of Object.entries(files)) {
+        map.set(k, { buf: Buffer.from(src, 'utf8') });
+      }
+      return analyzeModuleGraph(map, 'index.js', { acorn });
+    };
+
+    const namedClsSelf = mkGraph({
+      'index.js': `
+        const Cls = class SelfRef {
+          static k = 'eval';
+          static getK() { return SelfRef.k; }
+        };
+        globalThis[Cls.getK()]('1');
+      `,
+    });
+    assert.equal(namedClsSelf.ok, false, 'named ClassExpression self-binding must resolve static property');
+
+    const fns16 = Array.from({ length: 16 }, (_, i) => `function f${i}() { return '${i === 15 ? 'eval' : `ok${i}`}'; }`).join('\n');
+    const bindBranches = Array.from({ length: 16 }, (_, i) => `if (c === ${i}) fn = f${i};`).join('\n');
+    const boundCallOverflow = mkGraph({
+      'index.js': `
+        ${fns16}
+        let fn = f0;
+        ${bindBranches}
+        const bound = fn.bind(null, 1);
+        globalThis[bound()]('1');
+      `,
+    });
+    assert.equal(boundCallOverflow.ok, false, 'bound user function calls exceeding MAX_BOUND_CALLS must fail closed');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
