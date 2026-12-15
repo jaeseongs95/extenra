@@ -2734,29 +2734,6 @@ function createHostAdminService({
     }
   }
 
-  async function findRegisteredManifestForPluginAsync(cleanId) {
-    if (addonsDir) {
-      const candidatePath = path.join(addonsDir, `${cleanId}.json`);
-      const candRead = await readFileBoundedNoFollowAsync(candidatePath, { maxBytes: 512 * 1024, encoding: 'utf8' });
-      if (candRead.ok && typeof candRead.text === 'string') {
-        try {
-          const parsed = parseSafeJson(candRead.text);
-          if (parsed && parsed.pluginId === cleanId) return parsed;
-        } catch (_err) {
-          return { __invalidJson: true };
-        }
-      } else if (candRead.kind !== BOUNDED_READ_FAILURE_KINDS.ENOENT) {
-        return null;
-      }
-    }
-    const rawEntries = (await effectiveLoadRawManifestsAsync()) || [];
-    for (let i = 0; i < rawEntries.length; i += 1) {
-      const m = rawEntries[i] && rawEntries[i].manifest;
-      if (m && m.pluginId === cleanId) return m;
-    }
-    return null;
-  }
-
   let trustPolicyWriteQueue = Promise.resolve();
 
   function enqueueTrustPolicyWrite(task) {

@@ -8808,15 +8808,19 @@ test('TC-V600-70: verifyRemoteBundleAst host/non-host smuggling guards, dom-guar
   assert.equal(mounted.shadowRoot.mode, 'closed');
 
   // 3. remote-lan-server once:true serves exactly one 200 OK even under concurrent simultaneous GET requests
-  const distRemoteDir = path.resolve(__dirname, '..', '..', 'dist', 'remote');
-  const srv = await startRemoteLanServer({
-    distDir: distRemoteDir,
-    bindHost: '127.0.0.1',
-    port: 0,
-    once: true,
-    ttlSec: 30,
-  });
+  const fakeDistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v600-lan-dist-'));
+  let srv = null;
   try {
+    fs.writeFileSync(path.join(fakeDistDir, 'antigravity-remote.user.js'), '// ==UserScript==\n// ==/UserScript==\n', 'utf8');
+    fs.writeFileSync(path.join(fakeDistDir, 'antigravity-remote.meta.js'), '// ==UserScript==\n// ==/UserScript==\n', 'utf8');
+    fs.writeFileSync(path.join(fakeDistDir, 'antigravity-remote-host.lib.js'), '/* host lib */\n', 'utf8');
+    srv = await startRemoteLanServer({
+      distDir: fakeDistDir,
+      bindHost: '127.0.0.1',
+      port: 0,
+      once: true,
+      ttlSec: 30,
+    });
     const fetchOnce = () =>
       new Promise((resolve, reject) => {
         const req = http.get(srv.userscriptUrl, (res) => {
@@ -8829,6 +8833,7 @@ test('TC-V600-70: verifyRemoteBundleAst host/non-host smuggling guards, dom-guar
     const ok200 = codes.filter((c) => c === 200).length;
     assert.equal(ok200, 1, `once:true LAN server must serve 200 OK to exactly one concurrent request, got ${JSON.stringify(codes)}`);
   } finally {
-    await srv.close();
+    if (srv) await srv.close();
+    fs.rmSync(fakeDistDir, { recursive: true, force: true });
   }
 });

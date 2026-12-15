@@ -6095,7 +6095,7 @@ function probePromiseBrandOnTarget(val, patchTarget) {
 function silenceTransientPromise(p) {
   const saved = tryPatchOwnConstructor(p, undefined);
   try {
-    _ReflectApply(_PromiseProtoThen, p, [_NOOP, _NOOP]);
+    invokePromiseNoopThen(p);
   } catch (err) {
     reportPromiseWarn('promise-safe:silenceTransientPromise', err);
   } finally {
@@ -6200,6 +6200,10 @@ function invokePromiseBrandProbe(target) {
   void _ReflectApply(_PromiseProtoThen, target, [undefined, undefined]);
 }
 
+function invokePromiseNoopThen(target) {
+  void _ReflectApply(_PromiseProtoThen, target, [_NOOP, _NOOP]);
+}
+
 /**
  * Checks whether native promise.
  *
@@ -6223,7 +6227,7 @@ function isNativePromise(val) {
   const staticCtor = readStaticDataConstructor(val);
   if (isNonExtensiblePromiseSpeciesSafe(val) || (typeof staticCtor === 'function' && hasNoStaticSpecies(staticCtor))) {
     try {
-      _ReflectApply(_PromiseProtoThen, val, [_NOOP, _NOOP]);
+      invokePromiseNoopThen(val);
       return true;
     } catch {
       return false;

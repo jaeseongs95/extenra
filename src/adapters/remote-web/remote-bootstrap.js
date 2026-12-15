@@ -3307,8 +3307,8 @@ function probeCrossWorldDrawerHost(doc, profileId) {
     const probeEv = new EvCtor(PEER_DRAWER_EVENTS.PROBE, opts);
     existingDrawerEl.dispatchEvent(probeEv);
     return probeEv.defaultPrevented === true ? existingDrawerEl : null;
-  } catch (err) {
-    return err ? null : null;
+  } catch {
+    return null;
   }
 }
 
@@ -3318,8 +3318,8 @@ function dispatchHostSignal(hostEl, eventName) {
     const EvCtor = _CustomEvent || _Event || null;
     hostEl.dispatchEvent(EvCtor ? new EvCtor(eventName) : { type: eventName });
     return true;
-  } catch (err) {
-    return err ? false : false;
+  } catch {
+    return false;
   }
 }
 

@@ -52,8 +52,8 @@ Major clean-break release introducing Extenra's multi-file modular renderer addo
 
 - **Minimum Runtime**: Node.js `>= 24.0.0`
 - **Manifest Contract**: `AddonManifest.v4` (`schemaVersion: 4`)
-- **Runtime Build SHA-8**: `5a3ab68d` (`dist/runtime/build-manifest.json`)
-- **Pinned Modular Host Library SHA-256**: `5c989b4b83344de5ccbf069ada50ead13993297748b6e9cb67ee38bcb97ea108`
+- **Runtime Build SHA-8**: `83ba5679` (`dist/runtime/build-manifest.json`)
+- **Pinned Modular Host Library SHA-256**: `946cec8f699736898ecc34ea15cc163ed2a621fa084634214914a22cec474264`
 - **Release Assets & Checksums**: Verified via `SHA256SUMS.txt` attached to this release.
 - **Full Changelog**: https://github.com/jaeseongs95/extenra/compare/v5.0.1...v6.0.0
 
@@ -113,7 +113,7 @@ Major clean-break release introducing Extenra's multi-file modular renderer addo
 
 - **최소 런타임**: Node.js `>= 24.0.0`
 - **매니페스트 계약**: `AddonManifest.v4` (`schemaVersion: 4`)
-- **런타임 빌드 SHA-8**: `5a3ab68d` (`dist/runtime/build-manifest.json`)
-- **모듈형 호스트 라이브러리 고정 SHA-256**: `5c989b4b83344de5ccbf069ada50ead13993297748b6e9cb67ee38bcb97ea108`
+- **런타임 빌드 SHA-8**: `83ba5679` (`dist/runtime/build-manifest.json`)
+- **모듈형 호스트 라이브러리 고정 SHA-256**: `946cec8f699736898ecc34ea15cc163ed2a621fa084634214914a22cec474264`
 - **릴리즈 자산 및 체크섬**: 본 릴리즈에 첨부된 `SHA256SUMS.txt`로 무결성을 검증할 수 있습니다.
 - **전체 변경 비교**: https://github.com/jaeseongs95/extenra/compare/v5.0.1...v6.0.0
