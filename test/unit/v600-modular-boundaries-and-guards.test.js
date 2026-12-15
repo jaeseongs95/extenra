@@ -4101,8 +4101,10 @@ test('TC-V600-44: snapshotRendererBundleInMemoryAsync enforces non-directory roo
 
     // 4. realpath redirecting bundle root outside pluginRootDir or into data/ fails closed
     const origRealpathAsync = fs.promises.realpath;
-    const realPlug = fs.realpathSync(plugDir);
-    const realDistDir = fs.realpathSync(distDir);
+    const realPlug = await origRealpathAsync.call(fs.promises, plugDir);
+    const realDistDir = await origRealpathAsync.call(fs.promises, distDir);
+    const realOutsideDir = await origRealpathAsync.call(fs.promises, outsideDir);
+    const realIdx = path.resolve(await origRealpathAsync.call(fs.promises, path.join(distDir, 'index.js')));
     fs.promises.realpath = async (p) => {
       if (path.resolve(String(p)) === path.resolve(realDistDir)) return path.join(realPlug, 'data', 'nested');
       return origRealpathAsync.call(fs.promises, p);
@@ -4114,7 +4116,7 @@ test('TC-V600-44: snapshotRendererBundleInMemoryAsync enforces non-directory roo
     }
 
     fs.promises.realpath = async (p) => {
-      if (path.resolve(String(p)) === path.resolve(realDistDir)) return outsideDir;
+      if (path.resolve(String(p)) === path.resolve(realDistDir)) return realOutsideDir;
       return origRealpathAsync.call(fs.promises, p);
     };
     try {
@@ -4126,7 +4128,7 @@ test('TC-V600-44: snapshotRendererBundleInMemoryAsync enforces non-directory roo
     // 5. Async walkAsync rejects unsafe segment name (Windows reserved name), sibling case collision, and non-regular entry
     const origReaddirAsync = fs.promises.readdir;
     fs.promises.readdir = async (p, opts) => {
-      if (path.resolve(String(p)) === path.resolve(fs.realpathSync(distDir))) {
+      if (path.resolve(String(p)) === path.resolve(realDistDir)) {
         return [{ name: 'CON.js', isSymbolicLink: () => false }];
       }
       return origReaddirAsync.call(fs.promises, p, opts);
@@ -4139,7 +4141,7 @@ test('TC-V600-44: snapshotRendererBundleInMemoryAsync enforces non-directory roo
 
     fs.writeFileSync(path.join(distDir, 'App.js'), 'module.exports = {};\n', 'utf8');
     fs.promises.readdir = async (p, opts) => {
-      if (path.resolve(String(p)) === path.resolve(fs.realpathSync(distDir))) {
+      if (path.resolve(String(p)) === path.resolve(realDistDir)) {
         return [
           { name: 'App.js', isSymbolicLink: () => false },
           { name: 'app.js', isSymbolicLink: () => false },
@@ -4156,7 +4158,6 @@ test('TC-V600-44: snapshotRendererBundleInMemoryAsync enforces non-directory roo
 
     const origLstatAsync = fs.promises.lstat;
     fs.promises.lstat = async (p, opts) => {
-      const realIdx = path.resolve(fs.realpathSync(path.join(distDir, 'index.js')));
       if (path.resolve(String(p)) === realIdx) {
         return {
           dev: 1n,
