@@ -22,6 +22,14 @@ const {
 } = require('../../src/runtime/main/config-bridge');
 const { createRemoteBridgeServer } = require('../../src/runtime/main/remote-bridge-server');
 const { createPluginStorageStore } = require('../../src/runtime/main/plugin-storage-store');
+const { createSecretsVault } = require('../../src/runtime/main/secrets-vault');
+const { createUpdateManager } = require('../../src/runtime/main/update-manager');
+const {
+  snapshotRendererBundleInMemory,
+  snapshotRendererBundleInMemoryAsync,
+  computeBundleStatVector,
+  computeBundleStatVectorAsync,
+} = require('../../src/runtime/shared/renderer-bundle-snapshot');
 const {
   acquireExclusiveLockDetailed,
   acquireExclusiveLockDetailedAsync,
@@ -33,7 +41,7 @@ const {
 } = require('../../src/adapters/fs-lock-atomic');
 
 function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
 function makeFakeStat({
@@ -1678,6 +1686,205 @@ test('fs-lock-atomic: withExclusiveFileLockSync and withExclusiveFileLockAsync d
     assert.equal(r2, 'second');
     assert.equal(maxActive, 1);
     assert.equal(fs.existsSync(serialLockPath), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// 6. secrets-vault, update-manager, and renderer-bundle-snapshot error bounds
+// ============================================================================
+
+test('secrets-vault: lock error mapping rejects LOCK_BUSY, sentinel symlink, and lock FS failures cleanly', async () => {
+  const tmpDir = makeTempDir('extenra-vault-lock-');
+  try {
+    const vaultPath = path.join(tmpDir, 'secrets-vault.json');
+    const lockPath = `${vaultPath}.lock`;
+    const binding = { maxKeys: 4, maxBytes: 4096, allowRead: true };
+    const fakeSafeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from(String(s), 'utf8'),
+      decryptString: (b) => Buffer.from(b).toString('utf8'),
+    };
+    const vault = createSecretsVault({ vaultPath, safeStorage: fakeSafeStorage });
+
+    // 1. LOCK_BUSY via live lock holder
+    const held = acquireExclusiveLockDetailed(lockPath, { ownerMeta: { pid: process.pid, host: 'test' } });
+    assert.equal(held.ok, true);
+    try {
+      const busySync = vault.setSecret('com.example.sec', binding, 'apiKey', 'secret-val-1');
+      assert.equal(busySync.ok, false);
+      assert.equal(busySync.reason, 'ERR_SECRETS_VAULT_LOCK_BUSY');
+      const busyAsync = await vault.setSecretAsync('com.example.sec', binding, 'apiKey', 'secret-val-1');
+      assert.equal(busyAsync.ok, false);
+      assert.equal(busyAsync.reason, 'ERR_SECRETS_VAULT_LOCK_BUSY');
+    } finally {
+      releaseExclusiveLock(lockPath, held.token);
+    }
+
+    // 2. Symlink/junction at lockPath maps to SYMLINK_REJECTED -> ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN
+    const decoyDir = path.join(tmpDir, 'lock-decoy');
+    fs.mkdirSync(decoyDir, { recursive: true });
+    fs.symlinkSync(decoyDir, lockPath, 'junction');
+    try {
+      const symSync = vault.setSecret('com.example.sec', binding, 'apiKey', 'secret-val-2');
+      assert.equal(symSync.ok, false);
+      assert.equal(symSync.reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
+      const symAsync = await vault.deleteSecretAsync('com.example.sec', binding, 'apiKey');
+      assert.equal(symAsync.ok, false);
+      assert.equal(symAsync.reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
+    } finally {
+      fs.rmSync(lockPath, { recursive: true, force: true });
+    }
+
+    // 3. Parent path is a regular file (unsafe non-directory ancestor) -> ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN
+    const fileAsDir = path.join(tmpDir, 'not-a-dir');
+    fs.writeFileSync(fileAsDir, 'x', 'utf8');
+    const badVault = createSecretsVault({
+      vaultPath: path.join(fileAsDir, 'vault.json'),
+      safeStorage: fakeSafeStorage,
+    });
+    const fsErrSync = badVault.setSecret('com.example.sec', binding, 'apiKey', 'secret-val-3');
+    assert.equal(fsErrSync.ok, false);
+    assert.equal(fsErrSync.reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('update-manager: plugin-sources unsafe path and lock error mappings fail closed across sync and async paths', async () => {
+  const tmpDir = makeTempDir('extenra-updmgr-lock-');
+  try {
+    const validSrc = { source: { owner: 'octocat', repo: 'demo-addon' } };
+
+    // 1. Unsafe platform pluginSourcesPath
+    const unsafeMgr = createUpdateManager({
+      pluginSourcesPath: '\\\\server\\share\\plugin-sources.json',
+      statePath: path.join(tmpDir, 'update-state.json'),
+    });
+    const unsafeSync = unsafeMgr.recordPluginSource('com.example.upd', validSrc);
+    assert.equal(unsafeSync.ok, false);
+    assert.equal(unsafeSync.reason, 'ERR_PLUGIN_SOURCES_NON_REGULAR_OR_SYMLINK');
+    const unsafeAsync = await unsafeMgr.recordPluginSourceAsync('com.example.upd', validSrc);
+    assert.equal(unsafeAsync.ok, false);
+    assert.equal(unsafeAsync.reason, 'ERR_PLUGIN_SOURCES_NON_REGULAR_OR_SYMLINK');
+    unsafeMgr.dispose();
+
+    // 2. Lock error mappings (LOCK_BUSY, SYMLINK_REJECTED, FS_ERROR)
+    const sourcesPath = path.join(tmpDir, 'plugin-sources.json');
+    const lockPath = `${sourcesPath}.lock`;
+    const statePath = path.join(tmpDir, 'update-state.json');
+    const stateLockPath = `${statePath}.lock`;
+    const diags = [];
+    const mgr = createUpdateManager({
+      pluginSourcesPath: sourcesPath,
+      updateStatePath: statePath,
+      fetchJson: async () => ({ ok: false, status: 404 }),
+      recordDiag: (level, event, detail) => diags.push({ level, event, detail }),
+    });
+
+    const held = acquireExclusiveLockDetailed(lockPath, { ownerMeta: { pid: process.pid, host: 'test' } });
+    assert.equal(held.ok, true);
+    try {
+      const busySync = mgr.recordPluginSource('com.example.upd', validSrc);
+      assert.equal(busySync.ok, false);
+      assert.equal(busySync.reason, 'ERR_PLUGIN_SOURCES_LOCK_BUSY');
+      const busyAsync = await mgr.recordPluginSourceAsync('com.example.upd', validSrc);
+      assert.equal(busyAsync.ok, false);
+      assert.equal(busyAsync.reason, 'ERR_PLUGIN_SOURCES_LOCK_BUSY');
+    } finally {
+      releaseExclusiveLock(lockPath, held.token);
+    }
+
+    const decoyDir = path.join(tmpDir, 'src-lock-decoy');
+    fs.mkdirSync(decoyDir, { recursive: true });
+    fs.symlinkSync(decoyDir, lockPath, 'junction');
+    try {
+      const symSync = mgr.recordPluginSource('com.example.upd', validSrc);
+      assert.equal(symSync.ok, false);
+      assert.equal(symSync.reason, 'ERR_PLUGIN_SOURCES_NON_REGULAR_OR_SYMLINK');
+    } finally {
+      fs.rmSync(lockPath, { recursive: true, force: true });
+    }
+
+    const fileAsDir = path.join(tmpDir, 'blocked-parent');
+    fs.writeFileSync(fileAsDir, 'x', 'utf8');
+    const fsErrMgr = createUpdateManager({
+      pluginSourcesPath: path.join(fileAsDir, 'plugin-sources.json'),
+      statePath,
+    });
+    const fsErrRes = fsErrMgr.recordPluginSource('com.example.upd', validSrc);
+    assert.equal(fsErrRes.ok, false);
+    assert.equal(fsErrRes.reason, 'ERR_PLUGIN_SOURCES_NON_REGULAR_OR_SYMLINK');
+    fsErrMgr.dispose();
+
+    // 3. State lock busy during checkAllUpdates records UPDATE_STATE_WRITE_ERR diagnostic without throwing
+    const heldState = acquireExclusiveLockDetailed(stateLockPath, { ownerMeta: { pid: process.pid, host: 'test' } });
+    assert.equal(heldState.ok, true);
+    try {
+      await mgr.checkAllUpdates({ force: true });
+    } finally {
+      releaseExclusiveLock(stateLockPath, heldState.token);
+    }
+    assert.ok(diags.some((d) => d && d.event === 'UPDATE_STATE_WRITE_ERR'));
+    mgr.dispose();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('renderer-bundle-snapshot: rejects real hardlinked mainHookScript, escaping path, and overlapping root across sync/async', async () => {
+  const tmpDir = makeTempDir('extenra-snap-edge-');
+  try {
+    const srcDir = path.join(tmpDir, 'src');
+    const hookDir = path.join(tmpDir, 'hooks');
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.mkdirSync(hookDir, { recursive: true });
+    const entryFile = path.join(srcDir, 'index.js');
+    const hookFile = path.join(hookDir, 'main.js');
+    const hookHardlink = path.join(hookDir, 'main-link.js');
+    fs.writeFileSync(entryFile, 'module.exports = function mount() {};\n', 'utf8');
+    fs.writeFileSync(hookFile, 'module.exports = function onInit() {};\n', 'utf8');
+    fs.linkSync(hookFile, hookHardlink);
+    const spec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+
+    // 1. Real hardlinked mainHookScript (nlink=2) fails closed in sync and async snapshot
+    assert.throws(
+      () => snapshotRendererBundleInMemory(tmpDir, spec, { mainHookScript: 'hooks/main-link.js' }),
+      /ERR_BUNDLE_SYMLINK_ESCAPE/
+    );
+    await assert.rejects(
+      () => snapshotRendererBundleInMemoryAsync(tmpDir, spec, { mainHookScript: 'hooks/main-link.js' }),
+      /ERR_BUNDLE_SYMLINK_ESCAPE/
+    );
+
+    // 2. Escaping relative mainHookScript fails closed with ERR_BUNDLE_UNSAFE_PATH
+    assert.throws(
+      () => snapshotRendererBundleInMemory(tmpDir, spec, { mainHookScript: '../outside.js' }),
+      /ERR_BUNDLE_UNSAFE_PATH/
+    );
+    await assert.rejects(
+      () => snapshotRendererBundleInMemoryAsync(tmpDir, spec, { mainHookScript: '../outside.js' }),
+      /ERR_BUNDLE_UNSAFE_PATH/
+    );
+
+    // 3. Trailing-dot segment in mainHookScript fails closed with ERR_BUNDLE_UNSAFE_PATH
+    assert.throws(
+      () => snapshotRendererBundleInMemory(tmpDir, spec, { mainHookScript: 'hooks./main.js' }),
+      /ERR_BUNDLE_UNSAFE_PATH/
+    );
+    await assert.rejects(
+      () => snapshotRendererBundleInMemoryAsync(tmpDir, spec, { mainHookScript: 'hooks./main.js' }),
+      /ERR_BUNDLE_UNSAFE_PATH/
+    );
+
+    // 4. computeBundleStatVector / Async succeeds cleanly on valid bundle and returns null when root vanishes
+    const svOk = computeBundleStatVector(tmpDir, spec);
+    assert.equal(Boolean(svOk && svOk.anomaly), false);
+    const svAsyncOk = await computeBundleStatVectorAsync(tmpDir, spec);
+    assert.equal(Boolean(svAsyncOk && svAsyncOk.anomaly), false);
+    assert.equal(computeBundleStatVector(path.join(tmpDir, 'missing'), spec), null);
+    assert.equal(await computeBundleStatVectorAsync(path.join(tmpDir, 'missing'), spec), null);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

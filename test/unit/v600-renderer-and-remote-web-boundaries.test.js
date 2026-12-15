@@ -8,6 +8,9 @@ const promiseSafe = require('../../src/runtime/renderer/promise-safe');
 const remoteBootstrap = require('../../src/adapters/remote-web/remote-bootstrap');
 const remoteBridgeMod = require('../../src/adapters/remote-web/remote-host-bridge');
 const remoteTransportMod = require('../../src/adapters/remote-web/remote-host-transport');
+const { createToastAndDialogManager } = require('../../src/runtime/renderer/toast-manager');
+const { createAddonContextV3 } = require('../../src/runtime/renderer/context-v3');
+const { createThemeAndI18n } = require('../../src/runtime/renderer/theme-i18n');
 const { buildRemoteRuntimeBundleSource } = require('../../scripts/build-remote');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
@@ -1805,4 +1808,219 @@ test('remote-host-transport: stateEpoch guards stale ping and superseded connect
   assert.equal(gmNetRes.aborted, true);
   assert.equal(gmNetRes.reason, CORE_ERROR_CODES.NET_ABORTED);
   assert.match(gmTransport.getStatus().lastError, /ERR_REMOTE_ABORT_FAILED:GM_XHR_ABORT_BOOM/);
+});
+
+// ============================================================================
+// 5. toast-manager & context-v3: non-fatal fault isolation on throwing hooks
+// ============================================================================
+
+test('toast-manager: throwing theme subscriptions, showModal, initialFocus, onError, and dispose hooks remain fault-isolated', async () => {
+  const env = makeFakeDom();
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    let throwSubscribe = true;
+    const baseTheme = createThemeAndI18n(env.doc, env.win);
+    const throwingThemeAndI18n = {
+      ...baseTheme,
+      createThemeHandle() {
+        return {
+          onDidChange() {
+            if (throwSubscribe) throw new Error('THEME_SUB_BOOM');
+            return () => {
+              throw new Error('THEME_UNSUB_BOOM');
+            };
+          },
+        };
+      },
+    };
+    const tm1 = createToastAndDialogManager(env.doc, env.win, {
+      themeAndI18n: throwingThemeAndI18n,
+      onError() {
+        throw new Error('ON_ERROR_CB_BOOM');
+      },
+    });
+    const h1 = tm1.showToast(
+      { pluginId: 'com.example.tm', displayName: 'TM1' },
+      {
+        message: 'hello',
+        action: {
+          label: 'Run',
+          onClick() {
+            throw new Error('ACTION_BOOM');
+          },
+        },
+      }
+    );
+    assert.equal(typeof h1.dismiss, 'function');
+    h1.dismiss();
+    const c1 = tm1.confirm(
+      { pluginId: 'com.example.tm', displayName: 'TM1' },
+      { title: 'SubFail', message: 'Check subscribeDialogTheme' }
+    );
+    tm1.dispose();
+    assert.equal(await c1, false);
+
+    // Test dialog showModal, initialFocus, and throwing unsub/removeChild on dispose
+    throwSubscribe = false;
+    const origCreateElement = env.doc.createElement;
+    env.doc.createElement = (tag) => {
+      const el = origCreateElement(tag);
+      if (tag === 'dialog') {
+        el.showModal = () => {
+          throw new Error('SHOW_MODAL_BOOM');
+        };
+      }
+      if (tag === 'button') {
+        el.focus = () => {
+          throw new Error('FOCUS_BOOM');
+        };
+      }
+      return el;
+    };
+    const tm2 = createToastAndDialogManager(env.doc, env.win, { themeAndI18n: throwingThemeAndI18n });
+    tm2.showToast({ pluginId: 'com.example.tm2', displayName: 'TM2' }, { message: 'toast-with-throwing-unsub' });
+    const confirmP = tm2.confirm(
+      { pluginId: 'com.example.tm2', displayName: 'TM2' },
+      {
+        title: 'Confirm',
+        message: 'Proceed?',
+        danger: true,
+      }
+    );
+    const origRemoveChild = env.doc.body.removeChild;
+    env.doc.body.removeChild = (child) => {
+      if (child && typeof child.getAttribute === 'function' && child.getAttribute('data-addon-host-toast-root') === '1') {
+        throw new Error('TOAST_REMOVE_BOOM');
+      }
+      return origRemoveChild.call(env.doc.body, child);
+    };
+    tm2.dispose();
+    const confirmRes = await confirmP;
+    assert.equal(confirmRes, false);
+
+    assert.equal(warnings.some((w) => w.includes('toast-manager:subscribeToastTheme')), true);
+    assert.equal(warnings.some((w) => w.includes('toast-manager:subscribeDialogTheme')), true);
+    assert.equal(warnings.some((w) => w.includes('toast-manager:showModal')), true);
+    assert.equal(warnings.some((w) => w.includes('toast-manager:initialFocus')), true);
+    assert.equal(warnings.some((w) => w.includes('toast-manager:unsubDialogTheme')), true);
+    assert.equal(warnings.some((w) => w.includes('toast-manager:disposeToastTheme')), true);
+    assert.equal(warnings.some((w) => w.includes('toast-manager:disposeToastHost')), true);
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+test('context-v3: isolates sync throwing netFetch, rejected abortNetFetch, and lifecycle dispose abort', async () => {
+  const env = makeFakeDom();
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    const stubDeps = {
+      styleManager: { registerStyle: () => () => {} },
+      slotManager: { mountSlot: () => null },
+      surfaceGeometry: { getViewport: () => ({ width: 1280, height: 800 }) },
+      placementEngine: { compute: () => ({ x: 0, y: 0 }) },
+      regionObserver: { observe: () => () => {} },
+      toastManager: { showToast: () => ({ dismiss() {} }), confirm: async () => false },
+      statusItemRegistry: { register: () => ({ dispose() {} }) },
+      sectionActionRegistry: { register: () => ({ dispose() {} }) },
+      settingsPageCoordinator: { registerTab: () => ({ dispose() {} }) },
+      serviceBus: { provide: () => () => {}, consume: () => null },
+      eventBus: { on: () => () => {}, emit: () => {} },
+      storageV3: { createPluginStorage: () => ({ get: async () => undefined, set: async () => true }) },
+      assertActive: () => {},
+    };
+    const disposers1 = [];
+    const ctx = createAddonContextV3({
+      doc: env.doc,
+      win: env.win,
+      ...stubDeps,
+      pluginMeta: {
+        schemaVersion: 4,
+        pluginId: 'com.example.c3fault',
+        displayName: 'Fault Test',
+        version: '1.0.0',
+        trustLevel: 'restricted',
+        capabilities: ['renderer', 'net'],
+        permissions: { net: { httpsHosts: ['api.example.com'] } },
+      },
+      hostBridge: {
+        netFetch() {
+          throw new Error('SYNC_NET_FETCH_BOOM');
+        },
+        abortNetFetch() {
+          return Promise.reject(new Error('ASYNC_ABORT_REJECT'));
+        },
+      },
+      themeAndI18n: {
+        ...createThemeAndI18n(env.doc, env.win),
+        createThemeHandle() {
+          return {
+            onDidChange() {
+              throw new Error('CANVAS_THEME_SUB_BOOM');
+            },
+          };
+        },
+      },
+      addDisposer: (fn) => disposers1.push(fn),
+    });
+
+    // 1. Sync throwing hostBridge.netFetch (with AbortSignal) rejects cleanly via ctx.net.fetch
+    await assert.rejects(
+      () => ctx.net.fetch('https://api.example.com/sync-throw', { signal: new AbortController().signal }),
+      /SYNC_NET_FETCH_BOOM/
+    );
+
+    // 2. Async rejected hostBridge.abortNetFetch reports net_abort_bridge_call_rejected without unhandled rejection
+    const ac = new AbortController();
+    const disposers2 = [];
+    const ctx2 = createAddonContextV3({
+      doc: env.doc,
+      win: env.win,
+      ...stubDeps,
+      pluginMeta: {
+        schemaVersion: 4,
+        pluginId: 'com.example.c3abort',
+        displayName: 'Abort Test',
+        version: '1.0.0',
+        trustLevel: 'restricted',
+        capabilities: ['renderer', 'net'],
+        permissions: { net: { httpsHosts: ['api.example.com'] } },
+      },
+      hostBridge: {
+        netFetch() {
+          return new Promise(() => {});
+        },
+        abortNetFetch() {
+          return Promise.reject(new Error('ABORT_RPC_REJECTED'));
+        },
+      },
+      themeAndI18n: createThemeAndI18n(env.doc, env.win),
+      addDisposer: (fn) => disposers2.push(fn),
+    });
+    const pendingFetch = ctx2.net.fetch('https://api.example.com/hang', { signal: ac.signal });
+    ac.abort();
+    const abortRes = await pendingFetch;
+    assert.equal(abortRes.ok, false);
+    assert.equal(abortRes.aborted, true);
+    assert.equal(abortRes.reason, CORE_ERROR_CODES.NET_ABORTED);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(warnings.some((w) => w.includes('net_abort_bridge_call_rejected')), true);
+
+    // 3. Running disposers aborts lifecycle signals cleanly
+    let sawAbort = false;
+    ctx.lifecycle.signal.addEventListener('abort', () => {
+      sawAbort = true;
+    });
+    for (const d of disposers1) d();
+    for (const d of disposers2) d();
+    assert.equal(sawAbort, true);
+    assert.equal(ctx.lifecycle.signal.aborted, true);
+    assert.equal(ctx2.lifecycle.signal.aborted, true);
+  } finally {
+    console.warn = origWarn;
+  }
 });
