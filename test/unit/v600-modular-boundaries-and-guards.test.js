@@ -7400,3 +7400,78 @@ test('TC-V600-62: stat-vector file-limit/cycle/case-collision bounds, host-admin
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('TC-V600-63: snapshot size-cap/case-collision bounds, async mainHook policy/path rejections, and Array.prototype meta-mutator call/apply/bind guards', async () => {
+  const {
+    MAX_SINGLE_FILE_BYTES,
+    snapshotRendererBundleInMemory,
+    snapshotRendererBundleInMemoryAsync,
+  } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+  const { loadVerifiedMainHookModuleAsync } = require('../../src/runtime/main/trust-verifier');
+
+  const tmpDir = makeTempDir('extenra-v600-63-');
+  try {
+    // 1. snapshotRendererBundleInMemory / Async: > MAX_SINGLE_FILE_BYTES fails closed with ERR_BUNDLE_SIZE_LIMIT_EXCEEDED
+    const bigPlug = path.join(tmpDir, 'big-plug');
+    fs.mkdirSync(path.join(bigPlug, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(bigPlug, 'src', 'index.js'), 'module.exports = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(bigPlug, 'src', 'huge.js'), Buffer.alloc(MAX_SINGLE_FILE_BYTES + 16, 0x20));
+    const spec = { format: 'cjs', rootDir: 'src', entryFile: 'index.js' };
+    assert.throws(() => snapshotRendererBundleInMemory(bigPlug, spec), /ERR_BUNDLE_SIZE_LIMIT_EXCEEDED/);
+    await assert.rejects(() => snapshotRendererBundleInMemoryAsync(bigPlug, spec), /ERR_BUNDLE_SIZE_LIMIT_EXCEEDED/);
+
+    // 2. loadVerifiedMainHookModuleAsync: strict policy unapproved, missing pin, unsafe entryPath, missing entryPath
+    const okPlug = path.join(tmpDir, 'ok-plug');
+    fs.mkdirSync(okPlug, { recursive: true });
+    fs.writeFileSync(path.join(okPlug, 'hook.cjs'), 'module.exports = {};\n', 'utf8');
+    const man = { pluginId: 'com.ex.mh63', trustLevel: 'trusted' };
+    const unapproved = await loadVerifiedMainHookModuleAsync(path.join(okPlug, 'hook.cjs'), okPlug, man, { approved: {} }, { strictTrustPolicy: true });
+    assert.equal(unapproved.ok, false);
+    assert.equal(unapproved.reason, 'ERR_TRUST_POLICY_NOT_APPROVED');
+
+    const missingPin = await loadVerifiedMainHookModuleAsync(
+      path.join(okPlug, 'hook.cjs'),
+      okPlug,
+      man,
+      { approved: { 'com.ex.mh63': { rendererBundleSha256: 'a'.repeat(64) } } },
+      { strictTrustPolicy: true }
+    );
+    assert.equal(missingPin.ok, false);
+    assert.equal(missingPin.reason, 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN');
+
+    const unsafeEntry = await loadVerifiedMainHookModuleAsync(
+      path.join(okPlug, 'bad\0hook.cjs'),
+      okPlug,
+      man,
+      { approved: { 'com.ex.mh63': { mainHookBundleSha256: 'a'.repeat(64) } } },
+      { strictTrustPolicy: true }
+    );
+    assert.equal(unsafeEntry.ok, false);
+    assert.equal(unsafeEntry.reason, 'ERR_MAIN_HOOK_UNSAFE_PATH');
+
+    const missingEntry = await loadVerifiedMainHookModuleAsync(
+      path.join(okPlug, 'does-not-exist.cjs'),
+      okPlug,
+      man,
+      { approved: { 'com.ex.mh63': { mainHookBundleSha256: 'a'.repeat(64) } } },
+      { strictTrustPolicy: true }
+    );
+    assert.equal(missingEntry.ok, false);
+    assert.equal(missingEntry.reason, 'ERR_MAIN_HOOK_ENTRY_MISSING');
+
+    // 3. js-sink-analyzer: Array.prototype.{splice,fill,copyWithin,unshift}.call/apply/bind meta-mutators
+    const mkGraph = (src) => analyzeModuleGraph(new Map([['index.js', { buf: Buffer.from(src, 'utf8') }]]), 'index.js', { acorn });
+    const metaMutators = [
+      ['splice.call', 'const a = ["safe"]; Array.prototype.splice.call(a, 0, 1, "eval"); globalThis[a[0]]("1");'],
+      ['fill.call', 'const a = ["safe"]; Array.prototype.fill.call(a, "eval"); globalThis[a[0]]("1");'],
+      ['unshift.apply', 'const a = ["safe"]; Array.prototype.unshift.apply(a, ["eval"]); globalThis[a[0]]("1");'],
+      ['copyWithin.call', 'const a = ["safe", "eval"]; Array.prototype.copyWithin.call(a, 0, 1); globalThis[a[0]]("1");'],
+      ['arr-literal-proto-push', 'const a = ["safe"]; [].push.call(a, "eval"); globalThis[a[1]]("1");'],
+    ];
+    for (const [label, src] of metaMutators) {
+      assert.equal(mkGraph(src).ok, false, `meta-mutator ${label} must taint target array`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
