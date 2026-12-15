@@ -7596,3 +7596,463 @@ test('TC-V600-64: manifest-validator async fallback/root-escape, update-reconcil
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('TC-V600-65: lifecycle exclusive-slot rejection, mainHook missing/stat fail-closed guards, host-admin lockless/mode-mismatch boundaries, and async lock reclaim/release fault isolation', async () => {
+  const { planAddonExecution, planAddonExecutionAsync } = require('../../src/core/lifecycle-coordinator');
+  const { loadVerifiedMainHookModule, loadVerifiedMainHookModuleAsync } = require('../../src/runtime/main/trust-verifier');
+  const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
+  const {
+    acquireExclusiveLockDetailedAsync,
+    releaseExclusiveLockAsync,
+  } = require('../../src/adapters/fs-lock-atomic');
+  const { LOCK_ERROR_CODES } = require('../../src/core/domain-enums');
+
+  const tmpDir = makeTempDir('extenra-v600-65-');
+  try {
+    // 1. lifecycle-coordinator: exclusive slot conflict rejects the second addon with conflict details in both sync and async paths
+    const makeSlotAddon = (pluginId, loadOrder) => ({
+      source: `${pluginId}.json`,
+      manifest: {
+        schemaVersion: 4,
+        pluginId,
+        displayName: pluginId,
+        version: '1.0.0',
+        loadOrder,
+        capabilities: ['renderer'],
+        compatibility: { minHostVersion: '6.0.0' },
+        entry: { rendererBundle: { format: 'cjs', rootDir: 'src', entryFile: 'index.js' } },
+        uiSlots: [{ slotId: `${pluginId}.bar`, slot: 'status-bar', exclusive: true }],
+      },
+    });
+    const entries = [makeSlotAddon('com.ex.slota', 1), makeSlotAddon('com.ex.slotb', 2)];
+    const syncPlan = planAddonExecution(entries, { checkFilesExist: false, hostVersion: '6.0.0' });
+    assert.equal(syncPlan.active.length, 1);
+    assert.equal(syncPlan.active[0].pluginId, 'com.ex.slota');
+    assert.equal(syncPlan.rejected.length, 1);
+    assert.equal(syncPlan.rejected[0].pluginId, 'com.ex.slotb');
+    assert.ok(Array.isArray(syncPlan.rejected[0].conflicts) && syncPlan.rejected[0].conflicts.length >= 1);
+
+    const asyncPlan = await planAddonExecutionAsync(entries, { checkFilesExist: false, hostVersion: '6.0.0' });
+    assert.equal(asyncPlan.active.length, 1);
+    assert.equal(asyncPlan.rejected.length, 1);
+    assert.equal(asyncPlan.rejected[0].pluginId, 'com.ex.slotb');
+
+    // 2. trust-verifier: loadVerifiedMainHookModule(Async) fail-closed on missing entryPath & stat exceptions
+    const mhRoot = path.join(tmpDir, 'mh-plug');
+    fs.mkdirSync(mhRoot, { recursive: true });
+    fs.writeFileSync(path.join(mhRoot, 'hook.js'), 'module.exports = {};\n', 'utf8');
+    const mhManifest = {
+      schemaVersion: 4,
+      pluginId: 'com.ex.mh65',
+      version: '1.0.0',
+      trustLevel: 'trusted',
+      capabilities: ['mainHook'],
+      entry: { mainHookScript: 'hook.js' },
+    };
+    const missingEntry = path.join(mhRoot, 'nonexistent.js');
+    const syncMiss = loadVerifiedMainHookModule(missingEntry, mhRoot, mhManifest, null, { strictTrustPolicy: false });
+    assert.equal(syncMiss.ok, false);
+    assert.equal(syncMiss.reason, 'ERR_MAIN_HOOK_ENTRY_MISSING');
+    const asyncMiss = await loadVerifiedMainHookModuleAsync(missingEntry, mhRoot, mhManifest, null, { strictTrustPolicy: false });
+    assert.equal(asyncMiss.ok, false);
+    assert.equal(asyncMiss.reason, 'ERR_MAIN_HOOK_ENTRY_MISSING');
+
+    const realHookPath = path.join(mhRoot, 'hook.js');
+    const origLstatSync = fs.lstatSync;
+    const origRealpathSync = fs.realpathSync;
+    let rpSyncHits = 0;
+    fs.realpathSync = (p, opts) => {
+      if (path.basename(String(p)) === 'hook.js') {
+        rpSyncHits += 1;
+        if (rpSyncHits >= 2) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      }
+      return origRealpathSync.call(fs, p, opts);
+    };
+    try {
+      const rpMiss = loadVerifiedMainHookModule(realHookPath, mhRoot, mhManifest, null, { strictTrustPolicy: false });
+      assert.equal(rpMiss.ok, false);
+      assert.equal(rpMiss.reason, 'ERR_MAIN_HOOK_ENTRY_MISSING');
+    } finally {
+      fs.realpathSync = origRealpathSync;
+    }
+
+    const origRealpathAsync = fs.promises.realpath;
+    let rpAsyncHits = 0;
+    fs.promises.realpath = async (p, opts) => {
+      if (path.basename(String(p)) === 'hook.js') {
+        rpAsyncHits += 1;
+        if (rpAsyncHits >= 2) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      }
+      return origRealpathAsync.call(fs.promises, p, opts);
+    };
+    try {
+      const rpMissAsync = await loadVerifiedMainHookModuleAsync(realHookPath, mhRoot, mhManifest, null, { strictTrustPolicy: false });
+      assert.equal(rpMissAsync.ok, false);
+      assert.equal(rpMissAsync.reason, 'ERR_MAIN_HOOK_ENTRY_MISSING');
+    } finally {
+      fs.promises.realpath = origRealpathAsync;
+    }
+
+    let lstatSyncHits = 0;
+    fs.lstatSync = (p, opts) => {
+      if (path.basename(String(p)) === 'hook.js') {
+        lstatSyncHits += 1;
+        if (lstatSyncHits >= 4) throw new Error('EIO_STAT');
+      }
+      return origLstatSync.call(fs, p, opts);
+    };
+    try {
+      const statFail = loadVerifiedMainHookModule(realHookPath, mhRoot, mhManifest, null, { strictTrustPolicy: false });
+      assert.equal(statFail.ok, false);
+      assert.ok(statFail.reason === 'ERR_MAIN_HOOK_ENTRY_STAT_FAILED' || statFail.reason === 'ERR_MAIN_HOOK_ENTRY_MISSING');
+    } finally {
+      fs.lstatSync = origLstatSync;
+    }
+
+    // 3. host-admin-service: lockless mode, rendererMode=none with expectedRendererBundleSha256 mismatch, and busy lock failure
+    const addonsDir = path.join(tmpDir, 'addons');
+    const pluginsRoot = path.join(tmpDir, 'plugins');
+    const hookOnlyPlug = path.join(pluginsRoot, 'com.ex.hookonly65');
+    fs.mkdirSync(addonsDir, { recursive: true });
+    fs.mkdirSync(hookOnlyPlug, { recursive: true });
+    fs.writeFileSync(path.join(hookOnlyPlug, 'hook.js'), 'module.exports = { onLoad() {} };\n', 'utf8');
+    fs.writeFileSync(
+      path.join(addonsDir, 'com.ex.hookonly65.json'),
+      JSON.stringify({
+        schemaVersion: 4,
+        pluginId: 'com.ex.hookonly65',
+        displayName: 'HookOnly65',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['mainHook'],
+        compatibility: { minHostVersion: '6.0.0' },
+        entry: { mainHookScript: 'hook.js' },
+      }),
+      'utf8'
+    );
+    const policyPath = path.join(tmpDir, 'trust-policy.json');
+    const locklessSvc = createHostAdminService({
+      addonsDir,
+      pluginsRootDir: pluginsRoot,
+      trustPolicyPath: policyPath,
+      addonsLockPath: '',
+    });
+    const modeMismatch = await locklessSvc.approveAddonTrust('com.ex.hookonly65', {
+      expectedRendererBundleSha256: 'a'.repeat(64),
+    });
+    assert.equal(modeMismatch.ok, false);
+    assert.equal(modeMismatch.reason, 'ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH');
+
+    const okApprove = await locklessSvc.approveAddonTrust('com.ex.hookonly65');
+    assert.equal(okApprove.ok, true);
+    assert.equal(okApprove.record.rendererMode, 'none');
+
+    // Held cross-process lock causes approveAddonTrust to fail closed with LOCK_BUSY
+    const heldLockPath = path.join(tmpDir, 'addons.lock');
+    const heldLock = await acquireExclusiveLockDetailedAsync(heldLockPath, 30000);
+    assert.equal(heldLock.ok, true);
+    try {
+      const lockedSvc = createHostAdminService({
+        addonsDir,
+        pluginsRootDir: pluginsRoot,
+        trustPolicyPath: policyPath,
+        addonsLockPath: heldLockPath,
+      });
+      const busyApprove = await lockedSvc.approveAddonTrust('com.ex.hookonly65');
+      assert.equal(busyApprove.ok, false);
+      assert.equal(busyApprove.reason, LOCK_ERROR_CODES.LOCK_BUSY);
+    } finally {
+      await releaseExclusiveLockAsync(heldLockPath, heldLock.token);
+    }
+
+    // 4. fs-lock-atomic: post-mkdir ancestor symlink rejection, stale lock rm-failure tolerance, and unlink/rmdir cleanup fault isolation
+    const postMkdirLock = path.join(tmpDir, 'sub65', 'post-mkdir.lock');
+    let ancestorChecks = 0;
+    const postSymFsp = {
+      ...fs.promises,
+      lstat: async (p, opts) => {
+        const s = String(p);
+        if (path.basename(s) === 'sub65') {
+          ancestorChecks += 1;
+          if (ancestorChecks >= 2) {
+            return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+          }
+        }
+        return fs.promises.lstat(p, opts);
+      },
+    };
+    const postSymRes = await acquireExclusiveLockDetailedAsync(postMkdirLock, 2000, {
+      retryDelaysMs: [],
+      fsPromises: postSymFsp,
+    });
+    assert.equal(postSymRes.ok, false);
+    assert.equal(postSymRes.code, LOCK_ERROR_CODES.SYMLINK_REJECTED);
+
+    // Stale lock dir whose temp cleanup rm() throws still succeeds in reclaiming and acquiring
+    const staleRmLock = path.join(tmpDir, 'stale-rm.lock');
+    fs.mkdirSync(staleRmLock, { recursive: true });
+    const oldTime = new Date(Date.now() - 60000);
+    fs.utimesSync(staleRmLock, oldTime, oldTime);
+    const staleRmFsp = {
+      ...fs.promises,
+      rm: async () => { throw new Error('EPERM_RM'); },
+      unlink: async () => { throw new Error('EPERM_UNLINK'); },
+    };
+    const reclaimed = await acquireExclusiveLockDetailedAsync(staleRmLock, 2000, {
+      retryDelaysMs: [],
+      fsPromises: staleRmFsp,
+    });
+    assert.equal(reclaimed.ok, true);
+    await releaseExclusiveLockAsync(staleRmLock, reclaimed.token);
+    // Clean up any leftover renamed stale temp directories under tmpDir via final rmSync
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-V600-66: snapshot/stat-vector boundary rejections and status-item-registry/context-v3 fault isolation', async () => {
+  const {
+    snapshotRendererBundleInMemory,
+    snapshotRendererBundleInMemoryAsync,
+    computeBundleStatVector,
+    computeBundleStatVectorAsync,
+  } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+  const { createStatusItemRegistry } = require('../../src/runtime/renderer/status-item-registry');
+  const { createAddonContextV3 } = require('../../src/runtime/renderer/context-v3');
+  const { createStorageV3 } = require('../../src/runtime/renderer/storage-v3');
+
+  const tmpDir = makeTempDir('extenra-v600-66-');
+  try {
+    // 1. renderer-bundle-snapshot: mainHookScript escape/non-ENOENT error & stat-vector special-file/realpath-escape fail-closed
+    const plugDir = path.join(tmpDir, 'plug66');
+    const srcDir = path.join(plugDir, 'src');
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.writeFileSync(path.join(srcDir, 'index.js'), 'module.exports = { activate() {} };\n', 'utf8');
+    const spec = { format: 'cjs', rootDir: 'src', entryFile: 'index.js' };
+
+    assert.throws(
+      () => snapshotRendererBundleInMemory(plugDir, spec, { mainHookScript: '../outside.js' }),
+      /ERR_BUNDLE_UNSAFE_PATH/
+    );
+    await assert.rejects(
+      () => snapshotRendererBundleInMemoryAsync(plugDir, spec, { mainHookScript: '../outside.js' }),
+      /ERR_BUNDLE_UNSAFE_PATH/
+    );
+
+    const origRealpathSync = fs.realpathSync;
+    fs.realpathSync = (p, opts) => {
+      if (path.basename(String(p)) === 'hook-eacces.js') {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      }
+      return origRealpathSync.call(fs, p, opts);
+    };
+    try {
+      assert.throws(
+        () => snapshotRendererBundleInMemory(plugDir, spec, { mainHookScript: 'hook-eacces.js' }),
+        /ERR_BUNDLE_SYMLINK_ESCAPE/
+      );
+      assert.equal(computeBundleStatVector(plugDir, spec, { mainHookScript: 'hook-eacces.js' }), null);
+    } finally {
+      fs.realpathSync = origRealpathSync;
+    }
+
+    const origRealpathAsync = fs.promises.realpath;
+    fs.promises.realpath = async (p, opts) => {
+      if (path.basename(String(p)) === 'index.js') {
+        return path.join(tmpDir, 'escaped-outside.js');
+      }
+      return origRealpathAsync.call(fs.promises, p, opts);
+    };
+    try {
+      assert.equal(await computeBundleStatVectorAsync(plugDir, spec), null);
+    } finally {
+      fs.promises.realpath = origRealpathAsync;
+    }
+
+    const origLstatSync = fs.lstatSync;
+    fs.lstatSync = (p, opts) => {
+      if (path.basename(String(p)) === 'index.js') {
+        return {
+          dev: 1n,
+          ino: 99n,
+          nlink: 1n,
+          size: 0n,
+          mtimeNs: 1n,
+          ctimeNs: 1n,
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          isFile: () => false,
+        };
+      }
+      return origLstatSync.call(fs, p, opts);
+    };
+    try {
+      assert.equal(computeBundleStatVector(plugDir, spec), null);
+    } finally {
+      fs.lstatSync = origLstatSync;
+    }
+
+    // 2. status-item-registry: locale getLabel/unsubLocale throw, delegated removeItem throw, and throwing onError/console.warn isolation
+    const statusErrors = [];
+    let localeCb = null;
+    const fakeThemeI18n = {
+      getSnapshot: () => ({ mode: 'dark', locale: 'en' }),
+      buildTokenCss: () => ':host{}',
+      onLocaleDidChange: (cb) => {
+        localeCb = cb;
+        return () => { throw new Error('unsub_boom'); };
+      },
+    };
+    const fakeServiceBus = {
+      getInternalService: (id) =>
+        id === 'host.statusbar'
+          ? {
+              impl: {
+                registerItem: () => ({ delegated: true }),
+                removeItem: () => { throw new Error('remove_boom'); },
+              },
+            }
+          : null,
+    };
+    const reg = createStatusItemRegistry(null, null, {
+      themeAndI18n: fakeThemeI18n,
+      serviceBus: fakeServiceBus,
+      onError: (ctx) => {
+        statusErrors.push(ctx);
+      },
+    });
+    const item = reg.registerStatusItem('com.ex.s66', {
+      id: 'badge',
+      label: 'Initial',
+      getLabel: () => { throw new Error('label_boom'); },
+    });
+    assert.equal(typeof localeCb, 'function');
+    localeCb();
+    item.dispose();
+    assert.ok(statusErrors.some((c) => c.startsWith('status_item_locale_label_failed:')));
+    assert.ok(statusErrors.some((c) => c.startsWith('status_item_unsub_locale_failed:')));
+    assert.ok(statusErrors.some((c) => c.startsWith('delegate_remove_failed:')));
+
+    // Throwing onError + throwing console.warn must not escape reportStatusError
+    const origWarn = console.warn;
+    console.warn = () => { throw new Error('console_blocked'); };
+    try {
+      const regThrow = createStatusItemRegistry(null, null, {
+        themeAndI18n: {
+          ...fakeThemeI18n,
+          onLocaleDidChange: () => { throw new Error('sub_boom'); },
+        },
+        serviceBus: fakeServiceBus,
+        onError: () => { throw new Error('sink_boom'); },
+      });
+      const it2 = regThrow.registerStatusItem('com.ex.s66b', {
+        id: 'b2',
+        label: 'Ok',
+        getLabel: () => 'Next',
+      });
+      it2.dispose();
+    } finally {
+      console.warn = origWarn;
+    }
+
+    // 3. context-v3: onVisibilityChange cleanup throw, whenDomReady cleanup/abort-cleanup throw, and canvas theme sync throw isolation
+    const nonFatal = [];
+    const docListeners = new Map();
+    const fakeDoc = {
+      readyState: 'loading',
+      visibilityState: 'visible',
+      documentElement: { tagName: 'HTML', nodeType: 1 },
+      body: { tagName: 'BODY', nodeType: 1, appendChild() {} },
+      createElement: (tag) => ({
+        tagName: String(tag).toUpperCase(),
+        nodeType: 1,
+        style: {},
+        textContent: '',
+        setAttribute() {},
+      }),
+      addEventListener: (ev, cb) => { docListeners.set(ev, cb); },
+      removeEventListener: (ev) => {
+        if (ev === 'DOMContentLoaded' || ev === 'visibilitychange') throw new Error(`rm_${ev}_boom`);
+      },
+    };
+    let themeChangeCb = null;
+    const disposers = [];
+    const ctxHandle = createAddonContextV3({
+      pluginMeta: {
+        pluginId: 'com.ex.c66',
+        displayName: 'C66',
+        version: '1.0.0',
+        trustLevel: 'restricted',
+        uiSlots: [{ slotId: 'c66-canvas', slot: 'status-bar' }],
+      },
+      doc: fakeDoc,
+      win: {
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      hostBridge: {},
+      storageV3: createStorageV3(null, {}),
+      assertActive: () => {},
+      addDisposer: (fn) => disposers.push(fn),
+      disposeSelf: () => {},
+      runSafe: (fn) => fn(),
+      addManagedListener: (target, ev, cb) => {
+        if (target && typeof target.addEventListener === 'function') target.addEventListener(ev, cb);
+        return () => {
+          if (target && typeof target.removeEventListener === 'function') target.removeEventListener(ev, cb);
+        };
+      },
+      safeTimers: {
+        setTimeout: (fn, ms) => setTimeout(fn, ms),
+        clearTimeout: (id) => clearTimeout(id),
+        setInterval: (fn, ms) => setInterval(fn, ms),
+        clearInterval: (id) => clearInterval(id),
+      },
+      onPluginError: (a, b) => nonFatal.push(`${a}:${b}`),
+      themeAndI18n: {
+        getSnapshot: () => ({ mode: 'dark', locale: 'en' }),
+        buildTokenCss: (mode) => {
+          if (mode === 'boom') throw new Error('css_boom');
+          return ':host{}';
+        },
+        createThemeHandle: () => ({
+          onDidChange: (cb) => { themeChangeCb = cb; return () => {}; },
+        }),
+        createI18nHandle: () => ({
+          t: (k) => k,
+          getLocale: () => 'en',
+          onDidChange: () => () => {},
+        }),
+      },
+      slotManager: {
+        mountSlot: () => ({
+          shadowRoot: { firstChild: null, appendChild() {} },
+          dispose() {},
+        }),
+      },
+    });
+    const warnLogs = [];
+    const origCtxWarn = console.warn;
+    console.warn = (...args) => warnLogs.push(args.map(String).join(' '));
+    try {
+      const unsubVis = ctxHandle.lifecycle.onVisibilityChange(() => {});
+      unsubVis();
+      const readyPromise = ctxHandle.lifecycle.whenDomReady();
+      const domReadyCb = docListeners.get('DOMContentLoaded');
+      assert.equal(typeof domReadyCb, 'function');
+      domReadyCb();
+      assert.equal(await readyPromise, true);
+
+      ctxHandle.ui.mountCanvas('c66-canvas', {});
+      assert.equal(typeof themeChangeCb, 'function');
+      themeChangeCb({ mode: 'boom' });
+    } finally {
+      console.warn = origCtxWarn;
+    }
+    assert.ok(warnLogs.some((c) => c.includes('visibility_cleanup_failed')));
+    assert.ok(warnLogs.some((c) => c.includes('dom_ready_cleanup_failed')));
+    assert.ok(warnLogs.some((c) => c.includes('canvas_theme_sync_failed')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
