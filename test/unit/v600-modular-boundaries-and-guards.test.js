@@ -4066,3 +4066,115 @@ test('TC-V600-43: async Main runtime paths execute with zero fs.*Sync hits, stor
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('TC-V600-44: snapshotRendererBundleInMemoryAsync enforces non-directory root, junction escape, unsafe names, case collision, non-regular entries, and realpath data/ overlap', async () => {
+  const tmpDir = makeTempDir('extenra-v600-44-');
+  try {
+    const validSpec = { format: 'cjs', rootDir: 'dist', entryFile: 'index.js' };
+
+    // 1. Non-directory pluginRootDir rejected in both sync and async snapshot
+    const fileRoot = path.join(tmpDir, 'not-a-dir');
+    fs.writeFileSync(fileRoot, 'file', 'utf8');
+    assert.throws(() => snapshotRendererBundleInMemory(fileRoot, validSpec), /ERR_BUNDLE_SYMLINK_ESCAPE/);
+    await assert.rejects(() => snapshotRendererBundleInMemoryAsync(fileRoot, validSpec), /ERR_BUNDLE_SYMLINK_ESCAPE/);
+
+    // 2. Junction inside bundle root rejected by async walkAsync
+    const plugDir = path.join(tmpDir, 'plug-a');
+    const distDir = path.join(plugDir, 'dist');
+    const outsideDir = path.join(tmpDir, 'outside');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.js'), 'module.exports = {};\n', 'utf8');
+    fs.writeFileSync(path.join(outsideDir, 'leak.js'), 'module.exports = {};\n', 'utf8');
+    const juncInBundle = path.join(distDir, 'linked');
+    fs.symlinkSync(outsideDir, juncInBundle, 'junction');
+    await assert.rejects(() => snapshotRendererBundleInMemoryAsync(plugDir, validSpec), /ERR_BUNDLE_SYMLINK_ESCAPE:linked/);
+    fs.unlinkSync(juncInBundle);
+
+    // 3. Ancestor junction above pluginRootDir rejected in both sync and async snapshot
+    const juncAncestor = path.join(tmpDir, 'junc-parent');
+    fs.symlinkSync(plugDir, juncAncestor, 'junction');
+    const nestedUnderJunc = path.join(juncAncestor, 'dist');
+    assert.throws(() => snapshotRendererBundleInMemory(nestedUnderJunc, { format: 'cjs', rootDir: 'sub', entryFile: 'index.js' }), /ERR_BUNDLE_SYMLINK_ESCAPE/);
+    await assert.rejects(() => snapshotRendererBundleInMemoryAsync(nestedUnderJunc, { format: 'cjs', rootDir: 'sub', entryFile: 'index.js' }), /ERR_BUNDLE_SYMLINK_ESCAPE/);
+    fs.unlinkSync(juncAncestor);
+
+    // 4. realpath redirecting bundle root outside pluginRootDir or into data/ fails closed
+    const origRealpathAsync = fs.promises.realpath;
+    const realPlug = fs.realpathSync(plugDir);
+    fs.promises.realpath = async (p) => {
+      if (path.resolve(String(p)) === path.resolve(distDir)) return path.join(realPlug, 'data', 'nested');
+      return origRealpathAsync.call(fs.promises, p);
+    };
+    try {
+      await assert.rejects(() => snapshotRendererBundleInMemoryAsync(plugDir, validSpec), /ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN/);
+    } finally {
+      fs.promises.realpath = origRealpathAsync;
+    }
+
+    fs.promises.realpath = async (p) => {
+      if (path.resolve(String(p)) === path.resolve(distDir)) return outsideDir;
+      return origRealpathAsync.call(fs.promises, p);
+    };
+    try {
+      await assert.rejects(() => snapshotRendererBundleInMemoryAsync(plugDir, validSpec), /ERR_BUNDLE_SYMLINK_ESCAPE/);
+    } finally {
+      fs.promises.realpath = origRealpathAsync;
+    }
+
+    // 5. Async walkAsync rejects unsafe segment name (Windows reserved name), sibling case collision, and non-regular entry
+    const origReaddirAsync = fs.promises.readdir;
+    fs.promises.readdir = async (p, opts) => {
+      if (path.resolve(String(p)) === path.resolve(fs.realpathSync(distDir))) {
+        return [{ name: 'CON.js', isSymbolicLink: () => false }];
+      }
+      return origReaddirAsync.call(fs.promises, p, opts);
+    };
+    try {
+      await assert.rejects(() => snapshotRendererBundleInMemoryAsync(plugDir, validSpec), /ERR_BUNDLE_UNSAFE_PATH/);
+    } finally {
+      fs.promises.readdir = origReaddirAsync;
+    }
+
+    fs.writeFileSync(path.join(distDir, 'App.js'), 'module.exports = {};\n', 'utf8');
+    fs.promises.readdir = async (p, opts) => {
+      if (path.resolve(String(p)) === path.resolve(fs.realpathSync(distDir))) {
+        return [
+          { name: 'App.js', isSymbolicLink: () => false },
+          { name: 'app.js', isSymbolicLink: () => false },
+        ];
+      }
+      return origReaddirAsync.call(fs.promises, p, opts);
+    };
+    try {
+      await assert.rejects(() => snapshotRendererBundleInMemoryAsync(plugDir, validSpec), /ERR_RENDERER_BUNDLE_CASE_COLLISION/);
+    } finally {
+      fs.promises.readdir = origReaddirAsync;
+      fs.unlinkSync(path.join(distDir, 'App.js'));
+    }
+
+    const origLstatAsync = fs.promises.lstat;
+    fs.promises.lstat = async (p, opts) => {
+      const realIdx = path.resolve(fs.realpathSync(path.join(distDir, 'index.js')));
+      if (path.resolve(String(p)) === realIdx) {
+        return {
+          dev: 1n,
+          ino: 999999n,
+          nlink: 1n,
+          size: 10n,
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          isFile: () => false,
+        };
+      }
+      return origLstatAsync.call(fs.promises, p, opts);
+    };
+    try {
+      await assert.rejects(() => snapshotRendererBundleInMemoryAsync(plugDir, validSpec), /ERR_BUNDLE_SYMLINK_ESCAPE:index\.js/);
+    } finally {
+      fs.promises.lstat = origLstatAsync;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
