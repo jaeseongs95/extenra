@@ -21,7 +21,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSemver, compareSemver } = require('../../core/manifest-validator');
-const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { normalizeSafeReasonCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { ASSET_VERIFICATION_TIERS, BOUNDED_READ_FAILURE_KINDS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const { parseSafeJson } = require('../shared/safe-json');
@@ -109,7 +109,7 @@ function summarizeReleaseAssets(assets) {
 
 function toClosedUpdateReason(err, fallbackCode) {
   const msg = err && typeof err.message === 'string' ? err.message.trim() : '';
-  return isStrictDiagnosticCode(msg) ? msg : fallbackCode;
+  return normalizeSafeReasonCode(msg, fallbackCode);
 }
 
 async function loadActiveTrustedPolicyAsync(trustedSourcesPath, trustedSourcesPolicy) {
@@ -581,13 +581,16 @@ async function inspectSelfUpdateExistingTargetsAsync(effectiveLoaderPath, effect
     ) {
       return { ok: false, reason: 'ERR_SYMLINK_NOT_ALLOWED' };
     }
-    const preBaseStat = await lstatSafeNoFollowAsync(effectiveRuntimeBase, fsPromises);
+    const preBaseStat = await lstatSafeNoFollowAsync(effectiveRuntimeBase, fsPromises, { bigint: true });
     if (preBaseStat && (preBaseStat.isSymbolicLink() || !preBaseStat.isDirectory())) {
       return { ok: false, reason: 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK' };
     }
-    const loaderStat = await lstatSafeNoFollowAsync(effectiveLoaderPath, fsPromises);
+    const loaderStat = await lstatSafeNoFollowAsync(effectiveLoaderPath, fsPromises, { bigint: true });
     if (!loaderStat || loaderStat.isSymbolicLink() || !loaderStat.isFile()) {
       return { ok: false, reason: 'ERR_HOST_NOT_INSTALLED' };
+    }
+    if (statNlinkExceedsOne(loaderStat)) {
+      return { ok: false, reason: 'ERR_LOADER_SCRIPT_UNREADABLE' };
     }
     return { ok: true };
   } catch (_preErr) {
@@ -814,6 +817,7 @@ async function patchAndSwapLoaderShim(effectiveLoaderPath, targetVersion, buildS
     fsPromises,
   });
   if (!loaderRead.ok || typeof loaderRead.text !== 'string') {
+    await rollbackStagedRuntimeSwap(txState, fsPromises);
     const reason = loaderRead.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ? 'ERR_SYMLINK_NOT_ALLOWED' : 'ERR_LOADER_SCRIPT_UNREADABLE';
     return { ok: false, reason };
   }

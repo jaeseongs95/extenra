@@ -99,8 +99,16 @@ const {
   _WeakSetAdd,
   _WeakSetHas,
   pushSafeOwn,
+  freezeNullDict,
   captureSafeTimers,
 } = require('../../runtime/renderer/primordials');
+
+const DRAWER_TABS = freezeNullDict({
+  ADDONS: 'addons',
+  SETTINGS: 'settings',
+  ERRORS: 'errors',
+  BRIDGE: 'bridge',
+});
 
 const _Uint8Array = Uint8Array;
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
@@ -1530,7 +1538,7 @@ function syncDrawerShellSummary(shadowRoot, hostEl = null) {
 
   const addonsPeerHost = findFirstInSubtree(
     shadowRoot,
-    (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === 'addons'
+    (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === DRAWER_TABS.ADDONS
   );
   collectPeerSummaryFromContainer(addonsPeerHost, acc);
   collectPeerSummaryFromContainer(effectiveHost, acc);
@@ -1559,7 +1567,7 @@ function syncDrawerShellSummary(shadowRoot, hostEl = null) {
     }
   }
 
-  const panes = ['addons', 'settings', 'errors'];
+  const panes = [DRAWER_TABS.ADDONS, DRAWER_TABS.SETTINGS, DRAWER_TABS.ERRORS];
   for (let i = 0; i < panes.length; i += 1) {
     const paneName = panes[i];
     const paneEl = findFirstInSubtree(
@@ -2175,16 +2183,16 @@ function createHostDrawerUi({
 
   const paneDefs = [
     {
-      id: 'addons',
+      id: DRAWER_TABS.ADDONS,
       label: DRAWER_COPY.en.tabs.addons,
       emptyText: 'No addons packed in this remote bundle. Install modular addon Userscripts or run addon-host --build-remote.',
     },
-    { id: 'settings', label: DRAWER_COPY.en.tabs.settings, emptyText: 'No plugin settings tabs registered.' },
-    { id: 'errors', label: DRAWER_COPY.en.tabs.errors, emptyText: 'No runtime errors recorded.' },
-    { id: 'bridge', label: DRAWER_COPY.en.tabs.bridge, emptyText: '' },
+    { id: DRAWER_TABS.SETTINGS, label: DRAWER_COPY.en.tabs.settings, emptyText: 'No plugin settings tabs registered.' },
+    { id: DRAWER_TABS.ERRORS, label: DRAWER_COPY.en.tabs.errors, emptyText: 'No runtime errors recorded.' },
+    { id: DRAWER_TABS.BRIDGE, label: DRAWER_COPY.en.tabs.bridge, emptyText: '' },
   ];
 
-  let activeTab = 'addons';
+  let activeTab = DRAWER_TABS.ADDONS;
   let isOpen = false;
 
   const tabButtons = new _Map();
@@ -2217,7 +2225,7 @@ function createHostDrawerUi({
     const paneEl = createElementSafe(doc, 'div', paneAttrs);
     const primaryItems = createElementSafe(doc, 'div', { class: 'rah-primary-items', 'data-rah-primary-items': def.id });
     const peerItems = createElementSafe(doc, 'div', { class: 'rah-peer-items', 'data-rah-peer-items': def.id });
-    if (def.id !== 'bridge') {
+    if (def.id !== DRAWER_TABS.BRIDGE) {
       const peerSlot = createElementSafe(doc, 'slot', { name: `rah-peer-${def.id}` });
       peerItems.appendChild(peerSlot);
     }
@@ -2294,7 +2302,7 @@ function createHostDrawerUi({
     );
     pillVisRow.appendChild(pillVisTitleEl);
     pillVisRow.appendChild(pillVisBtn);
-    const addonsPaneRef = _MapGet(paneRefs, 'addons');
+    const addonsPaneRef = _MapGet(paneRefs, DRAWER_TABS.ADDONS);
     if (addonsPaneRef && typeof addonsPaneRef.paneEl.insertBefore === 'function') {
       addonsPaneRef.paneEl.insertBefore(pillVisRow, addonsPaneRef.primaryItems);
     }
@@ -2919,10 +2927,10 @@ function createHostDrawerUi({
 
     syncDockTrayVisibility();
 
-    const addonsPane = _MapGet(paneRefs, 'addons');
-    const settingsPane = _MapGet(paneRefs, 'settings');
-    const errorsPane = _MapGet(paneRefs, 'errors');
-    const bridgePane = _MapGet(paneRefs, 'bridge');
+    const addonsPane = _MapGet(paneRefs, DRAWER_TABS.ADDONS);
+    const settingsPane = _MapGet(paneRefs, DRAWER_TABS.SETTINGS);
+    const errorsPane = _MapGet(paneRefs, DRAWER_TABS.ERRORS);
+    const bridgePane = _MapGet(paneRefs, DRAWER_TABS.BRIDGE);
 
     renderAddonCardList(
       doc,
@@ -3122,15 +3130,15 @@ function attachPeerDrawerContributor({
   if (shadowRoot) {
     addonsPeerHost = findFirstInSubtree(
       shadowRoot,
-      (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === 'addons'
+      (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === DRAWER_TABS.ADDONS
     );
     settingsPeerHost = findFirstInSubtree(
       shadowRoot,
-      (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === 'settings'
+      (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === DRAWER_TABS.SETTINGS
     );
     errorsPeerHost = findFirstInSubtree(
       shadowRoot,
-      (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === 'errors'
+      (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === DRAWER_TABS.ERRORS
     );
   }
   const useSlottedHost = !(addonsPeerHost && settingsPeerHost && errorsPeerHost);
@@ -3142,17 +3150,17 @@ function attachPeerDrawerContributor({
     'data-rah-active': '0',
     'data-rah-total': '0',
     'data-rah-errors': '0',
-    ...(useSlottedHost ? { slot: 'rah-peer-addons' } : {}),
+    ...(useSlottedHost ? { slot: `rah-peer-${DRAWER_TABS.ADDONS}` } : {}),
   });
   const settingsGroup = createElementSafe(doc, 'div', {
     class: 'rah-peer-group',
     'data-rah-peer-sandbox': sandboxId,
-    ...(useSlottedHost ? { slot: 'rah-peer-settings' } : {}),
+    ...(useSlottedHost ? { slot: `rah-peer-${DRAWER_TABS.SETTINGS}` } : {}),
   });
   const errorsGroup = createElementSafe(doc, 'div', {
     class: 'rah-peer-group',
     'data-rah-peer-sandbox': sandboxId,
-    ...(useSlottedHost ? { slot: 'rah-peer-errors' } : {}),
+    ...(useSlottedHost ? { slot: `rah-peer-${DRAWER_TABS.ERRORS}` } : {}),
   });
 
   if (useSlottedHost) {
@@ -3638,7 +3646,7 @@ function bootRemoteWebHost({
         typeof activeKernel.setHostBridgeDialogOpener === 'function'
       ) {
         activeKernel.setHostBridgeDialogOpener(() => {
-          drawerUi.openTab('bridge');
+          drawerUi.openTab(DRAWER_TABS.BRIDGE);
           return true;
         }, hostToken);
       }

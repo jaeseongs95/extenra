@@ -97,12 +97,17 @@ function createNetFetchBroker({
       return resolveDnsAll(hostname);
     }
     let onDnsAbort = null;
+    const makeAbortErr = () => {
+      const err = new Error('ERR_NET_SIGNAL_ABORTED');
+      err.code = 'ERR_NET_SIGNAL_ABORTED';
+      return err;
+    };
     const dnsAbortPromise = new Promise((_, reject) => {
       if (abortSignal.aborted) {
-        reject(new Error('ERR_NET_SIGNAL_ABORTED'));
+        reject(makeAbortErr());
         return;
       }
-      onDnsAbort = () => reject(new Error('ERR_NET_SIGNAL_ABORTED'));
+      onDnsAbort = () => reject(makeAbortErr());
       abortSignal.addEventListener('abort', onDnsAbort, { once: true });
     });
     try {
@@ -132,7 +137,7 @@ function createNetFetchBroker({
     try {
       records = await lookupDnsWithAbort(plan.hostname, abortSignal);
     } catch (dnsErr) {
-      if (dnsErr && dnsErr.message === 'ERR_NET_SIGNAL_ABORTED') return failOnSignal();
+      if (dnsErr && dnsErr.code === 'ERR_NET_SIGNAL_ABORTED') return failOnSignal();
       return makeNetFailure(CORE_ERROR_CODES.NET_DNS_RESOLUTION_FAILED);
     }
     if (abortSignal && abortSignal.aborted) return failOnSignal();
@@ -358,11 +363,35 @@ function createNetFetchBroker({
     };
   }
 
-  function injectSecretHeadersForHop(rawSecretHeaders, pluginBinding, currentHeaders, injectedSecretHeaderLowerNames) {
-    const lookupFnForPlugin =
-      typeof resolvePluginSecret === 'function' && typeof pluginBinding.pluginId === 'string' && pluginBinding.pluginId
-        ? (secretKey) => resolvePluginSecret(pluginBinding.pluginId, secretKey, pluginBinding)
-        : null;
+  async function injectSecretHeadersForHopAsync(rawSecretHeaders, pluginBinding, currentHeaders, injectedSecretHeaderLowerNames) {
+    let lookupFnForPlugin = null;
+    if (typeof resolvePluginSecret === 'function' && typeof pluginBinding.pluginId === 'string' && pluginBinding.pluginId) {
+      const prefetched = new Map();
+      const rawMap =
+        rawSecretHeaders && typeof rawSecretHeaders === 'object' && !Array.isArray(rawSecretHeaders)
+          ? rawSecretHeaders
+          : null;
+      if (rawMap) {
+        const keys = new Set();
+        for (const spec of Object.values(rawMap)) {
+          if (typeof spec === 'string' && spec.trim()) keys.add(spec.trim());
+          else if (spec && typeof spec === 'object') {
+            if (typeof spec.secretKey === 'string' && spec.secretKey.trim()) keys.add(spec.secretKey.trim());
+            if (typeof spec.key === 'string' && spec.key.trim()) keys.add(spec.key.trim());
+          }
+        }
+        await Promise.all(
+          Array.from(keys).map(async (secretKey) => {
+            const val = await Promise.resolve(resolvePluginSecret(pluginBinding.pluginId, secretKey, pluginBinding));
+            prefetched.set(secretKey, val);
+          })
+        );
+      }
+      lookupFnForPlugin = (secretKey) => {
+        if (prefetched.has(secretKey)) return prefetched.get(secretKey);
+        return resolvePluginSecret(pluginBinding.pluginId, secretKey, pluginBinding);
+      };
+    }
     const secretRes = resolveSecretHeaders(rawSecretHeaders, lookupFnForPlugin);
     if (!secretRes.ok) return { ok: false, failure: makeNetFailure(secretRes.reason), headers: currentHeaders, changed: false };
     if (secretRes.injectedHeaderNames.length === 0) return { ok: true, failure: null, headers: currentHeaders, changed: false };
@@ -494,10 +523,15 @@ function createNetFetchBroker({
     return makeNetFailure(CORE_ERROR_CODES.NET_ABORTED, { aborted: true });
   }
 
-  function applyInitialSecretHeadersToPlan(state, plan, policy, pluginBinding) {
+  async function applyInitialSecretHeadersToPlanAsync(state, plan, policy, pluginBinding) {
     if (state.secretsInjected || state.rawSecretHeaders === null) return { ok: true, plan };
     state.secretsInjected = true;
-    const sec = injectSecretHeadersForHop(state.rawSecretHeaders, pluginBinding, state.headers, state.injectedSecretHeaderLowerNames);
+    const sec = await injectSecretHeadersForHopAsync(
+      state.rawSecretHeaders,
+      pluginBinding,
+      state.headers,
+      state.injectedSecretHeaderLowerNames
+    );
     if (!sec.ok) return { ok: false, failure: sec.failure };
     if (!sec.changed) return { ok: true, plan };
     state.headers = sec.headers;
@@ -506,7 +540,7 @@ function createNetFetchBroker({
     return { ok: true, plan: rePlan };
   }
 
-  function buildValidatedHopPlan(state, policy, pluginBinding) {
+  async function buildValidatedHopPlanAsync(state, policy, pluginBinding) {
     const abortFail = resolveAbortFailure(state.sigCtx);
     if (abortFail) return { ok: false, failure: abortFail };
     const plan = evaluateNetRequest(state.url, { method: state.method, headers: state.headers }, policy);
@@ -516,7 +550,7 @@ function createNetFetchBroker({
     } else if (plan.channel !== state.initialChannel) {
       return { ok: false, failure: makeNetFailure('ERR_NET_REDIRECT_CHANNEL_SWITCH_FORBIDDEN', { status: 0 }) };
     }
-    return applyInitialSecretHeadersToPlan(state, plan, policy, pluginBinding);
+    return applyInitialSecretHeadersToPlanAsync(state, plan, policy, pluginBinding);
   }
 
   function clampBrokerNumericOption(rawVal, minVal, maxVal, fallbackVal) {
@@ -542,7 +576,7 @@ function createNetFetchBroker({
 
   async function runRedirectHopLoop(state, policy, pluginBinding) {
     while (true) {
-      const built = buildValidatedHopPlan(state, policy, pluginBinding);
+      const built = await buildValidatedHopPlanAsync(state, policy, pluginBinding);
       if (!built.ok) return built.failure;
       const { plan } = built;
       const hop = await executeSingleHop(plan, {

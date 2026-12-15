@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Extenra Public Node.js API Entry (`require('extenra')`).
+ * Extenra Public Node.js API Entry (`require('@extenra/host')`).
  * Re-exports runtime-neutral core policies, Node/Electron adapters, host profiles,
  * update/trust verifiers, and the lazy host-agnostic CLI controller.
  */
@@ -60,79 +60,80 @@ function getDefaultCliApp() {
 /**
  * Loads and validates a host profile definition JSON file using the default CLI controller.
  *
- * @param {string} filePath
+ * @param {string} profilePath
  * @returns {Record<string, unknown>}
  */
-function loadHostProfileFromFile(filePath) {
-  return getDefaultCliApp().loadHostProfileFromFile(filePath);
+function loadHostProfileFromFile(profilePath) {
+  return getDefaultCliApp().loadHostProfileFromFile(profilePath);
 }
 
 /**
- * Resolves the active host profile and filesystem paths from CLI flags and environment variables.
+ * Resolves the active host profile and filesystem paths from overrides and host profile.
  *
- * @param {Record<string, unknown>} [flags]
- * @param {NodeJS.ProcessEnv} [env]
+ * @param {Record<string, unknown> | null} [overrides]
+ * @param {Record<string, unknown>} [profile]
  * @returns {Record<string, unknown>}
  */
-function resolveContext(flags, env) {
-  return getDefaultCliApp().resolveContext(flags, env);
+function resolveContext(overrides, profile) {
+  return getDefaultCliApp().resolveContext(overrides, profile);
 }
 
 /**
  * Builds a structured installation, patch, and addon inventory status report for the target host.
  *
- * @param {Record<string, unknown>} [flags]
- * @param {NodeJS.ProcessEnv} [env]
+ * @param {Record<string, unknown> | null} [overrides]
+ * @param {Record<string, unknown>} [profile]
  * @returns {Record<string, unknown>}
  */
-function buildStatusReport(flags, env) {
-  return getDefaultCliApp().buildStatusReport(flags, env);
+function buildStatusReport(overrides, profile) {
+  return getDefaultCliApp().buildStatusReport(overrides, profile);
 }
 
 /**
  * Runs host diagnostic checks and returns a structured doctor report.
  *
- * @param {Record<string, unknown>} [flags]
- * @param {NodeJS.ProcessEnv} [env]
+ * @param {Record<string, unknown> | null} [overrides]
+ * @param {Record<string, unknown>} [profile]
  * @returns {Record<string, unknown>}
  */
-function buildDoctorReport(flags, env) {
-  return getDefaultCliApp().buildDoctorReport(flags, env);
+function buildDoctorReport(overrides, profile) {
+  return getDefaultCliApp().buildDoctorReport(overrides, profile);
 }
 
 /**
  * Validates an addon manifest JSON file on disk against `AddonManifest.v4` and host constraints.
  *
- * @param {string} manifestPath
- * @param {Record<string, unknown>} [opts]
+ * @param {string} manifestFilePath
+ * @param {Record<string, unknown> | null} [overrides]
+ * @param {Record<string, unknown>} [profile]
  * @returns {Record<string, unknown>}
  */
-function validateAddonManifestFile(manifestPath, opts) {
-  return getDefaultCliApp().validateAddonManifestFile(manifestPath, opts);
+function validateAddonManifestFile(manifestFilePath, overrides, profile) {
+  return getDefaultCliApp().validateAddonManifestFile(manifestFilePath, overrides, profile);
 }
 
 /**
  * Registers a validated addon manifest JSON file into the host addon registry directory.
  *
- * @param {string} manifestPath
- * @param {Record<string, unknown>} [flags]
- * @param {NodeJS.ProcessEnv} [env]
+ * @param {string} manifestFilePath
+ * @param {Record<string, unknown> | null} [overrides]
+ * @param {Record<string, unknown>} [profile]
  * @returns {Record<string, unknown>}
  */
-function registerAddonManifestFile(manifestPath, flags, env) {
-  return getDefaultCliApp().registerAddonManifestFile(manifestPath, flags, env);
+function registerAddonManifestFile(manifestFilePath, overrides, profile) {
+  return getDefaultCliApp().registerAddonManifestFile(manifestFilePath, overrides, profile);
 }
 
 /**
  * Removes an addon manifest registration by plugin identifier from the host addon directory.
  *
  * @param {string} pluginId
- * @param {Record<string, unknown>} [flags]
- * @param {NodeJS.ProcessEnv} [env]
+ * @param {Record<string, unknown> | null} [overrides]
+ * @param {Record<string, unknown>} [profile]
  * @returns {Record<string, unknown>}
  */
-function unregisterAddonManifest(pluginId, flags, env) {
-  return getDefaultCliApp().unregisterAddonManifest(pluginId, flags, env);
+function unregisterAddonManifest(pluginId, overrides, profile) {
+  return getDefaultCliApp().unregisterAddonManifest(pluginId, overrides, profile);
 }
 
 /**
@@ -145,14 +146,13 @@ function getHelpText() {
 }
 
 /**
- * Executes the Extenra host CLI with the given command-line arguments and I/O streams.
+ * Executes the Extenra host CLI with the given command-line arguments.
  *
  * @param {string[]} [argv]
- * @param {Record<string, unknown>} [io]
- * @returns {Promise<number>}
+ * @returns {Promise<Record<string, unknown>>}
  */
-function runCli(argv, io) {
-  return getDefaultCliApp().runCli(argv, io);
+function runCli(argv) {
+  return getDefaultCliApp().runCli(argv);
 }
 
 function copyOwnDescriptors(target, source, omitKeys = null) {

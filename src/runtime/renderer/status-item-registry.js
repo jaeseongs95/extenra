@@ -110,13 +110,13 @@ function getOwn(obj, key) {
  *
  * @param {Record<string, unknown>} doc
  * @param {Record<string, unknown>} _win
- * @param {{ serviceBus?: unknown | null, themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], surface?: unknown }} [options]
+ * @param {{ serviceBus?: unknown | null, themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], surface?: unknown, onError?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
 function createStatusItemRegistry(
   doc,
   _win,
-  { serviceBus = null, themeAndI18n = null, extraNoTranslateAttributes = [], surface = HOST_SURFACES.DESKTOP } = {}
+  { serviceBus = null, themeAndI18n = null, extraNoTranslateAttributes = [], surface = HOST_SURFACES.DESKTOP, onError = null } = {}
 ) {
   const allowFallbackBar = surface === HOST_SURFACES.REMOTE_WEB;
   const itemsByKey = new _Map(); // `${pluginId}:${itemId}` -> itemRecord
@@ -127,6 +127,24 @@ function createStatusItemRegistry(
   let lastFallbackThemeMode = null;
   let unsubFallbackTheme = null;
   let unsubFallbackLocale = null;
+
+  function reportStatusError(context, err) {
+    if (typeof onError === 'function') {
+      try {
+        onError(context, err);
+        return;
+      } catch (_cbErr) {
+        // Fall through to console warning if custom error sink throws.
+      }
+    }
+    if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+      try {
+        console.warn(`[extenra:status-item-registry] ${context}:`, err && err.message ? err.message : _String(err));
+      } catch (_logErr) {
+        // Ignore console failures in restricted environments.
+      }
+    }
+  }
 
   function getDelegatedService() {
     if (!serviceBus || typeof serviceBus.getInternalService !== 'function') return null;
@@ -156,7 +174,9 @@ function createStatusItemRegistry(
           syncFallbackThemeCss(snap && snap.mode ? snap.mode : null);
         });
       }
-    } catch (_e) {}
+    } catch (err) {
+      reportStatusError('fallback_theme_subscribe_failed', err);
+    }
   }
 
   function ensureFallbackLocaleSubscription() {
@@ -167,7 +187,9 @@ function createStatusItemRegistry(
           fallbackBarEl.setAttribute('aria-label', resolveStatusBarAriaLabel());
         }
       });
-    } catch (_e) {}
+    } catch (err) {
+      reportStatusError('fallback_locale_subscribe_failed', err);
+    }
   }
 
   function resolveStatusBarAriaLabel() {
@@ -302,7 +324,9 @@ function createStatusItemRegistry(
         if (typeof rec.onClick === 'function') {
           try {
             rec.onClick(buildClickPayload(rec, ev, btn));
-          } catch (_e) {}
+          } catch (err) {
+            reportStatusError(`status_item_click_failed:${rec.key}`, err);
+          }
         }
       });
       bar.appendChild(btn);
@@ -337,7 +361,9 @@ function createStatusItemRegistry(
             },
           });
           _MapSet(delegatedByKey, key, res || { delegated: true });
-        } catch (_e) {}
+        } catch (err) {
+          reportStatusError(`delegate_register_failed:${key}`, err);
+        }
       }
     });
     renderFallbackItems();
@@ -373,7 +399,9 @@ function createStatusItemRegistry(
       try {
         const dyn = rawGetLabel();
         if (typeof dyn === 'string' && _StringTrim(dyn)) rawLabel = dyn;
-      } catch (_e) {}
+      } catch (err) {
+        reportStatusError(`status_item_get_label_failed:${key}`, err);
+      }
     }
     const rawIcon = getOwn(spec, 'icon');
     const rawTooltip = getOwn(spec, 'tooltip');
@@ -411,7 +439,9 @@ function createStatusItemRegistry(
         try {
           delUpdateFn(patchObj);
           return;
-        } catch (_e) {}
+        } catch (err) {
+          reportStatusError(`delegate_handle_update_failed:${key}`, err);
+        }
       }
       const activeSvc = getDelegatedService();
       const updateFn = getOwn(activeSvc, 'updateItem');
@@ -422,7 +452,9 @@ function createStatusItemRegistry(
           defineSafeDataProp(updateArgs, 1, id);
           defineSafeDataProp(updateArgs, 2, patchObj);
           _ReflectApply(updateFn, activeSvc, updateArgs);
-        } catch (_e) {}
+        } catch (err) {
+          reportStatusError(`delegate_service_update_failed:${key}`, err);
+        }
       } else {
         renderFallbackItems();
       }
@@ -438,10 +470,13 @@ function createStatusItemRegistry(
               record.label = next;
               pushItemPatch();
             }
-          } catch (_e) {}
+          } catch (err) {
+            reportStatusError(`status_item_locale_label_failed:${key}`, err);
+          }
         });
-      } catch (_e) {
+      } catch (err) {
         record.unsubLocale = null;
+        reportStatusError(`status_item_locale_subscribe_failed:${key}`, err);
       }
     }
 
@@ -464,7 +499,9 @@ function createStatusItemRegistry(
           },
         });
         _MapSet(delegatedByKey, key, res || { delegated: true });
-      } catch (_e) {}
+      } catch (err) {
+        reportStatusError(`delegate_initial_register_failed:${key}`, err);
+      }
     } else {
       renderFallbackItems();
     }
@@ -493,7 +530,9 @@ function createStatusItemRegistry(
         if (typeof record.unsubLocale === 'function') {
           try {
             record.unsubLocale();
-          } catch (_e) {}
+          } catch (err) {
+            reportStatusError(`status_item_unsub_locale_failed:${key}`, err);
+          }
           record.unsubLocale = null;
         }
         const del = _MapGet(delegatedByKey, key);
@@ -502,7 +541,9 @@ function createStatusItemRegistry(
         if (typeof disposeFn === 'function') {
           try {
             disposeFn();
-          } catch (_e) {}
+          } catch (err) {
+            reportStatusError(`delegate_dispose_failed:${key}`, err);
+          }
         } else {
           const activeSvc = getDelegatedService();
           const removeFn = getOwn(activeSvc, 'removeItem');
@@ -512,7 +553,9 @@ function createStatusItemRegistry(
               defineSafeDataProp(removeArgs, 0, pluginId);
               defineSafeDataProp(removeArgs, 1, id);
               _ReflectApply(removeFn, activeSvc, removeArgs);
-            } catch (_e) {}
+            } catch (err) {
+              reportStatusError(`delegate_remove_failed:${key}`, err);
+            }
           }
         }
         renderFallbackItems();
@@ -562,7 +605,9 @@ function createStatusItemRegistry(
       if (rec && typeof rec.unsubLocale === 'function') {
         try {
           rec.unsubLocale();
-        } catch (_e) {}
+        } catch (err) {
+          reportStatusError(`dispose_plugin_unsub_locale_failed:${key}`, err);
+        }
         rec.unsubLocale = null;
       }
       const del = _MapGet(delegatedByKey, key);
@@ -571,7 +616,9 @@ function createStatusItemRegistry(
       if (typeof disposeFn === 'function') {
         try {
           disposeFn();
-        } catch (_e) {}
+        } catch (err) {
+          reportStatusError(`dispose_plugin_delegate_failed:${key}`, err);
+        }
       }
     }
     renderFallbackItems();
@@ -588,19 +635,25 @@ function createStatusItemRegistry(
     if (typeof unsubFallbackTheme === 'function') {
       try {
         unsubFallbackTheme();
-      } catch (_e) {}
+      } catch (err) {
+        reportStatusError('dispose_unsub_theme_failed', err);
+      }
       unsubFallbackTheme = null;
     }
     if (typeof unsubFallbackLocale === 'function') {
       try {
         unsubFallbackLocale();
-      } catch (_e) {}
+      } catch (err) {
+        reportStatusError('dispose_unsub_locale_failed', err);
+      }
       unsubFallbackLocale = null;
     }
     if (fallbackHostEl && fallbackHostEl.parentNode) {
       try {
         fallbackHostEl.parentNode.removeChild(fallbackHostEl);
-      } catch (_e) {}
+      } catch (err) {
+        reportStatusError('dispose_remove_fallback_host_failed', err);
+      }
     }
     fallbackHostEl = null;
     fallbackBarEl = null;

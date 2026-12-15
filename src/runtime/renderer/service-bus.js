@@ -18,8 +18,8 @@ const { TRUST_LEVELS } = require('../../core/domain-enums');
 const { _bootSetTimeout, _bootClearTimeout } = require('./primordials');
 const {
   _Promise,
-  _PromisePrototype,
   _PromiseThen,
+  isNativePromise,
   pinSafePromiseConstructor,
   shadowThenableOnResolvedValue,
   hardenReturnedPromise,
@@ -35,7 +35,6 @@ const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ArrayIsArray = Array.isArray;
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
@@ -110,18 +109,34 @@ function copyArrayPlain(src) {
 /**
  * Creates and returns a configured service bus instance.
  *
- * @param {{ onServiceRegistryChange?: unknown | null }} [options]
+ * @param {{ onServiceRegistryChange?: unknown | null, onBusError?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createServiceBus({ onServiceRegistryChange = null } = {}) {
+function createServiceBus({ onServiceRegistryChange = null, onBusError = null } = {}) {
   const services = new _Map(); // serviceName -> null-proto { providerPluginId, name, allowedCallers, impl }
   const serviceListeners = new _Map(); // serviceName -> Set<{ callerPluginId, cb }>
+
+  function reportBusError(contextLabel, err) {
+    if (typeof onBusError === 'function') {
+      try {
+        onBusError(contextLabel, err);
+        return;
+      } catch (_cbErr) {
+        // Fall through to captured diagnostic warning if error callback throws.
+      }
+    }
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn(`[extenra:service-bus] ${contextLabel}:`, err && err.message ? err.message : _String(err));
+    }
+  }
 
   function notifyChange(serviceName, action) {
     if (typeof onServiceRegistryChange === 'function') {
       try {
         onServiceRegistryChange(serviceName, action);
-      } catch (_e) {}
+      } catch (err) {
+        reportBusError(`registryChange:${serviceName}`, err);
+      }
     }
     const set = _MapGet(serviceListeners, serviceName);
     if (!set) return;
@@ -144,7 +159,9 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
             })
           )
         );
-      } catch (_e) {}
+      } catch (err) {
+        reportBusError(`listener:${entry.callerPluginId}:${serviceName}`, err);
+      }
     }
   }
 
@@ -295,7 +312,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     // Only treat genuine native Promises as async, pin own constructor=undefined
     // before invoking _PromiseThen (defeating Promise[Symbol.species] & Promise.prototype.constructor),
     // and return a fresh hardened Promise immune to Promise.prototype.then / species tampering.
-    if (ret !== null && typeof ret === 'object' && _ObjectGetPrototypeOf(ret) === _PromisePrototype) {
+    if (isNativePromise(ret)) {
       pinSafePromiseConstructor(ret);
       const safePromise = new _Promise((resolve, reject) => {
         _PromiseThen(

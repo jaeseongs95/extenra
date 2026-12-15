@@ -16,7 +16,11 @@ const _Promise = Promise;
 const _PromisePrototype = Promise.prototype;
 const _PromiseProtoThen = Promise.prototype.then;
 const _PromiseThen = Function.prototype.call.bind(_PromiseProtoThen);
+const _Proxy = Proxy;
 const _ReflectApply = Reflect.apply;
+const _ReflectGet = Reflect.get;
+const _Set = Set;
+const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _ObjectPrototype = Object.prototype;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
@@ -28,6 +32,55 @@ const _ObjectProtoIsPrototypeOf = Function.prototype.call.bind(Object.prototype.
 const _SymbolSpecies = typeof Symbol === 'function' ? Symbol.species : null;
 const _OrigPromiseSpeciesGetter =
   _SymbolSpecies ? (_ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) || {}).get : null;
+
+const _BUILTIN_PROTOTYPES = new _Set(
+  [
+    _ObjectPrototype,
+    Array.prototype,
+    Function.prototype,
+    Date.prototype,
+    RegExp.prototype,
+    Error.prototype,
+    TypeError.prototype,
+    RangeError.prototype,
+    SyntaxError.prototype,
+    ReferenceError.prototype,
+    URIError.prototype,
+    EvalError.prototype,
+    Map.prototype,
+    Set.prototype,
+    WeakMap.prototype,
+    WeakSet.prototype,
+    ArrayBuffer.prototype,
+    DataView.prototype,
+    typeof Uint8Array === 'function' ? _ObjectGetPrototypeOf(Uint8Array.prototype) : null,
+    typeof Uint8Array === 'function' ? Uint8Array.prototype : null,
+    typeof Int8Array === 'function' ? Int8Array.prototype : null,
+    typeof Uint8ClampedArray === 'function' ? Uint8ClampedArray.prototype : null,
+    typeof Uint16Array === 'function' ? Uint16Array.prototype : null,
+    typeof Int16Array === 'function' ? Int16Array.prototype : null,
+    typeof Uint32Array === 'function' ? Uint32Array.prototype : null,
+    typeof Int32Array === 'function' ? Int32Array.prototype : null,
+    typeof Float32Array === 'function' ? Float32Array.prototype : null,
+    typeof Float64Array === 'function' ? Float64Array.prototype : null,
+    typeof BigInt64Array === 'function' ? BigInt64Array.prototype : null,
+    typeof BigUint64Array === 'function' ? BigUint64Array.prototype : null,
+    String.prototype,
+    Number.prototype,
+    Boolean.prototype,
+    typeof Symbol === 'function' ? Symbol.prototype : null,
+    typeof BigInt === 'function' ? BigInt.prototype : null,
+    _PromisePrototype,
+  ].filter(Boolean)
+);
+
+const _FROZEN_THENABLE_GUARD_HANDLER = _ObjectCreate(null);
+_FROZEN_THENABLE_GUARD_HANDLER.get = function getGuard(target, prop) {
+  if (prop === 'then' && !_ObjectHasOwn(target, 'then')) {
+    return undefined;
+  }
+  return _ReflectGet(target, prop, target);
+};
 
 const MAX_RESOLVE_DEPTH = 64;
 
@@ -159,6 +212,19 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
   throw new _Error(errorCode);
 }
 
+function hasPoisonedBuiltinProtoThen(val) {
+  let cur = _ObjectGetPrototypeOf(val);
+  let hops = 0;
+  while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
+    if (_SetHas(_BUILTIN_PROTOTYPES, cur) && _ObjectHasOwn(cur, 'then')) {
+      return true;
+    }
+    cur = _ObjectGetPrototypeOf(cur);
+    hops += 1;
+  }
+  return false;
+}
+
 /**
  * Shadows thenable on resolved value.
  *
@@ -166,33 +232,39 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
  * @returns {Record<string, unknown>}
  */
 function shadowThenableOnResolvedValue(val) {
-  // Shadow non-enumerable own `then: undefined` on extensible objects so promise resolution
-  // stays isolated from inherited Object.prototype.then without failing on frozen values.
-  if (val !== null && typeof val === 'object' && !_ObjectHasOwn(val, 'then') && _ObjectIsExtensible(val)) {
-    _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, true, false, true));
+  // Shadow non-enumerable own `then: undefined` on extensible objects/functions, and guard
+  // non-extensible (frozen/sealed) values with a captured Proxy when any built-in prototype
+  // has been poisoned with `then`, so ECMA-262 Promise Resolution never invokes polluted `.then`.
+  if (val !== null && (typeof val === 'object' || typeof val === 'function') && !_ObjectHasOwn(val, 'then')) {
+    if (_ObjectIsExtensible(val)) {
+      _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, true, false, true));
+      return val;
+    }
+    if (hasPoisonedBuiltinProtoThen(val)) {
+      return new _Proxy(val, _FROZEN_THENABLE_GUARD_HANDLER);
+    }
   }
   return val;
 }
 
-function hasCustomProtoThen(val) {
+function readThenableFn(val) {
+  // Walk the prototype chain before any built-in prototype. Any `then` installed on
+  // Object.prototype, Array.prototype, Function.prototype, or other built-in prototypes
+  // in a shared realm must NEVER be adopted as a custom thenable.
   let cur = val;
   let hops = 0;
-  while (cur !== null && cur !== _ObjectPrototype && hops < MAX_RESOLVE_DEPTH) {
-    if (_ObjectHasOwn(cur, 'then')) return true;
+  while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
+    if (_SetHas(_BUILTIN_PROTOTYPES, cur)) {
+      return null;
+    }
+    if (_ObjectHasOwn(cur, 'then')) {
+      const thenFn = val.then;
+      return typeof thenFn === 'function' ? thenFn : null;
+    }
     cur = _ObjectGetPrototypeOf(cur);
     hops += 1;
   }
-  return false;
-}
-
-function readThenableFn(val) {
-  // Ignore thenable properties inherited solely from Object.prototype so plain objects
-  // are never misclassified as custom thenables.
-  if (_ObjectHasOwn(_ObjectPrototype, 'then') && !hasCustomProtoThen(val)) {
-    return null;
-  }
-  const thenFn = val.then;
-  return typeof thenFn === 'function' ? thenFn : null;
+  return null;
 }
 
 function invokePromiseBrandProbe(target) {
@@ -558,7 +630,14 @@ function invokePromiseSafe(invokeFn, onResolved, onFailed) {
   try {
     callVal = invokeFn();
   } catch (err) {
-    return typeof onFailed === 'function' ? makeResolvedPromise(onFailed(err)) : makeRejectedPromise(err);
+    if (typeof onFailed === 'function') {
+      try {
+        return makeResolvedPromise(onFailed(err));
+      } catch (cbErr) {
+        return makeRejectedPromise(cbErr);
+      }
+    }
+    return makeRejectedPromise(err);
   }
   return safeResolveAndThen(callVal, onResolved, onFailed);
 }

@@ -6,6 +6,7 @@
 
 | 버전 | 배포일 | 핵심 요약 |
 | --- | --- | --- |
+| [v6.0.0](RELEASE_NOTES_v6.0.0.md) | 2026-12-15 | `AddonManifest.v4` 단독 메이저 릴리즈: 다중 파일 모듈러 CJS 렌더러 번들, `@extenra/sdk` 교차 모듈 정적 그래프 분석·`--from-esm`, 비동기 메인 런타임 I/O, 단일 경계 호스트 프로필 및 `5.x` 지원 종료(EOL) 전환 |
 | [v5.0.1](RELEASE_NOTES_v5.0.1.md) | 2026-12-14 | `5.x` 최종 릴리즈(지원 종료·치명적 보안 결함만 예외 수정): 심층 방어 보안 강화, 순수 Node 24 원자적 잠금, 100배 빨라진 건전 `@extenra/sdk` 정적 분석기, `@electron/asar` `^4.3.4`, 1-Click 허브 SRI·릴리즈 에셋 1:1 일치 및 SDK·문서 완전 동기화 |
 | [v5.0.0](RELEASE_NOTES_v5.0.0.md) | 2026-12-08 | 메이저 레거시 호환성 일괄 제거: `AddonManifest.v3` 전용 런타임, `@extenra/sdk` 자립형 Acorn AST 파서 통합, `settingsBridge.rejectSecrets` 기본 거부, null 프로토타입 `sanitizeNetHeaders()` 및 v1/v2 어댑터·북마클릿·V1 ASAR 마이그레이션 제거 |
 | [v4.1.0](RELEASE_NOTES_v4.1.0.md) | 2026-12-08 | 구조화 Fail-Closed 호스트 진단(`diagnostic`·`ctx.security.sanitizeError()`), `settingsBridge.rejectSecrets` 옵트인, 사전 URL 구문 게이트 및 DNS IP 고정 업데이터, 엄격 SemVer 2.0.0 Node 24 가드 및 `@extenra/sdk` 자립 패키징 |

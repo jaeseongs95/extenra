@@ -22,7 +22,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { parseSafeJson } = require('../shared/safe-json');
+const { parseSafeJson, isUnsafeProtoKeyError } = require('../shared/safe-json');
 const { sleepAsyncMs, isTransientLockError, normalizePathKey, normalizePathKeyAsync, sha256Hex } = require('./settings-bridge');
 const {
   isUnsafePlatformPath,
@@ -250,10 +250,10 @@ async function buildReservedSetAsync(reservedFilePaths, fsImpl = fs) {
   for (const candidate of candidates) {
     if (typeof candidate !== 'string' || !candidate.trim() || isUnsafePlatformPath(candidate)) continue;
     const resolved = path.resolve(candidate);
-    out.add(normalizePathKey(resolved));
+    out.add(await normalizePathKeyAsync(resolved, fsImpl));
     try {
       if (await lstatSafeNoFollowAsync(resolved, fsp, { bigint: true })) {
-        out.add(normalizePathKey(await fsp.realpath(resolved)));
+        out.add(await normalizePathKeyAsync(await fsp.realpath(resolved), fsImpl));
       }
     } catch (_err) {
       // ignore unreadable/missing reserved candidate
@@ -459,7 +459,7 @@ function parseJsonObjectWithRecovery(buf, { allowRawRecovery = false } = {}) {
   try {
     parsed = parseSafeJson(rawText);
   } catch (err) {
-    if (err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY') {
+    if (isUnsafeProtoKeyError(err)) {
       return makeParseResult(false, CONFIG_SNAPSHOT_STATUSES.ERROR, { sha256, reason: 'ERR_CONFIG_UNSAFE_PROTO_KEY' });
     }
     if (allowRawRecovery) {
@@ -1140,8 +1140,7 @@ function validateConfigScopeWriteInput(hostScope, effectiveMaxBytes, rawJson) {
   try {
     parsed = parseSafeJson(rawJson);
   } catch (err) {
-    const code =
-      err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY' ? 'ERR_CONFIG_UNSAFE_PROTO_KEY' : 'ERR_CONFIG_INVALID_JSON';
+    const code = isUnsafeProtoKeyError(err) ? 'ERR_CONFIG_UNSAFE_PROTO_KEY' : 'ERR_CONFIG_INVALID_JSON';
     return { ok: false, result: makeWriteFailureResult(code) };
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -1592,51 +1591,44 @@ function createConfigBridge({
     return null;
   }
 
-  function readScopeForPlugin(pluginId, binding, scopeId) {
-    const updatedAt = new Date().toISOString();
+  function makeReadFailureResult(scopeId, reason, updatedAt) {
+    return {
+      ok: false,
+      scopeId,
+      status: CONFIG_SNAPSHOT_STATUSES.ERROR,
+      data: null,
+      rawText: null,
+      sha256: null,
+      reason,
+      diagnostic: normalizeHostDiagnostic(reason),
+      updatedAt,
+    };
+  }
+
+  function resolveReadableScopeContext(binding, scopeId, updatedAt) {
     if (typeof scopeId !== 'string' || !scopeId) {
-      return {
-        ok: false,
-        scopeId: '',
-        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: 'ERR_INVALID_CONFIG_SCOPE_ID',
-        diagnostic: normalizeHostDiagnostic('ERR_INVALID_CONFIG_SCOPE_ID'),
-        updatedAt,
-      };
+      return { ok: false, result: makeReadFailureResult('', 'ERR_INVALID_CONFIG_SCOPE_ID', updatedAt) };
     }
     const pluginScope = resolvePluginScopeBinding(binding, scopeId);
     if (!pluginScope) {
-      return {
-        ok: false,
-        scopeId,
-        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: 'ERR_CONFIG_SCOPE_NOT_DECLARED',
-        diagnostic: normalizeHostDiagnostic('ERR_CONFIG_SCOPE_NOT_DECLARED'),
-        updatedAt,
-      };
+      return { ok: false, result: makeReadFailureResult(scopeId, 'ERR_CONFIG_SCOPE_NOT_DECLARED', updatedAt) };
     }
     const hostScope = scopeMap.get(scopeId);
     if (!hostScope) {
-      return {
-        ok: false,
-        scopeId,
-        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: 'ERR_CONFIG_SCOPE_NOT_SUPPORTED',
-        diagnostic: normalizeHostDiagnostic('ERR_CONFIG_SCOPE_NOT_SUPPORTED'),
-        updatedAt,
-      };
+      return { ok: false, result: makeReadFailureResult(scopeId, 'ERR_CONFIG_SCOPE_NOT_SUPPORTED', updatedAt) };
     }
+    return {
+      ok: true,
+      hostScope,
+      effectiveMaxBytes: clampMaxBytes(pluginScope.maxBytes, hostScope.maxBytes),
+    };
+  }
 
-    const effectiveMaxBytes = clampMaxBytes(pluginScope.maxBytes, hostScope.maxBytes);
+  function readScopeForPlugin(pluginId, binding, scopeId) {
+    const updatedAt = new Date().toISOString();
+    const resolved = resolveReadableScopeContext(binding, scopeId, updatedAt);
+    if (!resolved.ok) return resolved.result;
+    const { hostScope, effectiveMaxBytes } = resolved;
     const reservedKeys = buildReservedSet(reservedFilePaths, fsImpl);
     try {
       if (hostScope.kind === CONFIG_SCOPE_KINDS.PLUGIN_FILES) {
@@ -1646,17 +1638,27 @@ function createConfigBridge({
     } catch (err) {
       const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_CONFIG_READ_FAILED' });
       recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CONFIG_BRIDGE_READ_ERR', `${pluginId}@${scopeId}: ${diag.code}`);
-      return {
-        ok: false,
-        scopeId,
-        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
-        data: null,
-        rawText: null,
-        sha256: null,
-        reason: 'ERR_CONFIG_READ_FAILED',
-        diagnostic: normalizeHostDiagnostic('ERR_CONFIG_READ_FAILED'),
-        updatedAt,
-      };
+      return makeReadFailureResult(scopeId, 'ERR_CONFIG_READ_FAILED', updatedAt);
+    }
+  }
+
+  async function readScopeForPluginAsync(pluginId, binding, scopeId) {
+    const fsp = fsImpl && fsImpl.promises;
+    if (!fsp) return readScopeForPlugin(pluginId, binding, scopeId);
+    const updatedAt = new Date().toISOString();
+    const resolved = resolveReadableScopeContext(binding, scopeId, updatedAt);
+    if (!resolved.ok) return resolved.result;
+    const { hostScope, effectiveMaxBytes } = resolved;
+    try {
+      const reservedKeys = await buildReservedSetAsync(reservedFilePaths, fsImpl);
+      if (hostScope.kind === CONFIG_SCOPE_KINDS.PLUGIN_FILES) {
+        return readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl });
+      }
+      return await readFileScopeSnapshotAsync(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl });
+    } catch (err) {
+      const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_CONFIG_READ_FAILED' });
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CONFIG_BRIDGE_READ_ERR', `${pluginId}@${scopeId}: ${diag.code}`);
+      return makeReadFailureResult(scopeId, 'ERR_CONFIG_READ_FAILED', updatedAt);
     }
   }
 
@@ -2160,12 +2162,14 @@ function createConfigBridge({
 
   return Object.freeze({
     readScopeForPlugin,
+    readScopeForPluginAsync,
     writeScopeForPlugin,
     writeScopeForPluginAsync,
     writeScopeForPluginWithRefresh,
     refreshScopeForPlugin,
     invokeActionForPlugin,
     listBackupsForPlugin,
+    listBackupsForPluginAsync,
     restoreBackupForPlugin,
     getStatus,
   });

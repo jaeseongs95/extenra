@@ -34,6 +34,7 @@ const {
   _SetHas,
   _ArrayIsArray,
   _ArrayJoin,
+  _ObjectCreate,
   _ObjectFreeze,
   _ObjectHasOwn,
   _Error,
@@ -800,11 +801,12 @@ function createSchemaUiController(doc, containerEl, {
     return enabled[(curIdx + step + enabled.length) % enabled.length];
   }
 
-  function renderOptionButtons(targetEl, optionsList, activeValue, fieldName, cfg) {
+  function renderOptionButtons(targetEl, optionsList, activeValue, fieldNameOrGetter, cfg) {
     while (targetEl.firstChild) targetEl.removeChild(targetEl.firstChild);
     const activeStr = activeValue !== undefined && activeValue !== null ? _String(activeValue) : '';
     const opts = _ArrayIsArray(optionsList) ? optionsList : [];
     const btnEntries = [];
+    const resolveFieldName = () => (typeof fieldNameOrGetter === 'function' ? fieldNameOrGetter() : fieldNameOrGetter);
     const syncTabRovingTabindex = (selectedBtn) => {
       if (cfg.role !== 'tab') return;
       const kids = targetEl.childNodes || [];
@@ -840,7 +842,7 @@ function createSchemaUiController(doc, containerEl, {
         }
       }
       syncTabRovingTabindex(entry.btn);
-      emitChange(fieldName, entry.optVal);
+      emitChange(resolveFieldName(), entry.optVal);
     };
     for (let i = 0; i < opts.length; i += 1) {
       const o = opts[i];
@@ -998,6 +1000,9 @@ function createSchemaUiController(doc, containerEl, {
 
   function patchExistingNode(ref, node) {
     if (!ref || ref.nodeType !== node.type) return false;
+    if (ref.liveSpec) {
+      ref.liveSpec.current = node;
+    }
     applyCommonFlags(ref.wrapperEl, ref.controlEl, node);
     const val = node.field ? readStateField(currentState, node.field) : node.value;
 
@@ -1073,7 +1078,11 @@ function createSchemaUiController(doc, containerEl, {
           const opts = _ArrayIsArray(node.options) ? node.options : [];
           const optSig = safeSignature(opts);
           if (optSig === null || ref.optSig !== optSig) {
-            renderOptionButtons(ref.controlEl, opts, val, node.field || node.id, btnCfg);
+            const getLiveField = () => {
+              const cur = (ref.liveSpec && ref.liveSpec.current) || node;
+              return cur.field || cur.id;
+            };
+            renderOptionButtons(ref.controlEl, opts, val, getLiveField, btnCfg);
             ref.optSig = optSig;
           } else {
             const activeStr = val !== undefined && val !== null ? _String(val) : '';
@@ -1103,8 +1112,13 @@ function createSchemaUiController(doc, containerEl, {
       }
       case UI_NODE_TYPE.SLIDER:
         if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
-        if (ref.controlEl && val !== undefined && val !== null) {
-          ref.controlEl.value = _String(val);
+        if (ref.controlEl) {
+          if (node.min !== undefined) ref.controlEl.setAttribute('min', _String(node.min));
+          if (node.max !== undefined) ref.controlEl.setAttribute('max', _String(node.max));
+          if (node.step !== undefined) ref.controlEl.setAttribute('step', _String(node.step));
+          if (val !== undefined && val !== null) {
+            ref.controlEl.value = _String(val);
+          }
         }
         return true;
       case UI_NODE_TYPE.PROGRESS:
@@ -1136,6 +1150,8 @@ function createSchemaUiController(doc, containerEl, {
   }
 
   function buildNodeElement(node) {
+    const liveSpec = _ObjectCreate(null);
+    liveSpec.current = node;
     let wrapperEl = null;
     let controlEl = null;
     let labelEl = null;
@@ -1211,7 +1227,8 @@ function createSchemaUiController(doc, containerEl, {
         controlEl.textContent = _String(node.label || node.text || 'Action');
         controlEl.addEventListener('click', (ev) => {
           if (ev && ev.isTrusted === false) return;
-          emitAction(node.actionId || node.id || 'action', node.payload);
+          const cur = liveSpec.current || node;
+          emitAction(cur.actionId || cur.id || 'action', cur.payload);
         });
         wrapperEl = controlEl;
         break;
@@ -1227,7 +1244,8 @@ function createSchemaUiController(doc, containerEl, {
         controlEl.checked = _Boolean(stateVal);
         controlEl.addEventListener('change', (ev) => {
           if (ev && ev.isTrusted === false) return;
-          emitChange(node.field || node.id, _Boolean(controlEl.checked));
+          const cur = liveSpec.current || node;
+          emitChange(cur.field || cur.id, _Boolean(controlEl.checked));
         });
         wrapperEl.appendChild(labelEl);
         wrapperEl.appendChild(controlEl);
@@ -1242,14 +1260,16 @@ function createSchemaUiController(doc, containerEl, {
         if (node.placeholder) controlEl.setAttribute('placeholder', _String(node.placeholder));
         controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : '';
         controlEl.addEventListener('input', () => {
+          const cur = liveSpec.current || node;
           const v = controlEl.type === 'number' && controlEl.value !== '' ? _Number(controlEl.value) : controlEl.value;
-          emitChange(node.field || node.id, v);
+          emitChange(cur.field || cur.id, v);
         });
         controlEl.addEventListener('keydown', (ev) => {
           if (!ev || ev.key !== 'Enter') return;
           if (ev.isComposing || ev.keyCode === 229 || ev.isTrusted === false) return;
-          if (node.submitActionId) {
-            emitAction(node.submitActionId, { value: controlEl.value });
+          const cur = liveSpec.current || node;
+          if (cur.submitActionId) {
+            emitAction(cur.submitActionId, { value: controlEl.value });
           }
         });
         wrapperEl.appendChild(controlEl);
@@ -1270,7 +1290,8 @@ function createSchemaUiController(doc, containerEl, {
         if (node.placeholder) controlEl.setAttribute('placeholder', _String(node.placeholder));
         controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : '';
         controlEl.addEventListener('input', () => {
-          emitChange(node.field || node.id, controlEl.value);
+          const cur = liveSpec.current || node;
+          emitChange(cur.field || cur.id, controlEl.value);
         });
         wrapperEl.appendChild(controlEl);
         if (typeof node.error === 'string' && _StringTrim(node.error)) {
@@ -1298,7 +1319,8 @@ function createSchemaUiController(doc, containerEl, {
         if (stateVal !== undefined && stateVal !== null) controlEl.value = _String(stateVal);
         controlEl.addEventListener('change', (ev) => {
           if (ev && ev.isTrusted === false) return;
-          emitChange(node.field || node.id, controlEl.value);
+          const cur = liveSpec.current || node;
+          emitChange(cur.field || cur.id, controlEl.value);
         });
         wrapperEl.appendChild(controlEl);
         break;
@@ -1314,7 +1336,11 @@ function createSchemaUiController(doc, containerEl, {
         if (node.label) controlEl.setAttribute('aria-label', _String(node.label));
         const opts = _ArrayIsArray(node.options) ? node.options : [];
         optSig = safeSignature(opts);
-        renderOptionButtons(controlEl, opts, stateVal, node.field || node.id, {
+        const getLiveField = () => {
+          const cur = liveSpec.current || node;
+          return cur.field || cur.id;
+        };
+        renderOptionButtons(controlEl, opts, stateVal, getLiveField, {
           btnClass: isTabs ? 'ag-tab-btn' : 'ag-segmented-btn',
           valueAttr: isTabs ? 'data-ag-tab-value' : 'data-ag-segment-value',
           activeAttr: isTabs ? 'aria-selected' : 'aria-pressed',
@@ -1332,7 +1358,8 @@ function createSchemaUiController(doc, containerEl, {
         if (node.step !== undefined) controlEl.setAttribute('step', _String(node.step));
         controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : _String(node.min || 0);
         controlEl.addEventListener('input', () => {
-          emitChange(node.field || node.id, _Number(controlEl.value));
+          const cur = liveSpec.current || node;
+          emitChange(cur.field || cur.id, _Number(controlEl.value));
         });
         wrapperEl.appendChild(controlEl);
         break;
@@ -1367,6 +1394,7 @@ function createSchemaUiController(doc, containerEl, {
       errorEl,
       childrenMountEl,
       optSig,
+      liveSpec,
     };
     _WeakMapSet(refsByNode, node, nodeRef);
     if (node.id) {

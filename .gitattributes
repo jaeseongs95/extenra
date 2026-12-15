@@ -1,2 +1,5 @@
 *.cjs text eol=lf
+bin/** text eol=lf
+packages/sdk/bin/** text eol=lf
+src/** text eol=lf
 dist/runtime/** text eol=lf

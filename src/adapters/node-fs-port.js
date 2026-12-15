@@ -13,10 +13,16 @@ const path = require('node:path');
  * @returns {import('../core/fs-port').FileSystemPort}
  */
 function createNodeFileSystemPort() {
+  const fsp = fs.promises;
   return Object.freeze({
     sep: path.sep,
     existsSync(targetPath) {
-      return fs.existsSync(targetPath);
+      try {
+        fs.lstatSync(targetPath);
+        return true;
+      } catch (_err) {
+        return false;
+      }
     },
     isFileSync(targetPath) {
       try {
@@ -43,6 +49,40 @@ function createNodeFileSystemPort() {
     },
     realpathSync(targetPath) {
       return fs.realpathSync(targetPath);
+    },
+    async existsAsync(targetPath) {
+      try {
+        await fsp.lstat(targetPath);
+        return true;
+      } catch (_err) {
+        return false;
+      }
+    },
+    async isFileAsync(targetPath) {
+      try {
+        const st = await fsp.lstat(targetPath);
+        return !st.isSymbolicLink() && st.isFile();
+      } catch (_err) {
+        return false;
+      }
+    },
+    async isDirectoryAsync(targetPath) {
+      try {
+        const st = await fsp.lstat(targetPath);
+        return !st.isSymbolicLink() && st.isDirectory();
+      } catch (_err) {
+        return false;
+      }
+    },
+    async isSymbolicLinkAsync(targetPath) {
+      try {
+        return (await fsp.lstat(targetPath)).isSymbolicLink();
+      } catch (_err) {
+        return false;
+      }
+    },
+    async realpathAsync(targetPath) {
+      return fsp.realpath(targetPath);
     },
     resolve(...parts) {
       return path.resolve(...parts);

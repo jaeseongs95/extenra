@@ -10,7 +10,7 @@
  * - Isolates invalid manifests and slot/namespace/IPC conflicts without blocking healthy peers.
  */
 
-const { validateAddonManifest } = require('./manifest-validator');
+const { validateAddonManifest, validateAddonManifestAsync } = require('./manifest-validator');
 const { createSlotRegistry } = require('./slot-registry');
 const { ADDON_DISABLE_REASONS } = require('./domain-enums');
 
@@ -157,6 +157,125 @@ function planAddonExecution(
   };
 }
 
+/**
+ * Asynchronously validates, normalizes, orders, filters, and resolves conflicts across raw addon
+ * manifest entries using non-blocking `FileSystemPort` async methods and optional async `isEnabled`.
+ *
+ * @param {Array<{ source?: string, manifest?: Record<string, unknown> } | Record<string, unknown>>} rawManifestEntries
+ * @param {AddonExecutionPlanOptions} [options]
+ * @returns {Promise<AddonExecutionPlan>}
+ */
+async function planAddonExecutionAsync(
+  rawManifestEntries,
+  {
+    pluginsRootDir = null,
+    checkFilesExist = false,
+    hostProfileId = null,
+    hostSurface = null,
+    compatibleHostProfiles = null,
+    supportedCapabilities = null,
+    hostVersion = undefined,
+    forbiddenNetHosts = null,
+    fsPort = null,
+    isEnabled = () => true,
+  } = {}
+) {
+  const validItems = [];
+  const rejected = [];
+
+  for (const item of rawManifestEntries || []) {
+    const source = item && item.source ? item.source : 'unknown';
+    const raw = item && item.manifest !== undefined ? item.manifest : item;
+    const check = await validateAddonManifestAsync(raw, {
+      pluginsRootDir,
+      checkFilesExist,
+      hostProfileId,
+      hostSurface,
+      compatibleHostProfiles,
+      supportedCapabilities,
+      hostVersion,
+      forbiddenNetHosts,
+      fsPort,
+    });
+    if (!check.ok) {
+      rejected.push({
+        source,
+        pluginId: raw && typeof raw.pluginId === 'string' ? raw.pluginId : null,
+        reason: check.reason,
+        errors: check.errors || [],
+      });
+      continue;
+    }
+    validItems.push({ source, ...check });
+  }
+
+  validItems.sort((a, b) => {
+    if (a.loadOrder !== b.loadOrder) return a.loadOrder - b.loadOrder;
+    if (a.pluginId < b.pluginId) return -1;
+    if (a.pluginId > b.pluginId) return 1;
+    return a.source < b.source ? -1 : Number(a.source > b.source);
+  });
+
+  const slotRegistry = createSlotRegistry();
+  const seenPluginIds = new Set();
+  const active = [];
+  const disabled = [];
+
+  for (const item of validItems) {
+    if (seenPluginIds.has(item.pluginId)) {
+      rejected.push({
+        source: item.source,
+        pluginId: item.pluginId,
+        reason: 'ERR_DUPLICATE_PLUGIN_ID',
+        errors: [`Duplicate manifest for pluginId "${item.pluginId}"`],
+      });
+      continue;
+    }
+    seenPluginIds.add(item.pluginId);
+    let enabled = false;
+    try {
+      enabled = Boolean(await isEnabled(item.pluginId));
+    } catch (err) {
+      rejected.push({
+        source: item.source,
+        pluginId: item.pluginId,
+        reason: 'ERR_LIFECYCLE_ENABLE_CHECK_FAILED',
+        errors: [err && err.message ? err.message : String(err)],
+      });
+      continue;
+    }
+    if (!enabled) {
+      disabled.push({
+        source: item.source,
+        pluginId: item.pluginId,
+        reason: ADDON_DISABLE_REASONS.SKIPPED_DISABLED,
+      });
+      continue;
+    }
+
+    const slotCheck = slotRegistry.registerManifestSlots(item.manifest);
+    if (!slotCheck.ok) {
+      rejected.push({
+        source: item.source,
+        pluginId: item.pluginId,
+        reason: slotCheck.reason,
+        conflicts: slotCheck.conflicts,
+      });
+      continue;
+    }
+
+    active.push(item);
+  }
+
+  return {
+    active,
+    disabled,
+    rejected,
+    slots: slotRegistry.snapshot(),
+  };
+}
+
 module.exports = {
   planAddonExecution,
+  planAddonExecutionAsync,
 };

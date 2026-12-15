@@ -206,10 +206,14 @@ function buildDistRuntime(targetDistDir, sourceGenDir) {
     copyTreeFiltered(sourceGenDir, path.join(targetDistDir, 'src', 'core', 'generated'));
   }
 
-  // 3. Copy runtime-shared adapters (`fs-safety.js`, `node-fs-port.js`, `config-reader.js`)
+  // 3. Copy runtime-shared adapters (`fs-safety.js`, `fs-lock-atomic.js`, `node-fs-port.js`, `config-reader.js`)
   writeFileLf(
     path.join(targetDistDir, 'src', 'adapters', 'fs-safety.js'),
     fs.readFileSync(path.join(REPO_ROOT, 'src', 'adapters', 'fs-safety.js'), 'utf8')
+  );
+  writeFileLf(
+    path.join(targetDistDir, 'src', 'adapters', 'fs-lock-atomic.js'),
+    fs.readFileSync(path.join(REPO_ROOT, 'src', 'adapters', 'fs-lock-atomic.js'), 'utf8')
   );
   writeFileLf(
     path.join(targetDistDir, 'src', 'adapters', 'node-fs-port.js'),
@@ -304,8 +308,8 @@ function resolveExistingRelativeModule(fromFilePath, spec, rootDir) {
     try {
       const st = fs.statSync(cand);
       if (st.isFile()) return cand;
-    } catch (_statErr) {
-      // Try next candidate extension.
+    } catch (statErr) {
+      if (!statErr || (statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR')) throw statErr;
     }
   }
   return null;
@@ -591,8 +595,10 @@ function main() {
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch (_e) {
-      // Ignore best-effort temporary build directory cleanup failure.
+    } catch (rmErr) {
+      if (rmErr && rmErr.code !== 'ENOENT') {
+        process.stderr.write(`[build-runtime] temporary cleanup warning: ${rmErr.message || String(rmErr)}\n`);
+      }
     }
   }
 }

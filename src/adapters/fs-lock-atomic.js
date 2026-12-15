@@ -13,12 +13,15 @@ const crypto = require('node:crypto');
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
+  hasUnsafeAncestorDirectoryAsync,
   toBigIntStatField,
   statNlinkExceedsOne,
   statSizeExceedsLimit,
   hasSameFileIdentity,
   lstatSafeNoFollow,
+  lstatSafeNoFollowAsync,
   readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
 } = require('./fs-safety');
 const { LOCK_ERROR_CODES, LOCK_RECLAIM_STATES, BOUNDED_READ_FAILURE_KINDS } = require('../core/domain-enums');
 
@@ -427,9 +430,253 @@ function writeAtomicSync(targetPath, data, { isBinary = false, mode = 0o600, ret
   }
 }
 
+async function readLockOwnerRecordSafeAsync(lockPath, fsp = fs.promises) {
+  const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);
+  try {
+    const res = await readFileBoundedNoFollowAsync(ownerFile, { maxBytes: 4096, encoding: 'utf8', fsPromises: fsp });
+    if (!res.ok || typeof res.text !== 'string') return null;
+    const parsed = JSON.parse(res.text);
+    if (!parsed || typeof parsed.token !== 'string') return null;
+    return { token: parsed.token, stat: res.stat };
+  } catch (_err) {
+    return null;
+  }
+}
+
+async function getLockLastActivityMsAsync(lockPath, dirStat, fsp = fs.promises) {
+  let latestMs = dirStat && Number.isFinite(Number(dirStat.mtimeMs)) ? Number(dirStat.mtimeMs) : 0;
+  try {
+    const ownerStat = await lstatSafeNoFollowAsync(path.join(lockPath, OWNER_METADATA_FILE), fsp);
+    if (ownerStat && Number.isFinite(ownerStat.mtimeMs) && ownerStat.mtimeMs > latestMs) {
+      latestMs = ownerStat.mtimeMs;
+    }
+  } catch (_err) {
+    // owner.json may not exist yet during concurrent lock creation.
+  }
+  return latestMs;
+}
+
+async function tryAtomicReclaimStaleDirAsync(lockPath, effectiveStaleMs, fsp = fs.promises) {
+  const existing = await lstatSafeNoFollowAsync(lockPath, fsp);
+  if (!existing) return LOCK_RECLAIM_STATES.RETRY;
+  if (existing.isSymbolicLink()) return BOUNDED_READ_FAILURE_KINDS.SYMLINK;
+  if (!existing.isDirectory()) return LOCK_RECLAIM_STATES.BUSY;
+  const lastActivityMs = await getLockLastActivityMsAsync(lockPath, existing, fsp);
+  if (Date.now() - lastActivityMs <= effectiveStaleMs) {
+    return LOCK_RECLAIM_STATES.BUSY;
+  }
+  const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    await fsp.rename(lockPath, staleTmp);
+  } catch (_renameErr) {
+    return LOCK_RECLAIM_STATES.BUSY;
+  }
+  try {
+    await fsp.rm(staleTmp, { recursive: true, force: true });
+  } catch (_rmErr) {
+    // Best-effort cleanup of reclaimed stale lock directory.
+  }
+  return LOCK_RECLAIM_STATES.RETRY;
+}
+
+async function cleanupOwnedLockDirAsync(lockPath, token, expectedIdentity = null, fsp = fs.promises) {
+  try {
+    const st = await lstatSafeNoFollowAsync(lockPath, fsp, { bigint: true });
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) return;
+    if (expectedIdentity && expectedIdentity.dir && !matchesRecordedIdentity(expectedIdentity.dir, st)) {
+      return;
+    }
+    const ownerRec = await readLockOwnerRecordSafeAsync(lockPath, fsp);
+    if (!ownerRec || ownerRec.token !== token) return;
+    if (expectedIdentity && expectedIdentity.owner && !matchesRecordedIdentity(expectedIdentity.owner, ownerRec.stat)) {
+      return;
+    }
+    const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);
+    try {
+      const ownerStat = await lstatSafeNoFollowAsync(ownerFile, fsp, { bigint: true });
+      if (
+        ownerStat &&
+        !ownerStat.isSymbolicLink() &&
+        ownerStat.isFile() &&
+        (!expectedIdentity || !expectedIdentity.owner || matchesRecordedIdentity(expectedIdentity.owner, ownerStat))
+      ) {
+        await fsp.unlink(ownerFile);
+      }
+    } catch (_unlinkErr) {
+      // Best-effort owner file cleanup before rmdir.
+    }
+    await fsp.rmdir(lockPath);
+  } catch (_err) {
+    // Lock already removed or reclaimed.
+  }
+}
+
+/**
+ * Asynchronously acquires an exclusive cross-process directory lock with non-blocking fs.promises I/O,
+ * matching the symlink/hardlink/stale-reclaim invariants of `acquireExclusiveLockDetailed`.
+ *
+ * @param {string} lockPath
+ * @param {number} [staleMs=60000]
+ * @param {{ fsPromises?: typeof fs.promises, retryDelaysMs?: readonly number[] }} [options]
+ * @returns {Promise<{ ok: boolean, token?: string, code?: string, fsCode?: string, error?: string }>}
+ */
+async function acquireExclusiveLockDetailedAsync(lockPath, staleMs = 60000, options = {}) {
+  if (!lockPath || typeof lockPath !== 'string') {
+    return { ok: false, code: LOCK_ERROR_CODES.PATH_MISSING, error: 'Missing lockPath' };
+  }
+  const fsp = (options && options.fsPromises) || fs.promises;
+  const retryDelaysMs = Array.isArray(options && options.retryDelaysMs) ? options.retryDelaysMs : [15, 30, 60, 120, 200];
+  const effectiveStaleMs = Math.max(Number(staleMs) || 60000, 2000);
+  try {
+    if (isUnsafePlatformPath(lockPath)) {
+      throw new Error('ERR_UNSAFE_PLATFORM_PATH');
+    }
+    if (await hasUnsafeAncestorDirectoryAsync(lockPath, { fsPromises: fsp })) {
+      return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Unsafe lock ancestor symlink or non-directory' };
+    }
+    await fsp.mkdir(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+    if (await hasUnsafeAncestorDirectoryAsync(lockPath, { fsPromises: fsp })) {
+      return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Unsafe lock ancestor symlink or non-directory' };
+    }
+
+    const sentinelPath = `${lockPath}.target`;
+    const sentinelStat = await lstatSafeNoFollowAsync(sentinelPath, fsp, { bigint: true });
+    if (
+      sentinelStat &&
+      (sentinelStat.isSymbolicLink() || !sentinelStat.isFile() || statNlinkExceedsOne(sentinelStat))
+    ) {
+      return {
+        ok: false,
+        code: LOCK_ERROR_CODES.SYMLINK_REJECTED,
+        error: 'Symlink, hardlink, or non-file sentinel forbidden',
+      };
+    }
+
+    const st = await lstatSafeNoFollowAsync(lockPath, fsp, { bigint: true });
+    if (st) {
+      if (st.isSymbolicLink()) {
+        return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Symlink lockPath forbidden' };
+      }
+      if (st.isFile()) {
+        if (statNlinkExceedsOne(st)) {
+          return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Hardlink lockPath forbidden' };
+        }
+        if (Date.now() - Number(st.mtimeMs) <= effectiveStaleMs) {
+          return { ok: false, code: LOCK_ERROR_CODES.LOCK_BUSY, error: 'Active legacy file lock present' };
+        }
+        try {
+          await fsp.unlink(lockPath);
+        } catch (unlinkErr) {
+          if (!unlinkErr || unlinkErr.code !== 'ENOENT') throw unlinkErr;
+        }
+      }
+    }
+
+    let acquired = false;
+    const totalAttempts = retryDelaysMs.length + 2;
+    for (let attempt = 0; attempt < totalAttempts; attempt += 1) {
+      try {
+        await fsp.mkdir(lockPath, { mode: 0o700 });
+        acquired = true;
+        break;
+      } catch (mkErr) {
+        if (!mkErr || mkErr.code !== 'EEXIST') throw mkErr;
+        const outcome = await tryAtomicReclaimStaleDirAsync(lockPath, effectiveStaleMs, fsp);
+        if (outcome === BOUNDED_READ_FAILURE_KINDS.SYMLINK) {
+          return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Symlink lockPath forbidden' };
+        }
+        if (outcome === LOCK_RECLAIM_STATES.BUSY) {
+          if (attempt < retryDelaysMs.length) {
+            await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+            continue;
+          }
+          return { ok: false, code: LOCK_ERROR_CODES.LOCK_BUSY, error: 'Lock file is already being held' };
+        }
+      }
+    }
+    if (!acquired) {
+      return { ok: false, code: LOCK_ERROR_CODES.LOCK_BUSY, error: 'Lock file is already being held' };
+    }
+
+    const token = crypto.randomBytes(12).toString('hex');
+    const dirIdentity = extractStatIdentity(await lstatSafeNoFollowAsync(lockPath, fsp, { bigint: true }));
+    const ownerFile = path.join(lockPath, OWNER_METADATA_FILE);
+    try {
+      await fsp.writeFile(
+        ownerFile,
+        JSON.stringify({
+          pid: process.pid,
+          token,
+          acquiredAt: Date.now(),
+          dirDev: dirIdentity && dirIdentity.dev !== null ? dirIdentity.dev.toString() : null,
+          dirIno: dirIdentity && dirIdentity.ino !== null ? dirIdentity.ino.toString() : null,
+        }),
+        { encoding: 'utf8', mode: 0o600, flag: 'wx' }
+      );
+    } catch (ownerErr) {
+      try {
+        await fsp.rmdir(lockPath);
+      } catch (_rmErr) {
+        // Best-effort cleanup of empty lock dir after owner write failure.
+      }
+      throw ownerErr;
+    }
+    const ownerIdentity = extractStatIdentity(await lstatSafeNoFollowAsync(ownerFile, fsp, { bigint: true }));
+    const expectedIdentity = { dir: dirIdentity, owner: ownerIdentity };
+
+    const timer = createLockHeartbeat(lockPath, token, effectiveStaleMs, expectedIdentity);
+    ensureExitCleanupHook();
+    activeLockReleases.set(token, {
+      lockPath,
+      release() {
+        clearInterval(timer);
+        cleanupOwnedLockDir(lockPath, token, expectedIdentity);
+      },
+      async releaseAsync() {
+        clearInterval(timer);
+        await cleanupOwnedLockDirAsync(lockPath, token, expectedIdentity, fsp);
+      },
+    });
+    return { ok: true, token };
+  } catch (err) {
+    return {
+      ok: false,
+      code: LOCK_ERROR_CODES.FS_ERROR,
+      fsCode: err && err.code ? err.code : 'UNKNOWN',
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+}
+
+/**
+ * Asynchronously releases a previously acquired exclusive lock without blocking the event loop.
+ *
+ * @param {string} lockPath
+ * @param {string | null | undefined} token
+ * @returns {Promise<void>}
+ */
+async function releaseExclusiveLockAsync(lockPath, token) {
+  if (!token) return;
+  const entry = activeLockReleases.get(token);
+  if (!entry) return;
+  if (lockPath && entry.lockPath !== lockPath) return;
+  activeLockReleases.delete(token);
+  try {
+    if (typeof entry.releaseAsync === 'function') {
+      await entry.releaseAsync();
+    } else {
+      entry.release();
+    }
+  } catch (_err) {
+    // Best-effort lock release.
+  }
+}
+
 module.exports = {
   acquireExclusiveLockDetailed,
+  acquireExclusiveLockDetailedAsync,
   acquireExclusiveLock,
   releaseExclusiveLock,
+  releaseExclusiveLockAsync,
   writeAtomicSync,
 };

@@ -94,19 +94,24 @@ jobs:
           HOST_TGZ="$(npm pack . --pack-destination "$OUT_DIR" | tail -n 1)"
 
           # Smoke-test @extenra/sdk with zero node_modules
-          mkdir -p "$SMOKE_DIR/sdk"
+          mkdir -p "$SMOKE_DIR/sdk" "$SMOKE_DIR/host"
           tar -xzf "$OUT_DIR/$SDK_TGZ" -C "$SMOKE_DIR/sdk"
+          tar -xzf "$OUT_DIR/$HOST_TGZ" -C "$SMOKE_DIR/host"
           node -e "const sdk = require(process.argv[1]); const host = sdk.createTestHost(); if (!host || host.surface !== 'desktop') process.exit(1);" "$SMOKE_DIR/sdk/package"
           node "$SMOKE_DIR/sdk/package/bin/ag-addon.js" init "$SMOKE_DIR/demo" demo-addon
           node "$SMOKE_DIR/sdk/package/bin/ag-addon.js" check "$SMOKE_DIR/demo"
           node "$SMOKE_DIR/sdk/package/bin/ag-addon.js" pack "$SMOKE_DIR/demo"
 
-          # Smoke-test extenra host CLI, index API, and --build-remote
-          mkdir -p "$SMOKE_DIR/host"
-          tar -xzf "$OUT_DIR/$HOST_TGZ" -C "$SMOKE_DIR/host"
-          NODE_PATH="$PWD/node_modules" node "$SMOKE_DIR/host/package/bin/addon-host.js" --version
-          NODE_PATH="$PWD/node_modules" node -e "const api = require(process.argv[1]); if (typeof api.validateAddonManifest !== 'function' || typeof api.createElectronHostLifecyclePort !== 'function') process.exit(1);" "$SMOKE_DIR/host/package"
-          NODE_PATH="$PWD/node_modules" node "$SMOKE_DIR/host/package/bin/addon-host.js" --build-remote --no-addons --out-dir "$SMOKE_DIR/remote-out"
+          # Verify LF shebangs inside both packed tarballs
+          node -e "const fs=require('node:fs'); for (const p of process.argv.slice(1)) { const buf=fs.readFileSync(p); const firstNl=buf.indexOf(0x0a); if (firstNl<=0 || buf[firstNl-1]===0x0d || buf.subarray(0,firstNl).toString('utf8')!=='#!/usr/bin/env node') { console.error('Invalid or CRLF shebang in', p); process.exit(1); } }" "$SMOKE_DIR/sdk/package/bin/ag-addon.js" "$SMOKE_DIR/host/package/bin/addon-host.js"
+
+          # Smoke-test @extenra/host CLI, index API, and --build-remote using prod-only (--omit=dev) dependencies
+          mkdir -p "$SMOKE_DIR/host-prod"
+          cp package.json package-lock.json "$SMOKE_DIR/host-prod/"
+          (cd "$SMOKE_DIR/host-prod" && npm ci --omit=dev --ignore-scripts --offline 2>/dev/null || npm ci --omit=dev --ignore-scripts)
+          NODE_PATH="$SMOKE_DIR/host-prod/node_modules" node "$SMOKE_DIR/host/package/bin/addon-host.js" --version
+          NODE_PATH="$SMOKE_DIR/host-prod/node_modules" node -e "const api = require(process.argv[1]); if (typeof api.validateAddonManifest !== 'function' || typeof api.createElectronHostLifecyclePort !== 'function') process.exit(1);" "$SMOKE_DIR/host/package"
+          NODE_PATH="$SMOKE_DIR/host-prod/node_modules" node "$SMOKE_DIR/host/package/bin/addon-host.js" --build-remote --no-addons --out-dir "$SMOKE_DIR/remote-out"
 
           (
             cd "$OUT_DIR"
@@ -129,7 +134,7 @@ jobs:
     name: Publish @extenra/sdk (OIDC)
     needs: pack-and-verify
     timeout-minutes: 10
-    if: github.event_name == 'release' || inputs.package_target == 'all' || inputs.package_target == 'sdk'
+    if: github.event_name == 'release' || ((inputs.package_target == 'all' || inputs.package_target == 'sdk') && (inputs.dry_run == true || github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -185,7 +190,7 @@ jobs:
     name: Publish @extenra/host (OIDC)
     needs: pack-and-verify
     timeout-minutes: 10
-    if: github.event_name == 'release' || inputs.package_target == 'all' || inputs.package_target == 'host'
+    if: github.event_name == 'release' || ((inputs.package_target == 'all' || inputs.package_target == 'host') && (inputs.dry_run == true || github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     permissions:
       id-token: write

@@ -465,7 +465,7 @@ function reconcileGroupChildren(grp, desiredButtons) {
  *
  * @param {Document} doc
  * @param {Window & typeof globalThis} win
- * @param {{ uiSectionTargets?: Record<string, unknown>, defaultExcludeAncestorSelectors?: string[], themeAndI18n?: Record<string, unknown> | null, extraNoTranslateAttributes?: string[], surface?: string }} [options]
+ * @param {{ uiSectionTargets?: Record<string, unknown>, defaultExcludeAncestorSelectors?: string[], themeAndI18n?: Record<string, unknown> | null, extraNoTranslateAttributes?: string[], surface?: string, onError?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
 function createSectionActionRegistry(
@@ -477,8 +477,22 @@ function createSectionActionRegistry(
     themeAndI18n = null,
     extraNoTranslateAttributes = [],
     surface = HOST_SURFACES.DESKTOP,
+    onError = null,
   } = {}
 ) {
+  function reportActionError(contextLabel, err) {
+    if (typeof onError === 'function') {
+      try {
+        onError(contextLabel, err);
+        return;
+      } catch (_cbErr) {
+        // Fall through to diagnostic warning.
+      }
+    }
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn(`[extenra:section-action] ${contextLabel}:`, err && err.message ? err.message : _String(err));
+    }
+  }
   const timers = captureSafeTimers(win);
   const targetsConfig = uiSectionTargets && typeof uiSectionTargets === 'object' ? uiSectionTargets : {};
   const baseExcludeSelectors = _ArrayIsArray(defaultExcludeAncestorSelectors) ? defaultExcludeAncestorSelectors : [];
@@ -624,7 +638,9 @@ function createSectionActionRegistry(
     if (grp && grp.parentNode && typeof grp.parentNode.removeChild === 'function') {
       try {
         grp.parentNode.removeChild(grp);
-      } catch (_e) {}
+      } catch (err) {
+        reportActionError('removeGroupForTarget', err);
+      }
     }
     _MapDelete(mountedGroups, target);
   }
@@ -758,7 +774,9 @@ function createSectionActionRegistry(
             if (grp && grp.parentNode && typeof grp.parentNode.removeChild === 'function') {
               try {
                 grp.parentNode.removeChild(grp);
-              } catch (_e) {}
+              } catch (err) {
+            reportActionError(`getLabelLocale:${rec.pluginId}:${rec.id}`, err);
+          }
             }
             grp = doc.createElement('span');
             grp.setAttribute(SECTION_GROUP_ATTR, target);
@@ -821,7 +839,9 @@ function createSectionActionRegistry(
               rec.label = _StringTrim(next);
               changed = true;
             }
-          } catch (_e) {}
+          } catch (err) {
+            reportActionError(`getLabelLocale:${rec.pluginId}:${rec.id}`, err);
+          }
         });
         if (changed) syncDomNow();
       });
@@ -861,7 +881,9 @@ function createSectionActionRegistry(
       try {
         const dyn = getLabelFn();
         if (typeof dyn === 'string' && _StringTrim(dyn)) label = _StringTrim(dyn);
-      } catch (_e) {}
+      } catch (err) {
+        reportActionError(`getLabelInit:${pluginId}:${id}`, err);
+      }
     }
     if (!label) {
       throw new _Error('ERR_INVALID_SECTION_ACTION_LABEL');

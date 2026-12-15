@@ -8,7 +8,7 @@
 const path = require('node:path');
 const { LIFECYCLE_STATES } = require('../shared/constants');
 const { TRUST_LEVELS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
-const { loadVerifiedMainHookModule } = require('./trust-verifier');
+const { loadVerifiedMainHookModuleAsync } = require('./trust-verifier');
 
 function withTimeout(promiseOrVal, timeoutMs, label) {
   return new Promise((resolve, reject) => {
@@ -142,7 +142,7 @@ function createMainHookRunner({
 
     lifecycleStates.set(pluginId, LIFECYCLE_STATES.ACTIVATING);
     const pluginRoot = pluginsRootDir ? path.join(pluginsRootDir, pluginId) : path.dirname(entryPath);
-    const loaded = loadVerifiedMainHookModule(entryPath, pluginRoot, addon.manifest, policy, {
+    const loaded = await loadVerifiedMainHookModuleAsync(entryPath, pluginRoot, addon.manifest, policy, {
       strictTrustPolicy,
     });
     if (!loaded.ok) {

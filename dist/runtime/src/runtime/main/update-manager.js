@@ -15,7 +15,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { validatePluginId, compareSemver } = require('../../core/manifest-validator');
-const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { normalizeSafeReasonCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const {
   UPDATE_CHANNELS,
   UPDATE_TARGETS,
@@ -291,6 +291,7 @@ function createUpdateManager({
   profile = {},
   fsPort = null,
   loadRawManifests = null,
+  loadRawManifestsAsync = null,
   onPolicyOrAddonsChanged = null,
   onUpdateAvailable = null,
   trustedSourcesPolicy = null,
@@ -486,9 +487,11 @@ function createUpdateManager({
 
   async function readAllRegisteredManifestsAsync() {
     const raw =
-      typeof loadRawManifests === 'function'
-        ? (await Promise.resolve(loadRawManifests(addonsDir))) || []
-        : await readRegisteredManifestsFallbackAsync(addonsDir);
+      typeof loadRawManifestsAsync === 'function'
+        ? (await Promise.resolve(loadRawManifestsAsync(addonsDir))) || []
+        : typeof loadRawManifests === 'function'
+          ? (await Promise.resolve(loadRawManifests(addonsDir))) || []
+          : await readRegisteredManifestsFallbackAsync(addonsDir);
     const byId = new Map();
     for (let i = 0; i < raw.length; i += 1) {
       const m = raw[i] && raw[i].manifest;
@@ -572,12 +575,25 @@ function createUpdateManager({
     return saved.ok ? { ok: true, reason: null, pluginId, entry: built.nextEntry } : saved;
   }
 
+  let pluginSourcesWriteQueue = Promise.resolve();
+
+  function enqueuePluginSourcesWrite(task) {
+    const next = pluginSourcesWriteQueue.then(task, task);
+    pluginSourcesWriteQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
   async function recordPluginSourceAsync(pluginId, installResult = {}) {
-    const loaded = await getPluginSourcesAsync();
-    const built = buildNextPluginSourceEntry(pluginId, installResult, loaded.plugins);
-    if (!built.ok) return built;
-    const saved = await savePluginSourcesMapAsync(built.nextMap);
-    return saved.ok ? { ok: true, reason: null, pluginId, entry: built.nextEntry } : saved;
+    return enqueuePluginSourcesWrite(async () => {
+      const loaded = await getPluginSourcesAsync();
+      const built = buildNextPluginSourceEntry(pluginId, installResult, loaded.plugins);
+      if (!built.ok) return built;
+      const saved = await savePluginSourcesMapAsync(built.nextMap);
+      return saved.ok ? { ok: true, reason: null, pluginId, entry: built.nextEntry } : saved;
+    });
   }
 
   function resolveEffectivePluginSource(pluginId, manifest = null, pluginSourcesMap = null) {
@@ -925,7 +941,7 @@ function createUpdateManager({
         return await runCheckAllUpdatesInner(target, pluginId);
       } catch (err) {
         const rawMsg = err && typeof err.message === 'string' ? err.message : '';
-        const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_UPDATE_CHECK_FAILED';
+        const reason = normalizeSafeReasonCode(rawMsg, 'ERR_UPDATE_CHECK_FAILED');
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_CHECK_ERR', reason);
         return makeUpdateFailure({ ok: false, reason, state: await getCachedStateAsync() });
       } finally {
@@ -1057,6 +1073,7 @@ function createUpdateManager({
           fetchJson,
           fetchBuffer,
           loadRawManifests,
+          loadRawManifestsAsync,
           recordDiag,
         });
 

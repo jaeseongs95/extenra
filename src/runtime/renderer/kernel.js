@@ -1766,7 +1766,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         const item = {};
         defineSafeOwnProp(item, 'pluginId', a.pluginId);
         defineSafeOwnProp(item, 'actionId', a.actionId);
-        defineSafeOwnProp(item, 'label', typeof a.getLabel === 'function' ? _String(a.getLabel() || a.label) : a.label);
+        let resolvedLabel = a.label;
+        if (typeof a.getLabel === 'function') {
+          try {
+            const dynLabel = a.getLabel();
+            resolvedLabel = _String(dynLabel || a.label);
+          } catch (labelErr) {
+            reportPluginError(a.pluginId, labelErr && labelErr.message ? labelErr.message : _String(labelErr));
+            resolvedLabel = a.label;
+          }
+        }
+        defineSafeOwnProp(item, 'label', resolvedLabel);
         defineSafeOwnProp(item, 'runnable', typeof a.run === 'function');
         pushSafeOwn(out, item);
       });

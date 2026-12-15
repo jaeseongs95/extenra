@@ -25,7 +25,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const vm = require('node:vm');
 const { evaluateTrustDecision, SHA256_HEX_RE } = require('../../core/trust-policy-port');
-const { TRUST_LEVELS, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS, freezeEnum } = require('../../core/domain-enums');
+const { TRUST_LEVELS, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS, CORE_ERROR_CODES, freezeEnum } = require('../../core/domain-enums');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { parseSafeJson } = require('../shared/safe-json');
 const {
@@ -34,6 +34,7 @@ const {
   snapshotRendererBundleInMemory,
   snapshotRendererBundleInMemoryAsync,
   computeBundleStatVector,
+  computeBundleStatVectorAsync,
 } = require('../shared/renderer-bundle-snapshot');
 const {
   isUnsafePlatformPath,
@@ -241,7 +242,7 @@ function snapshotPluginBundleInMemory(pluginRootDir) {
   }
   const rootStat = lstatSafeNoFollow(pluginRootDir);
   if (!rootStat) {
-    throw new Error('ERR_BUNDLE_ROOT_NOT_FOUND');
+    throw new Error(CORE_ERROR_CODES.BUNDLE_ROOT_NOT_FOUND);
   }
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE:root');
@@ -303,7 +304,7 @@ async function snapshotPluginBundleInMemoryAsync(pluginRootDir) {
     throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE:ancestor');
   }
   const rootStat = await lstatSafeNoFollowAsync(pluginRootDir);
-  if (!rootStat) throw new Error('ERR_BUNDLE_ROOT_NOT_FOUND');
+  if (!rootStat) throw new Error(CORE_ERROR_CODES.BUNDLE_ROOT_NOT_FOUND);
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE:root');
   }
@@ -374,7 +375,7 @@ function resolveInMemorySpec(fromPosixKey, spec, filesMap) {
   for (const cand of candidates) {
     if (filesMap.has(cand)) return cand;
   }
-  throw new Error(`ERR_BUNDLE_MODULE_NOT_FOUND:${spec}`);
+  throw new Error(`${CORE_ERROR_CODES.BUNDLE_MODULE_NOT_FOUND}:${spec}`);
 }
 
 /**
@@ -396,7 +397,7 @@ function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
     }
     const rec = snapshot.files.get(posixKey);
     if (!rec) {
-      throw new Error(`ERR_BUNDLE_MODULE_NOT_FOUND:${posixKey}`);
+      throw new Error(`${CORE_ERROR_CODES.BUNDLE_MODULE_NOT_FOUND}:${posixKey}`);
     }
     const mod = { exports: {}, id: posixKey, filename: rec.realPath, loaded: false };
     // Pre-register before execution for circular CJS require compatibility
@@ -672,6 +673,135 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
   }
 }
 
+/**
+ * Asynchronously snapshots, verifies, and loads a trusted `mainHookScript` module in memory
+ * using non-blocking `fs.promises` I/O (zero sync FS calls on the event loop).
+ *
+ * @param {string} entryPath
+ * @param {string} pluginRootDir
+ * @param {Record<string, unknown>} manifest
+ * @param {Record<string, unknown> | null} policy
+ * @param {{ strictTrustPolicy?: boolean }} [options]
+ * @returns {Promise<Record<string, unknown>>}
+ */
+async function loadVerifiedMainHookModuleAsync(entryPath, pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
+  if (strictTrustPolicy) {
+    const approvedMap =
+      policy && typeof policy === 'object' && policy.approved && typeof policy.approved === 'object'
+        ? policy.approved
+        : null;
+    const approvedEntry =
+      approvedMap && manifest && typeof manifest.pluginId === 'string' && Object.hasOwn(approvedMap, manifest.pluginId)
+        ? approvedMap[manifest.pluginId]
+        : null;
+    if (!approvedEntry) {
+      return {
+        ok: false,
+        reason: 'ERR_TRUST_POLICY_NOT_APPROVED',
+        decision: { ok: false, reason: 'ERR_TRUST_POLICY_NOT_APPROVED', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED },
+      };
+    }
+    if (typeof approvedEntry.mainHookBundleSha256 !== 'string' || !SHA256_HEX_RE.test(approvedEntry.mainHookBundleSha256)) {
+      return {
+        ok: false,
+        reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN',
+        decision: {
+          ok: false,
+          reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN',
+          effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
+        },
+      };
+    }
+  }
+
+  let snapshot;
+  try {
+    snapshot = await snapshotPluginBundleInMemoryAsync(pluginRootDir);
+  } catch (err) {
+    const reason = extractSnapshotErrorReason(err);
+    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
+  }
+
+  if (typeof entryPath !== 'string' || !entryPath.trim() || isUnsafePlatformPath(entryPath)) {
+    return { ok: false, reason: 'ERR_MAIN_HOOK_UNSAFE_PATH' };
+  }
+  try {
+    if (await hasUnsafeAncestorDirectoryAsync(entryPath)) {
+      return { ok: false, reason: 'ERR_MAIN_HOOK_SYMLINK_FORBIDDEN' };
+    }
+    const entryStat = await lstatSafeNoFollowAsync(entryPath);
+    if (!entryStat) {
+      return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_MISSING' };
+    }
+    if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
+      return { ok: false, reason: 'ERR_MAIN_HOOK_SYMLINK_FORBIDDEN' };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'ERR_MAIN_HOOK_ENTRY_STAT_FAILED',
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+
+  let realEntry;
+  try {
+    realEntry = await fs.promises.realpath(entryPath);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'ERR_MAIN_HOOK_ENTRY_MISSING',
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+  const relEntry = path.relative(snapshot.realRoot, realEntry);
+  if (!relEntry || relEntry.startsWith('..') || path.isAbsolute(relEntry)) {
+    return { ok: false, reason: 'ERR_MAIN_HOOK_ESCAPES_PLUGIN_ROOT' };
+  }
+  const entryPosix = toPosixPath(relEntry);
+
+  if (manifest.integrity && manifest.integrity.mainHookBundleSha256 && manifest.integrity.mainHookBundleSha256 !== snapshot.bundleSha256) {
+    return {
+      ok: false,
+      reason: 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH',
+      expectedSha256: manifest.integrity.mainHookBundleSha256,
+      actualSha256: snapshot.bundleSha256,
+    };
+  }
+
+  const decision = evaluateTrustDecision(
+    manifest,
+    { mainHookBundleSha256: snapshot.bundleSha256 },
+    policy,
+    { strictTrustPolicy, checkTarget: CAPABILITIES.MAIN_HOOK }
+  );
+  if (!decision.ok) {
+    return {
+      ok: false,
+      reason: decision.reason,
+      bundleSha256: snapshot.bundleSha256,
+      decision,
+    };
+  }
+
+  try {
+    const exportsObj = executeInMemoryMainHookBundle(snapshot, entryPosix);
+    return {
+      ok: true,
+      exports: exportsObj,
+      bundleSha256: snapshot.bundleSha256,
+      effectiveTrustLevel: decision.effectiveTrustLevel,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'ERR_MAIN_HOOK_COMPILE_OR_EXEC_FAILED',
+      error: err && err.message ? err.message : String(err),
+      bundleSha256: snapshot.bundleSha256,
+    };
+  }
+}
+
 module.exports = {
   TRUST_POLICY_SCHEMA_VERSION,
   SAFE_MAIN_HOOK_BUILTINS,
@@ -684,8 +814,10 @@ module.exports = {
   snapshotRendererBundleInMemory,
   snapshotRendererBundleInMemoryAsync,
   computeBundleStatVector,
+  computeBundleStatVectorAsync,
   executeInMemoryMainHookBundle,
   readVerifiedRendererBundle,
   readVerifiedRendererBundleAsync,
   loadVerifiedMainHookModule,
+  loadVerifiedMainHookModuleAsync,
 };

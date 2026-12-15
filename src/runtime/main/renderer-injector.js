@@ -18,7 +18,7 @@ const { EMITTER_SURFACES, emitRegisterModulesFunctionSource } = require('../shar
 const { readVerifiedRendererBundleAsync } = require('./trust-verifier');
 const { deriveScopeDisplayPath } = require('./config-bridge');
 const { redactSensitiveText } = require('../../core/text-redactor');
-const { TRUST_LEVELS, ACCESS_MODES, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
+const { TRUST_LEVELS, ACCESS_MODES, CORE_ERROR_CODES, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 
 function withExecTimeout(promise, timeoutMs, label) {
   return new Promise((resolve, reject) => {
@@ -191,7 +191,7 @@ function createRendererInjector({
       return { ok: true, alreadyBooted: true };
     }
     const nonce = state.activeNonce;
-    const kernelSrc = getKernelSource();
+    const kernelSrc = await getKernelSource();
     if (!kernelSrc) {
       return { ok: false, reason: 'ERR_KERNEL_SOURCE_MISSING' };
     }
@@ -200,7 +200,7 @@ function createRendererInjector({
     let persistedHostLocale = null;
     if (typeof hostLocaleProvider === 'function') {
       try {
-        const rawLocale = hostLocaleProvider();
+        const rawLocale = await hostLocaleProvider();
         if (typeof rawLocale === 'string' && rawLocale.trim()) {
           persistedHostLocale = rawLocale.trim();
         }
@@ -584,10 +584,8 @@ function createRendererInjector({
     if (!verified.ok) {
       setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
       const isMissing =
-        verified.reason === 'ERR_BUNDLE_ROOT_NOT_FOUND' ||
-        verified.reason === 'ERR_BUNDLE_MODULE_NOT_FOUND' ||
-        verified.reason === 'ERR_BUNDLE_ENTRY_MISSING' ||
-        verified.reason === 'ERR_BUNDLE_ROOT_MISSING';
+        verified.reason === CORE_ERROR_CODES.BUNDLE_ROOT_NOT_FOUND ||
+        verified.reason === CORE_ERROR_CODES.BUNDLE_MODULE_NOT_FOUND;
       recordDiag(
         DIAGNOSTIC_LOG_LEVELS.WARN,
         isMissing ? 'RENDERER_BUNDLE_MISSING' : 'RENDERER_TRUST_REJECTED',
@@ -636,8 +634,8 @@ function createRendererInjector({
     const isStillCurrent = createDocumentCurrencyChecker(contents, wcId, expectedGenId, startNavSeq);
     if (!isStillCurrent()) return;
 
-    const plan = planProvider();
-    const policy = policyProvider();
+    const plan = await planProvider();
+    const policy = await policyProvider();
     const activeRendererAddons = (plan.active || []).filter((a) => Boolean(a?.resolvedEntries?.rendererBundleRoot));
     const activeIds = new Set(activeRendererAddons.map((a) => a.pluginId));
     const injectedSet = injectedPluginsByWcId.get(wcId) || new Set();

@@ -27,7 +27,7 @@ const {
 } = require('./fs-safety');
 const { sha256Hex } = require('./trust-verifier');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
-const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { normalizeSafeReasonCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const {
   ASSET_VERIFICATION_TIERS,
   BOUNDED_READ_FAILURE_KINDS,
@@ -457,7 +457,7 @@ function saveTrustedSourcesPolicyAtomic(policyPath, policy) {
     normalized = normalizeTrustedSourcesPolicy(policy);
   } catch (err) {
     const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
-    const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_TRUSTED_SOURCES_CORRUPTED';
+    const reason = normalizeSafeReasonCode(rawMsg, 'ERR_TRUSTED_SOURCES_CORRUPTED');
     return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }), policy: null };
   }
   try {
@@ -465,7 +465,7 @@ function saveTrustedSourcesPolicyAtomic(policyPath, policy) {
     return { ok: true, reason: null, policy: normalized };
   } catch (err) {
     const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
-    const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_TRUSTED_SOURCES_WRITE_FAILED';
+    const reason = normalizeSafeReasonCode(rawMsg, 'ERR_TRUSTED_SOURCES_WRITE_FAILED');
     return {
       ok: false,
       reason,

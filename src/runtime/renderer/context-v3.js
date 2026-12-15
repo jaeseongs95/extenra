@@ -309,6 +309,16 @@ dialog[data-addon-host-modal-dialog="1"]::backdrop {
 `;
 const modalBackdropDocs = typeof _WeakSet === 'function' ? new _WeakSet() : null;
 
+function warnContextNonFatal(contextLabel, err) {
+  if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+    try {
+      console.warn(`[extenra:context-v3] ${contextLabel}:`, err && err.message ? err.message : _String(err));
+    } catch (_logErr) {
+      // Ignore console failures in restricted environments.
+    }
+  }
+}
+
 function ensureModalBackdropStyle(doc) {
   if (!doc || typeof doc.createElement !== 'function') return;
   try {
@@ -329,7 +339,9 @@ function ensureModalBackdropStyle(doc) {
     styleEl.textContent = MODAL_BACKDROP_CSS;
     targetParent.appendChild(styleEl);
     if (modalBackdropDocs) _WeakSetAdd(modalBackdropDocs, doc);
-  } catch (_e) {}
+  } catch (err) {
+    warnContextNonFatal('modal_backdrop_style_failed', err);
+  }
 }
 
 function removeFromEscapeStack(fn) {
@@ -493,12 +505,26 @@ function createAddonContextV3({
       (_ArrayIsArray(uiSlots) && uiSlots.length > 0)
   );
 
+  function reportNonFatal(label, err, isPluginCallback = false) {
+    if (isPluginCallback && typeof onPluginError === 'function') {
+      try {
+        onPluginError(`${label}: ${err && err.message ? err.message : _String(err)}`);
+        return;
+      } catch (_cbErr) {
+        // Fall through to console warning if diagnostic sink throws.
+      }
+    }
+    warnContextNonFatal(`${pluginId}:${label}`, err);
+  }
+
   // Lifecycle AbortController (backed by boot-captured primordials)
   const abortController = createSafeAbortController();
   addDisposer(() => {
     try {
       abortController.abort();
-    } catch (_e) {}
+    } catch (err) {
+      reportNonFatal('lifecycle_abort_failed', err);
+    }
   });
 
   const timers = safeTimers || captureSafeTimers(win);
@@ -509,13 +535,17 @@ function createAddonContextV3({
     _SetForEach(activeTimeouts, (tid) => {
       try {
         if (timers.clearTimeout) timers.clearTimeout(tid);
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('dispose_clear_timeout_failed', err);
+      }
     });
     _SetClear(activeTimeouts);
     _SetForEach(activeIntervals, (iid) => {
       try {
         if (timers.clearInterval) timers.clearInterval(iid);
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('dispose_clear_interval_failed', err);
+      }
     });
     _SetClear(activeIntervals);
   });
@@ -530,7 +560,9 @@ function createAddonContextV3({
     for (let i = 0; i < closers.length; i += 1) {
       try {
         closers[i]();
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('dispose_overlay_close_failed', err);
+      }
     }
     _SetClear(activeOverlays);
   });
@@ -597,7 +629,9 @@ function createAddonContextV3({
       if (hostBridge && typeof hostBridge.setPortalClaim === 'function') {
         try {
           hostBridge.setPortalClaim(claimId, active);
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('portal_claim_notify_failed', err);
+        }
       }
     };
 
@@ -615,7 +649,9 @@ function createAddonContextV3({
         for (let i = childClosers.length - 1; i >= 0; i -= 1) {
           try {
             childClosers[i]();
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('modal_child_close_failed', err);
+          }
         }
         modalEntry = null;
       }
@@ -629,13 +665,17 @@ function createAddonContextV3({
       if (titleLocaleCleanup) {
         try {
           titleLocaleCleanup();
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('overlay_title_locale_cleanup_failed', err);
+        }
         titleLocaleCleanup = null;
       }
       if (chromeCleanup) {
         try {
           chromeCleanup();
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('overlay_chrome_cleanup_failed', err);
+        }
         chromeCleanup = null;
       }
       if (tracker) {
@@ -653,19 +693,25 @@ function createAddonContextV3({
       try {
         if (isModal && typeof el.close === 'function' && el.open) el.close();
         else if (!isModal && typeof el.hidePopover === 'function') el.hidePopover();
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('overlay_dom_close_failed', err);
+      }
       if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
         el.parentNode.removeChild(el);
       }
       if (prevFocus && typeof prevFocus.focus === 'function') {
         try {
           prevFocus.focus();
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('overlay_focus_restore_failed', err);
+        }
       }
       if (typeof opts.onClose === 'function') {
         try {
           opts.onClose();
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('overlay_on_close_failed', err, true);
+        }
       }
       return true;
     };
@@ -711,10 +757,13 @@ function createAddonContextV3({
             const nextTitle = _String(opts.getTitle() || opts.title || '');
             setTitle(nextTitle);
             el.setAttribute('aria-label', nextTitle || displayName || pluginId);
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('overlay_get_title_failed', err, true);
+          }
         });
-      } catch (_e) {
+      } catch (err) {
         titleLocaleCleanup = null;
+        reportNonFatal('overlay_locale_subscribe_failed', err);
       }
     }
 
@@ -755,11 +804,15 @@ function createAddonContextV3({
     if (isModal && typeof el.showModal === 'function') {
       try {
         el.showModal();
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('overlay_show_modal_failed', err);
+      }
     } else if (!isModal && typeof el.showPopover === 'function') {
       try {
         el.showPopover();
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('overlay_show_popover_failed', err);
+      }
     }
 
     let defaultZone = PLACEMENT_ZONES.ANCHOR;
@@ -809,7 +862,8 @@ function createAddonContextV3({
           if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
           try {
             if (topHandler() !== false) return;
-          } catch (_e) {
+          } catch (err) {
+            reportNonFatal('overlay_escape_handler_failed', err, true);
             return;
           }
         }
@@ -913,10 +967,14 @@ function createAddonContextV3({
               th.onDidChange((snap) => {
                 try {
                   tokenStyle.textContent = themeAndI18n.buildTokenCss(snap && snap.mode);
-                } catch (_e) {}
+                } catch (err) {
+                  reportNonFatal('canvas_theme_sync_failed', err);
+                }
               });
             }
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('canvas_theme_subscribe_failed', err);
+          }
         }
       }
     }
@@ -1209,7 +1267,9 @@ function createAddonContextV3({
         for (let i = 0; i < cleanups.length; i += 1) {
           try {
             cleanups[i]();
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('visibility_cleanup_failed', err);
+          }
         }
       };
     },
@@ -1229,13 +1289,17 @@ function createAddonContextV3({
             if (removeReady) {
               try {
                 removeReady();
-              } catch (_e) {}
+              } catch (err) {
+                reportNonFatal('dom_ready_cleanup_failed', err);
+              }
               removeReady = null;
             }
             if (abortController && abortController.signal && onAbort && typeof abortController.signal.removeEventListener === 'function') {
               try {
                 abortController.signal.removeEventListener('abort', onAbort);
-              } catch (_e) {}
+              } catch (err) {
+                reportNonFatal('dom_ready_abort_cleanup_failed', err);
+              }
             }
             resolve(!!ready);
           };
@@ -1295,7 +1359,9 @@ function createAddonContextV3({
             if (typeof d === 'function') d();
             else if (d && typeof d.dispose === 'function') d.dispose();
             else if (d && typeof d.unregister === 'function') d.unregister();
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('disposable_store_dispose_failed', err, true);
+          }
         }
         entries.length = 0;
       };
@@ -1310,7 +1376,9 @@ function createAddonContextV3({
               if (typeof disposable === 'function') disposable();
               else if (disposable && typeof disposable.dispose === 'function') disposable.dispose();
               else if (disposable && typeof disposable.unregister === 'function') disposable.unregister();
-            } catch (_e) {}
+            } catch (err) {
+              reportNonFatal('disposable_store_late_dispose_failed', err, true);
+            }
             return disposable;
           }
           if (disposable && (typeof disposable === 'function' || typeof disposable.dispose === 'function' || typeof disposable.unregister === 'function')) {
@@ -1589,7 +1657,9 @@ function createAddonContextV3({
                 if (typeof reqSignal.removeEventListener === 'function') {
                   try {
                     reqSignal.removeEventListener('abort', onAbort);
-                  } catch (_e) {}
+                  } catch (err) {
+                    reportNonFatal('net_abort_listener_cleanup_failed', err);
+                  }
                 }
               };
               const finish = (val) => {
@@ -1602,7 +1672,9 @@ function createAddonContextV3({
                 if (hostBridge && typeof hostBridge.abortNetFetch === 'function') {
                   try {
                     observeAsyncValue(hostBridge.abortNetFetch(requestId, pluginId), undefined, () => undefined);
-                  } catch (_e) {}
+                  } catch (err) {
+                    reportNonFatal('net_abort_bridge_call_failed', err);
+                  }
                 }
                 finish({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, diagnostic: makeLocalDiag(CORE_ERROR_CODES.NET_ABORTED) });
               };
@@ -1896,7 +1968,9 @@ function createAddonContextV3({
             try {
               const el = doc.querySelector(sels[i]);
               if (el) return el;
-            } catch (_e) {}
+            } catch (err) {
+              reportNonFatal(`query_anchor_selector_failed:${anchorKey}`, err);
+            }
           }
           return null;
         },

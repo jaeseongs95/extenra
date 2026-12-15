@@ -387,6 +387,9 @@ const CORE_ERROR_CODES = freezeEnum({
   JSON_MAX_DEPTH_EXCEEDED: 'ERR_JSON_MAX_DEPTH_EXCEEDED',
   JSON_MAX_NODES_EXCEEDED: 'ERR_JSON_MAX_NODES_EXCEEDED',
   JSON_ARRAY_TOO_LARGE: 'ERR_JSON_ARRAY_TOO_LARGE',
+  BUNDLE_ROOT_NOT_FOUND: 'ERR_BUNDLE_ROOT_NOT_FOUND',
+  BUNDLE_MODULE_NOT_FOUND: 'ERR_BUNDLE_MODULE_NOT_FOUND',
+  UNSAFE_JSON_PROTO_KEY: 'ERR_UNSAFE_JSON_PROTO_KEY',
   UNKNOWN: 'ERR_UNKNOWN',
 });
 
@@ -5592,7 +5595,11 @@ const _Promise = Promise;
 const _PromisePrototype = Promise.prototype;
 const _PromiseProtoThen = Promise.prototype.then;
 const _PromiseThen = Function.prototype.call.bind(_PromiseProtoThen);
+const _Proxy = Proxy;
 const _ReflectApply = Reflect.apply;
+const _ReflectGet = Reflect.get;
+const _Set = Set;
+const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _ObjectPrototype = Object.prototype;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
@@ -5604,6 +5611,55 @@ const _ObjectProtoIsPrototypeOf = Function.prototype.call.bind(Object.prototype.
 const _SymbolSpecies = typeof Symbol === 'function' ? Symbol.species : null;
 const _OrigPromiseSpeciesGetter =
   _SymbolSpecies ? (_ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) || {}).get : null;
+
+const _BUILTIN_PROTOTYPES = new _Set(
+  [
+    _ObjectPrototype,
+    Array.prototype,
+    Function.prototype,
+    Date.prototype,
+    RegExp.prototype,
+    Error.prototype,
+    TypeError.prototype,
+    RangeError.prototype,
+    SyntaxError.prototype,
+    ReferenceError.prototype,
+    URIError.prototype,
+    EvalError.prototype,
+    Map.prototype,
+    Set.prototype,
+    WeakMap.prototype,
+    WeakSet.prototype,
+    ArrayBuffer.prototype,
+    DataView.prototype,
+    typeof Uint8Array === 'function' ? _ObjectGetPrototypeOf(Uint8Array.prototype) : null,
+    typeof Uint8Array === 'function' ? Uint8Array.prototype : null,
+    typeof Int8Array === 'function' ? Int8Array.prototype : null,
+    typeof Uint8ClampedArray === 'function' ? Uint8ClampedArray.prototype : null,
+    typeof Uint16Array === 'function' ? Uint16Array.prototype : null,
+    typeof Int16Array === 'function' ? Int16Array.prototype : null,
+    typeof Uint32Array === 'function' ? Uint32Array.prototype : null,
+    typeof Int32Array === 'function' ? Int32Array.prototype : null,
+    typeof Float32Array === 'function' ? Float32Array.prototype : null,
+    typeof Float64Array === 'function' ? Float64Array.prototype : null,
+    typeof BigInt64Array === 'function' ? BigInt64Array.prototype : null,
+    typeof BigUint64Array === 'function' ? BigUint64Array.prototype : null,
+    String.prototype,
+    Number.prototype,
+    Boolean.prototype,
+    typeof Symbol === 'function' ? Symbol.prototype : null,
+    typeof BigInt === 'function' ? BigInt.prototype : null,
+    _PromisePrototype,
+  ].filter(Boolean)
+);
+
+const _FROZEN_THENABLE_GUARD_HANDLER = _ObjectCreate(null);
+_FROZEN_THENABLE_GUARD_HANDLER.get = function getGuard(target, prop) {
+  if (prop === 'then' && !_ObjectHasOwn(target, 'then')) {
+    return undefined;
+  }
+  return _ReflectGet(target, prop, target);
+};
 
 const MAX_RESOLVE_DEPTH = 64;
 
@@ -5735,6 +5791,19 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
   throw new _Error(errorCode);
 }
 
+function hasPoisonedBuiltinProtoThen(val) {
+  let cur = _ObjectGetPrototypeOf(val);
+  let hops = 0;
+  while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
+    if (_SetHas(_BUILTIN_PROTOTYPES, cur) && _ObjectHasOwn(cur, 'then')) {
+      return true;
+    }
+    cur = _ObjectGetPrototypeOf(cur);
+    hops += 1;
+  }
+  return false;
+}
+
 /**
  * Shadows thenable on resolved value.
  *
@@ -5742,33 +5811,39 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
  * @returns {Record<string, unknown>}
  */
 function shadowThenableOnResolvedValue(val) {
-  // Shadow non-enumerable own `then: undefined` on extensible objects so promise resolution
-  // stays isolated from inherited Object.prototype.then without failing on frozen values.
-  if (val !== null && typeof val === 'object' && !_ObjectHasOwn(val, 'then') && _ObjectIsExtensible(val)) {
-    _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, true, false, true));
+  // Shadow non-enumerable own `then: undefined` on extensible objects/functions, and guard
+  // non-extensible (frozen/sealed) values with a captured Proxy when any built-in prototype
+  // has been poisoned with `then`, so ECMA-262 Promise Resolution never invokes polluted `.then`.
+  if (val !== null && (typeof val === 'object' || typeof val === 'function') && !_ObjectHasOwn(val, 'then')) {
+    if (_ObjectIsExtensible(val)) {
+      _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, true, false, true));
+      return val;
+    }
+    if (hasPoisonedBuiltinProtoThen(val)) {
+      return new _Proxy(val, _FROZEN_THENABLE_GUARD_HANDLER);
+    }
   }
   return val;
 }
 
-function hasCustomProtoThen(val) {
+function readThenableFn(val) {
+  // Walk the prototype chain before any built-in prototype. Any `then` installed on
+  // Object.prototype, Array.prototype, Function.prototype, or other built-in prototypes
+  // in a shared realm must NEVER be adopted as a custom thenable.
   let cur = val;
   let hops = 0;
-  while (cur !== null && cur !== _ObjectPrototype && hops < MAX_RESOLVE_DEPTH) {
-    if (_ObjectHasOwn(cur, 'then')) return true;
+  while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
+    if (_SetHas(_BUILTIN_PROTOTYPES, cur)) {
+      return null;
+    }
+    if (_ObjectHasOwn(cur, 'then')) {
+      const thenFn = val.then;
+      return typeof thenFn === 'function' ? thenFn : null;
+    }
     cur = _ObjectGetPrototypeOf(cur);
     hops += 1;
   }
-  return false;
-}
-
-function readThenableFn(val) {
-  // Ignore thenable properties inherited solely from Object.prototype so plain objects
-  // are never misclassified as custom thenables.
-  if (_ObjectHasOwn(_ObjectPrototype, 'then') && !hasCustomProtoThen(val)) {
-    return null;
-  }
-  const thenFn = val.then;
-  return typeof thenFn === 'function' ? thenFn : null;
+  return null;
 }
 
 function invokePromiseBrandProbe(target) {
@@ -6134,7 +6209,14 @@ function invokePromiseSafe(invokeFn, onResolved, onFailed) {
   try {
     callVal = invokeFn();
   } catch (err) {
-    return typeof onFailed === 'function' ? makeResolvedPromise(onFailed(err)) : makeRejectedPromise(err);
+    if (typeof onFailed === 'function') {
+      try {
+        return makeResolvedPromise(onFailed(err));
+      } catch (cbErr) {
+        return makeRejectedPromise(cbErr);
+      }
+    }
+    return makeRejectedPromise(err);
   }
   return safeResolveAndThen(callVal, onResolved, onFailed);
 }
@@ -10116,6 +10198,7 @@ const {
   _SetHas,
   _ArrayIsArray,
   _ArrayJoin,
+  _ObjectCreate,
   _ObjectFreeze,
   _ObjectHasOwn,
   _Error,
@@ -10882,11 +10965,12 @@ function createSchemaUiController(doc, containerEl, {
     return enabled[(curIdx + step + enabled.length) % enabled.length];
   }
 
-  function renderOptionButtons(targetEl, optionsList, activeValue, fieldName, cfg) {
+  function renderOptionButtons(targetEl, optionsList, activeValue, fieldNameOrGetter, cfg) {
     while (targetEl.firstChild) targetEl.removeChild(targetEl.firstChild);
     const activeStr = activeValue !== undefined && activeValue !== null ? _String(activeValue) : '';
     const opts = _ArrayIsArray(optionsList) ? optionsList : [];
     const btnEntries = [];
+    const resolveFieldName = () => (typeof fieldNameOrGetter === 'function' ? fieldNameOrGetter() : fieldNameOrGetter);
     const syncTabRovingTabindex = (selectedBtn) => {
       if (cfg.role !== 'tab') return;
       const kids = targetEl.childNodes || [];
@@ -10922,7 +11006,7 @@ function createSchemaUiController(doc, containerEl, {
         }
       }
       syncTabRovingTabindex(entry.btn);
-      emitChange(fieldName, entry.optVal);
+      emitChange(resolveFieldName(), entry.optVal);
     };
     for (let i = 0; i < opts.length; i += 1) {
       const o = opts[i];
@@ -11080,6 +11164,9 @@ function createSchemaUiController(doc, containerEl, {
 
   function patchExistingNode(ref, node) {
     if (!ref || ref.nodeType !== node.type) return false;
+    if (ref.liveSpec) {
+      ref.liveSpec.current = node;
+    }
     applyCommonFlags(ref.wrapperEl, ref.controlEl, node);
     const val = node.field ? readStateField(currentState, node.field) : node.value;
 
@@ -11155,7 +11242,11 @@ function createSchemaUiController(doc, containerEl, {
           const opts = _ArrayIsArray(node.options) ? node.options : [];
           const optSig = safeSignature(opts);
           if (optSig === null || ref.optSig !== optSig) {
-            renderOptionButtons(ref.controlEl, opts, val, node.field || node.id, btnCfg);
+            const getLiveField = () => {
+              const cur = (ref.liveSpec && ref.liveSpec.current) || node;
+              return cur.field || cur.id;
+            };
+            renderOptionButtons(ref.controlEl, opts, val, getLiveField, btnCfg);
             ref.optSig = optSig;
           } else {
             const activeStr = val !== undefined && val !== null ? _String(val) : '';
@@ -11185,8 +11276,13 @@ function createSchemaUiController(doc, containerEl, {
       }
       case UI_NODE_TYPE.SLIDER:
         if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
-        if (ref.controlEl && val !== undefined && val !== null) {
-          ref.controlEl.value = _String(val);
+        if (ref.controlEl) {
+          if (node.min !== undefined) ref.controlEl.setAttribute('min', _String(node.min));
+          if (node.max !== undefined) ref.controlEl.setAttribute('max', _String(node.max));
+          if (node.step !== undefined) ref.controlEl.setAttribute('step', _String(node.step));
+          if (val !== undefined && val !== null) {
+            ref.controlEl.value = _String(val);
+          }
         }
         return true;
       case UI_NODE_TYPE.PROGRESS:
@@ -11218,6 +11314,8 @@ function createSchemaUiController(doc, containerEl, {
   }
 
   function buildNodeElement(node) {
+    const liveSpec = _ObjectCreate(null);
+    liveSpec.current = node;
     let wrapperEl = null;
     let controlEl = null;
     let labelEl = null;
@@ -11293,7 +11391,8 @@ function createSchemaUiController(doc, containerEl, {
         controlEl.textContent = _String(node.label || node.text || 'Action');
         controlEl.addEventListener('click', (ev) => {
           if (ev && ev.isTrusted === false) return;
-          emitAction(node.actionId || node.id || 'action', node.payload);
+          const cur = liveSpec.current || node;
+          emitAction(cur.actionId || cur.id || 'action', cur.payload);
         });
         wrapperEl = controlEl;
         break;
@@ -11309,7 +11408,8 @@ function createSchemaUiController(doc, containerEl, {
         controlEl.checked = _Boolean(stateVal);
         controlEl.addEventListener('change', (ev) => {
           if (ev && ev.isTrusted === false) return;
-          emitChange(node.field || node.id, _Boolean(controlEl.checked));
+          const cur = liveSpec.current || node;
+          emitChange(cur.field || cur.id, _Boolean(controlEl.checked));
         });
         wrapperEl.appendChild(labelEl);
         wrapperEl.appendChild(controlEl);
@@ -11324,14 +11424,16 @@ function createSchemaUiController(doc, containerEl, {
         if (node.placeholder) controlEl.setAttribute('placeholder', _String(node.placeholder));
         controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : '';
         controlEl.addEventListener('input', () => {
+          const cur = liveSpec.current || node;
           const v = controlEl.type === 'number' && controlEl.value !== '' ? _Number(controlEl.value) : controlEl.value;
-          emitChange(node.field || node.id, v);
+          emitChange(cur.field || cur.id, v);
         });
         controlEl.addEventListener('keydown', (ev) => {
           if (!ev || ev.key !== 'Enter') return;
           if (ev.isComposing || ev.keyCode === 229 || ev.isTrusted === false) return;
-          if (node.submitActionId) {
-            emitAction(node.submitActionId, { value: controlEl.value });
+          const cur = liveSpec.current || node;
+          if (cur.submitActionId) {
+            emitAction(cur.submitActionId, { value: controlEl.value });
           }
         });
         wrapperEl.appendChild(controlEl);
@@ -11352,7 +11454,8 @@ function createSchemaUiController(doc, containerEl, {
         if (node.placeholder) controlEl.setAttribute('placeholder', _String(node.placeholder));
         controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : '';
         controlEl.addEventListener('input', () => {
-          emitChange(node.field || node.id, controlEl.value);
+          const cur = liveSpec.current || node;
+          emitChange(cur.field || cur.id, controlEl.value);
         });
         wrapperEl.appendChild(controlEl);
         if (typeof node.error === 'string' && _StringTrim(node.error)) {
@@ -11380,7 +11483,8 @@ function createSchemaUiController(doc, containerEl, {
         if (stateVal !== undefined && stateVal !== null) controlEl.value = _String(stateVal);
         controlEl.addEventListener('change', (ev) => {
           if (ev && ev.isTrusted === false) return;
-          emitChange(node.field || node.id, controlEl.value);
+          const cur = liveSpec.current || node;
+          emitChange(cur.field || cur.id, controlEl.value);
         });
         wrapperEl.appendChild(controlEl);
         break;
@@ -11396,7 +11500,11 @@ function createSchemaUiController(doc, containerEl, {
         if (node.label) controlEl.setAttribute('aria-label', _String(node.label));
         const opts = _ArrayIsArray(node.options) ? node.options : [];
         optSig = safeSignature(opts);
-        renderOptionButtons(controlEl, opts, stateVal, node.field || node.id, {
+        const getLiveField = () => {
+          const cur = liveSpec.current || node;
+          return cur.field || cur.id;
+        };
+        renderOptionButtons(controlEl, opts, stateVal, getLiveField, {
           btnClass: isTabs ? 'ag-tab-btn' : 'ag-segmented-btn',
           valueAttr: isTabs ? 'data-ag-tab-value' : 'data-ag-segment-value',
           activeAttr: isTabs ? 'aria-selected' : 'aria-pressed',
@@ -11414,7 +11522,8 @@ function createSchemaUiController(doc, containerEl, {
         if (node.step !== undefined) controlEl.setAttribute('step', _String(node.step));
         controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : _String(node.min || 0);
         controlEl.addEventListener('input', () => {
-          emitChange(node.field || node.id, _Number(controlEl.value));
+          const cur = liveSpec.current || node;
+          emitChange(cur.field || cur.id, _Number(controlEl.value));
         });
         wrapperEl.appendChild(controlEl);
         break;
@@ -11449,6 +11558,7 @@ function createSchemaUiController(doc, containerEl, {
       errorEl,
       childrenMountEl,
       optSig,
+      liveSpec,
     };
     _WeakMapSet(refsByNode, node, nodeRef);
     if (node.id) {
@@ -12576,8 +12686,8 @@ const { TRUST_LEVELS } = require('../../core/domain-enums');
 const { _bootSetTimeout, _bootClearTimeout } = require('./primordials');
 const {
   _Promise,
-  _PromisePrototype,
   _PromiseThen,
+  isNativePromise,
   pinSafePromiseConstructor,
   shadowThenableOnResolvedValue,
   hardenReturnedPromise,
@@ -12593,7 +12703,6 @@ const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ArrayIsArray = Array.isArray;
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
@@ -12668,18 +12777,34 @@ function copyArrayPlain(src) {
 /**
  * Creates and returns a configured service bus instance.
  *
- * @param {{ onServiceRegistryChange?: unknown | null }} [options]
+ * @param {{ onServiceRegistryChange?: unknown | null, onBusError?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createServiceBus({ onServiceRegistryChange = null } = {}) {
+function createServiceBus({ onServiceRegistryChange = null, onBusError = null } = {}) {
   const services = new _Map(); // serviceName -> null-proto { providerPluginId, name, allowedCallers, impl }
   const serviceListeners = new _Map(); // serviceName -> Set<{ callerPluginId, cb }>
+
+  function reportBusError(contextLabel, err) {
+    if (typeof onBusError === 'function') {
+      try {
+        onBusError(contextLabel, err);
+        return;
+      } catch (_cbErr) {
+        // Fall through to captured diagnostic warning if error callback throws.
+      }
+    }
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn(`[extenra:service-bus] ${contextLabel}:`, err && err.message ? err.message : _String(err));
+    }
+  }
 
   function notifyChange(serviceName, action) {
     if (typeof onServiceRegistryChange === 'function') {
       try {
         onServiceRegistryChange(serviceName, action);
-      } catch (_e) {}
+      } catch (err) {
+        reportBusError(`registryChange:${serviceName}`, err);
+      }
     }
     const set = _MapGet(serviceListeners, serviceName);
     if (!set) return;
@@ -12702,7 +12827,9 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
             })
           )
         );
-      } catch (_e) {}
+      } catch (err) {
+        reportBusError(`listener:${entry.callerPluginId}:${serviceName}`, err);
+      }
     }
   }
 
@@ -12853,7 +12980,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     // Only treat genuine native Promises as async, pin own constructor=undefined
     // before invoking _PromiseThen (defeating Promise[Symbol.species] & Promise.prototype.constructor),
     // and return a fresh hardened Promise immune to Promise.prototype.then / species tampering.
-    if (ret !== null && typeof ret === 'object' && _ObjectGetPrototypeOf(ret) === _PromisePrototype) {
+    if (isNativePromise(ret)) {
       pinSafePromiseConstructor(ret);
       const safePromise = new _Promise((resolve, reject) => {
         _PromiseThen(
@@ -14790,13 +14917,13 @@ function getOwn(obj, key) {
  *
  * @param {Record<string, unknown>} doc
  * @param {Record<string, unknown>} _win
- * @param {{ serviceBus?: unknown | null, themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], surface?: unknown }} [options]
+ * @param {{ serviceBus?: unknown | null, themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], surface?: unknown, onError?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
 function createStatusItemRegistry(
   doc,
   _win,
-  { serviceBus = null, themeAndI18n = null, extraNoTranslateAttributes = [], surface = HOST_SURFACES.DESKTOP } = {}
+  { serviceBus = null, themeAndI18n = null, extraNoTranslateAttributes = [], surface = HOST_SURFACES.DESKTOP, onError = null } = {}
 ) {
   const allowFallbackBar = surface === HOST_SURFACES.REMOTE_WEB;
   const itemsByKey = new _Map(); // `${pluginId}:${itemId}` -> itemRecord
@@ -14807,6 +14934,24 @@ function createStatusItemRegistry(
   let lastFallbackThemeMode = null;
   let unsubFallbackTheme = null;
   let unsubFallbackLocale = null;
+
+  function reportStatusError(context, err) {
+    if (typeof onError === 'function') {
+      try {
+        onError(context, err);
+        return;
+      } catch (_cbErr) {
+        // Fall through to console warning if custom error sink throws.
+      }
+    }
+    if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+      try {
+        console.warn(`[extenra:status-item-registry] ${context}:`, err && err.message ? err.message : _String(err));
+      } catch (_logErr) {
+        // Ignore console failures in restricted environments.
+      }
+    }
+  }
 
   function getDelegatedService() {
     if (!serviceBus || typeof serviceBus.getInternalService !== 'function') return null;
@@ -14836,7 +14981,9 @@ function createStatusItemRegistry(
           syncFallbackThemeCss(snap && snap.mode ? snap.mode : null);
         });
       }
-    } catch (_e) {}
+    } catch (err) {
+      reportStatusError('fallback_theme_subscribe_failed', err);
+    }
   }
 
   function ensureFallbackLocaleSubscription() {
@@ -14847,7 +14994,9 @@ function createStatusItemRegistry(
           fallbackBarEl.setAttribute('aria-label', resolveStatusBarAriaLabel());
         }
       });
-    } catch (_e) {}
+    } catch (err) {
+      reportStatusError('fallback_locale_subscribe_failed', err);
+    }
   }
 
   function resolveStatusBarAriaLabel() {
@@ -14982,7 +15131,9 @@ function createStatusItemRegistry(
         if (typeof rec.onClick === 'function') {
           try {
             rec.onClick(buildClickPayload(rec, ev, btn));
-          } catch (_e) {}
+          } catch (err) {
+            reportStatusError(`status_item_click_failed:${rec.key}`, err);
+          }
         }
       });
       bar.appendChild(btn);
@@ -15017,7 +15168,9 @@ function createStatusItemRegistry(
             },
           });
           _MapSet(delegatedByKey, key, res || { delegated: true });
-        } catch (_e) {}
+        } catch (err) {
+          reportStatusError(`delegate_register_failed:${key}`, err);
+        }
       }
     });
     renderFallbackItems();
@@ -15053,7 +15206,9 @@ function createStatusItemRegistry(
       try {
         const dyn = rawGetLabel();
         if (typeof dyn === 'string' && _StringTrim(dyn)) rawLabel = dyn;
-      } catch (_e) {}
+      } catch (err) {
+        reportStatusError(`status_item_get_label_failed:${key}`, err);
+      }
     }
     const rawIcon = getOwn(spec, 'icon');
     const rawTooltip = getOwn(spec, 'tooltip');
@@ -15091,7 +15246,9 @@ function createStatusItemRegistry(
         try {
           delUpdateFn(patchObj);
           return;
-        } catch (_e) {}
+        } catch (err) {
+          reportStatusError(`delegate_handle_update_failed:${key}`, err);
+        }
       }
       const activeSvc = getDelegatedService();
       const updateFn = getOwn(activeSvc, 'updateItem');
@@ -15102,7 +15259,9 @@ function createStatusItemRegistry(
           defineSafeDataProp(updateArgs, 1, id);
           defineSafeDataProp(updateArgs, 2, patchObj);
           _ReflectApply(updateFn, activeSvc, updateArgs);
-        } catch (_e) {}
+        } catch (err) {
+          reportStatusError(`delegate_service_update_failed:${key}`, err);
+        }
       } else {
         renderFallbackItems();
       }
@@ -15118,10 +15277,13 @@ function createStatusItemRegistry(
               record.label = next;
               pushItemPatch();
             }
-          } catch (_e) {}
+          } catch (err) {
+            reportStatusError(`status_item_locale_label_failed:${key}`, err);
+          }
         });
-      } catch (_e) {
+      } catch (err) {
         record.unsubLocale = null;
+        reportStatusError(`status_item_locale_subscribe_failed:${key}`, err);
       }
     }
 
@@ -15144,7 +15306,9 @@ function createStatusItemRegistry(
           },
         });
         _MapSet(delegatedByKey, key, res || { delegated: true });
-      } catch (_e) {}
+      } catch (err) {
+        reportStatusError(`delegate_initial_register_failed:${key}`, err);
+      }
     } else {
       renderFallbackItems();
     }
@@ -15173,7 +15337,9 @@ function createStatusItemRegistry(
         if (typeof record.unsubLocale === 'function') {
           try {
             record.unsubLocale();
-          } catch (_e) {}
+          } catch (err) {
+            reportStatusError(`status_item_unsub_locale_failed:${key}`, err);
+          }
           record.unsubLocale = null;
         }
         const del = _MapGet(delegatedByKey, key);
@@ -15182,7 +15348,9 @@ function createStatusItemRegistry(
         if (typeof disposeFn === 'function') {
           try {
             disposeFn();
-          } catch (_e) {}
+          } catch (err) {
+            reportStatusError(`delegate_dispose_failed:${key}`, err);
+          }
         } else {
           const activeSvc = getDelegatedService();
           const removeFn = getOwn(activeSvc, 'removeItem');
@@ -15192,7 +15360,9 @@ function createStatusItemRegistry(
               defineSafeDataProp(removeArgs, 0, pluginId);
               defineSafeDataProp(removeArgs, 1, id);
               _ReflectApply(removeFn, activeSvc, removeArgs);
-            } catch (_e) {}
+            } catch (err) {
+              reportStatusError(`delegate_remove_failed:${key}`, err);
+            }
           }
         }
         renderFallbackItems();
@@ -15242,7 +15412,9 @@ function createStatusItemRegistry(
       if (rec && typeof rec.unsubLocale === 'function') {
         try {
           rec.unsubLocale();
-        } catch (_e) {}
+        } catch (err) {
+          reportStatusError(`dispose_plugin_unsub_locale_failed:${key}`, err);
+        }
         rec.unsubLocale = null;
       }
       const del = _MapGet(delegatedByKey, key);
@@ -15251,7 +15423,9 @@ function createStatusItemRegistry(
       if (typeof disposeFn === 'function') {
         try {
           disposeFn();
-        } catch (_e) {}
+        } catch (err) {
+          reportStatusError(`dispose_plugin_delegate_failed:${key}`, err);
+        }
       }
     }
     renderFallbackItems();
@@ -15268,19 +15442,25 @@ function createStatusItemRegistry(
     if (typeof unsubFallbackTheme === 'function') {
       try {
         unsubFallbackTheme();
-      } catch (_e) {}
+      } catch (err) {
+        reportStatusError('dispose_unsub_theme_failed', err);
+      }
       unsubFallbackTheme = null;
     }
     if (typeof unsubFallbackLocale === 'function') {
       try {
         unsubFallbackLocale();
-      } catch (_e) {}
+      } catch (err) {
+        reportStatusError('dispose_unsub_locale_failed', err);
+      }
       unsubFallbackLocale = null;
     }
     if (fallbackHostEl && fallbackHostEl.parentNode) {
       try {
         fallbackHostEl.parentNode.removeChild(fallbackHostEl);
-      } catch (_e) {}
+      } catch (err) {
+        reportStatusError('dispose_remove_fallback_host_failed', err);
+      }
     }
     fallbackHostEl = null;
     fallbackBarEl = null;
@@ -15771,7 +15951,7 @@ function reconcileGroupChildren(grp, desiredButtons) {
  *
  * @param {Document} doc
  * @param {Window & typeof globalThis} win
- * @param {{ uiSectionTargets?: Record<string, unknown>, defaultExcludeAncestorSelectors?: string[], themeAndI18n?: Record<string, unknown> | null, extraNoTranslateAttributes?: string[], surface?: string }} [options]
+ * @param {{ uiSectionTargets?: Record<string, unknown>, defaultExcludeAncestorSelectors?: string[], themeAndI18n?: Record<string, unknown> | null, extraNoTranslateAttributes?: string[], surface?: string, onError?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
 function createSectionActionRegistry(
@@ -15783,8 +15963,22 @@ function createSectionActionRegistry(
     themeAndI18n = null,
     extraNoTranslateAttributes = [],
     surface = HOST_SURFACES.DESKTOP,
+    onError = null,
   } = {}
 ) {
+  function reportActionError(contextLabel, err) {
+    if (typeof onError === 'function') {
+      try {
+        onError(contextLabel, err);
+        return;
+      } catch (_cbErr) {
+        // Fall through to diagnostic warning.
+      }
+    }
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn(`[extenra:section-action] ${contextLabel}:`, err && err.message ? err.message : _String(err));
+    }
+  }
   const timers = captureSafeTimers(win);
   const targetsConfig = uiSectionTargets && typeof uiSectionTargets === 'object' ? uiSectionTargets : {};
   const baseExcludeSelectors = _ArrayIsArray(defaultExcludeAncestorSelectors) ? defaultExcludeAncestorSelectors : [];
@@ -15930,7 +16124,9 @@ function createSectionActionRegistry(
     if (grp && grp.parentNode && typeof grp.parentNode.removeChild === 'function') {
       try {
         grp.parentNode.removeChild(grp);
-      } catch (_e) {}
+      } catch (err) {
+        reportActionError('removeGroupForTarget', err);
+      }
     }
     _MapDelete(mountedGroups, target);
   }
@@ -16064,7 +16260,9 @@ function createSectionActionRegistry(
             if (grp && grp.parentNode && typeof grp.parentNode.removeChild === 'function') {
               try {
                 grp.parentNode.removeChild(grp);
-              } catch (_e) {}
+              } catch (err) {
+            reportActionError(`getLabelLocale:${rec.pluginId}:${rec.id}`, err);
+          }
             }
             grp = doc.createElement('span');
             grp.setAttribute(SECTION_GROUP_ATTR, target);
@@ -16127,7 +16325,9 @@ function createSectionActionRegistry(
               rec.label = _StringTrim(next);
               changed = true;
             }
-          } catch (_e) {}
+          } catch (err) {
+            reportActionError(`getLabelLocale:${rec.pluginId}:${rec.id}`, err);
+          }
         });
         if (changed) syncDomNow();
       });
@@ -16167,7 +16367,9 @@ function createSectionActionRegistry(
       try {
         const dyn = getLabelFn();
         if (typeof dyn === 'string' && _StringTrim(dyn)) label = _StringTrim(dyn);
-      } catch (_e) {}
+      } catch (err) {
+        reportActionError(`getLabelInit:${pluginId}:${id}`, err);
+      }
     }
     if (!label) {
       throw new _Error('ERR_INVALID_SECTION_ACTION_LABEL');
@@ -16933,6 +17135,16 @@ dialog[data-addon-host-modal-dialog="1"]::backdrop {
 `;
 const modalBackdropDocs = typeof _WeakSet === 'function' ? new _WeakSet() : null;
 
+function warnContextNonFatal(contextLabel, err) {
+  if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+    try {
+      console.warn(`[extenra:context-v3] ${contextLabel}:`, err && err.message ? err.message : _String(err));
+    } catch (_logErr) {
+      // Ignore console failures in restricted environments.
+    }
+  }
+}
+
 function ensureModalBackdropStyle(doc) {
   if (!doc || typeof doc.createElement !== 'function') return;
   try {
@@ -16953,7 +17165,9 @@ function ensureModalBackdropStyle(doc) {
     styleEl.textContent = MODAL_BACKDROP_CSS;
     targetParent.appendChild(styleEl);
     if (modalBackdropDocs) _WeakSetAdd(modalBackdropDocs, doc);
-  } catch (_e) {}
+  } catch (err) {
+    warnContextNonFatal('modal_backdrop_style_failed', err);
+  }
 }
 
 function removeFromEscapeStack(fn) {
@@ -17117,12 +17331,26 @@ function createAddonContextV3({
       (_ArrayIsArray(uiSlots) && uiSlots.length > 0)
   );
 
+  function reportNonFatal(label, err, isPluginCallback = false) {
+    if (isPluginCallback && typeof onPluginError === 'function') {
+      try {
+        onPluginError(`${label}: ${err && err.message ? err.message : _String(err)}`);
+        return;
+      } catch (_cbErr) {
+        // Fall through to console warning if diagnostic sink throws.
+      }
+    }
+    warnContextNonFatal(`${pluginId}:${label}`, err);
+  }
+
   // Lifecycle AbortController (backed by boot-captured primordials)
   const abortController = createSafeAbortController();
   addDisposer(() => {
     try {
       abortController.abort();
-    } catch (_e) {}
+    } catch (err) {
+      reportNonFatal('lifecycle_abort_failed', err);
+    }
   });
 
   const timers = safeTimers || captureSafeTimers(win);
@@ -17133,13 +17361,17 @@ function createAddonContextV3({
     _SetForEach(activeTimeouts, (tid) => {
       try {
         if (timers.clearTimeout) timers.clearTimeout(tid);
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('dispose_clear_timeout_failed', err);
+      }
     });
     _SetClear(activeTimeouts);
     _SetForEach(activeIntervals, (iid) => {
       try {
         if (timers.clearInterval) timers.clearInterval(iid);
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('dispose_clear_interval_failed', err);
+      }
     });
     _SetClear(activeIntervals);
   });
@@ -17154,7 +17386,9 @@ function createAddonContextV3({
     for (let i = 0; i < closers.length; i += 1) {
       try {
         closers[i]();
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('dispose_overlay_close_failed', err);
+      }
     }
     _SetClear(activeOverlays);
   });
@@ -17221,7 +17455,9 @@ function createAddonContextV3({
       if (hostBridge && typeof hostBridge.setPortalClaim === 'function') {
         try {
           hostBridge.setPortalClaim(claimId, active);
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('portal_claim_notify_failed', err);
+        }
       }
     };
 
@@ -17239,7 +17475,9 @@ function createAddonContextV3({
         for (let i = childClosers.length - 1; i >= 0; i -= 1) {
           try {
             childClosers[i]();
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('modal_child_close_failed', err);
+          }
         }
         modalEntry = null;
       }
@@ -17253,13 +17491,17 @@ function createAddonContextV3({
       if (titleLocaleCleanup) {
         try {
           titleLocaleCleanup();
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('overlay_title_locale_cleanup_failed', err);
+        }
         titleLocaleCleanup = null;
       }
       if (chromeCleanup) {
         try {
           chromeCleanup();
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('overlay_chrome_cleanup_failed', err);
+        }
         chromeCleanup = null;
       }
       if (tracker) {
@@ -17277,19 +17519,25 @@ function createAddonContextV3({
       try {
         if (isModal && typeof el.close === 'function' && el.open) el.close();
         else if (!isModal && typeof el.hidePopover === 'function') el.hidePopover();
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('overlay_dom_close_failed', err);
+      }
       if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
         el.parentNode.removeChild(el);
       }
       if (prevFocus && typeof prevFocus.focus === 'function') {
         try {
           prevFocus.focus();
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('overlay_focus_restore_failed', err);
+        }
       }
       if (typeof opts.onClose === 'function') {
         try {
           opts.onClose();
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('overlay_on_close_failed', err, true);
+        }
       }
       return true;
     };
@@ -17335,10 +17583,13 @@ function createAddonContextV3({
             const nextTitle = _String(opts.getTitle() || opts.title || '');
             setTitle(nextTitle);
             el.setAttribute('aria-label', nextTitle || displayName || pluginId);
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('overlay_get_title_failed', err, true);
+          }
         });
-      } catch (_e) {
+      } catch (err) {
         titleLocaleCleanup = null;
+        reportNonFatal('overlay_locale_subscribe_failed', err);
       }
     }
 
@@ -17379,11 +17630,15 @@ function createAddonContextV3({
     if (isModal && typeof el.showModal === 'function') {
       try {
         el.showModal();
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('overlay_show_modal_failed', err);
+      }
     } else if (!isModal && typeof el.showPopover === 'function') {
       try {
         el.showPopover();
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('overlay_show_popover_failed', err);
+      }
     }
 
     let defaultZone = PLACEMENT_ZONES.ANCHOR;
@@ -17433,7 +17688,8 @@ function createAddonContextV3({
           if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
           try {
             if (topHandler() !== false) return;
-          } catch (_e) {
+          } catch (err) {
+            reportNonFatal('overlay_escape_handler_failed', err, true);
             return;
           }
         }
@@ -17537,10 +17793,14 @@ function createAddonContextV3({
               th.onDidChange((snap) => {
                 try {
                   tokenStyle.textContent = themeAndI18n.buildTokenCss(snap && snap.mode);
-                } catch (_e) {}
+                } catch (err) {
+                  reportNonFatal('canvas_theme_sync_failed', err);
+                }
               });
             }
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('canvas_theme_subscribe_failed', err);
+          }
         }
       }
     }
@@ -17833,7 +18093,9 @@ function createAddonContextV3({
         for (let i = 0; i < cleanups.length; i += 1) {
           try {
             cleanups[i]();
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('visibility_cleanup_failed', err);
+          }
         }
       };
     },
@@ -17853,13 +18115,17 @@ function createAddonContextV3({
             if (removeReady) {
               try {
                 removeReady();
-              } catch (_e) {}
+              } catch (err) {
+                reportNonFatal('dom_ready_cleanup_failed', err);
+              }
               removeReady = null;
             }
             if (abortController && abortController.signal && onAbort && typeof abortController.signal.removeEventListener === 'function') {
               try {
                 abortController.signal.removeEventListener('abort', onAbort);
-              } catch (_e) {}
+              } catch (err) {
+                reportNonFatal('dom_ready_abort_cleanup_failed', err);
+              }
             }
             resolve(!!ready);
           };
@@ -17919,7 +18185,9 @@ function createAddonContextV3({
             if (typeof d === 'function') d();
             else if (d && typeof d.dispose === 'function') d.dispose();
             else if (d && typeof d.unregister === 'function') d.unregister();
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('disposable_store_dispose_failed', err, true);
+          }
         }
         entries.length = 0;
       };
@@ -17934,7 +18202,9 @@ function createAddonContextV3({
               if (typeof disposable === 'function') disposable();
               else if (disposable && typeof disposable.dispose === 'function') disposable.dispose();
               else if (disposable && typeof disposable.unregister === 'function') disposable.unregister();
-            } catch (_e) {}
+            } catch (err) {
+              reportNonFatal('disposable_store_late_dispose_failed', err, true);
+            }
             return disposable;
           }
           if (disposable && (typeof disposable === 'function' || typeof disposable.dispose === 'function' || typeof disposable.unregister === 'function')) {
@@ -18213,7 +18483,9 @@ function createAddonContextV3({
                 if (typeof reqSignal.removeEventListener === 'function') {
                   try {
                     reqSignal.removeEventListener('abort', onAbort);
-                  } catch (_e) {}
+                  } catch (err) {
+                    reportNonFatal('net_abort_listener_cleanup_failed', err);
+                  }
                 }
               };
               const finish = (val) => {
@@ -18226,7 +18498,9 @@ function createAddonContextV3({
                 if (hostBridge && typeof hostBridge.abortNetFetch === 'function') {
                   try {
                     observeAsyncValue(hostBridge.abortNetFetch(requestId, pluginId), undefined, () => undefined);
-                  } catch (_e) {}
+                  } catch (err) {
+                    reportNonFatal('net_abort_bridge_call_failed', err);
+                  }
                 }
                 finish({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, diagnostic: makeLocalDiag(CORE_ERROR_CODES.NET_ABORTED) });
               };
@@ -18520,7 +18794,9 @@ function createAddonContextV3({
             try {
               const el = doc.querySelector(sels[i]);
               if (el) return el;
-            } catch (_e) {}
+            } catch (err) {
+              reportNonFatal(`query_anchor_selector_failed:${anchorKey}`, err);
+            }
           }
           return null;
         },
@@ -20584,7 +20860,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         const item = {};
         defineSafeOwnProp(item, 'pluginId', a.pluginId);
         defineSafeOwnProp(item, 'actionId', a.actionId);
-        defineSafeOwnProp(item, 'label', typeof a.getLabel === 'function' ? _String(a.getLabel() || a.label) : a.label);
+        let resolvedLabel = a.label;
+        if (typeof a.getLabel === 'function') {
+          try {
+            const dynLabel = a.getLabel();
+            resolvedLabel = _String(dynLabel || a.label);
+          } catch (labelErr) {
+            reportPluginError(a.pluginId, labelErr && labelErr.message ? labelErr.message : _String(labelErr));
+            resolvedLabel = a.label;
+          }
+        }
+        defineSafeOwnProp(item, 'label', resolvedLabel);
         defineSafeOwnProp(item, 'runnable', typeof a.run === 'function');
         pushSafeOwn(out, item);
       });

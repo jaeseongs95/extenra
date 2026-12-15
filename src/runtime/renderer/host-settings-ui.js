@@ -31,6 +31,7 @@ const {
   _ObjectCreate,
   _ObjectFreeze,
   _ObjectKeys,
+  _ObjectHasOwn,
   _ObjectGetOwnPropertyDescriptor: _getOwnPropDesc,
   _ArrayIsArray,
   _ArrayIncludes,
@@ -49,6 +50,7 @@ const {
   _SetAdd,
   _SetHas,
   _SetDelete,
+  _SetClear,
   _SetForEach,
   _SetSize,
   _WeakMap,
@@ -92,6 +94,11 @@ const _ClipboardWriteTextNative =
   typeof Clipboard === 'function' && Clipboard.prototype && typeof Clipboard.prototype.writeText === 'function'
     ? _uncurry(Clipboard.prototype.writeText)
     : null;
+
+function getOwn(obj, key) {
+  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
+  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
 
 function uncurryMethod(proto, prop) {
   if (!proto) return null;
@@ -1863,6 +1870,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   const suppressedSiblingStyles = new _Map(); // el -> { bg, color }
   let clickHostElement = null;
   let listClickHandler = null;
+  const activeCopyFlashTimers = new _Set();
 
   function getNavLabel(lang) {
     const labels = settingsUiCfg.navLabel;
@@ -2300,6 +2308,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (timers.clearTimeout) timers.clearTimeout(flashTimer);
       flashTimer = null;
     }
+    _SetForEach(activeCopyFlashTimers, (tid) => {
+      if (timers.clearTimeout) timers.clearTimeout(tid);
+    });
+    _SetClear(activeCopyFlashTimers);
     flashTimer = timers.setTimeout
       ? timers.setTimeout(() => {
           flashTimer = null;
@@ -2464,11 +2476,16 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const prev = triggerBtn.textContent;
     triggerBtn.textContent = ok ? t.copied : t.copyFailed;
     if (timers.setTimeout) {
-      timers.setTimeout(() => {
-        if (triggerBtn && triggerBtn.isConnected) {
+      let tid = null;
+      tid = timers.setTimeout(() => {
+        if (tid !== null) _SetDelete(activeCopyFlashTimers, tid);
+        if (!disposed && triggerBtn && triggerBtn.isConnected) {
           triggerBtn.textContent = prev;
         }
       }, 1500);
+      if (tid !== null && tid !== undefined) {
+        _SetAdd(activeCopyFlashTimers, tid);
+      }
     }
   }
 
@@ -2531,7 +2548,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       return invokePromiseSafe(
         () => hostBridge.writeClipboardText(text),
         (res) => {
-          if (res && res.ok === true) {
+          if (getOwn(res, 'ok') === true) {
             flashCopyButton(triggerBtn, true, t);
             return true;
           }
@@ -2551,7 +2568,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return invokePromiseSafe(
       () => hostBridge[methodName](),
       (res) => {
-        const ok = _Boolean(res && res.ok === true);
+        const ok = _Boolean(getOwn(res, 'ok') === true);
         flashCopyButton(triggerBtn, ok, t);
         return ok;
       },
@@ -2580,15 +2597,16 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return invokePromiseSafe(
       invokeFn,
       (res) => {
-        if (res?.state) {
-          lastState = res.state;
+        const nextState = getOwn(res, 'state');
+        if (nextState) {
+          lastState = nextState;
           bridgeDraft = null;
         }
-        if (res?.ok === true) {
+        if (getOwn(res, 'ok') === true) {
           flashMessage = successMsg;
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.bridgeSaveError, res?.reason);
+          lastError = formatErrDetail(t.bridgeSaveError, getOwn(res, 'reason'));
         }
         finish();
       },
@@ -2614,10 +2632,11 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function handleRebuildBundle(t) {
+    const remoteBundleState = getOwn(lastState, 'remoteBundle');
     if (
       typeof hostBridge?.rebuildRemoteBundle !== 'function' ||
       rebuildBusy ||
-      lastState?.remoteBundle?.canRebuildInApp === false
+      getOwn(remoteBundleState, 'canRebuildInApp') === false
     ) {
       return makeResolvedPromise(undefined);
     }
@@ -2631,12 +2650,13 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return invokePromiseSafe(
       () => hostBridge.rebuildRemoteBundle(),
       (res) => {
-        if (res?.state) lastState = res.state;
-        if (res?.ok === true) {
-          flashMessage = formatErrDetail(t.rebuildSuccess, res.buildSha8);
+        const nextState = getOwn(res, 'state');
+        if (nextState) lastState = nextState;
+        if (getOwn(res, 'ok') === true) {
+          flashMessage = formatErrDetail(t.rebuildSuccess, getOwn(res, 'buildSha8'));
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.rebuildError, res?.reason);
+          lastError = formatErrDetail(t.rebuildError, getOwn(res, 'reason'));
         }
         finish();
       },
@@ -2648,25 +2668,27 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function handleToggleRemote(addon, nextEnabled, t) {
-    if (typeof hostBridge?.setRemoteAddonPreference !== 'function' || _SetHas(pendingToggleIds, addon.pluginId)) {
+    const addonPluginId = getOwn(addon, 'pluginId');
+    if (typeof hostBridge?.setRemoteAddonPreference !== 'function' || !addonPluginId || _SetHas(pendingToggleIds, addonPluginId)) {
       return makeResolvedPromise(undefined);
     }
-    _SetAdd(pendingToggleIds, addon.pluginId);
+    _SetAdd(pendingToggleIds, addonPluginId);
     lastError = null;
     renderPanel();
     const finish = () => {
-      _SetDelete(pendingToggleIds, addon.pluginId);
+      _SetDelete(pendingToggleIds, addonPluginId);
       if (!disposed && isOpen) renderPanel();
     };
     return invokePromiseSafe(
-      () => hostBridge.setRemoteAddonPreference(addon.pluginId, nextEnabled),
+      () => hostBridge.setRemoteAddonPreference(addonPluginId, nextEnabled),
       (res) => {
-        if (res?.ok === true && res.state) {
-          lastState = res.state;
+        const nextState = getOwn(res, 'state');
+        if (getOwn(res, 'ok') === true && nextState) {
+          lastState = nextState;
           flashMessage = t.remotePrefsSaved;
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.saveError, res?.reason);
+          lastError = formatErrDetail(t.saveError, getOwn(res, 'reason'));
         }
         finish();
       },
@@ -2678,37 +2700,42 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function handleApproveAddon(addon, t) {
-    if (typeof hostBridge?.approveAddonTrust !== 'function' || _SetHas(pendingTrustIds, addon.pluginId)) {
+    const addonPluginId = getOwn(addon, 'pluginId');
+    if (typeof hostBridge?.approveAddonTrust !== 'function' || !addonPluginId || _SetHas(pendingTrustIds, addonPluginId)) {
       return makeResolvedPromise(undefined);
     }
-    _SetAdd(pendingTrustIds, addon.pluginId);
+    _SetAdd(pendingTrustIds, addonPluginId);
     lastError = null;
     renderPanel();
     const finish = () => {
-      _SetDelete(pendingTrustIds, addon.pluginId);
+      _SetDelete(pendingTrustIds, addonPluginId);
       if (!disposed && isOpen) renderPanel();
     };
     const approveOpts = _ObjectCreate(null);
-    if (addon.rendererMode === RENDERER_ENTRY_MODES.BUNDLE && addon.liveRendererBundleSha256) {
-      defineSafeDataProp(approveOpts, 'expectedRendererBundleSha256', addon.liveRendererBundleSha256);
-    } else if (!addon.rendererMode && addon.liveRendererBundleSha256) {
-      defineSafeDataProp(approveOpts, 'expectedRendererBundleSha256', addon.liveRendererBundleSha256);
+    const addonRendererMode = getOwn(addon, 'rendererMode');
+    const liveRendererSha = getOwn(addon, 'liveRendererBundleSha256');
+    const liveMainHookSha = getOwn(addon, 'liveMainHookBundleSha256');
+    if (addonRendererMode === RENDERER_ENTRY_MODES.BUNDLE && liveRendererSha) {
+      defineSafeDataProp(approveOpts, 'expectedRendererBundleSha256', liveRendererSha);
+    } else if (!addonRendererMode && liveRendererSha) {
+      defineSafeDataProp(approveOpts, 'expectedRendererBundleSha256', liveRendererSha);
     }
-    if (addon.liveMainHookBundleSha256) {
-      defineSafeDataProp(approveOpts, 'expectedMainHookBundleSha256', addon.liveMainHookBundleSha256);
+    if (liveMainHookSha) {
+      defineSafeDataProp(approveOpts, 'expectedMainHookBundleSha256', liveMainHookSha);
     }
     const opts = _ObjectKeys(approveOpts).length > 0 ? approveOpts : undefined;
     return invokePromiseSafe(
-      () => hostBridge.approveAddonTrust(addon.pluginId, opts),
+      () => hostBridge.approveAddonTrust(addonPluginId, opts),
       (res) => {
-        if (res?.state) lastState = res.state;
-        if (res?.ok === true) {
+        const nextState = getOwn(res, 'state');
+        if (nextState) lastState = nextState;
+        if (getOwn(res, 'ok') === true) {
           confirmTrustPluginId = null;
           confirmRevokePluginId = null;
           flashMessage = t.trustApprovedSuccess;
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.trustApproveError, resolveActionErrorReason(res?.reason, t));
+          lastError = formatErrDetail(t.trustApproveError, resolveActionErrorReason(getOwn(res, 'reason'), t));
         }
         finish();
       },
@@ -2720,27 +2747,29 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function handleRevokeAddon(addon, t) {
-    if (typeof hostBridge?.revokeAddonTrust !== 'function' || _SetHas(pendingTrustIds, addon.pluginId)) {
+    const addonPluginId = getOwn(addon, 'pluginId');
+    if (typeof hostBridge?.revokeAddonTrust !== 'function' || !addonPluginId || _SetHas(pendingTrustIds, addonPluginId)) {
       return makeResolvedPromise(undefined);
     }
-    _SetAdd(pendingTrustIds, addon.pluginId);
+    _SetAdd(pendingTrustIds, addonPluginId);
     lastError = null;
     renderPanel();
     const finish = () => {
-      _SetDelete(pendingTrustIds, addon.pluginId);
+      _SetDelete(pendingTrustIds, addonPluginId);
       if (!disposed && isOpen) renderPanel();
     };
     return invokePromiseSafe(
-      () => hostBridge.revokeAddonTrust(addon.pluginId),
+      () => hostBridge.revokeAddonTrust(addonPluginId),
       (res) => {
-        if (res?.state) lastState = res.state;
-        if (res?.ok === true) {
+        const nextState = getOwn(res, 'state');
+        if (nextState) lastState = nextState;
+        if (getOwn(res, 'ok') === true) {
           confirmRevokePluginId = null;
           confirmTrustPluginId = null;
           flashMessage = t.trustRevokedSuccess;
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.trustRevokeError, resolveActionErrorReason(res?.reason, t));
+          lastError = formatErrDetail(t.trustRevokeError, resolveActionErrorReason(getOwn(res, 'reason'), t));
         }
         finish();
       },
@@ -2771,11 +2800,14 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return invokePromiseSafe(
       () => hostBridge.installAddonFromGitHub(cleanUrl),
       (res) => {
-        if (res?.state) lastState = res.state;
-        if (res?.ok === true) {
+        const nextState = getOwn(res, 'state');
+        if (nextState) lastState = nextState;
+        if (getOwn(res, 'ok') === true) {
           githubRepoInput = '';
-          if (res.requiresTrustApproval && res.pluginId) {
-            confirmTrustPluginId = res.pluginId;
+          const resRequiresTrust = getOwn(res, 'requiresTrustApproval');
+          const resPluginId = getOwn(res, 'pluginId');
+          if (resRequiresTrust && resPluginId) {
+            confirmTrustPluginId = resPluginId;
             confirmRevokePluginId = null;
             flashMessage = t.githubInstallSuccessNeedsTrust;
           } else {
@@ -2783,7 +2815,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
           }
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.githubInstallError, resolveActionErrorReason(res?.reason, t));
+          lastError = formatErrDetail(t.githubInstallError, resolveActionErrorReason(getOwn(res, 'reason'), t));
         }
         finish();
       },
@@ -2808,12 +2840,13 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return invokePromiseSafe(
       () => hostBridge.checkHostUpdates({ target: UPDATE_TARGETS.ALL }),
       (res) => {
-        if (res?.state) lastState = res.state;
-        if (res?.ok === true) {
+        const nextState = getOwn(res, 'state');
+        if (nextState) lastState = nextState;
+        if (getOwn(res, 'ok') === true) {
           flashMessage = t.updatesCheckedFlash;
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.updatesCheckError, resolveActionErrorReason(res?.reason, t));
+          lastError = formatErrDetail(t.updatesCheckError, resolveActionErrorReason(getOwn(res, 'reason'), t));
         }
         finish();
       },
@@ -2838,12 +2871,14 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return invokePromiseSafe(
       () => hostBridge.applyHostUpdate(),
       (res) => {
-        if (res?.state) lastState = res.state;
-        if (res?.ok === true && res.applied) {
-          flashMessage = formatErrDetail(t.hostUpdateSuccess, res.version ? `v${res.version}` : null);
+        const nextState = getOwn(res, 'state');
+        if (nextState) lastState = nextState;
+        const resVersion = getOwn(res, 'version');
+        if (getOwn(res, 'ok') === true && getOwn(res, 'applied')) {
+          flashMessage = formatErrDetail(t.hostUpdateSuccess, resVersion ? `v${resVersion}` : null);
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.hostUpdateError, resolveActionErrorReason(res?.reason, t));
+          lastError = formatErrDetail(t.hostUpdateError, resolveActionErrorReason(getOwn(res, 'reason'), t));
         }
         finish();
       },
@@ -2855,31 +2890,34 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function handleApplyPluginUpdate(addon, t) {
-    if (typeof hostBridge?.applyPluginUpdate !== 'function' || _SetHas(pendingPluginUpdateIds, addon.pluginId)) {
+    const addonPluginId = getOwn(addon, 'pluginId');
+    if (typeof hostBridge?.applyPluginUpdate !== 'function' || !addonPluginId || _SetHas(pendingPluginUpdateIds, addonPluginId)) {
       return makeResolvedPromise(undefined);
     }
-    _SetAdd(pendingPluginUpdateIds, addon.pluginId);
+    _SetAdd(pendingPluginUpdateIds, addonPluginId);
     lastError = null;
     renderPanel();
     const finish = () => {
-      _SetDelete(pendingPluginUpdateIds, addon.pluginId);
+      _SetDelete(pendingPluginUpdateIds, addonPluginId);
       if (!disposed && isOpen) renderPanel();
     };
     return invokePromiseSafe(
-      () => hostBridge.applyPluginUpdate(addon.pluginId),
+      () => hostBridge.applyPluginUpdate(addonPluginId),
       (res) => {
-        if (res?.state) lastState = res.state;
-        if (res?.ok === true) {
-          if (res.requiresTrustApproval) {
-            confirmTrustPluginId = addon.pluginId;
+        const nextState = getOwn(res, 'state');
+        if (nextState) lastState = nextState;
+        if (getOwn(res, 'ok') === true) {
+          if (getOwn(res, 'requiresTrustApproval')) {
+            confirmTrustPluginId = addonPluginId;
             confirmRevokePluginId = null;
             flashMessage = t.pluginUpdateNeedsTrust;
           } else {
-            flashMessage = formatErrDetail(t.pluginUpdateSuccess, res.version ? `v${res.version}` : null);
+            const resVersion = getOwn(res, 'version');
+            flashMessage = formatErrDetail(t.pluginUpdateSuccess, resVersion ? `v${resVersion}` : null);
           }
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.pluginUpdateError, resolveActionErrorReason(res?.reason, t));
+          lastError = formatErrDetail(t.pluginUpdateError, resolveActionErrorReason(getOwn(res, 'reason'), t));
         }
         finish();
       },
@@ -2904,8 +2942,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return invokePromiseSafe(
       () => hostBridge.updateTrustedSources(patch),
       (res) => {
-        if (res?.state) lastState = res.state;
-        if (res?.ok === true) {
+        const nextState = getOwn(res, 'state');
+        if (nextState) lastState = nextState;
+        if (getOwn(res, 'ok') === true) {
           if (clearOwner) trustedOwnerInput = '';
           if (clearRepo) {
             trustedRepoInput = '';
@@ -2914,7 +2953,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
           flashMessage = t.trustedSourcesSaved;
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.trustedSourcesError, resolveActionErrorReason(res?.reason, t));
+          lastError = formatErrDetail(t.trustedSourcesError, resolveActionErrorReason(getOwn(res, 'reason'), t));
         }
         finish();
       },
@@ -2926,7 +2965,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function handleBindPluginSource(addon, t) {
-    if (typeof hostBridge?.bindPluginUpdateSource !== 'function' || bindSourceBusy) {
+    const addonPluginId = getOwn(addon, 'pluginId');
+    if (typeof hostBridge?.bindPluginUpdateSource !== 'function' || !addonPluginId || bindSourceBusy) {
       return makeResolvedPromise(undefined);
     }
     const cleanRepo = _StringTrim(_String(bindSourceInput || ''));
@@ -2943,16 +2983,17 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (!disposed && isOpen) renderPanel();
     };
     return invokePromiseSafe(
-      () => hostBridge.bindPluginUpdateSource(addon.pluginId, cleanRepo),
+      () => hostBridge.bindPluginUpdateSource(addonPluginId, cleanRepo),
       (res) => {
-        if (res?.state) lastState = res.state;
-        if (res?.ok === true) {
+        const nextState = getOwn(res, 'state');
+        if (nextState) lastState = nextState;
+        if (getOwn(res, 'ok') === true) {
           bindSourcePluginId = null;
           bindSourceInput = '';
           flashMessage = t.sourceBoundSuccess;
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.sourceBindError, resolveActionErrorReason(res?.reason, t));
+          lastError = formatErrDetail(t.sourceBindError, resolveActionErrorReason(getOwn(res, 'reason'), t));
         }
         finish();
       },
@@ -3290,24 +3331,27 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function buildTrustReviewStrip(addon, t) {
-    const isTrustPending = _SetHas(pendingTrustIds, addon.pluginId);
+    const addonPluginId = getOwn(addon, 'pluginId');
+    const isTrustPending = _SetHas(pendingTrustIds, addonPluginId);
     const box = createEl('div', 'ah-trust-confirm');
-    safeSetAttribute(box, 'data-ah-trust-confirm', addon.pluginId);
+    safeSetAttribute(box, 'data-ah-trust-confirm', addonPluginId);
     const titleText =
-      addon.approvedRendererBundleSha256 || addon.approvedMainHookBundleSha256
+      getOwn(addon, 'approvedRendererBundleSha256') || getOwn(addon, 'approvedMainHookBundleSha256')
         ? t.trustConfirmTitleChanged
         : t.trustConfirmTitleNew;
     safeAppendChild(box, createEl('div', 'ah-trust-confirm-title', titleText));
-    if (addon.liveRendererBundleSha256) {
-      safeAppendChild(box, createEl('div', 'ah-trust-sha', `${t.trustConfirmShaLabel}: ${addon.liveRendererBundleSha256}`));
+    const liveRendererSha = getOwn(addon, 'liveRendererBundleSha256');
+    const liveMainHookSha = getOwn(addon, 'liveMainHookBundleSha256');
+    if (liveRendererSha) {
+      safeAppendChild(box, createEl('div', 'ah-trust-sha', `${t.trustConfirmShaLabel}: ${liveRendererSha}`));
     }
-    if (addon.liveMainHookBundleSha256) {
+    if (liveMainHookSha) {
       safeAppendChild(
         box,
-        createEl('div', 'ah-trust-sha', `${t.trustConfirmMainHookShaLabel}: ${addon.liveMainHookBundleSha256}`)
+        createEl('div', 'ah-trust-sha', `${t.trustConfirmMainHookShaLabel}: ${liveMainHookSha}`)
       );
     }
-    if (addon.hasMainHook || addon.liveMainHookBundleSha256) {
+    if (getOwn(addon, 'hasMainHook') || liveMainHookSha) {
       safeAppendChild(box, createEl('div', 'ah-trust-confirm-title', t.trustConfirmMainHookWarning));
     }
     const actionsRow = createEl('div', 'ah-trust-confirm-actions');
@@ -3317,7 +3361,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       isTrustPending ? t.approvingTrust : t.confirmApproveTrust
     );
     safeSetAttribute(confirmBtn, 'type', 'button');
-    safeSetAttribute(confirmBtn, 'data-ah-approve-confirm', addon.pluginId);
+    safeSetAttribute(confirmBtn, 'data-ah-approve-confirm', addonPluginId);
     confirmBtn.disabled = isTrustPending;
     onTrusted(confirmBtn, 'click', () => {
       void handleApproveAddon(addon, t);
@@ -3325,7 +3369,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(actionsRow, confirmBtn);
     const cancelBtn = createEl('button', 'ah-btn', t.cancel);
     safeSetAttribute(cancelBtn, 'type', 'button');
-    safeSetAttribute(cancelBtn, 'data-ah-approve-cancel', addon.pluginId);
+    safeSetAttribute(cancelBtn, 'data-ah-approve-cancel', addonPluginId);
     cancelBtn.disabled = isTrustPending;
     onTrusted(cancelBtn, 'click', () => {
       confirmTrustPluginId = null;
@@ -4099,7 +4143,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(syncCard, createEl('p', 'ah-sync-desc', syncCopy.desc));
 
     const hasRebuildBridge = typeof hostBridge.rebuildRemoteBundle === 'function';
-    const canRebuildInApp = hasRebuildBridge && bundle.canRebuildInApp !== false;
+    const canRebuildInApp = hasRebuildBridge && getOwn(bundle, 'canRebuildInApp') !== false;
     const rebuildUnavailableHint =
       bundle.cliMetaError === 'ERR_HOST_CLI_ENTRY_MISSING'
         ? t.rebuildUnavailableCliMissing
@@ -4242,11 +4286,11 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return invokePromiseSafe(
       () => hostBridge.getHostAdminState(),
       (res) => {
-        if (res?.ok === true) {
+        if (getOwn(res, 'ok') === true) {
           lastState = res;
           bridgeDraft = null;
         } else {
-          lastError = formatErrDetail(t.loadError, res?.reason);
+          lastError = formatErrDetail(t.loadError, getOwn(res, 'reason'));
         }
         finish();
         return res;
@@ -4656,6 +4700,37 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
   }
 
+  function attachSidebarClickListener(clickHost) {
+    if (!clickHost) return;
+    if (clickHostElement && listClickHandler) {
+      safeRemoveEventListener(clickHostElement, 'click', listClickHandler, true);
+    }
+    clickHostElement = clickHost;
+    listClickHandler = (ev) => {
+      const target = ev && ev.target;
+      if (!target || !navElement || (!isOpen && !activePluginPageKey)) return;
+      if (target === navElement || (navElement.contains && navElement.contains(target))) {
+        return;
+      }
+      for (let i = 0; i < pluginNavElements.length; i += 1) {
+        const pNav = pluginNavElements[i];
+        if (pNav && (target === pNav || (pNav.contains && pNav.contains(target)))) {
+          return;
+        }
+      }
+      if (clickHost && clickHost.contains && clickHost.contains(target)) {
+        closePanel({ restoreNative: false });
+        closePluginPane({ restoreNative: true });
+        if (!isOpen && !activePluginPageKey) {
+          restoreNativeActiveSiblings();
+          lastActiveTheme = null;
+          restoreNativeContentChildren();
+        }
+      }
+    };
+    safeAddEventListener(clickHost, 'click', listClickHandler, true);
+  }
+
   function ensureMount() {
     if (disposed || !doc) return false;
 
@@ -4705,6 +4780,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       mountedReferenceItem = referenceItem || null;
       mountedLang = getLanguage();
       syncPluginNavItems();
+      attachSidebarClickListener(mountedOuterSidebar || listParent);
       return true;
     }
 
@@ -4733,31 +4809,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     syncPluginNavItems();
 
     // Close our panels smoothly whenever the user selects any other tab/item in the sidebar (native OR peer addon)
-    const clickHost = mountedOuterSidebar || listParent;
-    clickHostElement = clickHost;
-    listClickHandler = (ev) => {
-      const target = ev && ev.target;
-      if (!target || !navElement || (!isOpen && !activePluginPageKey)) return;
-      if (target === navElement || (navElement.contains && navElement.contains(target))) {
-        return;
-      }
-      for (let i = 0; i < pluginNavElements.length; i += 1) {
-        const pNav = pluginNavElements[i];
-        if (pNav && (target === pNav || (pNav.contains && pNav.contains(target)))) {
-          return;
-        }
-      }
-      if (clickHost && clickHost.contains && clickHost.contains(target)) {
-        closePanel({ restoreNative: false });
-        closePluginPane({ restoreNative: true });
-        if (!isOpen && !activePluginPageKey) {
-          restoreNativeActiveSiblings();
-          lastActiveTheme = null;
-          restoreNativeContentChildren();
-        }
-      }
-    };
-    safeAddEventListener(clickHost, 'click', listClickHandler, true);
+    attachSidebarClickListener(mountedOuterSidebar || listParent);
     return true;
   }
 
@@ -4898,6 +4950,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (timers.clearTimeout) timers.clearTimeout(flashTimer);
       flashTimer = null;
     }
+    _SetForEach(activeCopyFlashTimers, (tid) => {
+      if (timers.clearTimeout) timers.clearTimeout(tid);
+    });
+    _SetClear(activeCopyFlashTimers);
     if (domReadyHandler && doc) {
       try {
         safeRemoveEventListener(doc, 'DOMContentLoaded', domReadyHandler);

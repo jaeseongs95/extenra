@@ -608,9 +608,11 @@ async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
     dirMode = 0o700,
     tmpPrefix = 'atomic',
     errPrefix = 'ERR_ATOMIC_FILE',
+    retryCount = 4,
     chmodAfterRename = false,
     errCodeSymlink = null,
     errCodeTooLarge = null,
+    errCodePathMissing = null,
     errCodeWriteFailed = null,
     throwOnError = false,
   } = opts;
@@ -618,16 +620,20 @@ async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
   if (!fsp) {
     return writeAtomicUtf8FileSafe(filePath, content, opts);
   }
-  const symlinkCode = errCodeSymlink || `${errPrefix}_SYMLINK_REJECTED`;
+  const missingCode = errCodePathMissing || `${errPrefix}_PATH_MISSING`;
+  const symlinkCode = errCodeSymlink || `${errPrefix}_NON_REGULAR_OR_SYMLINK`;
   const tooLargeCode = errCodeTooLarge || `${errPrefix}_TOO_LARGE`;
   const writeFailedCode = errCodeWriteFailed || `${errPrefix}_WRITE_FAILED`;
 
-  if (!filePath || typeof filePath !== 'string' || isUnsafePlatformPath(filePath)) {
+  if (!filePath || typeof filePath !== 'string' || !filePath.trim()) {
+    return failAtomicWrite(missingCode, throwOnError);
+  }
+  if (isUnsafePlatformPath(filePath)) {
     return failAtomicWrite(symlinkCode, throwOnError);
   }
   const text = typeof content === 'string' ? content : String(content ?? '');
   const byteLen = Buffer.byteLength(text, 'utf8');
-  if (typeof maxBytes === 'number' && Number.isFinite(maxBytes) && byteLen > maxBytes) {
+  if (typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0 && byteLen > maxBytes) {
     return failAtomicWrite(tooLargeCode, throwOnError);
   }
 
@@ -638,7 +644,7 @@ async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
     if (await hasUnsafeAncestorDirectoryAsync(absPath, { fsPromises: fsp })) {
       return failAtomicWrite(symlinkCode, throwOnError);
     }
-    await fsp.mkdir(dir, { recursive: true, mode: dirMode });
+    await fsp.mkdir(dir, dirMode ? { recursive: true, mode: dirMode } : { recursive: true });
     if (await hasUnsafeAncestorDirectoryAsync(absPath, { fsPromises: fsp })) {
       return failAtomicWrite(symlinkCode, throwOnError);
     }
@@ -658,7 +664,13 @@ async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
     const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     tmpPath = path.join(dir, tmpName);
     await fsp.writeFile(tmpPath, text, { encoding: 'utf8', mode, flag: 'wx' });
-    await renameWithTransientRetryAsync(tmpPath, absPath, { fsImpl });
+    const baseDelays = [30, 60, 120, 240];
+    const normalizedRetryCount = Number.isInteger(retryCount) ? Math.max(0, retryCount) : baseDelays.length;
+    const retryDelaysMs = [];
+    for (let i = 0; i < normalizedRetryCount; i += 1) {
+      retryDelaysMs.push(baseDelays[Math.min(i, baseDelays.length - 1)]);
+    }
+    await renameWithTransientRetryAsync(tmpPath, absPath, { fsImpl, retryDelaysMs });
     if (chmodAfterRename && typeof fsp.chmod === 'function') {
       try {
         await fsp.chmod(absPath, mode);
@@ -674,12 +686,12 @@ async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
   }
 }
 
-function sleepTimerUnrefMs(delayMs) {
+function sleepRetryMs(delayMs) {
   const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
   if (ms <= 0) return Promise.resolve();
+  // Keep active write/lock retry timer referenced so standalone processes cannot silently exit 0 mid-retry.
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    if (timer && typeof timer.unref === 'function') timer.unref();
+    setTimeout(resolve, ms);
   });
 }
 
@@ -776,7 +788,7 @@ async function renameWithTransientRetryAsync(
       if (!err || !TRANSIENT_RENAME_CODES.has(err.code) || attempt >= retryDelaysMs.length) {
         throw err;
       }
-      await sleepTimerUnrefMs(retryDelaysMs[attempt]);
+      await sleepRetryMs(retryDelaysMs[attempt]);
     }
   }
   if (lastErr) throw lastErr;

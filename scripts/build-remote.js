@@ -1041,7 +1041,7 @@ function buildAddonUserscript({
     bundleSnapshot: snapshot,
   });
   const userscriptSource = `${metaSource}${buildModularAddonBodySource(manifest.pluginId, addonLiteral)}`;
-  const astCheck = verifyRemoteBundleAst(userscriptSource);
+  const astCheck = verifyRemoteBundleAst(userscriptSource, { requireCanonicalWrapper: true });
   if (!astCheck.ok) throw new Error(`MODULAR_ADDON_USERSCRIPT_AST_VIOLATIONS:${JSON.stringify(astCheck.violations)}`);
 
   const userscriptFile = `${manifest.pluginId}.user.js`;
@@ -1485,11 +1485,13 @@ function parseRemoteBundleAst(code) {
   }
 }
 
-function isObjectExpressionWithKey(node, keyName) {
+function isObjectExpressionWithKey(node, keyName, constStrings = null) {
   if (!node || node.type !== 'ObjectExpression' || !Array.isArray(node.properties)) return false;
   for (let i = 0; i < node.properties.length; i += 1) {
     const p = node.properties[i];
-    if (p && p.type === 'Property' && readStaticPropKey(p) === keyName) return true;
+    if (!p || p.type !== 'Property') continue;
+    if (readStaticPropKey(p) === keyName) return true;
+    if (p.computed && getStaticStringLiteral(p.key, constStrings) === keyName) return true;
   }
   return false;
 }
@@ -1537,15 +1539,25 @@ function resolveStaticDescriptorArg(argNode, ctx) {
 
 function inspectHostIifePackedAddonsArg(callNode, ctx) {
   if (!ctx.isHostBundle || ctx.fnStack.length !== 0 || callNode.callee?.type !== 'FunctionExpression') return;
+  if (!Array.isArray(callNode.arguments) || callNode.arguments.length < 2) return;
   const secondArg = callNode.arguments[1];
-  if (
+  const isFrozenArray =
     secondArg?.type === 'CallExpression' &&
     secondArg.callee?.type === 'MemberExpression' &&
+    !secondArg.callee.computed &&
     secondArg.callee.object?.name === 'Object' &&
     secondArg.callee.property?.name === 'freeze' &&
-    secondArg.arguments[0]?.type === 'ArrayExpression'
-  ) {
+    secondArg.arguments.length === 1 &&
+    secondArg.arguments[0]?.type === 'ArrayExpression';
+  if (isFrozenArray) {
     for (const el of secondArg.arguments[0].elements) {
+      if (el) inspectPackedAddonObjectNode(el, ctx);
+    }
+    return;
+  }
+  ctx.violations.push('FORBIDDEN_HOST_PACKED_ADDONS_ARG');
+  if (secondArg?.type === 'ArrayExpression') {
+    for (const el of secondArg.elements) {
       if (el) inspectPackedAddonObjectNode(el, ctx);
     }
   }
@@ -1589,6 +1601,9 @@ function inspectRemoteNewExpr(node, ctx) {
 function inspectRemoteMemberExpr(node, ctx) {
   const prop = getStaticMemberName(node, ctx.constStrings);
   if (!prop) return;
+  if (prop === '__addonHostRemoteRuntime' || prop === 'registerAddon' || prop === 'registerModules') {
+    ctx.sawAddonHostRuntimeRef = true;
+  }
   if (FORBIDDEN_HTML_SINK_PROPERTIES.has(prop)) ctx.violations.push(`FORBIDDEN_HTML_SINK:${prop}`);
   if (prop === 'createRequire' || prop === 'dlopen') ctx.violations.push(`FORBIDDEN_NODE_CAPABILITY:${prop}`);
 }
@@ -1691,18 +1706,54 @@ function inspectRemoteCallExpr(node, ctx) {
   inspectRemoteDomAttrOrTagCall(methodName, node.arguments, ctx);
 }
 
-function isHostBootstrapSanitizerObject(ctx) {
+function isHostBootstrapSanitizerObject(objNode, ctx) {
   if (!ctx.isHostBundle || ctx.fnStack.length === 0) return false;
   const topFn = ctx.fnStack[ctx.fnStack.length - 1];
-  return topFn.type === 'FunctionDeclaration' && topFn.id?.name === 'sanitizeExternalAddonDescriptor';
+  if (topFn.type !== 'FunctionDeclaration' || topFn.id?.name !== 'sanitizeExternalAddonDescriptor') return false;
+  if (!objNode || objNode.type !== 'ObjectExpression' || !Array.isArray(objNode.properties)) return false;
+  let foundRegProp = false;
+  for (let i = 0; i < objNode.properties.length; i += 1) {
+    const prop = objNode.properties[i];
+    if (!prop || prop.type !== 'Property' || prop.computed) return false;
+    const key = readStaticPropKey(prop);
+    if (key !== 'registerModules') continue;
+    foundRegProp = true;
+    // Allow only non-function pass-through (`typeof rawRegister === 'function' ? rawRegister : null`), never inline function bodies.
+    const val = prop.value;
+    const isSafePassThrough =
+      val &&
+      val.type === 'ConditionalExpression' &&
+      val.test?.type === 'BinaryExpression' &&
+      val.test.operator === '===' &&
+      val.test.left?.type === 'UnaryExpression' &&
+      val.test.left.operator === 'typeof' &&
+      val.test.left.argument?.type === 'Identifier' &&
+      val.test.right?.type === 'Literal' &&
+      val.test.right.value === 'function' &&
+      val.consequent?.type === 'Identifier' &&
+      val.consequent.name === val.test.left.argument.name &&
+      val.alternate?.type === 'Literal' &&
+      val.alternate.value === null;
+    if (!isSafePassThrough) return false;
+  }
+  return foundRegProp;
+}
+
+function inspectRemoteAssignExpr(node, ctx) {
+  if (node.left?.type !== 'MemberExpression') return;
+  const prop = getStaticMemberName(node.left, ctx.constStrings);
+  if (prop === 'registerModules') {
+    ctx.violations.push('FORBIDDEN_DYNAMIC_REGISTER_MODULES_ASSIGN');
+  }
 }
 
 function inspectRemoteAstNode(node, parent, ctx) {
   if (node.type === 'VariableDeclarator') inspectRemoteVarDeclarator(node, ctx);
+  else if (node.type === 'AssignmentExpression') inspectRemoteAssignExpr(node, ctx);
   else if (
     node.type === 'ObjectExpression' &&
-    isObjectExpressionWithKey(node, 'registerModules') &&
-    !isHostBootstrapSanitizerObject(ctx)
+    isObjectExpressionWithKey(node, 'registerModules', ctx.constStrings) &&
+    !isHostBootstrapSanitizerObject(node, ctx)
   ) {
     if (ctx.isHostBundle && ctx.fnStack.length > 0) {
       ctx.violations.push('FORBIDDEN_HOST_CLOSURE_ADDON_DESCRIPTOR');
@@ -2091,6 +2142,20 @@ function validateNonHostOuterWrapper(programAst, extractedDescriptors, violation
   validateCanonicalWrapperBody(stmts, null, descriptorSet, violations);
 }
 
+function collectPatternBindingIdentifiers(pat, targetSet) {
+  if (!pat || typeof pat !== 'object') return;
+  if (pat.type === 'Identifier') targetSet.add(pat.name);
+  else if (pat.type === 'AssignmentPattern') collectPatternBindingIdentifiers(pat.left, targetSet);
+  else if (pat.type === 'RestElement') collectPatternBindingIdentifiers(pat.argument, targetSet);
+  else if (pat.type === 'ArrayPattern') {
+    for (const el of pat.elements || []) collectPatternBindingIdentifiers(el, targetSet);
+  } else if (pat.type === 'ObjectPattern') {
+    for (const p of pat.properties || []) {
+      collectPatternBindingIdentifiers(p?.type === 'RestElement' ? p.argument : p?.value, targetSet);
+    }
+  }
+}
+
 function collectOuterDeclaredNames(programAst, prunedSubtrees) {
   const names = new Set();
   function walk(node) {
@@ -2099,17 +2164,17 @@ function collectOuterDeclaredNames(programAst, prunedSubtrees) {
       for (const it of node) walk(it);
       return;
     }
-    if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier') names.add(node.id.name);
-    else if ((node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') && node.id?.type === 'Identifier') {
-      names.add(node.id.name);
-    } else if (
-      node.type === 'CallExpression' &&
-      node.callee?.type === 'FunctionExpression' &&
-      Array.isArray(node.callee.params)
+    if (node.type === 'VariableDeclarator') collectPatternBindingIdentifiers(node.id, names);
+    else if (node.type === 'CatchClause' && node.param) collectPatternBindingIdentifiers(node.param, names);
+    else if (
+      node.type === 'FunctionDeclaration' ||
+      node.type === 'FunctionExpression' ||
+      node.type === 'ArrowFunctionExpression'
     ) {
-      for (const p of node.callee.params) {
-        if (p?.type === 'Identifier') names.add(p.name);
-      }
+      if (node.id?.type === 'Identifier') names.add(node.id.name);
+      for (const p of node.params || []) collectPatternBindingIdentifiers(p, names);
+    } else if ((node.type === 'ClassDeclaration' || node.type === 'ClassExpression') && node.id?.type === 'Identifier') {
+      names.add(node.id.name);
     }
     for (const k of Object.keys(node)) {
       if (k !== 'start' && k !== 'end' && k !== 'loc' && k !== 'type') walk(node[k]);
@@ -2196,16 +2261,17 @@ function checkModuleFreeOuterLexicalCapture(fnNode, outerDeclaredNames, violatio
  * indirect eval/constructor escapes, dynamic code execution, unmodeled DOM sinks, and cross-module smuggling.
  *
  * @param {string} code
- * @param {{ isHostBundle?: boolean }} [options]
+ * @param {{ isHostBundle?: boolean, requireCanonicalWrapper?: boolean }} [options]
  * @returns {{ ok: boolean, violations: string[] }}
  */
-function verifyRemoteBundleAst(code, { isHostBundle = false } = {}) {
+function verifyRemoteBundleAst(code, { isHostBundle = false, requireCanonicalWrapper = false } = {}) {
   const parsed = parseRemoteBundleAst(code);
   if (!parsed.ok) return { ok: false, violations: [parsed.violation] };
   const violations = [];
   const ctx = {
     isHostBundle: Boolean(isHostBundle),
     deferRequireCheck: true,
+    sawAddonHostRuntimeRef: false,
     violations,
     constStrings: new Map(),
     evalAliases: new Set(),
@@ -2226,14 +2292,20 @@ function verifyRemoteBundleAst(code, { isHostBundle = false } = {}) {
     prunedSubtrees.add(ext.registerModulesNode);
   }
 
+  const addRegFnOuterNames = (ext, baseSet) => {
+    const extOuterNames = new Set(baseSet);
+    if (ext.registerModulesNode.id?.type === 'Identifier') extOuterNames.add(ext.registerModulesNode.id.name);
+    for (const p of ext.registerModulesNode.params || []) {
+      collectPatternBindingIdentifiers(p, extOuterNames);
+    }
+    return extOuterNames;
+  };
+
   if (!isHostBundle && ctx.extractedDescriptors.length > 0) {
     validateNonHostOuterWrapper(parsed.ast, ctx.extractedDescriptors, violations);
     const outerDeclaredNames = collectOuterDeclaredNames(parsed.ast, prunedSubtrees);
     for (const ext of ctx.extractedDescriptors) {
-      const extOuterNames = new Set(outerDeclaredNames);
-      for (const p of ext.registerModulesNode.params || []) {
-        if (p && p.type === 'Identifier') extOuterNames.add(p.name);
-      }
+      const extOuterNames = addRegFnOuterNames(ext, outerDeclaredNames);
       for (const fnNode of ext.preParsedJsAsts.values()) {
         checkModuleFreeOuterLexicalCapture(fnNode, extOuterNames, violations);
       }
@@ -2263,10 +2335,7 @@ function verifyRemoteBundleAst(code, { isHostBundle = false } = {}) {
     }
     const hostOuterDeclaredNames = collectOuterDeclaredNames(parsed.ast, hostPrunedForOuter);
     for (const ext of ctx.extractedDescriptors) {
-      const extOuterNames = new Set(hostOuterDeclaredNames);
-      for (const p of ext.registerModulesNode.params || []) {
-        if (p && p.type === 'Identifier') extOuterNames.add(p.name);
-      }
+      const extOuterNames = addRegFnOuterNames(ext, hostOuterDeclaredNames);
       for (const fnNode of ext.preParsedJsAsts.values()) {
         checkModuleFreeOuterLexicalCapture(fnNode, extOuterNames, violations);
       }
@@ -2284,6 +2353,9 @@ function verifyRemoteBundleAst(code, { isHostBundle = false } = {}) {
       }
     }
   } else {
+    if (requireCanonicalWrapper || ctx.sawAddonHostRuntimeRef) {
+      violations.push('FORBIDDEN_MISSING_CANONICAL_ADDON_DESCRIPTOR');
+    }
     const unified = analyzeEstreeProgram(parsed.ast);
     if (unified && Array.isArray(unified.violations) && unified.violations.length > 0) {
       violations.push(...unified.violations);
@@ -2687,15 +2759,14 @@ function main() {
         }) + '\n'
       );
     } finally {
-      try {
-        fs.rmSync(tmpA, { recursive: true, force: true });
-      } catch (_cleanupErrA) {
-        // Best-effort temporary directory cleanup after check comparison.
-      }
-      try {
-        fs.rmSync(tmpB, { recursive: true, force: true });
-      } catch (_cleanupErrB) {
-        // Best-effort temporary directory cleanup after check comparison.
+      for (const dir of [tmpA, tmpB]) {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch (cleanupErr) {
+          if (cleanupErr && cleanupErr.code !== 'ENOENT') {
+            process.stderr.write(`[build-remote] temporary cleanup warning: ${cleanupErr.message || String(cleanupErr)}\n`);
+          }
+        }
       }
     }
     return;

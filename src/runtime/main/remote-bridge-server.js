@@ -23,13 +23,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
-const { parseSafeJson } = require('../shared/safe-json');
+const { parseSafeJson, isUnsafeProtoKeyError } = require('../shared/safe-json');
 const { HOST_VERSION } = require('../shared/constants');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
-const { computeBundleStatVector } = require('../shared/renderer-bundle-snapshot');
-const { readVerifiedRendererBundle } = require('./trust-verifier');
+const { computeBundleStatVectorAsync } = require('../shared/renderer-bundle-snapshot');
+const { readVerifiedRendererBundleAsync } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
@@ -41,6 +41,7 @@ const {
   readFileBoundedNoFollowSync,
   readFileBoundedNoFollowAsync,
   writeAtomicUtf8FileSafe,
+  writeAtomicUtf8FileSafeAsync,
 } = require('./fs-safety');
 
 const DEFAULT_REMOTE_BRIDGE_FILENAME = 'remote-bridge.json';
@@ -460,9 +461,18 @@ function resolveRemoteBundleDescriptor(remoteDistDir) {
   }
 }
 
+/**
+ * Asynchronously resolves and validates a Remote Web bundle descriptor directory.
+ *
+ * @param {string} remoteDistDir
+ * @returns {Promise<Record<string, unknown>>}
+ */
 async function resolveRemoteBundleDescriptorAsync(remoteDistDir) {
-  if (typeof remoteDistDir !== 'string' || !remoteDistDir.trim() || isUnsafePlatformPath(remoteDistDir)) {
-    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_DIR_UNCONFIGURED' };
+  if (typeof remoteDistDir !== 'string' || !remoteDistDir.trim()) {
+    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_CONFIGURED' };
+  }
+  if (isUnsafePlatformPath(remoteDistDir)) {
+    return { ok: false, reason: 'ERR_REMOTE_BUNDLE_UNSAFE_DIR' };
   }
   try {
     if (await hasUnsafeAncestorDirectoryAsync(remoteDistDir)) {
@@ -603,6 +613,18 @@ function writeRemoteBridgeConfigFileAtomic(configPath, data) {
   });
 }
 
+async function writeRemoteBridgeConfigFileAtomicAsync(configPath, data) {
+  return writeAtomicUtf8FileSafeAsync(configPath, JSON.stringify(data, null, 2) + '\n', {
+    maxBytes: MAX_CONFIG_BYTES,
+    tmpPrefix: 'remote-bridge',
+    chmodAfterRename: true,
+    errCodePathMissing: 'ERR_REMOTE_BRIDGE_CONFIG_PATH_MISSING',
+    errCodeSymlink: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE',
+    errCodeTooLarge: 'ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE',
+    errCodeWriteFailed: 'ERR_REMOTE_BRIDGE_CONFIG_WRITE_FAILED',
+  });
+}
+
 function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve) => {
     const chunks = [];
@@ -637,10 +659,9 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
         }
         finish({ ok: true, body: parsed });
       } catch (err) {
-        const reason =
-          err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY'
-            ? 'ERR_REMOTE_BRIDGE_UNSAFE_PROTO_KEY'
-            : 'ERR_REMOTE_BRIDGE_INVALID_JSON';
+        const reason = isUnsafeProtoKeyError(err)
+          ? 'ERR_REMOTE_BRIDGE_UNSAFE_PROTO_KEY'
+          : 'ERR_REMOTE_BRIDGE_INVALID_JSON';
         finish({ ok: false, status: 400, reason });
       }
     });
@@ -677,7 +698,9 @@ function createRemoteBridgeServer({
   allowLoopbackOrigin = false,
   strictTrustPolicy = true,
   planCurrentAddons = () => ({ active: [], disabled: [], rejected: [] }),
+  planCurrentAddonsAsync = null,
   readCurrentPolicy = () => ({ schemaVersion: 2, approved: {} }),
+  readCurrentPolicyAsync = null,
   settingsBridge = null,
   configBridge = null,
   netFetchBroker = null,
@@ -754,12 +777,12 @@ function createRemoteBridgeServer({
     return false;
   }
 
-  function statSignature(filePath) {
+  async function statSignatureAsync(filePath) {
     if (!filePath || typeof filePath !== 'string') return 'NONE';
     if (isUnsafePlatformPath(filePath)) return null;
     try {
-      if (hasUnsafeAncestorDirectory(filePath)) return null;
-      const st = lstatSafeNoFollow(filePath, fs, { bigint: true });
+      if (await hasUnsafeAncestorDirectoryAsync(filePath)) return null;
+      const st = await lstatSafeNoFollowAsync(filePath, fs.promises, { bigint: true });
       if (!st) return BOUNDED_READ_FAILURE_KINDS.ENOENT;
       if (st.isSymbolicLink()) return null;
       if (st.isFile() && statNlinkExceedsOne(st)) return null;
@@ -773,6 +796,20 @@ function createRemoteBridgeServer({
     } catch (_err) {
       return null;
     }
+  }
+
+  async function resolveCurrentPlanAsync() {
+    if (typeof planCurrentAddonsAsync === 'function') {
+      return await planCurrentAddonsAsync();
+    }
+    return await planCurrentAddons();
+  }
+
+  async function resolveCurrentPolicyAsync() {
+    if (typeof readCurrentPolicyAsync === 'function') {
+      return await readCurrentPolicyAsync();
+    }
+    return await readCurrentPolicy();
   }
 
   function invalidatePluginCache() {
@@ -850,7 +887,7 @@ function createRemoteBridgeServer({
     res.end(body);
   }
 
-  function resolveVerifiedPlugin(pluginId) {
+  async function resolveVerifiedPluginAsync(pluginId) {
     if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId.trim())) {
       return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
     }
@@ -859,13 +896,15 @@ function createRemoteBridgeServer({
     if (canUseCache) {
       const cached = verifiedPluginCache.get(cleanId);
       if (cached) {
-        const curAddonsDirSig = statSignature(addonsDir);
-        const curManifestSig = statSignature(cached.manifestPath);
-        const curConfigSig = statSignature(configJsonPath);
-        const curPolicySig = statSignature(trustPolicyPath);
-        const curBundleVec = computeBundleStatVector(cached.pluginRootDir, cached.bundleSpec, {
-          mainHookScript: cached.mainHookScript || null,
-        });
+        const [curAddonsDirSig, curManifestSig, curConfigSig, curPolicySig, curBundleVec] = await Promise.all([
+          statSignatureAsync(addonsDir),
+          statSignatureAsync(cached.manifestPath),
+          statSignatureAsync(configJsonPath),
+          statSignatureAsync(trustPolicyPath),
+          computeBundleStatVectorAsync(cached.pluginRootDir, cached.bundleSpec, {
+            mainHookScript: cached.mainHookScript || null,
+          }),
+        ]);
         const curBundleCacheKey = curBundleVec ? curBundleVec.cacheKey : null;
         if (
           curAddonsDirSig &&
@@ -885,7 +924,7 @@ function createRemoteBridgeServer({
       }
     }
 
-    const plan = planCurrentAddons();
+    const plan = await resolveCurrentPlanAsync();
     const activeList = Array.isArray(plan && plan.active) ? plan.active : [];
     const addon = activeList.find((a) => a && a.pluginId === cleanId) || null;
     if (!addon) {
@@ -900,18 +939,16 @@ function createRemoteBridgeServer({
       verifiedPluginCache.delete(cleanId);
       return { ok: false, reason: 'ERR_REMOTE_BRIDGE_RENDERER_MISSING' };
     }
-    const policy = readCurrentPolicy();
-    const verified = readVerifiedRendererBundle(pluginRootDir, manifest, policy, {
+    const policy = await resolveCurrentPolicyAsync();
+    const verified = await readVerifiedRendererBundleAsync(pluginRootDir, manifest, policy, {
       strictTrustPolicy,
       mainHookScript: addon.resolvedEntries ? addon.resolvedEntries.mainHookScript : null,
     });
     if (!verified.ok) {
       verifiedPluginCache.delete(cleanId);
       const isMissing =
-        verified.reason === 'ERR_BUNDLE_ROOT_NOT_FOUND' ||
-        verified.reason === 'ERR_BUNDLE_MODULE_NOT_FOUND' ||
-        verified.reason === 'ERR_BUNDLE_ROOT_MISSING' ||
-        verified.reason === 'ERR_BUNDLE_ENTRY_MISSING';
+        verified.reason === CORE_ERROR_CODES.BUNDLE_ROOT_NOT_FOUND ||
+        verified.reason === CORE_ERROR_CODES.BUNDLE_MODULE_NOT_FOUND;
       return {
         ok: false,
         reason: isMissing ? 'ERR_REMOTE_BRIDGE_RENDERER_MISSING' : verified.reason || 'ERR_TRUST_POLICY_NOT_APPROVED',
@@ -991,12 +1028,14 @@ function createRemoteBridgeServer({
     };
     if (canUseCache) {
       const manifestPath = addon.source || path.join(addonsDir, `${cleanId}.json`);
-      const addonDirSig = statSignature(addonsDir);
-      const manifestSig = statSignature(manifestPath);
-      const configSig = statSignature(configJsonPath);
-      const policySig = statSignature(trustPolicyPath);
       const mainHookScript = manifest.entry && typeof manifest.entry.mainHookScript === 'string' ? manifest.entry.mainHookScript : null;
-      const bundleVec = computeBundleStatVector(pluginRootDir, bundleSpec, { mainHookScript });
+      const [addonDirSig, manifestSig, configSig, policySig, bundleVec] = await Promise.all([
+        statSignatureAsync(addonsDir),
+        statSignatureAsync(manifestPath),
+        statSignatureAsync(configJsonPath),
+        statSignatureAsync(trustPolicyPath),
+        computeBundleStatVectorAsync(pluginRootDir, bundleSpec, { mainHookScript }),
+      ]);
       const bundleCacheKey = bundleVec ? bundleVec.cacheKey : null;
       if (addonDirSig && manifestSig && configSig && policySig && bundleCacheKey) {
         verifiedPluginCache.set(cleanId, {
@@ -1016,12 +1055,12 @@ function createRemoteBridgeServer({
     return verifiedResult;
   }
 
-  function verifyConfigBridgeRoute(res, payload, methodName, allowedCorsOrigin, failShape) {
+  async function verifyConfigBridgeRouteAsync(res, payload, methodName, allowedCorsOrigin, failShape) {
     if (!configBridge || typeof configBridge[methodName] !== 'function') {
       writeJsonResponse(res, 503, failShape('ERR_CONFIG_BRIDGE_UNAVAILABLE'), allowedCorsOrigin);
       return null;
     }
-    const verified = resolveVerifiedPlugin(payload.pluginId);
+    const verified = await resolveVerifiedPluginAsync(payload.pluginId);
     if (!verified.ok) {
       writeJsonResponse(res, 403, failShape(verified.reason), allowedCorsOrigin);
       return null;
@@ -1039,7 +1078,7 @@ function createRemoteBridgeServer({
   }
 
   async function handleConfigRefreshRoute(res, payload, allowedCorsOrigin) {
-    const checked = verifyConfigBridgeRoute(res, payload, 'refreshScopeForPlugin', allowedCorsOrigin, (reason) => ({
+    const checked = await verifyConfigBridgeRouteAsync(res, payload, 'refreshScopeForPlugin', allowedCorsOrigin, (reason) => ({
       ok: false,
       hostRefreshed: false,
       hostRefreshReason: reason,
@@ -1051,7 +1090,7 @@ function createRemoteBridgeServer({
   }
 
   async function handleConfigActionRoute(res, payload, allowedCorsOrigin) {
-    const checked = verifyConfigBridgeRoute(res, payload, 'invokeActionForPlugin', allowedCorsOrigin, (reason) => ({
+    const checked = await verifyConfigBridgeRouteAsync(res, payload, 'invokeActionForPlugin', allowedCorsOrigin, (reason) => ({
       ok: false,
       reason,
     }));
@@ -1210,12 +1249,12 @@ function createRemoteBridgeServer({
     return true;
   }
 
-  function verifySettingsRoute(res, payload, methodName, allowedCorsOrigin) {
+  async function verifySettingsRouteAsync(res, payload, methodName, allowedCorsOrigin) {
     if (!settingsBridge || typeof settingsBridge[methodName] !== 'function') {
       writeJsonResponse(res, 503, { ok: false, reason: 'ERR_SETTINGS_BRIDGE_UNAVAILABLE', snapshot: null }, allowedCorsOrigin);
       return null;
     }
-    const verified = resolveVerifiedPlugin(payload.pluginId);
+    const verified = await resolveVerifiedPluginAsync(payload.pluginId);
     if (!verified.ok) {
       writeJsonResponse(res, 403, { ok: false, reason: verified.reason, snapshot: null }, allowedCorsOrigin);
       return null;
@@ -1227,15 +1266,19 @@ function createRemoteBridgeServer({
     return verified;
   }
 
-  function handleSettingsReadRoute(res, payload, allowedCorsOrigin) {
-    const verified = verifySettingsRoute(res, payload, 'readSnapshotForPlugin', allowedCorsOrigin);
+  async function handleSettingsReadRoute(res, payload, allowedCorsOrigin) {
+    const verified = await verifySettingsRouteAsync(res, payload, 'readSnapshotForPlugin', allowedCorsOrigin);
     if (!verified) return;
-    const snapshot = settingsBridge.readSnapshotForPlugin(verified.pluginId, verified.settingsSpec);
+    const readFn =
+      typeof settingsBridge.readSnapshotForPluginAsync === 'function'
+        ? settingsBridge.readSnapshotForPluginAsync
+        : settingsBridge.readSnapshotForPlugin;
+    const snapshot = await readFn(verified.pluginId, verified.settingsSpec);
     writeJsonResponse(res, 200, { ok: true, reason: null, snapshot }, allowedCorsOrigin);
   }
 
   async function handleSettingsSaveRoute(res, payload, allowedCorsOrigin) {
-    const verified = verifySettingsRoute(res, payload, 'writeSnapshotForPlugin', allowedCorsOrigin);
+    const verified = await verifySettingsRouteAsync(res, payload, 'writeSnapshotForPlugin', allowedCorsOrigin);
     if (!verified) return;
     const rawJson = typeof payload.rawJson === 'string' ? payload.rawJson : null;
     if (rawJson === null) {
@@ -1250,13 +1293,17 @@ function createRemoteBridgeServer({
     writeJsonResponse(res, 200, result, allowedCorsOrigin);
   }
 
-  function handleConfigReadRoute(res, payload, allowedCorsOrigin) {
-    const checked = verifyConfigBridgeRoute(res, payload, 'readScopeForPlugin', allowedCorsOrigin, (reason) => ({
+  async function handleConfigReadRoute(res, payload, allowedCorsOrigin) {
+    const checked = await verifyConfigBridgeRouteAsync(res, payload, 'readScopeForPlugin', allowedCorsOrigin, (reason) => ({
       ok: false,
       reason,
     }));
     if (!checked) return;
-    const result = configBridge.readScopeForPlugin(checked.verified.pluginId, checked.verified.configBinding, checked.scopeId);
+    const readFn =
+      typeof configBridge.readScopeForPluginAsync === 'function'
+        ? configBridge.readScopeForPluginAsync
+        : configBridge.readScopeForPlugin;
+    const result = await readFn(checked.verified.pluginId, checked.verified.configBinding, checked.scopeId);
     writeJsonResponse(
       res,
       200,
@@ -1266,7 +1313,7 @@ function createRemoteBridgeServer({
   }
 
   async function handleConfigWriteRoute(res, payload, allowedCorsOrigin) {
-    const checked = verifyConfigBridgeRoute(res, payload, 'writeScopeForPlugin', allowedCorsOrigin, (reason) => ({
+    const checked = await verifyConfigBridgeRouteAsync(res, payload, 'writeScopeForPlugin', allowedCorsOrigin, (reason) => ({
       ok: false,
       reason,
     }));
@@ -1288,20 +1335,24 @@ function createRemoteBridgeServer({
     writeJsonResponse(res, 200, sanitizeRemoteConfigEntry(result, checked.scopeId), allowedCorsOrigin);
   }
 
-  function handleConfigBackupsRoute(res, payload, allowedCorsOrigin) {
-    const checked = verifyConfigBridgeRoute(res, payload, 'listBackupsForPlugin', allowedCorsOrigin, (reason) => ({
+  async function handleConfigBackupsRoute(res, payload, allowedCorsOrigin) {
+    const checked = await verifyConfigBridgeRouteAsync(res, payload, 'listBackupsForPlugin', allowedCorsOrigin, (reason) => ({
       ok: false,
       scopeId: typeof payload.scopeId === 'string' ? payload.scopeId : '',
       backups: [],
       reason,
     }));
     if (!checked) return;
-    const result = configBridge.listBackupsForPlugin(checked.verified.pluginId, checked.verified.configBinding, checked.scopeId);
+    const listFn =
+      typeof configBridge.listBackupsForPluginAsync === 'function'
+        ? configBridge.listBackupsForPluginAsync
+        : configBridge.listBackupsForPlugin;
+    const result = await listFn(checked.verified.pluginId, checked.verified.configBinding, checked.scopeId);
     writeJsonResponse(res, 200, result, allowedCorsOrigin);
   }
 
   async function handleConfigRestoreRoute(res, payload, allowedCorsOrigin) {
-    const checked = verifyConfigBridgeRoute(res, payload, 'restoreBackupForPlugin', allowedCorsOrigin, (reason) => ({
+    const checked = await verifyConfigBridgeRouteAsync(res, payload, 'restoreBackupForPlugin', allowedCorsOrigin, (reason) => ({
       ok: false,
       reason,
       currentSha256: null,
@@ -1329,7 +1380,7 @@ function createRemoteBridgeServer({
       writeJsonResponse(res, 503, { ok: false, reason: 'ERR_NET_BROKER_UNAVAILABLE' }, allowedCorsOrigin);
       return;
     }
-    const verified = resolveVerifiedPlugin(payload.pluginId);
+    const verified = await resolveVerifiedPluginAsync(payload.pluginId);
     if (!verified.ok) {
       writeJsonResponse(res, 403, { ok: false, reason: verified.reason }, allowedCorsOrigin);
       return;
@@ -1345,7 +1396,11 @@ function createRemoteBridgeServer({
     }
     if (verified.settingsSpec && settingsBridge && typeof settingsBridge.readSnapshotForPlugin === 'function') {
       try {
-        settingsBridge.readSnapshotForPlugin(verified.pluginId, verified.settingsSpec);
+        const readSnap =
+          typeof settingsBridge.readSnapshotForPluginAsync === 'function'
+            ? settingsBridge.readSnapshotForPluginAsync
+            : settingsBridge.readSnapshotForPlugin;
+        await readSnap(verified.pluginId, verified.settingsSpec);
       } catch (snapErr) {
         recordDiag(
           DIAGNOSTIC_LOG_LEVELS.WARN,
@@ -1369,7 +1424,7 @@ function createRemoteBridgeServer({
       writeJsonResponse(res, 503, { ok: false, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' }, allowedCorsOrigin);
       return;
     }
-    const verified = resolveVerifiedPlugin(payload.pluginId);
+    const verified = await resolveVerifiedPluginAsync(payload.pluginId);
     if (!verified.ok) {
       writeJsonResponse(res, 403, { ok: false, reason: verified.reason }, allowedCorsOrigin);
       return;
@@ -1397,7 +1452,7 @@ function createRemoteBridgeServer({
       writeJsonResponse(res, 503, { ok: false, reason: 'ERR_SECRETS_VAULT_UNAVAILABLE' }, allowedCorsOrigin);
       return;
     }
-    const verified = resolveVerifiedPlugin(payload.pluginId);
+    const verified = await resolveVerifiedPluginAsync(payload.pluginId);
     if (!verified.ok) {
       writeJsonResponse(res, 403, { ok: false, reason: verified.reason }, allowedCorsOrigin);
       return;
@@ -1412,8 +1467,16 @@ function createRemoteBridgeServer({
           typeof secretsVault.setSecretAsync === 'function' ? secretsVault.setSecretAsync : secretsVault.setSecret;
         return setFn(verified.pluginId, verified.secretsBinding, payload.key, payload.value);
       },
-      '/v1/secrets/get': () => secretsVault.getSecret(verified.pluginId, verified.secretsBinding, payload.key),
-      '/v1/secrets/has': () => secretsVault.hasSecret(verified.pluginId, verified.secretsBinding, payload.key),
+      '/v1/secrets/get': () => {
+        const getFn =
+          typeof secretsVault.getSecretAsync === 'function' ? secretsVault.getSecretAsync : secretsVault.getSecret;
+        return getFn(verified.pluginId, verified.secretsBinding, payload.key);
+      },
+      '/v1/secrets/has': () => {
+        const hasFn =
+          typeof secretsVault.hasSecretAsync === 'function' ? secretsVault.hasSecretAsync : secretsVault.hasSecret;
+        return hasFn(verified.pluginId, verified.secretsBinding, payload.key);
+      },
       '/v1/secrets/delete': () => {
         const delFn =
           typeof secretsVault.deleteSecretAsync === 'function'
@@ -1421,7 +1484,13 @@ function createRemoteBridgeServer({
             : secretsVault.deleteSecret;
         return delFn(verified.pluginId, verified.secretsBinding, payload.key);
       },
-      '/v1/secrets/list': () => secretsVault.listSecretKeys(verified.pluginId, verified.secretsBinding),
+      '/v1/secrets/list': () => {
+        const listFn =
+          typeof secretsVault.listSecretKeysAsync === 'function'
+            ? secretsVault.listSecretKeysAsync
+            : secretsVault.listSecretKeys;
+        return listFn(verified.pluginId, verified.secretsBinding);
+      },
     };
     const result = await secretHandlers[pathname]();
     writeJsonResponse(res, 200, result, allowedCorsOrigin);
@@ -1448,7 +1517,7 @@ function createRemoteBridgeServer({
 
   async function dispatchAuthenticatedRequest(req, res, method, pathname, allowedCorsOrigin) {
     if (method === 'GET' && pathname === '/v1/ping') {
-      const plan = planCurrentAddons();
+      const plan = await resolveCurrentPlanAsync();
       const activePlugins = Array.isArray(plan?.active) ? plan.active.map((a) => a.pluginId) : [];
       writeJsonResponse(
         res,
@@ -1612,6 +1681,30 @@ function createRemoteBridgeServer({
     return start();
   }
 
+  let configOpQueue = Promise.resolve();
+
+  function enqueueConfigOp(task) {
+    const next = configOpQueue.then(task, task);
+    configOpQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
+  async function persistConfigAsync(nextCfg) {
+    if (!configPath) {
+      config = nextCfg;
+      return { ok: true, reason: null };
+    }
+    const writeRes = await writeRemoteBridgeConfigFileAtomicAsync(configPath, nextCfg);
+    if (!writeRes.ok) {
+      return writeRes;
+    }
+    config = nextCfg;
+    return { ok: true, reason: null };
+  }
+
   function persistConfig(nextCfg) {
     if (!configPath) {
       config = nextCfg;
@@ -1626,76 +1719,78 @@ function createRemoteBridgeServer({
   }
 
   async function configure(patch = {}) {
-    if (disposed) {
-      return { ok: false, reason: 'ERR_REMOTE_BRIDGE_DISPOSED', status: getStatus({ includeSecrets: true }) };
-    }
-    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
-      return { ok: false, reason: 'ERR_INVALID_PAYLOAD', status: getStatus({ includeSecrets: true }) };
-    }
-    const nextEnabled =
-      Object.hasOwn(patch, 'enabled') ? Boolean(patch.enabled) : config.enabled;
-    const nextBindHost = Object.hasOwn(patch, 'bindHost')
-      ? normalizeBindHost(patch.bindHost)
-      : config.bindHost;
-    if (!nextBindHost) {
-      return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_BIND_HOST', status: getStatus({ includeSecrets: true }) };
-    }
-    const nextPort = Object.hasOwn(patch, 'port')
-      ? normalizePort(patch.port, { allowZero: true })
-      : config.port;
-    if (nextPort === null) {
-      return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_PORT', status: getStatus({ includeSecrets: true }) };
-    }
-    const pubCheck = Object.hasOwn(patch, 'publicUrl')
-      ? normalizePublicUrl(patch.publicUrl)
-      : { ok: true, value: config.publicUrl };
-    if (!pubCheck.ok) {
-      return { ok: false, reason: pubCheck.reason, status: getStatus({ includeSecrets: true }) };
-    }
-    const nextAllowedOrigins = Object.hasOwn(patch, 'allowedOrigins')
-      ? normalizeAllowedOrigins(patch.allowedOrigins)
-      : config.allowedOrigins;
+    return enqueueConfigOp(async () => {
+      if (disposed) {
+        return { ok: false, reason: 'ERR_REMOTE_BRIDGE_DISPOSED', status: getStatus({ includeSecrets: true }) };
+      }
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        return { ok: false, reason: 'ERR_INVALID_PAYLOAD', status: getStatus({ includeSecrets: true }) };
+      }
+      const nextEnabled =
+        Object.hasOwn(patch, 'enabled') ? Boolean(patch.enabled) : config.enabled;
+      const nextBindHost = Object.hasOwn(patch, 'bindHost')
+        ? normalizeBindHost(patch.bindHost)
+        : config.bindHost;
+      if (!nextBindHost) {
+        return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_BIND_HOST', status: getStatus({ includeSecrets: true }) };
+      }
+      const nextPort = Object.hasOwn(patch, 'port')
+        ? normalizePort(patch.port, { allowZero: true })
+        : config.port;
+      if (nextPort === null) {
+        return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_PORT', status: getStatus({ includeSecrets: true }) };
+      }
+      const pubCheck = Object.hasOwn(patch, 'publicUrl')
+        ? normalizePublicUrl(patch.publicUrl)
+        : { ok: true, value: config.publicUrl };
+      if (!pubCheck.ok) {
+        return { ok: false, reason: pubCheck.reason, status: getStatus({ includeSecrets: true }) };
+      }
+      const nextAllowedOrigins = Object.hasOwn(patch, 'allowedOrigins')
+        ? normalizeAllowedOrigins(patch.allowedOrigins)
+        : config.allowedOrigins;
 
-    const needsRestart =
-      server !== null &&
-      (nextBindHost !== listeningHost || (nextPort !== 0 && nextPort !== listeningPort));
+      const needsRestart =
+        server !== null &&
+        (nextBindHost !== listeningHost || (nextPort !== 0 && nextPort !== listeningPort));
 
-    const nextCfg = {
-      schemaVersion: 1,
-      enabled: nextEnabled,
-      bindHost: nextBindHost,
-      port: nextPort,
-      publicUrl: pubCheck.value,
-      token: config.token || generateBridgeToken(),
-      bundleToken: config.bundleToken || generateBridgeToken(),
-      allowedOrigins: nextAllowedOrigins,
-      updatedAt: new Date().toISOString(),
-    };
-
-    const saveRes = persistConfig(nextCfg);
-    if (!saveRes.ok) {
-      return { ok: false, reason: saveRes.reason, status: getStatus({ includeSecrets: true }) };
-    }
-
-    if (!nextEnabled) {
-      await stop();
-      lastError = null;
-      return { ok: true, reason: null, status: getStatus({ includeSecrets: true }) };
-    }
-
-    if (needsRestart) {
-      await stop();
-    }
-    const startRes = await start();
-    if (!startRes.ok) {
-      return {
-        ok: false,
-        reason: startRes.reason,
-        diagnostic: startRes.diagnostic || normalizeHostDiagnostic({ code: startRes.reason }),
-        status: getStatus({ includeSecrets: true }),
+      const nextCfg = {
+        schemaVersion: 1,
+        enabled: nextEnabled,
+        bindHost: nextBindHost,
+        port: nextPort,
+        publicUrl: pubCheck.value,
+        token: config.token || generateBridgeToken(),
+        bundleToken: config.bundleToken || generateBridgeToken(),
+        allowedOrigins: nextAllowedOrigins,
+        updatedAt: new Date().toISOString(),
       };
-    }
-    return { ok: true, reason: null, status: getStatus({ includeSecrets: true }) };
+
+      const saveRes = await persistConfigAsync(nextCfg);
+      if (!saveRes.ok) {
+        return { ok: false, reason: saveRes.reason, status: getStatus({ includeSecrets: true }) };
+      }
+
+      if (!nextEnabled) {
+        await stop();
+        lastError = null;
+        return { ok: true, reason: null, status: getStatus({ includeSecrets: true }) };
+      }
+
+      if (needsRestart) {
+        await stop();
+      }
+      const startRes = await start();
+      if (!startRes.ok) {
+        return {
+          ok: false,
+          reason: startRes.reason,
+          diagnostic: startRes.diagnostic || normalizeHostDiagnostic({ code: startRes.reason }),
+          status: getStatus({ includeSecrets: true }),
+        };
+      }
+      return { ok: true, reason: null, status: getStatus({ includeSecrets: true }) };
+    });
   }
 
   function rotateToken() {
@@ -1804,6 +1899,7 @@ module.exports = {
   readRemoteBridgeConfigFile,
   writeRemoteBridgeConfigFileAtomic,
   resolveRemoteBundleDescriptor,
+  resolveRemoteBundleDescriptorAsync,
   rewriteUserscriptForAutoUpdate,
   createRemoteBridgeServer,
 };

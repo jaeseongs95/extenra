@@ -15,7 +15,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { parseSafeJson } = require('../shared/safe-json');
+const { parseSafeJson, isUnsafeProtoKeyError } = require('../shared/safe-json');
 const { isReservedSettingsFileName } = require('../../core/manifest-validator');
 const { findPlaintextSecretInObject } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
@@ -59,11 +59,9 @@ const DEFAULT_WATCHER_RECONNECT_MAX_MS = 5000;
 function sleepAsyncMs(delayMs) {
   const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
   if (ms <= 0) return Promise.resolve();
+  // Keep active write/lock retry timer referenced so standalone processes cannot exit 0 mid-retry.
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    if (timer && typeof timer.unref === 'function') {
-      timer.unref();
-    }
+    setTimeout(resolve, ms);
   });
 }
 
@@ -350,8 +348,7 @@ function parseSettingsSnapshotBuffer(buf, spec, updatedAt) {
   try {
     parsed = parseSafeJson(buf.toString('utf8'));
   } catch (err) {
-    const code =
-      err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY' ? CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY : CORE_ERROR_CODES.SETTINGS_INVALID_JSON;
+    const code = isUnsafeProtoKeyError(err) ? CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY : CORE_ERROR_CODES.SETTINGS_INVALID_JSON;
     return makeSettingsReadError(code, updatedAt);
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -449,8 +446,7 @@ function validateAndSerializeSettingsWriteInput(settingsDataDir, spec, rawJson) 
   try {
     parsed = parseSafeJson(rawJson);
   } catch (err) {
-    const code =
-      err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY' ? CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY : CORE_ERROR_CODES.SETTINGS_INVALID_JSON;
+    const code = isUnsafeProtoKeyError(err) ? CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY : CORE_ERROR_CODES.SETTINGS_INVALID_JSON;
     return makeSettingsWriteFailure(code);
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -1144,8 +1140,44 @@ function createSettingsBridge({
     bindings.clear();
   }
 
+  async function readSnapshotForPluginAsync(pluginId, spec) {
+    if (disposed) {
+      return {
+        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
+        data: null,
+        sha256: null,
+        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
+        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
+        revision: 0,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    const existing = bindings.get(pluginId);
+    const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
+    const maxBytes = clampMaxBytes(spec && spec.maxBytes);
+    const rejectSecrets = !spec || spec.rejectSecrets !== false;
+    let entry = existing;
+    let shouldEmit = false;
+    if (existing && existing.fileName === fileName && existing.maxBytes === maxBytes && existing.rejectSecrets === rejectSecrets) {
+      shouldEmit = existing.lastKey !== null;
+    } else {
+      if (existing) clearEntryRetryTimer(existing);
+      entry = createBindingEntry(fileName, maxBytes, existing ? existing.revision : 0, rejectSecrets);
+      bindings.set(pluginId, entry);
+    }
+    const raw = await readSettingsFileSnapshotAsync(
+      settingsDataDir,
+      { fileName: entry.fileName, maxBytes: entry.maxBytes, rejectSecrets: entry.rejectSecrets },
+      { reservedFilePaths, fsImpl }
+    );
+    const res = commitBindingSnapshot(pluginId, entry, raw, shouldEmit);
+    await ensureWatcherAsync();
+    return res.snapshot;
+  }
+
   return Object.freeze({
     readSnapshotForPlugin,
+    readSnapshotForPluginAsync,
     writeSnapshotForPlugin,
     writeSnapshotForPluginAsync,
     getLastSnapshot,

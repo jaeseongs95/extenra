@@ -24,7 +24,7 @@ const {
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { DANGEROUS_KEYS, parseSafeJson: parseSharedSafeJson } = require('../shared/safe-json');
+const { DANGEROUS_KEYS, parseSafeJson: parseSharedSafeJson, isUnsafeProtoKeyError } = require('../shared/safe-json');
 const FORBIDDEN_KEYS = new Set(DANGEROUS_KEYS);
 const {
   isUnsafePlatformPath,
@@ -64,7 +64,7 @@ function parseSafeJson(rawText) {
   try {
     return parseSharedSafeJson(rawText);
   } catch (err) {
-    if (err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY') {
+    if (isUnsafeProtoKeyError(err)) {
       throw new Error('ERR_STORAGE_UNSAFE_PROTO_KEY', { cause: err });
     }
     throw err;
