@@ -6873,3 +6873,253 @@ test('TC-V600-59: async lifecycle-coordinator/manifest-loader fault paths, deleg
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('TC-V600-60: async lock corrupted-owner/rm/unlink fault recovery, async config-reader/config-bridge/net-broker/portal-arbiter boundaries, and analyzer deep-call/Promise/replaceAll guards', async () => {
+  const { LOCK_ERROR_CODES } = require('../../src/core/domain-enums');
+  const {
+    acquireExclusiveLockDetailedAsync,
+    releaseExclusiveLockAsync,
+  } = require('../../src/adapters/fs-lock-atomic');
+  const { isPluginEnabledInConfigAsync } = require('../../src/adapters/config-reader');
+  const { createPortalArbiter } = require('../../src/runtime/main/portal-arbiter');
+
+  const tmpDir = makeTempDir('extenra-v600-60-');
+  try {
+    // 1. fs-lock-atomic async fault paths: corrupted owner.json, rm/unlink/rmdir failures during reclaim & release
+    const staleRmFailLock = path.join(tmpDir, 'stale-rm-fail.lock');
+    fs.mkdirSync(staleRmFailLock);
+    fs.writeFileSync(path.join(staleRmFailLock, 'owner.json'), '{not-json', 'utf8');
+    const past = new Date(Date.now() - 120000);
+    fs.utimesSync(path.join(staleRmFailLock, 'owner.json'), past, past);
+    fs.utimesSync(staleRmFailLock, past, past);
+    const faultFsp = {
+      ...fs.promises,
+      rm: async () => { throw new Error('EPERM_RM'); },
+      unlink: async () => { throw new Error('EPERM_UNLINK'); },
+      rmdir: async () => { throw new Error('EPERM_RMDIR'); },
+    };
+    const acqReclaimed = await acquireExclusiveLockDetailedAsync(staleRmFailLock, 2000, {
+      retryDelaysMs: [],
+      fsPromises: faultFsp,
+    });
+    assert.equal(acqReclaimed.ok, true);
+    // Release tolerates unlink/rmdir errors without throwing
+    await releaseExclusiveLockAsync(staleRmFailLock, acqReclaimed.token);
+
+    // Exhausted retry loop after rename contention on stale dir returns LOCK_BUSY
+    const busyRenameLock = path.join(tmpDir, 'busy-rename.lock');
+    fs.mkdirSync(busyRenameLock);
+    fs.utimesSync(busyRenameLock, past, past);
+    const renameFailFsp = {
+      ...fs.promises,
+      lstat: async (p, opts) => {
+        if (path.basename(String(p)) === 'owner.json') throw new Error('EACCES');
+        return fs.promises.lstat(p, opts);
+      },
+      rename: async () => { throw new Error('EBUSY'); },
+    };
+    const busyRes = await acquireExclusiveLockDetailedAsync(busyRenameLock, 2000, {
+      retryDelaysMs: [],
+      fsPromises: renameFailFsp,
+    });
+    assert.equal(busyRes.ok, false);
+    assert.equal(busyRes.code, LOCK_ERROR_CODES.LOCK_BUSY);
+
+    // 2. isPluginEnabledInConfigAsync: corrupted JSON fails closed, invalid arg types fail closed
+    const badCfgPath = path.join(tmpDir, 'bad-config.json');
+    fs.writeFileSync(badCfgPath, '{corrupted', 'utf8');
+    assert.equal(await isPluginEnabledInConfigAsync(badCfgPath, 'com.ex.a'), false);
+    assert.equal(await isPluginEnabledInConfigAsync(12345, 'com.ex.a'), false);
+    assert.equal(await isPluginEnabledInConfigAsync(null, 'com.ex.a'), true);
+    assert.equal(await isPluginEnabledInConfigAsync(badCfgPath, ''), false);
+
+    // 3. portal-arbiter: webContents without .once() falls back to .on('destroyed') and releases state cleanly
+    const listeners = new Map();
+    let removedCount = 0;
+    const fakeWc = {
+      id: 9001,
+      isDestroyed: () => false,
+      on: (ev, cb) => listeners.set(ev, cb),
+      removeListener: () => { removedCount += 1; },
+    };
+    const arbiter = createPortalArbiter();
+    arbiter.attachWebContentsLifecycle(fakeWc);
+    arbiter.setPluginClaim(fakeWc, 'com.ex.p60', true);
+    assert.equal(arbiter.getStatus().activeWindows, 1);
+    const onDestroyed = listeners.get('destroyed');
+    assert.equal(typeof onDestroyed, 'function');
+    onDestroyed();
+    assert.equal(arbiter.getStatus().activeWindows, 0);
+    assert.ok(removedCount >= 3);
+
+    // 4. js-sink-analyzer: Promise.resolve().then callback, replaceAll callback, Object.values/entries iteration, deep recursive call chain
+    const mkGraph = (files) => {
+      const map = new Map();
+      for (const [k, src] of Object.entries(files)) {
+        map.set(k, { buf: Buffer.from(src, 'utf8') });
+      }
+      return analyzeModuleGraph(map, 'index.js', { acorn });
+    };
+
+    const promiseThenAttack = mkGraph({
+      'index.js': `
+        Promise.resolve('eval').then((k) => {
+          globalThis[k]('1');
+        });
+      `,
+    });
+    assert.equal(promiseThenAttack.ok, false, 'Promise.resolve().then callback must propagate sink argument');
+
+    const replaceAllCbAttack = mkGraph({
+      'index.js': `
+        const s = 'x'.replaceAll('x', () => 'eval');
+        globalThis[s]('1');
+      `,
+    });
+    assert.equal(replaceAllCbAttack.ok, false, 'String.prototype.replaceAll callback must propagate sink return value');
+
+    const objValuesAttack = mkGraph({
+      'index.js': `
+        const tbl = { a: 'safe', b: 'eval' };
+        for (const v of Object.values(tbl)) {
+          globalThis[v]('1');
+        }
+      `,
+    });
+    assert.equal(objValuesAttack.ok, false, 'Object.values iteration must propagate object property values to sink');
+
+    const objEntriesAttack = mkGraph({
+      'index.js': `
+        const tbl = { eval: 1 };
+        for (const [k] of Object.entries(tbl)) {
+          globalThis[k]('1');
+        }
+      `,
+    });
+    assert.equal(objEntriesAttack.ok, false, 'Object.entries iteration must propagate object keys to sink');
+
+    const deepCallChain = mkGraph({
+      'index.js': `
+        function c0(x) { return x; }
+        function c1(x) { return c0(x); }
+        function c2(x) { return c1(x); }
+        function c3(x) { return c2(x); }
+        function c4(x) { return c3(x); }
+        function c5(x) { return c4(x); }
+        function c6(x) { return c5(x); }
+        function c7(x) { return c6(x); }
+        function c8(x) { return c7(x); }
+        function c9(x) { return c8(x); }
+        globalThis[c9('eval')]('1');
+      `,
+    });
+    assert.equal(deepCallChain.ok, false, 'deep user call chain exceeding recursion depth must fail closed');
+
+    // 5. js-sink-analyzer: structuredClone, JSON.parse reviver, Array.from mapper callback, Reflect.get, Symbol.description, Error.message
+    const structuredCloneAttack = mkGraph({
+      'index.js': `
+        const src = { fn: 'eval' };
+        const copy = structuredClone(src);
+        globalThis[copy.fn]('1');
+      `,
+    });
+    assert.equal(structuredCloneAttack.ok, false, 'structuredClone must preserve property taint');
+
+    const jsonReviverAttack = mkGraph({
+      'index.js': `
+        const obj = JSON.parse('{"k":"safe"}', (k, v) => k === 'k' ? 'eval' : v);
+        globalThis[obj.k]('1');
+      `,
+    });
+    assert.equal(jsonReviverAttack.ok, false, 'JSON.parse reviver callback must propagate sink');
+
+    const arrayFromCbAttack = mkGraph({
+      'index.js': `
+        const arr = Array.from([1], () => 'eval');
+        globalThis[arr[0]]('1');
+      `,
+    });
+    assert.equal(arrayFromCbAttack.ok, false, 'Array.from mapFn callback must propagate sink');
+
+    const symDescAttack = mkGraph({
+      'index.js': `
+        const s = Symbol('eval');
+        globalThis[s.description]('1');
+      `,
+    });
+    assert.equal(symDescAttack.ok, false, 'Symbol(desc).description must propagate sink string');
+
+    const errMsgAttack = mkGraph({
+      'index.js': `
+        const e = new Error('eval');
+        globalThis[e.message]('1');
+      `,
+    });
+    assert.equal(errMsgAttack.ok, false, 'Error(msg).message must propagate sink string');
+
+    // 6. secrets-vault async error/quota/encryption-unavailable boundaries
+    const { createSecretsVault } = require('../../src/runtime/main/secrets-vault');
+    const vaultPath = path.join(tmpDir, 'secrets.vault.json');
+    const unavailVault = createSecretsVault({
+      vaultPath,
+      safeStorage: { isEncryptionAvailable: () => false },
+    });
+    const setUnavail = await unavailVault.setSecretAsync('com.ex.v60', { maxKeys: 1, maxBytes: 16, allowRead: false }, 'k1', 'v1');
+    assert.equal(setUnavail.ok, false);
+    assert.equal(setUnavail.reason, 'ERR_SECRETS_ENCRYPTION_UNAVAILABLE');
+    const getDisallowed = await unavailVault.getSecretAsync('com.ex.v60', { maxKeys: 1, maxBytes: 16, allowRead: false }, 'k1');
+    assert.equal(getDisallowed.ok, false);
+    assert.equal(getDisallowed.reason, 'ERR_SECRETS_READ_NOT_ALLOWED');
+    const delMissing = await unavailVault.deleteSecretAsync('com.ex.v60', { maxKeys: 1, maxBytes: 16 }, 'k1');
+    assert.equal(delMissing.ok, true);
+    assert.equal(delMissing.deleted, false);
+    assert.equal((await unavailVault.listSecretKeysAsync('com.ex.v60', { maxKeys: 1, maxBytes: 16 })).keys.length, 0);
+    assert.equal((await unavailVault.hasSecretAsync('com.ex.v60', { maxKeys: 1, maxBytes: 16 }, 'k1')).exists, false);
+    assert.equal((await unavailVault.resolveSecretForHostAsync('com.ex.v60', { maxKeys: 1, maxBytes: 16 }, 'k1')).ok, false);
+
+    // 7. net-fetch-broker sync resolvePluginSecret + secretHeaders injection
+    const { EventEmitter } = require('node:events');
+    const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
+    const capturedHeaders = [];
+    const broker = createNetFetchBroker({
+      resolvePluginSecret: (_pid, key) => ({ ok: true, value: `secret-${key}` }),
+      lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+      httpsModule: {
+        request: (opts, cb) => {
+          capturedHeaders.push(opts.headers);
+          const req = new EventEmitter();
+          req.setTimeout = () => {};
+          req.write = () => {};
+          req.destroy = () => {};
+          req.end = () => {
+            const res = new EventEmitter();
+            res.statusCode = 200;
+            res.statusMessage = 'OK';
+            res.headers = {};
+            cb(res);
+            res.emit('data', Buffer.from('ok'));
+            res.emit('end');
+          };
+          return req;
+        },
+      },
+    });
+    const binding = {
+      pluginId: 'com.ex.nf60',
+      trustLevel: 'trusted',
+      httpsHosts: ['example.com'],
+      localLoopback: [],
+      allowLoopback: false,
+      secrets: { allowRead: false, maxKeys: 4, maxBytes: 1024 },
+    };
+    const nfRes = await broker.fetchForPlugin(binding, 'https://example.com/api', {
+      method: 'GET',
+      secretHeaders: { Authorization: { secretKey: 'api_tok', prefix: 'Bearer ' } },
+    });
+    assert.equal(nfRes.ok, true);
+    assert.equal(capturedHeaders.length, 1);
+    assert.equal(capturedHeaders[0].Authorization, 'Bearer secret-api_tok');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
