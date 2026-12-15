@@ -6458,8 +6458,9 @@ test('TC-V600-57: analyzer folding/bound-cycle/defineProperty overflow guards, a
 
     // 3. computeBundleStatVector / Async: excludeDirs honored + parity between sync and async
     const spec = { format: 'cjs', rootDir: 'src', entryFile: 'index.js', excludeDirs: ['ignored-dir'] };
-    const svSync = computeBundleStatVector(plugDir, spec);
-    const svAsync = await computeBundleStatVectorAsync(plugDir, spec);
+    const canonPlugDir = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(plugDir) : plugDir;
+    const svSync = computeBundleStatVector(canonPlugDir, spec);
+    const svAsync = await computeBundleStatVectorAsync(canonPlugDir, spec);
     assert.ok(svSync && svAsync);
     assert.equal(svSync.statVector, svAsync.statVector);
     assert.equal(svSync.cacheKey, svAsync.cacheKey);
@@ -6633,6 +6634,241 @@ test('TC-V600-58: host-admin trust-policy lock/mode guards, snapshot/stat-vector
       `,
     });
     assert.equal(fnUnionCap.ok, false, 'exceeding function-union call target cap must fail closed');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-V600-59: async lifecycle-coordinator/manifest-loader fault paths, delegated status-item isolation, stat-vector case-collision/size guards, and class-static arrow analysis', async () => {
+  const { planAddonExecutionAsync } = require('../../src/core/lifecycle-coordinator');
+  const { loadRawManifestsFromDirAsync } = require('../../src/adapters/manifest-loader');
+  const { createStatusItemRegistry } = require('../../src/runtime/renderer/status-item-registry');
+  const { createAddonContextV3 } = require('../../src/runtime/renderer/context-v3');
+  const {
+    computeBundleStatVector,
+    computeBundleStatVectorAsync,
+  } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+
+  const tmpDir = makeTempDir('extenra-v600-59-');
+  try {
+    // 1. planAddonExecutionAsync: invalid manifest, duplicate pluginId, throwing async isEnabled, disabled plugin, slot conflict
+    const mkMan = (pluginId, slotId = null) => ({
+      schemaVersion: 4,
+      pluginId,
+      displayName: pluginId,
+      version: '1.0.0',
+      capabilities: ['renderer'],
+      compatibility: { minHostVersion: '6.0.0' },
+      entry: { rendererBundle: { format: 'cjs', rootDir: 'src', entryFile: 'index.js' } },
+      ...(slotId ? { uiSlots: [{ slot: 'status-bar', slotId }] } : {}),
+    });
+    const plan = await planAddonExecutionAsync(
+      [
+        { source: 'bad.json', manifest: { schemaVersion: 3, pluginId: 'com.ex.old' } },
+        { source: 'a1.json', manifest: mkMan('com.ex.dup', 'shared-slot') },
+        { source: 'a2.json', manifest: mkMan('com.ex.dup') },
+        { source: 'b.json', manifest: mkMan('com.ex.disabled') },
+        { source: 'c.json', manifest: mkMan('com.ex.throw') },
+        { source: 'd.json', manifest: mkMan('com.ex.zconflict', 'shared-slot') },
+      ],
+      {
+        isEnabled: async (pid) => {
+          if (pid === 'com.ex.disabled') return false;
+          if (pid === 'com.ex.throw') throw new Error('ENABLE_CHECK_BOOM');
+          return true;
+        },
+      }
+    );
+    assert.equal(plan.active.length, 1);
+    assert.equal(plan.active[0].pluginId, 'com.ex.dup');
+    assert.equal(plan.disabled.length, 1);
+    assert.equal(plan.disabled[0].pluginId, 'com.ex.disabled');
+    assert.ok(plan.rejected.some((r) => r.reason === 'ERR_DUPLICATE_PLUGIN_ID'));
+    assert.ok(plan.rejected.some((r) => r.reason === 'ERR_LIFECYCLE_ENABLE_CHECK_FAILED'));
+    assert.ok(plan.rejected.some((r) => r.pluginId === 'com.ex.zconflict'));
+
+    // 2. loadRawManifestsFromDirAsync: invalid arg, non-dir, unsafe path, malformed JSON
+    assert.deepEqual(await loadRawManifestsFromDirAsync(null), []);
+    assert.deepEqual(await loadRawManifestsFromDirAsync(path.join(tmpDir, 'bad\0dir')), []);
+    const notDirFile = path.join(tmpDir, 'not-a-dir');
+    fs.writeFileSync(notDirFile, 'x', 'utf8');
+    assert.deepEqual(await loadRawManifestsFromDirAsync(notDirFile), []);
+    const manDir = path.join(tmpDir, 'manifests');
+    fs.mkdirSync(manDir, { recursive: true });
+    fs.writeFileSync(path.join(manDir, 'broken.json'), '{ invalid json', 'utf8');
+    fs.writeFileSync(path.join(manDir, 'readme.txt'), 'ignore', 'utf8');
+    const loadedMans = await loadRawManifestsFromDirAsync(manDir);
+    assert.equal(loadedMans.length, 1);
+    assert.equal(loadedMans[0].manifest, null);
+    assert.ok(typeof loadedMans[0].parseError === 'string');
+
+    // 3. status-item-registry delegated service fault isolation (register, update, unregister, syncDelegation)
+    const statusErrs = [];
+    const fakeServiceBus = {
+      getInternalService: (name) =>
+        name === 'host.statusbar'
+          ? {
+              impl: {
+                registerItem: () => ({
+                  update: () => { throw new Error('DELEGATE_HANDLE_UPDATE_BOOM'); },
+                  dispose: () => { throw new Error('DELEGATE_HANDLE_DISPOSE_BOOM'); },
+                }),
+                updateItem: () => { throw new Error('DELEGATE_SVC_UPDATE_BOOM'); },
+                unregisterItem: () => { throw new Error('DELEGATE_SVC_UNREG_BOOM'); },
+              },
+            }
+          : null,
+    };
+    const delReg = createStatusItemRegistry(
+      { createElement: () => ({ setAttribute() {}, appendChild() {} }) },
+      {},
+      { serviceBus: fakeServiceBus, onError: (ctxName) => statusErrs.push(ctxName) }
+    );
+    const h = delReg.registerStatusItem('com.ex.d59', { id: 'it1', label: 'A', onClick: () => {} });
+    h.update({ label: 'B' });
+    delReg.disposePlugin('com.ex.d59');
+    assert.ok(statusErrs.some((c) => c.startsWith('delegate_handle_update_failed:')));
+    assert.ok(statusErrs.some((c) => c.startsWith('delegate_service_update_failed:')));
+
+    const boomRegBus = {
+      getInternalService: () => ({
+        impl: { registerItem: () => { throw new Error('DELEGATE_REG_BOOM'); } },
+      }),
+    };
+    const delReg2 = createStatusItemRegistry(
+      { createElement: () => ({ setAttribute() {}, appendChild() {} }) },
+      {},
+      { serviceBus: boomRegBus, onError: (ctxName) => statusErrs.push(ctxName) }
+    );
+    delReg2.registerStatusItem('com.ex.d59b', { id: 'it2', label: 'A', onClick: () => {} });
+    delReg2.syncDelegation();
+    assert.ok(statusErrs.some((c) => c.startsWith('delegate_initial_register_failed:')));
+
+    // 4. context-v3: onDomReady cleanup throw + net.fetch abort bridge failure isolation
+    const disposers = [];
+    const fakeDoc59 = {
+      readyState: 'loading',
+      head: { querySelector: () => null, appendChild() {} },
+      body: { appendChild() {} },
+      createElement: () => ({ setAttribute() {}, appendChild() {}, style: {} }),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const ctx59 = createAddonContextV3({
+      pluginMeta: {
+        pluginId: 'com.ex.c59',
+        trustLevel: 'trusted',
+        capabilities: ['renderer', 'net'],
+        permissions: { net: { httpsHosts: ['example.com'] } },
+      },
+      doc: fakeDoc59,
+      win: {},
+      hostBridge: {
+        netFetch: () => new Promise(() => {}),
+        abortNetFetch: () => { throw new Error('NET_ABORT_BRIDGE_BOOM'); },
+      },
+      storageV3: createStorageV3(null, {}),
+      themeAndI18n: {
+        getSnapshot: () => ({ mode: 'dark', locale: 'en' }),
+        buildTokenCss: () => { throw new Error('THEME_CSS_BOOM'); },
+        createThemeHandle: () => ({ onDidChange: () => { throw new Error('THEME_ON_BOOM'); } }),
+        createI18nHandle: () => ({ t: (k) => k }),
+      },
+      addDisposer: (fn) => disposers.push(fn),
+      addManagedListener: () => () => { throw new Error('DOM_READY_CLEANUP_BOOM'); },
+      assertActive: () => {},
+    });
+    const domReadyP = ctx59.lifecycle.whenDomReady();
+    let abortCb = null;
+    const customSignal = {
+      aborted: false,
+      addEventListener: (_ev, cb) => { abortCb = cb; },
+      removeEventListener: () => { throw new Error('REMOVE_ABORT_BOOM'); },
+    };
+    const fetchP = ctx59.net.fetch('https://example.com/test', { signal: customSignal });
+    if (typeof abortCb === 'function') abortCb();
+    const abortRes = await fetchP;
+    assert.equal(abortRes.ok, false);
+    assert.equal(abortRes.aborted, true);
+    for (const d of disposers) d();
+    assert.equal(await domReadyP, false);
+
+    // 5. computeBundleStatVector / Async: nested directory case collision fails closed (returns null)
+    const plug59 = path.join(tmpDir, 'plug59');
+    fs.mkdirSync(path.join(plug59, 'src', 'Sub'), { recursive: true });
+    fs.writeFileSync(path.join(plug59, 'src', 'index.js'), 'module.exports = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(plug59, 'src', 'Sub', 'a.js'), 'module.exports = 2;\n', 'utf8');
+    const spec59 = { format: 'cjs', rootDir: 'src', entryFile: 'index.js' };
+    const origReaddirSync = fs.readdirSync;
+    fs.readdirSync = (p, opts) => {
+      if (path.basename(String(p)) === 'src') {
+        return [
+          { name: 'Sub', isSymbolicLink: () => false },
+          { name: 'sub', isSymbolicLink: () => false },
+          { name: 'index.js', isSymbolicLink: () => false },
+        ];
+      }
+      return origReaddirSync.call(fs, p, opts);
+    };
+    try {
+      assert.equal(computeBundleStatVector(plug59, spec59), null);
+    } finally {
+      fs.readdirSync = origReaddirSync;
+    }
+
+    const origReaddirAsync = fs.promises.readdir;
+    fs.promises.readdir = async (p, opts) => {
+      if (path.basename(String(p)) === 'src') {
+        return [
+          { name: 'Sub', isSymbolicLink: () => false },
+          { name: 'sub', isSymbolicLink: () => false },
+          { name: 'index.js', isSymbolicLink: () => false },
+        ];
+      }
+      return origReaddirAsync.call(fs.promises, p, opts);
+    };
+    try {
+      assert.equal(await computeBundleStatVectorAsync(plug59, spec59), null);
+    } finally {
+      fs.promises.readdir = origReaddirAsync;
+    }
+
+    // 6. js-sink-analyzer: class static arrow method binding + Object.defineProperties + RegExp dynamic flags
+    const mkGraph = (files) => {
+      const map = new Map();
+      for (const [k, src] of Object.entries(files)) {
+        map.set(k, { buf: Buffer.from(src, 'utf8') });
+      }
+      return analyzeModuleGraph(map, 'index.js', { acorn });
+    };
+    const classStaticArrow = mkGraph({
+      'index.js': `
+        class Holder {
+          static key = 'eval';
+          static getKey = () => this.key;
+        }
+        globalThis[Holder.getKey()]('1');
+      `,
+    });
+    assert.equal(classStaticArrow.ok, false, 'class static arrow lexical this must resolve static field sink');
+
+    const definePropsAttack = mkGraph({
+      'index.js': `
+        const o = {};
+        Object.defineProperties(o, { fn: { value: 'eval' } });
+        globalThis[o.fn]('1');
+      `,
+    });
+    assert.equal(definePropsAttack.ok, false, 'Object.defineProperties must propagate property value to sink check');
+
+    const dynRegexFlag = mkGraph({
+      'index.js': `
+        const r = new RegExp('foo', 'g');
+        const out = 'foo'.replace(r, () => 'eval');
+        globalThis[out]('1');
+      `,
+    });
+    assert.equal(dynRegexFlag.ok, false, 'new RegExp(pat, flags) replace callback must propagate return sink');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
