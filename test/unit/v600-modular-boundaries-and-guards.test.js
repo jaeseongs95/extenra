@@ -4246,3 +4246,83 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
     }
   }
 });
+
+test('TC-V600-46: js-sink-analyzer fixed-point converges on large multi-file bundles with push/unshift/Set.add/splice/reverse/+=/loops while preserving soundness', () => {
+  const acorn = require('acorn');
+  const { analyzeEstreeProgram, analyzeModuleGraph } = require('../../packages/sdk/src/js-sink-analyzer');
+
+  // 1. Realistic 10-module (~40K AST nodes) benign bundle using all 6 mutating constructs must converge cleanly
+  const bigFiles = new Map();
+  const imports = [];
+  for (let m = 0; m < 10; m += 1) {
+    const lines = [
+      "'use strict';",
+      "const arr = ['init']; arr.push('a'); arr.push('b'); arr.unshift('pre'); arr.splice(1, 0, 'mid');",
+      "const seen = new Set(); seen.add('k1').add('k2'); Set.prototype.add.call(seen, 'k3');",
+      "const ov = []; for (let i = 0; i < 55; i += 1) ov[i] = 'x'; ov.push('y'); ov.reverse();",
+      "let text = 'hdr'; text += ':'; text += 'ok';",
+      "for (let j = 0; j < 3; j += 1) { arr.push('loop'); text += '!'; }",
+    ];
+    for (let f = 0; f < 100; f += 1) {
+      lines.push(
+        `function fn_${m}_${f}(a, b, c) { const local = []; local.push(String(a || '')); let s = 'p'; s += String(b || ''); return { local, s, k: c || 'x' }; }`
+      );
+    }
+    lines.push(`module.exports = { arr, seen, ov, text, run: fn_${m}_0 };`);
+    bigFiles.set(`m${m}.js`, lines.join('\n'));
+    imports.push(`const m${m} = require('./m${m}.js');`);
+  }
+  bigFiles.set('index.js', `${imports.join('\n')}\nmodule.exports = { ok: true, out: m0.run(1, 2, 3) };\n`);
+  const bigRes = analyzeModuleGraph(bigFiles, 'index.js');
+  assert.equal(bigRes.ok, true, `Large benign multi-file bundle must converge without budget overflow: ${bigRes.violations.join('; ')}`);
+
+  // 2. Soundness: repeated literal pushes ('n','n' in innerHTML), unshift, splice, Set.add, +=, pop/shift on strings/nums, reverse+overflow, and closure mutations stay blocked
+  const attacks = [
+    "const a = []; a.push('i'); a.push('n'); a.push('n'); a.push('e'); a.push('r'); a.push('H'); a.push('T'); a.push('M'); a.push('L'); document.body[a.join('')] = '<b>x</b>';",
+    "const a = ['al']; a.unshift('ev'); globalThis[a.join('')]('1');",
+    "const a = ['al']; a.splice(0, 0, 'ev'); globalThis[a.join('')]('1');",
+    "const s = new Set(); s.add('ev'); s.add('al'); globalThis[[...s].join('')]('1');",
+    "let s = 'e'; s += 'v'; s += 'a'; s += 'l'; globalThis[s]('1');",
+    "function add() { s += 'al'; } let s = 'ev'; add(); globalThis[s]('1');",
+    "let s = 'ev'; function add() { s = 'eval'; } add(); globalThis[s]('1');",
+    "const a = ['safe', 'eval']; a.pop(); globalThis[a[0]]('1');",
+    "const a = ['safe', 'eval']; a.shift(); globalThis[a[0]]('1');",
+    "const a = [101, 118, 97, 108]; a.pop(); globalThis[String.fromCharCode(...a)]('1');",
+    "const a = Array.from({ length: 50 }, (_, i) => (i === 49 ? 'eval' : 'x')); a.reverse(); globalThis[a[0]]('1');",
+  ];
+  for (const code of attacks) {
+    const ast = acorn.parse(code, { ecmaVersion: 2025, sourceType: 'script' });
+    const singleRes = analyzeEstreeProgram(ast);
+    assert.equal(singleRes.ok, false, `Single-file analyzer must block: ${code}`);
+    const graphRes = analyzeModuleGraph(new Map([['index.js', code]]), 'index.js');
+    assert.equal(graphRes.ok, false, `Module-graph analyzer must block: ${code}`);
+  }
+
+  // 3. Cross-module refined arguments across push, unshift, Set.add, splice, and += stay blocked
+  const crossAttacks = [
+    new Map([
+      ['part.js', "module.exports = { p1: 'ev', p2: 'al' };"],
+      ['index.js', "const { p1, p2 } = require('./part.js'); const a = []; a.push(p1); a.push(p2); globalThis[a.join('')]('1');"],
+    ]),
+    new Map([
+      ['part.js', "module.exports = { p1: 'ev' };"],
+      ['index.js', "const { p1 } = require('./part.js'); const a = ['al']; a.unshift(p1); globalThis[a.join('')]('1');"],
+    ]),
+    new Map([
+      ['part.js', "module.exports = { p1: 'ev', p2: 'al' };"],
+      ['index.js', "const { p1, p2 } = require('./part.js'); const s = new Set(); s.add(p1); s.add(p2); globalThis[[...s].join('')]('1');"],
+    ]),
+    new Map([
+      ['part.js', "module.exports = { p1: 'ev' };"],
+      ['index.js', "const { p1 } = require('./part.js'); const a = ['al']; a.splice(0, 0, p1); globalThis[a.join('')]('1');"],
+    ]),
+    new Map([
+      ['part.js', "module.exports = { p2: 'al' };"],
+      ['index.js', "const { p2 } = require('./part.js'); let s = 'ev'; s += p2; globalThis[s]('1');"],
+    ]),
+  ];
+  for (const bundle of crossAttacks) {
+    const res = analyzeModuleGraph(bundle, 'index.js');
+    assert.equal(res.ok, false, 'Cross-module mutating sink smuggling must stay blocked');
+  }
+});

@@ -7404,21 +7404,122 @@ function applyMemberAssignment(lhs, rhsNode, state, emitFn, operator, depth, inL
   if (pathInfo.rootName) emitFn(pathInfo.rootName, nextRoot, true);
 }
 
-function applyPlusAssignBinding(name, rhsNode, state, emitFn) {
+function makeContainerSiteKey(pathInfo) {
+  if (!pathInfo) return '';
+  const segParts = [];
+  for (const seg of pathInfo.segments || []) {
+    const p = seg.props ? seg.props.join(',') : '';
+    const idx = seg.idxs ? seg.idxs.join(',') : '';
+    segParts.push(`${p}#${idx}`);
+  }
+  return `${pathInfo.rootKind}:${pathInfo.rootName || ''}:${segParts.join('/')}`;
+}
+
+function getFixedPointSiteMap(state, astNode) {
+  if (!state || !state.fixedPointSiteState || !astNode) return null;
+  let map = state.fixedPointSiteState.get(astNode);
+  if (!map) {
+    map = new Map();
+    state.fixedPointSiteState.set(astNode, map);
+  }
+  return map;
+}
+
+function mergeRecsAtBaseIndex(leafRec, values, baseIdx) {
+  for (let j = 0; j < values.length; j += 1) {
+    const idx = baseIdx + j;
+    if (idx < MAX_ARR_ITEMS) {
+      while (leafRec.arrItems.length <= idx) leafRec.arrItems.push(createEmptyRec());
+      mergeRecInto(leafRec.arrItems[idx], values[j], 0);
+    } else {
+      mergeIntoOverflowSlot(leafRec, 'arrOverflow', values[j], 0);
+    }
+  }
+  return true;
+}
+
+function resolveSpliceStartIndices(arrLen, argRecs) {
+  const startNums = argRecs.length > 0 && argRecs[0].numVals.size > 0 ? Array.from(argRecs[0].numVals) : [0];
+  const out = [];
+  for (const raw of startNums) {
+    const n = Number.isFinite(raw) ? Math.trunc(raw) : 0;
+    const clamped = n < 0 ? Math.max(0, arrLen + n) : Math.min(arrLen, n);
+    if (!out.includes(clamped)) out.push(clamped);
+  }
+  return out.length > 0 ? out : [0];
+}
+
+function getOrCreatePlusAssignTracker(state, name, assignNode) {
+  if (!state || !state.fixedPointSiteState || !assignNode) return null;
+  let orderMap = state.fixedPointSiteState.get(applyPlusAssignBinding);
+  if (!orderMap) {
+    orderMap = new WeakMap();
+    state.fixedPointSiteState.set(applyPlusAssignBinding, orderMap);
+  }
+  let siteOrder = orderMap.get(assignNode);
+  if (siteOrder === undefined) {
+    const nextOrder = (state.fixedPointSiteState.get(makeContainerSiteKey) || 0) + 1;
+    state.fixedPointSiteState.set(makeContainerSiteKey, nextOrder);
+    siteOrder = nextOrder;
+    orderMap.set(assignNode, siteOrder);
+  }
+  let perVar = state.fixedPointSiteState.get(getFixedPointSiteMap);
+  if (!perVar) {
+    perVar = new Map();
+    state.fixedPointSiteState.set(getFixedPointSiteMap, perVar);
+  }
+  const scopeKey = `${state.moduleKey || ''}:${state.evalScopeInfo ? state.evalScopeInfo.id || '' : ''}:${name}`;
+  let varOrders = perVar.get(scopeKey);
+  if (!varOrders) {
+    varOrders = { exact: new Map(), prefix: new Map() };
+    perVar.set(scopeKey, varOrders);
+  }
+  return { siteOrder, varOrders };
+}
+
+function filterCausalStrings(valuesSet, orderMap, siteOrder) {
+  if (!valuesSet || valuesSet.size === 0) return [];
+  const out = [];
+  for (const s of valuesSet) {
+    const producedAt = orderMap.get(s);
+    if (producedAt === undefined || producedAt < siteOrder) out.push(s);
+  }
+  return out;
+}
+
+function recordCausalStrings(items, orderMap, siteOrder) {
+  for (const s of items) {
+    const prev = orderMap.get(s);
+    if (prev === undefined || siteOrder < prev) orderMap.set(s, siteOrder);
+  }
+}
+
+function applyPlusAssignBinding(name, rhsNode, state, emitFn, assignNode = null) {
   const prevRec = getBindingRec(state, name);
   const nextRec = createEmptyRec();
   const rhsParts = rhsNode ? evalStringPrefixParts(rhsNode, state, 0) : { exact: [], prefixes: [] };
+  const tracker = getOrCreatePlusAssignTracker(state, name, assignNode);
+  const prevExact = tracker
+    ? filterCausalStrings(prevRec && prevRec.constVals, tracker.varOrders.exact, tracker.siteOrder)
+    : (prevRec ? Array.from(prevRec.constVals) : []);
+  const prevPrefixes = tracker
+    ? filterCausalStrings(prevRec && prevRec.prefixVals, tracker.varOrders.prefix, tracker.siteOrder)
+    : (prevRec ? Array.from(prevRec.prefixVals) : []);
   const mono = concatPrefixMonoid(
-    { exact: prevRec ? Array.from(prevRec.constVals) : [], prefixes: prevRec ? Array.from(prevRec.prefixVals) : [] },
+    { exact: prevExact, prefixes: prevPrefixes },
     rhsParts,
     state
   );
+  if (tracker) {
+    recordCausalStrings(mono.exact, tracker.varOrders.exact, tracker.siteOrder);
+    recordCausalStrings(mono.prefixes, tracker.varOrders.prefix, tracker.siteOrder);
+  }
   for (const s of mono.exact) nextRec.constVals.add(s);
   for (const p of mono.prefixes) nextRec.prefixVals.add(p);
   emitFn(name, nextRec, false);
 }
 
-function applyAstPatternBindings(lhs, rhsNode, state, emitFn, { operator = '=', depth = 0, inLoop = false } = {}) {
+function applyAstPatternBindings(lhs, rhsNode, state, emitFn, { operator = '=', depth = 0, inLoop = false, assignNode = null } = {}) {
   if (!lhs || typeof lhs !== 'object' || depth > 12) return;
   if (lhs.type === 'MemberExpression') {
     applyMemberAssignment(lhs, rhsNode, state, emitFn, operator, depth, inLoop);
@@ -7429,7 +7530,7 @@ function applyAstPatternBindings(lhs, rhsNode, state, emitFn, { operator = '=', 
     return;
   }
   if (operator === '+=') {
-    applyPlusAssignBinding(lhs.name, rhsNode, state, emitFn);
+    applyPlusAssignBinding(lhs.name, rhsNode, state, emitFn, assignNode);
     return;
   }
   const forcePreserve = operator === '||=' || operator === '??=' || operator === '&&=';
@@ -7446,7 +7547,12 @@ function applyInPlaceArrayPushOrUnshift(leafRec, all) {
 
 function hasTrackedStaticPayloadInRec(rec) {
   if (!rec || isRecEmpty(rec)) return false;
-  if ((rec.strings && rec.strings.length > 0) || (rec.nums && rec.nums.length > 0) || (rec.flags && rec.flags.has(OBJ_FLAG.BYTE_ARRAY))) {
+  if (
+    (rec.constVals && rec.constVals.size > 0) ||
+    (rec.prefixVals && rec.prefixVals.size > 0) ||
+    (rec.numVals && rec.numVals.size > 0) ||
+    (rec.flags && (rec.flags.has(OBJ_FLAG.BYTE_ARRAY) || rec.flags.has(OBJ_FLAG.FOLD_OVERFLOW)))
+  ) {
     return true;
   }
   if (rec.arrOverflow && hasTrackedStaticPayloadInRec(rec.arrOverflow)) return true;
@@ -7480,7 +7586,54 @@ function poisonMutatedContainerRec(leafRec, requireStaticPayloadForOverflow = fa
   return true;
 }
 
-function applyInPlaceArrayOpToRec(leafRec, props, safeArgs, state) {
+function applyIdempotentArrayPush(leafRec, argRecs, pathInfo, state, callNode) {
+  const siteMap = getFixedPointSiteMap(state, callNode);
+  if (!siteMap) {
+    return applyInPlaceArrayPushOrUnshift(leafRec, leafRec.arrItems.concat(argRecs.map((r) => cloneRec(r))));
+  }
+  const key = makeContainerSiteKey(pathInfo);
+  let baseIdx = siteMap.get(key);
+  if (baseIdx === undefined) {
+    baseIdx = leafRec.arrItems.length;
+    siteMap.set(key, baseIdx);
+  }
+  return mergeRecsAtBaseIndex(leafRec, argRecs, baseIdx);
+}
+
+function applyIdempotentArrayUnshift(leafRec, argRecs, pathInfo, state, callNode) {
+  const siteMap = getFixedPointSiteMap(state, callNode);
+  if (!siteMap) {
+    return applyInPlaceArrayPushOrUnshift(leafRec, argRecs.map((r) => cloneRec(r)).concat(leafRec.arrItems));
+  }
+  const key = makeContainerSiteKey(pathInfo);
+  if (!siteMap.has(key)) {
+    siteMap.set(key, true);
+    return applyInPlaceArrayPushOrUnshift(leafRec, argRecs.map((r) => cloneRec(r)).concat(leafRec.arrItems));
+  }
+  return mergeRecsAtBaseIndex(leafRec, argRecs, 0);
+}
+
+function applyIdempotentArraySplice(leafRec, argRecs, pathInfo, state, callNode) {
+  const siteMap = getFixedPointSiteMap(state, callNode);
+  if (!siteMap) {
+    leafRec.arrItems = mergeArrayCandidatesToRecs(evalArraySpliceCopies(leafRec.arrItems, argRecs, state));
+    return true;
+  }
+  const key = makeContainerSiteKey(pathInfo);
+  if (!siteMap.has(key)) {
+    siteMap.set(key, resolveSpliceStartIndices(leafRec.arrItems.length, argRecs));
+    leafRec.arrItems = mergeArrayCandidatesToRecs(evalArraySpliceCopies(leafRec.arrItems, argRecs, state));
+    return true;
+  }
+  const inserted = argRecs.slice(2);
+  if (inserted.length === 0) return true;
+  for (const startIdx of siteMap.get(key)) {
+    mergeRecsAtBaseIndex(leafRec, inserted, startIdx);
+  }
+  return true;
+}
+
+function applyInPlaceArrayOpToRec(leafRec, props, safeArgs, state, pathInfo = null, callNode = null) {
   if (leafRec.flags.has(OBJ_FLAG.BYTE_ARRAY)) {
     return poisonMutatedContainerRec(leafRec, false);
   }
@@ -7493,7 +7646,7 @@ function applyInPlaceArrayOpToRec(leafRec, props, safeArgs, state) {
   if (props.includes('reverse') && leafRec.arrItems.length > 0) {
     const reversed = leafRec.arrItems.toReversed().map((r) => cloneRec(r));
     if (leafRec.arrOverflow && !isRecEmpty(leafRec.arrOverflow)) {
-      reversed.unshift(cloneRec(leafRec.arrOverflow));
+      mergeRecInto(reversed[0], leafRec.arrOverflow, 0);
     }
     leafRec.arrItems = reversed.slice(0, MAX_ARR_ITEMS);
     return true;
@@ -7507,14 +7660,13 @@ function applyInPlaceArrayOpToRec(leafRec, props, safeArgs, state) {
   }
   const argRecs = expandCallArgRecsBestEffort(safeArgs, state, 1);
   if (props.includes('push') && argRecs.length > 0) {
-    return applyInPlaceArrayPushOrUnshift(leafRec, leafRec.arrItems.concat(argRecs.map((r) => cloneRec(r))));
+    return applyIdempotentArrayPush(leafRec, argRecs, pathInfo, state, callNode);
   }
   if (props.includes('unshift') && argRecs.length > 0) {
-    return applyInPlaceArrayPushOrUnshift(leafRec, argRecs.map((r) => cloneRec(r)).concat(leafRec.arrItems));
+    return applyIdempotentArrayUnshift(leafRec, argRecs, pathInfo, state, callNode);
   }
   if (props.includes('splice')) {
-    leafRec.arrItems = mergeArrayCandidatesToRecs(evalArraySpliceCopies(leafRec.arrItems, argRecs, state));
-    return true;
+    return applyIdempotentArraySplice(leafRec, argRecs, pathInfo, state, callNode);
   }
   if (props.includes('fill') && argRecs.length > 0 && leafRec.arrItems.length > 0) {
     return poisonMutatedContainerRec(leafRec);
@@ -7522,14 +7674,14 @@ function applyInPlaceArrayOpToRec(leafRec, props, safeArgs, state) {
   return false;
 }
 
-function getInPlaceArrayMutation(callee, props, safeArgs, state) {
+function getInPlaceArrayMutation(callee, props, safeArgs, state, callNode = null) {
   if (!props.some((p) => IN_PLACE_ARR_MUTATION_METHODS.has(p))) return null;
   const pathInfo = extractContainerAccessPath(callee.object, state);
   if (!pathInfo) return null;
   const prevRoot = resolveContainerRootRec(pathInfo, state);
   const nextRoot = prevRoot ? cloneRec(prevRoot) : createEmptyRec();
   const mutated = mutateAtContainerPath(nextRoot, pathInfo.segments, 0, (leafRec) =>
-    applyInPlaceArrayOpToRec(leafRec, props, safeArgs, state)
+    applyInPlaceArrayOpToRec(leafRec, props, safeArgs, state, pathInfo, callNode)
   );
   return mutated ? finalizeContainerMutation(pathInfo, nextRoot, state) : null;
 }
@@ -7623,14 +7775,24 @@ function collectSetMutationValues(steps, state) {
   return values;
 }
 
-function applySetValuesToTarget(baseObj, values, state) {
+function applySetValuesToTarget(baseObj, values, state, callNode = null) {
   const pathInfo = extractContainerAccessPath(baseObj, state);
   if (!pathInfo) return null;
   const prevRoot = resolveContainerRootRec(pathInfo, state);
   if (!prevRoot) return null;
   const nextRoot = cloneRec(prevRoot);
+  const siteMap = getFixedPointSiteMap(state, callNode);
   const mutated = mutateAtContainerPath(nextRoot, pathInfo.segments, 0, (leafRec) => {
     if (!leafRec.flags.has(OBJ_FLAG.SET_INSTANCE)) return false;
+    if (siteMap) {
+      const key = makeContainerSiteKey(pathInfo);
+      let baseIdx = siteMap.get(key);
+      if (baseIdx === undefined) {
+        baseIdx = leafRec.arrItems.length;
+        siteMap.set(key, baseIdx);
+      }
+      return mergeRecsAtBaseIndex(leafRec, values, baseIdx);
+    }
     for (const valRec of values) {
       if (leafRec.arrItems.length < MAX_ARR_ITEMS) leafRec.arrItems.push(valRec);
       else mergeIntoOverflowSlot(leafRec, 'arrOverflow', valRec, 0);
@@ -7640,13 +7802,13 @@ function applySetValuesToTarget(baseObj, values, state) {
   return mutated ? finalizeContainerMutation(pathInfo, nextRoot, state) : null;
 }
 
-function getInPlaceSetMutation(callee, props, safeArgs, state, isRecursiveWalk = false) {
+function getInPlaceSetMutation(callee, props, safeArgs, state, isRecursiveWalk = false, callNode = null) {
   if (!props.includes('add') || safeArgs.length < 1) return null;
   const { baseObj, steps } = unwrapChainedContainerCalls(callee, 'add', safeArgs, state);
   const activeSteps = isRecursiveWalk ? [{ args: safeArgs }] : steps;
   const values = collectSetMutationValues(activeSteps, state);
   if (values.length === 0) return null;
-  return applySetValuesToTarget(baseObj, values, state);
+  return applySetValuesToTarget(baseObj, values, state, callNode);
 }
 
 function detectProtoContainerMethod(fnNode, state) {
@@ -7680,7 +7842,7 @@ function resolveProtoMetaArgNodes(isReflect, isApply, safeArgs, state) {
   return safeArgs.slice(1);
 }
 
-function getProtoMetaContainerMutation(callee, props, safeArgs, state) {
+function getProtoMetaContainerMutation(callee, props, safeArgs, state, callNode = null) {
   const isCall = props.includes('call');
   const isApply = props.includes('apply');
   if (!isCall && !isApply) return null;
@@ -7696,7 +7858,7 @@ function getProtoMetaContainerMutation(callee, props, safeArgs, state) {
     return entries.length > 0 ? applyMapEntriesToTarget(targetNode, entries, state) : null;
   }
   const values = collectSetMutationValues([{ args: argNodes }], state);
-  return values.length > 0 ? applySetValuesToTarget(targetNode, values, state) : null;
+  return values.length > 0 ? applySetValuesToTarget(targetNode, values, state, callNode) : null;
 }
 
 function extractDescriptorPropValueFromRec(descRec, targetRec, state) {
@@ -7856,13 +8018,13 @@ function getInPlaceContainerMutation(callNode, state, { isRecursiveWalk = false 
   const props = extractMemberPropertyCandidates(callee, state);
   const legacyGetterMut = getInPlaceLegacyGetterMutation(callee, props, safeArgs, state);
   if (legacyGetterMut) return legacyGetterMut;
-  const protoMut = getProtoMetaContainerMutation(callee, props, safeArgs, state);
+  const protoMut = getProtoMetaContainerMutation(callee, props, safeArgs, state, callNode);
   if (protoMut) return protoMut;
   const mapMut = getInPlaceMapMutation(callee, props, safeArgs, state);
   if (mapMut) return mapMut;
-  const setMut = getInPlaceSetMutation(callee, props, safeArgs, state, isRecursiveWalk);
+  const setMut = getInPlaceSetMutation(callee, props, safeArgs, state, isRecursiveWalk, callNode);
   if (setMut) return setMut;
-  return getInPlaceArrayMutation(callee, props, safeArgs, state);
+  return getInPlaceArrayMutation(callee, props, safeArgs, state, callNode);
 }
 
 function collectForOfCharRecs(strs) {
@@ -8925,18 +9087,31 @@ function isAstConditionalChild(node, key) {
   }
 }
 
+let nextAstScopeInfoId = 1;
+
 function createAstScopeInfo(node, parent, kind) {
   return {
+    id: nextAstScopeInfoId++,
     node,
     parent,
     kind,
     declared: new Set(),
     bindings: new Map(),
+    closureMutated: new Set(),
     loopAssigned: new Map(),
     loopAssignedOwners: new Map(),
     paramArgs: new Map(),
     fnNodesByName: new Map(),
   };
+}
+
+function crossesFunctionBoundary(curScope, ownerScope) {
+  let s = curScope;
+  while (s && s !== ownerScope) {
+    if (s.kind === SCOPE_KIND.FUNCTION || s.kind === SCOPE_KIND.DEFERRED) return true;
+    s = s.parent;
+  }
+  return false;
 }
 
 function findOwnerScopeInfo(curScope, name, programScope) {
@@ -8997,6 +9172,7 @@ class AstScopeSummaryBuilder {
     this.mutatedLoops = new Set();
     this.mutatedFnScopes = new Set();
     this.catchStack = [];
+    this.fixedPointSiteState = new WeakMap();
   }
 
   registerFnName(scope, name, fnNode) {
@@ -9135,6 +9311,9 @@ class AstScopeSummaryBuilder {
   recordBinding(curScope, name, rec, passState, loopStack) {
     if (name) {
       const owner = findOwnerScopeInfo(curScope, name, this.programScope);
+      if (owner && owner !== curScope && crossesFunctionBoundary(curScope, owner)) {
+        owner.closureMutated.add(name);
+      }
       if (mergeRecIntoMap(owner.bindings, name, rec)) this.roundMutated = true;
       applyBindingRec(name, rec, passState, true);
       for (const loopInfo of loopStack) {
@@ -9515,6 +9694,7 @@ class AstScopeSummaryBuilder {
     if (ownScope) passStack.push(this.enterPassScope(ownScope, passState));
     else if (node === this.ast) {
       passState.evalScopeInfo = this.programScope;
+      passState.fixedPointSiteState = this.fixedPointSiteState;
       this.seedProgramBindings(passState);
     }
     const pushedLoop = Boolean(ownScope && AST_LOOP_TYPES.has(node.type));
@@ -9565,6 +9745,7 @@ class AstScopeSummaryBuilder {
       applyAstPatternBindings(node.left, node.right, passState, assignEmit, {
         operator: node.operator,
         inLoop: loopStack.length > 0,
+        assignNode: node,
       });
       this.propagateSetterAssignment(node, passState);
       return true;
@@ -9716,7 +9897,7 @@ const NODE_SINK_CHECKERS = freezeNullProto({
 });
 
 const MAX_BUNDLE_FP_ROUNDS = 6;
-const MAX_BUNDLE_AST_NODES = 250000;
+const MAX_BUNDLE_AST_NODES = 1000000;
 const MAX_JSON_MODULE_DEPTH = 64;
 const DEFAULT_DESKTOP_WRAPPER_PARAMS = Object.freeze(['module', 'exports', 'require']);
 const BUNDLE_SHEBANG_PREFIX_RE = /^#![^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029])?/;
@@ -10078,8 +10259,14 @@ class AstSinkAnalyzer {
 
   applyPostVisitBindings(node) {
     if (node.type === 'VariableDeclarator' && node.id && node.init) {
+      const curEvalScope = this.state.evalScopeInfo || this.programScope;
       applyAstPatternBindings(node.id, node.init, this.state, (name, rec, forcePreserve) => {
-        applyBindingRec(name, rec, this.state, forcePreserve || this.branchDepth > 0);
+        const owner = curEvalScope ? findOwnerScopeInfo(curEvalScope, name, this.programScope) : null;
+        const isClosureMutated = Boolean(owner && owner.closureMutated && owner.closureMutated.has(name));
+        applyBindingRec(name, rec, this.state, forcePreserve || this.branchDepth > 0 || isClosureMutated);
+        if (isClosureMutated && owner.bindings.has(name)) {
+          applyBindingRec(name, owner.bindings.get(name), this.state, true);
+        }
       });
     } else if (node.type === 'AssignmentExpression' && node.left && TRACKED_ASSIGN_OPS.has(node.operator)) {
       this.applyPostVisitAssign(node);
