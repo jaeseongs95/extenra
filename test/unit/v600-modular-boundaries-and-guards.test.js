@@ -3682,6 +3682,9 @@ test('TC-V600-41: js-sink-analyzer blocks string-replace callback $ literal/stat
     ['proto-reflect-getter', "const k = globalThis.unk; Object.getOwnPropertyDescriptor(Reflect.get(async()=>{}, '__proto__'), k);"],
     ['regex-union-replace', "const re = Math.random() > 2 ? /NOMATCH/ : /(a+)+$/; const k = ({ 'eval': 'eval', 'aaa': 'safe' })['aaa'.replace(re, 'eval')]; globalThis[k]('1');"],
     ['regex-union-split', "const re = Math.random() > 2 ? /NOMATCH/ : /(a+)+$/; const parts = 'aaa'.split(re); const k = ({ '': 'eval', 'aaa': 'safe' })[parts[0]]; globalThis[k]('1');"],
+    ['regex-union-split-call', "const re = Math.random() > 2 ? /NOMATCH/ : /(a+)+$/; const parts = String.prototype.split.call('aaa', re); const k = ({ '': 'eval', 'aaa': 'safe' })[parts[0]]; globalThis[k]('1');"],
+    ['regex-invalid-split', "const re = new RegExp('['); const parts = 'aaa'.split(re); const k = ({ 'aaa': 'eval' })[parts[0]]; globalThis[k]('1');"],
+    ['regex-invalid-exec', "const re = new RegExp('['); const m = re.exec('aaa'); const k = ({ 'aaa': 'eval', 'none': 'safe' })[m ? m[0] : 'none']; globalThis[k]('1');"],
     ['regex-union-match', "const re = Math.random() > 2 ? /NOMATCH/ : /(a+)+$/; const m = 'aaa'.match(re); const k = ({ 'aaa': 'eval', 'none': 'safe' })[m ? m[0] : 'none']; globalThis[k]('1');"],
     ['regex-union-exec', "const re = Math.random() > 2 ? /NOMATCH/ : /(a+)+$/; const m = re.exec('aaa'); const k = ({ 'aaa': 'eval', 'none': 'safe' })[m ? m[0] : 'none']; globalThis[k]('1');"],
   ];
@@ -3863,23 +3866,29 @@ test('TC-V600-43: async Main runtime paths execute with zero fs.*Sync hits, stor
     return Buffer.concat([header, contentBuf, Buffer.alloc(pad, 0)]);
   };
 
-  const makeAddonTarGz = (pluginId, version) => {
+  const makeAddonTarGz = (pluginId, version, { withMainHook = false } = {}) => {
     const manifest = {
       schemaVersion: 4,
       pluginId,
       displayName: 'Zero Sync Addon',
       version,
-      trustLevel: 'restricted',
-      capabilities: ['renderer'],
-      entry: { rendererBundle: { format: 'cjs', rootDir: 'dist', entryFile: 'index.js' } },
+      trustLevel: withMainHook ? 'trusted' : 'restricted',
+      capabilities: withMainHook ? ['renderer', 'mainHook'] : ['renderer'],
+      entry: {
+        rendererBundle: { format: 'cjs', rootDir: 'dist', entryFile: 'index.js' },
+        ...(withMainHook ? { mainHookScript: 'main/hook.js' } : {}),
+      },
       update: { github: 'trusted-owner/zerosync-repo' },
     };
-    const tar = Buffer.concat([
+    const entries = [
       makeTarEntry('pkg/addon-manifest.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8')),
       makeTarEntry('pkg/dist/index.js', Buffer.from('module.exports = { activate() {} };\n', 'utf8')),
-      Buffer.alloc(1024, 0),
-    ]);
-    return zlib.gzipSync(tar);
+    ];
+    if (withMainHook) {
+      entries.push(makeTarEntry('pkg/main/hook.js', Buffer.from('module.exports = { onLoad() {} };\n', 'utf8')));
+    }
+    entries.push(Buffer.alloc(1024, 0));
+    return zlib.gzipSync(Buffer.concat(entries));
   };
 
   const runWithZeroSyncSpy = async (label, fn) => {
@@ -3910,12 +3919,16 @@ test('TC-V600-43: async Main runtime paths execute with zero fs.*Sync hits, stor
     fs.mkdirSync(addonsDir, { recursive: true });
     fs.mkdirSync(pluginsRootDir, { recursive: true });
     fs.mkdirSync(hostDataDir, { recursive: true });
+    // Corrupt JSON file in addonsDir must be skipped cleanly by readManifestsInDirAsync
+    fs.writeFileSync(path.join(addonsDir, 'corrupt-entry.json'), '{broken', 'utf8');
 
     const policy = { ...createDefaultTrustedSourcesPolicy(), trustedOwners: ['trusted-owner'] };
     const tgz1 = makeAddonTarGz('zerosync-addon', '1.0.0');
     const sha1 = crypto.createHash('sha256').update(tgz1).digest('hex');
     const tgz2 = makeAddonTarGz('zerosync-addon', '1.1.0');
     const sha2 = crypto.createHash('sha256').update(tgz2).digest('hex');
+    const tgzMain = makeAddonTarGz('zerosync-main-addon', '1.0.0', { withMainHook: true });
+    const shaMain = crypto.createHash('sha256').update(tgzMain).digest('hex');
     let activeTgz = tgz1;
     let activeSha = sha1;
     let activeTag = 'v1.0.0';
@@ -3955,6 +3968,22 @@ test('TC-V600-43: async Main runtime paths execute with zero fs.*Sync hits, stor
     );
     assert.equal(instRes.ok, true);
 
+    activeTgz = tgzMain;
+    activeSha = shaMain;
+    activeTag = 'v1.0.1';
+    const instMainRes = await runWithZeroSyncSpy('installAddonFromGitHub(mainHook)', () =>
+      installAddonFromGitHub({
+        repoUrl: 'trusted-owner/zerosync-repo',
+        addonsDir,
+        pluginsRootDir,
+        profile: ANTIGRAVITY_HOST_PROFILE,
+        trustedSourcesPolicy: policy,
+        fetchJson,
+        fetchBuffer,
+      })
+    );
+    assert.equal(instMainRes.ok, true);
+
     const um = createUpdateManager({
       hostDataDir,
       addonsDir,
@@ -3972,10 +4001,19 @@ test('TC-V600-43: async Main runtime paths execute with zero fs.*Sync hits, stor
     assert.equal(checkRes.ok, true);
     const applyRes = await runWithZeroSyncSpy('applyPluginUpdate', () => um.applyPluginUpdate('zerosync-addon'));
     assert.equal(applyRes.ok, true);
+    const badStatusRes = await um.getPluginSelfUpdateStatusAsync('../bad');
+    assert.equal(badStatusRes.ok, false);
+    const badRecRes = await um.recordPluginSourceAsync('../bad', {});
+    assert.equal(badRecRes.ok, false);
+    const badApplyRes = await um.applyPluginUpdate('../bad');
+    assert.equal(badApplyRes.ok, false);
     await um.dispose();
+    const disposedApplyRes = await um.applyPluginUpdate('zerosync-addon');
+    assert.equal(disposedApplyRes.ok, false);
+    assert.equal(disposedApplyRes.reason, 'ERR_UPDATE_MANAGER_DISPOSED');
 
     const alloc = createLoopbackPortAllocator({ hostDataDir, pluginsRootDir });
-    const binding = { pluginId: 'zerosync-addon', allowLoopback: true, localLoopback: ['api'] };
+    const binding = { pluginId: 'zerosync-addon', allowLoopback: true, localLoopback: ['api', 'ws'] };
     const allocRes = await runWithZeroSyncSpy('allocateForPlugin', () => alloc.allocateForPlugin(binding, 'api'));
     assert.equal(allocRes.ok, true);
     const relRes = await runWithZeroSyncSpy('releaseForPlugin', () => alloc.releaseForPlugin(binding, 'api'));
@@ -3984,7 +4022,13 @@ test('TC-V600-43: async Main runtime paths execute with zero fs.*Sync hits, stor
       alloc.reconcileActiveAddons([], { approved: {} }, { strictTrustPolicy: false })
     );
     assert.equal(recRes.ok, true);
+    // Re-allocate a distinct target before dispose so clearPersistedStateSync removes live port-leases/<id>.json on disk
+    const allocBeforeDispose = await alloc.allocateForPlugin(binding, 'ws');
+    assert.equal(allocBeforeDispose.ok, true);
+    const liveLeaseFile = path.join(hostDataDir, 'port-leases', 'zerosync-addon.json');
+    assert.equal(fs.existsSync(liveLeaseFile), true);
     await alloc.dispose();
+    assert.equal(fs.existsSync(liveLeaseFile), false);
 
     const admin = createHostAdminService({
       addonsDir,
