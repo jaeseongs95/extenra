@@ -35,7 +35,26 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
+      - name: Configure npm Nexus mirror
+        shell: bash
+        env:
+          NEXUS_MIRROR_URL: ${{ secrets.NEXUS_MIRROR_URL }}
+          NEXUS_NPM_TOKEN: ${{ secrets.NEXUS_NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NEXUS_MIRROR_URL:-}" ] || [ -z "${NEXUS_NPM_TOKEN:-}" ]; then
+            echo "Nexus npm mirror secrets not configured; using default npm registry."
+            exit 0
+          fi
+          base="${NEXUS_MIRROR_URL%/}"
+          host="${base#https://}"
+          host="${host#http://}"
+          umask 077
+          printf 'registry=%s/repository/npm-group/\n//%s/repository/npm-group/:_authToken=${NEXUS_NPM_TOKEN}\n' "$base" "$host" > "$HOME/.npmrc"
+
       - name: Install dependencies
+        env:
+          NEXUS_NPM_TOKEN: ${{ secrets.NEXUS_NPM_TOKEN }}
         run: npm ci
 
       - name: Pre-download Electron binary

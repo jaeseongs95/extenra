@@ -8,11 +8,11 @@ Vendor-independent, API-first addon host framework for native Electron desktop a
 [![Latest Release](https://img.shields.io/github/v/release/jaeseongs95/extenra)](https://github.com/jaeseongs95/extenra/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Extenra lets a single `AddonManifest.v3` plugin run safely inside a content-addressed staged runtime on Desktop and as isolated userscripts or MV3 extensions across desktop and mobile browsers—surviving native app updates without breaking host bundles.
+Extenra lets a single modular `AddonManifest.v4` plugin run safely inside a content-addressed staged runtime on Desktop and as isolated userscripts or MV3 extensions across desktop and mobile browsers—surviving native app updates without breaking host bundles.
 
 ```mermaid
 flowchart LR
-  Plugin["AddonManifest.v3 Plugin"] --> Desktop["Desktop Staged Runtime (World 998)"]
+  Plugin["AddonManifest.v4 Modular Plugin"] --> Desktop["Desktop Staged Runtime (World 998)"]
   Plugin --> Remote["Remote Web Host (Userscript / MV3)"]
   Desktop --> Kernel["Shared Renderer Kernel & AddonContextV3"]
   Remote --> Kernel
@@ -22,11 +22,11 @@ flowchart LR
 ## Features
 
 - **Update-Surviving Desktop Runtime**: Stages a zero-dependency runtime under content-addressed `runtime/<buildSha8>/` directories with a thin loader shim (`< 4 KB`), exact-size ASAR bootstrap patching, and automatic `--reconcile` recovery after host app updates.
-- **Universal Cross-Device Remote Web Host**: Delivers addons via public HTTPS `@require` modular userscripts, portable single-file userscripts, LAN QR transfers (`--serve-remote`), and isolated MV3 extensions (`world: "ISOLATED"`), with slotted closed-Shadow-DOM multi-sandbox drawer coexistence.
-- **API-First 3-Tier UI (`AddonManifest.v3`)**: Exposes declarative status bar/panel/toolbar slots (Tier 1), host-rendered declarative modals and settings forms (Tier 2), and guarded Shadow DOM surfaces (Tier 3) exclusively on the unified `AddonManifest.v3` contract.
-- **Defense-in-Depth Trust Boundaries**: Combines explicit `trusted` / `restricted` tiers, default-deny SHA-256 trust pinning, isolated renderer worlds (`World 998`), closed Shadow DOM isolation, and dual-key SSRF-hardened `net.fetch`.
-- **Optional Remote Host Bridge**: Pairs Remote Web clients with your local Desktop Native Host over a self-hosted HTTPS endpoint using a 256-bit CSPRNG bearer token so `settingsBridge`, `configBridge`, and approved loopback calls work seamlessly across devices.
-- **First-Class Plugin SDK (`@extenra/sdk`)**: Includes `ag-addon` (`extenra-addon`) CLI scaffolding (`init`, `check`, `pack`, `dev`) and a zero-Electron unit test harness.
+- **Universal Cross-Device Remote Web Host**: Delivers modular addons via public HTTPS `@require` userscripts, portable single-file userscripts, LAN QR transfers (`--serve-remote`), and isolated MV3 extensions (`world: "ISOLATED"`), with slotted closed-Shadow-DOM multi-sandbox drawer coexistence.
+- **API-First 3-Tier UI (`AddonManifest.v4` + `AddonContextV3`)**: Organizes renderer plugins as verified multi-file CommonJS/JSON directories (`entry.rendererBundle`) with deterministic `rendererBundleSha256` Merkle integrity, declarative status bar/panel/toolbar slots (Tier 1), host-rendered declarative modals and settings forms (Tier 2), and guarded Shadow DOM surfaces (Tier 3).
+- **Defense-in-Depth Trust Boundaries**: Combines explicit `trusted` / `restricted` tiers, default-deny `rendererBundleSha256` trust pinning, isolated renderer worlds (`World 998`), closed Shadow DOM isolation, and dual-key SSRF-hardened `net.fetch`.
+- **Optional Remote Host Bridge**: Pairs Remote Web clients with your local Desktop Native Host over a self-hosted HTTPS endpoint using a 256-bit CSPRNG bearer token so `settingsBridge`, `configBridge`, and approved loopback calls work across devices.
+- **First-Class Plugin SDK (`@extenra/sdk`)**: Includes `ag-addon` (`extenra-addon`) CLI scaffolding (`init`, `check`, `build`, `pack`, `dev`), an optional zero-dependency `--from-esm` static ESM-to-CJS transpiler, cross-module static safety analysis, and a zero-Electron `mountPluginDir()` unit test harness.
 
 ## Prerequisites
 
@@ -59,7 +59,7 @@ Expected output from `--doctor` (abbreviated):
 {
   "ok": true,
   "healthy": true,
-  "installedBuildSha8": "3f3f7ec5"
+  "installedBuildSha8": "540b7657"
 }
 ```
 
@@ -75,7 +75,7 @@ For subsequent Extenra upgrades without re-patching `app.asar`:
 node ./bin/addon-host.js --upgrade
 ```
 
-### 3. Scaffold and validate your first `AddonManifest.v3` plugin
+### 3. Scaffold and validate your first `AddonManifest.v4` plugin
 
 ```bash
 node ./packages/sdk/bin/ag-addon.js init ./my-first-addon my-first-addon
@@ -96,7 +96,7 @@ Extenra stores host state, trust approvals, and staged runtimes outside the host
 | --- | --- |
 | Host CLI flags (`--install`, `--upgrade`, `--reconcile`, `--doctor`, `trust ...`, `--build-remote`) | [CLI and Configuration Reference](docs/cli-reference.md) |
 | Host data files (`trust-policy.json`, `remote-bridge.json`, `addon-host-loader.js`) | [CLI and Configuration Reference](docs/cli-reference.md#host-data-files) |
-| Plugin manifest schema (`AddonManifest.v3`) & `AddonContextV3` APIs | [AddonManifest.v3 API Reference](docs/API_V3.md) |
+| Plugin manifest schema (`AddonManifest.v4`) & `AddonContextV3` APIs | [AddonManifest.v4 & API V3 Reference](docs/API_V3.md) |
 | Remote Web userscript & Remote Host Bridge setup | [Remote Web Delivery Guide](docs/REMOTE_WEB.md) |
 
 ## Security Model
@@ -115,12 +115,13 @@ Browse the full [Documentation Index](docs/guide.md) organized by task:
 
 | Document | Category | Description |
 | --- | --- | --- |
-| [Getting Started](docs/getting-started.md) | Tutorial | End-to-end walkthrough from host diagnostics to your first v3 plugin |
+| [Getting Started](docs/getting-started.md) | Tutorial | End-to-end walkthrough from host diagnostics to your first modular v4 plugin |
 | [Installation and Operations](docs/installation-and-operations.md) | How-to | Install, upgrade, update reconciliation, trust management, bridge pairing, and rollback |
 | [Remote Web Delivery Guide](docs/REMOTE_WEB.md) | How-to | Public HTTPS `@require` userscripts, MV3 extension, LAN QR transfer, and Remote Host Bridge |
 | [CLI and Configuration Reference](docs/cli-reference.md) | Reference | Authoritative flags, files, SDK CLI commands, and error codes |
-| [AddonManifest.v3 API Reference](docs/API_V3.md) | Reference | 3-Tier UI APIs, capability-gated namespaces, and `@extenra/sdk` harness |
+| [AddonManifest.v4 & API V3 Reference](docs/API_V3.md) | Reference | Modular bundle contract, 3-Tier UI APIs, capability-gated namespaces, and `@extenra/sdk` harness |
 | [Architecture Overview](docs/ARCHITECTURE.md) | Explanation | Hexagonal ports-and-adapters layout, staged runtime, and design trade-offs |
+| [ADR-0002: Modular Renderer Bundles](docs/architecture/decisions/0002-multi-file-modular-renderer-addons.md) | Decision | Architecture decision record for `v6.0.0` `AddonManifest.v4` multi-file renderer bundles |
 | [Security Model & Trust Boundaries](docs/security-model.md) | Explanation | Isolation layers, trust pinning, network egress controls, and safe deployment |
 | [Security Policy](SECURITY.md) | Policy | Supported versions and private vulnerability reporting |
 | [Release Notes Archive](docs/releases/README.md) | Reference | Versioned bilingual release history archived under `docs/releases/` |

@@ -4,7 +4,7 @@
 
 **Extenra** (`extenra`) delivers a **universal Remote Web Host** (`antigravity-remote-web`) built directly on top of the shared renderer kernel (`src/runtime/renderer/kernel.js`) and `HostBridgePort` contract.
 
-Its primary design goal is **1-click public HTTPS installation and multi-addon coexistence across every device and network (LTE/5G, work/travel devices, zero private IP or home PC required)**. Any compliant `AddonManifest.v3` renderer plugin can publish its own standalone HTTPS `@require` Userscript using `addon-host --build-addon-userscript`.
+Its primary design goal is **1-click public HTTPS installation and multi-addon coexistence across every device and network (LTE/5G, work/travel devices, zero private IP or home PC required)**. Any compliant `AddonManifest.v4` modular renderer plugin can publish its own standalone HTTPS `@require` Userscript using `addon-host --build-addon-userscript`.
 
 ## Delivery Matrix (Public HTTPS Primary)
 
@@ -51,19 +51,19 @@ To route `ctx.settingsBridge`, `ctx.configBridge`, and trusted `localLoopback` `
   - `trusted-types-guard.js`: Scoped TrustedTypes policy forbidding `default` / `dompurify` / `angular` and unconditionally rejecting HTML string sinks.
   - `dom-guard.js`: Zero-HTML-sink DOM helpers (`createElement`, `textContent`, Shadow DOM container factory).
   - `remote-host-bridge.js`: Concrete `HostBridgePort` with isolated storage selection: `GM_getValue`/`GM_setValue`/`GM_deleteValue` (sync) or `GM.getValue`/`GM.setValue`/`GM.deleteValue` (async + `hydrateSettings()`) in userscripts, `chrome.storage.local` in MV3 extensions, or ephemeral in-memory storage (never falling back to page-accessible `window.localStorage` for bridge bearer tokens or allowlists).
-  - `addon-collector.js`: Reuses `planAddonExecution`, `readVerifiedRendererScript`, and Default-Deny `trust-policy.json` SHA-256 verification while excluding desktop-only `configBridge` addons by default (`ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE`).
+  - `addon-collector.js`: Reuses `planAddonExecution`, `readVerifiedRendererBundle`, and Default-Deny `trust-policy.json` `rendererBundleSha256` verification while excluding desktop-only `configBridge` addons by default (`ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE`).
   - `remote-bootstrap.js`: Origin-gated browser bootstrap supporting both static packed addons and modular `@require` dynamic `registerAddon(descriptor)` addons, mounting a mobile-first closed Shadow DOM drawer (`44px` touch targets, `<= 640px` bottom sheet, `env(safe-area-inset-*)`, slotted multi-sandbox coexistence, clickable Settings Tabs & Quick Actions).
   - `qr-ascii.js` & `remote-lan-server.js`: Zero-dependency ISO/IEC 18004 QR code encoder and 128-bit random-token LAN HTTP transfer server (`--serve-remote`).
 
 ## Plugin Compatibility Rules
 
-1. **Zero-Edit Auto-Inclusion**: Existing `AddonManifest.v3` renderer addons targeting `compatibility.hostProfile: "antigravity-desktop"` (or omitting `hostProfile`) are automatically included when packing for Remote Web.
+1. **Zero-Edit Auto-Inclusion**: Existing `AddonManifest.v4` renderer addons targeting `compatibility.hostProfile: "antigravity-desktop"` (or omitting `hostProfile`) are automatically included when packing for Remote Web.
 2. **Desktop-Only `configBridge` Default Exclusion (`v2.7.0`)**:
    - Addons declaring `configBridge.scopes` (e.g. local `~/.gemini/config/mcp_config.json` managers) cannot access the local filesystem from a browser and are excluded by default (`ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE`).
    - Addons can opt in explicitly via `compatibility.hostProfiles: ["antigravity-remote-web"]` or CLI `--include-offline-config-bridge`.
 3. **Explicit Opt-Out**: Addons declaring `compatibility.excludeHostProfiles: ["antigravity-remote-web"]`, omitting `"antigravity-remote-web"` from explicit `compatibility.hostProfiles`, or disabled in `remote-preferences.json` are excluded.
 4. **Fail-Closed `mainHook` Handling**:
-   - Dual-capability addons (`["renderer", "mainHook"]`) safely skip `mainHook` and load only their verified `rendererScript`.
+   - Dual-capability addons (`["renderer", "mainHook"]`) safely skip `mainHook` and load only their verified `rendererBundle`.
    - `mainHook`-only addons are rejected fail-closed (`ERR_UNSUPPORTED_HOST_CAPABILITY`).
 5. **Trust Pinning**: Trusted addons (`trustLevel: "trusted"` or declaring `settingsBridge` / `configBridge` / `document-transform`) require matching SHA-256 approval in `trust-policy.json`.
 
@@ -104,7 +104,7 @@ Optional flags:
   if (!rt) return;
   rt.registerAddon({
     pluginMeta: {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'my-remote-addon',
       displayName: 'My Remote Addon',
       version: '1.0.0',
@@ -112,12 +112,22 @@ Optional flags:
       capabilities: ['renderer'],
       permissions: { ui: { settingsPages: true } },
     },
-    run(ctx) {
-      ctx.ui.registerSettingsPage({
-        id: 'settings',
-        title: 'My Addon Settings',
-        schema: { type: 'stack', children: [{ type: 'text', text: 'Configured via AddonContextV3.' }] },
-      });
+    entryKey: 'index.js',
+    registerModules: function (defineJs, defineJson) {
+      'use strict';
+      defineJs(
+        'index.js',
+        function (module, exports, require, GM, GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_deleteValue, GM_listValues, GM_addStyle, GM_info, GM_openInTab, GM_registerMenuCommand, GM_notification, GM_download, GM_cookie, unsafeWindow, __addonHostRemoteRuntime) {
+          'use strict';
+          module.exports = function activate(ctx) {
+            ctx.ui.registerSettingsPage({
+              id: 'settings',
+              title: 'My Addon Settings',
+              schema: { type: 'stack', children: [{ type: 'text', text: 'Configured via AddonContextV3.' }] },
+            });
+          };
+        }
+      );
     },
   });
   rt.bootRemoteWebHost();

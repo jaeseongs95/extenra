@@ -1,9 +1,9 @@
 'use strict';
 
 /**
- * Deterministic Standalone `@extenra/sdk` Dist Builder & Sync Verifier (v5.0.1).
+ * Deterministic Standalone `@extenra/sdk` Dist Builder & Sync Verifier (v6.0.0 — AddonManifest.v4 only).
  *
- * Syncs self-contained, zero-dependency CJS modules and the `AddonManifest.v3` schema into
+ * Syncs self-contained, zero-dependency CJS modules and the `AddonManifest.v4` schema into
  * `packages/sdk/dist/` so `@extenra/sdk` works cleanly when installed via `npm pack` / npm registry
  * without the parent monorepo `src/` tree or `node_modules/`:
  *   - `acorn.cjs`
@@ -13,7 +13,9 @@
  *   - `diagnostic-normalizer.cjs`
  *   - `port-allocation-policy.cjs`
  *   - `manifest-validator.cjs`
- *   - `schemas/addon-manifest.v3.schema.json`
+ *   - `renderer-bundle-snapshot.cjs`
+ *   - `plugin-module-emitter.cjs`
+ *   - `schemas/addon-manifest.v4.schema.json`
  */
 
 const fs = require('node:fs');
@@ -36,7 +38,7 @@ function writeFileLf(filePath, content) {
   fs.writeFileSync(filePath, toLf(content), 'utf8');
 }
 
-function buildSelfContainedCjsBundle(entryId, moduleDefs, banner) {
+function buildSelfContainedCjsBundle(entryId, moduleDefs, banner, { allowedNodeBuiltins = [] } = {}) {
   const entries = moduleDefs.map((def) => {
     if (def.json) {
       const parsed = JSON.parse(readLf(def.abs));
@@ -44,15 +46,23 @@ function buildSelfContainedCjsBundle(entryId, moduleDefs, banner) {
     }
     return `  ${JSON.stringify(def.id)}: function(module, exports, require) {\n${readLf(def.abs)}\n  }`;
   });
+  const builtinWhitelistLine =
+    allowedNodeBuiltins.length > 0
+      ? `  const __hostReq = require;\n  const __allowedBuiltins = new Set(${JSON.stringify(allowedNodeBuiltins)});\n`
+      : '';
+  const builtinBranchLine =
+    allowedNodeBuiltins.length > 0
+      ? `    if (__allowedBuiltins.has(id)) return __hostReq(id);\n`
+      : '';
   return `'use strict';
 // ${banner}
 (function() {
-  const __mods = {
+${builtinWhitelistLine}  const __mods = {
 ${entries.join(',\n')}
   };
   const __cache = Object.create(null);
   function __req(id) {
-    const key = id.endsWith('.js') || id.endsWith('.json') ? id : id + '.js';
+${builtinBranchLine}    const key = id.endsWith('.js') || id.endsWith('.json') ? id : id + '.js';
     if (__cache[key]) return __cache[key].exports;
     const fn = __mods[key];
     if (!fn) throw new Error('ERR_SDK_DIST_MISSING_MOD:' + key);
@@ -73,6 +83,8 @@ ${entries.join(',\n')}
  */
 function buildSdkDistFileMap() {
   const coreDir = path.join(REPO_ROOT, 'src', 'core');
+  const adaptersDir = path.join(REPO_ROOT, 'src', 'adapters');
+  const sharedDir = path.join(REPO_ROOT, 'src', 'runtime', 'shared');
   const schemasDir = path.join(REPO_ROOT, 'schemas');
 
   const domainEnumsBundle = buildSelfContainedCjsBundle(
@@ -113,7 +125,7 @@ function buildSdkDistFileMap() {
   const manifestValidatorBundle = buildSelfContainedCjsBundle(
     './manifest-validator.js',
     [
-      { id: '../../schemas/addon-manifest.v3.schema.json', abs: path.join(schemasDir, 'addon-manifest.v3.schema.json'), json: true },
+      { id: '../../schemas/addon-manifest.v4.schema.json', abs: path.join(schemasDir, 'addon-manifest.v4.schema.json'), json: true },
       { id: './domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
       { id: './json-schema-validator.js', abs: path.join(coreDir, 'json-schema-validator.js') },
       { id: './fs-port.js', abs: path.join(coreDir, 'fs-port.js') },
@@ -125,6 +137,29 @@ function buildSdkDistFileMap() {
       { id: './manifest-validator.js', abs: path.join(coreDir, 'manifest-validator.js') },
     ],
     'Auto-generated @extenra/sdk standalone manifest-validator bundle (zero external dependencies).'
+  );
+
+  const rendererBundleSnapshotBundle = buildSelfContainedCjsBundle(
+    './renderer-bundle-snapshot.js',
+    [
+      { id: '../core/domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
+      { id: '../../core/domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
+      { id: '../../adapters/fs-safety.js', abs: path.join(adaptersDir, 'fs-safety.js') },
+      { id: './safe-json.js', abs: path.join(sharedDir, 'safe-json.js') },
+      { id: './renderer-bundle-snapshot.js', abs: path.join(sharedDir, 'renderer-bundle-snapshot.js') },
+    ],
+    'Auto-generated @extenra/sdk standalone renderer-bundle-snapshot bundle (Node builtins only).',
+    { allowedNodeBuiltins: ['node:fs', 'node:path', 'node:crypto'] }
+  );
+
+  const pluginModuleEmitterBundle = buildSelfContainedCjsBundle(
+    './plugin-module-emitter.js',
+    [
+      { id: './safe-json.js', abs: path.join(sharedDir, 'safe-json.js') },
+      { id: './plugin-module-emitter.js', abs: path.join(sharedDir, 'plugin-module-emitter.js') },
+    ],
+    'Auto-generated @extenra/sdk standalone plugin-module-emitter bundle (Node node:vm builtin only).',
+    { allowedNodeBuiltins: ['node:vm'] }
   );
 
   const acornDistPath = require.resolve('acorn');
@@ -159,7 +194,9 @@ function buildSdkDistFileMap() {
     'diagnostic-normalizer.cjs': diagnosticNormalizerBundle,
     'port-allocation-policy.cjs': portPolicyBundle,
     'manifest-validator.cjs': manifestValidatorBundle,
-    'schemas/addon-manifest.v3.schema.json': readLf(path.join(schemasDir, 'addon-manifest.v3.schema.json')),
+    'renderer-bundle-snapshot.cjs': rendererBundleSnapshotBundle,
+    'plugin-module-emitter.cjs': pluginModuleEmitterBundle,
+    'schemas/addon-manifest.v4.schema.json': readLf(path.join(schemasDir, 'addon-manifest.v4.schema.json')),
   };
 }
 

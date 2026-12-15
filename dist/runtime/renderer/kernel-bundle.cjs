@@ -10,14 +10,14 @@
 'use strict';
 
 /**
- * Shared Extenra v5.0.1 runtime constants (zero external dependencies).
+ * Shared Extenra v6.0.0 runtime constants (zero external dependencies).
  * NOTE: preload-bridge.js is built as a single self-contained file by scripts/build-runtime.js
  * and inlines these IPC names so it has ZERO relative requires under `sandbox: true`.
  */
 
 const { LIFECYCLE_STATES, freezeEnum } = require('../../core/domain-enums');
 
-const HOST_VERSION = '5.0.1';
+const HOST_VERSION = '6.0.0';
 const ISOLATED_WORLD_ID = 998;
 const MAIN_INIT_SYMBOL = Symbol.for('antigravity.addonHost.v2.mainInitialized');
 const PRELOAD_SCRIPT_ID = 'antigravity-addon-host-v2-preload';
@@ -123,6 +123,20 @@ const TRUST_LEVELS = freezeEnum({
 const CAPABILITIES = freezeEnum({
   RENDERER: 'renderer',
   MAIN_HOOK: 'mainHook',
+});
+
+const RENDERER_ENTRY_MODES = freezeEnum({
+  NONE: 'none',
+  BUNDLE: 'bundle',
+});
+
+const RENDERER_BUNDLE_FORMATS = freezeEnum({
+  CJS: 'cjs',
+});
+
+const ADDON_DISABLE_REASONS = freezeEnum({
+  DISABLED_IN_CONFIG: 'DISABLED_IN_CONFIG',
+  SKIPPED_DISABLED: 'SKIPPED_DISABLED',
 });
 
 const HOST_SURFACES = freezeEnum({
@@ -501,6 +515,9 @@ module.exports = _ObjectFreeze({
   freezeEnum,
   TRUST_LEVELS,
   CAPABILITIES,
+  RENDERER_ENTRY_MODES,
+  RENDERER_BUNDLE_FORMATS,
+  ADDON_DISABLE_REASONS,
   HOST_SURFACES,
   ACCESS_MODES,
   SLOT_KINDS,
@@ -606,13 +623,16 @@ ERR_BRIDGE_NOT_CLAIMED_FOR_GENERATION
 ERR_BUILD_REMOTE_EXEC_FAILED
 ERR_BUILD_REMOTE_FAILED
 ERR_BUNDLE_DIR_LIMIT_EXCEEDED
+ERR_BUNDLE_DUPLICATE_MODULE
 ERR_BUNDLE_FILE_LIMIT_EXCEEDED
 ERR_BUNDLE_MODULE_NOT_FOUND
+ERR_BUNDLE_REGISTRY_SEALED
 ERR_BUNDLE_ROOT_NOT_FOUND
 ERR_BUNDLE_SIZE_LIMIT_EXCEEDED
 ERR_BUNDLE_SNAPSHOT_FAILED
 ERR_BUNDLE_SYMLINK_CYCLE
 ERR_BUNDLE_SYMLINK_ESCAPE
+ERR_BUNDLE_SYNTAX_INVALID
 ERR_BUNDLE_UNSAFE_PATH
 ERR_BUS_PAYLOAD_CIRCULAR
 ERR_BUS_PAYLOAD_DOM_NODE_FORBIDDEN
@@ -1007,6 +1027,7 @@ ERR_ORIG_MISSING_FOR_PATCHED_ASAR
 ERR_ORIG_NOT_PURE
 ERR_ORIG_VERSION_MISMATCH
 ERR_OVERLAY_NOT_SCHEMA_DRIVEN
+ERR_PACKED_ADDON_BUNDLE_INVALID
 ERR_PACKED_ADDON_RUN_FN_REQUIRED
 ERR_PATCHED_ASAR_UNEXPECTED_MODIFICATION
 ERR_PATH_ESCAPES_BASE_DIR
@@ -1168,6 +1189,9 @@ ERR_REMOTE_SETTINGS_SAVE_FAILED
 ERR_REMOTE_TOKEN_INVALID
 ERR_REMOTE_TRANSPORT_UNAVAILABLE
 ERR_REMOTE_USERSCRIPT_NOT_FOUND
+ERR_RENDERER_BUNDLE_CASE_COLLISION
+ERR_RENDERER_BUNDLE_ENTRY_ESCAPE
+ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN
 ERR_RENDERER_EXEC_TIMEOUT
 ERR_RENDERER_KERNEL_UNAVAILABLE
 ERR_RENDERER_SCRIPT_NOT_FILE
@@ -1200,6 +1224,7 @@ ERR_RUNTIME_INTEGRITY_MISMATCH
 ERR_RUNTIME_STAGE_FAILED
 ERR_SDK_ACORN_UNAVAILABLE
 ERR_SDK_DIST_MISSING_MOD
+ERR_SDK_ESM_UNSUPPORTED_SYNTAX
 ERR_SDK_INVALID_ADDON_DEFINITION
 ERR_SDK_INVALID_UI_NODE_TYPE
 ERR_SDK_MANIFEST_VALIDATOR_UNAVAILABLE
@@ -1341,6 +1366,7 @@ ERR_TRUST_POLICY_PATH_UNCONFIGURED
 ERR_TRUST_POLICY_PORT
 ERR_TRUST_POLICY_PORT_NOT_CONFIGURED
 ERR_TRUST_POLICY_READ_FAILED
+ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH
 ERR_TRUST_POLICY_RENDERER_SHA_MISMATCH
 ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE
 ERR_TRUST_POLICY_TOO_LARGE
@@ -7533,7 +7559,7 @@ const _Boolean = Boolean;
  *
  * - `mountSlot(pluginMeta, slotId, opts)`:
  *   - Enforces manifest slot ownership (`slotId` must be declared in `pluginMeta.uiSlots`).
- *   - Resolves `shadow` from normalized v3 manifest (`document-transform` ALWAYS `false`).
+ *   - Resolves `shadow` from normalized v4 manifest (`document-transform` ALWAYS `false`).
  *   - `shadow: true`: creates open `ShadowRoot` on host wrapper element and returns
  *     inner `<div class="addon-host-slot-root" data-addon-host-owner="...">` (`HTMLElement`),
  *     preserving `.style`/`.classList`/`.setAttribute()` while exposing `ShadowRoot` via `el.getRootNode()`.
@@ -10727,7 +10753,7 @@ function setStateField(state, fieldPath, nextVal) {
  *
  * @param {Record<string, unknown>} doc
  * @param {Record<string, unknown>} containerEl
- * @param {{ tree?: unknown, state?: Record<string, unknown>, onChange?: unknown | null, onAction?: unknown | null, themeAndI18n?: unknown | null }} [options]
+ * @param {{ tree?: unknown, state?: Record<string, unknown>, onChange?: unknown | null, onAction?: unknown | null, onError?: unknown | null, themeAndI18n?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
 function createSchemaUiController(doc, containerEl, {
@@ -10735,6 +10761,7 @@ function createSchemaUiController(doc, containerEl, {
   state = {},
   onChange = null,
   onAction = null,
+  onError = null,
   themeAndI18n = null,
 } = {}) {
   const validation = validateUiTree(tree);
@@ -10747,6 +10774,15 @@ function createSchemaUiController(doc, containerEl, {
   const elementsById = new _Map(); // nodeId -> { nodeType, wrapperEl, controlEl, labelEl }
   const refsByNode = new _WeakMap(); // nodeObj -> ref (supports state sync even without node.id)
 
+  function reportCallbackError(kind, err) {
+    if (typeof onError !== 'function') return;
+    try {
+      onError(err, kind);
+    } catch (_reportErr) {
+      // Never allow host diagnostic callback error to break schema UI controller.
+    }
+  }
+
   function emitChange(field, value) {
     if (field) {
       setStateField(currentState, field, value);
@@ -10754,7 +10790,9 @@ function createSchemaUiController(doc, containerEl, {
     if (typeof onChange === 'function') {
       try {
         onChange({ field, value, state: { ...currentState } });
-      } catch (_e) {}
+      } catch (err) {
+        reportCallbackError('onChange', err);
+      }
     }
     // Re-evaluate visibleWhen / disabledWhen across all mounted nodes in place
     syncVisibilityAndDisabled(currentTree);
@@ -10764,7 +10802,9 @@ function createSchemaUiController(doc, containerEl, {
     if (typeof onAction === 'function') {
       try {
         onAction({ actionId, payload, state: { ...currentState } });
-      } catch (_e) {}
+      } catch (err) {
+        reportCallbackError('onAction', err);
+      }
     }
   }
 
@@ -12010,13 +12050,13 @@ const FOCUSABLE_SELECTOR =
  *
  * @param {Record<string, unknown>} doc
  * @param {Record<string, unknown>} win
- * @param {{ themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], onPortalClaimChange?: unknown | null }} [options]
+ * @param {{ themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], onPortalClaimChange?: unknown | null, onError?: Function | null }} [options]
  * @returns {Record<string, unknown>}
  */
 function createToastAndDialogManager(
   doc,
   win,
-  { themeAndI18n = null, extraNoTranslateAttributes = [], onPortalClaimChange = null } = {}
+  { themeAndI18n = null, extraNoTranslateAttributes = [], onPortalClaimChange = null, onError = null } = {}
 ) {
   let toastHostEl = null;
   let toastShadowRoot = null;
@@ -12184,7 +12224,15 @@ function createToastAndDialogManager(
         if (ev && ev.isTrusted === false) return;
         try {
           spec.action.onClick();
-        } catch (_e) {}
+        } catch (err) {
+          if (typeof onError === 'function') {
+            try {
+              onError(pluginMeta.pluginId, `toast_action_failed: ${err && err.message ? err.message : _String(err)}`);
+            } catch (_reportErr) {
+              // Isolate diagnostic callback errors during toast click handling.
+            }
+          }
+        }
         dismiss();
       });
       actionsRow.appendChild(actBtn);
@@ -12690,7 +12738,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     if (!nameCheck.ok) {
       throw new _Error(`${nameCheck.reason}:${serviceName}`);
     }
-    // Unconditionally enforce manifest declaration of provided services (v5.0.0 v3-only)
+    // Unconditionally enforce manifest declaration of provided services (v6.0.0 v4-only)
     if (!declaredEntry) {
       throw new _Error(`ERR_SERVICE_NOT_DECLARED:${serviceName}`);
     }
@@ -13142,6 +13190,7 @@ const { sanitizeBusPayload } = require('../../core/service-bus-policy');
 const { STORAGE_PERSISTENCE_MODES } = require('../../core/domain-enums');
 const { safeJsonStringify } = require('../../core/primordial-json');
 const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen, shadowThenableOnResolvedValue } = require('./promise-safe');
+const { _String } = require('./primordials');
 
 const _ObjectFreeze = Object.freeze;
 const _ObjectCreate = Object.create;
@@ -13317,6 +13366,18 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
     return null;
   }
 
+  function safeFormatErrorText(err) {
+    if (err && typeof err === 'object') {
+      const msg = getOwn(err, 'message');
+      if (typeof msg === 'string' && msg) return msg;
+    }
+    try {
+      return _String(err);
+    } catch (_fmtErr) {
+      return '[unstringifiable_error]';
+    }
+  }
+
   function resolvePersistenceMode() {
     const hb = activeHostBridge();
     if (hb && typeof hb.writePluginStorage === 'function') {
@@ -13325,7 +13386,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
           const mode = hb.getStoragePersistenceMode();
           if (typeof mode === 'string' && mode) return mode;
         } catch (err) {
-          if (typeof onError === 'function') onError('storage', `persistence_mode_failed: ${err && err.message ? err.message : _String(err)}`);
+          if (typeof onError === 'function') onError('storage', `persistence_mode_failed: ${safeFormatErrorText(err)}`);
         }
       }
       return STORAGE_PERSISTENCE_MODES.HOST_FILE;
@@ -13347,7 +13408,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
           if (raw) populateMapFromObject(map, _JSONParse(raw));
         } catch (err) {
           if (typeof onError === 'function') {
-            onError(pluginId, `storage_hydrate_parse_failed: ${err && err.message ? err.message : _String(err)}`);
+            onError(pluginId, `storage_hydrate_parse_failed: ${safeFormatErrorText(err)}`);
           }
         }
       }
@@ -13383,7 +13444,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
       return true;
     } catch (err) {
       if (typeof onError === 'function') {
-        onError(pluginId, `storage_local_write_failed: ${err && err.message ? err.message : _String(err)}`);
+        onError(pluginId, `storage_local_write_failed: ${safeFormatErrorText(err)}`);
       }
       return false;
     }
@@ -13444,7 +13505,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         cbs[i](change);
       } catch (err) {
         if (typeof onError === 'function') {
-          onError(bucket.storageKey, `storage_listener_failed: ${err && err.message ? err.message : _String(err)}`);
+          onError(bucket.storageKey, `storage_listener_failed: ${safeFormatErrorText(err)}`);
         }
       }
     }
@@ -14635,7 +14696,7 @@ module.exports = {
  *   to `onClick` and enforces `ev.isTrusted !== false`.
  */
 
-const { HOST_SURFACES, THEME_MODES, SHADOW_MODES } = require('../../core/domain-enums');
+const { HOST_SURFACES, THEME_MODES, SHADOW_MODES, PLACEMENT_SIDES } = require('../../core/domain-enums');
 const { _Set, _SetAdd, _SetForEach, _StringStartsWith, _StringToLowerCase } = require('./primordials');
 
 const FALLBACK_BAR_CSS = `
@@ -15010,7 +15071,7 @@ function createStatusItemRegistry(
     record.icon = typeof rawIcon === 'string' ? rawIcon : '';
     record.tooltip = typeof rawTooltip === 'string' ? rawTooltip : '';
     record.badge = rawBadge !== undefined && rawBadge !== null ? _String(rawBadge) : '';
-    record.align = rawAlign === 'left' ? 'left' : 'right';
+    record.align = rawAlign === PLACEMENT_SIDES.LEFT ? PLACEMENT_SIDES.LEFT : PLACEMENT_SIDES.RIGHT;
     record.priority = rawPriority !== undefined && _NumberIsFinite(parsedPriority) ? parsedPriority : 100;
     record.onClick = typeof rawOnClick === 'function' ? rawOnClick : null;
     record.unsubLocale = null;
@@ -16918,7 +16979,7 @@ function detectLayoutMode(win) {
 }
 
 /**
- * Builds the frozen, permission-gated `AddonContextV3` object injected into an `AddonManifest.v3` renderer addon.
+ * Builds the frozen, permission-gated `AddonContextV3` object injected into an `AddonManifest.v4` renderer addon.
  *
  * @param {Record<string, unknown>} options
  * @returns {Readonly<Record<string, unknown>>}
@@ -16965,6 +17026,7 @@ function createAddonContextV3({
   emitSecretsChange,
   onUpdateStatusChange,
   openHostBridgeDialog,
+  onPluginError = null,
   assertActive,
   addDisposer,
   disposeSelf,
@@ -17287,6 +17349,10 @@ function createAddonContextV3({
         state: opts.state || {},
         onChange: opts.onChange || null,
         onAction: opts.onAction || null,
+        onError:
+          typeof onPluginError === 'function'
+            ? (err, kind) => onPluginError(`overlay_${kind || 'callback'}_failed: ${err && err.message ? err.message : _String(err)}`)
+            : null,
         themeAndI18n,
       });
     }
@@ -17486,7 +17552,7 @@ function createAddonContextV3({
     displayName,
     version: getOwn(pluginMeta, 'version') || '0.0.0',
     trustLevel: effectiveTrustLevel,
-    sourceSchemaVersion: getOwn(pluginMeta, 'sourceSchemaVersion') || 3,
+    sourceSchemaVersion: getOwn(pluginMeta, 'sourceSchemaVersion') || 4,
   });
 
   const getRemoteBridgeStateFn = () => {
@@ -18767,6 +18833,9 @@ const {
   TRUST_LEVELS,
   THEME_MODES,
   CAPABILITIES,
+  RENDERER_ENTRY_MODES,
+  ADDON_DISABLE_REASONS,
+  CORE_ERROR_CODES,
   DESKTOP_ADDON_STATUSES,
   SHADOW_MODES,
   SETTINGS_PAGE_KINDS,
@@ -19004,8 +19073,8 @@ const COPY_PAIRS = freezeNullDict({
   sectionAddons: ['Installed Native Host Addons', '네이티브 호스트 애드온 목록'],
   emptyTitle: ['No addons registered yet', '등록된 애드온이 없습니다'],
   emptyBody: [
-    'Register an AddonManifest.v3 plugin with the host CLI to manage it here.',
-    '호스트 CLI로 AddonManifest.v3 플러그인을 등록하면 이 화면에서 관리할 수 있습니다.',
+    'Register an AddonManifest.v4 plugin with the host CLI to manage it here.',
+    '호스트 CLI로 AddonManifest.v4 플러그인을 등록하면 이 화면에서 관리할 수 있습니다.',
   ],
   openSettings: ['Settings', '설정'],
   sectionPluginPages: ['Plugin Settings Pages', '플러그인 설정 페이지'],
@@ -20325,7 +20394,7 @@ function resolveActionErrorReason(reason, t) {
       return t.errGithubNotFound;
     case 'ERR_HOST_VERSION_TOO_OLD':
       return t.errHostVersionOld;
-    case 'ERR_SLOT_CONFLICT':
+    case CORE_ERROR_CODES.SLOT_CONFLICT:
       return t.errSlotConflict;
     case 'ERR_TRUST_SHA_CHANGED':
     case 'ERR_TRUST_RENDERER_SHA_REQUIRED':
@@ -20389,8 +20458,8 @@ function resolveRemoteReasonLabel(reason, t) {
       return t.remoteReasonDesktopOnly;
     case 'ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE':
       return t.remoteReasonConfigBridge;
-    case 'DISABLED_IN_CONFIG':
-    case 'SKIPPED_DISABLED':
+    case ADDON_DISABLE_REASONS.DISABLED_IN_CONFIG:
+    case ADDON_DISABLE_REASONS.SKIPPED_DISABLED:
       return t.remoteReasonDisabled;
     case 'ERR_TRUST_POLICY_NOT_APPROVED':
     case 'ERR_TRUST_HASH_MISMATCH':
@@ -20410,12 +20479,12 @@ function buildDesktopStatusBadge(addon, t, createBadgeFn, setAttrFn) {
   if (addon.desktopStatus === DESKTOP_ADDON_STATUSES.DISABLED) {
     const isConfigDisabled =
       !addon.desktopReason ||
-      addon.desktopReason === 'SKIPPED_DISABLED' ||
-      addon.desktopReason === 'DISABLED_IN_CONFIG';
+      addon.desktopReason === ADDON_DISABLE_REASONS.SKIPPED_DISABLED ||
+      addon.desktopReason === ADDON_DISABLE_REASONS.DISABLED_IN_CONFIG;
     const badge = createBadgeFn(isConfigDisabled ? t.statusDisabledConfig : t.statusDisabled, 'neutral', true);
     if (isConfigDisabled) {
       setAttrFn(badge, 'title', t.statusDisabledConfigHint);
-      setAttrFn(badge, 'data-ah-status-reason', addon.desktopReason || 'DISABLED_IN_CONFIG');
+      setAttrFn(badge, 'data-ah-status-reason', addon.desktopReason || ADDON_DISABLE_REASONS.DISABLED_IN_CONFIG);
     }
     return badge;
   }
@@ -21435,7 +21504,11 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (!disposed && isOpen) renderPanel();
     };
     const approveOpts = _ObjectCreate(null);
-    if (addon.liveRendererSha256) defineSafeDataProp(approveOpts, 'expectedRendererSha256', addon.liveRendererSha256);
+    if (addon.rendererMode === RENDERER_ENTRY_MODES.BUNDLE && addon.liveRendererBundleSha256) {
+      defineSafeDataProp(approveOpts, 'expectedRendererBundleSha256', addon.liveRendererBundleSha256);
+    } else if (!addon.rendererMode && addon.liveRendererBundleSha256) {
+      defineSafeDataProp(approveOpts, 'expectedRendererBundleSha256', addon.liveRendererBundleSha256);
+    }
     if (addon.liveMainHookBundleSha256) {
       defineSafeDataProp(approveOpts, 'expectedMainHookBundleSha256', addon.liveMainHookBundleSha256);
     }
@@ -22036,12 +22109,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const box = createEl('div', 'ah-trust-confirm');
     safeSetAttribute(box, 'data-ah-trust-confirm', addon.pluginId);
     const titleText =
-      addon.approvedRendererSha256 || addon.approvedMainHookBundleSha256
+      addon.approvedRendererBundleSha256 || addon.approvedMainHookBundleSha256
         ? t.trustConfirmTitleChanged
         : t.trustConfirmTitleNew;
     safeAppendChild(box, createEl('div', 'ah-trust-confirm-title', titleText));
-    if (addon.liveRendererSha256) {
-      safeAppendChild(box, createEl('div', 'ah-trust-sha', `${t.trustConfirmShaLabel}: ${addon.liveRendererSha256}`));
+    if (addon.liveRendererBundleSha256) {
+      safeAppendChild(box, createEl('div', 'ah-trust-sha', `${t.trustConfirmShaLabel}: ${addon.liveRendererBundleSha256}`));
     }
     if (addon.liveMainHookBundleSha256) {
       safeAppendChild(
@@ -23789,7 +23862,7 @@ module.exports = {
 'use strict';
 
 /**
- * Isolated World 998 Renderer Kernel (v5.0.0 — AddonManifest.v3 only).
+ * Isolated World 998 Renderer Kernel (v6.0.0 — AddonManifest.v4 only).
  *
  * - Claims `window.__addonHostBootstrap.claim(cfg.claimNonce)` ONCE per document generation.
  * - Composes modular `ignore-guard`, `style-manager`, `slot-manager`, `surface-geometry`,
@@ -23822,9 +23895,12 @@ const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/di
 const { safeJsonStringify } = require('../../core/primordial-json');
 const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
-const { captureSafeTimers,
+const {
+  captureSafeTimers,
   _NumberNaN,
   _Boolean,
+  _ArraySlice,
+  _StringSplit,
 } = require('./primordials');
 const {
   hardenReturnedPromise,
@@ -23848,7 +23924,6 @@ const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProper
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ArrayIsArray = Array.isArray;
-const _ArraySlice = Function.prototype.call.bind(Array.prototype.slice);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
@@ -23876,9 +23951,14 @@ const _NumberToString = Function.prototype.call.bind(Number.prototype.toString);
 const _StringPadStart = Function.prototype.call.bind(String.prototype.padStart);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
+const _StringLastIndexOf = Function.prototype.call.bind(String.prototype.lastIndexOf);
+const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
 const _ArrayJoin = Function.prototype.call.bind(Array.prototype.join);
+const _JSONParse = JSON.parse;
 const _MathRound = Math.round;
 const _GlobalCrypto = typeof globalThis !== 'undefined' && globalThis.crypto ? globalThis.crypto : null;
 const _CryptoGetRandomValues =
@@ -23997,9 +24077,18 @@ function shiftSafeOwn(arr) {
   return first;
 }
 
-function deepFreezeClone(value, seen = new _WeakMap()) {
+const MAX_SANITIZE_JSON_DEPTH = 64;
+const MAX_SANITIZE_JSON_NODES = 32768;
+const MAX_SANITIZE_JSON_ARRAY_LENGTH = 32768;
+const MAX_BUNDLE_MODULES = 256;
+const MAX_BUNDLE_MODULE_KEY_LEN = 512;
+
+function deepFreezeClone(value, seen = new _WeakMap(), depth = 0) {
   if (value === null || typeof value !== 'object') {
     return value;
+  }
+  if (depth >= MAX_SANITIZE_JSON_DEPTH) {
+    throw new _Error(CORE_ERROR_CODES.JSON_MAX_DEPTH_EXCEEDED);
   }
   if (_WeakMapHas(seen, value)) {
     return _WeakMapGet(seen, value);
@@ -24008,7 +24097,7 @@ function deepFreezeClone(value, seen = new _WeakMap()) {
     const out = [];
     _WeakMapSet(seen, value, out);
     for (let i = 0; i < value.length; i++) {
-      defineSafeOwnProp(out, i, deepFreezeClone(value[i], seen));
+      defineSafeOwnProp(out, i, deepFreezeClone(value[i], seen, depth + 1));
     }
     return _ObjectFreeze(shadowThenableOnResolvedValue(out));
   }
@@ -24018,14 +24107,163 @@ function deepFreezeClone(value, seen = new _WeakMap()) {
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
     if (_SetHas(FORBIDDEN_CLONE_KEYS, k)) continue;
-    defineSafeOwnProp(out, k, deepFreezeClone(value[k], seen));
+    defineSafeOwnProp(out, k, deepFreezeClone(value[k], seen, depth + 1));
   }
   return _ObjectFreeze(shadowThenableOnResolvedValue(out));
 }
 
-const MAX_SANITIZE_JSON_DEPTH = 64;
-const MAX_SANITIZE_JSON_NODES = 32768;
-const MAX_SANITIZE_JSON_ARRAY_LENGTH = 32768;
+function isSafeBundleModuleKey(key) {
+  if (typeof key !== 'string' || key.length === 0 || key.length > MAX_BUNDLE_MODULE_KEY_LEN) {
+    return false;
+  }
+  if (_StringStartsWith(key, '/') || (key.length >= 2 && _StringCharCodeAt(key, 1) === 58)) {
+    return false;
+  }
+  for (let i = 0; i < key.length; i += 1) {
+    const code = _StringCharCodeAt(key, i);
+    if (code < 32 || code === 92) return false;
+  }
+  const parts = _StringSplit(key, '/');
+  for (let i = 0; i < parts.length; i += 1) {
+    const seg = parts[i];
+    if (!seg || seg === '.' || seg === '..') return false;
+  }
+  return true;
+}
+
+function isJsBundleKey(key) {
+  const lower = _StringToLowerCase(key);
+  return _StringEndsWith(lower, '.js') || _StringEndsWith(lower, '.cjs');
+}
+
+function hasBundleModule(jsModules, jsonModules, candidate) {
+  return _MapHas(jsModules, candidate) || _MapHas(jsonModules, candidate);
+}
+
+function resolveCandidateInBundle(candidate, jsModules, jsonModules) {
+  if (hasBundleModule(jsModules, jsonModules, candidate)) {
+    return candidate;
+  }
+  const suffixes = ['.js', '.cjs', '.json', '/index.js', '/index.cjs', '/index.json'];
+  for (let i = 0; i < suffixes.length; i += 1) {
+    const next = `${candidate}${suffixes[i]}`;
+    if (hasBundleModule(jsModules, jsonModules, next)) {
+      return next;
+    }
+  }
+  return null;
+}
+
+function resolveBundleModuleKey(fromKey, spec, jsModules, jsonModules) {
+  if (typeof spec !== 'string' || (!_StringStartsWith(spec, './') && !_StringStartsWith(spec, '../'))) {
+    throw new _Error(`ERR_BUNDLE_MODULE_NOT_FOUND:${_String(spec)}`);
+  }
+  for (let i = 0; i < spec.length; i += 1) {
+    const code = _StringCharCodeAt(spec, i);
+    if (code < 32 || code === 92) {
+      throw new _Error(`ERR_BUNDLE_MODULE_NOT_FOUND:${spec}`);
+    }
+  }
+  const stack = [];
+  const lastSlash = _StringLastIndexOf(fromKey, '/');
+  if (lastSlash > 0) {
+    const baseParts = _StringSplit(_StringSlice(fromKey, 0, lastSlash), '/');
+    for (let i = 0; i < baseParts.length; i += 1) {
+      if (baseParts[i]) pushSafeOwn(stack, baseParts[i]);
+    }
+  }
+  const specParts = _StringSplit(spec, '/');
+  for (let i = 0; i < specParts.length; i += 1) {
+    const seg = specParts[i];
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (stack.length === 0) {
+        throw new _Error(`ERR_BUNDLE_MODULE_NOT_FOUND:${spec}`);
+      }
+      stack.length -= 1;
+      continue;
+    }
+    pushSafeOwn(stack, seg);
+  }
+  if (stack.length === 0) {
+    throw new _Error(`ERR_BUNDLE_MODULE_NOT_FOUND:${spec}`);
+  }
+  const candidate = _ArrayJoin(stack, '/');
+  const resolved = resolveCandidateInBundle(candidate, jsModules, jsonModules);
+  if (!resolved) {
+    throw new _Error(`ERR_BUNDLE_MODULE_NOT_FOUND:${candidate}`);
+  }
+  return resolved;
+}
+
+function resolveEntryActivationFn(entryExports) {
+  if (typeof entryExports === 'function') {
+    return { fn: entryExports, thisArg: undefined };
+  }
+  if (!entryExports || typeof entryExports !== 'object') {
+    return null;
+  }
+  if (_ObjectHasOwn(entryExports, 'setup') && typeof entryExports.setup === 'function') {
+    return { fn: entryExports.setup, thisArg: entryExports };
+  }
+  if (_ObjectHasOwn(entryExports, 'activate') && typeof entryExports.activate === 'function') {
+    return { fn: entryExports.activate, thisArg: entryExports };
+  }
+  if (_ObjectHasOwn(entryExports, 'default')) {
+    const def = entryExports.default;
+    if (typeof def === 'function') {
+      return { fn: def, thisArg: undefined };
+    }
+    if (def && typeof def === 'object') {
+      if (_ObjectHasOwn(def, 'setup') && typeof def.setup === 'function') {
+        return { fn: def.setup, thisArg: def };
+      }
+      if (_ObjectHasOwn(def, 'activate') && typeof def.activate === 'function') {
+        return { fn: def.activate, thisArg: def };
+      }
+    }
+  }
+  return null;
+}
+
+function createBundleModuleLoader(jsModules, jsonModules) {
+  const cacheMap = new _Map();
+  const loadModule = (resolvedKey) => {
+    if (_MapHas(cacheMap, resolvedKey)) {
+      return _MapGet(cacheMap, resolvedKey).exports;
+    }
+    if (_MapHas(jsonModules, resolvedKey)) {
+      const parsed = _JSONParse(_MapGet(jsonModules, resolvedKey));
+      const frozen = deepFreezeClone(parsed, new _WeakMap(), 0);
+      const jsonMod = _ObjectCreate(null);
+      defineSafeOwnProp(jsonMod, 'exports', frozen);
+      defineSafeOwnProp(jsonMod, 'loaded', true);
+      _MapSet(cacheMap, resolvedKey, jsonMod);
+      return frozen;
+    }
+    const factory = _MapGet(jsModules, resolvedKey);
+    if (typeof factory !== 'function') {
+      throw new _Error(`ERR_BUNDLE_MODULE_NOT_FOUND:${resolvedKey}`);
+    }
+    const mod = _ObjectCreate(null);
+    defineSafeOwnProp(mod, 'exports', {});
+    defineSafeOwnProp(mod, 'loaded', false);
+    _MapSet(cacheMap, resolvedKey, mod);
+    const localRequire = (spec) => {
+      const targetKey = resolveBundleModuleKey(resolvedKey, spec, jsModules, jsonModules);
+      return loadModule(targetKey);
+    };
+    try {
+      _ReflectApply(factory, mod.exports, [mod, mod.exports, localRequire]);
+      defineSafeOwnProp(mod, 'loaded', true);
+    } catch (modErr) {
+      _MapDelete(cacheMap, resolvedKey);
+      throw modErr;
+    }
+    return mod.exports;
+  };
+  return loadModule;
+}
 
 function sanitizeJsonArray(value, activeSeen, currentDepth, activeBudget) {
   const len = value.length;
@@ -24302,6 +24540,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       themeAndI18n,
       extraNoTranslateAttributes,
       onPortalClaimChange,
+      onError: reportPluginError,
     });
     eventBus = createEventBus({ reportPluginError });
     storageV3 = createStorageV3(win, { getHostBridge: () => hostBridge, onError: reportPluginError });
@@ -25134,6 +25373,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       hostVersion,
       uiAnchors,
       hostBridge,
+      onPluginError: (detail) => reportPluginError(pluginId, detail),
       extraNoTranslateAttributes,
       styleManager,
       slotManager,
@@ -25259,8 +25499,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     return entry.handle;
   }
 
-  // Primordial-captured plugin runner immune to global Promise prototype and Symbol.species pollution.
-  function runStagedPlugin(runNonce, runnerFn) {
+  // Primordial-captured modular CJS bundle loader immune to prototype, Symbol.iterator, and Promise pollution.
+  function runStagedModuleBundle(runNonce, registerModulesFn, entryKey) {
     if (typeof runNonce !== 'string' || !_MapHas(stagedHandles, runNonce)) {
       throw new _Error('ERR_INVALID_OR_CONSUMED_RUN_NONCE');
     }
@@ -25281,11 +25521,67 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return shadowThenableOnResolvedValue({ ok: false, error: detail });
     };
-    if (typeof runnerFn !== 'function') {
+    if (typeof registerModulesFn !== 'function') {
       return failPlugin(new _Error('ERR_PLUGIN_RUNNER_REQUIRED'));
     }
+    if (!isSafeBundleModuleKey(entryKey) || !isJsBundleKey(entryKey)) {
+      return failPlugin(new _Error(`ERR_BUNDLE_MODULE_NOT_FOUND:${_String(entryKey)}`));
+    }
+
+    const jsModules = new _Map();
+    const jsonModules = new _Map();
+    let sealed = false;
+    let registeredCount = 0;
+
+    const assertMutableRegistry = (key) => {
+      if (sealed) {
+        throw new _Error('ERR_BUNDLE_REGISTRY_SEALED');
+      }
+      if (!isSafeBundleModuleKey(key)) {
+        throw new _Error(`ERR_BUNDLE_SYNTAX_INVALID:${_String(key)}`);
+      }
+      if (hasBundleModule(jsModules, jsonModules, key)) {
+        throw new _Error(`ERR_BUNDLE_DUPLICATE_MODULE:${key}`);
+      }
+      if (registeredCount >= MAX_BUNDLE_MODULES) {
+        throw new _Error('ERR_BUNDLE_FILE_LIMIT_EXCEEDED');
+      }
+    };
+
+    const defineJs = (key, factory) => {
+      assertMutableRegistry(key);
+      if (!isJsBundleKey(key) || typeof factory !== 'function') {
+        throw new _Error(`ERR_BUNDLE_SYNTAX_INVALID:${key}`);
+      }
+      _MapSet(jsModules, key, factory);
+      registeredCount += 1;
+    };
+
+    const defineJson = (key, rawJson) => {
+      assertMutableRegistry(key);
+      if (!_StringEndsWith(_StringToLowerCase(key), '.json') || typeof rawJson !== 'string') {
+        throw new _Error(`ERR_BUNDLE_SYNTAX_INVALID:${key}`);
+      }
+      _MapSet(jsonModules, key, rawJson);
+      registeredCount += 1;
+    };
+
     try {
-      const ret = _ReflectApply(runnerFn, undefined, [handle]);
+      try {
+        _ReflectApply(registerModulesFn, undefined, [defineJs, defineJson]);
+      } finally {
+        sealed = true;
+      }
+      if (!_MapHas(jsModules, entryKey)) {
+        return failPlugin(new _Error(`ERR_BUNDLE_MODULE_NOT_FOUND:${entryKey}`));
+      }
+      const loadModule = createBundleModuleLoader(jsModules, jsonModules);
+      const entryExports = loadModule(entryKey);
+      const activation = resolveEntryActivationFn(entryExports);
+      if (!activation) {
+        return failPlugin(new _Error('ERR_PLUGIN_RUNNER_REQUIRED'));
+      }
+      const ret = _ReflectApply(activation.fn, activation.thisArg, [handle]);
       const obs = observeAsyncValue(
         ret,
         () => shadowThenableOnResolvedValue({ ok: true }),
@@ -25430,7 +25726,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     pushUpdateStatus,
     emitHostEvent,
     consumeStagedHandle,
-    runStagedPlugin,
+    runStagedModuleBundle,
     hardenPromise,
     clearStagedHandle,
     disposePlugin,

@@ -355,7 +355,7 @@ function detectLayoutMode(win) {
 }
 
 /**
- * Builds the frozen, permission-gated `AddonContextV3` object injected into an `AddonManifest.v3` renderer addon.
+ * Builds the frozen, permission-gated `AddonContextV3` object injected into an `AddonManifest.v4` renderer addon.
  *
  * @param {Record<string, unknown>} options
  * @returns {Readonly<Record<string, unknown>>}
@@ -402,6 +402,7 @@ function createAddonContextV3({
   emitSecretsChange,
   onUpdateStatusChange,
   openHostBridgeDialog,
+  onPluginError = null,
   assertActive,
   addDisposer,
   disposeSelf,
@@ -724,6 +725,10 @@ function createAddonContextV3({
         state: opts.state || {},
         onChange: opts.onChange || null,
         onAction: opts.onAction || null,
+        onError:
+          typeof onPluginError === 'function'
+            ? (err, kind) => onPluginError(`overlay_${kind || 'callback'}_failed: ${err && err.message ? err.message : _String(err)}`)
+            : null,
         themeAndI18n,
       });
     }
@@ -923,7 +928,7 @@ function createAddonContextV3({
     displayName,
     version: getOwn(pluginMeta, 'version') || '0.0.0',
     trustLevel: effectiveTrustLevel,
-    sourceSchemaVersion: getOwn(pluginMeta, 'sourceSchemaVersion') || 3,
+    sourceSchemaVersion: getOwn(pluginMeta, 'sourceSchemaVersion') || 4,
   });
 
   const getRemoteBridgeStateFn = () => {

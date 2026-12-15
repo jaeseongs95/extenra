@@ -22,6 +22,7 @@ const { bootRemoteWebHost, DRAWER_HOST_ID } = require('../../src/adapters/remote
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
 const { createTestHost } = require('../../packages/sdk/src/test-host');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 
 function sha256Hex(bufOrStr) {
   return crypto.createHash('sha256').update(bufOrStr).digest('hex');
@@ -289,12 +290,12 @@ function makeFakeDom({ href = 'https://remote.example.test/app' } = {}) {
 
 test('TC-V310-01: manifest-normalizer preserves permissions.net.userApprovedHttps: true', () => {
   const raw = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'demo-user-https',
     displayName: 'Demo User HTTPS',
     version: '1.0.0',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'renderer.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'renderer.js', format: 'cjs' } },
     permissions: {
       net: {
         httpsHosts: ['api.example.com'],
@@ -426,11 +427,13 @@ test('TC-V310-02: remote-bridge-server enforces reserved file, strict CORS, Bear
 test('TC-V310-03: End-to-End Unified Remote Host Bridge routes settings, config, and trusted localLoopback via Pairing Code', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v310-e2e-'));
   const pluginDir = path.join(tmpDir, 'plugins', 'unified-demo');
-  fs.mkdirSync(pluginDir, { recursive: true });
-  const rendererFile = path.join(pluginDir, 'renderer.js');
-  const rendererSrc = '/* trusted v3 demo */';
+  const bundleRoot = path.join(pluginDir, 'src');
+  fs.mkdirSync(bundleRoot, { recursive: true });
+  const rendererFile = path.join(bundleRoot, 'renderer.js');
+  const rendererSrc = 'module.exports = function activate() {};\n';
   fs.writeFileSync(rendererFile, rendererSrc, 'utf8');
-  const rendererSha = sha256Hex(Buffer.from(rendererSrc, 'utf8'));
+  const bundleSpec = { rootDir: 'src', entryFile: 'renderer.js', format: 'cjs' };
+  const rendererBundleSha = snapshotRendererBundleInMemory(pluginDir, bundleSpec).bundleSha256;
 
   // 1. Start a real local loopback sidecar server
   let lastSidecarHeaders = null;
@@ -449,13 +452,13 @@ test('TC-V310-03: End-to-End Unified Remote Host Bridge routes settings, config,
   fs.writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { demo: { command: 'node' } } }, null, 2), 'utf8');
 
   const manifest = normalizeManifest({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'unified-demo',
     displayName: 'Unified Demo',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'renderer.js' },
+    entry: { rendererBundle: bundleSpec },
     settingsBridge: { fileName: 'unified-demo-settings.json', maxBytes: 16384 },
     permissions: {
       net: { localLoopback: [sidecarPort] },
@@ -466,9 +469,9 @@ test('TC-V310-03: End-to-End Unified Remote Host Bridge routes settings, config,
   });
 
   const policy = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     approved: {
-      'unified-demo': { rendererSha256: rendererSha },
+      'unified-demo': { rendererMode: 'bundle', rendererBundleSha256: rendererBundleSha },
     },
   };
 
@@ -491,7 +494,11 @@ test('TC-V310-03: End-to-End Unified Remote Host Bridge routes settings, config,
         {
           pluginId: 'unified-demo',
           manifest,
-          resolvedEntries: { rendererScript: rendererFile },
+          resolvedEntries: {
+            pluginRootDir: pluginDir,
+            rendererBundleRoot: bundleRoot,
+            rendererBundleEntry: rendererFile,
+          },
         },
       ],
       disabled: [],
@@ -541,8 +548,9 @@ test('TC-V310-03: End-to-End Unified Remote Host Bridge routes settings, config,
             pluginId: 'unified-demo',
             displayName: 'Unified Demo',
             version: '1.0.0',
+            schemaVersion: 4,
             apiVersion: 3,
-            sourceSchemaVersion: 3,
+            sourceSchemaVersion: 4,
             trustLevel: 'trusted',
             hasSettingsBridge: true,
             hasConfigBridge: true,
@@ -550,9 +558,14 @@ test('TC-V310-03: End-to-End Unified Remote Host Bridge routes settings, config,
             permissions: { net: { httpsHosts: [], localLoopback: [sidecarPort] } },
           },
           settingsSpec: { fileName: 'unified-demo-settings.json', maxBytes: 16384 },
-          run(ctx) {
-            pluginCtx = ctx;
-            ctx.events.on('host:remote-bridge-changed', (payload) => bridgeEvents.push(payload));
+          entryKey: 'index.js',
+          registerModules(defineJs) {
+            defineJs('index.js', (module) => {
+              module.exports = (ctx) => {
+                pluginCtx = ctx;
+                ctx.events.on('host:remote-bridge-changed', (payload) => bridgeEvents.push(payload));
+              };
+            });
           },
         },
       ],
@@ -773,13 +786,13 @@ test('TC-V310-04: Desktop host-admin-service + host-settings-ui Remote Bridge & 
 
 test('TC-V310-05: @extenra/sdk createTestHost supports optional remoteBridgeConnected parity', async () => {
   const manifest = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'sdk-bridge-demo',
     displayName: 'SDK Bridge Demo',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'renderer.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'renderer.js', format: 'cjs' } },
     permissions: {
       net: { localLoopback: [18910] },
       configBridge: { scopes: [{ scopeId: 'demo:cfg', access: 'rw' }] },

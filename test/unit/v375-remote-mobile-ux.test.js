@@ -425,7 +425,7 @@ test('TC-V375-RUX-02: pin-to-bottom toggle moves dock between drawer and bottom 
     packedAddons: [
       {
         pluginMeta: {
-          schemaVersion: 3,
+          schemaVersion: 4,
           apiVersion: 3,
           pluginId: 'slot-widget',
           displayName: 'Slot Widget',
@@ -435,9 +435,14 @@ test('TC-V375-RUX-02: pin-to-bottom toggle moves dock between drawer and bottom 
           permissions: { dom: { anchors: ['status-bar'] } },
           uiSlots: [{ slot: 'status-bar', slotId: 'slot-widget.root', anchor: 'status-bar' }],
         },
-        run(ctx) {
-          const el = ctx.dom.mountSlot('slot-widget.root');
-          if (el) el.textContent = 'Pinned Status';
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', (module) => {
+            module.exports = (ctx) => {
+              const el = ctx.dom.mountSlot('slot-widget.root');
+              if (el) el.textContent = 'Pinned Status';
+            };
+          });
         },
       },
     ],
@@ -496,7 +501,7 @@ test('TC-V375-RUX-02: pin-to-bottom toggle moves dock between drawer and bottom 
     packedAddons: [
       {
         pluginMeta: {
-          schemaVersion: 3,
+          schemaVersion: 4,
           apiVersion: 3,
           pluginId: 'slot-widget',
           displayName: 'Slot Widget',
@@ -506,9 +511,14 @@ test('TC-V375-RUX-02: pin-to-bottom toggle moves dock between drawer and bottom 
           permissions: { dom: { anchors: ['status-bar'] } },
           uiSlots: [{ slot: 'status-bar', slotId: 'slot-widget.root', anchor: 'status-bar' }],
         },
-        run(ctx) {
-          const el = ctx.dom.mountSlot('slot-widget.root');
-          if (el) el.textContent = 'Pinned Status';
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', (module) => {
+            module.exports = (ctx) => {
+              const el = ctx.dom.mountSlot('slot-widget.root');
+              if (el) el.textContent = 'Pinned Status';
+            };
+          });
         },
       },
     ],
@@ -976,14 +986,20 @@ test('TC-V380-SETTINGS-01: native Settings host hides floating pill, injects Set
     packedAddons: [
       {
         pluginMeta: {
-          schemaVersion: 2,
+          schemaVersion: 4,
+          apiVersion: 3,
           pluginId: 'demo-addon',
           displayName: 'Demo Addon',
           version: '1.0.0',
           trustLevel: 'restricted',
           capabilities: ['renderer'],
         },
-        run() {},
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', (module) => {
+            module.exports = () => {};
+          });
+        },
       },
     ],
   });
@@ -1148,17 +1164,23 @@ test('TC-V380-MOBILE-POLISH-01: mobile Settings sheet (xec) injection, full Kore
     packedAddons: [
       {
         pluginMeta: {
+          schemaVersion: 4,
           pluginId: 'demo-mob-ko',
           displayName: 'Demo Mobile Addon',
           version: '1.0.0',
           apiVersion: 3,
-          sourceSchemaVersion: 3,
+          sourceSchemaVersion: 4,
           trustLevel: 'trusted',
           capabilities: ['renderer', 'mainHook'],
           permissions: { net: { httpsHosts: [], userApprovedHttps: true } },
         },
-        run(ctx) {
-          ctx.ui.registerSettingsPage({ id: 'tab1', title: '설정 테스트', render() {} });
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', (module) => {
+            module.exports = (ctx) => {
+              ctx.ui.registerSettingsPage({ id: 'tab1', title: '설정 테스트', render() {} });
+            };
+          });
         },
       },
     ],

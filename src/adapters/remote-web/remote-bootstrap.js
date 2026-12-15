@@ -6,10 +6,10 @@
  * - Pure Browser + Node CJS (ZERO Node built-in imports, ZERO vendor literals).
  * - Fail-closed origin enforcement BEFORE creating any DOM element or booting kernel.
  * - Zero HTML sinks (100% `createElementSafe` + `textContent`).
- * - Zero `eval` / `new Function` (packed addons execute via pre-compiled `addon.run(handle)`).
+ * - Zero `eval` / `new Function` (packed addons execute via pre-compiled modular `registerModules`).
  * - Mounts an unobtrusive, keyboard-accessible Shadow-DOM dark-mode status/settings drawer
  *   and semantic fallback anchor dock (`[data-remote-addon-host-slot-host="..."]`) so
- *   compliant AddonManifest.v3 plugins render even when page-specific selectors differ.
+ *   compliant AddonManifest.v4 plugins render even when page-specific selectors differ.
  */
 
 const { assertAllowedOrigin } = require('./origin-guard');
@@ -103,6 +103,7 @@ const {
 } = require('../../runtime/renderer/primordials');
 
 const _Uint8Array = Uint8Array;
+const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _NativeMutationObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
     ? globalThis.MutationObserver
@@ -179,19 +180,44 @@ function getOrCreateAddonRegistry(win) {
   return list;
 }
 
+function isSafeRemoteBundleEntryKey(entryKey) {
+  if (typeof entryKey !== 'string' || entryKey.length === 0 || entryKey.length > 512) {
+    return false;
+  }
+  if (_StringStartsWith(entryKey, '/') || (entryKey.length >= 2 && _StringCharCodeAt(entryKey, 1) === 58)) {
+    return false;
+  }
+  for (let i = 0; i < entryKey.length; i += 1) {
+    const code = _StringCharCodeAt(entryKey, i);
+    if (code < 32 || code === 92) return false;
+  }
+  const parts = _StringSplit(entryKey, '/');
+  for (let i = 0; i < parts.length; i += 1) {
+    const seg = parts[i];
+    if (!seg || seg === '.' || seg === '..') return false;
+  }
+  const lower = _StringToLowerCase(entryKey);
+  return _StringEndsWith(lower, '.js') || _StringEndsWith(lower, '.cjs');
+}
+
 function validateAddonDescriptor(descriptor) {
   if (!descriptor || typeof descriptor !== 'object') {
     return { ok: false, reason: 'ERR_INVALID_ADDON_DESCRIPTOR' };
   }
-  const meta = descriptor.pluginMeta;
+  const meta = _ObjectHasOwn(descriptor, 'pluginMeta') ? descriptor.pluginMeta : null;
   if (!meta || typeof meta !== 'object' || typeof meta.pluginId !== 'string' || !_StringTrim(meta.pluginId)) {
     return { ok: false, reason: 'ERR_INVALID_ADDON_META' };
   }
-  if (meta.schemaVersion !== undefined && meta.schemaVersion !== 3) {
+  if (meta.schemaVersion !== 4) {
     return { ok: false, reason: CORE_ERROR_CODES.UNSUPPORTED_MANIFEST_SCHEMA_VERSION };
   }
-  if (typeof descriptor.run !== 'function') {
-    return { ok: false, reason: 'ERR_PACKED_ADDON_RUN_FN_REQUIRED' };
+  if (_ObjectHasOwn(descriptor, 'run')) {
+    return { ok: false, reason: 'ERR_PACKED_ADDON_BUNDLE_INVALID' };
+  }
+  const registerModules = _ObjectHasOwn(descriptor, 'registerModules') ? descriptor.registerModules : null;
+  const entryKey = _ObjectHasOwn(descriptor, 'entryKey') ? descriptor.entryKey : null;
+  if (typeof registerModules !== 'function' || !isSafeRemoteBundleEntryKey(entryKey)) {
+    return { ok: false, reason: 'ERR_PACKED_ADDON_BUNDLE_INVALID' };
   }
   return { ok: true, pluginId: _StringTrim(meta.pluginId) };
 }
@@ -236,14 +262,16 @@ function sanitizeExternalAddonDescriptor(descriptor) {
     }
     nextMeta.permissions = nextPerms;
   }
-  const rawSha = isDescObj && _ObjectHasOwn(descriptor, 'rendererSha256') ? descriptor.rendererSha256 : null;
-  const rawRun = isDescObj && _ObjectHasOwn(descriptor, 'run') ? descriptor.run : null;
+  const rawSha = isDescObj && _ObjectHasOwn(descriptor, 'rendererBundleSha256') ? descriptor.rendererBundleSha256 : null;
+  const rawEntryKey = isDescObj && _ObjectHasOwn(descriptor, 'entryKey') ? descriptor.entryKey : null;
+  const rawRegister = isDescObj && _ObjectHasOwn(descriptor, 'registerModules') ? descriptor.registerModules : null;
   const sanitized = {
     pluginMeta: nextMeta,
     settingsSpec: null,
     initialSettingsSnapshot: null,
-    rendererSha256: typeof rawSha === 'string' ? rawSha : null,
-    run: rawRun,
+    rendererBundleSha256: typeof rawSha === 'string' ? rawSha : null,
+    entryKey: isSafeRemoteBundleEntryKey(rawEntryKey) ? rawEntryKey : null,
+    registerModules: typeof rawRegister === 'function' ? rawRegister : null,
   };
   _WeakSetAdd(EXTERNAL_DYNAMIC_DESCRIPTORS, sanitized);
   return sanitized;
@@ -3764,7 +3792,10 @@ function bootRemoteWebHost({
             }
 
             const runNonce = stageRes.runNonce;
-            const runFn = addon && typeof addon === 'object' && _ObjectHasOwn(addon, 'run') ? addon.run : null;
+            const registerModulesFn =
+              addon && typeof addon === 'object' && _ObjectHasOwn(addon, 'registerModules') ? addon.registerModules : null;
+            const entryKey =
+              addon && typeof addon === 'object' && _ObjectHasOwn(addon, 'entryKey') ? addon.entryKey : null;
             const finalizeMountFailure = (errMsg, reportedByKernel) => {
               record.status = REMOTE_ADDON_STATUSES.FAILED;
               record.error = errMsg;
@@ -3786,12 +3817,12 @@ function bootRemoteWebHost({
               });
             };
 
-            if (typeof runFn !== 'function') {
-              return finalizeMountFailure('ERR_PACKED_ADDON_RUN_FN_REQUIRED', false);
+            if (typeof registerModulesFn !== 'function' || !isSafeRemoteBundleEntryKey(entryKey)) {
+              return finalizeMountFailure('ERR_PACKED_ADDON_BUNDLE_INVALID', false);
             }
 
             return invokePromiseSafe(
-              () => activeKernel.runStagedPlugin(runNonce, runFn),
+              () => activeKernel.runStagedModuleBundle(runNonce, registerModulesFn, entryKey),
               (execRes) => {
                 if (!execRes || execRes.ok !== true) {
                   return finalizeMountFailure((execRes && execRes.error) || 'ERR_PLUGIN_EXEC', true);

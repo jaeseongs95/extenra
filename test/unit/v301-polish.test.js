@@ -26,27 +26,27 @@ test('v3.0.1: AddonContextV3 exposes primordial-hardened ctx.settingsBridge stri
   });
 
   const manifestWithBridge = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'alpha-plugin',
     displayName: 'Alpha Plugin',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'dist/renderer.js' },
+    entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
     settingsBridge: { fileName: 'alpha_settings.json', maxBytes: 16384 },
     permissions: { ui: { overlays: true } },
   };
 
   const manifestWithoutBridge = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'beta-plugin',
     displayName: 'Beta Plugin',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'dist/renderer.js' },
+    entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
     permissions: { ui: { overlays: true } },
   };
 
@@ -419,18 +419,18 @@ test('v3.0.1: Desktop HostSettingsUi mounts ui.registerSettingsPage in left side
   ui.dispose();
 });
 
-test('v3.0.1: buildAddonUserscript emits AddonManifest.v3 in @description for schemaVersion 3 manifests', () => {
+test('v3.0.1: buildAddonUserscript emits AddonManifest.v4 in @description for schemaVersion 4 manifests', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'addons-v301-us-'));
   try {
     const pluginDir = path.join(tmpDir, 'plugin');
     const outDir = path.join(tmpDir, 'out');
     fs.mkdirSync(path.join(pluginDir, 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(pluginDir, 'dist', 'renderer.js'), 'void 0;\n', 'utf8');
-    const manifestPath = path.join(pluginDir, 'addon-manifest.v3.json');
+    fs.writeFileSync(path.join(pluginDir, 'dist', 'renderer.js'), 'module.exports = function activate() {};\n', 'utf8');
+    const manifestPath = path.join(pluginDir, 'addon-manifest.v4.json');
     fs.writeFileSync(
       manifestPath,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'demo-v3-addon',
         displayName: 'Demo V3 Addon',
@@ -442,7 +442,7 @@ test('v3.0.1: buildAddonUserscript emits AddonManifest.v3 in @description for sc
           minHostVersion: '3.0.0',
         },
         capabilities: ['renderer'],
-        entry: { rendererScript: 'dist/renderer.js' },
+        entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
       }),
       'utf8'
     );
@@ -454,7 +454,7 @@ test('v3.0.1: buildAddonUserscript emits AddonManifest.v3 in @description for sc
     });
     assert.equal(res.ok, true);
     const meta = fs.readFileSync(res.metaPath, 'utf8');
-    assert.match(meta, /@description\s+Modular AddonManifest\.v3 Remote Web Userscript for Demo V3 Addon/);
+    assert.match(meta, /@description\s+Modular AddonManifest\.v4 Remote Web Userscript for Demo V3 Addon/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -473,14 +473,14 @@ test('v3.0.1: SDK createTestHost querySelectorAll handles text nodes safely + ge
   assert.equal(container.querySelectorAll('button').length, 1);
 
   const ctx = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'dynamic-schema-plugin',
     displayName: 'Dynamic Schema Plugin',
     version: '1.0.0',
     trustLevel: 'restricted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'dist/renderer.js' },
+    entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
     uiSlots: [{ slot: 'canvas', slotId: 'dynamic.canvas', shadow: true }],
     permissions: { ui: { settingsPages: true, canvas: true } },
   });
@@ -648,7 +648,7 @@ test('v3.0.1: Desktop localLoopback resolves dynamic sidecar port and stamps non
 test('v3.0.1: Remote Web userApprovedHttps enforces default-deny, strict public FQDN validation, trusted Drawer consent, and redirect re-check', async () => {
   // 1. Schema validation accepts permissions.net.userApprovedHttps: true
   const valRes = validateAddonManifest({
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'remote-sidecar-plugin',
     displayName: 'Remote Sidecar Plugin',
@@ -660,7 +660,7 @@ test('v3.0.1: Remote Web userApprovedHttps enforces default-deny, strict public 
       minHostVersion: '3.0.0',
     },
     capabilities: ['renderer'],
-    entry: { rendererScript: 'dist/renderer.js' },
+    entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
     permissions: {
       net: {
         localLoopback: ['antigravity-sidecar'],
@@ -761,13 +761,19 @@ test('v3.0.1: Remote Web userApprovedHttps enforces default-deny, strict public 
           pluginId: 'remote-sidecar-plugin',
           displayName: 'Remote Sidecar Plugin',
           version: '1.0.0',
+          schemaVersion: 4,
           apiVersion: 3,
-          sourceSchemaVersion: 3,
+          sourceSchemaVersion: 4,
           trustLevel: 'trusted',
           permissions: { net: { localLoopback: ['antigravity-sidecar'], userApprovedHttps: true } },
         },
-        run(ctx) {
-          capturedCtx = ctx;
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', (module) => {
+            module.exports = (ctx) => {
+              capturedCtx = ctx;
+            };
+          });
         },
       },
     ],

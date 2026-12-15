@@ -4,7 +4,7 @@
 
 **Extenra** (`extenra`)는 공용 렌더러 커널(`src/runtime/renderer/kernel.js`)과 `HostBridgePort` 계약 위에 통합된 **범용 원격 웹 호스트**(`antigravity-remote-web`)를 제공합니다.
 
-핵심 목표는 **외부 네트워크(LTE/5G, 타 기기, 사설 IP 불필요)를 포함한 모든 브라우저 환경에서 공개 HTTPS 1클릭 Userscript 설치 및 다중 애드온 공존**입니다. `antigravity-desktop`용으로 개발된 `AddonManifest.v3` 준수 렌더러 플러그인은 `addon-host --build-addon-userscript` 한 번으로 공개 HTTPS `@require` Userscript로 배포할 수 있습니다.
+핵심 목표는 **외부 네트워크(LTE/5G, 타 기기, 사설 IP 불필요)를 포함한 모든 브라우저 환경에서 공개 HTTPS 1클릭 Userscript 설치 및 다중 애드온 공존**입니다. `antigravity-desktop`용으로 개발된 `AddonManifest.v4` 준수 모듈형 렌더러 플러그인은 `addon-host --build-addon-userscript` 한 번으로 공개 HTTPS `@require` Userscript로 배포할 수 있습니다.
 
 ## 배포 방식 비교 (공개 HTTPS 1차)
 
@@ -51,19 +51,19 @@
   - `trusted-types-guard.js`: `default`·`dompurify`·`angular` 정책 생성 금지 및 HTML 문자열 싱크 무조건 거부.
   - `dom-guard.js`: HTML 싱크 제로 DOM 생성 도우미 (`createElement`, `textContent`, Shadow DOM 컨테이너 팩토리).
   - `remote-host-bridge.js`: 격리 저장소를 자동 선택하는 `HostBridgePort` 구현체. 유저스크립트에서는 `GM_getValue`/`GM_setValue`/`GM_deleteValue`(동기) 또는 `GM.*`(비동기 + `hydrateSettings()`), MV3 확장에서는 `chrome.storage.local`을 사용하며, 지원 저장소가 없을 때는 휘발성 메모리(`memory-ephemeral`)로 동작합니다(브리지 Bearer 토큰과 허용 목록은 페이지에서 접근 가능한 `window.localStorage`로 절대 폴백하지 않습니다).
-  - `addon-collector.js`: `planAddonExecution`, `readVerifiedRendererScript`, Default-Deny `trust-policy.json` SHA-256 검증을 재사용하며, `configBridge`에 의존하는 데스크톱 전용 애드온은 기본 제외(`ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE`)합니다.
+  - `addon-collector.js`: `planAddonExecution`, `readVerifiedRendererBundle`, Default-Deny `trust-policy.json` `rendererBundleSha256` 검증을 재사용하며, `configBridge`에 의존하는 데스크톱 전용 애드온은 기본 제외(`ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE`)합니다.
   - `remote-bootstrap.js`: 오리진 검증 통과 시 공용 커널을 부팅하고, 정적 패킹 애드온 + `@require` 기반 동적 `registerAddon(descriptor)` 등록 애드온을 실행합니다. 모바일 우선 closed Shadow DOM 드로어(`44px` 터치 타깃, `<= 640px` 바텀 시트, `env(safe-area-inset-*)`, 슬롯 기반 다중 샌드박스 공존, 클릭 가능한 Settings Tab·Quick Actions)를 마운트합니다.
   - `qr-ascii.js` & `remote-lan-server.js`: 외부 의존성 0건의 ISO/IEC 18004 QR 코드 인코더 및 128비트 일회성 토큰 LAN HTTP 전송 서버 (`--serve-remote`).
 
 ## 플러그인 호환성 규칙
 
-1. **매니페스트 수정 없는 자동 포함**: `compatibility.hostProfile: "antigravity-desktop"`을 선언하거나 생략한 `AddonManifest.v3` 렌더러 애드온은 원격 웹 패킹 시 기본으로 자동 포함됩니다.
+1. **매니페스트 수정 없는 자동 포함**: `compatibility.hostProfile: "antigravity-desktop"`을 선언하거나 생략한 `AddonManifest.v4` 렌더러 애드온은 원격 웹 패킹 시 기본으로 자동 포함됩니다.
 2. **데스크톱 로컬 `configBridge` 애드온 기본 제외 (`v2.7.0`)**:
    - `configBridge.scopes`를 선언한 애드온(예: 로컬 `~/.gemini/config/mcp_config.json` 편집기)은 원격 웹에서 로컬 파일시스템에 접근할 수 없으므로 기본 제외(`ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE`)됩니다.
    - `compatibility.hostProfiles`에 `"antigravity-remote-web"`을 명시하거나 CLI에 `--include-offline-config-bridge`를 지정하면 포함할 수 있습니다.
 3. **명시적 제외(Opt-out)**: `compatibility.excludeHostProfiles: ["antigravity-remote-web"]`, `"antigravity-remote-web"`을 제외한 명시적 `compatibility.hostProfiles`, 또는 `remote-preferences.json`에서 비활성화된 애드온은 제외됩니다.
 4. **`mainHook` Fail-Closed 처리**:
-   - 복합 역량 애드온(`["renderer", "mainHook"]`)은 `mainHook`을 안전하게 스킵하고 검증된 `rendererScript`만 로드합니다.
+   - 복합 역량 애드온(`["renderer", "mainHook"]`)은 `mainHook`을 안전하게 스킵하고 검증된 `rendererBundle`만 로드합니다.
    - `mainHook` 전용 애드온은 fail-closed(`ERR_UNSUPPORTED_HOST_CAPABILITY`)로 차단됩니다.
 5. **SHA-256 신뢰 피닝**: `trustLevel: "trusted"` 또는 특권 기능(`settingsBridge`·`configBridge`·`document-transform`)을 선언한 애드온은 `trust-policy.json`의 SHA-256 승인이 일치해야 포함됩니다.
 
@@ -104,7 +104,7 @@ node ./bin/addon-host.js --build-addon-userscript \
   if (!rt) return;
   rt.registerAddon({
     pluginMeta: {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'my-remote-addon',
       displayName: 'My Remote Addon',
       version: '1.0.0',
@@ -112,12 +112,22 @@ node ./bin/addon-host.js --build-addon-userscript \
       capabilities: ['renderer'],
       permissions: { ui: { settingsPages: true } },
     },
-    run(ctx) {
-      ctx.ui.registerSettingsPage({
-        id: 'settings',
-        title: 'My Addon Settings',
-        schema: { type: 'stack', children: [{ type: 'text', text: 'AddonContextV3 기반 설정 화면입니다.' }] },
-      });
+    entryKey: 'index.js',
+    registerModules: function (defineJs, defineJson) {
+      'use strict';
+      defineJs(
+        'index.js',
+        function (module, exports, require, GM, GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_deleteValue, GM_listValues, GM_addStyle, GM_info, GM_openInTab, GM_registerMenuCommand, GM_notification, GM_download, GM_cookie, unsafeWindow, __addonHostRemoteRuntime) {
+          'use strict';
+          module.exports = function activate(ctx) {
+            ctx.ui.registerSettingsPage({
+              id: 'settings',
+              title: 'My Addon Settings',
+              schema: { type: 'stack', children: [{ type: 'text', text: 'AddonContextV3 기반 설정 화면입니다.' }] },
+            });
+          };
+        }
+      );
     },
   });
   rt.bootRemoteWebHost();

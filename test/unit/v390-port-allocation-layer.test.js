@@ -58,6 +58,7 @@ const { createAddonContextV3 } = require('../../src/runtime/renderer/context-v3'
 const { createRemoteHostTransport } = require('../../src/adapters/remote-web/remote-host-transport');
 const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
 const { createTestHost } = require('../../packages/sdk/src/test-host');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 
 const LINK_DIR_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 
@@ -96,23 +97,25 @@ function createTrustedLoopbackPluginFixture(rootDir, { pluginId = 'loopback-addo
   const pluginsRootDir = path.join(rootDir, 'plugins');
   const dataDir = path.join(rootDir, 'data');
   const pluginDir = path.join(pluginsRootDir, pluginId);
+  const rendererBundleRoot = path.join(pluginDir, 'src');
   fs.mkdirSync(addonsDir, { recursive: true });
-  fs.mkdirSync(pluginDir, { recursive: true });
+  fs.mkdirSync(rendererBundleRoot, { recursive: true });
   fs.mkdirSync(dataDir, { recursive: true });
 
-  const rendererPath = path.join(pluginDir, 'renderer.js');
-  const rendererCode = `'use strict'; module.exports = { setup() {} };\n`;
+  const rendererPath = path.join(rendererBundleRoot, 'index.js');
+  const rendererCode = `'use strict'; module.exports = function activate() {};\n`;
   fs.writeFileSync(rendererPath, rendererCode, 'utf8');
 
+  const bundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
   const manifest = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId,
     displayName: 'Loopback Addon',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'renderer.js' },
+    entry: { rendererBundle: bundleSpec },
     permissions: {
       net: {
         localLoopback: [target],
@@ -121,13 +124,15 @@ function createTrustedLoopbackPluginFixture(rootDir, { pluginId = 'loopback-addo
   };
   fs.writeFileSync(path.join(addonsDir, `${pluginId}.addon.json`), JSON.stringify(manifest, null, 2), 'utf8');
 
+  const rendererBundleSha256 = snapshotRendererBundleInMemory(pluginDir, bundleSpec).bundleSha256;
   const trustPolicyPath = path.join(dataDir, 'trust-policy.json');
   const policy = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     approved: {
       [pluginId]: {
         trustLevel: 'trusted',
-        rendererSha256: sha256Hex(rendererCode),
+        rendererMode: 'bundle',
+        rendererBundleSha256,
       },
     },
   };
@@ -136,7 +141,7 @@ function createTrustedLoopbackPluginFixture(rootDir, { pluginId = 'loopback-addo
   const configJsonPath = path.join(dataDir, 'mcp_config.json');
   fs.writeFileSync(configJsonPath, JSON.stringify({ plugins: { [pluginId]: { enabled: true } } }, null, 2), 'utf8');
 
-  return { addonsDir, pluginsRootDir, dataDir, trustPolicyPath, configJsonPath, rendererPath, manifest, policy };
+  return { addonsDir, pluginsRootDir, pluginDir, rendererBundleRoot, dataDir, trustPolicyPath, configJsonPath, rendererPath, manifest, policy };
 }
 
 test('TC-V390-POLICY-01: port-allocation-policy & manifest-validator enforce boundaries and strip leaseToken', () => {
@@ -195,14 +200,14 @@ test('TC-V390-POLICY-01: port-allocation-policy & manifest-validator enforce bou
 
   assert.equal(isReservedSettingsFileName(PORT_ALLOCATIONS_FILENAME), true);
   const mv = validateAddonManifest({
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'test-plugin',
     displayName: 'Test Plugin',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'r.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     settingsBridge: { fileName: PORT_ALLOCATIONS_FILENAME },
   });
   assert.equal(mv.ok, false);
@@ -363,28 +368,42 @@ test('TC-V390-ALLOC-01: allocator handles busy preferred port, token separation 
   assert.equal(allocator.resolveLeaseForPort(bindingA, 59999), null);
 
   // reconcileActiveAddons prunes removed plugin & keeps active trusted plugins (verified on disk)
-  const betaScriptPath = path.join(tmpDir, 'beta-renderer.js');
-  const betaScriptSrc = '// verified plugin beta renderer\n';
+  const betaPluginDir = path.join(tmpDir, 'plugins', 'plugin-beta');
+  const betaBundleRoot = path.join(betaPluginDir, 'src');
+  fs.mkdirSync(betaBundleRoot, { recursive: true });
+  const betaScriptPath = path.join(betaBundleRoot, 'index.js');
+  const betaScriptSrc = 'module.exports = function activate() {};\n';
   fs.writeFileSync(betaScriptPath, betaScriptSrc, 'utf8');
+  const betaBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+  const betaBundleSha = snapshotRendererBundleInMemory(betaPluginDir, betaBundleSpec).bundleSha256;
   const rec = await allocator.reconcileActiveAddons(
     [
       {
         pluginId: 'plugin-beta',
-        resolvedEntries: { rendererScript: betaScriptPath },
+        resolvedEntries: { pluginRootDir: betaPluginDir, rendererBundleRoot: betaBundleRoot },
         manifest: {
+          schemaVersion: 4,
           trustLevel: 'trusted',
+          capabilities: ['renderer'],
+          entry: { rendererBundle: betaBundleSpec },
           permissions: { net: { localLoopback: ['worker-c'] } },
         },
       },
       {
         pluginId: 'restricted-ignored',
         manifest: {
+          schemaVersion: 4,
           trustLevel: 'restricted',
           permissions: { net: { localLoopback: ['antigravity-sidecar'] } },
         },
       },
     ],
-    { approved: { 'plugin-beta': { trustLevel: 'trusted', rendererSha256: sha256Hex(betaScriptSrc) } } },
+    {
+      schemaVersion: 2,
+      approved: {
+        'plugin-beta': { trustLevel: 'trusted', rendererMode: 'bundle', rendererBundleSha256: betaBundleSha },
+      },
+    },
     { strictTrustPolicy: true }
   );
   assert.equal(rec.ok, true);
@@ -688,7 +707,7 @@ test('TC-V390-REMOTE-01: remote-bridge-server, remote-host-transport, and remote
         {
           pluginId: 'loopback-addon',
           manifest: fixture.manifest,
-          resolvedEntries: { rendererScript: fixture.rendererPath },
+          resolvedEntries: { pluginRootDir: fixture.pluginDir, rendererBundleRoot: fixture.rendererBundleRoot },
         },
       ],
     }),

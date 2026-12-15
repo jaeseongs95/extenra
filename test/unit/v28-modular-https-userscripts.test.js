@@ -20,6 +20,19 @@ const {
   normalizeConnectHosts,
 } = require('../../scripts/build-remote');
 
+const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+function makeModuleBundleAddon(pluginMeta, activateFn) {
+  return {
+    pluginMeta: { schemaVersion: 4, ...pluginMeta },
+    entryKey: 'index.js',
+    registerModules(defineJs) {
+      defineJs('index.js', (module) => {
+        module.exports = activateFn;
+      });
+    },
+  };
+}
+
 function makeMockDom(urlStr) {
   let idSeq = 0;
   function makeNode(tagName) {
@@ -198,14 +211,14 @@ test('TC-U7a: buildAddonUserscript & CLI --build-addon-userscript emit determini
   try {
     const pluginDir = path.join(tmp, 'sample-addon');
     const outDir = path.join(tmp, 'out');
-    fs.mkdirSync(path.join(pluginDir, 'dist'), { recursive: true });
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
 
     const manifestPath = path.join(pluginDir, 'addon-manifest.json');
     fs.writeFileSync(
       manifestPath,
       JSON.stringify(
         {
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'sample-remote-addon',
           displayName: 'Sample Remote Addon',
           version: '1.2.3',
@@ -216,7 +229,7 @@ test('TC-U7a: buildAddonUserscript & CLI --build-addon-userscript emit determini
             minHostVersion: '2.3.0',
           },
           capabilities: ['renderer'],
-          entry: { rendererScript: 'dist/renderer.js' },
+          entry: { rendererBundle: V4_BUNDLE_SPEC },
           settingsBridge: { fileName: 'sample.json', maxBytes: 8192 },
           uiSlots: [{ slot: 'status-bar', slotId: 'sample-remote-addon.bar', anchor: 'status-bar', shadow: true }],
           isolation: { storageNamespace: 'sample-remote-addon', noTranslate: true, i18nSelfManaged: true },
@@ -226,8 +239,8 @@ test('TC-U7a: buildAddonUserscript & CLI --build-addon-userscript emit determini
       )
     );
     fs.writeFileSync(
-      path.join(pluginDir, 'dist', 'renderer.js'),
-      `addonHost.ui.registerCommand('ping', { label: 'Ping', run: () => ({ ok: true }) });\n`
+      path.join(pluginDir, 'src', 'index.js'),
+      `module.exports = function(addonHost) { addonHost.ui.registerCommand('ping', { label: 'Ping', run: () => ({ ok: true }) }); };\n`
     );
 
     const built = buildAddonUserscript({
@@ -269,24 +282,24 @@ test('TC-U7a: buildAddonUserscript & CLI --build-addon-userscript emit determini
 
     // AST security rejection on HTML sinks
     const badPluginDir = path.join(tmp, 'bad-addon');
-    fs.mkdirSync(badPluginDir, { recursive: true });
+    fs.mkdirSync(path.join(badPluginDir, 'src'), { recursive: true });
     const badManifestPath = path.join(badPluginDir, 'addon.json');
     fs.writeFileSync(
       badManifestPath,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'bad-sink-addon',
         displayName: 'Bad Sink',
         version: '1.0.0',
         trustLevel: 'restricted',
         compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '2.3.0' },
         capabilities: ['renderer'],
-        entry: { rendererScript: 'bad.js' },
+        entry: { rendererBundle: V4_BUNDLE_SPEC },
         uiSlots: [],
         isolation: { storageNamespace: 'bad-sink-addon', noTranslate: true, i18nSelfManaged: true },
       })
     );
-    fs.writeFileSync(path.join(badPluginDir, 'bad.js'), `document.body.innerHTML = '<b>x</b>';\n`);
+    fs.writeFileSync(path.join(badPluginDir, 'src', 'index.js'), `module.exports = function() { document.body.innerHTML = '<b>x</b>'; };\n`);
     assert.throws(
       () => buildAddonUserscript({ manifestPath: badManifestPath, targetDir: path.join(tmp, 'bad-out') }),
       /PACKED_ADDON_AST_VIOLATIONS|MODULAR_ADDON_USERSCRIPT_AST_VIOLATIONS/
@@ -340,9 +353,8 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
   let betaTabs = 0;
 
   registerAddon(
-    {
-      pluginMeta: {
-        schemaVersion: 3,
+    makeModuleBundleAddon(
+      {
         pluginId: 'addon-alpha',
         displayName: 'Addon Alpha',
         version: '1.0.0',
@@ -350,7 +362,7 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
         capabilities: ['renderer'],
         uiSlots: [],
       },
-      run(addonHost) {
+      (addonHost) => {
         addonHost.ui.registerCommand('alpha-act', {
           label: 'Run Alpha',
           run() {
@@ -364,8 +376,8 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
             alphaTabs += 1;
           },
         });
-      },
-    },
+      }
+    ),
     { win: winA }
   );
 
@@ -384,9 +396,8 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
 
   // Sandbox B boots independent addon-beta into the same document
   registerAddon(
-    {
-      pluginMeta: {
-        schemaVersion: 3,
+    makeModuleBundleAddon(
+      {
         pluginId: 'addon-beta',
         displayName: 'Addon Beta',
         version: '2.0.0',
@@ -394,7 +405,7 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
         capabilities: ['renderer'],
         uiSlots: [],
       },
-      run(addonHost) {
+      (addonHost) => {
         addonHost.ui.registerCommand('beta-act', {
           label: 'Run Beta',
           run() {
@@ -408,8 +419,8 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
             betaTabs += 1;
           },
         });
-      },
-    },
+      }
+    ),
     { win: winB }
   );
 
@@ -428,9 +439,8 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
 
   // Sandbox Dup attempting to re-mount already-mounted addon-alpha is blocked cleanly
   registerAddon(
-    {
-      pluginMeta: {
-        schemaVersion: 3,
+    makeModuleBundleAddon(
+      {
         pluginId: 'addon-alpha',
         displayName: 'Addon Alpha Dup',
         version: '1.0.0',
@@ -438,8 +448,8 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
         capabilities: ['renderer'],
         uiSlots: [],
       },
-      run() {},
-    },
+      () => {}
+    ),
     { win: winDup }
   );
   const bootDup = await bootRemoteWebHost({

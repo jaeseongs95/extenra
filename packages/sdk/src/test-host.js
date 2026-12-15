@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 function loadMonorepoOrDist(monorepoParts, distFileName) {
   const monoPath = path.resolve(__dirname, ...monorepoParts);
@@ -49,6 +50,18 @@ const { normalizeHostDiagnostic } = loadMonorepoOrDist(
   ['..', '..', '..', 'src', 'core', 'diagnostic-normalizer.js'],
   'diagnostic-normalizer.cjs'
 );
+const { validateAddonManifest } = loadMonorepoOrDist(
+  ['..', '..', '..', 'src', 'core', 'manifest-validator.js'],
+  'manifest-validator.cjs'
+);
+const { snapshotRendererBundleInMemory } = loadMonorepoOrDist(
+  ['..', '..', '..', 'src', 'runtime', 'shared', 'renderer-bundle-snapshot.js'],
+  'renderer-bundle-snapshot.cjs'
+);
+const { EMITTER_SURFACES, emitRegisterModulesFunctionSource } = loadMonorepoOrDist(
+  ['..', '..', '..', 'src', 'runtime', 'shared', 'plugin-module-emitter.js'],
+  'plugin-module-emitter.cjs'
+);
 
 const FORBIDDEN_SERVER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const DANGEROUS_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -79,6 +92,12 @@ const TEST_HOST_ERROR = freezeEnum({
   PORT_ALLOC_TRUSTED_REQUIRED: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED',
   ALREADY_UP_TO_DATE: 'ERR_ALREADY_UP_TO_DATE',
   UPDATE_CHECK_FAILED: 'ERR_UPDATE_CHECK_FAILED',
+  STAGE_HANDLE_FAILED: 'ERR_STAGE_HANDLE_FAILED',
+  PLUGIN_EXEC: 'ERR_PLUGIN_EXEC',
+  AMBIGUOUS_MANIFEST: 'ERR_AMBIGUOUS_MANIFEST',
+  MANIFEST_FILE_NOT_FOUND: 'ERR_MANIFEST_FILE_NOT_FOUND',
+  MANIFEST_SCHEMA_INVALID: TEST_HOST_CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+  MISSING_RENDERER_ENTRY: 'ERR_MISSING_RENDERER_ENTRY',
 });
 
 function hasDangerousProtoKeyInValue(value) {
@@ -459,14 +478,14 @@ function createMockDocumentAndWindow({
 }
 
 /**
- * Creates a real-kernel Desktop/Remote Web parity test host for verifying `AddonManifest.v3` plugins without Electron.
+ * Creates a real-kernel Desktop/Remote Web parity test host for verifying `AddonManifest.v4` plugins without Electron.
  *
  * @param {import('../index').TestHostOptions} [options]
  * @returns {import('../index').TestHostHandle}
  */
 function createTestHost({
   surface = TEST_HOST_SURFACE.DESKTOP,
-  hostVersion = '5.0.1',
+  hostVersion = '6.0.0',
   viewport = { width: 1280, height: 800 },
   locale = 'en',
   themeMode = TEST_HOST_THEME_MODES.DARK,
@@ -1036,7 +1055,7 @@ function createTestHost({
     kernel.setHostBridgeDialogOpener(onOpenHostBridgeDialog, hostToken);
   }
 
-  async function mountPlugin(manifest, setupFn) {
+  function preparePluginMount(manifest) {
     const pluginId = manifest.pluginId;
     pluginVersions.set(pluginId, manifest.version || '1.0.0');
     const isTrusted = manifest.trustLevel === TEST_HOST_TRUST_LEVELS.TRUSTED;
@@ -1073,7 +1092,8 @@ function createTestHost({
       displayName: manifest.displayName || pluginId,
       version: manifest.version || '1.0.0',
       apiVersion: 3,
-      sourceSchemaVersion: 3,
+      schemaVersion: 4,
+      sourceSchemaVersion: 4,
       trustLevel: isTrusted ? TEST_HOST_TRUST_LEVELS.TRUSTED : TEST_HOST_TRUST_LEVELS.RESTRICTED,
       hasSettingsBridge: Boolean(manifest.settingsBridge && isTrusted),
       hasConfigBridge: Boolean(resolvedConfigScopes.length > 0),
@@ -1104,11 +1124,90 @@ function createTestHost({
       localLoopback: declaredLoopback,
     });
     const initialSnap = settingsStore.has(pluginId) ? settingsStore.get(pluginId) : null;
+    return { pluginId, pluginMeta, initialSnap };
+  }
+
+  async function mountBundleThroughKernel(manifest, bundleInput, entryKey) {
+    const { pluginId, pluginMeta, initialSnap } = preparePluginMount(manifest);
+    const emitterSurface =
+      effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB ? EMITTER_SURFACES.REMOTE : EMITTER_SURFACES.DESKTOP;
+    const registerModulesSource = emitRegisterModulesFunctionSource(bundleInput, { surface: emitterSurface });
+    const registerFactory = vm.compileFunction(`return (${registerModulesSource});`, [], {
+      filename: `${pluginId}.register-modules.js`,
+    });
+    const registerFn = registerFactory();
+    const stageRes = kernel.stagePluginHandle(pluginMeta, hostToken, initialSnap);
+    if (!stageRes || stageRes.ok !== true || typeof stageRes.runNonce !== 'string') {
+      throw new Error((stageRes && stageRes.reason) || TEST_HOST_ERROR.STAGE_HANDLE_FAILED);
+    }
+    const execRes = await kernel.runStagedModuleBundle(stageRes.runNonce, registerFn, entryKey);
+    if (!execRes || execRes.ok !== true) {
+      throw new Error((execRes && execRes.error) || TEST_HOST_ERROR.PLUGIN_EXEC);
+    }
+    return { ok: true, pluginId, entryKey, execRes };
+  }
+
+  async function mountPlugin(manifest, setupFnOrBundle) {
+    if (setupFnOrBundle && typeof setupFnOrBundle === 'object') {
+      const hasFilesProp = Object.hasOwn(setupFnOrBundle, 'files');
+      const filesInput = hasFilesProp ? setupFnOrBundle.files : setupFnOrBundle;
+      const entryKey =
+        (hasFilesProp && typeof setupFnOrBundle.entryKey === 'string' && setupFnOrBundle.entryKey) ||
+        (manifest && manifest.entry && manifest.entry.rendererBundle && manifest.entry.rendererBundle.entryFile) ||
+        'index.js';
+      return mountBundleThroughKernel(manifest, filesInput, entryKey);
+    }
+    const { pluginMeta, initialSnap } = preparePluginMount(manifest);
     const ctx = kernel.createPluginHandle(pluginMeta, hostToken, initialSnap);
-    if (typeof setupFn === 'function') {
-      await setupFn(ctx);
+    if (typeof setupFnOrBundle === 'function') {
+      await setupFnOrBundle(ctx);
     }
     return ctx;
+  }
+
+  function resolvePluginDirManifest(pluginDir, explicitManifest) {
+    const absDir = path.resolve(String(pluginDir || ''));
+    if (typeof explicitManifest === 'string' && explicitManifest.trim()) {
+      const absManifest = path.resolve(absDir, explicitManifest.trim());
+      return JSON.parse(fs.readFileSync(absManifest, 'utf8'));
+    }
+    const candidates = ['addon-manifest.v4.json', 'addon-manifest.json'];
+    const found = candidates
+      .map((name) => path.join(absDir, name))
+      .filter((p) => {
+        try {
+          const st = fs.lstatSync(p, { bigint: true });
+          return !st.isSymbolicLink() && st.isFile();
+        } catch (err) {
+          if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return false;
+          throw err;
+        }
+      });
+    if (found.length > 1) throw new Error(TEST_HOST_ERROR.AMBIGUOUS_MANIFEST);
+    if (found.length === 0) throw new Error(TEST_HOST_ERROR.MANIFEST_FILE_NOT_FOUND);
+    return JSON.parse(fs.readFileSync(found[0], 'utf8'));
+  }
+
+  async function mountPluginDir(pluginDir, opts = {}) {
+    const manifest = resolvePluginDirManifest(pluginDir, opts && opts.manifest);
+    const validation = validateAddonManifest(manifest, { checkFilesExist: false });
+    if (!validation.ok) {
+      throw new Error(`${validation.reason || TEST_HOST_ERROR.MANIFEST_SCHEMA_INVALID}:${(validation.errors || []).join('; ')}`);
+    }
+    const bundleSpec = validation.manifest.entry && validation.manifest.entry.rendererBundle;
+    if (!bundleSpec) {
+      throw new Error(TEST_HOST_ERROR.MISSING_RENDERER_ENTRY);
+    }
+    const snap = snapshotRendererBundleInMemory(path.resolve(String(pluginDir)), bundleSpec, {
+      mainHookScript: validation.manifest.entry.mainHookScript || null,
+    });
+    const mounted = await mountBundleThroughKernel(validation.manifest, snap, snap.entryKey);
+    return {
+      ...mounted,
+      manifest: validation.manifest,
+      rendererBundleSha256: snap.bundleSha256,
+      fileCount: snap.fileCount,
+    };
   }
 
   return Object.freeze({
@@ -1117,6 +1216,7 @@ function createTestHost({
     doc,
     win,
     mountPlugin,
+    mountPluginDir,
     disposePlugin: (pluginId) => kernel.disposePlugin(pluginId, hostToken),
     setViewport(width, height) {
       win.innerWidth = width;

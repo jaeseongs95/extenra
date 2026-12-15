@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Deterministic Extenra Runtime Release Packager (v5.0.1).
+ * Deterministic Extenra Runtime Release Packager (v6.0.0).
  *
  * Produces release artifacts ready for trusted auto-update verification and 1-Click Hub parity:
  *   1. `extenra-runtime-v<version>.tar.gz` — deterministic USTAR archive containing
@@ -31,6 +31,7 @@ const { verifyDistRuntimeTreeIntegrity } = require('../src/runtime/main/host-sel
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
+  statNlinkExceedsOne,
   hasUnsafeAncestorDirectory,
   readFileBoundedNoFollowSync,
 } = require('../src/adapters/fs-safety');
@@ -170,24 +171,35 @@ function writeReleaseFileSafe(filePath, data) {
   if (hasUnsafeAncestorDirectory(resolved)) {
     throw new Error(`ERR_UNSAFE_RELEASE_OUTPUT_PATH:SYMLINK_ANCESTOR`);
   }
-  const existing = lstatSafeNoFollow(resolved);
-  if (existing && (existing.isSymbolicLink() || !existing.isFile() || (typeof existing.nlink === 'number' && existing.nlink > 1))) {
+  const existing = lstatSafeNoFollow(resolved, fs, { bigint: true });
+  if (existing && (existing.isSymbolicLink() || !existing.isFile() || statNlinkExceedsOne(existing))) {
     throw new Error(`ERR_UNSAFE_RELEASE_OUTPUT_PATH:SYMLINK_OR_HARDLINK`);
   }
   const tmpPath = `${resolved}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+  let fd = null;
   try {
+    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
     fs.writeFileSync(fd, data);
-  } catch (err) {
-    try { fs.closeSync(fd); } catch (_c) {}
-    try { fs.unlinkSync(tmpPath); } catch (_u) {}
-    throw err;
-  }
-  fs.closeSync(fd);
-  try {
+    fs.closeSync(fd);
+    fd = null;
     fs.renameSync(tmpPath, resolved);
   } catch (err) {
-    try { fs.unlinkSync(tmpPath); } catch (_u) {}
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch (closeErr) {
+        if (closeErr && closeErr.code !== 'EBADF') {
+          process.stderr.write(`[pack-runtime-release] cleanup closeSync warning: ${closeErr.message || String(closeErr)}\n`);
+        }
+      }
+    }
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch (unlinkErr) {
+      if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+        process.stderr.write(`[pack-runtime-release] cleanup unlinkSync warning: ${unlinkErr.message || String(unlinkErr)}\n`);
+      }
+    }
     throw err;
   }
 }
@@ -199,14 +211,14 @@ function collectRuntimeEntries(distRuntimeDir, prefix) {
     for (let i = 0; i < items.length; i += 1) {
       const ent = items[i];
       const full = path.join(dir, ent.name);
-      const st = lstatSafeNoFollow(full);
+      const st = lstatSafeNoFollow(full, fs, { bigint: true });
       if (!st || st.isSymbolicLink()) {
         throw new Error(`ERR_UNSAFE_RUNTIME_ENTRY:SYMLINK:${ent.name}`);
       }
       if (st.isDirectory()) {
         walk(full);
       } else if (st.isFile()) {
-        if (typeof st.nlink === 'number' && st.nlink > 1) {
+        if (statNlinkExceedsOne(st)) {
           throw new Error(`ERR_UNSAFE_RUNTIME_ENTRY:HARDLINK:${ent.name}`);
         }
         const rel = path.relative(distRuntimeDir, full).replace(/\\/g, '/');

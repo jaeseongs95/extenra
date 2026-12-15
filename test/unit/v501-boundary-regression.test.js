@@ -564,7 +564,7 @@ test('build-remote: rejects unsafe userscript headers, unsafe targetDir paths, m
     fs.writeFileSync(
       missingManifest,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'demo-no-renderer',
         version: '1.0.0',
         displayName: 'Demo',
@@ -575,22 +575,22 @@ test('build-remote: rejects unsafe userscript headers, unsafe targetDir paths, m
     );
     assert.throws(
       () => buildRemote.buildAddonUserscript({ manifestPath: missingManifest, targetDir: path.join(tmp, 'out1') }),
-      /ERR_RENDERER_SCRIPT_REQUIRED|ERR_INVALID_ADDON_MANIFEST/
+      /ERR_RENDERER_SCRIPT_REQUIRED|ERR_RENDERER_BUNDLE_REQUIRED|ERR_INVALID_ADDON_MANIFEST/
     );
 
     const badAstDir = path.join(tmp, 'bad-ast');
-    fs.mkdirSync(badAstDir, { recursive: true });
-    fs.writeFileSync(path.join(badAstDir, 'renderer.js'), 'function init() { eval("1+1"); }', 'utf8');
+    fs.mkdirSync(path.join(badAstDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(badAstDir, 'src', 'index.js'), 'module.exports = function init() { eval("1+1"); };', 'utf8');
     const badAstManifest = path.join(badAstDir, 'addon.manifest.json');
     fs.writeFileSync(
       badAstManifest,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'demo-bad-ast',
         version: '1.0.0',
         displayName: 'Demo Bad AST',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
       }),
       'utf8'
     );
@@ -1541,26 +1541,26 @@ test('fs-lock-atomic & build-remote & host-admin-service & remote-bridge-server 
     );
 
     const hlAddonDir = path.join(tmp, 'hl-addon');
-    fs.mkdirSync(hlAddonDir, { recursive: true });
+    fs.mkdirSync(path.join(hlAddonDir, 'src'), { recursive: true });
     const realRenderer = path.join(tmp, 'real-renderer.js');
-    fs.writeFileSync(realRenderer, 'function init() {}\n', 'utf8');
-    fs.linkSync(realRenderer, path.join(hlAddonDir, 'renderer.js'));
+    fs.writeFileSync(realRenderer, 'module.exports = function init() {};\n', 'utf8');
+    fs.linkSync(realRenderer, path.join(hlAddonDir, 'src', 'index.js'));
     const hlManifest = path.join(hlAddonDir, 'addon.manifest.json');
     fs.writeFileSync(
       hlManifest,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'demo-hl-renderer',
         version: '1.0.0',
         displayName: 'HL Renderer',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
       }),
       'utf8'
     );
     assert.throws(
       () => buildRemote.buildAddonUserscript({ manifestPath: hlManifest, targetDir: path.join(tmp, 'br-out-2') }),
-      /ERR_RENDERER_SCRIPT_UNSAFE/
+      /ERR_RENDERER_SCRIPT_UNSAFE|ERR_BUNDLE_SYMLINK_ESCAPE/
     );
 
     // 3. host-admin-service: malformed Windows .cmd shim fails closed cleanly
@@ -1838,7 +1838,7 @@ test('build-remote: rejects renderer path escape, syntax errors, hardlinked outp
     );
     const minimalModMeta = buildRemote.buildModularAddonUserscriptMetaHeader({
       profile: { id: 'min', allowedOrigins: [] },
-      manifest: { schemaVersion: 3, pluginId: 'min-addon', version: '1.0.0', displayName: 'Min' },
+      manifest: { schemaVersion: 4, pluginId: 'min-addon', version: '1.0.0', displayName: 'Min' },
       hostLibUrl: 'https://example.com/host.lib.js',
     });
     assert.match(minimalModMeta, /@require/);
@@ -1846,23 +1846,23 @@ test('build-remote: rejects renderer path escape, syntax errors, hardlinked outp
     // 2. Renderer path escaping plugin directory
     const escDir = path.join(tmp, 'esc-addon');
     fs.mkdirSync(escDir, { recursive: true });
-    fs.writeFileSync(path.join(tmp, 'outside.js'), 'function init() {}\n', 'utf8');
+    fs.writeFileSync(path.join(tmp, 'outside.js'), 'module.exports = function init() {};\n', 'utf8');
     const escManifest = path.join(escDir, 'addon.manifest.json');
     fs.writeFileSync(
       escManifest,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'demo-escape',
         version: '1.0.0',
         displayName: 'Escape',
         capabilities: ['renderer'],
-        entry: { rendererScript: '../outside.js' },
+        entry: { rendererBundle: { rootDir: '../outside', entryFile: 'outside.js', format: 'cjs' } },
       }),
       'utf8'
     );
     assert.throws(
       () => buildRemote.buildAddonUserscript({ manifestPath: escManifest, targetDir: path.join(tmp, 'out-esc') }),
-      /ERR_RENDERER_SCRIPT_OUTSIDE_PLUGIN_DIR|ERR_INVALID_ADDON_MANIFEST/
+      /ERR_RENDERER_SCRIPT_OUTSIDE_PLUGIN_DIR|ERR_INVALID_ADDON_MANIFEST|ERR_BUNDLE/
     );
 
     // 3. Unparseable renderer JS fails AST parser cleanly
@@ -1872,18 +1872,18 @@ test('build-remote: rejects renderer path escape, syntax errors, hardlinked outp
 
     // 4. Hardlinked target output file rejected fail-closed
     const okAddonDir = path.join(tmp, 'ok-addon');
-    fs.mkdirSync(okAddonDir, { recursive: true });
-    fs.writeFileSync(path.join(okAddonDir, 'renderer.js'), 'function init() {}\n', 'utf8');
+    fs.mkdirSync(path.join(okAddonDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(okAddonDir, 'src', 'index.js'), 'module.exports = function init() {};\n', 'utf8');
     const okManifest = path.join(okAddonDir, 'addon.manifest.json');
     fs.writeFileSync(
       okManifest,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'demo-ok-hl',
         version: '1.0.0',
         displayName: 'OK HL',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
       }),
       'utf8'
     );
@@ -1912,12 +1912,12 @@ test('ag-addon & fs-lock-atomic & host-admin-service: nested manifest pack, junc
     fs.writeFileSync(
       path.join(addonRoot, 'meta', 'addon.manifest.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'demo-nested-pack',
         version: '1.0.0',
         displayName: 'Nested Pack',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'src/renderer.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'renderer.js', format: 'cjs' } },
       }),
       'utf8'
     );
@@ -2753,31 +2753,31 @@ test('primordial-json & build-hub & github-addon-installer & remote-lan-server: 
 
   // 1b. json-schema-validator: uniqueItems and deepEqual handle circular inputs without RangeError (Ajv parity)
   const { compileSchemaValidator, deepEqual: schemaDeepEqual } = require('../../src/core/json-schema-validator');
-  const manifestV3Schema = require('../../schemas/addon-manifest.v3.schema.json');
-  const validateV3 = compileSchemaValidator(manifestV3Schema);
+  const manifestV4Schema = require('../../schemas/addon-manifest.v4.schema.json');
+  const validateV4 = compileSchemaValidator(manifestV4Schema);
   const circArr = [];
   circArr.push(circArr);
   assert.equal(
-    validateV3({
-      schemaVersion: 3,
+    validateV4({
+      schemaVersion: 4,
       pluginId: 'ab',
       displayName: 'ab',
       version: '1.0.0',
       capabilities: circArr,
-      entry: { rendererScript: 'a.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'a.js', format: 'cjs' } },
     }),
     false
   );
   const circObj = { a: 1 };
   circObj.self = circObj;
   assert.equal(
-    validateV3({
-      schemaVersion: 3,
+    validateV4({
+      schemaVersion: 4,
       pluginId: 'ab',
       displayName: 'ab',
       version: '1.0.0',
       capabilities: [circObj, { a: 2 }],
-      entry: { rendererScript: 'a.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'a.js', format: 'cjs' } },
     }),
     false
   );

@@ -180,7 +180,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     if (!nameCheck.ok) {
       throw new _Error(`${nameCheck.reason}:${serviceName}`);
     }
-    // Unconditionally enforce manifest declaration of provided services (v5.0.0 v3-only)
+    // Unconditionally enforce manifest declaration of provided services (v6.0.0 v4-only)
     if (!declaredEntry) {
       throw new _Error(`ERR_SERVICE_NOT_DECLARED:${serviceName}`);
     }

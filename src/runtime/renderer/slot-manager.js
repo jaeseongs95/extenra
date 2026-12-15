@@ -7,7 +7,7 @@ const _Boolean = Boolean;
  *
  * - `mountSlot(pluginMeta, slotId, opts)`:
  *   - Enforces manifest slot ownership (`slotId` must be declared in `pluginMeta.uiSlots`).
- *   - Resolves `shadow` from normalized v3 manifest (`document-transform` ALWAYS `false`).
+ *   - Resolves `shadow` from normalized v4 manifest (`document-transform` ALWAYS `false`).
  *   - `shadow: true`: creates open `ShadowRoot` on host wrapper element and returns
  *     inner `<div class="addon-host-slot-root" data-addon-host-owner="...">` (`HTMLElement`),
  *     preserving `.style`/`.classList`/`.setAttribute()` while exposing `ShadowRoot` via `el.getRootNode()`.

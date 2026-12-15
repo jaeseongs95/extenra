@@ -20,7 +20,7 @@ npm exec --no -- extenra [options] <command>
 | --- | :---: | --- |
 | `--status` | 아니오 | 선택한 호스트 프로필의 읽기 전용 JSON 상태 리포트 출력 |
 | `--doctor` | 아니오 | 호스트 무결성, 레거시 충돌, 신뢰 정책을 읽기 전용으로 진단 |
-| `--validate <manifest.json>` | 아니오 | `AddonManifest.v3` 스키마·경로·정책 검증 |
+| `--validate <manifest.json>` | 아니오 | `AddonManifest.v4` 스키마·경로·정책 검증 |
 | `--register <manifest.json>` | 예 | 매니페스트 검증 후 `addons.d/`에 원자적 등록 |
 | `--unregister <pluginId>` | 예 | `addons.d/`에서 플러그인 매니페스트 등록 해제 |
 | `--install-github <url> [--ref <ref>]` | 예 | `trusted-sources.json` 및 릴리즈 체크섬/서명 검증 후 GitHub 저장소에서 Extenra 호환 플러그인 설치·등록 |
@@ -88,15 +88,15 @@ node packages/sdk/bin/ag-addon.js <command> [--manifest <path>] [dir] [pluginId]
 npm exec --no -- extenra-addon <command> [--manifest <path>] [dir] [pluginId]
 ```
 
-매니페스트 자동 탐색은 `[dir]`에서 `addon-manifest.v3.json`과 `addon-manifest.json`을 확인하며, 두 파일이 모두 존재하면 `--manifest <path>`를 지정하지 않는 한 `ERR_AMBIGUOUS_MANIFEST`로 fail-closed 거부합니다.
+매니페스트 자동 탐색은 `[dir]`에서 `addon-manifest.v4.json`과 `addon-manifest.json`을 확인하며, 두 파일이 모두 존재하면 `--manifest <path>`를 지정하지 않는 한 `ERR_AMBIGUOUS_MANIFEST`로 fail-closed 거부합니다.
 
 | 명령어 | 인자 | 설명 |
 | --- | --- | --- |
-| `init` | `[dir] [pluginId]` | `pluginId` 검증 후 기본 `AddonManifest.v3` 플러그인 골격 생성(`addon-manifest.json` + `src/index.js`) |
-| `check` | `[--manifest <path>] [dir]` | 매니페스트 스키마(fail-closed), 상대 경로·심볼릭 링크·하드링크 격리 및 정적 스크립트 안전성 검사 |
+| `init` | `[dir] [pluginId]` | `pluginId` 검증 후 기본 모듈형 `AddonManifest.v4` 플러그인 골격 생성(`addon-manifest.json`, `src/index.js`, `src/ui.js`) |
+| `check` | `[--manifest <path>] [dir]` | 매니페스트 스키마(fail-closed), 번들 경로·심볼릭 링크·하드링크 격리 및 교차 모듈 정적 스크립트 안전성 검사 |
 | `dev` | `[--manifest <path>] [dir]` | 개발 모드 검증 실행 |
-| `build` | `[--manifest <path>] [dir]` | 검증 후 `dist/`(`addon-manifest.json`, `rendererScript`, 선택적 `mainHookScript`, `SHA256SUMS.txt`) 생성 |
-| `pack` | `[--manifest <path>] [dir]` | `rendererSha256`, 선택적 `mainHookBundleSha256`, `SHA256SUMS.txt`가 포함된 배포용 `dist/` 패키지 생성 |
+| `build` | `[--manifest <path>] [--from-esm <esmDir>] [dir]` | 검증(선택적 비순환 ESM→CJS 변환 포함) 후 `dist/`(`addon-manifest.json`, `rendererBundle` 파일 트리, 선택적 `mainHookScript`, `SHA256SUMS.txt`) 생성 |
+| `pack` | `[--manifest <path>] [--from-esm <esmDir>] [dir]` | `rendererBundleSha256`, 선택적 `mainHookBundleSha256`, 파일별 `SHA256SUMS.txt`가 포함된 배포용 `dist/` 패키지 생성 |
 
 ## 호스트 데이터 파일
 

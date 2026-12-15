@@ -29,12 +29,14 @@ const {
   lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
   writeAtomicUtf8FileSafe,
+  writeAtomicUtf8FileSafeAsync,
   sanitizeChildSpawnEnv,
   isFilesystemCaseInsensitiveAtPath,
   unlinkTempNoFollowSafe,
 } = require('../fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
 const { ASAR_STATUSES, RECONCILE_ACTIONS } = require('./asar-enums');
+const { ANTIGRAVITY_HOST_PROFILE } = require('../../profiles/antigravity');
 
 const MAX_RECONCILE_STATE_BYTES = 256 * 1024;
 
@@ -274,7 +276,7 @@ function extractFailureReason(installResult) {
  *
  * @param {unknown} ctx
  * @param {Record<string, Function>} lifecyclePort
- * @param {{ hostVersion?: unknown, platform?: unknown, forceMacAutoRepatch?: boolean, maxFailuresPerSha?: number, nowIso?: unknown }} [options]
+ * @param {{ hostVersion?: unknown, platform?: unknown, detectOnly?: boolean | null, forceMacAutoRepatch?: boolean, maxFailuresPerSha?: number, nowIso?: unknown }} [options]
  * @returns {Record<string, unknown>}
  */
 function reconcileElectronHost(
@@ -282,7 +284,8 @@ function reconcileElectronHost(
   lifecyclePort,
   {
     hostVersion,
-    platform = process.platform,
+    platform,
+    detectOnly,
     forceMacAutoRepatch = false,
     maxFailuresPerSha = 1,
     nowIso = () => new Date().toISOString(),
@@ -291,10 +294,20 @@ function reconcileElectronHost(
   const statePath = resolveReconcileStatePath(ctx && ctx.paths);
   const state = readReconcileState(statePath);
   const diag = lifecyclePort.diagnoseHost(ctx);
+  const resolveDetectOnlyFn =
+    ctx?.activeProfile?.updateSurvival?.resolveDetectOnly ||
+    ctx?.profile?.updateSurvival?.resolveDetectOnly ||
+    ANTIGRAVITY_HOST_PROFILE.updateSurvival.resolveDetectOnly;
+  let effectiveDetectOnly = false;
+  if (typeof detectOnly === 'boolean') {
+    effectiveDetectOnly = detectOnly;
+  } else if (typeof resolveDetectOnlyFn === 'function') {
+    effectiveDetectOnly = Boolean(platform === undefined ? resolveDetectOnlyFn() : resolveDetectOnlyFn(platform));
+  }
   const elig = evaluateReconcileEligibility({
     diag,
     state,
-    platform,
+    detectOnly: effectiveDetectOnly,
     forceMacAutoRepatch,
     maxFailuresPerSha,
   });
@@ -606,7 +619,7 @@ async function runDetachedHandoffReconcile(
     relaunch = false,
     waitTimeoutMs = DEFAULT_WAIT_TIMEOUT_MS,
     pollIntervalMs = 200,
-    platform = process.platform,
+    platform = undefined,
     forceMacAutoRepatch = false,
     isPidAliveFn = isPidAlive,
     sleepFn = sleepMs,
@@ -639,7 +652,7 @@ async function runDetachedHandoffReconcile(
   let ackError = null;
   if (typeof ackFilePath === 'string' && ackFilePath.trim()) {
     try {
-      writeAtomicUtf8FileSafe(ackFilePath, `READY:${process.pid}\n`, {
+      await writeAtomicUtf8FileSafeAsync(ackFilePath, `READY:${process.pid}\n`, {
         maxBytes: 4096,
         mode: 0o600,
         dirMode: 0o700,
@@ -802,7 +815,7 @@ function launchHostWithReconcile(
   lifecyclePort,
   {
     hostVersion,
-    platform = process.platform,
+    platform = undefined,
     forceMacAutoRepatch = false,
     spawnFn = spawn,
   } = {}

@@ -28,7 +28,7 @@ const TRANSIENT_LOCK_REASONS = new Set([
  * Validates update-survival reconciliation configuration parameters, returning `null` when omitted.
  *
  * @param {Record<string, unknown> | null | undefined} cfg
- * @returns {{ updaterModule: string, method: string, platforms: readonly string[], ackTimeoutMs: number, waitTimeoutMs: number } | null}
+ * @returns {{ updaterModule: string, method: string, platforms: readonly string[], resolveDetectOnly: ((platform?: string) => boolean) | null, isEnabledForPlatform: ((platform?: string) => boolean) | null, ackTimeoutMs: number, waitTimeoutMs: number } | null}
  */
 function assertValidUpdateSurvivalConfig(cfg) {
   if (cfg === null || cfg === undefined) return null;
@@ -65,6 +65,8 @@ function assertValidUpdateSurvivalConfig(cfg) {
     updaterModule,
     method,
     platforms: Object.freeze(platforms),
+    resolveDetectOnly: typeof cfg.resolveDetectOnly === 'function' ? cfg.resolveDetectOnly : null,
+    isEnabledForPlatform: typeof cfg.isEnabledForPlatform === 'function' ? cfg.isEnabledForPlatform : null,
     ackTimeoutMs,
     waitTimeoutMs,
   });
@@ -116,13 +118,13 @@ function normalizeReconcileState(raw) {
 /**
  * Evaluates whether automatic post-update ASAR reconciliation is eligible to run right now.
  *
- * @param {{ diag?: Record<string, unknown> | null, state?: Record<string, unknown> | null, platform?: string, forceMacAutoRepatch?: boolean, maxFailuresPerSha?: number }} [params]
+ * @param {{ diag?: Record<string, unknown> | null, state?: Record<string, unknown> | null, detectOnly?: boolean, forceMacAutoRepatch?: boolean, maxFailuresPerSha?: number }} [params]
  * @returns {{ eligible: boolean, reason: string, asarSha256: string | null, status?: string | null, rolledBackAt?: string, appVersion?: string | null, priorFailure?: Record<string, unknown> }}
  */
 function evaluateReconcileEligibility({
   diag,
   state,
-  platform = typeof process === 'object' && process ? process.platform : '',
+  detectOnly = false,
   forceMacAutoRepatch = false,
   maxFailuresPerSha = DEFAULT_CIRCUIT_BREAKER_MAX_FAILURES,
 } = {}) {
@@ -162,7 +164,7 @@ function evaluateReconcileEligibility({
     };
   }
 
-  if (platform === 'darwin' && !forceMacAutoRepatch) {
+  if (detectOnly && !forceMacAutoRepatch) {
     return {
       eligible: false,
       reason: RECONCILE_STATUSES.MACOS_DETECT_ONLY,

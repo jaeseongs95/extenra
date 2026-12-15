@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://github.com/jaeseongs95/extenra/schemas/addon-manifest.v3.schema.json",
-  "title": "AddonManifest.v3",
-  "description": "Declarative v3 API-First contract with ISP capability permissions, dual-key net allowlists, service bus ACLs, and 3-Tier host UI.",
+  "$id": "https://github.com/jaeseongs95/extenra/schemas/addon-manifest.v4.schema.json",
+  "title": "AddonManifest.v4",
+  "description": "Declarative v4 modular multi-file renderer bundle contract with AddonContextV3 (apiVersion: 3), ISP capability permissions, dual-key net allowlists, service bus ACLs, and 3-Tier host UI.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -19,7 +19,7 @@
       "maxLength": 512
     },
     "schemaVersion": {
-      "const": 3
+      "const": 4
     },
     "apiVersion": {
       "const": 3
@@ -105,10 +105,40 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "rendererScript": {
-          "type": ["string", "null"],
-          "minLength": 1,
-          "maxLength": 256
+        "rendererBundle": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["rootDir", "entryFile", "format"],
+              "properties": {
+                "rootDir": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "entryFile": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "format": {
+                  "const": "cjs"
+                },
+                "excludeDirs": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                }
+              }
+            }
+          ]
         },
         "mainHookScript": {
           "type": ["string", "null"],
@@ -121,7 +151,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "rendererSha256": {
+        "rendererBundleSha256": {
           "type": ["string", "null"],
           "pattern": "^[a-f0-9]{64}$"
         },

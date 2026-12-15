@@ -119,27 +119,32 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
     const nested = path.join(root, 'a', 'b');
     const pluginsRootDir = path.join(nested, 'plugins');
     const outsideAdminDir = path.join(root, 'a', 'outside-admin');
-    const secretPath = path.join(outsideAdminDir, 'secret.txt');
+    const outsideSrcDir = path.join(outsideAdminDir, 'src');
+    const secretPath = path.join(outsideSrcDir, 'secret.js');
     const validPluginDir = path.join(pluginsRootDir, 'good-addon');
+    const validBundleDir = path.join(validPluginDir, 'src');
     fs.mkdirSync(addonsDir, { recursive: true });
     fs.mkdirSync(pluginsRootDir, { recursive: true });
-    fs.mkdirSync(outsideAdminDir, { recursive: true });
-    fs.mkdirSync(validPluginDir, { recursive: true });
-    fs.writeFileSync(secretPath, 'TOP_SECRET_CONTENT', 'utf8');
-    fs.writeFileSync(path.join(validPluginDir, 'renderer.js'), 'console.log("safe");\n', 'utf8');
+    fs.mkdirSync(outsideSrcDir, { recursive: true });
+    fs.mkdirSync(validBundleDir, { recursive: true });
+    fs.writeFileSync(secretPath, 'module.exports = function() { return "TOP_SECRET_CONTENT"; };\n', 'utf8');
+    fs.writeFileSync(path.join(validBundleDir, 'renderer.js'), 'module.exports = function activate() {};\n', 'utf8');
 
     // Malicious manifest attempting ../ traversal via manifest.pluginId
     fs.writeFileSync(
       path.join(addonsDir, 'evil.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: '../../outside-admin',
         displayName: 'Evil',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'secret.txt', mainHookScript: 'secret.txt' },
+        entry: {
+          rendererBundle: { rootDir: 'src', entryFile: 'secret.js', format: 'cjs' },
+          mainHookScript: 'src/secret.js',
+        },
       }),
       'utf8'
     );
@@ -147,14 +152,14 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
     fs.writeFileSync(
       path.join(addonsDir, 'reserved.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'CON',
         displayName: 'Reserved',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'secret.txt' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'secret.js', format: 'cjs' } },
       }),
       'utf8'
     );
@@ -163,31 +168,31 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
     fs.writeFileSync(
       path.join(addonsDir, 'junc.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'junc-plugin',
         displayName: 'Junc',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'secret.txt' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'secret.js', format: 'cjs' } },
       }),
       'utf8'
     );
-    // Valid addon with missing rendererScript (fail-closed sha256: null)
+    // Valid addon with missing rendererBundle entry (fail-closed sha256: null)
     const missingScriptDir = path.join(pluginsRootDir, 'missing-script-addon');
     fs.mkdirSync(missingScriptDir, { recursive: true });
     fs.writeFileSync(
       path.join(addonsDir, 'missing-script-addon.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'missing-script-addon',
         displayName: 'Missing Script',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'does-not-exist.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'does-not-exist.js', format: 'cjs' } },
       }),
       'utf8'
     );
@@ -195,14 +200,14 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
     fs.writeFileSync(
       path.join(addonsDir, 'good-addon.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'good-addon',
         displayName: 'Good',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'renderer.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'renderer.js', format: 'cjs' } },
       }),
       'utf8'
     );
@@ -227,18 +232,18 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
 
     assert.equal(secretReadCount, 0, 'External file outside pluginsRootDir must NEVER be read');
     const byId = new Map(state.addons.map((a) => [a.pluginId, a]));
-    assert.equal(byId.get('../../outside-admin').liveRendererSha256, null);
+    assert.equal(byId.get('../../outside-admin').liveRendererBundleSha256, null);
     assert.equal(byId.get('../../outside-admin').liveMainHookBundleSha256, null);
-    assert.equal(byId.get('CON').liveRendererSha256, null);
-    assert.equal(byId.get('junc-plugin').liveRendererSha256, null);
-    assert.equal(byId.get('missing-script-addon').liveRendererSha256, null);
-    assert.match(String(byId.get('good-addon').liveRendererSha256), /^[0-9a-f]{64}$/);
+    assert.equal(byId.get('CON').liveRendererBundleSha256, null);
+    assert.equal(byId.get('junc-plugin').liveRendererBundleSha256, null);
+    assert.equal(byId.get('missing-script-addon').liveRendererBundleSha256, null);
+    assert.match(String(byId.get('good-addon').liveRendererBundleSha256), /^[0-9a-f]{64}$/);
 
-    // TOCTOU realpath escape & realpath EACCES in resolveContainedChildFile / inspectContainedPluginDir
+    // TOCTOU realpath escape & realpath EACCES in bundle snapshot / inspectContainedPluginDir
     const origRealpath = fs.realpathSync;
     try {
-      const goodRenderer = path.join(validPluginDir, 'renderer.js');
-      const realGoodRenderer = path.join(origRealpath.call(fs, validPluginDir), 'renderer.js');
+      const goodRenderer = path.join(validBundleDir, 'renderer.js');
+      const realGoodRenderer = path.join(origRealpath.call(fs, validBundleDir), 'renderer.js');
       const isTargetRenderer = (p) =>
         typeof p === 'string' &&
         (path.resolve(p).toLowerCase() === goodRenderer.toLowerCase() ||
@@ -251,7 +256,7 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
       };
       const escapedState = svc.getState();
       const escapedGood = escapedState.addons.find((a) => a.pluginId === 'good-addon');
-      assert.equal(escapedGood.liveRendererSha256, null, 'realpath escape on rendererScript must fail closed');
+      assert.equal(escapedGood.liveRendererBundleSha256, null, 'realpath escape on rendererBundle must fail closed');
 
       fs.realpathSync = (p, ...rest) => {
         if (isTargetRenderer(p)) {
@@ -262,7 +267,7 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
         return origRealpath.call(fs, p, ...rest);
       };
       const childErrState = svc.getState();
-      assert.equal(childErrState.addons.find((a) => a.pluginId === 'good-addon').liveRendererSha256, null);
+      assert.equal(childErrState.addons.find((a) => a.pluginId === 'good-addon').liveRendererBundleSha256, null);
 
       const realValidPluginDir = origRealpath.call(fs, validPluginDir);
       const isTargetPluginDir = (p) =>
@@ -278,7 +283,7 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
         return origRealpath.call(fs, p, ...rest);
       };
       const errState = svc.getState();
-      assert.equal(errState.addons.find((a) => a.pluginId === 'good-addon').liveRendererSha256, null);
+      assert.equal(errState.addons.find((a) => a.pluginId === 'good-addon').liveRendererBundleSha256, null);
 
       fs.realpathSync = (p, ...rest) => {
         if (isTargetPluginDir(p)) {
@@ -287,7 +292,7 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
         return origRealpath.call(fs, p, ...rest);
       };
       const escPluginState = svc.getState();
-      assert.equal(escPluginState.addons.find((a) => a.pluginId === 'good-addon').liveRendererSha256, null);
+      assert.equal(escPluginState.addons.find((a) => a.pluginId === 'good-addon').liveRendererBundleSha256, null);
     } finally {
       fs.realpathSync = origRealpath;
     }
@@ -375,24 +380,24 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     assert.equal(resDistJunc.ok, false);
     assert.equal(fs.existsSync(path.join(outside, 'addon-manifest.json')), false);
 
-    // (5a) Root-level rendererScript (no subdir) builds cleanly; blocked nested dist subdir fails closed
+    // (5a) Custom bundle rootDir builds cleanly; blocked nested dist subdir fails closed
     const flatAddonDir = path.join(root, 'flat-renderer-addon');
     assert.equal(cmdInit(flatAddonDir, 'flat-renderer-addon').ok, true);
-    fs.writeFileSync(path.join(flatAddonDir, 'index.js'), 'exports.activate = () => {};\n', 'utf8');
+    fs.mkdirSync(path.join(flatAddonDir, 'app'), { recursive: true });
+    fs.writeFileSync(path.join(flatAddonDir, 'app', 'index.js'), 'module.exports = function activate() {};\n', 'utf8');
     const flatManifestPath = path.join(flatAddonDir, 'addon-manifest.json');
     const flatManifest = JSON.parse(fs.readFileSync(flatManifestPath, 'utf8'));
-    flatManifest.entry.rendererScript = 'index.js';
+    flatManifest.entry.rendererBundle = { rootDir: 'app', entryFile: 'index.js', format: 'cjs' };
     fs.writeFileSync(flatManifestPath, JSON.stringify(flatManifest, null, 2), 'utf8');
     assert.equal(cmdBuildOrPack(flatAddonDir, 'build').ok, true);
-    assert.equal(fs.existsSync(path.join(flatAddonDir, 'dist', 'index.js')), true);
+    assert.equal(fs.existsSync(path.join(flatAddonDir, 'dist', 'app', 'index.js')), true);
 
     const blockedNestedDir = path.join(root, 'blocked-nested-dist');
     assert.equal(cmdInit(blockedNestedDir, 'blocked-nested-dist').ok, true);
-    fs.mkdirSync(path.join(blockedNestedDir, 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(blockedNestedDir, 'dist', 'src'), 'blocking-file', 'utf8');
+    fs.writeFileSync(path.join(blockedNestedDir, 'dist'), 'blocking-file', 'utf8');
     const blockedBuild = cmdBuildOrPack(blockedNestedDir, 'build');
     assert.equal(blockedBuild.ok, false);
-    assert.match(blockedBuild.errors[0], /Non-directory entry forbidden/i);
+    assert.match(blockedBuild.errors[0], /non-directory or symlink/i);
 
     // (5b) EACCES during subdir preparation and relative path inspection fails closed cleanly
     const eaccesSubDir = path.join(root, 'eacces-sub');
@@ -581,13 +586,22 @@ test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns rapidl
   }
 
   // Real ReDoS safety guard: n=40 must skip unsafe regexes without catastrophic backtracking
-  const redosInputs = [
+  // Non-sink expressions stay ok=true rapidly; computed property sinks fail closed via FOLD_OVERFLOW.
+  const benignRedosInputs = [
+    'const s = ("a".repeat(40) + "b").replace(/(a+)+$/, "");',
+    `const s = "${'a'.repeat(40)}b".replace(/(a+)+$/, "");`,
+    `const re = new RegExp("(a+)+$"); const s = "${'a'.repeat(40)}b".replace(re, "");`,
+  ];
+  for (const code of benignRedosInputs) {
+    assertBothModes(code, true, 'Benign non-sink ReDoS input skipped safely without hanging');
+  }
+  const sinkRedosInputs = [
     'el[("a".repeat(40) + "b").replace(/(a+)+$/, "")] = x;',
     `el["${'a'.repeat(40)}b".replace(/(a+)+$/, "")] = x;`,
     `const re = new RegExp("(a+)+$"); el["${'a'.repeat(40)}b".replace(re, "")] = x;`,
   ];
-  for (const code of redosInputs) {
-    assertBothModes(code, true, 'ReDoS input skipped safely without hanging');
+  for (const code of sinkRedosInputs) {
+    assertBothModes(code, false, 'ReDoS input flowing into computed property sink must fail closed without hanging');
   }
 
   // Safe regexes (direct, branching, variable-bound, new RegExp) still fold and catch sinks
@@ -601,8 +615,10 @@ test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns rapidl
   for (const [label, code] of safeReplaceSinks) {
     assertBothModes(code, false, label);
   }
-  // Invalid regex pattern inside new RegExp and non-global replaceAll fail safely without throwing
-  assertBothModes('const re = new RegExp("["); el["safe".replace(re, "")] = x;', true, 'invalid new RegExp handled safely');
+  // Invalid regex pattern inside new RegExp: benign expression stays ok=true without throwing,
+  // while sink-bound expression fails closed; non-global replaceAll throws at runtime and stays safe.
+  assertBothModes('const re = new RegExp("["); const s = "safe".replace(re, "");', true, 'invalid new RegExp benign expression handled safely');
+  assertBothModes('const re = new RegExp("["); el["safe".replace(re, "")] = x;', false, 'invalid new RegExp in sink key fails closed');
   assertBothModes('el["ixxnerHTML".replaceAll(/xx/, "n")] = x;', true, 'non-global regex replaceAll ignored safely');
 });
 

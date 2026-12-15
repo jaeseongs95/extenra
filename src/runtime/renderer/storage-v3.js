@@ -16,6 +16,7 @@ const { sanitizeBusPayload } = require('../../core/service-bus-policy');
 const { STORAGE_PERSISTENCE_MODES } = require('../../core/domain-enums');
 const { safeJsonStringify } = require('../../core/primordial-json');
 const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen, shadowThenableOnResolvedValue } = require('./promise-safe');
+const { _String } = require('./primordials');
 
 const _ObjectFreeze = Object.freeze;
 const _ObjectCreate = Object.create;
@@ -191,6 +192,18 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
     return null;
   }
 
+  function safeFormatErrorText(err) {
+    if (err && typeof err === 'object') {
+      const msg = getOwn(err, 'message');
+      if (typeof msg === 'string' && msg) return msg;
+    }
+    try {
+      return _String(err);
+    } catch (_fmtErr) {
+      return '[unstringifiable_error]';
+    }
+  }
+
   function resolvePersistenceMode() {
     const hb = activeHostBridge();
     if (hb && typeof hb.writePluginStorage === 'function') {
@@ -199,7 +212,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
           const mode = hb.getStoragePersistenceMode();
           if (typeof mode === 'string' && mode) return mode;
         } catch (err) {
-          if (typeof onError === 'function') onError('storage', `persistence_mode_failed: ${err && err.message ? err.message : _String(err)}`);
+          if (typeof onError === 'function') onError('storage', `persistence_mode_failed: ${safeFormatErrorText(err)}`);
         }
       }
       return STORAGE_PERSISTENCE_MODES.HOST_FILE;
@@ -221,7 +234,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
           if (raw) populateMapFromObject(map, _JSONParse(raw));
         } catch (err) {
           if (typeof onError === 'function') {
-            onError(pluginId, `storage_hydrate_parse_failed: ${err && err.message ? err.message : _String(err)}`);
+            onError(pluginId, `storage_hydrate_parse_failed: ${safeFormatErrorText(err)}`);
           }
         }
       }
@@ -257,7 +270,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
       return true;
     } catch (err) {
       if (typeof onError === 'function') {
-        onError(pluginId, `storage_local_write_failed: ${err && err.message ? err.message : _String(err)}`);
+        onError(pluginId, `storage_local_write_failed: ${safeFormatErrorText(err)}`);
       }
       return false;
     }
@@ -318,7 +331,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         cbs[i](change);
       } catch (err) {
         if (typeof onError === 'function') {
-          onError(bucket.storageKey, `storage_listener_failed: ${err && err.message ? err.message : _String(err)}`);
+          onError(bucket.storageKey, `storage_listener_failed: ${safeFormatErrorText(err)}`);
         }
       }
     }

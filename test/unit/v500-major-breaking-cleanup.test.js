@@ -46,43 +46,44 @@ const srcIndex = require('../../src/index');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
-function makeValidV3Manifest(overrides = {}) {
+function makeValidV4Manifest(overrides = {}) {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'v500-sample-addon',
     displayName: 'v5.0.0 Sample Addon',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'renderer.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     isolation: { noTranslate: true, i18nSelfManaged: true },
     ...overrides,
   };
 }
 
-test('TC-V500-01: AddonManifest.v3 is the sole contract; v1/v2 rejected fail-closed and retired schemas/aliases absent', () => {
+test('TC-V500-01: AddonManifest.v4 is the sole contract; v1/v2/v3 rejected fail-closed and retired schemas/aliases absent', () => {
   assert.equal('normalizeManifestToV2' in manifestNormalizer, false, 'normalizeManifestToV2 legacy export must be removed');
   assert.equal(typeof manifestNormalizer.normalizeManifest, 'function');
 
-  for (const badVer of [1, 2, 0, 4, '3', null, undefined]) {
-    const raw = makeValidV3Manifest({ schemaVersion: badVer });
+  for (const badVer of [1, 2, 3, 0, 5, '4', null, undefined]) {
+    const raw = makeValidV4Manifest({ schemaVersion: badVer });
     assert.throws(
       () => manifestNormalizer.normalizeManifest(raw),
       /ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION/,
       `normalizeManifest must reject schemaVersion=${String(badVer)}`
     );
-    const val = validateAddonManifest(raw, { hostProfileId: 'antigravity-desktop', hostVersion: '5.0.0' });
+    const val = validateAddonManifest(raw, { hostProfileId: 'antigravity-desktop', hostVersion: '6.0.0' });
     assert.equal(val.ok, false, `validateAddonManifest must reject schemaVersion=${String(badVer)}`);
-    assert.equal(val.reason, 'ERR_MANIFEST_SCHEMA_INVALID');
+    assert.equal(val.reason, 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION');
   }
 
-  const normalized = manifestNormalizer.normalizeManifest(makeValidV3Manifest());
-  assert.equal(normalized.schemaVersion, 3);
-  assert.equal(normalized.sourceSchemaVersion, 3);
+  const normalized = manifestNormalizer.normalizeManifest(makeValidV4Manifest());
+  assert.equal(normalized.schemaVersion, 4);
+  assert.equal(normalized.sourceSchemaVersion, 4);
 
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v1.schema.json')), false);
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v2.schema.json')), false);
-  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v3.schema.json')), true);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v3.schema.json')), false);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v4.schema.json')), true);
 });
 
 test('TC-V500-02: sanitizeNetHeaders() returns a null-prototype object immune to Object.prototype pollution', () => {
@@ -128,12 +129,12 @@ test('TC-V500-02: sanitizeNetHeaders() returns a null-prototype object immune to
 test('TC-V500-03: settingsBridge.rejectSecrets defaults to true across manifest, Desktop, Remote Web, SDK test-host, and update expansion detector', async () => {
   // 1. Manifest normalization default-deny
   const normDefault = manifestNormalizer.normalizeManifest(
-    makeValidV3Manifest({ settingsBridge: { fileName: 'sample.json' } })
+    makeValidV4Manifest({ settingsBridge: { fileName: 'sample.json' } })
   );
   assert.equal(normDefault.settingsBridge.rejectSecrets, true);
 
   const normOptOut = manifestNormalizer.normalizeManifest(
-    makeValidV3Manifest({ settingsBridge: { fileName: 'sample.json', rejectSecrets: false } })
+    makeValidV4Manifest({ settingsBridge: { fileName: 'sample.json', rejectSecrets: false } })
   );
   assert.equal(normOptOut.settingsBridge.rejectSecrets, false);
 
@@ -184,7 +185,7 @@ test('TC-V500-03: settingsBridge.rejectSecrets defaults to true across manifest,
   // 4. SDK createTestHost default-deny
   const hostDefault = createTestHost();
   const ctxDefault = await hostDefault.mountPlugin(
-    makeValidV3Manifest({ pluginId: 'sdk-default', settingsBridge: { fileName: 'sdk.json' } })
+    makeValidV4Manifest({ pluginId: 'sdk-default', settingsBridge: { fileName: 'sdk.json' } })
   );
   const sdkDenied = await ctxDefault.settingsBridge.saveSettings({
     apiKey: 'sk-proj-abcdefghijklmnopqrstuvwxyz123456',
@@ -193,7 +194,7 @@ test('TC-V500-03: settingsBridge.rejectSecrets defaults to true across manifest,
   assert.equal(sdkDenied.reason, 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN');
 
   const ctxOptOut = await hostDefault.mountPlugin(
-    makeValidV3Manifest({ pluginId: 'sdk-optout', settingsBridge: { fileName: 'sdk-optout.json', rejectSecrets: false } })
+    makeValidV4Manifest({ pluginId: 'sdk-optout', settingsBridge: { fileName: 'sdk-optout.json', rejectSecrets: false } })
   );
   const sdkAllowed = await ctxOptOut.settingsBridge.saveSettings({
     apiKey: 'sk-proj-abcdefghijklmnopqrstuvwxyz123456',
@@ -201,8 +202,8 @@ test('TC-V500-03: settingsBridge.rejectSecrets defaults to true across manifest,
   assert.equal(sdkAllowed.ok, true);
 
   // 5. Update permission expansion detector flags disabling rejectSecrets (true/omitted -> false)
-  const curManifest = makeValidV3Manifest({ settingsBridge: { fileName: 'cfg.json' } });
-  const nextManifest = makeValidV3Manifest({ settingsBridge: { fileName: 'cfg.json', rejectSecrets: false } });
+  const curManifest = makeValidV4Manifest({ settingsBridge: { fileName: 'cfg.json' } });
+  const nextManifest = makeValidV4Manifest({ settingsBridge: { fileName: 'cfg.json', rejectSecrets: false } });
   const exp = detectManifestPermissionExpansion(curManifest, nextManifest);
   assert.equal(exp.expanded, true);
   assert.ok(
@@ -455,7 +456,7 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
 
   // 2. Retired exports & CLI bins
   const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.match(rootPkg.version, /^5\.0\.\d+$/);
+  assert.match(rootPkg.version, /^6\.0\.\d+$/);
   assert.equal('antigravity-addons' in rootPkg.bin, false, 'antigravity-addons bin alias must be removed');
   assert.equal(rootPkg.bin.extenra, 'bin/addon-host.js');
   assert.equal(rootPkg.bin['addon-host'], 'bin/addon-host.js');
@@ -471,16 +472,25 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
   assert.equal('normalizeManifestToV2' in srcIndex, false);
   assert.equal('buildGeneratedValidators' in buildRuntime, false);
 
-  // Dynamic Remote Web registerAddon rejects explicit v1/v2 schemaVersion fail-closed
+  // Dynamic Remote Web registerAddon rejects explicit v1/v2/v3 schemaVersion fail-closed
   const dynWin = {};
-  assert.equal(
-    registerAddon({ pluginMeta: { schemaVersion: 2, pluginId: 'legacy-dyn' }, run() {} }, { win: dynWin }).reason,
-    'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION'
-  );
-  assert.equal(
-    registerAddon({ pluginMeta: { schemaVersion: 1, pluginId: 'legacy-dyn-1' }, run() {} }, { win: dynWin }).reason,
-    'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION'
-  );
+  for (const legacyVer of [1, 2, 3]) {
+    assert.equal(
+      registerAddon(
+        {
+          pluginMeta: { schemaVersion: legacyVer, pluginId: `legacy-dyn-${legacyVer}` },
+          entryKey: 'index.js',
+          registerModules(defineJs) {
+            defineJs('index.js', function (module) {
+              module.exports = function () {};
+            });
+          },
+        },
+        { win: dynWin }
+      ).reason,
+      'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION'
+    );
+  }
 
   // 3. Preserved ecosystem boundaries
   assert.equal(ANTIGRAVITY_HOST_PROFILE.id, 'antigravity-desktop');
@@ -673,12 +683,12 @@ test('TC-V500-08: SDK createTestHost v5.0.0 canonical diagnostic & port/config/u
   });
 
   const manifest = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'v500-parity-diag',
     displayName: 'V500 Parity Diag',
     version: '1.0.0',
     trustLevel: 'trusted',
-    entry: { renderer: 'src/index.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     permissions: {
       configBridge: {
         scopes: [{ scopeId: 'mcp-config', access: 'rw', actions: ['get-states', 'refresh-server', 'unknown-action'] }],

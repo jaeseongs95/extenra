@@ -243,6 +243,25 @@ function clampMaxBytes(raw, ceiling = MAX_MAX_BYTES) {
   return raw;
 }
 
+async function buildReservedSetAsync(reservedFilePaths, fsImpl = fs) {
+  const fsp = fsImpl && fsImpl.promises ? fsImpl.promises : fs.promises;
+  const out = new Set();
+  const candidates = Array.isArray(reservedFilePaths) ? reservedFilePaths : [];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string' || !candidate.trim() || isUnsafePlatformPath(candidate)) continue;
+    const resolved = path.resolve(candidate);
+    out.add(normalizePathKey(resolved));
+    try {
+      if (await lstatSafeNoFollowAsync(resolved, fsp, { bigint: true })) {
+        out.add(normalizePathKey(await fsp.realpath(resolved)));
+      }
+    } catch (_err) {
+      // ignore unreadable/missing reserved candidate
+    }
+  }
+  return out;
+}
+
 function buildReservedSet(reservedFilePaths, fsImpl = fs) {
   const out = new Set();
   const candidates = Array.isArray(reservedFilePaths) ? reservedFilePaths : [];
@@ -1686,8 +1705,34 @@ function createConfigBridge({
     }
   }
 
+  async function resolveWritableScopeContextAsync(binding, scopeId) {
+    if (typeof scopeId !== 'string' || !scopeId) {
+      return { ok: false, result: makeWriteFailureResult('ERR_INVALID_CONFIG_SCOPE_ID') };
+    }
+    const pluginScope = resolvePluginScopeBinding(binding, scopeId);
+    if (!pluginScope) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_SCOPE_NOT_DECLARED') };
+    }
+    if (pluginScope.access !== ACCESS_MODES.READ_WRITE) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_SCOPE_READ_ONLY') };
+    }
+    const hostScope = scopeMap.get(scopeId);
+    if (!hostScope) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_SCOPE_NOT_SUPPORTED') };
+    }
+    if (hostScope.kind !== CONFIG_SCOPE_KINDS.FILE || hostScope.access !== ACCESS_MODES.READ_WRITE) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_SCOPE_READ_ONLY') };
+    }
+    return {
+      ok: true,
+      hostScope,
+      effectiveMaxBytes: clampMaxBytes(pluginScope.maxBytes, hostScope.maxBytes),
+      reservedKeys: await buildReservedSetAsync(reservedFilePaths, fsImpl),
+    };
+  }
+
   async function writeScopeForPluginAsync(pluginId, binding, scopeId, rawJson, opts = {}) {
-    const ctx = resolveWritableScopeContext(binding, scopeId);
+    const ctx = await resolveWritableScopeContextAsync(binding, scopeId);
     if (!ctx.ok) return ctx.result;
     try {
       return await writeFileScopeSnapshotAsync(scopeId, ctx.hostScope, ctx.effectiveMaxBytes, rawJson, opts, {

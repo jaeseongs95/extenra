@@ -6,7 +6,7 @@
  * Launches real Chromium via the already-installed `electron` devDependency
  * (`nodeIntegration: false`, `contextIsolation: true`) against two local HTTP origins:
  *   1. Allowed mock Remote Web origin (`http://127.0.0.1:<allowedPort>/workspace`):
- *      - Packs two compliant `AddonManifest.v3` (`antigravity-desktop`) plugins via `buildDistRemote`.
+ *      - Packs two compliant `AddonManifest.v4` (`antigravity-desktop`) plugins via `buildDistRemote`.
  *      - Verifies Option B2 ShadowRoot mounting, CSS isolation (`document.body` stays white),
  *        `addonHost.hostProfileId === 'antigravity-remote-web'`, Settings Tab registration,
  *        Shadow-DOM Remote Host Drawer open + keyboard Escape close,
@@ -26,6 +26,7 @@ const { execFileSync } = require('node:child_process');
 
 const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
 const { buildDistRemote, buildAddonUserscript } = require('../../scripts/build-remote');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 
 let ELECTRON_BIN = null;
 try {
@@ -133,7 +134,7 @@ async function clickShadowTrusted(win, _worldId, selector, index = 0) {
 `;
 
 test(
-  'TC-RW-E2E (Real Chromium): packed AddonManifest.v3 plugins + ShadowRoot CSS isolation + Drawer Escape + settingsBridge persistence across reload + disallowed-origin abort',
+  'TC-RW-E2E (Real Chromium): packed AddonManifest.v4 plugins + ShadowRoot CSS isolation + Drawer Escape + settingsBridge persistence across reload + disallowed-origin abort',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
   () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v23-rw-e2e-'));
@@ -146,10 +147,11 @@ test(
 
       // Plugin 1: existing antigravity-desktop restricted renderer plugin (NO manifest edits for remote-web!)
       const p1Dir = path.join(pluginsRootDir, 'rw-status-addon');
-      fs.mkdirSync(p1Dir, { recursive: true });
+      fs.mkdirSync(path.join(p1Dir, 'src'), { recursive: true });
       fs.writeFileSync(
-        path.join(p1Dir, 'renderer.js'),
+        path.join(p1Dir, 'src', 'index.js'),
         `
+        module.exports = function activate(addonHost) {
         const slotEl = addonHost.ui.mountCanvas('rw-status-addon.bar');
         const label = document.createElement('span');
         label.className = 'rw-label';
@@ -161,20 +163,21 @@ test(
           title: 'RW Status Settings',
           render() {},
         });
+        };
         `,
         'utf8'
       );
       fs.writeFileSync(
         path.join(addonsDir, 'rw-status-addon.json'),
         JSON.stringify({
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'rw-status-addon',
           displayName: 'RW Status Addon',
           version: '1.0.0',
           trustLevel: 'restricted',
           compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '2.0.0' },
           capabilities: ['renderer'],
-          entry: { rendererScript: 'renderer.js' },
+          entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
           uiSlots: [{ slot: 'status-bar', slotId: 'rw-status-addon.bar', anchor: 'status-bar', shadow: true }],
           isolation: { noTranslate: true, i18nSelfManaged: true },
           loadOrder: 10,
@@ -184,8 +187,9 @@ test(
 
       // Plugin 2: dual-capability (renderer + mainHook) trusted + pinned with settingsBridge
       const p2Dir = path.join(pluginsRootDir, 'rw-dual-settings');
-      fs.mkdirSync(p2Dir, { recursive: true });
+      fs.mkdirSync(path.join(p2Dir, 'src'), { recursive: true });
       const p2RendererSrc = `
+        module.exports = function activate(addonHost) {
         const initial = addonHost.settingsBridge.getSettings();
         document.documentElement.setAttribute('data-rw-init-theme', initial && initial.data ? String(initial.data.theme) : 'none');
         addonHost.settingsBridge.onSettingsChange((snap) => {
@@ -203,20 +207,22 @@ test(
             return res;
           },
         });
+        };
       `;
-      fs.writeFileSync(path.join(p2Dir, 'renderer.js'), p2RendererSrc, 'utf8');
+      fs.writeFileSync(path.join(p2Dir, 'src', 'index.js'), p2RendererSrc, 'utf8');
       fs.writeFileSync(path.join(p2Dir, 'main-hook.js'), 'throw new Error("MAIN_HOOK_MUST_NOT_RUN_ON_WEB");\n', 'utf8');
+      const p2BundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
       fs.writeFileSync(
         path.join(addonsDir, 'rw-dual-settings.json'),
         JSON.stringify({
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'rw-dual-settings',
           displayName: 'RW Dual Settings',
           version: '2.0.0',
           trustLevel: 'trusted',
           compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '2.3.0' },
           capabilities: ['renderer', 'mainHook'],
-          entry: { rendererScript: 'renderer.js', mainHookScript: 'main-hook.js' },
+          entry: { rendererBundle: p2BundleSpec, mainHookScript: 'main-hook.js' },
           uiSlots: [{ slot: 'sidebar', slotId: 'rw-dual-settings.sidebar', anchor: 'sidebar', shadow: true }],
           isolation: { noTranslate: true, i18nSelfManaged: true },
           settingsBridge: { fileName: 'rw-dual-settings.json', maxBytes: 4096 },
@@ -228,9 +234,14 @@ test(
       fs.writeFileSync(
         trustPolicyPath,
         JSON.stringify({
-          schemaVersion: 1,
+          schemaVersion: 2,
           approved: {
-            'rw-dual-settings': { rendererSha256: sha256(p2RendererSrc) },
+            'rw-dual-settings': {
+              pluginId: 'rw-dual-settings',
+              version: '2.0.0',
+              rendererMode: 'bundle',
+              rendererBundleSha256: snapshotRendererBundleInMemory(p2Dir, p2BundleSpec, { mainHookScript: 'main-hook.js' }).bundleSha256,
+            },
           },
         }),
         'utf8'
@@ -660,7 +671,7 @@ app.whenReady().then(async () => {
           // 1. Pre-boot modular registerAddon()
           const reg1 = rt.registerAddon({
             pluginMeta: {
-              schemaVersion: 3,
+              schemaVersion: 4,
               pluginId: 'u6-mobile-addon',
               displayName: 'Mobile Modular Addon',
               version: '1.0.0',
@@ -668,25 +679,30 @@ app.whenReady().then(async () => {
               capabilities: ['renderer'],
               uiSlots: [{ slot: 'modal', slotId: 'u6-mobile-addon.modal', anchor: 'modal', shadow: true }],
             },
-            run(addonHost) {
-              let count = 0;
-              addonHost.ui.registerCommand('ping-action', {
-                label: 'Ping Mobile',
-                run() {
-                  count += 1;
-                  document.documentElement.setAttribute('data-u6-action-count', String(count));
-                  return { count };
-                },
-              });
-              addonHost.ui.registerSettingsPage({
-                id: 'mobile-settings',
-                title: 'Mobile Settings Modal',
-                render(bodyEl, modal) {
-                  const p = document.createElement('p');
-                  p.textContent = 'U6_MODAL_OPENED';
-                  bodyEl.appendChild(p);
-                  document.documentElement.setAttribute('data-u6-modal-open', String(Boolean(modal && modal.element && modal.element.open)));
-                },
+            entryKey: 'index.js',
+            registerModules(defineJs) {
+              defineJs('index.js', function(module) {
+                module.exports = function(addonHost) {
+                  let count = 0;
+                  addonHost.ui.registerCommand('ping-action', {
+                    label: 'Ping Mobile',
+                    run() {
+                      count += 1;
+                      document.documentElement.setAttribute('data-u6-action-count', String(count));
+                      return { count };
+                    },
+                  });
+                  addonHost.ui.registerSettingsPage({
+                    id: 'mobile-settings',
+                    title: 'Mobile Settings Modal',
+                    render(bodyEl, modal) {
+                      const p = document.createElement('p');
+                      p.textContent = 'U6_MODAL_OPENED';
+                      bodyEl.appendChild(p);
+                      document.documentElement.setAttribute('data-u6-modal-open', String(Boolean(modal && modal.element && modal.element.open)));
+                    },
+                  });
+                };
               });
             },
           });
@@ -759,7 +775,7 @@ app.whenReady().then(async () => {
             const rt = globalThis.__addonHostRemoteRuntime;
             const reg2 = rt.registerAddon({
               pluginMeta: {
-                schemaVersion: 3,
+                schemaVersion: 4,
                 pluginId: 'u6-late-addon',
                 displayName: 'Late Dynamic Addon',
                 version: '1.0.0',
@@ -767,8 +783,13 @@ app.whenReady().then(async () => {
                 capabilities: ['renderer'],
                 uiSlots: [],
               },
-              run() {
-                document.documentElement.setAttribute('data-u6-late-mounted', 'yes');
+              entryKey: 'index.js',
+              registerModules(defineJs) {
+                defineJs('index.js', function(module) {
+                  module.exports = function() {
+                    document.documentElement.setAttribute('data-u6-late-mounted', 'yes');
+                  };
+                });
               },
             });
             const lateMount = reg2.promise ? await reg2.promise : null;
@@ -856,12 +877,12 @@ test(
 
       function writeSamplePlugin(pluginId, displayName, attrPrefix) {
         const dir = path.join(tmpDir, pluginId);
-        fs.mkdirSync(dir, { recursive: true });
+        fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
         const manifestPath = path.join(dir, 'addon.json');
         fs.writeFileSync(
           manifestPath,
           JSON.stringify({
-            schemaVersion: 3,
+            schemaVersion: 4,
             pluginId,
             displayName,
             version: '1.0.0',
@@ -872,14 +893,15 @@ test(
               minHostVersion: '2.3.0',
             },
             capabilities: ['renderer'],
-            entry: { rendererScript: 'renderer.js' },
+            entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
             uiSlots: [{ slot: 'modal', slotId: `${pluginId}.modal`, anchor: 'modal', shadow: true }],
             isolation: { storageNamespace: pluginId, noTranslate: true, i18nSelfManaged: true },
           })
         );
         fs.writeFileSync(
-          path.join(dir, 'renderer.js'),
-          `let actCount = 0;
+          path.join(dir, 'src', 'index.js'),
+          `module.exports = function activate(addonHost) {
+let actCount = 0;
 addonHost.ui.registerCommand('act', {
   label: '${displayName} Action',
   run() {
@@ -899,6 +921,7 @@ addonHost.ui.registerSettingsPage({
   },
 });
 document.documentElement.setAttribute('data-${attrPrefix}-mounted', 'yes');
+};
 `
         );
         return buildAddonUserscript({
@@ -1207,7 +1230,7 @@ app.whenReady().then(async () => {
         const rt = globalThis.__addonHostRemoteRuntime;
         rt.registerAddon({
           pluginMeta: {
-            schemaVersion: 3,
+            schemaVersion: 4,
             pluginId: 'mobile-statusbar-demo',
             displayName: 'Mobile Statusbar',
             version: '1.0.0',
@@ -1215,46 +1238,61 @@ app.whenReady().then(async () => {
             capabilities: ['renderer'],
             uiSlots: [{ slot: 'status-bar', slotId: 'mobile-statusbar-demo.root', anchor: 'status-bar', shadow: true }],
           },
-          run(addonHost) {
-            const root = addonHost.ui.mountCanvas('mobile-statusbar-demo.root');
-            if (root) {
-              const card = document.createElement('div');
-              card.id = 'mob-sb-widget';
-              card.style.cssText = 'box-sizing:border-box;padding:8px 10px;border-radius:10px;background:#111827;border:1px solid rgba(255,255,255,0.14);color:#e5e7eb;font-size:11.5px;display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%';
-              card.textContent = 'Host Bridge: Connected · Cache 82% · Quota OK';
-              root.appendChild(card);
-            }
-            for (const act of ['settings', 'quota', 'refresh', 'compact', 'update']) {
-              addonHost.ui.registerCommand('sb-' + act, { label: 'Statusbar: ' + act, run() {} });
-            }
+          entryKey: 'index.js',
+          registerModules(defineJs) {
+            defineJs('index.js', function(module) {
+              module.exports = function(addonHost) {
+                const root = addonHost.ui.mountCanvas('mobile-statusbar-demo.root');
+                if (root) {
+                  const card = document.createElement('div');
+                  card.id = 'mob-sb-widget';
+                  card.style.cssText = 'box-sizing:border-box;padding:8px 10px;border-radius:10px;background:#111827;border:1px solid rgba(255,255,255,0.14);color:#e5e7eb;font-size:11.5px;display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%';
+                  card.textContent = 'Host Bridge: Connected · Cache 82% · Quota OK';
+                  root.appendChild(card);
+                }
+                for (const act of ['settings', 'quota', 'refresh', 'compact', 'update']) {
+                  addonHost.ui.registerCommand('sb-' + act, { label: 'Statusbar: ' + act, run() {} });
+                }
+              };
+            });
           },
         });
         rt.registerAddon({
           pluginMeta: {
-            schemaVersion: 3,
+            schemaVersion: 4,
             pluginId: 'mobile-mcp-demo',
             displayName: 'Antigravity MCP Manager',
             version: '4.6.4',
             trustLevel: 'restricted',
             capabilities: ['renderer'],
           },
-          run(addonHost) {
-            addonHost.ui.registerCommand('mcp-open', { label: 'MCP: Settings', run() {} });
-            addonHost.ui.registerCommand('mcp-sync', { label: 'MCP: Sync', run() {} });
+          entryKey: 'index.js',
+          registerModules(defineJs) {
+            defineJs('index.js', function(module) {
+              module.exports = function(addonHost) {
+                addonHost.ui.registerCommand('mcp-open', { label: 'MCP: Settings', run() {} });
+                addonHost.ui.registerCommand('mcp-sync', { label: 'MCP: Sync', run() {} });
+              };
+            });
           },
         });
         rt.registerAddon({
           pluginMeta: {
-            schemaVersion: 3,
+            schemaVersion: 4,
             pluginId: 'mobile-translator-demo',
             displayName: 'Antigravity KO Translator',
             version: '3.4.3',
             trustLevel: 'restricted',
             capabilities: ['renderer'],
           },
-          run(addonHost) {
-            addonHost.ui.registerCommand('ko-toggle', { label: 'Translator: Toggle', run() {} });
-            addonHost.ui.registerCommand('ko-settings', { label: 'Translator: Settings', run() {} });
+          entryKey: 'index.js',
+          registerModules(defineJs) {
+            defineJs('index.js', function(module) {
+              module.exports = function(addonHost) {
+                addonHost.ui.registerCommand('ko-toggle', { label: 'Translator: Toggle', run() {} });
+                addonHost.ui.registerCommand('ko-settings', { label: 'Translator: Settings', run() {} });
+              };
+            });
           },
         });
         const boot = await rt.bootRemoteWebHost();
@@ -1511,7 +1549,7 @@ app.whenReady().then(async () => {
         const rt = globalThis.__addonHostRemoteRuntime;
         rt.registerAddon({
           pluginMeta: {
-            schemaVersion: 3,
+            schemaVersion: 4,
             pluginId: 'inline-sb-e2e',
             displayName: 'Inline Statusbar',
             version: '1.0.0',
@@ -1520,15 +1558,20 @@ app.whenReady().then(async () => {
             permissions: { dom: { anchors: ['active-composer'] } },
             uiSlots: [{ slot: 'status-bar', slotId: 'inline-sb-e2e.root', anchor: 'active-composer', shadow: false }],
           },
-          run(addonHost) {
-            const root = addonHost.dom.mountSlot('inline-sb-e2e.root');
-            if (root) {
-              const bar = document.createElement('div');
-              bar.id = 'inline-sb-card';
-              bar.style.cssText = 'padding:6px 10px;border-radius:8px;background:#111827;border:1px solid rgba(255,255,255,0.14);color:#e5e7eb;font-size:11px;display:flex;justify-content:space-between;width:100%';
-              bar.textContent = '컨텍스트 31% · 캐시 98%';
-              root.appendChild(bar);
-            }
+          entryKey: 'index.js',
+          registerModules(defineJs) {
+            defineJs('index.js', function(module) {
+              module.exports = function(addonHost) {
+                const root = addonHost.dom.mountSlot('inline-sb-e2e.root');
+                if (root) {
+                  const bar = document.createElement('div');
+                  bar.id = 'inline-sb-card';
+                  bar.style.cssText = 'padding:6px 10px;border-radius:8px;background:#111827;border:1px solid rgba(255,255,255,0.14);color:#e5e7eb;font-size:11px;display:flex;justify-content:space-between;width:100%';
+                  bar.textContent = '컨텍스트 31% · 캐시 98%';
+                  root.appendChild(bar);
+                }
+              };
+            });
           },
         });
         await rt.bootRemoteWebHost({ packedAddons: [] });
@@ -1751,44 +1794,50 @@ app.whenReady().then(async () => {
         const rt = globalThis.__addonHostRemoteRuntime;
         rt.registerAddon({
           pluginMeta: {
+            schemaVersion: 4,
             pluginId: 'ko-modal-e2e',
             displayName: 'Antigravity Korean Thought & UI Translator',
             version: '3.4.3',
             apiVersion: 3,
-            sourceSchemaVersion: 3,
+            sourceSchemaVersion: 4,
             trustLevel: 'restricted',
             capabilities: ['renderer'],
             permissions: {},
           },
-          run(ctx) {
-            const modal = ctx.ui.openModal({
-              title: '한국어 번역 설정',
-              placement: { zone: 'surface-center', width: 516 },
+          entryKey: 'index.js',
+          registerModules(defineJs) {
+            defineJs('index.js', function(module) {
+              module.exports = function(ctx) {
+                const modal = ctx.ui.openModal({
+                  title: '한국어 번역 설정',
+                  placement: { zone: 'surface-center', width: 516 },
+                });
+                const card = document.createElement('div');
+                card.style.cssText = 'display:flex;flex-direction:column;gap:12px;color:#e5e7eb;font-size:13px';
+                for (let i = 1; i <= 8; i += 1) {
+                  const box = document.createElement('div');
+                  box.style.cssText = 'padding:28px 14px;border-radius:10px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.04)';
+                  box.textContent = '설정 섹션 ' + i;
+                  card.appendChild(box);
+                }
+                const foot = document.createElement('div');
+                foot.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;padding-top:4px';
+                const cancelBtn = document.createElement('button');
+                cancelBtn.type = 'button';
+                cancelBtn.textContent = '취소';
+                const saveBtn = document.createElement('button');
+                saveBtn.id = 'e2e-save-btn';
+                saveBtn.type = 'button';
+                saveBtn.textContent = '저장 및 적용';
+                saveBtn.style.cssText = 'padding:8px 14px;border-radius:8px;background:#2563eb;color:#fff;border:none';
+                foot.appendChild(cancelBtn);
+                foot.appendChild(saveBtn);
+                card.appendChild(foot);
+                modal.bodyEl.appendChild(card);
+                modal.reposition();
+                globalThis.__e2eCloseModal = () => modal.close();
+              };
             });
-            const card = document.createElement('div');
-            card.style.cssText = 'display:flex;flex-direction:column;gap:12px;color:#e5e7eb;font-size:13px';
-            for (let i = 1; i <= 8; i += 1) {
-              const box = document.createElement('div');
-              box.style.cssText = 'padding:28px 14px;border-radius:10px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.04)';
-              box.textContent = '설정 섹션 ' + i;
-              card.appendChild(box);
-            }
-            const foot = document.createElement('div');
-            foot.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;padding-top:4px';
-            const cancelBtn = document.createElement('button');
-            cancelBtn.type = 'button';
-            cancelBtn.textContent = '취소';
-            const saveBtn = document.createElement('button');
-            saveBtn.id = 'e2e-save-btn';
-            saveBtn.type = 'button';
-            saveBtn.textContent = '저장 및 적용';
-            saveBtn.style.cssText = 'padding:8px 14px;border-radius:8px;background:#2563eb;color:#fff;border:none';
-            foot.appendChild(cancelBtn);
-            foot.appendChild(saveBtn);
-            card.appendChild(foot);
-            modal.bodyEl.appendChild(card);
-            modal.reposition();
-            globalThis.__e2eCloseModal = () => modal.close();
           },
         });
         const boot = await rt.bootRemoteWebHost({ packedAddons: [] });
@@ -1962,7 +2011,7 @@ app.whenReady().then(async () => {
           uiAnchors: {},
         }, tok);
         const ctx = k.createPluginHandle({
-          schemaVersion: 3,
+          schemaVersion: 4,
           apiVersion: 3,
           pluginId: 'w14-chrome-probe',
           displayName: 'W14 Probe',

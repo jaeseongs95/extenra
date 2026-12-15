@@ -217,8 +217,8 @@ try {
             docGenId,
             pluginId: String(pluginId || ''),
           };
-          if (typeof safeOpts.expectedRendererSha256 === 'string' && safeOpts.expectedRendererSha256) {
-            payload.expectedRendererSha256 = safeOpts.expectedRendererSha256;
+          if (typeof safeOpts.expectedRendererBundleSha256 === 'string' && safeOpts.expectedRendererBundleSha256) {
+            payload.expectedRendererBundleSha256 = safeOpts.expectedRendererBundleSha256;
           }
           if (typeof safeOpts.expectedMainHookBundleSha256 === 'string' && safeOpts.expectedMainHookBundleSha256) {
             payload.expectedMainHookBundleSha256 = safeOpts.expectedMainHookBundleSha256;

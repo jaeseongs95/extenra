@@ -1543,7 +1543,7 @@ function createRemoteHostTransport(rawOpts) {
 
   loadStoredConfig();
 
-  return _ObjectFreeze({
+  const transportApi = {
     hydrate,
     connect,
     connectWithPairingCode,
@@ -1568,7 +1568,9 @@ function createRemoteHostTransport(rawOpts) {
     getStatus,
     isConnected: () => !!connected,
     onStatusChange,
-  });
+  };
+  shadowThenableOnResolvedValue(transportApi);
+  return _ObjectFreeze(transportApi);
 }
 
 module.exports = {

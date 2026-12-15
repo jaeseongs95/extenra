@@ -52,6 +52,7 @@ const { createAddonContextV3 } = require('../../src/runtime/renderer/context-v3'
 const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 
 const LINK_DIR_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 
@@ -374,14 +375,17 @@ test('TC-V392-06 (ALLOC-TRUST-RACE-ID-COOLDOWN): loopback-port-allocator enforce
   const tmpDir = makeTmp('extenra-v392-alloc-');
   const pluginsRoot = path.join(tmpDir, 'plugins');
   const pluginDir = path.join(pluginsRoot, 'good-addon');
+  const pluginBundleRoot = path.join(pluginDir, 'src');
   const mainPluginDir = path.join(pluginsRoot, 'main-addon');
-  fs.mkdirSync(pluginDir, { recursive: true });
+  fs.mkdirSync(pluginBundleRoot, { recursive: true });
   fs.mkdirSync(mainPluginDir, { recursive: true });
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
-  const rendererPath = path.join(pluginDir, 'renderer.js');
-  const origSrc = 'console.log("trusted");\n';
+  const rendererPath = path.join(pluginBundleRoot, 'index.js');
+  const origSrc = 'module.exports = function activate() { console.log("trusted"); };\n';
   fs.writeFileSync(rendererPath, origSrc, 'utf8');
+  const goodBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+  const goodBundleSha = snapshotRendererBundleInMemory(pluginDir, goodBundleSpec).bundleSha256;
 
   const mainHookPath = path.join(mainPluginDir, 'main.js');
   fs.writeFileSync(mainHookPath, 'exports.activate = () => {};\n', 'utf8');
@@ -421,21 +425,28 @@ test('TC-V392-06 (ALLOC-TRUST-RACE-ID-COOLDOWN): loopback-port-allocator enforce
   });
 
   const policy = {
+    schemaVersion: 2,
     approved: {
-      'good-addon': { trustLevel: 'trusted', rendererSha256: sha256Hex(origSrc) },
+      'good-addon': { trustLevel: 'trusted', rendererMode: 'bundle', rendererBundleSha256: goodBundleSha },
       'main-addon': { trustLevel: 'trusted', mainHookBundleSha256: mainBundleSha },
     },
   };
   const addons = [
     {
       pluginId: 'good-addon',
-      resolvedEntries: { rendererScript: rendererPath },
-      manifest: { trustLevel: 'trusted', permissions: { net: { localLoopback: ['sidecar'] } } },
+      resolvedEntries: { pluginRootDir: pluginDir, rendererBundleRoot: pluginBundleRoot },
+      manifest: {
+        schemaVersion: 4,
+        trustLevel: 'trusted',
+        capabilities: ['renderer'],
+        entry: { rendererBundle: goodBundleSpec },
+        permissions: { net: { localLoopback: ['sidecar'] } },
+      },
     },
     {
       pluginId: 'main-addon',
       resolvedEntries: { mainHookScript: mainHookPath, pluginDir: mainPluginDir },
-      manifest: { trustLevel: 'trusted', permissions: { net: { localLoopback: ['sidecar'] } } },
+      manifest: { schemaVersion: 4, trustLevel: 'trusted', permissions: { net: { localLoopback: ['sidecar'] } } },
     },
   ];
   const recOk = await allocator.reconcileActiveAddons(addons, policy, { strictTrustPolicy: true });
@@ -522,20 +533,26 @@ test('TC-V392-07 (REMOTE-WORLD998-SHIM): bootRemoteWebHost port routing, externa
     packedAddons: [
       {
         pluginMeta: {
+          schemaVersion: 4,
           pluginId: 'remote-port-e2e',
           displayName: 'Remote Port E2E',
           version: '1.0.0',
           apiVersion: 3,
-          sourceSchemaVersion: 3,
+          sourceSchemaVersion: 4,
           trustLevel: 'trusted',
           permissions: {
             net: { httpsHosts: [], localLoopback: ['sidecar'], externalDynamic: false },
           },
         },
-        async run(ctx) {
-          capturedCtx = ctx;
-          netPortResolvedInAddon = await ctx.net.resolvePort('sidecar');
-          netPortsListedInAddon = await ctx.net.listPorts();
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', function (module) {
+            module.exports = async function activate(ctx) {
+              capturedCtx = ctx;
+              netPortResolvedInAddon = await ctx.net.resolvePort('sidecar');
+              netPortsListedInAddon = await ctx.net.listPorts();
+            };
+          });
         },
       },
     ],
@@ -730,12 +747,14 @@ test('TC-V392-08 (SDK-AST-DOCS): ag-addon AST+fallback parity, index.d.ts initia
   const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8'));
   const [maj, min] = String(pkg.version || '').split('.');
   const activeLineEsc = `${maj}\\.${min}`;
+  const prevMaj = Number(maj) - 1;
+  const unsupportedFloorEsc = min === '0' && prevMaj >= 1 ? `(?:${activeLineEsc}|${prevMaj}\\.0)` : activeLineEsc;
   const secEn = fs.readFileSync(path.resolve(__dirname, '../../SECURITY.md'), 'utf8');
   const secKo = fs.readFileSync(path.resolve(__dirname, '../../SECURITY.ko.md'), 'utf8');
   assert.match(secEn, new RegExp(`\\|\\s*\`(?:${activeLineEsc}|${maj})\\.x\`(?:\\s*\\(\`v${pkg.version.replace(/\./g, '\\.')}\`\\))?\\s*\\|\\s*(?:Yes|End of Life \\(critical security fixes only\\))\\s*\\|`));
-  assert.match(secEn, new RegExp(`\\|\\s*\`< ${activeLineEsc}\\.0\`\\s*\\|\\s*No\\s*\\|`));
+  assert.match(secEn, new RegExp(`\\|\\s*\`< ${unsupportedFloorEsc}\\.0\`\\s*\\|\\s*No\\s*\\|`));
   assert.match(secKo, new RegExp(`\\|\\s*\`(?:${activeLineEsc}|${maj})\\.x\`(?:\\s*\\(\`v${pkg.version.replace(/\./g, '\\.')}\`\\))?\\s*\\|\\s*(?:지원|지원 종료 \\(치명적 보안 결함만 예외 수정\\))\\s*\\|`));
-  assert.match(secKo, new RegExp(`\\|\\s*\`< ${activeLineEsc}\\.0\`\\s*\\|\\s*미지원\\s*\\|`));
+  assert.match(secKo, new RegExp(`\\|\\s*\`< ${unsupportedFloorEsc}\\.0\`\\s*\\|\\s*미지원\\s*\\|`));
 });
 
 test('TC-V392-09 (ALLOC-AND-LOCK-BOUNDARIES): port allocator persistence rollback, post-dispose/exhausted guards, mainHook tamper, & fs-lock non-file rejection', async (t) => {
@@ -1032,16 +1051,22 @@ test('TC-V392-12 (STAT-DISPOSED-FREEZE-AST): fail-closed stat errors, disposed/m
     packedAddons: [
       {
         pluginMeta: {
+          schemaVersion: 4,
           pluginId: 'remote-unavail',
           displayName: 'Remote Unavail',
           version: '1.0.0',
           apiVersion: 3,
-          sourceSchemaVersion: 3,
+          sourceSchemaVersion: 4,
           trustLevel: 'trusted',
           permissions: { net: { httpsHosts: [], localLoopback: ['sidecar'], externalDynamic: false } },
         },
-        run(ctx) {
-          unavailCtx = ctx;
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', function (module) {
+            module.exports = function activate(ctx) {
+              unavailCtx = ctx;
+            };
+          });
         },
       },
     ],

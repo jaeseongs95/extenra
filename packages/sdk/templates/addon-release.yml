@@ -1,4 +1,4 @@
-name: Addon Release (AddonManifest.v3)
+name: Addon Release (AddonManifest.v4)
 
 permissions:
   contents: read
@@ -28,7 +28,7 @@ jobs:
           cache: 'npm'
       - name: Install lockfile dependencies
         run: npm ci
-      - name: Validate and pack AddonManifest.v3 plugin
+      - name: Validate and pack AddonManifest.v4 plugin
         env:
           ADDON_DIR: ${{ inputs.addon-dir }}
         run: |

@@ -34,6 +34,7 @@ const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
 const { readDistRuntimeBuildInfo } = require('../../src/adapters/electron/electron-host-lifecycle-port');
 const { snapshotPluginBundleInMemory, sha256Hex } = require('../../src/runtime/main/trust-verifier');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 
 const CI_ELECTRON_FLAGS = Object.freeze(['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage']);
 
@@ -90,18 +91,20 @@ function main() {
     fs.mkdirSync(addonsDir, { recursive: true });
     fs.mkdirSync(pluginsDir, { recursive: true });
 
-    // Plugin 1: v3 restricted renderer addon (with permissions.dom light-DOM slot mount)
+    // Plugin 1: v4 restricted renderer addon (with permissions.dom light-DOM slot mount)
     const p1Dir = path.join(pluginsDir, 'mock-v1-addon');
-    fs.mkdirSync(p1Dir, { recursive: true });
-    const p1Renderer = path.join(p1Dir, 'renderer.js');
+    fs.mkdirSync(path.join(p1Dir, 'src'), { recursive: true });
+    const p1Renderer = path.join(p1Dir, 'src', 'index.js');
     fs.writeFileSync(
       p1Renderer,
       `'use strict';
+module.exports = function activate(addonHost) {
 const el = addonHost.dom.mountSlot('mock-v1.bar');
 if (el) {
   el.textContent = 'V1_LIGHT_OK';
   addonHost.ui.injectStyle('s1', '.tag { color: rgb(1, 2, 3); }');
 }
+};
 `,
       'utf8'
     );
@@ -109,13 +112,13 @@ if (el) {
       path.join(addonsDir, 'mock-v1-addon.json'),
       JSON.stringify(
         {
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'mock-v1-addon',
           displayName: 'Mock V1 Addon',
           version: '1.0.0',
           trustLevel: 'restricted',
           capabilities: ['renderer'],
-          entry: { rendererScript: 'renderer.js' },
+          entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
           permissions: { dom: { anchors: ['status-bar'] } },
           uiSlots: [{ slot: 'status-bar', slotId: 'mock-v1.bar', anchor: 'status-bar', shadow: false }],
           isolation: { noTranslate: true, i18nSelfManaged: true },
@@ -127,9 +130,9 @@ if (el) {
       'utf8'
     );
 
-    // Plugin 2: v3 trusted addon (Option B2 Shadow DOM + modal/popup + settingsBridge + memory-backed CJS mainHook)
+    // Plugin 2: v4 trusted addon (Option B2 Shadow DOM + modal/popup + settingsBridge + memory-backed CJS mainHook)
     const p2Dir = path.join(pluginsDir, 'mock-v2-addon');
-    fs.mkdirSync(p2Dir, { recursive: true });
+    fs.mkdirSync(path.join(p2Dir, 'src'), { recursive: true });
     fs.writeFileSync(path.join(p2Dir, 'helper.js'), `exports.TOKEN = 'MEM_CJS_OK';\n`, 'utf8');
     fs.writeFileSync(
       path.join(p2Dir, 'main-hook.js'),
@@ -142,10 +145,11 @@ exports.onMainReady = (broker) => {
 `,
       'utf8'
     );
-    const p2Renderer = path.join(p2Dir, 'renderer.js');
+    const p2Renderer = path.join(p2Dir, 'src', 'index.js');
     fs.writeFileSync(
       p2Renderer,
       `'use strict';
+module.exports = function activate(addonHost) {
 const initSettings = addonHost.settingsBridge.getSettings();
 window.__E2E_SETTINGS_HISTORY = [initSettings];
 window.__E2E_SETTINGS_FROZEN = Boolean(initSettings && Object.isFrozen(initSettings) && Object.isFrozen(initSettings.data));
@@ -175,22 +179,24 @@ if (root) {
     bodyInShadow: modal.bodyEl.getRootNode() instanceof ShadowRoot,
   };
 }
+};
 `,
       'utf8'
     );
     const p2SettingsPath = path.join(hostDataDir, 'mock_v2_settings.json');
     fs.writeFileSync(p2SettingsPath, JSON.stringify({ enabled: false, provider: 'local-llm' }), 'utf8');
+    const p2BundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
     fs.writeFileSync(
       path.join(addonsDir, 'mock-v2-addon.json'),
       JSON.stringify(
         {
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'mock-v2-addon',
           displayName: 'Mock V2 Addon',
           version: '2.1.0',
           trustLevel: 'trusted',
           capabilities: ['renderer', 'mainHook'],
-          entry: { rendererScript: 'renderer.js', mainHookScript: 'main-hook.js' },
+          entry: { rendererBundle: p2BundleSpec, mainHookScript: 'main-hook.js' },
           settingsBridge: { fileName: 'mock_v2_settings.json', maxBytes: 16384 },
           uiSlots: [
             { slot: 'overview-pane', slotId: 'mock-v2.panel', anchor: 'overview-pane' },
@@ -219,7 +225,7 @@ if (root) {
       path.join(addonsDir, 'unapproved-trusted.json'),
       JSON.stringify(
         {
-          schemaVersion: 3,
+          schemaVersion: 4,
           pluginId: 'unapproved-trusted',
           displayName: 'Unapproved Trusted',
           version: '1.0.0',
@@ -236,18 +242,19 @@ if (root) {
     );
 
     // Pin ONLY mock-v2-addon in trust-policy.json
-    const p2RendererSha = sha256Hex(fs.readFileSync(p2Renderer));
+    const p2RendererSha = snapshotRendererBundleInMemory(p2Dir, p2BundleSpec, { mainHookScript: 'main-hook.js' }).bundleSha256;
     const p2BundleSha = snapshotPluginBundleInMemory(p2Dir).bundleSha256;
     fs.writeFileSync(
       trustPolicyPath,
       JSON.stringify(
         {
-          schemaVersion: 1,
+          schemaVersion: 2,
           approved: {
             'mock-v2-addon': {
               pluginId: 'mock-v2-addon',
               version: '2.1.0',
-              rendererSha256: p2RendererSha,
+              rendererMode: 'bundle',
+              rendererBundleSha256: p2RendererSha,
               mainHookBundleSha256: p2BundleSha,
               approvedAt: new Date().toISOString(),
             },

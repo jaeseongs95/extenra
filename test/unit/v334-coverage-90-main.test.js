@@ -50,10 +50,11 @@ const {
 const { createUpdateSurvivalHook } = require('../../src/runtime/main/update-survival-hook');
 const {
   loadTrustPolicyFile,
-  readVerifiedRendererScript,
+  readVerifiedRendererBundle,
   loadVerifiedMainHookModule,
   snapshotPluginBundleInMemory,
 } = require('../../src/runtime/main/trust-verifier');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 const {
   diagnoseAsarState,
   rollbackAsarAddonHost,
@@ -297,27 +298,29 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
     const addonsDir = path.join(tmpDir, 'addons.d');
     const pluginsRoot = path.join(tmpDir, 'plugins');
     const pluginDir = path.join(pluginsRoot, 'cov-plugin');
+    const pluginBundleRoot = path.join(pluginDir, 'src');
     const dataDir = path.join(tmpDir, 'data');
     const scopeFile = path.join(tmpDir, 'mcp-scope.json');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.mkdirSync(pluginBundleRoot, { recursive: true });
     fs.mkdirSync(dataDir, { recursive: true });
     fs.writeFileSync(scopeFile, JSON.stringify({ servers: {} }), 'utf8');
 
     const rendererCode = 'module.exports = function(ctx){ return true; };\n';
-    const rendererPath = path.join(pluginDir, 'renderer.js');
+    const rendererPath = path.join(pluginBundleRoot, 'renderer.js');
     fs.writeFileSync(rendererPath, rendererCode, 'utf8');
-    const rendererSha = crypto.createHash('sha256').update(rendererCode).digest('hex');
+    const covBundleSpec = { rootDir: 'src', entryFile: 'renderer.js', format: 'cjs' };
+    const rendererBundleSha = snapshotRendererBundleInMemory(pluginDir, covBundleSpec).bundleSha256;
 
     const manifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'cov-plugin',
       displayName: 'Cov Plugin',
       version: '1.0.0',
       trustLevel: 'trusted',
       compatibility: { minHostVersion: '3.0.0' },
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: covBundleSpec },
       settingsBridge: { fileName: 'cov-plugin-settings.json', maxBytes: 65536 },
       permissions: {
         configBridge: { scopes: [{ scopeId: 'antigravity:mcp', access: 'rw', maxBytes: 65536 }] },
@@ -333,11 +336,12 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
     fs.writeFileSync(
       path.join(tmpDir, 'trust-policy.json'),
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
           'cov-plugin': {
             version: '1.0.0',
-            rendererSha256: rendererSha,
+            rendererMode: 'bundle',
+            rendererBundleSha256: rendererBundleSha,
             mainHookBundleSha256: null,
           },
         },
@@ -449,7 +453,9 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
 
     // Trigger dom-ready -> boots kernel & injects cov-plugin
     for (const fn of wcListeners.get('dom-ready') || []) fn();
-    await new Promise((r) => setTimeout(r, 80));
+    for (let i = 0; i < 1000 && !(capturedClaimNonce && ctrl.getAddonLifecycleStates()['cov-plugin'] === 'ACTIVE'); i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
 
     // Verify frame & claim nonce via IPC listeners
     const verifyFn = fakeIpc.listeners.get(IPC_CHANNELS.VERIFY_FRAME);
@@ -695,13 +701,24 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
           {
             pluginId: 'cov-plugin',
             manifest: { ...manifest, configBridge: manifest.permissions.configBridge },
-            resolvedEntries: { rendererScript: rendererPath },
+            resolvedEntries: {
+              pluginRootDir: pluginDir,
+              rendererBundleRoot: pluginBundleRoot,
+              rendererBundleEntry: rendererPath,
+            },
           },
         ],
       }),
       policyProvider: () => ({
-        schemaVersion: 1,
-        approved: { 'cov-plugin': { version: '1.0.0', rendererSha256: rendererSha, mainHookBundleSha256: null } },
+        schemaVersion: 2,
+        approved: {
+          'cov-plugin': {
+            version: '1.0.0',
+            rendererMode: 'bundle',
+            rendererBundleSha256: rendererBundleSha,
+            mainHookBundleSha256: null,
+          },
+        },
       }),
       settingsBridge: fakeSettings,
       recordDiag: (lvl, code) => diags.push({ lvl, code }),
@@ -723,9 +740,9 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
         const code = scripts && scripts[0] && scripts[0].code ? scripts[0].code : '';
         if (code.includes('stagePluginHandle')) return { ok: true, runNonce: 'rn-202' };
         if (code.includes('pushPluginSettings') && failMode === 'push-err') throw new Error('PUSH_FAIL');
-        if (code.includes('runStagedPlugin') && failMode === 'exec-fail') return { ok: false, error: 'SYNTAX_BOOM' };
-        if (code.includes('runStagedPlugin') && failMode === 'exec-throw') throw new Error('EXEC_THROW');
-        if (code.includes('runStagedPlugin') && failMode === 'catchup') {
+        if (code.includes('runStagedModuleBundle') && failMode === 'exec-fail') return { ok: false, error: 'SYNTAX_BOOM' };
+        if (code.includes('runStagedModuleBundle') && failMode === 'exec-throw') throw new Error('EXEC_THROW');
+        if (code.includes('runStagedModuleBundle') && failMode === 'catchup') {
           return { ok: true };
         }
         return { ok: true };
@@ -879,9 +896,18 @@ test('TC-COV90-M03: remote-bridge-server, host-admin-service, secrets-vault, and
 
     // Wired remote-bridge-server exercising 403/400/200 across settings/config/net/secrets routes
     const wiredCfgPath = path.join(tmpDir, 'remote-bridge-wired.json');
-    const wiredRenderer = path.join(tmpDir, 'wired-r.js');
+    const wiredPluginDir = path.join(tmpDir, 'wired-plugin');
+    const wiredBundleRoot = path.join(wiredPluginDir, 'src');
+    fs.mkdirSync(wiredBundleRoot, { recursive: true });
+    const wiredRenderer = path.join(wiredBundleRoot, 'wired-r.js');
     fs.writeFileSync(wiredRenderer, 'module.exports = function(){};\n', 'utf8');
-    const wiredSha = crypto.createHash('sha256').update(fs.readFileSync(wiredRenderer)).digest('hex');
+    const wiredBundleSpec = { rootDir: 'src', entryFile: 'wired-r.js', format: 'cjs' };
+    const wiredSha = snapshotRendererBundleInMemory(wiredPluginDir, wiredBundleSpec).bundleSha256;
+    const wiredResolved = {
+      pluginRootDir: wiredPluginDir,
+      rendererBundleRoot: wiredBundleRoot,
+      rendererBundleEntry: wiredRenderer,
+    };
     const rbWired = createRemoteBridgeServer({
       configPath: wiredCfgPath,
       allowedOrigins: ['https://antigravity.google.com'],
@@ -891,9 +917,11 @@ test('TC-COV90-M03: remote-bridge-server, host-admin-service, secrets-vault, and
           {
             pluginId: 'p-full',
             manifest: {
+              schemaVersion: 4,
               pluginId: 'p-full',
               version: '1.0.0',
               trustLevel: 'trusted',
+              entry: { rendererBundle: wiredBundleSpec },
               settingsBridge: { fileName: 'pf.json', maxBytes: 4096 },
               configBridge: { scopes: [{ scopeId: 'mcp', access: 'rw', maxBytes: 4096 }] },
               permissions: {
@@ -901,20 +929,26 @@ test('TC-COV90-M03: remote-bridge-server, host-admin-service, secrets-vault, and
                 secrets: { maxKeys: 4, maxBytes: 1024, allowRead: true },
               },
             },
-            resolvedEntries: { rendererScript: wiredRenderer },
+            resolvedEntries: wiredResolved,
           },
           {
             pluginId: 'p-bare',
-            manifest: { pluginId: 'p-bare', version: '1.0.0', trustLevel: 'trusted' },
-            resolvedEntries: { rendererScript: wiredRenderer },
+            manifest: {
+              schemaVersion: 4,
+              pluginId: 'p-bare',
+              version: '1.0.0',
+              trustLevel: 'trusted',
+              entry: { rendererBundle: wiredBundleSpec },
+            },
+            resolvedEntries: wiredResolved,
           },
         ],
       }),
       readCurrentPolicy: () => ({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
-          'p-full': { version: '1.0.0', rendererSha256: wiredSha, mainHookBundleSha256: null },
-          'p-bare': { version: '1.0.0', rendererSha256: wiredSha, mainHookBundleSha256: null },
+          'p-full': { version: '1.0.0', rendererMode: 'bundle', rendererBundleSha256: wiredSha, mainHookBundleSha256: null },
+          'p-bare': { version: '1.0.0', rendererMode: 'bundle', rendererBundleSha256: wiredSha, mainHookBundleSha256: null },
         },
       }),
       settingsBridge: {
@@ -1136,29 +1170,51 @@ test('TC-COV90-M04: trust-verifier, secrets-vault, and settings-bridge edge & fa
     assert.equal(loadTrustPolicyFile(dirPol).reason, 'ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE');
     assert.equal(loadTrustPolicyFile(`${arrPol}\0bad`).reason, 'ERR_TRUST_POLICY_READ_FAILED');
 
-    // 2. readVerifiedRendererScript integrity mismatch & read failure
+    // 2. readVerifiedRendererBundle integrity mismatch & read failure
     const pDir = path.join(tmpDir, 'plugin-tv');
-    fs.mkdirSync(pDir, { recursive: true });
-    const rPath = path.join(pDir, 'renderer.js');
+    const pSrcDir = path.join(pDir, 'src');
+    fs.mkdirSync(pSrcDir, { recursive: true });
+    const rPath = path.join(pSrcDir, 'renderer.js');
     fs.writeFileSync(rPath, 'module.exports = function(){};\n', 'utf8');
-    const rSha = crypto.createHash('sha256').update(fs.readFileSync(rPath)).digest('hex');
+    const tvBundleSpec = { rootDir: 'src', entryFile: 'renderer.js', format: 'cjs' };
+    const rSha = snapshotRendererBundleInMemory(pDir, tvBundleSpec).bundleSha256;
     const badManifest = {
+      schemaVersion: 4,
       pluginId: 'p-tv',
       version: '1.0.0',
       trustLevel: 'trusted',
-      integrity: { rendererSha256: '0'.repeat(64) },
+      entry: { rendererBundle: tvBundleSpec },
+      integrity: { rendererBundleSha256: '0'.repeat(64) },
     };
-    assert.equal(readVerifiedRendererScript(path.join(pDir, 'missing.js'), badManifest, { approved: {} }).reason, 'ERR_RENDERER_SCRIPT_READ_FAILED');
-    assert.equal(readVerifiedRendererScript(rPath, badManifest, { approved: {} }).reason, 'ERR_MANIFEST_INTEGRITY_MISMATCH');
     assert.equal(
-      readVerifiedRendererScript(rPath, { pluginId: 'p-tv', version: '1.0.0', trustLevel: 'trusted' }, { approved: {} }).ok,
+      readVerifiedRendererBundle(
+        pDir,
+        { ...badManifest, entry: { rendererBundle: { rootDir: 'src', entryFile: 'missing.js', format: 'cjs' } } },
+        { schemaVersion: 2, approved: {} }
+      ).reason,
+      'ERR_BUNDLE_MODULE_NOT_FOUND'
+    );
+    assert.equal(readVerifiedRendererBundle(pDir, badManifest, { schemaVersion: 2, approved: {} }).reason, 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH');
+    assert.equal(
+      readVerifiedRendererBundle(
+        pDir,
+        { schemaVersion: 4, pluginId: 'p-tv', version: '1.0.0', trustLevel: 'trusted', entry: { rendererBundle: tvBundleSpec } },
+        { schemaVersion: 2, approved: {} }
+      ).ok,
       false
     );
     assert.equal(
-      readVerifiedRendererScript(
-        rPath,
-        { pluginId: 'p-tv', version: '1.0.0', trustLevel: 'trusted', integrity: { rendererSha256: rSha } },
-        { approved: { 'p-tv': { version: '1.0.0', rendererSha256: rSha } } }
+      readVerifiedRendererBundle(
+        pDir,
+        {
+          schemaVersion: 4,
+          pluginId: 'p-tv',
+          version: '1.0.0',
+          trustLevel: 'trusted',
+          entry: { rendererBundle: tvBundleSpec },
+          integrity: { rendererBundleSha256: rSha },
+        },
+        { schemaVersion: 2, approved: { 'p-tv': { version: '1.0.0', rendererMode: 'bundle', rendererBundleSha256: rSha } } }
       ).ok,
       true
     );
@@ -1260,11 +1316,16 @@ test('TC-COV90-M05: asar-patcher missing/blocked rollback, renderer-injector mis
     assert.equal(rollbackAsarAddonHost(missingPaths, ANTIGRAVITY_HOST_PROFILE).status, 'SKIPPED_NO_ASAR');
     assert.equal(upgradeAsarAddonHost(missingPaths, ANTIGRAVITY_HOST_PROFILE).status, 'SKIPPED_NO_ASAR');
 
-    // 2. renderer-injector missing script, trust rejected, active plugin removal -> disposePlugin
+    // 2. renderer-injector missing bundle, trust rejected, active plugin removal -> disposePlugin
     const diags = [];
-    const rPath = path.join(tmpDir, 'r-ok.js');
+    const okPluginDir = path.join(tmpDir, 'p-ok-dir');
+    const okBundleRoot = path.join(okPluginDir, 'src');
+    fs.mkdirSync(okBundleRoot, { recursive: true });
+    const rPath = path.join(okBundleRoot, 'r-ok.js');
     fs.writeFileSync(rPath, 'module.exports = function(){};\n', 'utf8');
-    const rSha = crypto.createHash('sha256').update(fs.readFileSync(rPath)).digest('hex');
+    const okBundleSpec = { rootDir: 'src', entryFile: 'r-ok.js', format: 'cjs' };
+    const rSha = snapshotRendererBundleInMemory(okPluginDir, okBundleSpec).bundleSha256;
+    const okResolved = { pluginRootDir: okPluginDir, rendererBundleRoot: okBundleRoot, rendererBundleEntry: rPath };
     let includeOk = true;
     const inj = createRendererInjector({
       worldId: 998,
@@ -1279,15 +1340,23 @@ test('TC-COV90-M05: asar-patcher missing/blocked rollback, renderer-injector mis
       planProvider: () => ({
         active: [
           ...(includeOk
-            ? [{ pluginId: 'p-ok', manifest: { pluginId: 'p-ok', version: '1.0.0', trustLevel: 'trusted' }, resolvedEntries: { rendererScript: rPath } }]
+            ? [{ pluginId: 'p-ok', manifest: { schemaVersion: 4, pluginId: 'p-ok', version: '1.0.0', trustLevel: 'trusted', entry: { rendererBundle: okBundleSpec } }, resolvedEntries: okResolved }]
             : []),
-          { pluginId: 'p-miss', manifest: { pluginId: 'p-miss', version: '1.0.0', trustLevel: 'trusted' }, resolvedEntries: { rendererScript: path.join(tmpDir, 'no-file.js') } },
-          { pluginId: 'p-untrusted', manifest: { pluginId: 'p-untrusted', version: '1.0.0', trustLevel: 'trusted', capabilities: ['renderer'] }, resolvedEntries: { rendererScript: rPath } },
+          {
+            pluginId: 'p-miss',
+            manifest: { schemaVersion: 4, pluginId: 'p-miss', version: '1.0.0', trustLevel: 'trusted', entry: { rendererBundle: { rootDir: 'src', entryFile: 'no-file.js', format: 'cjs' } } },
+            resolvedEntries: { rendererBundleRoot: path.join(tmpDir, 'no-bundle-root') },
+          },
+          {
+            pluginId: 'p-untrusted',
+            manifest: { schemaVersion: 4, pluginId: 'p-untrusted', version: '1.0.0', trustLevel: 'trusted', capabilities: ['renderer'], entry: { rendererBundle: okBundleSpec } },
+            resolvedEntries: okResolved,
+          },
         ],
       }),
       policyProvider: () => ({
-        schemaVersion: 1,
-        approved: { 'p-ok': { version: '1.0.0', rendererSha256: rSha } },
+        schemaVersion: 2,
+        approved: { 'p-ok': { version: '1.0.0', rendererMode: 'bundle', rendererBundleSha256: rSha } },
       }),
       recordDiag: (lvl, code) => diags.push(code),
     });
@@ -1305,7 +1374,7 @@ test('TC-COV90-M05: asar-patcher missing/blocked rollback, renderer-injector mis
     };
     inj.attachWebContents(wc);
     await inj.scheduleSync(wc);
-    assert.ok(diags.includes('RENDERER_SCRIPT_MISSING'));
+    assert.ok(diags.includes('RENDERER_BUNDLE_MISSING'));
     assert.ok(diags.includes('RENDERER_TRUST_REJECTED'));
     // Remove p-ok -> triggers disposePlugin branch
     includeOk = false;
@@ -1463,22 +1532,70 @@ test('TC-COV90-M07: trust-policy-store, portal-arbiter, host-origin-resolver, an
     assert.equal(tp.approvePlugin(tpCtx, 'no-dir', { pluginId: 'no-dir', version: '1.0.0' }).reason, 'ERR_PLUGIN_DIR_NOT_FOUND');
 
     const pDir = path.join(pluginsRoot, 'tp-plug');
-    fs.mkdirSync(path.join(pDir, 'sub-dir'), { recursive: true });
-    assert.equal(tp.approvePlugin(tpCtx, 'tp-plug', { pluginId: 'tp-plug', version: '1.0.0', entry: { rendererScript: 'missing.js' } }).reason, 'ERR_RENDERER_SCRIPT_NOT_FOUND');
-    assert.equal(tp.approvePlugin(tpCtx, 'tp-plug', { pluginId: 'tp-plug', version: '1.0.0', entry: { rendererScript: 'sub-dir' } }).reason, 'ERR_RENDERER_SCRIPT_NOT_FILE');
-    fs.writeFileSync(path.join(pDir, 'r.js'), 'module.exports = function(){};\n', 'utf8');
+    const pSrcDir = path.join(pDir, 'src');
+    fs.mkdirSync(pSrcDir, { recursive: true });
+    fs.writeFileSync(path.join(pDir, 'not-a-dir'), 'file', 'utf8');
+    assert.equal(
+      tp.approvePlugin(tpCtx, 'tp-plug', {
+        schemaVersion: 4,
+        pluginId: 'tp-plug',
+        version: '1.0.0',
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'missing.js', format: 'cjs' } },
+      }).reason,
+      'ERR_BUNDLE_MODULE_NOT_FOUND'
+    );
+    assert.equal(
+      tp.approvePlugin(tpCtx, 'tp-plug', {
+        schemaVersion: 4,
+        pluginId: 'tp-plug',
+        version: '1.0.0',
+        entry: { rendererBundle: { rootDir: 'no-such-dir', entryFile: 'r.js', format: 'cjs' } },
+      }).reason,
+      'ERR_BUNDLE_ROOT_NOT_FOUND'
+    );
+    assert.equal(
+      tp.approvePlugin(tpCtx, 'tp-plug', {
+        schemaVersion: 4,
+        pluginId: 'tp-plug',
+        version: '1.0.0',
+        entry: { rendererBundle: { rootDir: 'not-a-dir', entryFile: 'r.js', format: 'cjs' } },
+      }).reason,
+      'ERR_BUNDLE_SYMLINK_ESCAPE'
+    );
+    fs.writeFileSync(path.join(pSrcDir, 'r.js'), 'module.exports = function(){};\n', 'utf8');
     fs.writeFileSync(path.join(pDir, 'mh.js'), 'module.exports = {};\n', 'utf8');
-    const appRes = tp.approvePlugin(tpCtx, 'tp-plug', { pluginId: 'tp-plug', version: '1.0.0', entry: { rendererScript: 'r.js', mainHookScript: 'mh.js' } });
+    const tpBundleSpec = { rootDir: 'src', entryFile: 'r.js', format: 'cjs' };
+    const appRes = tp.approvePlugin(tpCtx, 'tp-plug', {
+      schemaVersion: 4,
+      pluginId: 'tp-plug',
+      version: '1.0.0',
+      entry: { rendererBundle: tpBundleSpec, mainHookScript: 'mh.js' },
+    });
     assert.equal(appRes.ok, true);
     assert.equal(tp.listApproved(tpCtx).approved.length, 1);
-    assert.equal(tp.verifyPluginTrust(tpCtx, { pluginId: 'tp-plug', version: '1.0.0', trustLevel: 'trusted' }, { rendererSha256: appRes.record.rendererSha256 }).ok, true);
+    assert.equal(
+      tp.verifyPluginTrust(
+        tpCtx,
+        { schemaVersion: 4, pluginId: 'tp-plug', version: '1.0.0', trustLevel: 'trusted', entry: { rendererBundle: tpBundleSpec } },
+        { rendererBundleSha256: appRes.record.rendererBundleSha256 }
+      ).ok,
+      true
+    );
     assert.equal(tp.revokePlugin(tpCtx, 'BAD ID!').ok, false);
     assert.equal(tp.revokePlugin(tpCtx, 'tp-plug').revoked, true);
     assert.equal(tp.revokePlugin(tpCtx, 'tp-plug').revoked, false);
     // Corrupted policy file refuses overwrite on approve/revoke/verify
     fs.writeFileSync(trustPolicyPath, '[1,2]', 'utf8');
-    assert.equal(tp.verifyPluginTrust(tpCtx, { pluginId: 'tp-plug', version: '1.0.0' }, {}).ok, false);
-    assert.equal(tp.approvePlugin(tpCtx, 'tp-plug', { pluginId: 'tp-plug', version: '1.0.0', entry: { rendererScript: 'r.js' } }).ok, false);
+    assert.equal(tp.verifyPluginTrust(tpCtx, { schemaVersion: 4, pluginId: 'tp-plug', version: '1.0.0' }, {}).ok, false);
+    assert.equal(
+      tp.approvePlugin(tpCtx, 'tp-plug', {
+        schemaVersion: 4,
+        pluginId: 'tp-plug',
+        version: '1.0.0',
+        entry: { rendererBundle: tpBundleSpec },
+      }).ok,
+      false
+    );
     assert.equal(tp.revokePlugin(tpCtx, 'tp-plug').ok, false);
 
     // 2. portal-arbiter full modes & error isolation

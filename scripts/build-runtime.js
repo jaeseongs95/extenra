@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * Deterministic Zero-Dependency Runtime Builder & AST Verifier (v5.0.1 — AddonManifest.v3 only).
+ * Deterministic Zero-Dependency Runtime Builder & AST Verifier (v6.0.0 — AddonManifest.v4 only).
  *
  * Uses ONLY `acorn` and Node built-ins:
- * 1. Packages complete 0-dep `dist/runtime/` (core, `addon-manifest.v3.schema.json`,
+ * 1. Packages complete 0-dep `dist/runtime/` (core, `addon-manifest.v4.schema.json`,
  *    node-fs-port, config-reader, shared/main runtime, single self-contained
  *    `preload/preload-bridge.cjs`, and single self-contained World 998
  *    `renderer/kernel-bundle.cjs`) with LF line endings and deterministic `build-manifest.json`.
@@ -192,10 +192,10 @@ function buildDistRuntime(targetDistDir, sourceGenDir) {
   fs.rmSync(targetDistDir, { recursive: true, force: true });
   fs.mkdirSync(targetDistDir, { recursive: true });
 
-  // 1. Copy AddonManifest.v3 schema (needed by manifest-validator.js relative require '../../schemas/...')
+  // 1. Copy AddonManifest.v4 schema (needed by manifest-validator.js relative require '../../schemas/...')
   writeFileLf(
-    path.join(targetDistDir, 'schemas', 'addon-manifest.v3.schema.json'),
-    fs.readFileSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v3.schema.json'), 'utf8')
+    path.join(targetDistDir, 'schemas', 'addon-manifest.v4.schema.json'),
+    fs.readFileSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v4.schema.json'), 'utf8')
   );
 
   // 2. Copy pure src/core/*.js (including zero-dep json-schema-validator.js)

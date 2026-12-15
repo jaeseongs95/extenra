@@ -6,7 +6,7 @@ This index organizes Extenra documentation by task intent using the Diátaxis fr
 
 ## Tutorials (Learn by doing)
 
-- [Getting Started](getting-started.md) — Install Extenra, verify host diagnostics, and scaffold your first `AddonManifest.v3` plugin with `@extenra/sdk`.
+- [Getting Started](getting-started.md) — Install Extenra, verify host diagnostics, and scaffold your first modular `AddonManifest.v4` plugin with `@extenra/sdk`.
 
 ## How-to Guides (Solve a specific task)
 
@@ -16,12 +16,13 @@ This index organizes Extenra documentation by task intent using the Diátaxis fr
 ## Reference (Exact technical specifications)
 
 - [CLI and Configuration Reference](cli-reference.md) — Authoritative command flags, update & trusted-source commands, configuration files, environment directories, and error codes for `extenra` (`addon-host`) and `@extenra/sdk` (`extenra-addon`).
-- [AddonManifest.v3 & `AddonContextV3` API Reference](API_V3.md) — 3-Tier UI APIs, `ctx.updates`, capability-gated namespaces (`net.fetch`, `configBridge`, `dom`), and `@extenra/sdk` harness reference.
+- [AddonManifest.v4 & `AddonContextV3` API Reference](API_V3.md) — Modular bundle contract, 3-Tier UI APIs, `ctx.updates`, capability-gated namespaces (`net.fetch`, `configBridge`, `dom`), and `@extenra/sdk` harness reference.
 - [Test Cases](TEST_CASES.md) — Core verification matrix covering contracts, runtime isolation, and browser/Electron end-to-end flows.
 - [Release Notes Archive](releases/README.md) — Versioned bilingual release history, upgrade notes, and compatibility summaries.
 
 ## Explanation & Architecture (Understand why)
 
 - [Architecture Overview](ARCHITECTURE.md) — Hexagonal ports-and-adapters layout, staged runtime lifecycle, Electron and Remote Web adapters, and design trade-offs.
+- [ADR-0002: Multi-File Modular Renderer Addons](architecture/decisions/0002-multi-file-modular-renderer-addons.md) — Architecture decision record for `v6.0.0` `AddonManifest.v4` multi-file renderer bundles.
 - [Security Model & Trust Boundaries](security-model.md) — Process isolation, closed Shadow DOM boundaries, default-deny SHA-256 trust pinning, network egress controls, and safe deployment guidelines.
 - [Security Policy](../SECURITY.md) — Supported versions and private vulnerability reporting procedures.

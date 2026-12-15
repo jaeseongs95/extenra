@@ -18,6 +18,9 @@ const {
   TRUST_LEVELS,
   THEME_MODES,
   CAPABILITIES,
+  RENDERER_ENTRY_MODES,
+  ADDON_DISABLE_REASONS,
+  CORE_ERROR_CODES,
   DESKTOP_ADDON_STATUSES,
   SHADOW_MODES,
   SETTINGS_PAGE_KINDS,
@@ -255,8 +258,8 @@ const COPY_PAIRS = freezeNullDict({
   sectionAddons: ['Installed Native Host Addons', '네이티브 호스트 애드온 목록'],
   emptyTitle: ['No addons registered yet', '등록된 애드온이 없습니다'],
   emptyBody: [
-    'Register an AddonManifest.v3 plugin with the host CLI to manage it here.',
-    '호스트 CLI로 AddonManifest.v3 플러그인을 등록하면 이 화면에서 관리할 수 있습니다.',
+    'Register an AddonManifest.v4 plugin with the host CLI to manage it here.',
+    '호스트 CLI로 AddonManifest.v4 플러그인을 등록하면 이 화면에서 관리할 수 있습니다.',
   ],
   openSettings: ['Settings', '설정'],
   sectionPluginPages: ['Plugin Settings Pages', '플러그인 설정 페이지'],
@@ -1576,7 +1579,7 @@ function resolveActionErrorReason(reason, t) {
       return t.errGithubNotFound;
     case 'ERR_HOST_VERSION_TOO_OLD':
       return t.errHostVersionOld;
-    case 'ERR_SLOT_CONFLICT':
+    case CORE_ERROR_CODES.SLOT_CONFLICT:
       return t.errSlotConflict;
     case 'ERR_TRUST_SHA_CHANGED':
     case 'ERR_TRUST_RENDERER_SHA_REQUIRED':
@@ -1640,8 +1643,8 @@ function resolveRemoteReasonLabel(reason, t) {
       return t.remoteReasonDesktopOnly;
     case 'ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE':
       return t.remoteReasonConfigBridge;
-    case 'DISABLED_IN_CONFIG':
-    case 'SKIPPED_DISABLED':
+    case ADDON_DISABLE_REASONS.DISABLED_IN_CONFIG:
+    case ADDON_DISABLE_REASONS.SKIPPED_DISABLED:
       return t.remoteReasonDisabled;
     case 'ERR_TRUST_POLICY_NOT_APPROVED':
     case 'ERR_TRUST_HASH_MISMATCH':
@@ -1661,12 +1664,12 @@ function buildDesktopStatusBadge(addon, t, createBadgeFn, setAttrFn) {
   if (addon.desktopStatus === DESKTOP_ADDON_STATUSES.DISABLED) {
     const isConfigDisabled =
       !addon.desktopReason ||
-      addon.desktopReason === 'SKIPPED_DISABLED' ||
-      addon.desktopReason === 'DISABLED_IN_CONFIG';
+      addon.desktopReason === ADDON_DISABLE_REASONS.SKIPPED_DISABLED ||
+      addon.desktopReason === ADDON_DISABLE_REASONS.DISABLED_IN_CONFIG;
     const badge = createBadgeFn(isConfigDisabled ? t.statusDisabledConfig : t.statusDisabled, 'neutral', true);
     if (isConfigDisabled) {
       setAttrFn(badge, 'title', t.statusDisabledConfigHint);
-      setAttrFn(badge, 'data-ah-status-reason', addon.desktopReason || 'DISABLED_IN_CONFIG');
+      setAttrFn(badge, 'data-ah-status-reason', addon.desktopReason || ADDON_DISABLE_REASONS.DISABLED_IN_CONFIG);
     }
     return badge;
   }
@@ -2686,7 +2689,11 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (!disposed && isOpen) renderPanel();
     };
     const approveOpts = _ObjectCreate(null);
-    if (addon.liveRendererSha256) defineSafeDataProp(approveOpts, 'expectedRendererSha256', addon.liveRendererSha256);
+    if (addon.rendererMode === RENDERER_ENTRY_MODES.BUNDLE && addon.liveRendererBundleSha256) {
+      defineSafeDataProp(approveOpts, 'expectedRendererBundleSha256', addon.liveRendererBundleSha256);
+    } else if (!addon.rendererMode && addon.liveRendererBundleSha256) {
+      defineSafeDataProp(approveOpts, 'expectedRendererBundleSha256', addon.liveRendererBundleSha256);
+    }
     if (addon.liveMainHookBundleSha256) {
       defineSafeDataProp(approveOpts, 'expectedMainHookBundleSha256', addon.liveMainHookBundleSha256);
     }
@@ -3287,12 +3294,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const box = createEl('div', 'ah-trust-confirm');
     safeSetAttribute(box, 'data-ah-trust-confirm', addon.pluginId);
     const titleText =
-      addon.approvedRendererSha256 || addon.approvedMainHookBundleSha256
+      addon.approvedRendererBundleSha256 || addon.approvedMainHookBundleSha256
         ? t.trustConfirmTitleChanged
         : t.trustConfirmTitleNew;
     safeAppendChild(box, createEl('div', 'ah-trust-confirm-title', titleText));
-    if (addon.liveRendererSha256) {
-      safeAppendChild(box, createEl('div', 'ah-trust-sha', `${t.trustConfirmShaLabel}: ${addon.liveRendererSha256}`));
+    if (addon.liveRendererBundleSha256) {
+      safeAppendChild(box, createEl('div', 'ah-trust-sha', `${t.trustConfirmShaLabel}: ${addon.liveRendererBundleSha256}`));
     }
     if (addon.liveMainHookBundleSha256) {
       safeAppendChild(

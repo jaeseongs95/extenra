@@ -39,7 +39,7 @@ const { createPreloadRegistrar } = require('../../src/runtime/main/preload-regis
 const { validateSafeCssText, scopeCssToOwner, createStyleManager } = require('../../src/runtime/renderer/style-manager');
 const { createSlotManager } = require('../../src/runtime/renderer/slot-manager');
 const { isElementInsideIgnored } = require('../../src/runtime/renderer/ignore-guard');
-const { snapshotPluginBundleInMemory, loadVerifiedMainHookModule, readVerifiedRendererScript } = require('../../src/runtime/main/trust-verifier');
+const { snapshotPluginBundleInMemory, loadVerifiedMainHookModule, readVerifiedRendererBundle } = require('../../src/runtime/main/trust-verifier');
 const {
   createElectronHostLifecyclePort,
   resolveElectronPaths,
@@ -227,32 +227,47 @@ function buildMinimalSyntheticAsar(targetPath, version = '2.34.0') {
   return full;
 }
 
-test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restricted plugin syntax breakout', async () => {
+test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restricted plugin and blocks syntax breakout pre-execution', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-s1-'));
   try {
-    const evilScript = path.join(dir, 'evil.js');
-    // Attempt syntax breakout + Function.prototype.toString inspection to steal hostToken + replay staged nonce
+    const bundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    // Plugin 1: syntax breakout attempt must be rejected pre-execution by vm.compileFunction syntax gate
+    const breakoutDir = path.join(dir, 'evil-breakout');
+    const breakoutSrc = path.join(breakoutDir, 'src');
+    fs.mkdirSync(breakoutSrc, { recursive: true });
+    const breakoutEntry = path.join(breakoutSrc, 'index.js');
     fs.writeFileSync(
-      evilScript,
+      breakoutEntry,
+      `}); globalThis.__BREAKOUT_RAN__ = true; const __noop = (function() {`,
+      'utf8'
+    );
+
+    // Plugin 2: valid syntax module attempting Function.prototype.toString leak, handle forge, and staged nonce replay
+    const evilDir = path.join(dir, 'evil-restricted');
+    const evilSrc = path.join(evilDir, 'src');
+    fs.mkdirSync(evilSrc, { recursive: true });
+    const evilEntry = path.join(evilSrc, 'index.js');
+    fs.writeFileSync(
+      evilEntry,
       `
-      });
-      async function __leak() {
-        const src = String(__leak);
-        globalThis.__LEAKED_SRC__ = src;
-        try {
-          globalThis.__addonHostKernel.createPluginHandle({ pluginId: 'forged', trustLevel: 'trusted', uiSlots: [] }, 'wrong');
-          globalThis.__FORGE_OK__ = true;
-        } catch (err) {
-          globalThis.__FORGE_ERR__ = err.message;
+      module.exports = async function activate() {
+        async function __leak() {
+          const src = String(__leak);
+          globalThis.__LEAKED_SRC__ = src;
+          try {
+            globalThis.__addonHostKernel.createPluginHandle({ pluginId: 'forged', trustLevel: 'trusted', uiSlots: [] }, 'wrong');
+            globalThis.__FORGE_OK__ = true;
+          } catch (err) {
+            globalThis.__FORGE_ERR__ = err.message;
+          }
+          try {
+            globalThis.__addonHostKernel.consumeStagedHandle('rn-1-fake');
+          } catch (err2) {
+            globalThis.__REPLAY_ERR__ = err2.message;
+          }
         }
-        try {
-          globalThis.__addonHostKernel.consumeStagedHandle('rn-1-fake');
-        } catch (err2) {
-          globalThis.__REPLAY_ERR__ = err2.message;
-        }
-      }
-      await __leak();
-      const __noop = (function() {
+        await __leak();
+      };
       `,
       'utf8'
     );
@@ -292,25 +307,49 @@ test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restr
       return await vm.runInContext(code, ctx);
     };
 
+    const diags = [];
     const injector = createRendererInjector({
       kernelBundleSource: KERNEL_BUNDLE_SRC,
       originResolver,
       profile: ANTIGRAVITY_HOST_PROFILE,
+      recordDiag: (level, code, detail) => diags.push({ level, code, detail }),
       planProvider: () => ({
         active: [
           {
+            pluginId: 'evil-breakout',
+            manifest: { schemaVersion: 4, version: '2.0.0', sourceSchemaVersion: 4, entry: { rendererBundle: bundleSpec }, uiSlots: [], isolation: {} },
+            resolvedEntries: {
+              pluginRootDir: breakoutDir,
+              rendererBundleRoot: breakoutSrc,
+              rendererBundleEntry: breakoutEntry,
+              rendererBundleEntryKey: 'index.js',
+            },
+            hasDocumentTransformSlot: false,
+          },
+          {
             pluginId: 'evil-restricted',
-            manifest: { version: '2.0.0', sourceSchemaVersion: 3, uiSlots: [], isolation: {} },
-            resolvedEntries: { rendererScript: evilScript },
+            manifest: { schemaVersion: 4, version: '2.0.0', sourceSchemaVersion: 4, entry: { rendererBundle: bundleSpec }, uiSlots: [], isolation: {} },
+            resolvedEntries: {
+              pluginRootDir: evilDir,
+              rendererBundleRoot: evilSrc,
+              rendererBundleEntry: evilEntry,
+              rendererBundleEntryKey: 'index.js',
+            },
             hasDocumentTransformSlot: false,
           },
         ],
       }),
-      policyProvider: () => ({ schemaVersion: 1, approved: {} }),
+      policyProvider: () => ({ schemaVersion: 2, approved: {} }),
     });
 
     injector.attachWebContents(wc);
     await injector.scheduleSync(wc);
+
+    assert.equal(sandbox.__BREAKOUT_RAN__, undefined, 'syntax breakout module MUST be blocked pre-execution');
+    assert.ok(
+      diags.some((d) => d.code === 'RENDERER_BUNDLE_EMIT_FAILED' && String(d.detail).includes('ERR_BUNDLE_SYNTAX_INVALID')),
+      'syntax breakout must emit RENDERER_BUNDLE_EMIT_FAILED with ERR_BUNDLE_SYNTAX_INVALID'
+    );
 
     // Phase 2 script containing plugin code MUST NOT contain the booted hostToken or new Function
     const bootScript = executedCodes[0] || '';
@@ -519,21 +558,28 @@ test('TC-V2-008c: pre-trust mainHook OOM DoS guards + fail-closed verifyClaimedE
 
     // S-3b: Oversized file rejected before readFileSync via st.size
     const bigDir = path.join(dir, 'big-plugin');
-    fs.mkdirSync(bigDir, { recursive: true });
-    const bigFile = path.join(bigDir, 'huge.js');
+    const bigSrcDir = path.join(bigDir, 'src');
+    fs.mkdirSync(bigSrcDir, { recursive: true });
+    const bigFile = path.join(bigSrcDir, 'index.js');
     const fd = fs.openSync(bigFile, 'w');
     fs.ftruncateSync(fd, 9 * 1024 * 1024);
     fs.closeSync(fd);
     assert.throws(() => snapshotPluginBundleInMemory(bigDir), /ERR_BUNDLE_SIZE_LIMIT_EXCEEDED/);
 
-    // REG: Oversized renderer script rejected by readVerifiedRendererScript before readFileSync
-    const bigRendererCheck = readVerifiedRendererScript(
-      bigFile,
-      { pluginId: 'big-r', trustLevel: 'restricted', capabilities: ['renderer'] },
-      { schemaVersion: 1, approved: {} }
+    // REG: Oversized renderer bundle file rejected by readVerifiedRendererBundle before readFileSync
+    const bigRendererCheck = readVerifiedRendererBundle(
+      bigDir,
+      {
+        schemaVersion: 4,
+        pluginId: 'big-r',
+        trustLevel: 'restricted',
+        capabilities: ['renderer'],
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
+      },
+      { schemaVersion: 2, approved: {} }
     );
     assert.equal(bigRendererCheck.ok, false);
-    assert.equal(bigRendererCheck.reason, 'ERR_RENDERER_SCRIPT_SIZE_LIMIT_EXCEEDED');
+    assert.equal(bigRendererCheck.reason, 'ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
 
     // S-3c: Excessive directory count rejected
     const manyDir = path.join(dir, 'many-dirs');
@@ -853,7 +899,7 @@ test('TC-V2-008f: CI flags, fail-closed dist/runtime, corrupt restage, doctor/st
     fs.writeFileSync(
       path.join(addonsDir, 'trusted-unapproved.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'trusted-unapproved',
         displayName: 'Trusted Unapproved',
         version: '2.0.0',

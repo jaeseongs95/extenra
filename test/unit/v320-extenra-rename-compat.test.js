@@ -13,10 +13,10 @@ const { buildUserscriptMetaHeader } = require('../../scripts/build-remote');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
-test('TC-V320-01: Extenra rebranding preserves Antigravity runtime, CLI alias, and v3 plugin contracts', () => {
+test('TC-V320-01: Extenra rebranding preserves Antigravity runtime, CLI alias, and v4 plugin contracts', () => {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const sdkPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'package.json'), 'utf8'));
-  const v3Schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v3.schema.json'), 'utf8'));
+  const v4Schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v4.schema.json'), 'utf8'));
 
   // 1. Package & CLI rebranding + backward-compatible aliases
   assert.equal(rootPkg.name, 'extenra');
@@ -34,7 +34,7 @@ test('TC-V320-01: Extenra rebranding preserves Antigravity runtime, CLI alias, a
   assert.equal(sdkPkg.bin['ag-addon'], 'bin/ag-addon.js');
   assert.equal(sdkPkg.repository.url, 'https://github.com/jaeseongs95/extenra.git');
 
-  assert.equal(v3Schema.$id, 'https://github.com/jaeseongs95/extenra/schemas/addon-manifest.v3.schema.json');
+  assert.equal(v4Schema.$id, 'https://github.com/jaeseongs95/extenra/schemas/addon-manifest.v4.schema.json');
 
   // 2. Existing Antigravity host profiles, patch markers & local paths remain 100% unchanged
   assert.equal(ANTIGRAVITY_HOST_PROFILE.id, 'antigravity-desktop');

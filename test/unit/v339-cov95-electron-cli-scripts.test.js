@@ -185,13 +185,17 @@ function makePureMainJs() {
 
 function makeValidV3Manifest(pluginId = 'demo-plugin', overrides = {}) {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId,
     displayName: 'Demo Plugin',
     version: '1.0.0',
     capabilities: ['renderer'],
     entry: {
-      rendererScript: 'renderer.js',
+      rendererBundle: {
+        rootDir: 'src',
+        entryFile: 'index.js',
+        format: 'cjs',
+      },
     },
     ...overrides,
   };
@@ -420,17 +424,17 @@ test('manifest-validator: covers SemVer prerelease edges, confined path fsPort e
   // createManifestValidator with custom permissive validators to reach defensive post-schema checks
   const passAll = () => true;
   const customVal = manifestValidator.createManifestValidator({
-    validators: { 1: passAll, 2: passAll, 3: passAll },
+    validators: { 4: passAll },
   });
 
   // Forbidden pluginId
-  const forb = customVal.validate({ schemaVersion: 3, pluginId: 'constructor' });
+  const forb = customVal.validate({ schemaVersion: 4, pluginId: 'constructor' });
   assert.equal(forb.ok, false);
   assert.equal(forb.reason, 'ERR_FORBIDDEN_PLUGIN_ID');
 
   // Invalid SemVer minHostVersion (e.g. leading zero in prerelease)
   const badVer = customVal.validate({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'p1',
     compatibility: { minHostVersion: '2.0.0-01' },
   });
@@ -439,7 +443,7 @@ test('manifest-validator: covers SemVer prerelease edges, confined path fsPort e
 
   // Missing mainHookScript when mainHook capability declared
   const missMain = customVal.validate({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'p1',
     capabilities: ['mainHook'],
     entry: {},
@@ -447,29 +451,32 @@ test('manifest-validator: covers SemVer prerelease edges, confined path fsPort e
   assert.equal(missMain.ok, false);
   assert.equal(missMain.reason, 'ERR_MISSING_MAIN_HOOK_ENTRY');
 
-  // Undeclared renderer capability when rendererScript provided
+  // Undeclared renderer capability when rendererBundle provided
   const undRenderer = customVal.validate({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'p1',
     capabilities: [],
-    entry: { rendererScript: 'r.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
   });
   assert.equal(undRenderer.ok, false);
   assert.equal(undRenderer.reason, 'ERR_UNDECLARED_RENDERER_CAPABILITY');
 
   // Undeclared mainHook capability when mainHookScript provided
   const undMain = customVal.validate({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'p1',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'r.js', mainHookScript: 'm.js' },
+    entry: {
+      rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' },
+      mainHookScript: 'm.js',
+    },
   });
   assert.equal(undMain.ok, false);
   assert.equal(undMain.reason, 'ERR_UNDECLARED_MAIN_HOOK_CAPABILITY');
 
   // Missing capabilities and entry fallback to empty
   const emptyCaps = customVal.validate({
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'p-empty',
     version: '1.0.0',
   });
@@ -806,12 +813,12 @@ test('electron-addon-store-port: covers lock contention, validation fail, slot c
     const store = createElectronAddonStorePort();
 
     // Create plugin files
-    const p1Dir = path.join(paths.PLUGINS_ROOT_DIR, 'plugin-one');
-    const p2Dir = path.join(paths.PLUGINS_ROOT_DIR, 'plugin-two');
+    const p1Dir = path.join(paths.PLUGINS_ROOT_DIR, 'plugin-one', 'src');
+    const p2Dir = path.join(paths.PLUGINS_ROOT_DIR, 'plugin-two', 'src');
     fs.mkdirSync(p1Dir, { recursive: true });
     fs.mkdirSync(p2Dir, { recursive: true });
-    fs.writeFileSync(path.join(p1Dir, 'renderer.js'), '// p1\n', 'utf8');
-    fs.writeFileSync(path.join(p2Dir, 'renderer.js'), '// p2\n', 'utf8');
+    fs.writeFileSync(path.join(p1Dir, 'index.js'), 'module.exports = function () {};\n', 'utf8');
+    fs.writeFileSync(path.join(p2Dir, 'index.js'), 'module.exports = function () {};\n', 'utf8');
 
     const m1 = makeValidV3Manifest('plugin-one', {
       uiSlots: [{ slotId: 'shared.slot', slot: 'status-bar' }],
@@ -836,7 +843,7 @@ test('electron-addon-store-port: covers lock contention, validation fail, slot c
     }
 
     // Invalid manifest rejected
-    const badRes = store.registerManifest(ctx, { schemaVersion: 3, pluginId: 'BAD ID!' });
+    const badRes = store.registerManifest(ctx, { schemaVersion: 4, pluginId: 'BAD ID!' });
     assert.equal(badRes.ok, false);
     assert.equal(badRes.reason, 'ERR_MANIFEST_SCHEMA_INVALID');
 
@@ -892,17 +899,17 @@ test('trust-policy-store: covers path fallbacks, loadPolicy, escape guard, snaps
     assert.equal(loadedMissing.ok, true);
     assert.equal(loadedMissing.missing, true);
 
-    // approvePlugin with rendererScript escaping plugin root via '../outside.js'
+    // approvePlugin with rendererBundle escaping plugin root via '../outside'
     const outsideJs = path.join(paths.PLUGINS_ROOT_DIR, 'outside.js');
     fs.writeFileSync(outsideJs, '// outside\n', 'utf8');
     const escDir = path.join(paths.PLUGINS_ROOT_DIR, 'esc-plugin');
     fs.mkdirSync(escDir, { recursive: true });
     const escRes = trustPort.approvePlugin(ctx, 'esc-plugin', {
       pluginId: 'esc-plugin',
-      entry: { rendererScript: '../outside.js' },
+      entry: { rendererBundle: { rootDir: '../outside', entryFile: 'index.js', format: 'cjs' } },
     });
     assert.equal(escRes.ok, false);
-    assert.equal(escRes.reason, 'ERR_RENDERER_SYMLINK_ESCAPE');
+    assert.equal(escRes.reason, 'ERR_BUNDLE_UNSAFE_PATH');
 
     // approvePlugin with mainHookScript triggering snapshotPluginBundleInMemory error (>256 files)
     const bigDir = path.join(paths.PLUGINS_ROOT_DIR, 'too-many-files');
@@ -2026,12 +2033,22 @@ test('scripts/build-hub: covers curated userscript edges, AST violation guard, h
     assert.ok(bareCurated.includes('// @grant        GM_xmlhttpRequest'));
     assert.ok(bareCurated.includes('// @connect      api.example.com'));
 
-    // Addon with empty rendererSource
+    // Addon with minimal rendererBundle snapshot
+    const makeInlineBundleSnapshot = (code) => {
+      const buf = Buffer.from(code, 'utf8');
+      const sha = crypto.createHash('sha256').update(buf).digest('hex');
+      return {
+        entryKey: 'index.js',
+        format: 'cjs',
+        files: new Map([['index.js', { buf, sha256: sha, realPath: 'index.js' }]]),
+        bundleSha256: sha,
+      };
+    };
     const emptyAddonCurated = buildHub.buildCuratedAllInOneUserscript({
       packedAddons: [
         {
-          pluginMeta: { pluginId: 'empty-p', version: '1.0.0', trustLevel: 'restricted' },
-          rendererSource: '',
+          pluginMeta: { schemaVersion: 4, pluginId: 'empty-p', version: '1.0.0', trustLevel: 'restricted' },
+          bundleSnapshot: makeInlineBundleSnapshot('module.exports = function () {};\n'),
         },
       ],
     });
@@ -2043,8 +2060,8 @@ test('scripts/build-hub: covers curated userscript edges, AST violation guard, h
         buildHub.buildCuratedAllInOneUserscript({
           packedAddons: [
             {
-              pluginMeta: { pluginId: 'evil-p', version: '1.0.0', trustLevel: 'restricted' },
-              rendererSource: 'eval("alert(1)");',
+              pluginMeta: { schemaVersion: 4, pluginId: 'evil-p', version: '1.0.0', trustLevel: 'restricted' },
+              bundleSnapshot: makeInlineBundleSnapshot('eval("alert(1)");'),
             },
           ],
         }),
@@ -2160,6 +2177,7 @@ test('bin/addon-host: covers remote-web lifecycle port edges, build-remote error
     for (const jsonMode of [false, true]) {
       let capturedUrl = null;
       const chunks = [];
+      let pendingFetch = null;
       const origWrite = process.stdout.write;
       process.stdout.write = function wrappedServeStdout(chunk, encoding, cb) {
         const s = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
@@ -2171,14 +2189,16 @@ test('bin/addon-host: covers remote-web lifecycle port edges, build-remote error
             if (line) {
               try {
                 capturedUrl = JSON.parse(line).userscriptUrl;
-                httpGetText(capturedUrl).catch(() => {});
-              } catch (_e) {}
+                pendingFetch = httpGetText(capturedUrl);
+              } catch (_e) {
+                capturedUrl = null;
+              }
             }
           } else {
             const m = all.match(/Direct Userscript URL\s*:\s*(http:\/\/\S+)/);
             if (m) {
               capturedUrl = m[1];
-              httpGetText(capturedUrl).catch(() => {});
+              pendingFetch = httpGetText(capturedUrl);
             }
           }
         }
@@ -2204,6 +2224,9 @@ test('bin/addon-host: covers remote-web lifecycle port edges, build-remote error
         const serveRes = await addonHostBin.main(args);
         assert.equal(serveRes.ok, true);
         assert.equal(serveRes.downloads, 1);
+        assert.ok(pendingFetch, 'Expected captured userscript URL to trigger HTTP fetch');
+        const fetchedRes = await pendingFetch;
+        assert.equal(fetchedRes.statusCode, 200);
       } finally {
         clearInterval(keepAlive);
         process.stdout.write = origWrite;

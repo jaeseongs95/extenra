@@ -1,8 +1,36 @@
-# AddonManifest.v3 & `AddonContextV3` API Reference
+# AddonManifest.v4 & `AddonContextV3` API Reference
 
 **English** | [한국어](API_V3.ko.md) · [Documentation Index](guide.md)
 
-Extenra provides an **API-First, 3-Tier Progressive Abstraction** (`AddonManifest.v3` + `AddonContextV3`) with strict capability gating on the unified `schemaVersion: 3` contract.
+Extenra provides an **API-First, 3-Tier Progressive Abstraction** (`AddonManifest.v4` + `AddonContextV3`) with strict capability gating on the unified `schemaVersion: 4` modular bundle contract.
+
+## 0. `AddonManifest.v4` Modular Bundle Contract
+
+Starting in `v6.0.0`, every renderer addon declares a multi-file CommonJS/JSON bundle directory under `entry.rendererBundle`:
+
+```json
+{
+  "schemaVersion": 4,
+  "apiVersion": 3,
+  "pluginId": "example-addon",
+  "displayName": "Example Addon",
+  "version": "1.0.0",
+  "capabilities": ["renderer"],
+  "entry": {
+    "rendererBundle": {
+      "rootDir": "src",
+      "entryFile": "index.js",
+      "format": "cjs"
+    }
+  },
+  "integrity": {
+    "rendererBundleSha256": "<64-hex-merkle-digest>"
+  }
+}
+```
+
+- Relative `require('./helper')` and `require('./data.json')` calls resolve strictly inside `rootDir`; JSON modules are deeply frozen.
+- Legacy `schemaVersion: 3`, `entry.rendererScript`, and `integrity.rendererSha256` are rejected fail-closed in `v6.0.0`. See [ADR-0002](architecture/decisions/0002-multi-file-modular-renderer-addons.md).
 
 ## 1. 3-Tier Host UI Architecture
 
@@ -33,8 +61,8 @@ Extenra provides an **API-First, 3-Tier Progressive Abstraction** (`AddonManifes
 | `security` | Always-available Fail-Closed error normalizer (`sanitizeError(err, opts?)` returning a frozen `SanitizedError`: `{ code, reason, category, httpStatus, retryable, safeSummary }` with `reason === code`) and linear-time best-effort text redaction helper (`redactText(text)`) |
 | `updates` | Self-scoped update status & verification API (`getStatus()`, `check()`, `requestUpdate()`, `onStatusChange(cb)`); on Desktop delegates to trusted-source verification & staging, on Remote Web returns `supported: false` (`ERR_UPDATE_DESKTOP_ONLY`) |
 
-### `AddonManifest.v3` Optional Update Metadata
-Plugins may optionally declare a top-level `update` object (`{ github: "owner/repo", assetName?: "bundle.tar.gz", checksumAsset?: "SHA256SUMS.txt", channel?: "stable" | "prerelease" }`) in `AddonManifest.v3` so the host can resolve a repository source prior to explicit user binding (subject to `trusted-sources.json`).
+### `AddonManifest.v4` Optional Update Metadata
+Plugins may optionally declare a top-level `update` object (`{ github: "owner/repo", assetName?: "bundle.tar.gz", checksumAsset?: "SHA256SUMS.txt", channel?: "stable" | "prerelease" }`) in `AddonManifest.v4` so the host can resolve a repository source prior to explicit user binding (subject to `trusted-sources.json`).
 
 ### Capability-Gated Namespaces
 
@@ -83,6 +111,6 @@ Located in `packages/sdk/` as a separate `devDependency` so the Extenra runtime 
 
 - Full TypeScript definitions (`packages/sdk/index.d.ts`, `browser.d.ts`, `test-host.d.ts`) and dual entrypoints (`@extenra/sdk`, `@extenra/sdk/browser`, `@extenra/sdk/test-host`, `@extenra/sdk/cli`)
 - `defineAddon()` and `h()` declarative UI tree builder
-- Standalone zero-dependency `createTestHost({ surface: 'desktop' | 'remote-web', hostVersion?, remoteBridgeConnected?, uiAnchors?, onOpenHostBridgeDialog?, onClipboardWrite?, onOpenExternal?, onConfigScopeRefresh?, onConfigScopeAction? })` parity test harness
-- `extenra-addon` / `ag-addon` CLI (`init`, `check`, `dev`, `build`, `pack`) with `--manifest <path>` support and automatic `addon-manifest.v3.json` / `addon-manifest.json` discovery — see [CLI and Configuration Reference](cli-reference.md)
+- Standalone zero-dependency `createTestHost({ surface: 'desktop' | 'remote-web', hostVersion?, remoteBridgeConnected?, uiAnchors?, onOpenHostBridgeDialog?, onClipboardWrite?, onOpenExternal?, onConfigScopeRefresh?, onConfigScopeAction? })` parity test harness with `mountPlugin()` and `mountPluginDir(pluginDir)`
+- `extenra-addon` / `ag-addon` CLI (`init`, `check`, `dev`, `build`, `pack`, optional `--from-esm <dir>`) with `--manifest <path>` support and automatic `addon-manifest.v4.json` / `addon-manifest.json` discovery — see [CLI and Configuration Reference](cli-reference.md)
 - Reusable GitHub Actions workflow template (`packages/sdk/templates/addon-release.yml`)

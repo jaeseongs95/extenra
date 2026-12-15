@@ -101,7 +101,7 @@ function buildDoctorReport(flags, env) {
 }
 
 /**
- * Validates an addon manifest JSON file on disk against `AddonManifest.v3` and host constraints.
+ * Validates an addon manifest JSON file on disk against `AddonManifest.v4` and host constraints.
  *
  * @param {string} manifestPath
  * @param {Record<string, unknown>} [opts]

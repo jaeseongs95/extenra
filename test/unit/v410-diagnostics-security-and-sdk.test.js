@@ -42,6 +42,7 @@ const sdkEntry = require('../../packages/sdk/src/index');
 const sdkBrowser = require('../../packages/sdk/src/browser');
 const { runSdkCli, checkSdkNodeVersion, cmdCheck, cmdBuildOrPack, scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
 const { isLinearTimeSafeRegex } = require('../../packages/sdk/src/js-sink-analyzer');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -215,13 +216,13 @@ test('TC-V410-A03: ctx.security.sanitizeError works on restricted addons and hos
   // 1. Restricted addon (zero privileged permissions) gets hasStructuredDiagnostics & always-on sanitizeError
   const host = sdkEntry.createTestHost({ surface: 'desktop' });
   const restrictedManifest = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'restricted-diag-test',
     version: '1.0.0',
     trustLevel: 'restricted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'dist/renderer.js' },
+    entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
   };
   const ctx = await host.mountPlugin(restrictedManifest, () => {});
   assert.equal(ctx.env.capabilities.hasStructuredDiagnostics, true);
@@ -269,25 +270,29 @@ test('TC-V410-A03: ctx.security.sanitizeError works on restricted addons and hos
 
     // Remote Bridge Server /v1/config/read MUST unconditionally suppress rawText even when hostScope.allowRawRecovery === true
     const rbsConfigPath = path.join(tmpDir, 'remote-bridge.json');
-    const rendererFile = path.join(tmpDir, 'renderer.js');
-    fs.writeFileSync(rendererFile, 'module.exports = () => {};\n', 'utf8');
-    const rendererSha256 = crypto.createHash('sha256').update(fs.readFileSync(rendererFile)).digest('hex');
+    const rbsPlugDir = path.join(tmpDir, 'mcp-mgr');
+    const rbsBundleRoot = path.join(rbsPlugDir, 'src');
+    fs.mkdirSync(rbsBundleRoot, { recursive: true });
+    const rendererFile = path.join(rbsBundleRoot, 'index.js');
+    fs.writeFileSync(rendererFile, 'module.exports = function() {};\n', 'utf8');
+    const rbsBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    const rendererBundleSha256 = snapshotRendererBundleInMemory(rbsPlugDir, rbsBundleSpec).bundleSha256;
     const rbsManifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       apiVersion: 3,
       pluginId: 'mcp-mgr',
       displayName: 'MCP Mgr',
       version: '1.0.0',
       trustLevel: 'trusted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: rbsBundleSpec },
       configBridge: { scopes: binding.scopes },
       permissions: { configBridge: binding },
     };
     const rbsPolicy = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       approved: {
-        'mcp-mgr': { version: '1.0.0', rendererSha256, mainHookBundleSha256: null },
+        'mcp-mgr': { version: '1.0.0', rendererMode: 'bundle', rendererBundleSha256, mainHookBundleSha256: null },
       },
     };
     srv = createRemoteBridgeServer({
@@ -295,7 +300,7 @@ test('TC-V410-A03: ctx.security.sanitizeError works on restricted addons and hos
       allowedOrigins: ['https://remote.example.com'],
       configBridge: cb,
       planCurrentAddons: () => ({
-        active: [{ pluginId: 'mcp-mgr', manifest: rbsManifest, resolvedEntries: { rendererScript: rendererFile } }],
+        active: [{ pluginId: 'mcp-mgr', manifest: rbsManifest, resolvedEntries: { pluginRootDir: rbsPlugDir, rendererBundleRoot: rbsBundleRoot } }],
         disabled: [],
         rejected: [],
       }),
@@ -474,14 +479,14 @@ test('TC-V410-B01: settingsBridge.rejectSecrets blocks plaintext secrets with ze
 
   // 2. Manifest schema + normalizer propagation
   const baseManifest = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'reject-secrets-addon',
     displayName: 'Reject Secrets Addon',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'dist/renderer.js' },
+    entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
     settingsBridge: { fileName: 'prefs.json', maxBytes: 8192, rejectSecrets: true },
   };
   assert.equal(validateAddonManifest(baseManifest).ok, true);
@@ -834,49 +839,49 @@ test('TC-V410-C01: strict SemVer 2.0.0, DOS space-padding, RFC 1952 GZIP, ag-add
   assert.ok(inflated.includes(Buffer.from('alpha')));
   assert.ok(inflated.includes(Buffer.from('beta')));
 
-  // 4. ag-addon --manifest, addon-manifest.v3.json auto-discovery, ERR_AMBIGUOUS_MANIFEST, ERR_INVALID_CLI_OPTION
+  // 4. ag-addon --manifest, addon-manifest.v4.json auto-discovery, ERR_AMBIGUOUS_MANIFEST, ERR_INVALID_CLI_OPTION
   const tmpDir = makeTempDir('extenra-v410-c01-');
   try {
-    const v3OnlyDir = path.join(tmpDir, 'v3-only');
-    fs.mkdirSync(path.join(v3OnlyDir, 'src'), { recursive: true });
+    const v4OnlyDir = path.join(tmpDir, 'v4-only');
+    fs.mkdirSync(path.join(v4OnlyDir, 'src'), { recursive: true });
     const manifestObj = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       apiVersion: 3,
-      pluginId: 'v3-auto-addon',
-      displayName: 'V3 Auto',
+      pluginId: 'v4-auto-addon',
+      displayName: 'V4 Auto',
       version: '1.0.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'src/renderer.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'renderer.js', format: 'cjs' } },
     };
-    fs.writeFileSync(path.join(v3OnlyDir, 'addon-manifest.v3.json'), JSON.stringify(manifestObj, null, 2), 'utf8');
-    fs.writeFileSync(path.join(v3OnlyDir, 'src', 'renderer.js'), 'export function setup() {}\n', 'utf8');
+    fs.writeFileSync(path.join(v4OnlyDir, 'addon-manifest.v4.json'), JSON.stringify(manifestObj, null, 2), 'utf8');
+    fs.writeFileSync(path.join(v4OnlyDir, 'src', 'renderer.js'), 'module.exports = function activate() {};\n', 'utf8');
 
-    const chkAuto = cmdCheck(v3OnlyDir);
+    const chkAuto = cmdCheck(v4OnlyDir);
     assert.equal(chkAuto.ok, true);
-    assert.equal(chkAuto.manifestFileName, 'addon-manifest.v3.json');
+    assert.equal(chkAuto.manifestFileName, 'addon-manifest.v4.json');
 
-    const packAuto = cmdBuildOrPack(v3OnlyDir, 'pack');
+    const packAuto = cmdBuildOrPack(v4OnlyDir, 'pack');
     assert.equal(packAuto.ok, true);
-    assert.equal(packAuto.manifestFileName, 'addon-manifest.v3.json');
-    assert.equal(fs.existsSync(path.join(v3OnlyDir, 'dist', 'addon-manifest.v3.json')), true);
-    const sums = fs.readFileSync(path.join(v3OnlyDir, 'dist', 'SHA256SUMS.txt'), 'utf8');
-    assert.ok(sums.includes('  addon-manifest.v3.json'));
+    assert.equal(packAuto.manifestFileName, 'addon-manifest.v4.json');
+    assert.equal(fs.existsSync(path.join(v4OnlyDir, 'dist', 'addon-manifest.v4.json')), true);
+    const sums = fs.readFileSync(path.join(v4OnlyDir, 'dist', 'SHA256SUMS.txt'), 'utf8');
+    assert.ok(sums.includes('  addon-manifest.v4.json'));
 
-    // Ambiguous manifest (both addon-manifest.json and addon-manifest.v3.json present)
-    fs.writeFileSync(path.join(v3OnlyDir, 'addon-manifest.json'), JSON.stringify(manifestObj, null, 2), 'utf8');
-    const ambig = cmdCheck(v3OnlyDir);
+    // Ambiguous manifest (both addon-manifest.json and addon-manifest.v4.json present)
+    fs.writeFileSync(path.join(v4OnlyDir, 'addon-manifest.json'), JSON.stringify(manifestObj, null, 2), 'utf8');
+    const ambig = cmdCheck(v4OnlyDir);
     assert.equal(ambig.ok, false);
     assert.equal(ambig.reason, 'ERR_AMBIGUOUS_MANIFEST');
-    const ambigPack = cmdBuildOrPack(v3OnlyDir, 'pack');
+    const ambigPack = cmdBuildOrPack(v4OnlyDir, 'pack');
     assert.equal(ambigPack.ok, false);
     assert.equal(ambigPack.reason, 'ERR_AMBIGUOUS_MANIFEST');
 
     // Explicit --manifest resolves ambiguity
-    const explicitCli1 = runSdkCli(['check', '--manifest', 'addon-manifest.v3.json', v3OnlyDir]);
+    const explicitCli1 = runSdkCli(['check', '--manifest', 'addon-manifest.v4.json', v4OnlyDir]);
     assert.equal(explicitCli1.ok, true);
-    assert.equal(explicitCli1.manifestFileName, 'addon-manifest.v3.json');
-    const explicitCli2 = runSdkCli(['check', '--manifest=addon-manifest.v3.json', v3OnlyDir]);
+    assert.equal(explicitCli1.manifestFileName, 'addon-manifest.v4.json');
+    const explicitCli2 = runSdkCli(['check', '--manifest=addon-manifest.v4.json', v4OnlyDir]);
     assert.equal(explicitCli2.ok, true);
 
     // Unknown option and manifest path traversal return fail-closed errors
@@ -886,7 +891,7 @@ test('TC-V410-C01: strict SemVer 2.0.0, DOS space-padding, RFC 1952 GZIP, ag-add
     const missingManifestArg = runSdkCli(['check', '--manifest']);
     assert.equal(missingManifestArg.ok, false);
     assert.equal(missingManifestArg.reason, 'ERR_INVALID_CLI_OPTION');
-    const escapeManifest = runSdkCli(['check', '--manifest', '../outside.json', v3OnlyDir]);
+    const escapeManifest = runSdkCli(['check', '--manifest', '../outside.json', v4OnlyDir]);
     assert.equal(escapeManifest.ok, false);
   } finally {
     rmSafe(tmpDir);
@@ -926,8 +931,10 @@ test('TC-V410-C01: strict SemVer 2.0.0, DOS space-padding, RFC 1952 GZIP, ag-add
     assert.ok(drifted.extra.includes('unexpected-extra.cjs'));
     const missingDir = checkSdkDist(path.join(sdkTmp, 'does-not-exist'));
     assert.equal(missingDir.ok, false);
-    assert.equal(missingDir.missing.length, 8);
+    assert.equal(missingDir.missing.length, 10);
     assert.ok(missingDir.missing.includes('domain-enums.cjs'));
+    assert.ok(missingDir.missing.includes('renderer-bundle-snapshot.cjs'));
+    assert.ok(missingDir.missing.includes('plugin-module-emitter.cjs'));
   } finally {
     rmSafe(sdkTmp);
   }
@@ -1719,11 +1726,12 @@ test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean sa
   fs.writeFileSync(corruptPluginMcpPath, '{"secret":"Bearer sk-proj-LEAK_VIA_PLUGIN_FILES"', 'utf8');
 
   const plugDir = path.join(rbTmp, 'addon-plug');
-  fs.mkdirSync(plugDir, { recursive: true });
-  const plugRenderer = path.join(plugDir, 'renderer.js');
-  fs.writeFileSync(plugRenderer, 'module.exports = {};\n', 'utf8');
-  const { sha256Hex } = require('../../src/runtime/main/trust-verifier');
-  const plugSha = sha256Hex(fs.readFileSync(plugRenderer));
+  const plugBundleRoot = path.join(plugDir, 'src');
+  fs.mkdirSync(plugBundleRoot, { recursive: true });
+  const plugRenderer = path.join(plugBundleRoot, 'index.js');
+  fs.writeFileSync(plugRenderer, 'module.exports = function() {};\n', 'utf8');
+  const plugBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+  const plugBundleSha = snapshotRendererBundleInMemory(plugDir, plugBundleSpec).bundleSha256;
 
   const cfgBridge = createConfigBridge({
     configScopes: {
@@ -1747,14 +1755,14 @@ test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean sa
   });
 
   const manifest = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'cfg-test-addon',
     displayName: 'Cfg Test',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'renderer.js' },
+    entry: { rendererBundle: plugBundleSpec },
     configBridge: {
       scopes: [
         { scopeId: 'test:file-scope', access: 'rw', maxBytes: 65536 },
@@ -1775,14 +1783,14 @@ test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean sa
     allowedOrigins: ['https://remote.example'],
     configBridge: cfgBridge,
     planCurrentAddons: () => ({
-      active: [{ pluginId: 'cfg-test-addon', manifest, resolvedEntries: { rendererScript: plugRenderer } }],
+      active: [{ pluginId: 'cfg-test-addon', manifest, resolvedEntries: { pluginRootDir: plugDir, rendererBundleRoot: plugBundleRoot } }],
       disabled: [],
       rejected: [],
     }),
     readCurrentPolicy: () => ({
-      schemaVersion: 1,
+      schemaVersion: 2,
       approved: {
-        'cfg-test-addon': { pluginId: 'cfg-test-addon', version: '1.0.0', rendererSha256: plugSha, mainHookBundleSha256: null },
+        'cfg-test-addon': { pluginId: 'cfg-test-addon', version: '1.0.0', rendererMode: 'bundle', rendererBundleSha256: plugBundleSha, mainHookBundleSha256: null },
       },
     }),
   });

@@ -3,8 +3,8 @@
 /**
  * Zero-Dependency GitHub Addon Installer (Extenra v3.6.0).
  *
- * Installs any Extenra-compatible repository from a GitHub URL (with optional
- * release asset fallback for prebuilt `rendererScript` bundles) using ONLY Node
+ * Installs any Extenra-compatible repository from a GitHub URL (with prebuilt
+ * modular `rendererBundle` verification) using ONLY Node
  * built-ins and Extenra core validators:
  * - Strict GitHub HTTPS allowlist & redirect hopping cap (<= 3 hops, zero userinfo).
  * - Pure-JS `.tar.gz` parser (POSIX USTAR + PAX `x`/`g` + GNU LongName `L`),
@@ -42,8 +42,12 @@ const {
 const { HOST_VERSION } = require('../shared/constants');
 const { createNodeFileSystemPort } = require('../../adapters/node-fs-port');
 const { parseSafeJson } = require('../shared/safe-json');
+const {
+  snapshotRendererBundleInMemoryAsync,
+  extractSnapshotErrorReason,
+} = require('../shared/renderer-bundle-snapshot');
 const { isTransientLockError } = require('./settings-bridge');
-const { sha256Hex, snapshotPluginBundleInMemory } = require('./trust-verifier');
+const { sha256Hex, snapshotPluginBundleInMemoryAsync } = require('./trust-verifier');
 const {
   isUnsafePlatformPath,
   hasTrailingDotOrSpaceSegment,
@@ -62,7 +66,7 @@ const {
   isFilesystemCaseInsensitiveAtPathAsync,
 } = require('./fs-safety');
 const {
-  loadTrustedSourcesPolicy,
+  loadTrustedSourcesPolicyAsync,
   evaluateTrustedSource,
   verifyGitHubReleaseMetadata,
   verifyReleaseChecksumsAndSignature,
@@ -70,16 +74,17 @@ const {
   normalizeTrustedSourcesPolicy,
 } = require('./trusted-asset-verifier');
 
-function readManifestsInDir(addonsDir) {
+async function readManifestsInDirAsync(addonsDir) {
   const out = [];
   if (!addonsDir || typeof addonsDir !== 'string' || isUnsafePlatformPath(addonsDir)) return out;
-  if (hasUnsafeAncestorDirectory(addonsDir)) return out;
-  const dirStat = lstatSafeNoFollow(addonsDir);
+  if (await hasUnsafeAncestorDirectoryAsync(addonsDir)) return out;
+  const dirStat = await lstatSafeNoFollowAsync(addonsDir);
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return out;
-  const files = fs.readdirSync(addonsDir).filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
+  const rawNames = await fs.promises.readdir(addonsDir);
+  const files = rawNames.filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
   for (let i = 0; i < files.length; i += 1) {
     const full = path.join(addonsDir, files[i]);
-    const readRes = readFileBoundedNoFollowSync(full, { maxBytes: 512 * 1024, encoding: 'utf8' });
+    const readRes = await readFileBoundedNoFollowAsync(full, { maxBytes: 512 * 1024, encoding: 'utf8' });
     if (!readRes.ok || typeof readRes.text !== 'string') continue;
     try {
       const manifest = parseSafeJson(readRes.text);
@@ -98,8 +103,8 @@ const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\s*(?
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 function toSafeClosedErrorCode(rawErr, fallbackCode) {
-  const msg = rawErr && typeof rawErr.message === 'string' ? rawErr.message : '';
-  return isStrictDiagnosticCode(msg) ? msg : fallbackCode;
+  const codeCand = extractSnapshotErrorReason(rawErr, '');
+  return codeCand && isStrictDiagnosticCode(codeCand) ? codeCand : fallbackCode;
 }
 
 const ALLOWED_GITHUB_DOWNLOAD_HOSTS = new Set([
@@ -111,7 +116,7 @@ const ALLOWED_GITHUB_DOWNLOAD_HOSTS = new Set([
 ]);
 
 const MANIFEST_DISCOVERY_ORDER = Object.freeze([
-  'addon-manifest.v3.json',
+  'addon-manifest.v4.json',
   'addon-manifest.json',
 ]);
 
@@ -828,24 +833,78 @@ function parseSafeContainedRelativeSegments(relPath) {
   return segs;
 }
 
-async function resolveContainedRelativeFileAsync(rootDir, relPath, fsPromises = fs.promises) {
+async function resolveContainedRelativeFileAsync(rootDir, relPath) {
   const segs = parseSafeContainedRelativeSegments(relPath);
   if (!segs) return null;
-  const realRoot = await fsPromises.realpath(rootDir);
+  const realRoot = await fs.promises.realpath(rootDir);
   const full = path.join(realRoot, ...segs);
   const rel = path.relative(realRoot, full);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
   return full;
 }
 
-function resolveContainedRelativeFile(rootDir, relPath) {
-  const segs = parseSafeContainedRelativeSegments(relPath);
-  if (!segs) return null;
-  const realRoot = fs.realpathSync(rootDir);
-  const full = path.join(realRoot, ...segs);
-  const rel = path.relative(realRoot, full);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
-  return full;
+function collectStagedManifestInspectPaths(stagedPluginsRoot, pluginId, manifest) {
+  const resolvedRoot = path.resolve(stagedPluginsRoot);
+  const pluginDir = path.resolve(resolvedRoot, pluginId);
+  const targets = new Set([resolvedRoot, pluginDir]);
+  const addWithAncestors = (absPath) => {
+    let cur = path.resolve(absPath);
+    while (!targets.has(cur)) {
+      targets.add(cur);
+      cur = path.dirname(cur);
+    }
+  };
+  const entry = manifest.entry || {};
+  if (typeof entry.mainHookScript === 'string' && entry.mainHookScript.trim()) {
+    addWithAncestors(path.resolve(pluginDir, entry.mainHookScript.trim()));
+  }
+  const bundle = entry.rendererBundle;
+  if (bundle && typeof bundle.rootDir === 'string' && bundle.rootDir.trim()) {
+    const bundleRoot = path.resolve(pluginDir, bundle.rootDir.trim());
+    addWithAncestors(bundleRoot);
+    if (typeof bundle.entryFile === 'string' && bundle.entryFile.trim()) {
+      addWithAncestors(path.resolve(bundleRoot, bundle.entryFile.trim()));
+    }
+  }
+  return targets;
+}
+
+async function buildStagedPluginMemoryFsPortAsync(stagedPluginsRoot, pluginId, manifest) {
+  const statMap = new Map();
+  const realMap = new Map();
+  for (const candidate of collectStagedManifestInspectPaths(stagedPluginsRoot, pluginId, manifest)) {
+    const key = path.resolve(candidate);
+    const st = await lstatSafeNoFollowAsync(key);
+    statMap.set(key, st);
+    if (st) realMap.set(key, await fs.promises.realpath(key));
+  }
+  const lookup = (targetPath) => statMap.get(path.resolve(targetPath)) || null;
+  return Object.freeze({
+    sep: path.sep,
+    existsSync: (targetPath) => Boolean(lookup(targetPath)),
+    isFileSync: (targetPath) => {
+      const st = lookup(targetPath);
+      return Boolean(st && !st.isSymbolicLink() && st.isFile());
+    },
+    isDirectorySync: (targetPath) => {
+      const st = lookup(targetPath);
+      return Boolean(st && !st.isSymbolicLink() && st.isDirectory());
+    },
+    isSymbolicLinkSync: (targetPath) => {
+      const st = lookup(targetPath);
+      return Boolean(st && st.isSymbolicLink());
+    },
+    realpathSync: (targetPath) => {
+      const rp = realMap.get(path.resolve(targetPath));
+      if (typeof rp === 'string') return rp;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    },
+    resolve: (...parts) => path.resolve(...parts),
+    normalize: (p) => path.normalize(p),
+    relative: (from, to) => path.relative(from, to),
+    isAbsolute: (p) => path.isAbsolute(p),
+    join: (...parts) => path.join(...parts),
+  });
 }
 
 const EXTRA_TRANSIENT_FS_CODES = new Set(['ENOTEMPTY', 'EMFILE', 'ENFILE']);
@@ -2234,9 +2293,9 @@ function detectManifestPermissionExpansion(currentManifest, nextManifest) {
   if (cur.trustLevel !== TRUST_LEVELS.TRUSTED && next.trustLevel === TRUST_LEVELS.TRUSTED) {
     details.push('trustLevel:trusted');
   }
-  const curRenderer = cur.entry && typeof cur.entry.rendererScript === 'string' ? cur.entry.rendererScript.trim() : '';
-  const nextRenderer = next.entry && typeof next.entry.rendererScript === 'string' ? next.entry.rendererScript.trim() : '';
-  if (!curRenderer && nextRenderer) details.push('entry.rendererScript');
+  const curRenderer = Boolean(cur.entry && cur.entry.rendererBundle && typeof cur.entry.rendererBundle === 'object');
+  const nextRenderer = Boolean(next.entry && next.entry.rendererBundle && typeof next.entry.rendererBundle === 'object');
+  if (!curRenderer && nextRenderer) details.push('entry.rendererBundle');
   const curMain = cur.entry && typeof cur.entry.mainHookScript === 'string' ? cur.entry.mainHookScript.trim() : '';
   const nextMain = next.entry && typeof next.entry.mainHookScript === 'string' ? next.entry.mainHookScript.trim() : '';
   if (!curMain && nextMain) details.push('entry.mainHookScript');
@@ -2285,28 +2344,28 @@ function detectManifestPermissionExpansion(currentManifest, nextManifest) {
   return { expanded: details.length > 0, details };
 }
 
-function validateInstallTargetDirs(addonsDir, pluginsRootDir) {
+async function validateInstallTargetDirsAsync(addonsDir, pluginsRootDir) {
   if (!addonsDir || !pluginsRootDir) return { ok: false, reason: 'ERR_HOST_PATHS_UNCONFIGURED' };
   if (
     isUnsafePlatformPath(addonsDir) ||
     isUnsafePlatformPath(pluginsRootDir) ||
-    hasUnsafeAncestorDirectory(addonsDir) ||
-    hasUnsafeAncestorDirectory(pluginsRootDir)
+    (await hasUnsafeAncestorDirectoryAsync(addonsDir)) ||
+    (await hasUnsafeAncestorDirectoryAsync(pluginsRootDir))
   ) {
     return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
   }
-  const preRootStat = lstatSafeNoFollow(pluginsRootDir);
+  const preRootStat = await lstatSafeNoFollowAsync(pluginsRootDir, fs.promises, { bigint: true });
   if (preRootStat && (preRootStat.isSymbolicLink() || !preRootStat.isDirectory())) {
     return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
   }
-  const preAddonsStat = lstatSafeNoFollow(addonsDir);
+  const preAddonsStat = await lstatSafeNoFollowAsync(addonsDir, fs.promises, { bigint: true });
   if (preAddonsStat && (preAddonsStat.isSymbolicLink() || !preAddonsStat.isDirectory())) {
     return { ok: false, reason: 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK' };
   }
   return { ok: true };
 }
 
-function resolveInstallTrustedSourcesPolicy(trustedSourcesPath, trustedSourcesPolicy) {
+async function resolveInstallTrustedSourcesPolicyAsync(trustedSourcesPath, trustedSourcesPolicy) {
   if (trustedSourcesPolicy) {
     try {
       return { ok: true, policy: normalizeTrustedSourcesPolicy(trustedSourcesPolicy) };
@@ -2315,7 +2374,7 @@ function resolveInstallTrustedSourcesPolicy(trustedSourcesPath, trustedSourcesPo
       return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
     }
   }
-  const loadedPolicy = loadTrustedSourcesPolicy(trustedSourcesPath);
+  const loadedPolicy = await loadTrustedSourcesPolicyAsync(trustedSourcesPath);
   if (!loadedPolicy.ok || !loadedPolicy.policy) {
     const code = loadedPolicy.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED';
     return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }) };
@@ -2411,11 +2470,11 @@ function checkInstallVersionDowngrade(minVersionExclusive, expectedPluginId, exi
   return { ok: false, reason: 'ERR_UPDATE_DOWNGRADE_BLOCKED', pluginId, currentVersion: effectiveMinVersion, candidateVersion };
 }
 
-function checkAddonInstallCollision(entries, { pluginId, parsed, pluginsRootDir, expectedPluginId, minVersionExclusive, allowDowngrade, existingPluginSources, candidateVersion }) {
+async function checkAddonInstallCollisionAsync(entries, { pluginId, parsed, pluginsRootDir, expectedPluginId, minVersionExclusive, allowDowngrade, existingPluginSources, candidateVersion }) {
   const sourceConflict = checkBoundPluginSourceConflict(existingPluginSources, pluginId, parsed);
   if (sourceConflict) return sourceConflict;
   const existingManifestEntry = entries.find((e) => typeof e?.manifest?.pluginId === 'string' && e.manifest.pluginId.trim() === pluginId);
-  const existingDirStat = lstatSafeNoFollow(path.join(pluginsRootDir, pluginId));
+  const existingDirStat = await lstatSafeNoFollowAsync(path.join(pluginsRootDir, pluginId));
   if (existingDirStat && (existingDirStat.isSymbolicLink() || !existingDirStat.isDirectory())) {
     return { ok: false, reason: 'ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK', pluginId };
   }
@@ -2430,92 +2489,64 @@ function checkAddonInstallCollision(entries, { pluginId, parsed, pluginsRootDir,
   return checkInstallVersionDowngrade(minVersionExclusive, expectedPluginId, existingManifestEntry, allowDowngrade, candidateVersion, pluginId);
 }
 
-function upgradeTierFromRendererAssetIntegrity(nextTier, integrity, signatureVerified) {
-  if (nextTier !== ASSET_VERIFICATION_TIERS.TRUSTED_RELEASE_TAG) return nextTier;
-  if (integrity.verifiedByDigest) return ASSET_VERIFICATION_TIERS.RELEASE_DIGEST_VERIFIED;
-  if (integrity.verifiedByChecksums) {
-    return signatureVerified ? ASSET_VERIFICATION_TIERS.ED25519_SIGNED : ASSET_VERIFICATION_TIERS.RELEASE_CHECKSUM_VERIFIED;
-  }
-  return nextTier;
-}
-
-async function fetchMissingRendererReleaseAsset(extractDir, targetRendererPath, preCheck, pluginId, ctx) {
-  const expectedBase = path.basename(targetRendererPath);
-  const preferredName = preCheck.manifest.update?.assetName || expectedBase;
-  const assets = ctx.resolvedRefInfo.releaseAssets || [];
-  const matchingAsset =
-    assets.find((a) => a && a.name === preferredName && typeof a.browser_download_url === 'string') ||
-    assets.find((a) => a && a.name === expectedBase && typeof a.browser_download_url === 'string');
-  if (!matchingAsset) return { ok: true, verifiedTier: ctx.verifiedTier };
-
-  const assetRes = await ctx.fetchBufferFn(matchingAsset.browser_download_url);
-  if (!assetRes || !assetRes.ok || !assetRes.buffer || assetRes.buffer.length === 0) {
-    return { ok: true, verifiedTier: ctx.verifiedTier };
-  }
-  const integrity = verifyDownloadedAssetIntegrity({
-    assetName: matchingAsset.name,
-    buffer: assetRes.buffer,
-    releaseAsset: matchingAsset,
-    checksumsMap: ctx.releaseVerify.checksumsMap,
-    requireInChecksums: Boolean(ctx.sourceEval.requireSignature || ctx.hasPublishedChecksums),
-  });
-  if (!integrity.ok) return { ok: false, reason: integrity.reason, pluginId };
-  const nextTier = upgradeTierFromRendererAssetIntegrity(ctx.verifiedTier, integrity, ctx.releaseVerify.signatureVerified);
-  await fs.promises.mkdir(path.dirname(targetRendererPath), { recursive: true });
-  assertPathTreeNoSymlink(extractDir, targetRendererPath);
-  await fs.promises.writeFile(targetRendererPath, assetRes.buffer, { flag: 'wx' });
-  return { ok: true, verifiedTier: nextTier };
-}
-
-async function ensureExtractedRendererEntry(extractDir, rendererScript, preCheck, pluginId, ctx) {
-  const targetRendererPath = resolveContainedRelativeFile(extractDir, rendererScript);
-  if (!targetRendererPath) return { ok: false, reason: 'ERR_UNSAFE_ENTRY_PATH', pluginId };
-  const existingRenderer = await lstatSafeNoFollowAsync(targetRendererPath);
-  if (existingRenderer && existingRenderer.isFile()) return { ok: true, verifiedTier: ctx.verifiedTier };
-  const fetchRes = await fetchMissingRendererReleaseAsset(extractDir, targetRendererPath, preCheck, pluginId, ctx);
-  if (!fetchRes.ok) return fetchRes;
-  const afterAssetStat = await lstatSafeNoFollowAsync(targetRendererPath);
-  if (!afterAssetStat || !afterAssetStat.isFile()) {
-    return { ok: false, reason: 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING', pluginId, missingEntry: rendererScript };
-  }
-  return { ok: true, verifiedTier: fetchRes.verifiedTier };
-}
-
 async function ensureExtractedPrebuiltEntries(extractDir, preCheck, pluginId, ctx) {
   const entry = preCheck.manifest.entry || {};
-  let nextTier = ctx.verifiedTier;
-  if (entry.rendererScript) {
-    const rRes = await ensureExtractedRendererEntry(extractDir, entry.rendererScript, preCheck, pluginId, ctx);
-    if (!rRes.ok) return rRes;
-    nextTier = rRes.verifiedTier;
+  if (entry.rendererBundle) {
+    try {
+      await snapshotRendererBundleInMemoryAsync(extractDir, entry.rendererBundle, {
+        mainHookScript: entry.mainHookScript || null,
+      });
+    } catch (snapErr) {
+      const code = extractSnapshotErrorReason(snapErr, 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING');
+      const isMissing =
+        code === 'ERR_BUNDLE_ROOT_NOT_FOUND' ||
+        code === 'ERR_BUNDLE_MODULE_NOT_FOUND' ||
+        code === 'ERR_BUNDLE_ROOT_MISSING' ||
+        code === 'ERR_BUNDLE_ENTRY_MISSING';
+      const reason = isMissing
+        ? 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING'
+        : toSafeClosedErrorCode(snapErr, 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING');
+      return {
+        ok: false,
+        reason,
+        pluginId,
+        missingEntry: entry.rendererBundle.rootDir,
+      };
+    }
   }
   if (entry.mainHookScript) {
-    const targetMainPath = resolveContainedRelativeFile(extractDir, entry.mainHookScript);
-    const mainStat = targetMainPath ? await lstatSafeNoFollowAsync(targetMainPath) : null;
+    const targetMainPath = await resolveContainedRelativeFileAsync(extractDir, entry.mainHookScript);
+    const mainStat = targetMainPath ? await lstatSafeNoFollowAsync(targetMainPath, fs.promises, { bigint: true }) : null;
     if (!mainStat || !mainStat.isFile()) {
       return { ok: false, reason: 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING', pluginId, missingEntry: entry.mainHookScript };
     }
   }
-  return { ok: true, verifiedTier: nextTier };
-}
-
-async function verifyDeclaredRendererShaAsync(extractDir, entry, declaredRendererSha, pluginId) {
-  if (!declaredRendererSha || !entry.rendererScript) return null;
-  const rPath = await resolveContainedRelativeFileAsync(extractDir, entry.rendererScript);
-  const rRead = rPath ? await readFileBoundedNoFollowAsync(rPath, { maxBytes: 16 * 1024 * 1024 }) : null;
-  const actualRSha = rRead?.ok && rRead.buffer ? sha256Hex(rRead.buffer) : null;
-  return actualRSha === declaredRendererSha ? null : { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
+  return { ok: true, verifiedTier: ctx.verifiedTier };
 }
 
 async function verifyDeclaredManifestIntegrityAsync(extractDir, preCheck, pluginId) {
   const entry = preCheck.manifest.entry || {};
   const integrity = preCheck.manifest.integrity || {};
-  const declaredRendererSha = typeof integrity.rendererSha256 === 'string' ? integrity.rendererSha256 : null;
-  const rErr = await verifyDeclaredRendererShaAsync(extractDir, entry, declaredRendererSha, pluginId);
-  if (rErr) return rErr;
+  const declaredBundleSha = typeof integrity.rendererBundleSha256 === 'string' ? integrity.rendererBundleSha256 : null;
+  if (declaredBundleSha && entry.rendererBundle) {
+    try {
+      const snap = await snapshotRendererBundleInMemoryAsync(extractDir, entry.rendererBundle, {
+        mainHookScript: entry.mainHookScript || null,
+      });
+      if (snap.bundleSha256 !== declaredBundleSha) {
+        return { ok: false, reason: 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH', pluginId };
+      }
+    } catch (snapErr) {
+      const reason = toSafeClosedErrorCode(snapErr, 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH');
+      return { ok: false, reason, pluginId };
+    }
+  }
   const declaredMainSha = typeof integrity.mainHookBundleSha256 === 'string' ? integrity.mainHookBundleSha256 : null;
-  if (declaredMainSha && entry.mainHookScript && snapshotPluginBundleInMemory(extractDir).bundleSha256 !== declaredMainSha) {
-    return { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
+  if (declaredMainSha && entry.mainHookScript) {
+    const mainSnap = await snapshotPluginBundleInMemoryAsync(extractDir);
+    if (mainSnap.bundleSha256 !== declaredMainSha) {
+      return { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
+    }
   }
   return { ok: true };
 }
@@ -2559,8 +2590,8 @@ async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, man
     return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }), pluginId };
   }
   try {
-    const lockedEntries = readManifests(addonsDir);
-    const lockedCollisionErr = checkAddonInstallCollision(lockedEntries, collisionOpts);
+    const lockedEntries = (await Promise.resolve(readManifests(addonsDir))) || [];
+    const lockedCollisionErr = await checkAddonInstallCollisionAsync(lockedEntries, collisionOpts);
     if (lockedCollisionErr) return lockedCollisionErr;
     try {
       await syncPluginDirectoryPreservingData(stagedPluginDir, targetPluginDir, { lockHeld: true });
@@ -2588,22 +2619,28 @@ async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, man
   }
 }
 
-function computeInstalledAddonEntryHashes(targetPluginDir, entry) {
-  let liveRendererSha256 = null;
-  if (entry.rendererScript) {
-    const liveRendererPath = resolveContainedRelativeFile(targetPluginDir, entry.rendererScript);
-    const liveRead = liveRendererPath ? readFileBoundedNoFollowSync(liveRendererPath, { maxBytes: 16 * 1024 * 1024 }) : null;
-    if (liveRead && liveRead.ok && liveRead.buffer) liveRendererSha256 = sha256Hex(liveRead.buffer);
+async function computeInstalledAddonEntryHashesAsync(targetPluginDir, entry) {
+  let liveRendererBundleSha256 = null;
+  if (entry.rendererBundle) {
+    try {
+      liveRendererBundleSha256 = (
+        await snapshotRendererBundleInMemoryAsync(targetPluginDir, entry.rendererBundle, {
+          mainHookScript: entry.mainHookScript || null,
+        })
+      ).bundleSha256;
+    } catch (_snapErr) {
+      liveRendererBundleSha256 = null;
+    }
   }
   let mainHookBundleSha256 = null;
   if (entry.mainHookScript) {
     try {
-      mainHookBundleSha256 = snapshotPluginBundleInMemory(targetPluginDir).bundleSha256;
+      mainHookBundleSha256 = (await snapshotPluginBundleInMemoryAsync(targetPluginDir)).bundleSha256;
     } catch (_snapErr) {
       mainHookBundleSha256 = null;
     }
   }
-  return { liveRendererSha256, mainHookBundleSha256 };
+  return { liveRendererBundleSha256, mainHookBundleSha256 };
 }
 
 async function extractAndReadExtractedManifestAsync(archiveBuffer, extractDir) {
@@ -2674,7 +2711,7 @@ async function prepareAndValidateStagedAddon(tmpRoot, fetched, ctx) {
   });
   if (!preCheck.ok) return { ok: false, reason: preCheck.reason, pluginId, errors: preCheck.errors };
 
-  const existingEntries = ctx.readManifests(ctx.addonsDir);
+  const existingEntries = (await Promise.resolve(ctx.readManifests(ctx.addonsDir))) || [];
   const collisionOpts = {
     pluginId,
     parsed: ctx.parsed,
@@ -2685,7 +2722,7 @@ async function prepareAndValidateStagedAddon(tmpRoot, fetched, ctx) {
     existingPluginSources: ctx.existingPluginSources,
     candidateVersion: preCheck.manifest.version,
   };
-  const preCollisionErr = checkAddonInstallCollision(existingEntries, collisionOpts);
+  const preCollisionErr = await checkAddonInstallCollisionAsync(existingEntries, collisionOpts);
   if (preCollisionErr) return preCollisionErr;
 
   if (ctx.disallowPermissionExpansionFrom) {
@@ -2717,8 +2754,11 @@ async function prepareAndValidateStagedAddon(tmpRoot, fetched, ctx) {
   await fs.promises.mkdir(stagedPluginsRoot, { recursive: true });
   await renamePathWithRetries(extractDir, stagedPluginDir);
 
+  const effectiveFullFsPort =
+    ctx.explicitFsPort || (await buildStagedPluginMemoryFsPortAsync(stagedPluginsRoot, pluginId, manifest));
   const fullCheck = validateAddonManifest(manifest, {
     ...ctx.validateOptsBase,
+    fsPort: effectiveFullFsPort,
     pluginsRootDir: stagedPluginsRoot,
     checkFilesExist: true,
   });
@@ -2743,8 +2783,8 @@ async function prepareAndValidateStagedAddon(tmpRoot, fetched, ctx) {
   };
 }
 
-function buildGitHubInstallSuccessResult({ parsed, fetched, prepared, targetPluginDir, commitRes, recordDiag }) {
-  const { liveRendererSha256, mainHookBundleSha256 } = computeInstalledAddonEntryHashes(
+async function buildGitHubInstallSuccessResultAsync({ parsed, fetched, prepared, targetPluginDir, commitRes, recordDiag }) {
+  const { liveRendererBundleSha256, mainHookBundleSha256 } = await computeInstalledAddonEntryHashesAsync(
     targetPluginDir,
     prepared.preCheck.manifest.entry || {}
   );
@@ -2762,7 +2802,7 @@ function buildGitHubInstallSuccessResult({ parsed, fetched, prepared, targetPlug
     version: prepared.fullCheck.manifest.version || '0.0.0',
     trustLevel: prepared.fullCheck.trustLevel,
     requiresTrustApproval: Boolean(prepared.fullCheck.requiresTrustApproval),
-    liveRendererSha256,
+    liveRendererBundleSha256,
     mainHookBundleSha256,
     manifestFileName: prepared.foundManifest.fileName,
     manifestPath: commitRes.targetManifestPath,
@@ -2806,10 +2846,10 @@ async function installAddonFromGitHub({
 } = {}) {
   const parsed = parseGitHubRepoUrl(repoUrl, ref);
   if (!parsed.ok) return { ok: false, reason: parsed.reason };
-  const dirCheck = validateInstallTargetDirs(addonsDir, pluginsRootDir);
+  const dirCheck = await validateInstallTargetDirsAsync(addonsDir, pluginsRootDir);
   if (!dirCheck.ok) return dirCheck;
 
-  const policyRes = resolveInstallTrustedSourcesPolicy(trustedSourcesPath, trustedSourcesPolicy);
+  const policyRes = await resolveInstallTrustedSourcesPolicyAsync(trustedSourcesPath, trustedSourcesPolicy);
   if (!policyRes.ok) return policyRes;
   const fetched = await fetchAndVerifyGitHubAddonSource({
     parsed,
@@ -2825,7 +2865,7 @@ async function installAddonFromGitHub({
 
   const tmpRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'extenra-gh-'));
   try {
-    const readManifests = typeof loadRawManifests === 'function' ? loadRawManifests : readManifestsInDir;
+    const readManifests = typeof loadRawManifests === 'function' ? loadRawManifests : readManifestsInDirAsync;
     const prepared = await prepareAndValidateStagedAddon(tmpRoot, fetched, {
       parsed,
       activePolicy: policyRes.policy,
@@ -2837,6 +2877,7 @@ async function installAddonFromGitHub({
       existingPluginSources,
       disallowPermissionExpansionFrom,
       readManifests,
+      explicitFsPort: fsPort || null,
       validateOptsBase: {
         hostProfileId: profile.id,
         hostSurface: profile.surface || null,
@@ -2865,11 +2906,17 @@ async function installAddonFromGitHub({
     });
     if (!commitRes.ok) return commitRes;
 
-    return buildGitHubInstallSuccessResult({ parsed, fetched, prepared, targetPluginDir, commitRes, recordDiag });
+    return await buildGitHubInstallSuccessResultAsync({ parsed, fetched, prepared, targetPluginDir, commitRes, recordDiag });
   } finally {
     try {
       await removePathWithRetries(tmpRoot, { maxRetries: 6, retryDelayMs: 50, bottomUpDelaysMs: [25, 50, 100] });
-    } catch (_cleanupErr) {}
+    } catch (cleanupErr) {
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'GITHUB_INSTALL_TMP_CLEANUP_ERR',
+        cleanupErr && cleanupErr.message ? cleanupErr.message : String(cleanupErr)
+      );
+    }
   }
 }
 

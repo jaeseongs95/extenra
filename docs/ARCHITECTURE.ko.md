@@ -6,7 +6,7 @@ Extenra는 벤더 중립 애드온 정책을 데스크톱 Electron/ASAR 패키�
 
 ## 설계 배경
 
-데스크톱 앱은 자동 업데이트 시 번들 리소스를 교체하는 경우가 많고, 사용자는 데스크톱 앱과 모바일·원격 웹 브라우저를 오가며 작업합니다. Extenra는 데스크톱의 콘텐츠 주소 기반 스테이징 런타임과 원격 웹의 격리된 유저스크립트/MV3 확장에서 동일한 애드온 런타임(`AddonManifest.v3`)을 실행하도록 설계되었습니다.
+데스크톱 앱은 자동 업데이트 시 번들 리소스를 교체하는 경우가 많고, 사용자는 데스크톱 앱과 모바일·원격 웹 브라우저를 오가며 작업합니다. Extenra는 데스크톱의 콘텐츠 주소 기반 스테이징 런타임과 원격 웹의 격리된 유저스크립트/MV3 확장에서 동일한 모듈형 애드온 런타임(`AddonManifest.v4`)을 실행하도록 설계되었습니다.
 
 ## 구성요소 개요
 
@@ -29,7 +29,7 @@ flowchart LR
 
 ### 1. 핵심 정책 (`src/core/`)
 - **벤더·런타임 중립**: Electron, ASAR, 특정 앱 리터럴 및 직접적인 Node.js `fs`/`path` import가 전혀 없습니다(`FileSystemPort` 의존성 주입).
-- **매니페스트 검증 및 정규화**: 순수 무의존성 JSON Schema Draft-07 검증기(`json-schema-validator.js`)로 `AddonManifest.v3` 스키마, SemVer 2.0.0 호환성, 명시적 `trustLevel`(`trusted` \| `restricted`) 및 realpath 경로 격리를 검증합니다.
+- **매니페스트 검증 및 정규화**: 순수 무의존성 JSON Schema Draft-07 검증기(`json-schema-validator.js`)로 `AddonManifest.v4` 모듈형 번들 스키마, SemVer 2.0.0 호환성, 명시적 `trustLevel`(`trusted` \| `restricted`) 및 realpath 경로 격리를 검증합니다.
 - **정책 및 조율**: 기본 거부 SHA-256 신뢰 평가기(`trust-policy-port.js`), 슬롯·네임스페이스 충돌 감지기(`slot-registry.js`), 네트워크 송신 정책(`net-policy.js`), Tier-2 UI 스키마 검증기(`ui-schema-validator.js`), 서비스 ACL 정제기(`service-bus-policy.js`) 및 결정적 `loadOrder` 생명주기 계획기(`lifecycle-coordinator.js`)를 포함합니다.
 
 ### 2. 호스트 무관 CLI (`src/cli/`)
@@ -61,5 +61,6 @@ flowchart LR
 ## 관련 문서
 
 - [보안 모델 및 신뢰 경계](security-model.ko.md)
-- [AddonManifest.v3 & `AddonContextV3` API 레퍼런스](API_V3.ko.md)
+- [AddonManifest.v4 & `AddonContextV3` API 레퍼런스](API_V3.ko.md)
+- [ADR-0002: 다중 파일 모듈형 렌더러 애드온](architecture/decisions/0002-multi-file-modular-renderer-addons.ko.md)
 - [원격 웹 배포 가이드](REMOTE_WEB.ko.md)

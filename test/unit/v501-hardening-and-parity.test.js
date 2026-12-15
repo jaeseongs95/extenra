@@ -473,7 +473,7 @@ test('TC-V501-02: diagnostic-normalizer enforces closed allowlist, unbounded sec
 //             service-bus/manifest/ui-schema hardening
 // ============================================================================
 test('TC-V501-03: Core policies enforce primordials, sparse-array bounds, reserved namespaces, net/port & manifest invariants', () => {
-  assert.equal(HOST_VERSION, '5.0.1');
+  assert.equal(HOST_VERSION, '6.0.0');
   assert.equal(Object.isFrozen(TRUST_LEVELS), true);
   assert.equal(Object.isFrozen(LOCK_ERROR_CODES), true);
   assert.equal(ASSET_VERIFICATION_TIERS.BRANCH_TARBALL, 'branch-tarball');
@@ -535,14 +535,14 @@ test('TC-V501-03: Core policies enforce primordials, sparse-array bounds, reserv
 
   // Manifest normalizer isolation spread immunity & compatibility.surfaces preservation
   const norm = normalizeManifest({
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'norm-p',
     displayName: 'Norm P',
     version: '1.0.0',
     capabilities: ['renderer'],
     compatibility: { surfaces: ['desktop', 'remote-web'] },
-    entry: { rendererScript: 'dist/renderer.js' },
+    entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
     isolation: { storageNamespace: 'norm-p', noTranslate: true, rogueProp: 'must-not-spread' },
   });
   assert.deepEqual(norm.compatibility.surfaces, ['desktop', 'remote-web']);
@@ -672,22 +672,23 @@ test('TC-V501-05: SDK sink analyzer, ag-addon CLI, test-host, and TypeScript dec
 
     const addonDir = path.join(tmpDir, 'mh-addon');
     assert.equal(cmdInit(addonDir, 'mh-addon').ok, true);
-    fs.writeFileSync(path.join(addonDir, 'src', 'main-hook.js'), 'module.exports = () => ({ ok: true });\n', 'utf8');
+    fs.mkdirSync(path.join(addonDir, 'main'), { recursive: true });
+    fs.writeFileSync(path.join(addonDir, 'main', 'main-hook.js'), 'module.exports = () => ({ ok: true });\n', 'utf8');
     const mfPath = path.join(addonDir, 'addon-manifest.json');
     const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
     mf.trustLevel = 'trusted';
     mf.capabilities = ['renderer', 'mainHook'];
-    mf.entry.mainHookScript = 'src/main-hook.js';
+    mf.entry.mainHookScript = 'main/main-hook.js';
     fs.writeFileSync(mfPath, JSON.stringify(mf, null, 2), 'utf8');
 
     assert.equal(cmdCheck(addonDir).ok, true);
     const packed = cmdBuildOrPack(addonDir, 'pack');
     assert.equal(packed.ok, true, `pack failed: ${JSON.stringify(packed)}`);
     const distDir = path.join(addonDir, 'dist');
-    assert.equal(fs.existsSync(path.join(distDir, 'src', 'main-hook.js')), true);
+    assert.equal(fs.existsSync(path.join(distDir, 'main', 'main-hook.js')), true);
     assert.equal(fs.existsSync(path.join(distDir, 'SHA256SUMS.txt')), true);
     const distMf = JSON.parse(fs.readFileSync(path.join(distDir, 'addon-manifest.json'), 'utf8'));
-    assert.match(distMf.integrity.rendererSha256, /^[a-f0-9]{64}$/);
+    assert.match(distMf.integrity.rendererBundleSha256, /^[a-f0-9]{64}$/);
     assert.match(distMf.integrity.mainHookBundleSha256, /^[a-f0-9]{64}$/);
 
     // Hardlink rejection in cmdCheck
@@ -724,14 +725,14 @@ test('TC-V501-05: SDK sink analyzer, ag-addon CLI, test-host, and TypeScript dec
   });
   const ctx = await host.mountPlugin(
     {
-      schemaVersion: 3,
+      schemaVersion: 4,
       apiVersion: 3,
       pluginId: 'th-plug',
       displayName: 'TH Plug',
       version: '1.0.0',
       trustLevel: 'trusted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'dist/renderer.js' },
+      entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
       permissions: {
         secrets: { maxKeys: 4, maxBytes: 12, allowRead: true },
         updates: { selfCheck: true, selfUpdate: false },
@@ -745,7 +746,7 @@ test('TC-V501-05: SDK sink analyzer, ag-addon CLI, test-host, and TypeScript dec
     },
     () => {}
   );
-  assert.equal(ctx.env.hostVersion, '5.0.1');
+  assert.equal(ctx.env.hostVersion, '6.0.0');
   const quotaFail = await ctx.secrets.set('k1', 'x'.repeat(32));
   assert.equal(quotaFail.ok, false);
   assert.equal(quotaFail.reason, 'ERR_SECRETS_QUOTA_EXCEEDED');
@@ -799,7 +800,7 @@ test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadat
   assert.throws(
     () =>
       buildRemote.buildModularAddonUserscriptMetaHeader({
-        manifest: { schemaVersion: 3, pluginId: 'crlf-p', displayName: 'Safe\r\n// @grant unsafeWindow', version: '1.0.0' },
+        manifest: { schemaVersion: 4, pluginId: 'crlf-p', displayName: 'Safe\r\n// @grant unsafeWindow', version: '1.0.0' },
         hostLibUrl: 'https://cdn.example.com/lib.js',
       }),
     /ERR_UNSAFE_USERSCRIPT_HEADER/
@@ -823,7 +824,7 @@ test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadat
   }
 
   // 3. build-hub SRI default, [hidden] CSS rule, light-mode --accent contrast, no 404 npx extenra
-  const hubFiles = buildHub.buildHubFiles({ version: '5.0.1' });
+  const hubFiles = buildHub.buildHubFiles({ version: '6.0.0' });
   assert.match(hubFiles['index.html'], /#sha256=[a-f0-9]{64}/);
   assert.ok(hubFiles['index.html'].includes('display: none !important'));
   assert.ok(hubFiles['index.html'].includes('#0369a1'));
@@ -850,7 +851,7 @@ test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadat
 
   // 6. Supply-chain metadata: zero proper-lockfile, ajv in devDependencies only, @electron/asar >= 4.3.4, no broken sonar script, no private host URL
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '5.0.1');
+  assert.equal(pkg.version, '6.0.0');
   assert.equal(pkg.dependencies['proper-lockfile'], undefined);
   assert.equal(pkg.dependencies.ajv, undefined);
   assert.ok(pkg.devDependencies.ajv);
@@ -1040,9 +1041,9 @@ test('TC-V501-08: packRuntimeRelease emits all 6 Hub-aligned assets with verifie
   try {
     const packed = packRuntimeRelease.packRuntimeRelease({ outDir: tmpOut });
     assert.equal(packed.ok, true);
-    assert.equal(packed.version, '5.0.1');
+    assert.equal(packed.version, '6.0.0');
     const expectedFiles = [
-      'extenra-runtime-v5.0.1.tar.gz',
+      'extenra-runtime-v6.0.0.tar.gz',
       'antigravity-remote-host.lib.js',
       'antigravity-remote-host.user.js',
       'antigravity-remote-host.meta.js',

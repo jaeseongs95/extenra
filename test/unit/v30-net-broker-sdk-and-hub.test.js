@@ -192,13 +192,13 @@ test('TC-V30-11: @extenra/sdk parity harness (Desktop vs Remote Web) and extenra
     },
   });
   const manifest = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'parity-addon',
     displayName: 'Parity Addon',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'src/index.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     permissions: {
       net: { httpsHosts: ['api.example.com'], localLoopback: [11434] },
       configBridge: { scopes: [{ scopeId: 'host:cfg', access: 'ro' }] },
@@ -240,29 +240,41 @@ test('TC-V30-11: @extenra/sdk parity harness (Desktop vs Remote Web) and extenra
 });
 
 test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Shadow DOM + GM_* closure shadowing (live VM)', async () => {
+  const demoBundleSrc = [
+    'module.exports = function activate(addonHost) {',
+    '  const gmSnapshot = {',
+    '    GM: typeof GM,',
+    '    GM_xmlhttpRequest: typeof GM_xmlhttpRequest,',
+    '    GM_getValue: typeof GM_getValue,',
+    '    GM_setValue: typeof GM_setValue,',
+    '    GM_deleteValue: typeof GM_deleteValue,',
+    '    GM_addStyle: typeof GM_addStyle,',
+    '    GM_info: typeof GM_info,',
+    '    GM_openInTab: typeof GM_openInTab,',
+    '    GM_registerMenuCommand: typeof GM_registerMenuCommand,',
+    '    GM_notification: typeof GM_notification,',
+    '    GM_download: typeof GM_download,',
+    '    GM_cookie: typeof GM_cookie,',
+    '    unsafeWindow: typeof unsafeWindow,',
+    '  };',
+    '  document.documentElement.setAttribute("data-gm-probe", JSON.stringify(gmSnapshot));',
+    '  addonHost.ui.showToast("hi");',
+    '};',
+  ].join('\n');
+  const demoBundleBuf = Buffer.from(demoBundleSrc, 'utf8');
+  const demoBundleSha = crypto.hash('sha256', demoBundleBuf, 'hex');
   const curated = buildCuratedAllInOneUserscript({
     packedAddons: [
       {
-        pluginMeta: { pluginId: 'demo-v3', displayName: 'Demo V3', version: '1.0.0', sourceSchemaVersion: 3 },
-        rendererSource: [
-          'const gmSnapshot = {',
-          '  GM: typeof GM,',
-          '  GM_xmlhttpRequest: typeof GM_xmlhttpRequest,',
-          '  GM_getValue: typeof GM_getValue,',
-          '  GM_setValue: typeof GM_setValue,',
-          '  GM_deleteValue: typeof GM_deleteValue,',
-          '  GM_addStyle: typeof GM_addStyle,',
-          '  GM_info: typeof GM_info,',
-          '  GM_openInTab: typeof GM_openInTab,',
-          '  GM_registerMenuCommand: typeof GM_registerMenuCommand,',
-          '  GM_notification: typeof GM_notification,',
-          '  GM_download: typeof GM_download,',
-          '  GM_cookie: typeof GM_cookie,',
-          '  unsafeWindow: typeof unsafeWindow,',
-          '};',
-          'document.documentElement.setAttribute("data-gm-probe", JSON.stringify(gmSnapshot));',
-          'addonHost.ui.showToast("hi");',
-        ].join('\n'),
+        pluginMeta: { pluginId: 'demo-v3', displayName: 'Demo V3', version: '1.0.0', schemaVersion: 4, sourceSchemaVersion: 4 },
+        entryKey: 'index.js',
+        rendererBundleSha256: demoBundleSha,
+        bundleSnapshot: {
+          entryKey: 'index.js',
+          format: 'cjs',
+          bundleSha256: demoBundleSha,
+          files: new Map([['index.js', { buf: demoBundleBuf, sha256: demoBundleSha, realPath: 'index.js' }]]),
+        },
       },
     ],
     connectHosts: ['api.example.com'],
@@ -503,17 +515,21 @@ test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Sh
     const addonsDir = path.join(tmpPack, 'addons.d');
     const pluginsRoot = path.join(tmpPack, 'plugins');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(path.join(pluginsRoot, 'v3-net-addon'), { recursive: true });
-    fs.writeFileSync(path.join(pluginsRoot, 'v3-net-addon', 'index.js'), 'addonHost.ui.showToast("ok");', 'utf8');
+    fs.mkdirSync(path.join(pluginsRoot, 'v3-net-addon', 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginsRoot, 'v3-net-addon', 'src', 'index.js'),
+      'module.exports = function activate(addonHost) { addonHost.ui.showToast("ok"); };',
+      'utf8'
+    );
     fs.writeFileSync(
       path.join(addonsDir, 'v3-net-addon.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'v3-net-addon',
         displayName: 'V3 Net Addon',
         version: '1.0.0',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'index.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
         permissions: { net: { httpsHosts: ['api.example.com'] } },
       }),
       'utf8'
@@ -535,15 +551,19 @@ test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Sh
     const { createElectronAddonStorePort } = require('../../src/adapters/electron/electron-addon-store-port');
     const { collectExecutableAddons } = require('../../src/adapters/electron/host-loader-builder');
     const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
-    fs.mkdirSync(path.join(pluginsRoot, 'v3-forbidden-net'), { recursive: true });
-    fs.writeFileSync(path.join(pluginsRoot, 'v3-forbidden-net', 'index.js'), 'addonHost.ui.showToast("no");', 'utf8');
+    fs.mkdirSync(path.join(pluginsRoot, 'v3-forbidden-net', 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginsRoot, 'v3-forbidden-net', 'src', 'index.js'),
+      'module.exports = function activate(addonHost) { addonHost.ui.showToast("no"); };',
+      'utf8'
+    );
     const forbiddenManifestObj = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'v3-forbidden-net',
       displayName: 'Forbidden Net Host',
       version: '1.0.0',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'index.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
       permissions: { net: { httpsHosts: ['accounts.google.com'] } },
     };
     fs.writeFileSync(path.join(addonsDir, 'v3-forbidden-net.json'), JSON.stringify(forbiddenManifestObj), 'utf8');

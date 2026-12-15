@@ -21,7 +21,7 @@ const {
   hasUnsafeAncestorDirectory,
   writeAtomicUtf8FileSafe,
 } = require('../../src/runtime/main/fs-safety');
-const { loadTrustPolicyFile, readVerifiedRendererScript } = require('../../src/runtime/main/trust-verifier');
+const { loadTrustPolicyFile, readVerifiedRendererBundle } = require('../../src/runtime/main/trust-verifier');
 const {
   readRemoteBridgeConfigFile,
   writeRemoteBridgeConfigFileAtomic,
@@ -102,8 +102,9 @@ test('TC-V384-FS-02: full ancestor depth (>= 3 nested dirs under junction/symlin
     const targetReal = path.join(root, 'outside-real');
     const nestedReal = path.join(targetReal, 'a', 'b', 'c');
     fs.mkdirSync(nestedReal, { recursive: true });
-    fs.writeFileSync(path.join(nestedReal, 'trust-policy.json'), JSON.stringify({ schemaVersion: 1, approved: {} }), 'utf8');
-    fs.writeFileSync(path.join(nestedReal, 'renderer.js'), 'console.log(1);\n', 'utf8');
+    fs.writeFileSync(path.join(nestedReal, 'trust-policy.json'), JSON.stringify({ schemaVersion: 2, approved: {} }), 'utf8');
+    fs.mkdirSync(path.join(nestedReal, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(nestedReal, 'src', 'index.js'), 'module.exports = function () {};\n', 'utf8');
     fs.writeFileSync(path.join(nestedReal, 'remote-bridge.json'), JSON.stringify({ schemaVersion: 1, enabled: false }), 'utf8');
     fs.writeFileSync(path.join(nestedReal, 'host-cli.json'), JSON.stringify({ cliEntryPath: __filename }), 'utf8');
     fs.writeFileSync(path.join(nestedReal, 'remote-preferences.json'), JSON.stringify({ addons: {} }), 'utf8');
@@ -122,11 +123,18 @@ test('TC-V384-FS-02: full ancestor depth (>= 3 nested dirs under junction/symlin
 
     const uncPath = '\\/127.0.0.1/invalid-share-w16/file.json';
 
-    // 1. trust-verifier (loadTrustPolicyFile + readVerifiedRendererScript)
+    // 1. trust-verifier (loadTrustPolicyFile + readVerifiedRendererBundle)
+    const bundleManifest = {
+      schemaVersion: 4,
+      pluginId: 'plug-a',
+      trustLevel: 'restricted',
+      capabilities: ['renderer'],
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
+    };
     assert.equal(loadTrustPolicyFile(path.join(deepViaLink, 'trust-policy.json')).ok, false);
     assert.equal(loadTrustPolicyFile(uncPath).ok, false);
-    assert.equal(readVerifiedRendererScript(path.join(deepViaLink, 'renderer.js'), {}, {}).ok, false);
-    assert.equal(readVerifiedRendererScript(uncPath, {}, {}).ok, false);
+    assert.equal(readVerifiedRendererBundle(deepViaLink, bundleManifest, {}).ok, false);
+    assert.equal(readVerifiedRendererBundle(uncPath, bundleManifest, {}).ok, false);
 
     // 2. remote-bridge-server
     assert.equal(readRemoteBridgeConfigFile(path.join(deepViaLink, 'remote-bridge.json')).ok, false);
@@ -207,14 +215,14 @@ test('TC-V384-FS-02: full ancestor depth (>= 3 nested dirs under junction/symlin
 
 test('TC-V384-MANIFEST-01: manifest-normalizer preserves isolation.storageNamespace parity and detects update.channel expansion', () => {
   const rawBase = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'plug-a',
     displayName: 'Plug A',
     version: '1.0.0',
     trustLevel: 'restricted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'src/index.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     isolation: { storageNamespace: 'shared-ns' },
     update: { github: 'owner/repo', channel: 'stable' },
   };

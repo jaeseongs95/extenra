@@ -10,6 +10,8 @@
 const FILE_SYSTEM_PORT_METHODS = Object.freeze([
   'existsSync',
   'isFileSync',
+  'isDirectorySync',
+  'isSymbolicLinkSync',
   'realpathSync',
   'resolve',
   'normalize',
@@ -22,6 +24,8 @@ const FILE_SYSTEM_PORT_METHODS = Object.freeze([
  * @typedef {object} FileSystemPort
  * @property {(p: string) => boolean} existsSync
  * @property {(p: string) => boolean} isFileSync
+ * @property {(p: string) => boolean} isDirectorySync
+ * @property {(p: string) => boolean} isSymbolicLinkSync
  * @property {(p: string) => string} realpathSync
  * @property {(...paths: string[]) => string} resolve
  * @property {(p: string) => string} normalize

@@ -25,6 +25,7 @@ const { IPC_CHANNELS } = require('../../src/runtime/shared/constants');
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
 const { createTestHost } = require('../../packages/sdk/src/test-host');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -460,23 +461,34 @@ test('TC-V3312-03: Remote Bridge Server /v1/config/action + RemoteHostTransport 
       },
     });
 
-    const rendererFile = path.join(tmpDir, 'renderer.js');
+    const pluginDir = path.join(tmpDir, 'plugin');
+    const bundleRoot = path.join(pluginDir, 'src');
+    fs.mkdirSync(bundleRoot, { recursive: true });
+    const rendererFile = path.join(bundleRoot, 'renderer.js');
     fs.writeFileSync(rendererFile, 'module.exports = () => {};\n', 'utf8');
-    const rendererSha256 = crypto.createHash('sha256').update(fs.readFileSync(rendererFile)).digest('hex');
+    const bundleSpec = { rootDir: 'src', entryFile: 'renderer.js', format: 'cjs' };
+    const rendererBundleSha256 = snapshotRendererBundleInMemory(pluginDir, bundleSpec).bundleSha256;
     const manifest = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       apiVersion: 3,
       pluginId: 'antigravity-mcp-manager',
       displayName: 'MCP Manager',
       version: '4.4.0',
       trustLevel: 'trusted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: bundleSpec },
       configBridge: { scopes: [{ scopeId: 'antigravity:mcp-config', access: 'rw', maxBytes: 65536 }] },
     };
     const policy = {
-      schemaVersion: 1,
-      approved: { 'antigravity-mcp-manager': { version: '4.4.0', rendererSha256, mainHookBundleSha256: null } },
+      schemaVersion: 2,
+      approved: {
+        'antigravity-mcp-manager': {
+          version: '4.4.0',
+          rendererMode: 'bundle',
+          rendererBundleSha256,
+          mainHookBundleSha256: null,
+        },
+      },
     };
 
     srv = createRemoteBridgeServer({
@@ -486,7 +498,17 @@ test('TC-V3312-03: Remote Bridge Server /v1/config/action + RemoteHostTransport 
       profileId: 'antigravity-desktop',
       allowedOrigins: ['https://antigravity.google.com'],
       planCurrentAddons: () => ({
-        active: [{ pluginId: 'antigravity-mcp-manager', manifest, resolvedEntries: { rendererScript: rendererFile } }],
+        active: [
+          {
+            pluginId: 'antigravity-mcp-manager',
+            manifest,
+            resolvedEntries: {
+              pluginRootDir: pluginDir,
+              rendererBundleRoot: bundleRoot,
+              rendererBundleEntry: rendererFile,
+            },
+          },
+        ],
         disabled: [],
         rejected: [],
       }),
@@ -927,18 +949,22 @@ test('TC-V3100-01: refresh-server scopeAction works across config-scope-actions,
     reason: null,
   });
 
-  const rendererFile = path.join(tmpDir, 'renderer.js');
+  const pluginDir = path.join(tmpDir, 'plugin');
+  const bundleRoot = path.join(pluginDir, 'src');
+  fs.mkdirSync(bundleRoot, { recursive: true });
+  const rendererFile = path.join(bundleRoot, 'renderer.js');
   fs.writeFileSync(rendererFile, 'module.exports = function () {};\n', 'utf8');
-  const rendererSha256 = crypto.createHash('sha256').update(fs.readFileSync(rendererFile)).digest('hex');
+  const bundleSpec = { rootDir: 'src', entryFile: 'renderer.js', format: 'cjs' };
+  const rendererBundleSha256 = snapshotRendererBundleInMemory(pluginDir, bundleSpec).bundleSha256;
   const remoteManifest = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'mcp-mgr',
     displayName: 'MCP Manager',
     version: '4.11.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'renderer.js' },
+    entry: { rendererBundle: bundleSpec },
     configBridge: rwBinding,
   };
   const remoteServer = createRemoteBridgeServer({
@@ -949,13 +975,23 @@ test('TC-V3100-01: refresh-server scopeAction works across config-scope-actions,
     allowedOrigins: ['https://antigravity.google.com'],
     configBridge,
     planCurrentAddons: () => ({
-      active: [{ pluginId: 'mcp-mgr', manifest: remoteManifest, resolvedEntries: { rendererScript: rendererFile } }],
+      active: [
+        {
+          pluginId: 'mcp-mgr',
+          manifest: remoteManifest,
+          resolvedEntries: {
+            pluginRootDir: pluginDir,
+            rendererBundleRoot: bundleRoot,
+            rendererBundleEntry: rendererFile,
+          },
+        },
+      ],
       disabled: [],
       rejected: [],
     }),
     readCurrentPolicy: () => ({
-      schemaVersion: 1,
-      approved: { 'mcp-mgr': { version: '4.11.0', rendererSha256, mainHookBundleSha256: null } },
+      schemaVersion: 2,
+      approved: { 'mcp-mgr': { version: '4.11.0', rendererMode: 'bundle', rendererBundleSha256, mainHookBundleSha256: null } },
     }),
   });
   let transport = null;

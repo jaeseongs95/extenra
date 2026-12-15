@@ -190,7 +190,7 @@ function verifyStagedRuntimeIntegrity(runtimeDir, expectedBuildSha8 = null) {
   for (const rel of REQUIRED_RUNTIME_FILES) {
     const full = path.join(runtimeDir, ...rel.split('/'));
     try {
-      const fileStat = lstatSafeNoFollow(full);
+      const fileStat = lstatSafeNoFollow(full, fs, { bigint: true });
       if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile() || statNlinkExceedsOne(fileStat)) {
         return { ok: false, reason: `ERR_STAGED_RUNTIME_FILE_MISSING:${rel}` };
       }

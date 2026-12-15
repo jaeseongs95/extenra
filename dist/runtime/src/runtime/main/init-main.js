@@ -10,6 +10,7 @@
  *   HostOriginResolver, MainHookRunner, and RendererInjector.
  */
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { HOST_VERSION, MAIN_INIT_SYMBOL, ISOLATED_WORLD_ID, IPC_CHANNELS } = require('../shared/constants');
 const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES, UPDATE_TARGETS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
@@ -91,7 +92,10 @@ function createHostRuntimeController(cfg, deps = {}) {
 
   function resolveDefaultAsset(relFromDistRoot, relFromSrcRuntimeMain) {
     const fromDist = path.resolve(__dirname, '..', '..', '..', relFromDistRoot);
-    const st = !isUnsafePlatformPath(fromDist) && !hasUnsafeAncestorDirectory(fromDist) ? lstatSafeNoFollow(fromDist) : null;
+    const st =
+      !isUnsafePlatformPath(fromDist) && !hasUnsafeAncestorDirectory(fromDist)
+        ? lstatSafeNoFollow(fromDist, fs, { bigint: true })
+        : null;
     if (st && !st.isSymbolicLink() && st.isFile() && !statNlinkExceedsOne(st)) {
       return fromDist;
     }
@@ -155,7 +159,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   const updateSurvivalHook = createUpdateSurvivalHook({
     updateSurvival: profile.updateSurvival || null,
     hostDataDir: settingsDataDir,
-    platform: deps.platform || process.platform,
+    platform: deps.platform,
     moduleApi: deps.moduleApi,
     spawnFn: deps.spawnFn,
     sleepSyncFn: deps.sleepSyncFn,
@@ -713,8 +717,8 @@ function createHostRuntimeController(cfg, deps = {}) {
     handleClaimed(IPC_CHANNELS.HOST_ADMIN_REBUILD_REMOTE_BUNDLE, () => hostAdminService.rebuildRemoteBundle(), { state: null });
     handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_APPROVE_ADDON, (_ev, payload) =>
       hostAdminService.approveAddonTrust(payload.pluginId, {
-        expectedRendererSha256:
-          typeof payload.expectedRendererSha256 === 'string' ? payload.expectedRendererSha256 : undefined,
+        expectedRendererBundleSha256:
+          typeof payload.expectedRendererBundleSha256 === 'string' ? payload.expectedRendererBundleSha256 : undefined,
         expectedMainHookBundleSha256:
           typeof payload.expectedMainHookBundleSha256 === 'string' ? payload.expectedMainHookBundleSha256 : undefined,
         requireExpectedHashes: true,

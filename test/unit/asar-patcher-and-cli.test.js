@@ -261,21 +261,21 @@ test('TC-011 & TC-012: real bin/addon-host.js CLI process executes --version, --
     });
     const pluginsRoot = path.join(dir, 'plugins');
     const pluginDir = path.join(pluginsRoot, 'acme-bar');
-    fs.mkdirSync(path.join(pluginDir, 'dist'), { recursive: true });
-    fs.writeFileSync(path.join(pluginDir, 'dist', 'renderer.js'), '// acme bar\n', 'utf8');
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'src', 'index.js'), 'module.exports = function activate() {};\n', 'utf8');
 
     const manifestFile = path.join(dir, 'acme-bar.json');
     fs.writeFileSync(
       manifestFile,
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'acme-bar',
         displayName: 'Acme Bar',
         version: '1.0.0',
         compatibility: { hostProfile: 'acme-cli-profile', minHostVersion: '1.0.0' },
         capabilities: ['renderer'],
-        entry: { rendererScript: 'dist/renderer.js', mainHookScript: null },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' }, mainHookScript: null },
         uiSlots: [{ slot: 'status-bar', slotId: 'acme-bar.root', exclusive: true }],
         isolation: { noTranslate: true, i18nSelfManaged: true, storageNamespace: 'acme-bar' },
       }),

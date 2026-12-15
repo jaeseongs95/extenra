@@ -1,7 +1,7 @@
 {
   "name": "extenra",
-  "version": "5.0.1",
-  "description": "Extenra — Vendor-independent API-First native desktop & remote web addon host framework (AddonManifest.v3, 3-Tier AddonContextV3, dual-key net.fetch, zero-dependency staged runtime, Shadow DOM isolation, SHA-256 trust pinning).",
+  "version": "6.0.0",
+  "description": "Extenra — Vendor-independent API-First native desktop & remote web addon host framework (AddonManifest.v4, modular multi-file renderer bundles, 3-Tier AddonContextV3, dual-key net.fetch, zero-dependency staged runtime, Shadow DOM isolation, SHA-256 trust pinning).",
   "license": "MIT",
   "main": "src/index.js",
   "bin": {
@@ -40,10 +40,10 @@
   },
   "dependencies": {
     "@electron/asar": "^4.3.4",
-    "acorn": "^8.19.0"
+    "acorn": "^8.19.2"
   },
   "devDependencies": {
     "ajv": "^8.17.1",
-    "electron": "^45.4.1"
+    "electron": "^45.7.0"
   }
 }

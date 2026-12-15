@@ -20,7 +20,7 @@ npm exec --no -- extenra [options] <command>
 | --- | :---: | --- |
 | `--status` | No | Print a read-only JSON status report for the selected host profile |
 | `--doctor` | No | Run read-only host integrity, conflict, and trust policy diagnostics |
-| `--validate <manifest.json>` | No | Validate an `AddonManifest.v3` file against schema and policy rules |
+| `--validate <manifest.json>` | No | Validate an `AddonManifest.v4` file against schema and policy rules |
 | `--register <manifest.json>` | Yes | Validate and atomically register a plugin manifest in `addons.d/` |
 | `--unregister <pluginId>` | Yes | Remove a registered plugin manifest from `addons.d/` |
 | `--install-github <url> [--ref <ref>]` | Yes | Download, verify against `trusted-sources.json` & release checksums/signatures, and register an Extenra-compatible repository |
@@ -88,15 +88,15 @@ node packages/sdk/bin/ag-addon.js <command> [--manifest <path>] [dir] [pluginId]
 npm exec --no -- extenra-addon <command> [--manifest <path>] [dir] [pluginId]
 ```
 
-Manifest auto-discovery checks `addon-manifest.v3.json` and `addon-manifest.json` in `[dir]` (failing closed with `ERR_AMBIGUOUS_MANIFEST` if both exist unless `--manifest <path>` is passed).
+Manifest auto-discovery checks `addon-manifest.v4.json` and `addon-manifest.json` in `[dir]` (failing closed with `ERR_AMBIGUOUS_MANIFEST` if both exist unless `--manifest <path>` is passed).
 
 | Command | Arguments | Description |
 | --- | --- | --- |
-| `init` | `[dir] [pluginId]` | Scaffold a starter `AddonManifest.v3` plugin (`addon-manifest.json` + `src/index.js`) after validating `pluginId` |
-| `check` | `[--manifest <path>] [dir]` | Validate manifest schema (fail-closed), relative path/symlink/hardlink confinement, and static script safety |
+| `init` | `[dir] [pluginId]` | Scaffold a starter modular `AddonManifest.v4` plugin (`addon-manifest.json`, `src/index.js`, `src/ui.js`) after validating `pluginId` |
+| `check` | `[--manifest <path>] [dir]` | Validate manifest schema (fail-closed), bundle path/symlink/hardlink confinement, and cross-module static script safety |
 | `dev` | `[--manifest <path>] [dir]` | Run validation checks in development mode |
-| `build` | `[--manifest <path>] [dir]` | Validate and emit `dist/` (`addon-manifest.json`, `rendererScript`, optional `mainHookScript`, and `SHA256SUMS.txt`) |
-| `pack` | `[--manifest <path>] [dir]` | Validate and emit a release-ready `dist/` bundle with `rendererSha256`, optional `mainHookBundleSha256`, and `SHA256SUMS.txt` |
+| `build` | `[--manifest <path>] [--from-esm <esmDir>] [dir]` | Validate (optionally transpiling strict acyclic ESM sources to CommonJS) and emit `dist/` (`addon-manifest.json`, `rendererBundle` files, optional `mainHookScript`, and `SHA256SUMS.txt`) |
+| `pack` | `[--manifest <path>] [--from-esm <esmDir>] [dir]` | Validate and emit a release-ready `dist/` bundle with `rendererBundleSha256`, optional `mainHookBundleSha256`, and per-file `SHA256SUMS.txt` |
 
 ## Host Data Files
 

@@ -4,15 +4,15 @@
  * Vendor-neutral Remote Web Addon Collector (Node-side, Phase 1 Packing).
  *
  * Reuses core validation & lifecycle planning (`planAddonExecution`),
- * single-buffer SHA-256 trust verification (`readVerifiedRendererScript`),
+ * single-snapshot SHA-256 trust verification (`readVerifiedRendererBundle`),
  * and read-only config/settings readers — ZERO duplicated manifest or trust logic.
  *
  * Guarantees:
- * - Auto-includes existing AddonManifest.v3 renderer addons declaring a profile listed
+ * - Auto-includes AddonManifest.v4 renderer addons declaring a profile listed
  *   in `profile.compatibleHostProfiles`, unless opted out via `excludeHostProfiles`
  *   or an explicit `hostProfiles` list omitting `profile.id`.
  * - Fail-closed excludes `mainHook`: dual-capability (`['renderer', 'mainHook']`) addons
- *   safely skip `mainHook` and pack ONLY the verified `rendererScript`; `mainHook`-only
+ *   safely skip `mainHook` and pack ONLY the verified `rendererBundle`; `mainHook`-only
  *   addons are rejected with `ERR_UNSUPPORTED_HOST_CAPABILITY`.
  * - Zero machine-local absolute paths leaked into packed addon metadata.
  */
@@ -24,7 +24,7 @@ const { TRUST_LEVELS, CAPABILITIES, CONFIG_SNAPSHOT_STATUSES } = require('../../
 const { createNodeFileSystemPort } = require('../node-fs-port');
 const { isPluginEnabledInConfig } = require('../config-reader');
 const { loadRawManifestsFromDir } = require('../manifest-loader');
-const { loadTrustPolicyFile, readVerifiedRendererScript } = require('../../runtime/main/trust-verifier');
+const { loadTrustPolicyFile, readVerifiedRendererBundle } = require('../../runtime/main/trust-verifier');
 const { readSettingsFileSnapshot } = require('../../runtime/main/settings-bridge');
 const {
   DEFAULT_REMOTE_PREFS_FILENAME,
@@ -111,7 +111,8 @@ function buildPackedPluginMeta(addon, verified) {
       displayName: typeof manifest.displayName === 'string' && manifest.displayName.trim() ? manifest.displayName.trim() : addon.pluginId,
       version: manifest.version || '0.0.0',
       apiVersion: 3,
-      sourceSchemaVersion: 3,
+      schemaVersion: 4,
+      sourceSchemaVersion: 4,
       trustLevel: verified.effectiveTrustLevel,
       hasDocumentTransformSlot: Boolean(addon.hasDocumentTransformSlot),
       hasSettingsBridge,
@@ -259,18 +260,20 @@ function collectRemoteWebAddons({
       skippedMainHookPlugins.push(addon.pluginId);
     }
 
-    const scriptPath = addon && addon.resolvedEntries ? addon.resolvedEntries.rendererScript : null;
-    if (!scriptPath) {
+    const pluginRootDir = addon && addon.resolvedEntries ? addon.resolvedEntries.pluginRootDir : null;
+    const bundleRoot = addon && addon.resolvedEntries ? addon.resolvedEntries.rendererBundleRoot : null;
+    if (!pluginRootDir || !bundleRoot) {
       rejected.push({
         pluginId: addon.pluginId,
         reason: 'ERR_MISSING_RENDERER_ENTRY',
-        errors: ['No resolved rendererScript available for remote web packing'],
+        errors: ['No resolved rendererBundle available for remote web packing'],
       });
       continue;
     }
 
-    const verified = readVerifiedRendererScript(scriptPath, addon.manifest, policy, {
+    const verified = readVerifiedRendererBundle(pluginRootDir, addon.manifest, policy, {
       strictTrustPolicy,
+      mainHookScript: addon.resolvedEntries.mainHookScript || null,
     });
     if (!verified.ok) {
       rejected.push({
@@ -305,8 +308,9 @@ function collectRemoteWebAddons({
       pluginMeta,
       settingsSpec,
       initialSettingsSnapshot,
-      rendererSha256: verified.sha256,
-      rendererSource: verified.source,
+      rendererBundleSha256: verified.bundleSha256,
+      entryKey: verified.snapshot.entryKey,
+      bundleSnapshot: verified.snapshot,
     });
   }
 

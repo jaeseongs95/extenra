@@ -21,7 +21,7 @@ Extenra classifies every addon into one of two explicit trust levels:
 ### 2. UI and Administrative Control Isolation
 - **Desktop Addon Manager**: Renders inside a closed Shadow DOM, validates genuine user interaction on administrative controls, strips plaintext bridge secrets from renderer state snapshots, and performs pairing-code clipboard copy exclusively in the Main Process.
 - **Remote Host Drawer**: Defaults to closed Shadow DOM across userscript and MV3 extension builds so page scripts cannot inspect bridge pairing inputs, while preserving unified multi-addon display through slotted light-DOM projections for non-sensitive cards.
-- **Addon UI & CSS**: Addon slots mount inside isolated Shadow DOM containers by default (`AddonManifest.v3`) with escape-decoded CSS sanitization, strict `@`-rule allowlisting, and non-removable attribution badges on Tier-2 overlays.
+- **Addon UI & CSS**: Addon slots mount inside isolated Shadow DOM containers by default (`AddonManifest.v4`) with escape-decoded CSS sanitization, strict `@`-rule allowlisting, and non-removable attribution badges on Tier-2 overlays.
 
 ### 3. Integrity and Supply-Chain Guarantees
 - **Default-Deny SHA-256 Pinning**: Trusted plugins require exact SHA-256 digest matching against `trust-policy.json` before execution; modifying a trusted plugin bundle invalidates execution until re-approved via `extenra trust approve <pluginId>`.

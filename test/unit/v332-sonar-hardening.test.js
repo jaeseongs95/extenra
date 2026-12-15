@@ -243,19 +243,20 @@ test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, co
   const validator = createManifestValidator();
   const vRes = validator.validate(
     {
-      schemaVersion: 3,
+      schemaVersion: 4,
       apiVersion: 3,
       pluginId: 'demo-plugin',
       displayName: 'Demo',
       version: '1.0.0',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'dist/renderer.js' },
+      entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
     },
     { pluginsRootDir: '/opt/plugins///\\\\', checkFilesExist: false }
   );
   assert.equal(vRes.ok, true);
-  assert.equal(vRes.resolvedEntries.rendererScript, '/opt/plugins/demo-plugin/dist/renderer.js');
+  assert.equal(vRes.resolvedEntries.rendererBundleRoot, '/opt/plugins/demo-plugin/dist');
+  assert.equal(vRes.resolvedEntries.rendererBundleEntry, '/opt/plugins/demo-plugin/dist/renderer.js');
 
   // asar-patcher linear isSafeStandaloneAsciiComment (strips safe ASCII comment, preserves non-ASCII)
   const origJs = [
@@ -340,14 +341,14 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
   // 2. SDK test-host secretsList uses deterministic comparator
   const host = createTestHost({ surface: 'desktop' });
   const sdkCtx = await host.mountPlugin({
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'demo-sdk',
     displayName: 'Demo SDK',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'dist/renderer.js' },
+    entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
     permissions: { secrets: { maxKeys: 4, maxBytes: 1024, allowRead: true } },
   });
   await sdkCtx.secrets.set('z_key', '1');
@@ -390,7 +391,7 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
     fs.writeFileSync(
       path.join(addonsDir, 'sonar-reject-hook.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         apiVersion: 3,
         pluginId: 'sonar-reject-hook',
         displayName: 'Sonar Reject Hook',
@@ -407,7 +408,7 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
     fs.writeFileSync(
       trustPath,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         approved: {
           'sonar-reject-hook': {
             pluginId: 'sonar-reject-hook',

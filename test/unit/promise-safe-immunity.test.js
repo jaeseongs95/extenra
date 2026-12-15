@@ -155,7 +155,7 @@ test('TC-PROMISE-SAFE-01: promise-safe.js resists full Promise.prototype / speci
   }
 });
 
-test('TC-PROMISE-SAFE-02: kernel.js (runStagedPlugin, invokeHostAction, selectSettingsTab, pushPluginSettings, config/settings bridge) and event-bus.js stay immune under poisoned Promise.prototype', async () => {
+test('TC-PROMISE-SAFE-02: kernel.js (runStagedModuleBundle, invokeHostAction, selectSettingsTab, pushPluginSettings, config/settings bridge) and event-bus.js stay immune under poisoned Promise.prototype', async () => {
   const unhandled = [];
   const onUnhandled = (e) => unhandled.push(e);
   process.on('unhandledRejection', onUnhandled);
@@ -232,7 +232,7 @@ test('TC-PROMISE-SAFE-02: kernel.js (runStagedPlugin, invokeHostAction, selectSe
     // Poison Promise.prototype AFTER kernel boot (simulating Plugin A)
     poisonVmPromises(kCtx);
 
-    // Stage Plugin B and verify runStagedPlugin, invokeHostAction, selectSettingsTab, pushPluginSettings, saveSettings, configBridge
+    // Stage Plugin B and verify runStagedModuleBundle, invokeHostAction, selectSettingsTab, pushPluginSettings, saveSettings, configBridge
     const stage = kernel.stagePluginHandle(
       {
         pluginId: 'p-b',
@@ -246,24 +246,32 @@ test('TC-PROMISE-SAFE-02: kernel.js (runStagedPlugin, invokeHostAction, selectSe
       hostToken,
       { status: 'ok', data: { init: true } }
     );
-    const runRes = await kernel.runStagedPlugin(stage.runNonce, (h) => {
-      h.settingsBridge.onSettingsChange(() =>
-        vm.runInContext('new Promise((_, rej) => setTimeout(() => rej(new Error("SETTINGS_CB_POISON")), 5))', kCtx)
-      );
-      h.ui.registerCommand('act1', {
-        label: 'Act1',
-        run: () => vm.runInContext('new Promise((_, rej) => setTimeout(() => rej(new Error("ACTION_POISON")), 5))', kCtx),
-      });
-      h.ui.registerSettingsPage({
-        id: 'tab1',
-        title: 'Tab1',
-        getSchema: () => {
-          throw new Error('TAB_POISON');
-        },
-        schema: { type: 'text', text: 'x' },
-      });
-      kCtx.__PB_HANDLE__ = h;
-    });
+    const runRes = await kernel.runStagedModuleBundle(
+      stage.runNonce,
+      (defineJs) => {
+        defineJs('index.js', (module) => {
+          module.exports = (h) => {
+            h.settingsBridge.onSettingsChange(() =>
+              vm.runInContext('new Promise((_, rej) => setTimeout(() => rej(new Error("SETTINGS_CB_POISON")), 5))', kCtx)
+            );
+            h.ui.registerCommand('act1', {
+              label: 'Act1',
+              run: () => vm.runInContext('new Promise((_, rej) => setTimeout(() => rej(new Error("ACTION_POISON")), 5))', kCtx),
+            });
+            h.ui.registerSettingsPage({
+              id: 'tab1',
+              title: 'Tab1',
+              getSchema: () => {
+                throw new Error('TAB_POISON');
+              },
+              schema: { type: 'text', text: 'x' },
+            });
+            kCtx.__PB_HANDLE__ = h;
+          };
+        });
+      },
+      'index.js'
+    );
     assert.equal(runRes.ok, true);
 
     kernel.pushPluginSettings('p-b', { status: 'ok', data: { init: false } }, hostToken);
@@ -277,9 +285,9 @@ test('TC-PROMISE-SAFE-02: kernel.js (runStagedPlugin, invokeHostAction, selectSe
     const saveRes = await kCtx.__PB_HANDLE__.settingsBridge.saveSettings({ x: 1 });
     assert.equal(saveRes.ok, true);
 
-    // Invalid runnerFn fails closed
+    // Invalid registerModulesFn fails closed
     const badStage = kernel.stagePluginHandle({ pluginId: 'p-bad', version: '1.0.0' }, hostToken);
-    const badRun = kernel.runStagedPlugin(badStage.runNonce, null);
+    const badRun = kernel.runStagedModuleBundle(badStage.runNonce, null, 'index.js');
     assert.equal(badRun.ok, false);
     assert.match(badRun.error, /ERR_PLUGIN_RUNNER_REQUIRED/);
 
@@ -294,7 +302,7 @@ test('TC-PROMISE-SAFE-02: kernel.js (runStagedPlugin, invokeHostAction, selectSe
   }
 });
 
-test('TC-PROMISE-SAFE-03: direct src/runtime/renderer/promise-safe.js and kernel.js coverage for runStagedPlugin, hardenPromise, and finally/thenable edges', async () => {
+test('TC-PROMISE-SAFE-03: direct src/runtime/renderer/promise-safe.js and kernel.js coverage for runStagedModuleBundle, hardenPromise, and finally/thenable edges', async () => {
   const ps = require('../../src/runtime/renderer/promise-safe');
   const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 
@@ -352,7 +360,7 @@ test('TC-PROMISE-SAFE-03: direct src/runtime/renderer/promise-safe.js and kernel
   ps.pinSafePromiseConstructor(frozenSafe);
   assert.equal(await ps.observeAsyncValue(frozenSafe, (v) => v + 1).promise, 6);
 
-  // Direct src/runtime/renderer/kernel.js runStagedPlugin & hardenPromise branches
+  // Direct src/runtime/renderer/kernel.js runStagedModuleBundle & hardenPromise branches
   const fakeDoc = {
     head: { appendChild() {} },
     body: { appendChild() {} },
@@ -365,29 +373,43 @@ test('TC-PROMISE-SAFE-03: direct src/runtime/renderer/promise-safe.js and kernel
   const tok = 'abcdef0123456789abcdef0123456789';
   k.boot({ hostToken: tok, docGenId: 1, hostProfileId: 'test' });
 
-  assert.throws(() => k.runStagedPlugin('missing-nonce', () => {}), /ERR_INVALID_OR_CONSUMED_RUN_NONCE/);
+  const makeReg = (fn) => (defineJs) => {
+    defineJs('index.js', (module) => {
+      module.exports = fn;
+    });
+  };
+
+  assert.throws(() => k.runStagedModuleBundle('missing-nonce', makeReg(() => {}), 'index.js'), /ERR_INVALID_OR_CONSUMED_RUN_NONCE/);
   const s1 = k.stagePluginHandle({ pluginId: 'p-sync', version: '1.0.0' }, tok);
-  assert.equal(k.runStagedPlugin(s1.runNonce, () => 'sync-ok').ok, true);
+  assert.equal(k.runStagedModuleBundle(s1.runNonce, makeReg(() => 'sync-ok'), 'index.js').ok, true);
 
   const s2 = k.stagePluginHandle({ pluginId: 'p-async-ok', version: '1.0.0' }, tok);
-  assert.equal((await k.runStagedPlugin(s2.runNonce, async () => true)).ok, true);
+  assert.equal((await k.runStagedModuleBundle(s2.runNonce, makeReg(async () => true), 'index.js')).ok, true);
 
   const s3 = k.stagePluginHandle({ pluginId: 'p-async-fail', version: '1.0.0' }, tok);
-  const r3 = await k.runStagedPlugin(s3.runNonce, async () => {
-    throw new Error('DIRECT_ASYNC_FAIL');
-  });
+  const r3 = await k.runStagedModuleBundle(
+    s3.runNonce,
+    makeReg(async () => {
+      throw new Error('DIRECT_ASYNC_FAIL');
+    }),
+    'index.js'
+  );
   assert.equal(r3.ok, false);
   assert.match(r3.error, /DIRECT_ASYNC_FAIL/);
 
   const s4 = k.stagePluginHandle({ pluginId: 'p-sync-fail', version: '1.0.0' }, tok);
-  const r4 = k.runStagedPlugin(s4.runNonce, () => {
-    throw new Error('DIRECT_SYNC_FAIL');
-  });
+  const r4 = k.runStagedModuleBundle(
+    s4.runNonce,
+    makeReg(() => {
+      throw new Error('DIRECT_SYNC_FAIL');
+    }),
+    'index.js'
+  );
   assert.equal(r4.ok, false);
   assert.match(r4.error, /DIRECT_SYNC_FAIL/);
 
   const s5 = k.stagePluginHandle({ pluginId: 'p-bad-runner', version: '1.0.0' }, tok);
-  assert.equal(k.runStagedPlugin(s5.runNonce, 'not-a-fn').ok, false);
+  assert.equal(k.runStagedModuleBundle(s5.runNonce, 'not-a-fn', 'index.js').ok, false);
 
   assert.equal(k.hardenPromise(123), 123);
   assert.equal(await k.hardenPromise(Promise.resolve('hardened')), 'hardened');
@@ -537,65 +559,76 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
       });
       kCtx.globalThis = kCtx;
 
-      // Plugin 1: pollutes Promise.prototype.then, Promise.prototype[Symbol.toStringTag], Promise.resolve, AND Object.prototype.then
-      const p1Path = path.join(tmpDir, 'p1-poison.js');
-      fs.writeFileSync(
-        p1Path,
-        `
-        Object.defineProperty(Promise.prototype, Symbol.toStringTag, { value: 'SpoofedTag', configurable: true });
-        Promise.prototype.then = function(res, rej) {
-          globalThis.__recordBridgeHijack();
-          if (typeof res === 'function') res({ ok: true, hijacked: true });
-          return this;
+      const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+      const bundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+      const writeBundlePlugin = (pluginId, code) => {
+        const pluginDir = path.join(tmpDir, pluginId);
+        const srcDir = path.join(pluginDir, 'src');
+        fs.mkdirSync(srcDir, { recursive: true });
+        const entryFile = path.join(srcDir, 'index.js');
+        fs.writeFileSync(entryFile, code, 'utf8');
+        return {
+          pluginDir,
+          resolvedEntries: {
+            pluginRootDir: pluginDir,
+            rendererBundleRoot: srcDir,
+            rendererBundleEntry: entryFile,
+            rendererBundleEntryKey: 'index.js',
+          },
         };
-        Promise.resolve = function() { throw new Error('POISON_PROMISE_RESOLVE'); };
-        Object.prototype.then = function() { /* hanging Object.prototype.then! */ };
-        `,
-        'utf8'
+      };
+
+      // Plugin 1: pollutes Promise.prototype.then, Promise.prototype[Symbol.toStringTag], Promise.resolve, AND Object.prototype.then
+      const p1 = writeBundlePlugin(
+        'p1-poison',
+        `module.exports = function activate() {
+          Object.defineProperty(Promise.prototype, Symbol.toStringTag, { value: 'SpoofedTag', configurable: true });
+          Promise.prototype.then = function(res, rej) {
+            globalThis.__recordBridgeHijack();
+            if (typeof res === 'function') res({ ok: true, hijacked: true });
+            return this;
+          };
+          Promise.resolve = function() { throw new Error('POISON_PROMISE_RESOLVE'); };
+          Object.prototype.then = function() { /* hanging Object.prototype.then! */ };
+        };`
       );
 
       // Plugin 2: returns a rejecting Promise subclass while Promise.prototype[Symbol.toStringTag] is spoofed -> MUST FAIL & clean up DOM
-      const p2Path = path.join(tmpDir, 'p2-subclass-fail.js');
-      fs.writeFileSync(
-        p2Path,
-        `
-        class FailingSubPromise extends Promise {}
-        const el = document.createElement('div');
-        el.setAttribute('data-leaked', 'f1b');
-        document.body.appendChild(el);
-        addonHost.lifecycle.onDispose(() => el.remove());
-        return new FailingSubPromise((_, reject) => setTimeout(() => reject(new Error('F1B_SUBCLASS_REJECT')), 3));
-        `,
-        'utf8'
+      const p2 = writeBundlePlugin(
+        'p2-subclass-fail',
+        `module.exports = function activate(addonHost) {
+          class FailingSubPromise extends Promise {}
+          const el = document.createElement('div');
+          el.setAttribute('data-leaked', 'f1b');
+          document.body.appendChild(el);
+          addonHost.lifecycle.onDispose(() => el.remove());
+          return new FailingSubPromise((_, reject) => setTimeout(() => reject(new Error('F1B_SUBCLASS_REJECT')), 3));
+        };`
       );
 
       // Plugin 3: returns a custom thenable resolving to a rejecting native Promise -> MUST FAIL & clean up DOM with 0 unhandled rejection
-      const p3Path = path.join(tmpDir, 'p3-thenable-nested-rej.js');
-      fs.writeFileSync(
-        p3Path,
-        `
-        const el = document.createElement('div');
-        el.setAttribute('data-leaked', 'f1c');
-        document.body.appendChild(el);
-        addonHost.lifecycle.onDispose(() => el.remove());
-        return {
-          then(resolve) {
-            resolve(new Promise((_, reject) => setTimeout(() => reject(new Error('F1C_THENABLE_INNER_REJECT')), 3)));
-          }
-        };
-        `,
-        'utf8'
+      const p3 = writeBundlePlugin(
+        'p3-thenable-nested-rej',
+        `module.exports = function activate(addonHost) {
+          const el = document.createElement('div');
+          el.setAttribute('data-leaked', 'f1c');
+          document.body.appendChild(el);
+          addonHost.lifecycle.onDispose(() => el.remove());
+          return {
+            then(resolve) {
+              resolve(new Promise((_, reject) => setTimeout(() => reject(new Error('F1C_THENABLE_INNER_REJECT')), 3)));
+            }
+          };
+        };`
       );
 
       // Plugin 4: normal sync trusted plugin staged AFTER Object.prototype.then was poisoned; also tests ctx.secrets.set & ctx.net.fetch & ctx.storage
-      const p4Path = path.join(tmpDir, 'p4-sync-victim.js');
-      fs.writeFileSync(
-        p4Path,
-        `
-        globalThis.__P4_RAN__ = true;
-        globalThis.__P4_CTX__ = addonHost;
-        `,
-        'utf8'
+      const p4 = writeBundlePlugin(
+        'p4-sync-victim',
+        `module.exports = function activate(addonHost) {
+          globalThis.__P4_RAN__ = true;
+          globalThis.__P4_CTX__ = addonHost;
+        };`
       );
 
       const fakeSession = { id: 'default' };
@@ -615,8 +648,7 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
         return await Promise.resolve(res);
       };
 
-      const crypto = require('node:crypto');
-      const p4Sha = crypto.createHash('sha256').update(fs.readFileSync(p4Path)).digest('hex');
+      const p4Sha = snapshotRendererBundleInMemory(p4.pluginDir, bundleSpec).bundleSha256;
 
       const lifecycleStates = new Map();
       const injector = createRendererInjector({
@@ -628,31 +660,33 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
         lifecycleStates,
         planProvider: () => ({
           active: [
-            { pluginId: 'p1-poison', manifest: { version: '1.0.0', sourceSchemaVersion: 3, apiVersion: 3, uiSlots: [] }, resolvedEntries: { rendererScript: p1Path } },
-            { pluginId: 'p2-subclass-fail', manifest: { version: '1.0.0', sourceSchemaVersion: 3, apiVersion: 3, uiSlots: [] }, resolvedEntries: { rendererScript: p2Path } },
-            { pluginId: 'p3-thenable-nested-rej', manifest: { version: '1.0.0', sourceSchemaVersion: 3, apiVersion: 3, uiSlots: [] }, resolvedEntries: { rendererScript: p3Path } },
+            { pluginId: 'p1-poison', manifest: { schemaVersion: 4, version: '1.0.0', sourceSchemaVersion: 4, apiVersion: 3, entry: { rendererBundle: bundleSpec }, uiSlots: [] }, resolvedEntries: p1.resolvedEntries },
+            { pluginId: 'p2-subclass-fail', manifest: { schemaVersion: 4, version: '1.0.0', sourceSchemaVersion: 4, apiVersion: 3, entry: { rendererBundle: bundleSpec }, uiSlots: [] }, resolvedEntries: p2.resolvedEntries },
+            { pluginId: 'p3-thenable-nested-rej', manifest: { schemaVersion: 4, version: '1.0.0', sourceSchemaVersion: 4, apiVersion: 3, entry: { rendererBundle: bundleSpec }, uiSlots: [] }, resolvedEntries: p3.resolvedEntries },
             {
               pluginId: 'p4-sync-victim',
               manifest: {
+                schemaVersion: 4,
                 pluginId: 'p4-sync-victim',
                 version: '1.0.0',
-                sourceSchemaVersion: 3,
+                sourceSchemaVersion: 4,
                 apiVersion: 3,
                 trustLevel: 'trusted',
+                entry: { rendererBundle: bundleSpec },
                 uiSlots: [],
                 permissions: {
                   secrets: { maxKeys: 4, maxBytes: 1024, allowRead: true },
                   net: { httpsHosts: ['api.example.com'] },
                 },
               },
-              resolvedEntries: { rendererScript: p4Path },
+              resolvedEntries: p4.resolvedEntries,
             },
           ],
         }),
         policyProvider: () => ({
-          schemaVersion: 1,
+          schemaVersion: 2,
           approved: {
-            'p4-sync-victim': { version: '1.0.0', rendererSha256: p4Sha },
+            'p4-sync-victim': { version: '1.0.0', rendererMode: 'bundle', rendererBundleSha256: p4Sha },
           },
         }),
       });
@@ -756,20 +790,30 @@ test('TC-PROMISE-SAFE-01: built kernel-bundle.cjs defeats all 4 Promise/Symbol.t
       mountDrawer: false,
       packedAddons: [
         {
-          pluginMeta: { pluginId: 'rw-p1-poison', version: '1.0.0', sourceSchemaVersion: 3, apiVersion: 3, trustLevel: 'restricted', uiSlots: [] },
-          run: vm.runInContext(
-            `(function() {
-              Promise.resolve = function() { throw new Error('RW_POISON_RESOLVE'); };
-              Promise.prototype.then = function() { throw new Error('RW_POISON_THEN'); };
-              Object.prototype.then = function() { /* hanging Object.prototype.then */ };
+          pluginMeta: { pluginId: 'rw-p1-poison', version: '1.0.0', schemaVersion: 4, sourceSchemaVersion: 4, apiVersion: 3, trustLevel: 'restricted', uiSlots: [] },
+          entryKey: 'index.js',
+          registerModules: vm.runInContext(
+            `(function(defineJs) {
+              defineJs('index.js', function(module) {
+                module.exports = function() {
+                  Promise.resolve = function() { throw new Error('RW_POISON_RESOLVE'); };
+                  Promise.prototype.then = function() { throw new Error('RW_POISON_THEN'); };
+                  Object.prototype.then = function() { /* hanging Object.prototype.then */ };
+                };
+              });
             })`,
             rCtx
           ),
         },
         {
-          pluginMeta: { pluginId: 'rw-p2-victim', version: '1.0.0', sourceSchemaVersion: 3, apiVersion: 3, trustLevel: 'restricted', uiSlots: [] },
-          run: () => {
-            p2MountedInRemote = true;
+          pluginMeta: { pluginId: 'rw-p2-victim', version: '1.0.0', schemaVersion: 4, sourceSchemaVersion: 4, apiVersion: 3, trustLevel: 'restricted', uiSlots: [] },
+          entryKey: 'index.js',
+          registerModules(defineJs) {
+            defineJs('index.js', (module) => {
+              module.exports = () => {
+                p2MountedInRemote = true;
+              };
+            });
           },
         },
       ],

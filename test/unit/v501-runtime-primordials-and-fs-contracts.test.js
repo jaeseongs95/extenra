@@ -51,6 +51,7 @@ const {
   unlinkTempNoFollowSafeAsync,
 } = require('../../src/adapters/fs-safety');
 const { SECRETS_PERSISTENCE_MODES } = require('../../src/core/domain-enums');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 
 function makeTempDir(prefix) {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -557,12 +558,12 @@ test('Exception handling contracts: config-bridge ENOSPC orphan lock prevention,
         {
           source: 'demo.json',
           manifest: {
-            schemaVersion: 3,
+            schemaVersion: 4,
             pluginId: 'demo.enable.err',
             displayName: 'Demo Enable Err',
             version: '1.0.0',
             capabilities: ['renderer'],
-            entry: { rendererScript: 'index.js' },
+            entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
           },
         },
       ],
@@ -1182,25 +1183,26 @@ test('init-main decomposed IPC handlers enforce payload, origin, binding, clipbo
     const boundPluginsRoot = path.join(tmpDir, 'bound-plugins');
     const boundDataDir = path.join(tmpDir, 'bound-host-data');
     const scopeFile = path.join(boundDataDir, 'managed-scope.json');
-    fs.mkdirSync(path.join(boundPluginsRoot, 'demo.trusted'), { recursive: true });
-    fs.mkdirSync(path.join(boundPluginsRoot, 'demo.restricted'), { recursive: true });
+    fs.mkdirSync(path.join(boundPluginsRoot, 'demo.trusted', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(boundPluginsRoot, 'demo.restricted', 'src'), { recursive: true });
     fs.mkdirSync(boundAddonsDir, { recursive: true });
     fs.mkdirSync(boundDataDir, { recursive: true });
     fs.writeFileSync(scopeFile, '{"mode":"ok"}\n', 'utf8');
-    const trustedRenderer = path.join(boundPluginsRoot, 'demo.trusted', 'index.js');
-    const restrictedRenderer = path.join(boundPluginsRoot, 'demo.restricted', 'index.js');
-    fs.writeFileSync(trustedRenderer, 'module.exports = { mount() {} };\n', 'utf8');
-    fs.writeFileSync(restrictedRenderer, 'module.exports = { mount() {} };\n', 'utf8');
+    const trustedRenderer = path.join(boundPluginsRoot, 'demo.trusted', 'src', 'index.js');
+    const restrictedRenderer = path.join(boundPluginsRoot, 'demo.restricted', 'src', 'index.js');
+    fs.writeFileSync(trustedRenderer, 'module.exports = function mount() {};\n', 'utf8');
+    fs.writeFileSync(restrictedRenderer, 'module.exports = function mount() {};\n', 'utf8');
+    const boundBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
     fs.writeFileSync(
       path.join(boundAddonsDir, 'demo.trusted.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'demo.trusted',
         displayName: 'Demo Trusted',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'index.js' },
+        entry: { rendererBundle: boundBundleSpec },
         permissions: {
           configBridge: { scopes: [{ scopeId: 'demo:s1', access: 'rw' }] },
           net: { localLoopback: ['api'] },
@@ -1211,21 +1213,20 @@ test('init-main decomposed IPC handlers enforce payload, origin, binding, clipbo
     fs.writeFileSync(
       path.join(boundAddonsDir, 'demo.restricted.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'demo.restricted',
         displayName: 'Demo Restricted',
         version: '1.0.0',
         trustLevel: 'restricted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'index.js' },
+        entry: { rendererBundle: boundBundleSpec },
         permissions: {
           net: { httpsHosts: ['example.com'] },
         },
       }),
       'utf8'
     );
-    const crypto = require('node:crypto');
-    const trustedSha = crypto.hash('sha256', fs.readFileSync(trustedRenderer), 'hex');
+    const trustedSha = snapshotRendererBundleInMemory(path.join(boundPluginsRoot, 'demo.trusted'), boundBundleSpec).bundleSha256;
     const trustPolicyPath3 = path.join(boundDataDir, 'trust-policy.json');
 
     const ipcHandle3 = new Map();
@@ -1260,7 +1261,7 @@ test('init-main decomposed IPC handlers enforce payload, origin, binding, clipbo
     );
     ctrl3.start();
     const approveRes3 = await ctrl3.approveAddonTrust('demo.trusted', {
-      expectedRendererSha256: trustedSha,
+      expectedRendererBundleSha256: trustedSha,
     });
     assert.equal(approveRes3.ok, true);
     const wc3 = new EventEmitter();
@@ -1277,7 +1278,9 @@ test('init-main decomposed IPC handlers enforce payload, origin, binding, clipbo
     };
     app3.emit('web-contents-created', {}, wc3);
     wc3.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 80));
+    for (let i = 0; i < 1000 && !(nonce3 && ctrl3.getAddonLifecycleStates()['demo.trusted'] === 'ACTIVE'); i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
     const ev3 = { sender: wc3, senderFrame: wc3.mainFrame, returnValue: null };
     ipcOn3.get(IPC_CHANNELS.CLAIM_NONCE)(ev3, nonce3);
     const gen3 = ev3.returnValue.docGenId;
@@ -1733,7 +1736,7 @@ test('async security and error boundaries: OS-neutral alias check, atomic write,
     loadTrustPolicyFileAsync,
     snapshotPluginBundleInMemory,
     snapshotPluginBundleInMemoryAsync,
-    readVerifiedRendererScriptAsync,
+    readVerifiedRendererBundle,
   } = require('../../src/runtime/main/trust-verifier');
   const {
     extractTarGzSafeAsync,
@@ -1969,19 +1972,31 @@ test('async security and error boundaries: OS-neutral alias check, atomic write,
     await assert.rejects(() => snapshotPluginBundleInMemoryAsync(bundleDir), /ERR_BUNDLE_SYMLINK_ESCAPE/);
     fs.unlinkSync(hlBundleFile);
 
-    const rendererScriptPath = path.join(bundleDir, 'renderer.js');
-    fs.writeFileSync(rendererScriptPath, 'globalThis.__demo = 1;\n', 'utf8');
-    const rHash = crypto.createHash('sha256').update(fs.readFileSync(rendererScriptPath)).digest('hex');
-    assert.equal((await readVerifiedRendererScriptAsync('', {}, null)).reason, 'ERR_RENDERER_SCRIPT_MISSING');
-    assert.equal((await readVerifiedRendererScriptAsync('\\\\evil\\share\\r.js', {}, null)).reason, 'ERR_RENDERER_SCRIPT_NOT_FILE');
-    const rOk = await readVerifiedRendererScriptAsync(
-      rendererScriptPath,
-      { id: 'demo-p', trustLevel: 'restricted', integrity: { rendererSha256: rHash } },
-      { schemaVersion: 1, approved: {} },
+    const bundleSrcDir = path.join(bundleDir, 'src');
+    fs.mkdirSync(bundleSrcDir, { recursive: true });
+    const rendererEntryPath = path.join(bundleSrcDir, 'index.js');
+    fs.writeFileSync(rendererEntryPath, 'module.exports = function() { globalThis.__demo = 1; };\n', 'utf8');
+    const rBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    const rHash = snapshotRendererBundleInMemory(bundleDir, rBundleSpec).bundleSha256;
+    assert.equal(readVerifiedRendererBundle('', {}, null).reason, 'ERR_MISSING_RENDERER_ENTRY');
+    assert.equal(
+      readVerifiedRendererBundle('\\\\evil\\share\\p', { entry: { rendererBundle: rBundleSpec } }, null).reason,
+      'ERR_BUNDLE_UNSAFE_PATH'
+    );
+    const rOk = readVerifiedRendererBundle(
+      bundleDir,
+      {
+        schemaVersion: 4,
+        pluginId: 'demo-p',
+        trustLevel: 'restricted',
+        entry: { rendererBundle: rBundleSpec },
+        integrity: { rendererBundleSha256: rHash },
+      },
+      { schemaVersion: 2, approved: {} },
       { strictTrustPolicy: false }
     );
     assert.equal(rOk.ok, true);
-    assert.equal(rOk.sha256, rHash);
+    assert.equal(rOk.bundleSha256, rHash);
 
     // 7. GitHub addon installer async tar & sync boundaries
     const makeTarBlock = (name, contentBuf, typeflag = '0') => {
@@ -2303,8 +2318,9 @@ test('Async Main services enforce trust approval/revocation, backup rotation/res
     const hostCliMetaPath = path.join(tmpDir, 'host-data', 'host-cli-meta.json');
     const cliEntryFile = path.join(tmpDir, 'bin', 'addon-host.js');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(path.join(pluginsRootDir, 'demo.trusted'), { recursive: true });
-    fs.mkdirSync(path.join(pluginsRootDir, 'demo.hook'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRootDir, 'demo.trusted', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRootDir, 'demo.hook', 'src'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRootDir, 'demo.hook', 'main'), { recursive: true });
     fs.mkdirSync(path.dirname(trustPolicyPath), { recursive: true });
     fs.mkdirSync(path.dirname(cliEntryFile), { recursive: true });
     fs.writeFileSync(cliEntryFile, '#!/usr/bin/env node\n', 'utf8');
@@ -2314,39 +2330,42 @@ test('Async Main services enforce trust approval/revocation, backup rotation/res
       'utf8'
     );
 
-    const trustedRendererPath = path.join(pluginsRootDir, 'demo.trusted', 'index.js');
-    const hookRendererPath = path.join(pluginsRootDir, 'demo.hook', 'index.js');
-    const hookMainPath = path.join(pluginsRootDir, 'demo.hook', 'main.js');
-    fs.writeFileSync(trustedRendererPath, 'module.exports = { mount() {} };\n', 'utf8');
-    fs.writeFileSync(hookRendererPath, 'module.exports = { mount() {} };\n', 'utf8');
+    const adminBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    const trustedRendererPath = path.join(pluginsRootDir, 'demo.trusted', 'src', 'index.js');
+    const hookRendererPath = path.join(pluginsRootDir, 'demo.hook', 'src', 'index.js');
+    const hookMainPath = path.join(pluginsRootDir, 'demo.hook', 'main', 'main.js');
+    fs.writeFileSync(trustedRendererPath, 'module.exports = function mount() {};\n', 'utf8');
+    fs.writeFileSync(hookRendererPath, 'module.exports = function mount() {};\n', 'utf8');
     fs.writeFileSync(hookMainPath, 'module.exports = { register() {} };\n', 'utf8');
-    const trustedRendererSha = crypto.createHash('sha256').update(fs.readFileSync(trustedRendererPath)).digest('hex');
-    const hookRendererSha = crypto.createHash('sha256').update(fs.readFileSync(hookRendererPath)).digest('hex');
+    const trustedRendererSha = snapshotRendererBundleInMemory(path.join(pluginsRootDir, 'demo.trusted'), adminBundleSpec).bundleSha256;
+    const hookRendererSha = snapshotRendererBundleInMemory(path.join(pluginsRootDir, 'demo.hook'), adminBundleSpec, {
+      mainHookScript: 'main/main.js',
+    }).bundleSha256;
 
     // Named manifest with alternate filename exercises fallback scan in findRegisteredManifestForPluginAsync
     fs.writeFileSync(
       path.join(addonsDir, 'alt-trusted-file.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'demo.trusted',
         displayName: 'Demo Trusted',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'index.js' },
+        entry: { rendererBundle: adminBundleSpec },
       }),
       'utf8'
     );
     fs.writeFileSync(
       path.join(addonsDir, 'demo.hook.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'demo.hook',
         displayName: 'Demo Hook',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer', 'mainHook'],
-        entry: { rendererScript: 'index.js', mainHookScript: 'main.js' },
+        entry: { rendererBundle: adminBundleSpec, mainHookScript: 'main/main.js' },
       }),
       'utf8'
     );
@@ -2354,27 +2373,27 @@ test('Async Main services enforce trust approval/revocation, backup rotation/res
     fs.writeFileSync(
       path.join(addonsDir, 'demo.nodir.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'demo.nodir',
         displayName: 'Missing Dir',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'index.js' },
+        entry: { rendererBundle: adminBundleSpec },
       }),
       'utf8'
     );
-    fs.mkdirSync(path.join(pluginsRootDir, 'demo.norenderer'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsRootDir, 'demo.norenderer', 'src'), { recursive: true });
     fs.writeFileSync(
       path.join(addonsDir, 'demo.norenderer.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'demo.norenderer',
         displayName: 'Missing Renderer',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'missing.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'missing.js', format: 'cjs' } },
       }),
       'utf8'
     );
@@ -2433,33 +2452,33 @@ test('Async Main services enforce trust approval/revocation, backup rotation/res
     assert.equal((await admin.approveAddonTrust('demo.unregistered')).reason, 'ERR_MANIFEST_NOT_REGISTERED');
     assert.equal((await admin.approveAddonTrust('demo.corrupt')).reason, 'ERR_MANIFEST_INVALID_JSON');
     assert.equal((await admin.approveAddonTrust('demo.nodir')).reason, 'ERR_PLUGIN_DIR_NOT_FOUND');
-    assert.equal((await admin.approveAddonTrust('demo.norenderer')).reason, 'ERR_RENDERER_SCRIPT_NOT_FOUND');
+    assert.equal((await admin.approveAddonTrust('demo.norenderer')).reason, 'ERR_BUNDLE_MODULE_NOT_FOUND');
     assert.equal(
       (await admin.approveAddonTrust('demo.trusted', { requireExpectedHashes: true })).reason,
       'ERR_TRUST_RENDERER_SHA_REQUIRED'
     );
     assert.equal(
-      (await admin.approveAddonTrust('demo.trusted', { expectedRendererSha256: '0'.repeat(64) })).reason,
+      (await admin.approveAddonTrust('demo.trusted', { expectedRendererBundleSha256: '0'.repeat(64) })).reason,
       'ERR_TRUST_SHA_CHANGED'
     );
     const okTrusted = await admin.approveAddonTrust('demo.trusted', {
       requireExpectedHashes: true,
-      expectedRendererSha256: trustedRendererSha,
+      expectedRendererBundleSha256: trustedRendererSha,
     });
     assert.equal(okTrusted.ok, true);
-    assert.equal(okTrusted.record.rendererSha256, trustedRendererSha);
+    assert.equal(okTrusted.record.rendererBundleSha256, trustedRendererSha);
     assert.equal(okTrusted.state.ok, true);
     assert.equal(okTrusted.state.remoteBundle.cliMetaError, null);
     assert.match(okTrusted.state.remoteBundle.buildCommand, /--build-remote/);
 
     assert.equal(
-      (await admin.approveAddonTrust('demo.hook', { requireExpectedHashes: true, expectedRendererSha256: hookRendererSha })).reason,
+      (await admin.approveAddonTrust('demo.hook', { requireExpectedHashes: true, expectedRendererBundleSha256: hookRendererSha })).reason,
       'ERR_TRUST_MAIN_HOOK_SHA_REQUIRED'
     );
     assert.equal(
       (
         await admin.approveAddonTrust('demo.hook', {
-          expectedRendererSha256: hookRendererSha,
+          expectedRendererBundleSha256: hookRendererSha,
           expectedMainHookBundleSha256: 'f'.repeat(64),
         })
       ).reason,
@@ -2468,7 +2487,7 @@ test('Async Main services enforce trust approval/revocation, backup rotation/res
     const snapHook = await snapshotPluginBundleInMemoryAsync(path.join(pluginsRootDir, 'demo.hook'));
     const okHook = await admin.approveAddonTrust('demo.hook', {
       requireExpectedHashes: true,
-      expectedRendererSha256: hookRendererSha,
+      expectedRendererBundleSha256: hookRendererSha,
       expectedMainHookBundleSha256: snapHook.bundleSha256,
     });
     assert.equal(okHook.ok, true);
@@ -3324,28 +3343,35 @@ test('Remote bridge server HTTP routes, bundle descriptor validation, remote-hos
     // 2. Remote bridge server routes: config write/backups/restore, net fetch snapshot throw tolerance, port-list/resolve guards, bundle endpoint
     const addonsDir = path.join(tmpDir, 'addons.d');
     const pluginsRootDir = path.join(tmpDir, 'plugins');
+    const netPlugDir = path.join(pluginsRootDir, 'demo.net');
+    const noLoopPlugDir = path.join(pluginsRootDir, 'demo.noloop');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(path.join(pluginsRootDir, 'demo.net'), { recursive: true });
-    fs.mkdirSync(path.join(pluginsRootDir, 'demo.noloop'), { recursive: true });
-    fs.writeFileSync(path.join(pluginsRootDir, 'demo.net', 'index.js'), 'module.exports = { mount() {} };\n', 'utf8');
-    fs.writeFileSync(path.join(pluginsRootDir, 'demo.noloop', 'index.js'), 'module.exports = { mount() {} };\n', 'utf8');
-    const crypto = require('node:crypto');
-    const netSha = crypto.createHash('sha256').update(fs.readFileSync(path.join(pluginsRootDir, 'demo.net', 'index.js'))).digest('hex');
+    fs.mkdirSync(path.join(netPlugDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(noLoopPlugDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(netPlugDir, 'src', 'index.js'), 'module.exports = function mount() {};\n', 'utf8');
+    fs.writeFileSync(path.join(noLoopPlugDir, 'src', 'index.js'), 'module.exports = function mount() {};\n', 'utf8');
+    const routeBundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
+    const netSha = snapshotRendererBundleInMemory(netPlugDir, routeBundleSpec).bundleSha256;
     const trustPolicyPath = path.join(tmpDir, 'trust-policy.json');
     fs.writeFileSync(
       trustPolicyPath,
-      JSON.stringify({ schemaVersion: 1, approved: { 'demo.net': { pluginId: 'demo.net', version: '1.0.0', rendererSha256: netSha } } }),
+      JSON.stringify({
+        schemaVersion: 2,
+        approved: {
+          'demo.net': { pluginId: 'demo.net', version: '1.0.0', rendererMode: 'bundle', rendererBundleSha256: netSha },
+        },
+      }),
       'utf8'
     );
     const { normalizeManifest } = require('../../src/core/manifest-normalizer');
     const netManifest = normalizeManifest({
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'demo.net',
       displayName: 'Demo Net',
       version: '1.0.0',
       trustLevel: 'trusted',
       capabilities: ['renderer', 'settingsBridge', 'configBridge', 'net'],
-      entry: { rendererScript: 'index.js' },
+      entry: { rendererBundle: routeBundleSpec },
       settingsBridge: { fileName: 'demo-net.json' },
       permissions: {
         configBridge: { scopes: [{ scopeId: 's:rw', access: 'rw' }] },
@@ -3353,13 +3379,13 @@ test('Remote bridge server HTTP routes, bundle descriptor validation, remote-hos
       },
     });
     const noLoopManifest = normalizeManifest({
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'demo.noloop',
       displayName: 'Demo NoLoop',
       version: '1.0.0',
       trustLevel: 'restricted',
       capabilities: ['renderer', 'net'],
-      entry: { rendererScript: 'index.js' },
+      entry: { rendererBundle: routeBundleSpec },
       permissions: { net: { httpsHosts: ['example.com'] } },
     });
     fs.writeFileSync(path.join(addonsDir, 'demo.net.json'), JSON.stringify(netManifest), 'utf8');
@@ -3378,12 +3404,12 @@ test('Remote bridge server HTTP routes, bundle descriptor validation, remote-hos
           {
             pluginId: 'demo.net',
             manifest: netManifest,
-            resolvedEntries: { rendererScript: path.join(pluginsRootDir, 'demo.net', 'index.js') },
+            resolvedEntries: { pluginRootDir: netPlugDir, rendererBundleRoot: path.join(netPlugDir, 'src') },
           },
           {
             pluginId: 'demo.noloop',
             manifest: noLoopManifest,
-            resolvedEntries: { rendererScript: path.join(pluginsRootDir, 'demo.noloop', 'index.js') },
+            resolvedEntries: { pluginRootDir: noLoopPlugDir, rendererBundleRoot: path.join(noLoopPlugDir, 'src') },
           },
         ],
         disabled: [],
@@ -3639,13 +3665,13 @@ test('Remote bridge server HTTP routes, bundle descriptor validation, remote-hos
       addonsDir,
       pluginsRootDir,
       trustPolicyPath,
-      hostVersion: '5.0.1',
+      hostVersion: '6.0.0',
       readCurrentPolicy: () => JSON.parse(fs.readFileSync(trustPolicyPath, 'utf8')),
     });
     assert.equal(admin.isPluginPendingTrustApproval('bad id!'), false);
     assert.equal(admin.isPluginPendingTrustApproval('demo.noloop'), false);
     assert.equal(admin.isPluginPendingTrustApproval('demo.net'), false);
-    fs.writeFileSync(path.join(pluginsRootDir, 'demo.net', 'index.js'), 'module.exports = { mount() { return 2; } };\n', 'utf8');
+    fs.writeFileSync(path.join(pluginsRootDir, 'demo.net', 'src', 'index.js'), 'module.exports = function mount() { return 2; };\n', 'utf8');
     assert.equal(admin.isPluginPendingTrustApproval('demo.net'), true);
 
     // 5. Remote bundle HTTP serving (/bundle/<token>/...), CORS preflight, secrets 503, bridge session secrets & allowlists, admin settings/bridge helpers
@@ -3673,7 +3699,7 @@ test('Remote bridge server HTTP routes, bundle descriptor validation, remote-hos
       trustPolicyPath,
       remoteDistDir: validDist,
       planCurrentAddons: () => ({
-        active: [{ pluginId: 'demo.net', manifest: netManifest, resolvedEntries: { rendererScript: path.join(pluginsRootDir, 'demo.net', 'index.js') } }],
+        active: [{ pluginId: 'demo.net', manifest: netManifest, resolvedEntries: { pluginRootDir: path.join(pluginsRootDir, 'demo.net'), rendererBundleRoot: path.join(pluginsRootDir, 'demo.net', 'src') } }],
         disabled: [],
         rejected: [],
       }),
@@ -6797,17 +6823,17 @@ test('github-addon-installer: async install refuses hardlinked data/lock, reclai
 
     // 2. Prepare valid addon tarball
     const manifestJson = JSON.stringify({
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'demo.gh.async',
       displayName: 'Demo GH Async',
       version: '1.0.1',
       trustLevel: 'restricted',
       capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'renderer.js', format: 'cjs' } },
     });
     const goodTar = buildTarGz([
-      { name: 'repo-main/addon-manifest.v3.json', content: manifestJson },
-      { name: 'repo-main/renderer.js', content: 'exports.activate = function() {};\n' },
+      { name: 'repo-main/addon-manifest.v4.json', content: manifestJson },
+      { name: 'repo-main/src/renderer.js', content: 'module.exports = function activate() {};\n' },
     ]);
 
     const addonsDir = path.join(tmpDir, 'addons');

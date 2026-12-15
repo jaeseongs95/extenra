@@ -45,8 +45,8 @@ function assertBothModes(code, expectedOk, label) {
 // ============================================================================
 test('TC-V3102-01: loopback-port-allocator fails closed and compensates on stale lease unlink/readdir failures and post-dispose releaseAllForPlugin', async () => {
   const root = makeTmpDir('extenra-v3102-alloc-');
-  const origUnlink = fs.unlinkSync;
-  const origReaddir = fs.readdirSync;
+  const origUnlink = fs.promises.unlink;
+  const origReaddir = fs.promises.readdir;
   const origReadFile = fs.readFileSync;
   let nextPort = 49310;
   const probePortFn = async (port) => ({ ok: true, port: port || (nextPort += 1) });
@@ -66,17 +66,17 @@ test('TC-V3102-01: loopback-port-allocator fails closed and compensates on stale
     const savedP1 = origReadFile.call(fs, p1Lease, 'utf8');
     const savedP2 = origReadFile.call(fs, p2Lease, 'utf8');
 
-    // (1) releaseForPlugin unlinkSync EBUSY must fail closed and restore allocations + memory + lease file
-    fs.unlinkSync = (p, ...rest) => {
+    // (1) releaseForPlugin unlink EBUSY must fail closed and restore allocations + memory + lease file
+    fs.promises.unlink = async (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p).toLowerCase() === p1Lease.toLowerCase()) {
         const err = new Error('EBUSY simulated on p1 lease unlink');
         err.code = 'EBUSY';
         throw err;
       }
-      return origUnlink.call(fs, p, ...rest);
+      return origUnlink.call(fs.promises, p, ...rest);
     };
     const rel1 = await allocator.releaseForPlugin(b1, 'api');
-    fs.unlinkSync = origUnlink;
+    fs.promises.unlink = origUnlink;
     assert.equal(rel1.ok, false);
     assert.equal(rel1.released, false);
     assert.equal(rel1.reason, 'ERR_PORT_LEASE_REMOVE_FAILED:EBUSY');
@@ -87,21 +87,21 @@ test('TC-V3102-01: loopback-port-allocator fails closed and compensates on stale
     // (2) Multi-plugin reconcileActiveAddons([]) where 2nd stale lease unlink fails EBUSY
     //     must restore 1st already-unlinked stale lease file AND port-allocations.json AND in-memory state
     let unlinkedFirst = false;
-    fs.unlinkSync = (p, ...rest) => {
+    fs.promises.unlink = async (p, ...rest) => {
       const resolved = typeof p === 'string' ? path.resolve(p).toLowerCase() : '';
       if (resolved === p1Lease.toLowerCase()) {
         unlinkedFirst = true;
-        return origUnlink.call(fs, p, ...rest);
+        return origUnlink.call(fs.promises, p, ...rest);
       }
       if (resolved === p2Lease.toLowerCase()) {
         const err = new Error('EBUSY simulated on 2nd stale lease unlink');
         err.code = 'EBUSY';
         throw err;
       }
-      return origUnlink.call(fs, p, ...rest);
+      return origUnlink.call(fs.promises, p, ...rest);
     };
     const recFail = await allocator.reconcileActiveAddons([]);
-    fs.unlinkSync = origUnlink;
+    fs.promises.unlink = origUnlink;
     assert.equal(unlinkedFirst, true, 'first stale lease must actually be unlinked before second fails');
     assert.equal(recFail.ok, false);
     assert.equal(recFail.reason, 'ERR_PORT_LEASE_REMOVE_FAILED:EBUSY');
@@ -110,17 +110,17 @@ test('TC-V3102-01: loopback-port-allocator fails closed and compensates on stale
     assert.equal(origReadFile.call(fs, p1Lease, 'utf8'), savedP1, 'first unlinked lease must be restored byte-for-byte');
     assert.equal(origReadFile.call(fs, p2Lease, 'utf8'), savedP2);
 
-    // (3) readdirSync EACCES during stale lease sweep must fail closed with rollback
-    fs.readdirSync = (p, ...rest) => {
+    // (3) readdir EACCES during stale lease sweep must fail closed with rollback
+    fs.promises.readdir = async (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p).toLowerCase() === leasesDir.toLowerCase()) {
-        const err = new Error('EACCES simulated on readdirSync');
+        const err = new Error('EACCES simulated on readdir');
         err.code = 'EACCES';
         throw err;
       }
-      return origReaddir.call(fs, p, ...rest);
+      return origReaddir.call(fs.promises, p, ...rest);
     };
     const relReaddir = await allocator.releaseAllForPlugin('atomic-p1');
-    fs.readdirSync = origReaddir;
+    fs.promises.readdir = origReaddir;
     assert.equal(relReaddir.ok, false);
     assert.equal(relReaddir.reason, 'ERR_PORT_LEASE_REMOVE_FAILED:EACCES');
     assert.equal(allocator.getStatus().leaseCount, 2);
@@ -142,8 +142,8 @@ test('TC-V3102-01: loopback-port-allocator fails closed and compensates on stale
     assert.equal(afterDispose.count, 0);
     assert.equal(afterDispose.reason, 'ERR_PORT_ALLOCATOR_DISPOSED');
   } finally {
-    fs.unlinkSync = origUnlink;
-    fs.readdirSync = origReaddir;
+    fs.promises.unlink = origUnlink;
+    fs.promises.readdir = origReaddir;
     if (allocator) await allocator.dispose();
     rmSafe(root);
   }
@@ -164,14 +164,14 @@ test('TC-V3102-02: host-admin-service rejects UNC pluginsRootDir before lstatSyn
       path.join(addonsDir, 'junc-p1.json'),
       JSON.stringify(
         {
-          schemaVersion: 3,
+          schemaVersion: 4,
           apiVersion: 3,
           pluginId: 'junc-p1',
           displayName: 'Junc P1',
           version: '1.0.0',
           trustLevel: 'trusted',
           capabilities: ['renderer'],
-          entry: { rendererScript: 'dist/renderer.js' },
+          entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
         },
         null,
         2

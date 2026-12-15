@@ -3,22 +3,17 @@
 
 /**
  * `@extenra/sdk` Developer CLI (`extenra-addon` / `ag-addon init|check|dev|build|pack`).
- * Zero external runtime dependencies: uses Node built-ins + host manifest validator and
- * standard Acorn 8.19 AST parsing (or bundled `dist/acorn.cjs` in standalone installs).
+ * Zero external runtime dependencies: uses Node built-ins, host manifest validator,
+ * zero-dep renderer bundle snapshot/emitter, Acorn 8.19 AST cross-module sink analyzer,
+ * and optional strict immutable DAG `--from-esm` transpiler.
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-// Lazy-load static analyzer only after checkSdkNodeVersion() passes so Node < 24
-// fails fast with ERR_UNSUPPORTED_NODE_VERSION before loading ES2023+/Node 24 modules.
-function loadSinkAnalyzer() {
-  return require('../src/js-sink-analyzer').analyzeEstreeProgram;
-}
-
-function loadSdkDomainEnums() {
-  const monoPath = path.resolve(__dirname, '..', '..', '..', 'src', 'core', 'domain-enums.js');
+function loadMonorepoOrSdkDist(monoRelParts, sdkDistFile) {
+  const monoPath = path.resolve(__dirname, '..', '..', '..', ...monoRelParts);
   let st = null;
   try {
     st = fs.lstatSync(monoPath);
@@ -32,15 +27,35 @@ function loadSdkDomainEnums() {
       if (!loadErr || loadErr.code !== 'MODULE_NOT_FOUND') throw loadErr;
     }
   }
-  return require(path.resolve(__dirname, '..', 'dist', 'domain-enums.cjs'));
+  return require(path.resolve(__dirname, '..', 'dist', sdkDistFile));
+}
+
+// Lazy-load static analyzer only after checkSdkNodeVersion() passes so Node < 24
+// fails fast with ERR_UNSUPPORTED_NODE_VERSION before loading ES2023+/Node 24 modules.
+function loadSinkAnalyzerModule() {
+  return require('../src/js-sink-analyzer');
+}
+
+function loadEsmTranspiler() {
+  return require('../src/esm-cjs-transpiler');
+}
+
+function loadBundleSnapshotModule() {
+  return loadMonorepoOrSdkDist(['src', 'runtime', 'shared', 'renderer-bundle-snapshot.js'], 'renderer-bundle-snapshot.cjs');
+}
+
+function loadModuleEmitterModule() {
+  return loadMonorepoOrSdkDist(['src', 'runtime', 'shared', 'plugin-module-emitter.js'], 'plugin-module-emitter.cjs');
 }
 
 const {
   freezeEnum,
   TRUST_LEVELS: SDK_TRUST_LEVELS,
   CAPABILITIES: SDK_CAPABILITIES,
+  RENDERER_BUNDLE_FORMATS: SDK_RENDERER_BUNDLE_FORMATS,
+  HOST_SURFACES: SDK_HOST_SURFACES,
   CORE_ERROR_CODES: SDK_CORE_ERROR_CODES,
-} = loadSdkDomainEnums();
+} = loadMonorepoOrSdkDist(['src', 'core', 'domain-enums.js'], 'domain-enums.cjs');
 
 const WIN_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[1-9]|LPT[1-9])$/i;
 const RAW_UNC_OR_EXTENDED_PREFIX_RE = /^(?:\\\\|\/\/|\\\/|\/\\|\\\?)/;
@@ -49,7 +64,7 @@ const DIGITS_ONLY_RE = /^\d+$/;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const FORBIDDEN_PLUGIN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'host']);
 const DARWIN_SYSTEM_SYMLINK_DIRS = new Set(['/var', '/tmp', '/etc']);
-const AUTO_MANIFEST_CANDIDATES = Object.freeze(['addon-manifest.v3.json', 'addon-manifest.json']);
+const AUTO_MANIFEST_CANDIDATES = Object.freeze(['addon-manifest.v4.json', 'addon-manifest.json']);
 const SDK_COMMAND = freezeEnum({
   INIT: 'init',
   CHECK: 'check',
@@ -65,15 +80,21 @@ const SDK_CLI_ERROR = freezeEnum({
   MANIFEST_VALIDATOR_UNAVAILABLE: 'ERR_SDK_MANIFEST_VALIDATOR_UNAVAILABLE',
   INVALID_PLUGIN_ID: SDK_CORE_ERROR_CODES.INVALID_PLUGIN_ID,
   ACORN_UNAVAILABLE: 'ERR_SDK_ACORN_UNAVAILABLE',
+  ESM_UNSUPPORTED_SYNTAX: 'ERR_SDK_ESM_UNSUPPORTED_SYNTAX',
 });
 
 function lstatOrNull(filePath) {
   try {
-    return fs.lstatSync(filePath);
+    return fs.lstatSync(filePath, { bigint: true });
   } catch (err) {
     if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return null;
     throw err;
   }
+}
+
+function isHardlinkedStat(st) {
+  if (!st || st.nlink === undefined || st.nlink === null) return false;
+  return typeof st.nlink === 'bigint' ? st.nlink > 1n : st.nlink > 1;
 }
 
 const MIN_SDK_NODE_MAJOR = 24;
@@ -97,8 +118,6 @@ function parseStrictSdkNodeSemver(versionStr) {
 
 /**
  * Validates that the active Node.js runtime meets the `@extenra/sdk` minimum version (`>= 24.0.0`).
- * Rejects leading zeros, empty/consecutive dot identifiers, prereleases below `24.0.0`,
- * trailing garbage, or unsafe integer components fail-closed.
  *
  * @param {string} [versionStr=process.versions.node]
  * @returns {{ ok: boolean, major: number | null, version: string, minMajor: number, error: string | null }}
@@ -125,12 +144,6 @@ function checkSdkNodeVersion(versionStr = process.versions.node) {
   };
 }
 
-/**
- * Computes a lowercase hex SHA-256 digest of a file using Node 24's one-shot `crypto.hash`.
- *
- * @param {string} filePath
- * @returns {string}
- */
 function sha256File(filePath) {
   return crypto.hash('sha256', fs.readFileSync(filePath), 'hex');
 }
@@ -204,7 +217,7 @@ function assertWritableRegularNoFollow(targetPath, verb) {
   if (st.isSymbolicLink() || !st.isFile()) {
     throw new Error(`Refusing to ${verb} non-regular or symlink target: ${path.basename(targetPath)}`);
   }
-  if (typeof st.nlink === 'number' && st.nlink > 1) {
+  if (isHardlinkedStat(st)) {
     throw new Error(`Refusing to ${verb} hardlinked target: ${path.basename(targetPath)}`);
   }
 }
@@ -329,7 +342,7 @@ function validateRelativePosixSegments(rawRelPath, label) {
     return { ok: false, error: `Forbidden ${label} path (must be relative POSIX path inside addon root): ${rel}` };
   }
   const segments = rel.split('/');
-  if (segments.some((seg) => !seg || seg === '.' || seg === '..' || isReservedWinEntrySegment(seg))) {
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..' || /[. ]$/.test(seg) || isReservedWinEntrySegment(seg))) {
     return { ok: false, error: `Path traversal segment or reserved name forbidden in ${label}: ${rel}` };
   }
   return { ok: true, rel, segments };
@@ -346,7 +359,7 @@ function inspectSegmentEntry(rootReal, cursor, isLast, expectDir, rel, label) {
     if (!st.isFile()) {
       return { ok: false, error: `Non-regular file entry forbidden in ${label} path: ${rel}` };
     }
-    if (typeof st.nlink === 'number' && st.nlink > 1) {
+    if (isHardlinkedStat(st)) {
       return { ok: false, error: `Hardlinked file entry forbidden in ${label} path: ${rel}` };
     }
   }
@@ -403,17 +416,17 @@ function ensureContainedSubdir(rootDir, rawRelDir, label) {
  *
  * @param {string} rootDir
  * @param {string} rawRelPath
- * @param {{ mustExist?: boolean, label?: string }} [options]
+ * @param {{ mustExist?: boolean, expectDir?: boolean, label?: string }} [options]
  * @returns {{ ok: boolean, resolvedPath?: string, normalizedRel?: string, error?: string }}
  */
-function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, label = 'entry' } = {}) {
+function resolveContainedRelativePath(rootDir, rawRelPath, { mustExist = true, expectDir = false, label = 'entry' } = {}) {
   const segCheck = validateRelativePosixSegments(rawRelPath, label);
   if (!segCheck.ok) return segCheck;
   const rootInfo = inspectSafeRootDir(rootDir, label);
   if (!rootInfo.ok) return rootInfo;
   let walked;
   try {
-    walked = walkContainedSegments(rootInfo.rootReal, segCheck.segments, segCheck.rel, label);
+    walked = walkContainedSegments(rootInfo.rootReal, segCheck.segments, segCheck.rel, label, { expectDir });
   } catch (err) {
     return { ok: false, error: `Cannot inspect ${label} path: ${err.message}` };
   }
@@ -457,7 +470,7 @@ function scanWithAcornAst(acorn, source) {
       return { ok: false, violations: [`Syntax error: ${scriptErr.message}`] };
     }
   }
-  return loadSinkAnalyzer()(ast);
+  return loadSinkAnalyzerModule().analyzeEstreeProgram(ast);
 }
 
 /**
@@ -474,8 +487,18 @@ function scanUnsafeSinksAst(source) {
   return scanWithAcornAst(acorn, source);
 }
 
+function resolveTargetSurfaceForManifest(manifest, emitterSurfaces) {
+  const surfaces = manifest && manifest.compatibility && Array.isArray(manifest.compatibility.surfaces)
+    ? manifest.compatibility.surfaces
+    : null;
+  if (surfaces && surfaces.length === 1 && surfaces[0] === SDK_HOST_SURFACES.DESKTOP) {
+    return emitterSurfaces.DESKTOP;
+  }
+  return emitterSurfaces.REMOTE;
+}
+
 /**
- * Scaffolds a new `AddonManifest.v3` plugin project with no-follow directory and file containment checks.
+ * Scaffolds a new `AddonManifest.v4` modular CJS plugin project with no-follow containment checks.
  *
  * @param {string} targetDir
  * @param {string} [pluginId='my-addon']
@@ -519,27 +542,36 @@ function cmdInit(targetDir, pluginId = 'my-addon') {
     label: 'src/index.js',
   });
   if (!entryPathCheck.ok) return { ok: false, command: SDK_COMMAND.INIT, errors: [entryPathCheck.error] };
+  const uiPathCheck = resolveContainedRelativePath(dir, 'src/ui.js', {
+    mustExist: false,
+    label: 'src/ui.js',
+  });
+  if (!uiPathCheck.ok) return { ok: false, command: SDK_COMMAND.INIT, errors: [uiPathCheck.error] };
+
   const manifest = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId,
     displayName: pluginId,
-    description: 'Extenra AddonManifest.v3 plugin',
+    description: 'Extenra AddonManifest.v4 modular plugin',
     version: '0.1.0',
     trustLevel: SDK_TRUST_LEVELS.RESTRICTED,
     capabilities: [SDK_CAPABILITIES.RENDERER],
     entry: {
-      rendererScript: 'src/index.js',
+      rendererBundle: {
+        rootDir: 'src',
+        entryFile: 'index.js',
+        format: SDK_RENDERER_BUNDLE_FORMATS.CJS,
+      },
     },
     permissions: {
       ui: { toasts: true, overlays: true, statusItems: true, settingsPages: true },
       storage: { maxBytes: 65536 },
     },
   };
-  const entryCode = `'use strict';
+  const uiCode = `'use strict';
 
-// AddonManifest.v3 renderer entry receives frozen AddonContextV3 as \`addonHost\`.
-(function setup(ctx) {
+function mountStatusItem(ctx) {
   ctx.ui.registerStatusItem({
     id: 'main',
     label: ctx.meta.displayName,
@@ -556,16 +588,28 @@ function cmdInit(targetDir, pluginId = 'my-addon') {
         },
         onAction: ({ actionId }) => {
           if (actionId === 'hi') {
-            ctx.ui.showToast({ message: 'Hello from v3 API!', variant: 'success' });
+            ctx.ui.showToast({ message: 'Hello from Extenra v6!', variant: 'success' });
           }
         },
       });
     },
   });
-})(addonHost);
+}
+
+module.exports = { mountStatusItem };
+`;
+  const entryCode = `'use strict';
+
+const { mountStatusItem } = require('./ui.js');
+
+// AddonManifest.v4 CJS entry exports a function(ctx) or { setup(ctx) }.
+module.exports = function setup(ctx) {
+  mountStatusItem(ctx);
+};
 `;
   try {
     writeFileAtomicNoFollow(manifestPathCheck.resolvedPath, Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8'));
+    writeFileAtomicNoFollow(uiPathCheck.resolvedPath, Buffer.from(uiCode, 'utf8'));
     writeFileAtomicNoFollow(entryPathCheck.resolvedPath, Buffer.from(entryCode, 'utf8'));
   } catch (writeErr) {
     return { ok: false, command: SDK_COMMAND.INIT, errors: [writeErr.message] };
@@ -636,7 +680,7 @@ function resolveProjectManifest(dir, explicitManifest = null) {
     if (!probe.ok) return { ok: false, error: probe.error };
     const st = lstatOrNull(probe.resolvedPath);
     if (st) {
-      if (st.isSymbolicLink() || !st.isFile() || (typeof st.nlink === 'number' && st.nlink > 1)) {
+      if (st.isSymbolicLink() || !st.isFile() || isHardlinkedStat(st)) {
         return { ok: false, error: `Invalid manifest entry (must be regular non-symlink, non-hardlinked file): ${candidate}` };
       }
       existing.push({ candidate, resolvedPath: fs.realpathSync(probe.resolvedPath), normalizedRel: probe.normalizedRel });
@@ -646,7 +690,7 @@ function resolveProjectManifest(dir, explicitManifest = null) {
     return {
       ok: false,
       reason: SDK_CLI_ERROR.AMBIGUOUS_MANIFEST,
-      error: `${SDK_CLI_ERROR.AMBIGUOUS_MANIFEST}: Both addon-manifest.v3.json and addon-manifest.json exist; specify --manifest <path>`,
+      error: `${SDK_CLI_ERROR.AMBIGUOUS_MANIFEST}: Both addon-manifest.v4.json and addon-manifest.json exist; specify --manifest <path>`,
     };
   }
   if (existing.length === 1) {
@@ -656,20 +700,48 @@ function resolveProjectManifest(dir, explicitManifest = null) {
 }
 
 function checkManifestEntries(dir, manifest, errors) {
-  const rendererRel = manifest.entry && manifest.entry.rendererScript;
-  let rendererSha256 = null;
+  const bundleSpec = manifest.entry && manifest.entry.rendererBundle;
+  const mainHookRel = manifest.entry && manifest.entry.mainHookScript;
+  let rendererBundleSha256 = null;
+  let rendererBundleFileCount = null;
+  let bundleSnapshot = null;
   let mainHookBundleSha256 = null;
-  if (rendererRel) {
-    const pathCheck = resolveContainedRelativePath(dir, rendererRel, { mustExist: true, label: 'rendererScript' });
-    if (!pathCheck.ok) {
-      errors.push(pathCheck.error);
+
+  if (bundleSpec && typeof bundleSpec === 'object') {
+    const { snapshotRendererBundleInMemory } = loadBundleSnapshotModule();
+    const {
+      EMITTER_SURFACES,
+      DESKTOP_WRAPPER_PARAMS,
+      REMOTE_WRAPPER_PARAMS,
+      emitRegisterModulesFunctionSource,
+    } = loadModuleEmitterModule();
+    const acorn = tryLoadAcorn();
+    if (!acorn) {
+      errors.push(SDK_CLI_ERROR.ACORN_UNAVAILABLE);
     } else {
-      const astRes = scanUnsafeSinksAst(fs.readFileSync(pathCheck.resolvedPath, 'utf8'));
-      if (!astRes.ok) errors.push(`Unsafe DOM/eval sink detected in ${rendererRel}: ${astRes.violations.join('; ')}`);
-      rendererSha256 = sha256File(pathCheck.resolvedPath);
+      try {
+        bundleSnapshot = snapshotRendererBundleInMemory(dir, bundleSpec, {
+          mainHookScript: mainHookRel || null,
+        });
+        rendererBundleSha256 = bundleSnapshot.bundleSha256;
+        rendererBundleFileCount = bundleSnapshot.fileCount;
+        const surface = resolveTargetSurfaceForManifest(manifest, EMITTER_SURFACES);
+        const wrapperParams = surface === EMITTER_SURFACES.DESKTOP ? DESKTOP_WRAPPER_PARAMS : REMOTE_WRAPPER_PARAMS;
+        emitRegisterModulesFunctionSource(bundleSnapshot, { surface });
+        const graphRes = loadSinkAnalyzerModule().analyzeModuleGraph(
+          bundleSnapshot.files,
+          bundleSnapshot.entryKey,
+          { wrapperParams, acorn }
+        );
+        if (!graphRes.ok) {
+          errors.push(`Unsafe DOM/eval sink or module error in rendererBundle: ${graphRes.violations.join('; ')}`);
+        }
+      } catch (snapErr) {
+        errors.push(snapErr && snapErr.message ? snapErr.message : String(snapErr));
+      }
     }
   }
-  const mainHookRel = manifest.entry && manifest.entry.mainHookScript;
+
   if (mainHookRel) {
     const hookCheck = resolveContainedRelativePath(dir, mainHookRel, { mustExist: true, label: 'mainHookScript' });
     if (!hookCheck.ok) {
@@ -678,15 +750,15 @@ function checkManifestEntries(dir, manifest, errors) {
       mainHookBundleSha256 = sha256File(hookCheck.resolvedPath);
     }
   }
-  return { rendererSha256, mainHookBundleSha256 };
+  return { rendererBundleSha256, rendererBundleFileCount, bundleSnapshot, mainHookBundleSha256 };
 }
 
 /**
- * Validates an addon project's manifest, confined entry scripts, and static sink compliance.
+ * Validates an `AddonManifest.v4` project's manifest, confined modular renderer bundle, and cross-module AST sinks.
  *
  * @param {string} targetDir
  * @param {{ manifest?: string | null, validatorCandidates?: string[] }} [options]
- * @returns {{ ok: boolean, command: 'check', pluginId?: string | null, schemaVersion?: number | null, manifestFileName?: string | null, rendererSha256?: string | null, mainHookBundleSha256?: string | null, reason?: string, errors: string[] }}
+ * @returns {Record<string, unknown>}
  */
 function cmdCheck(targetDir, options = {}) {
   const rawDir = targetDir || '.';
@@ -697,17 +769,10 @@ function cmdCheck(targetDir, options = {}) {
   const explicitManifest = options && typeof options === 'object' && options.manifest !== undefined ? options.manifest : null;
   const manifestCheck = resolveProjectManifest(dir, explicitManifest);
   if (!manifestCheck.ok) {
-    if (manifestCheck.reason) {
-      return {
-        ok: false,
-        command: SDK_COMMAND.CHECK,
-        reason: manifestCheck.reason,
-        errors: [manifestCheck.error],
-      };
-    }
     return {
       ok: false,
       command: SDK_COMMAND.CHECK,
+      ...(manifestCheck.reason ? { reason: manifestCheck.reason } : {}),
       errors: [manifestCheck.error],
     };
   }
@@ -723,7 +788,7 @@ function cmdCheck(targetDir, options = {}) {
   }
 
   const errors = [];
-  if (manifest.schemaVersion !== 3) errors.push(`Expected schemaVersion: 3 (got ${String(manifest.schemaVersion)})`);
+  if (manifest.schemaVersion !== 4) errors.push(`Expected schemaVersion: 4 (got ${String(manifest.schemaVersion)})`);
   if (!isValidSdkPluginId(manifest.pluginId)) {
     errors.push(`Invalid pluginId: ${String(manifest.pluginId)}`);
   }
@@ -732,7 +797,7 @@ function cmdCheck(targetDir, options = {}) {
     errors,
     options && Array.isArray(options.validatorCandidates) ? options.validatorCandidates : null
   );
-  const { rendererSha256, mainHookBundleSha256 } = checkManifestEntries(dir, manifest, errors);
+  const { rendererBundleSha256, rendererBundleFileCount, mainHookBundleSha256 } = checkManifestEntries(dir, manifest, errors);
 
   if (validatorRes && !validatorRes.ok) {
     return {
@@ -742,7 +807,8 @@ function cmdCheck(targetDir, options = {}) {
       pluginId: manifest.pluginId || null,
       schemaVersion: manifest.schemaVersion || null,
       manifestFileName: manifestCheck.manifestFileName,
-      rendererSha256,
+      rendererBundleSha256,
+      rendererBundleFileCount,
       mainHookBundleSha256,
       errors,
     };
@@ -754,21 +820,22 @@ function cmdCheck(targetDir, options = {}) {
     pluginId: manifest.pluginId || null,
     schemaVersion: manifest.schemaVersion || null,
     manifestFileName: manifestCheck.manifestFileName,
-    rendererSha256,
+    rendererBundleSha256,
+    rendererBundleFileCount,
     mainHookBundleSha256,
     errors,
   };
 }
 
-function copyEntryToDist(dir, distDir, entryRel, label) {
-  const srcCheck = resolveContainedRelativePath(dir, entryRel, { mustExist: true, label });
-  const dstCheck = resolveContainedRelativePath(distDir, entryRel, { mustExist: false, label: `dist ${label}` });
+function copyEntryToStage(srcRootDir, stageDir, entryRel, label) {
+  const srcCheck = resolveContainedRelativePath(srcRootDir, entryRel, { mustExist: true, label });
+  const dstCheck = resolveContainedRelativePath(stageDir, entryRel, { mustExist: false, label: `stage ${label}` });
   if (!srcCheck.ok || !dstCheck.ok) return { ok: false, error: srcCheck.error || dstCheck.error };
   const relParent = dstCheck.normalizedRel.includes('/')
     ? dstCheck.normalizedRel.slice(0, dstCheck.normalizedRel.lastIndexOf('/'))
     : '';
   if (relParent) {
-    const dirCheck = ensureContainedSubdir(distDir, relParent, `dist ${label} dir`);
+    const dirCheck = ensureContainedSubdir(stageDir, relParent, `stage ${label} dir`);
     if (!dirCheck.ok) return { ok: false, error: dirCheck.error };
   }
   try {
@@ -777,117 +844,396 @@ function copyEntryToDist(dir, distDir, entryRel, label) {
   } catch (err) {
     return { ok: false, error: err.message };
   }
-  return { ok: true, normalizedRel: dstCheck.normalizedRel };
+  return { ok: true, normalizedRel: dstCheck.normalizedRel, resolvedPath: dstCheck.resolvedPath };
+}
+
+function stripDotSlashAndTrailingSlashes(relPath) {
+  let out = String(relPath || '');
+  if (out.startsWith('./')) {
+    out = out.slice(2);
+  }
+  let end = out.length;
+  while (end > 0 && out.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return end === out.length ? out : out.slice(0, end);
+}
+
+function writeStagedBundleFiles(stageDir, rootDirRel, filesMap) {
+  const rootPrefix = stripDotSlashAndTrailingSlashes(rootDirRel);
+  const checksumEntries = [];
+  const sortedKeys = Array.from(filesMap.keys()).sort((a, b) => (a < b ? -1 : Number(a > b)));
+  for (let i = 0; i < sortedKeys.length; i += 1) {
+    const posixKey = sortedKeys[i];
+    const item = filesMap.get(posixKey);
+    const buf = Buffer.isBuffer(item) ? item : item.buf;
+    const relPath = `${rootPrefix}/${posixKey}`;
+    const dstCheck = resolveContainedRelativePath(stageDir, relPath, { mustExist: false, label: `stage ${relPath}` });
+    if (!dstCheck.ok) throw new Error(dstCheck.error);
+    const parentRel = dstCheck.normalizedRel.includes('/')
+      ? dstCheck.normalizedRel.slice(0, dstCheck.normalizedRel.lastIndexOf('/'))
+      : '';
+    if (parentRel) {
+      const dirRes = ensureContainedSubdir(stageDir, parentRel, `stage dir ${parentRel}`);
+      if (!dirRes.ok) throw new Error(dirRes.error);
+    }
+    writeFileAtomicNoFollow(dstCheck.resolvedPath, buf);
+    checksumEntries.push({
+      rel: dstCheck.normalizedRel,
+      sha256: crypto.hash('sha256', buf, 'hex'),
+    });
+  }
+  return checksumEntries;
+}
+
+function assertSafeExistingDistTree(distDir) {
+  const stack = [distDir];
+  let visited = 0;
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    const entries = fs.readdirSync(cur);
+    for (let i = 0; i < entries.length; i += 1) {
+      visited += 1;
+      if (visited > 4096) {
+        throw new Error('Refusing to replace oversized existing dist tree');
+      }
+      const full = path.join(cur, entries[i]);
+      const st = fs.lstatSync(full, { bigint: true });
+      if (st.isSymbolicLink()) {
+        throw new Error(`Refusing to replace dist tree containing symlink: ${entries[i]}`);
+      }
+      if (st.isDirectory()) {
+        stack.push(full);
+      } else if (st.isFile()) {
+        if (st.nlink > 1n) {
+          throw new Error(`Refusing to replace dist tree containing hardlink: ${entries[i]}`);
+        }
+      } else {
+        throw new Error(`Refusing to replace dist tree containing non-regular entry: ${entries[i]}`);
+      }
+    }
+  }
+}
+
+function swapStagingDirToDist(projectRootReal, stageDir) {
+  const distDir = path.join(projectRootReal, 'dist');
+  const distStat = lstatOrNull(distDir);
+  if (distStat && (distStat.isSymbolicLink() || !distStat.isDirectory())) {
+    throw new Error('Refusing to replace non-directory or symlink dist target');
+  }
+  if (distStat) {
+    assertSafeExistingDistTree(distDir);
+  }
+  const backupDir = path.join(projectRootReal, `dist.bak-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
+  let backedUp = false;
+  try {
+    if (distStat) {
+      fs.renameSync(distDir, backupDir);
+      backedUp = true;
+    }
+    fs.renameSync(stageDir, distDir);
+  } catch (swapErr) {
+    if (backedUp && !lstatOrNull(distDir) && lstatOrNull(backupDir)) {
+      try {
+        fs.renameSync(backupDir, distDir);
+      } catch (rollbackErr) {
+        throw new Error(
+          `Failed to swap dist (${swapErr && swapErr.message ? swapErr.message : String(swapErr)}) and rollback from ${path.basename(backupDir)} failed (${rollbackErr && rollbackErr.message ? rollbackErr.message : String(rollbackErr)})`,
+          { cause: new AggregateError([swapErr, rollbackErr], 'dist swap and rollback failed') }
+        );
+      }
+    }
+    throw swapErr;
+  }
+  if (backedUp) {
+    try {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    } catch (rmBakErr) {
+      if (rmBakErr && rmBakErr.code !== 'ENOENT') {
+        process.stderr.write(`[ag-addon] backup cleanup warning (${path.basename(backupDir)}): ${rmBakErr.message || String(rmBakErr)}\n`);
+      }
+    }
+  }
+  return distDir;
+}
+
+function pathsOverlapCaseInsensitive(relA, relB) {
+  const a = stripDotSlashAndTrailingSlashes(relA).toLowerCase();
+  const b = stripDotSlashAndTrailingSlashes(relB).toLowerCase();
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel, options) {
+  const bundleSpec = manifest.entry && manifest.entry.rendererBundle;
+  if (!bundleSpec || typeof bundleSpec !== 'object' || bundleSpec.format !== SDK_RENDERER_BUNDLE_FORMATS.CJS) {
+    return { ok: false, reason: SDK_CLI_ERROR.ESM_UNSUPPORTED_SYNTAX, errors: ['--from-esm requires AddonManifest.v4 entry.rendererBundle with format: "cjs"'] };
+  }
+  const esmCheck = resolveContainedRelativePath(dir, fromEsmRel, { mustExist: true, expectDir: true, label: '--from-esm' });
+  if (!esmCheck.ok) return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, errors: [esmCheck.error] };
+  if (pathsOverlapCaseInsensitive(esmCheck.normalizedRel, 'dist') || pathsOverlapCaseInsensitive(esmCheck.normalizedRel, bundleSpec.rootDir)) {
+    return {
+      ok: false,
+      reason: SDK_CLI_ERROR.INVALID_CLI_OPTION,
+      errors: [`--from-esm directory (${esmCheck.normalizedRel}) must not overlap dist/ or rendererBundle.rootDir (${bundleSpec.rootDir})`],
+    };
+  }
+  const acorn = tryLoadAcorn();
+  if (!acorn) return { ok: false, reason: SDK_CLI_ERROR.ACORN_UNAVAILABLE, errors: [SDK_CLI_ERROR.ACORN_UNAVAILABLE] };
+
+  const outBundleDirCheck = ensureContainedSubdir(stageDir, bundleSpec.rootDir, 'stage rendererBundle');
+  if (!outBundleDirCheck.ok) return { ok: false, errors: [outBundleDirCheck.error] };
+
+  try {
+    loadEsmTranspiler().transpileEsmTreeToCjsDir(esmCheck.resolvedPath, outBundleDirCheck.resolvedDir, { acorn });
+  } catch (esmErr) {
+    const msg = esmErr && esmErr.message ? esmErr.message : String(esmErr);
+    return { ok: false, reason: SDK_CLI_ERROR.ESM_UNSUPPORTED_SYNTAX, errors: [msg] };
+  }
+
+  let mainHookBundleSha256 = null;
+  let copiedMainHookRel = null;
+  const mainHookRel = manifest.entry && manifest.entry.mainHookScript;
+  if (mainHookRel) {
+    const copiedHook = copyEntryToStage(dir, stageDir, mainHookRel, 'mainHookScript');
+    if (!copiedHook.ok) return { ok: false, errors: [copiedHook.error] };
+    copiedMainHookRel = copiedHook.normalizedRel;
+    mainHookBundleSha256 = sha256File(copiedHook.resolvedPath);
+  }
+
+  const { snapshotRendererBundleInMemory } = loadBundleSnapshotModule();
+  let snap;
+  try {
+    snap = snapshotRendererBundleInMemory(stageDir, bundleSpec, { mainHookScript: mainHookRel || null });
+  } catch (snapErr) {
+    return { ok: false, errors: [snapErr && snapErr.message ? snapErr.message : String(snapErr)] };
+  }
+
+  const nextIntegrity = {
+    ...(manifest.integrity || {}),
+    rendererBundleSha256: snap.bundleSha256,
+    ...(mainHookBundleSha256 ? { mainHookBundleSha256 } : {}),
+  };
+  const outManifest = { ...manifest, integrity: nextIntegrity };
+  const outManifestPath = writeStagedManifestFile(stageDir, outManifestRel, outManifest);
+  const finalCheck = cmdCheck(stageDir, { ...options, manifest: outManifestRel });
+  if (!finalCheck.ok) {
+    return { ok: false, reason: finalCheck.reason, errors: finalCheck.errors };
+  }
+
+  const rootPrefix = stripDotSlashAndTrailingSlashes(bundleSpec.rootDir);
+  const checksumEntries = [];
+  for (const [posixKey, meta] of snap.files.entries()) {
+    checksumEntries.push({ rel: `${rootPrefix}/${posixKey}`, sha256: meta.sha256 });
+  }
+  if (mainHookBundleSha256 && copiedMainHookRel) {
+    checksumEntries.push({ rel: copiedMainHookRel, sha256: mainHookBundleSha256 });
+  }
+  checksumEntries.push({ rel: outManifestRel, sha256: sha256File(outManifestPath) });
+  writeStagedChecksumsFile(stageDir, checksumEntries);
+
+  return {
+    ok: true,
+    rendererBundleSha256: snap.bundleSha256,
+    rendererBundleFileCount: snap.fileCount,
+    mainHookBundleSha256,
+  };
+}
+
+function writeStagedManifestFile(stageDir, outManifestRel, outManifest) {
+  if (outManifestRel.includes('/')) {
+    const manifestParent = outManifestRel.slice(0, outManifestRel.lastIndexOf('/'));
+    const parentCheck = ensureContainedSubdir(stageDir, manifestParent, 'stage manifest dir');
+    if (!parentCheck.ok) throw new Error(parentCheck.error);
+  }
+  const outManifestCheck = resolveContainedRelativePath(stageDir, outManifestRel, {
+    mustExist: false,
+    label: `stage ${outManifestRel}`,
+  });
+  if (!outManifestCheck.ok) throw new Error(outManifestCheck.error);
+  writeFileAtomicNoFollow(outManifestCheck.resolvedPath, Buffer.from(JSON.stringify(outManifest, null, 2) + '\n', 'utf8'));
+  return outManifestCheck.resolvedPath;
+}
+
+function writeStagedChecksumsFile(stageDir, checksumEntries) {
+  checksumEntries.sort((a, b) => (a.rel < b.rel ? -1 : Number(a.rel > b.rel)));
+  const shaCheck = resolveContainedRelativePath(stageDir, 'SHA256SUMS.txt', {
+    mustExist: false,
+    label: 'stage SHA256SUMS.txt',
+  });
+  if (!shaCheck.ok) throw new Error(shaCheck.error);
+  const lines = checksumEntries.map((e) => `${e.sha256}  ${e.rel}`);
+  writeFileAtomicNoFollow(shaCheck.resolvedPath, Buffer.from(`${lines.join('\n')}\n`, 'utf8'));
 }
 
 /**
- * Builds or packs a validated addon project into `<targetDir>/dist` with `SHA256SUMS.txt`.
+ * Builds or packs a validated `AddonManifest.v4` project into `<targetDir>/dist` with per-file `SHA256SUMS.txt`.
+ * Supports optional `--from-esm <esmSrcDir>` immutable DAG transpilation and Windows-safe backup-swap replacement.
  *
  * @param {string} targetDir
  * @param {'build' | 'pack'} [mode='build']
- * @param {{ manifest?: string | null, validatorCandidates?: string[] }} [options]
- * @returns {{ ok: boolean, command: 'build' | 'pack', distDir?: string, pluginId?: string, manifestFileName?: string, rendererSha256?: string | null, mainHookBundleSha256?: string | null, reason?: string, errors?: string[] }}
+ * @param {{ manifest?: string | null, fromEsm?: string | null, validatorCandidates?: string[] }} [options]
+ * @returns {Record<string, unknown>}
  */
 function cmdBuildOrPack(targetDir, mode = SDK_COMMAND.BUILD, options = {}) {
-  const check = cmdCheck(targetDir, options);
-  if (!check.ok) {
-    if (check.reason) {
-      return { ok: false, command: mode, reason: check.reason, errors: check.errors };
-    }
+  const rawDir = targetDir || '.';
+  if (isUnsafeSdkPath(rawDir)) {
+    return { ok: false, command: mode, errors: ['Forbidden unsafe target directory path'] };
+  }
+  const rootInfo = inspectSafeRootDir(rawDir, mode);
+  if (!rootInfo.ok) return { ok: false, command: mode, errors: [rootInfo.error] };
+  const dir = rootInfo.rootReal;
+
+  const fromEsm = options && typeof options.fromEsm === 'string' && options.fromEsm.trim() ? options.fromEsm.trim() : null;
+  const explicitManifest = options && typeof options === 'object' && options.manifest !== undefined ? options.manifest : null;
+  const manifestCheck = resolveProjectManifest(dir, explicitManifest);
+  if (!manifestCheck.ok) {
     return {
       ok: false,
       command: mode,
-      pluginId: check.pluginId,
-      manifestFileName: check.manifestFileName,
-      rendererSha256: check.rendererSha256,
-      mainHookBundleSha256: check.mainHookBundleSha256,
-      errors: check.errors,
+      ...(manifestCheck.reason ? { reason: manifestCheck.reason } : {}),
+      errors: [manifestCheck.error],
     };
   }
-  const dir = path.resolve((targetDir || '.').trim());
-  const manifestFileName = check.manifestFileName || 'addon-manifest.json';
-  const manifestCheck = resolveContainedRelativePath(dir, manifestFileName, {
-    mustExist: true,
-    label: manifestFileName,
-  });
-  if (!manifestCheck.ok) return { ok: false, command: mode, errors: [manifestCheck.error] };
 
-  const distCheck = ensureContainedSubdir(dir, 'dist', 'dist');
-  if (!distCheck.ok) return { ok: false, command: mode, errors: [distCheck.error] };
-  const distDir = distCheck.resolvedDir;
-
-  const manifest = JSON.parse(fs.readFileSync(manifestCheck.resolvedPath, 'utf8'));
-  const rendererRel = manifest.entry && manifest.entry.rendererScript;
-  const mainHookRel = manifest.entry && manifest.entry.mainHookScript;
-  const nextIntegrity = {
-    ...(manifest.integrity || {}),
-    ...(rendererRel ? { rendererSha256: check.rendererSha256 } : {}),
-    ...(mainHookRel && check.mainHookBundleSha256 ? { mainHookBundleSha256: check.mainHookBundleSha256 } : {}),
-  };
-  const outManifest = { ...manifest, integrity: nextIntegrity };
-  const outManifestRel = manifestCheck.normalizedRel;
-  if (outManifestRel.includes('/')) {
-    const manifestParent = outManifestRel.slice(0, outManifestRel.lastIndexOf('/'));
-    const parentCheck = ensureContainedSubdir(distDir, manifestParent, 'dist manifest dir');
-    if (!parentCheck.ok) return { ok: false, command: mode, errors: [parentCheck.error] };
-  }
-  const outManifestCheck = resolveContainedRelativePath(distDir, outManifestRel, {
-    mustExist: false,
-    label: `dist ${outManifestRel}`,
-  });
-  if (!outManifestCheck.ok) return { ok: false, command: mode, errors: [outManifestCheck.error] };
+  let manifest;
   try {
-    writeFileAtomicNoFollow(outManifestCheck.resolvedPath, Buffer.from(JSON.stringify(outManifest, null, 2) + '\n', 'utf8'));
-  } catch (writeErr) {
-    return { ok: false, command: mode, errors: [writeErr.message] };
+    manifest = JSON.parse(fs.readFileSync(manifestCheck.resolvedPath, 'utf8'));
+  } catch (err) {
+    return { ok: false, command: mode, errors: [`Invalid JSON: ${err.message}`] };
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return { ok: false, command: mode, errors: ['Manifest JSON must be an object'] };
   }
 
-  let copiedRendererRel = rendererRel;
-  if (rendererRel) {
-    const copied = copyEntryToDist(dir, distDir, rendererRel, 'rendererScript');
-    if (!copied.ok) return { ok: false, command: mode, errors: [copied.error] };
-    copiedRendererRel = copied.normalizedRel;
-  }
-  let copiedMainHookRel = mainHookRel;
-  if (mainHookRel) {
-    const copiedHook = copyEntryToDist(dir, distDir, mainHookRel, 'mainHookScript');
-    if (!copiedHook.ok) return { ok: false, command: mode, errors: [copiedHook.error] };
-    copiedMainHookRel = copiedHook.normalizedRel;
-  }
-  const shaCheck = resolveContainedRelativePath(distDir, 'SHA256SUMS.txt', {
-    mustExist: false,
-    label: 'dist SHA256SUMS.txt',
-  });
-  if (!shaCheck.ok) return { ok: false, command: mode, errors: [shaCheck.error] };
+  const stageName = `.extenra-dist-stage-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const stageDir = path.join(dir, stageName);
+  fs.mkdirSync(stageDir, { mode: 0o700 });
 
-  const lines = [];
-  if (check.rendererSha256 && copiedRendererRel) lines.push(`${check.rendererSha256}  ${copiedRendererRel}`);
-  if (check.mainHookBundleSha256 && copiedMainHookRel) lines.push(`${check.mainHookBundleSha256}  ${copiedMainHookRel}`);
-  lines.push(`${sha256File(outManifestCheck.resolvedPath)}  ${outManifestRel}`);
   try {
-    writeFileAtomicNoFollow(shaCheck.resolvedPath, Buffer.from(lines.join('\n') + '\n', 'utf8'));
-  } catch (writeErr) {
-    return { ok: false, command: mode, errors: [writeErr.message] };
+    let buildMeta;
+    if (fromEsm) {
+      const schemaErrors = [];
+      if (manifest.schemaVersion !== 4) schemaErrors.push(`Expected schemaVersion: 4 (got ${String(manifest.schemaVersion)})`);
+      if (!isValidSdkPluginId(manifest.pluginId)) schemaErrors.push(`Invalid pluginId: ${String(manifest.pluginId)}`);
+      const valRes = runRequiredWorkspaceSchemaCheck(
+        manifest,
+        schemaErrors,
+        options && Array.isArray(options.validatorCandidates) ? options.validatorCandidates : null
+      );
+      if (!valRes.ok || schemaErrors.length > 0) {
+        return {
+          ok: false,
+          command: mode,
+          ...(valRes && !valRes.ok ? { reason: valRes.reason } : {}),
+          errors: schemaErrors,
+        };
+      }
+      buildMeta = buildStageFromEsm(dir, stageDir, manifest, manifestCheck.manifestFileName, fromEsm, options);
+      if (!buildMeta.ok) return { ok: false, command: mode, ...(buildMeta.reason ? { reason: buildMeta.reason } : {}), errors: buildMeta.errors };
+    } else {
+      const check = cmdCheck(dir, options);
+      if (!check.ok) {
+        return {
+          ok: false,
+          command: mode,
+          ...(check.reason ? { reason: check.reason } : {}),
+          pluginId: check.pluginId,
+          manifestFileName: check.manifestFileName,
+          rendererBundleSha256: check.rendererBundleSha256,
+          mainHookBundleSha256: check.mainHookBundleSha256,
+          errors: check.errors,
+        };
+      }
+      const bundleSpec = manifest.entry && manifest.entry.rendererBundle;
+      const mainHookRel = manifest.entry && manifest.entry.mainHookScript;
+      const checksumEntries = [];
+      let bundleSnap = null;
+      if (bundleSpec) {
+        bundleSnap = loadBundleSnapshotModule().snapshotRendererBundleInMemory(dir, bundleSpec, {
+          mainHookScript: mainHookRel || null,
+        });
+        checksumEntries.push(...writeStagedBundleFiles(stageDir, bundleSpec.rootDir, bundleSnap.files));
+      }
+      let copiedMainHookRel = null;
+      if (mainHookRel) {
+        const copiedHook = copyEntryToStage(dir, stageDir, mainHookRel, 'mainHookScript');
+        if (!copiedHook.ok) return { ok: false, command: mode, errors: [copiedHook.error] };
+        copiedMainHookRel = copiedHook.normalizedRel;
+        checksumEntries.push({ rel: copiedMainHookRel, sha256: check.mainHookBundleSha256 });
+      }
+      const nextIntegrity = {
+        ...(manifest.integrity || {}),
+        ...(bundleSnap ? { rendererBundleSha256: bundleSnap.bundleSha256 } : {}),
+        ...(mainHookRel && check.mainHookBundleSha256 ? { mainHookBundleSha256: check.mainHookBundleSha256 } : {}),
+      };
+      const outManifest = { ...manifest, integrity: nextIntegrity };
+      const outManifestPath = writeStagedManifestFile(stageDir, manifestCheck.manifestFileName, outManifest);
+      checksumEntries.push({ rel: manifestCheck.manifestFileName, sha256: sha256File(outManifestPath) });
+      writeStagedChecksumsFile(stageDir, checksumEntries);
+      buildMeta = {
+        ok: true,
+        rendererBundleSha256: bundleSnap ? bundleSnap.bundleSha256 : null,
+        rendererBundleFileCount: bundleSnap ? bundleSnap.fileCount : null,
+        mainHookBundleSha256: check.mainHookBundleSha256,
+      };
+    }
+
+    const distDir = swapStagingDirToDist(dir, stageDir);
+    return {
+      ok: true,
+      command: mode,
+      distDir,
+      pluginId: manifest.pluginId,
+      manifestFileName: manifestCheck.manifestFileName,
+      rendererBundleSha256: buildMeta.rendererBundleSha256,
+      rendererBundleFileCount: buildMeta.rendererBundleFileCount,
+      mainHookBundleSha256: buildMeta.mainHookBundleSha256,
+    };
+  } catch (err) {
+    return { ok: false, command: mode, errors: [err && err.message ? err.message : String(err)] };
+  } finally {
+    if (lstatOrNull(stageDir)) {
+      try {
+        fs.rmSync(stageDir, { recursive: true, force: true });
+      } catch (rmErr) {
+        if (rmErr && rmErr.code !== 'ENOENT') {
+          process.stderr.write(`[ag-addon] staging cleanup warning (${path.basename(stageDir)}): ${rmErr.message || String(rmErr)}\n`);
+        }
+      }
+    }
   }
-  return {
-    ok: true,
-    command: mode,
-    distDir,
-    pluginId: manifest.pluginId,
-    manifestFileName: outManifestRel,
-    rendererSha256: check.rendererSha256,
-    mainHookBundleSha256: check.mainHookBundleSha256,
-  };
+}
+
+function parseNamedOptionValue(rest, idx, flagName) {
+  const tok = rest[idx];
+  let val;
+  let nextIdx = idx;
+  if (tok === flagName) {
+    if (idx + 1 >= rest.length) {
+      return { ok: false, error: `Missing value for ${flagName} option`, nextIdx };
+    }
+    nextIdx = idx + 1;
+    val = rest[nextIdx];
+  } else {
+    val = tok.slice(`${flagName}=`.length);
+  }
+  if (typeof val !== 'string' || !val.trim() || val.trim().startsWith('-')) {
+    return { ok: false, error: `Invalid ${flagName} option value: ${String(val)}`, nextIdx };
+  }
+  return { ok: true, value: val.trim(), nextIdx };
 }
 
 function parseSdkCliArgs(rest, cmd) {
   const positional = [];
   let manifestPath = null;
+  let fromEsm = null;
   let seenDoubleDash = false;
-  for (let i = 0; i < rest.length; i += 1) {
+  let i = 0;
+  while (i < rest.length) {
     const tok = rest[i];
     if (!seenDoubleDash && tok === '--') {
       seenDoubleDash = true;
+      i += 1;
       continue;
     }
     if (!seenDoubleDash && (tok === '--manifest' || tok.startsWith('--manifest='))) {
@@ -897,20 +1243,23 @@ function parseSdkCliArgs(rest, cmd) {
       if (manifestPath !== null) {
         return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: 'Duplicate --manifest option' };
       }
-      let val;
-      if (tok === '--manifest') {
-        if (i + 1 >= rest.length) {
-          return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: 'Missing value for --manifest option' };
-        }
-        i += 1;
-        val = rest[i];
-      } else {
-        val = tok.slice('--manifest='.length);
+      const parsed = parseNamedOptionValue(rest, i, '--manifest');
+      if (!parsed.ok) return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: parsed.error };
+      manifestPath = parsed.value;
+      i = parsed.nextIdx + 1;
+      continue;
+    }
+    if (!seenDoubleDash && (tok === '--from-esm' || tok.startsWith('--from-esm='))) {
+      if (cmd !== SDK_COMMAND.BUILD && cmd !== SDK_COMMAND.PACK) {
+        return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: `Option --from-esm is only supported for build/pack` };
       }
-      if (typeof val !== 'string' || !val.trim() || val.trim().startsWith('-')) {
-        return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: `Invalid --manifest option value: ${String(val)}` };
+      if (fromEsm !== null) {
+        return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: 'Duplicate --from-esm option' };
       }
-      manifestPath = val.trim();
+      const parsed = parseNamedOptionValue(rest, i, '--from-esm');
+      if (!parsed.ok) return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: parsed.error };
+      fromEsm = parsed.value;
+      i = parsed.nextIdx + 1;
       continue;
     }
     if (!seenDoubleDash && typeof tok === 'string' && tok.startsWith('-')) {
@@ -921,8 +1270,9 @@ function parseSdkCliArgs(rest, cmd) {
       };
     }
     positional.push(tok);
+    i += 1;
   }
-  return { ok: true, positional, manifestPath };
+  return { ok: true, positional, manifestPath, fromEsm };
 }
 
 /**
@@ -939,7 +1289,7 @@ function runSdkCli(argv = process.argv.slice(2), options = {}) {
   }
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h') {
-    return { ok: true, usage: 'ag-addon <init|check|dev|build|pack> [--manifest <path>] [dir] [pluginId]' };
+    return { ok: true, usage: 'ag-addon <init|check|dev|build|pack> [--manifest <path>] [--from-esm <esmDir>] [dir] [pluginId]' };
   }
   const parsedArgs = parseSdkCliArgs(rest, cmd);
   if (!parsedArgs.ok) {
@@ -950,7 +1300,10 @@ function runSdkCli(argv = process.argv.slice(2), options = {}) {
   if (typeof arg1 === 'string' && arg1.startsWith('-')) {
     return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, errors: [`Unsafe option-like directory argument: ${arg1}`] };
   }
-  const cmdOpts = parsedArgs.manifestPath ? { manifest: parsedArgs.manifestPath } : {};
+  const cmdOpts = {
+    ...(parsedArgs.manifestPath ? { manifest: parsedArgs.manifestPath } : {}),
+    ...(parsedArgs.fromEsm ? { fromEsm: parsedArgs.fromEsm } : {}),
+  };
   if (cmd === SDK_COMMAND.INIT) return cmdInit(arg1 || '.', arg2 || 'my-addon');
   if (cmd === SDK_COMMAND.CHECK) return cmdCheck(arg1 || '.', cmdOpts);
   if (cmd === SDK_COMMAND.DEV) return { ...cmdCheck(arg1 || '.', cmdOpts), command: SDK_COMMAND.DEV, watchReady: true };

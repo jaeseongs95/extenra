@@ -8,11 +8,11 @@
 [![Latest Release](https://img.shields.io/github/v/release/jaeseongs95/extenra)](https://github.com/jaeseongs95/extenra/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Extenra를 사용하면 하나의 `AddonManifest.v3` 플러그인을 데스크톱의 콘텐츠 주소 기반 스테이징 런타임과 PC·모바일 브라우저의 격리된 유저스크립트/MV3 확장에서 동시에 안전하게 실행할 수 있으며, 호스트 앱 자동 업데이트 이후에도 안정적으로 복구됩니다.
+Extenra를 사용하면 하나의 모듈형 `AddonManifest.v4` 플러그인을 데스크톱의 콘텐츠 주소 기반 스테이징 런타임과 PC·모바일 브라우저의 격리된 유저스크립트/MV3 확장에서 동시에 안전하게 실행할 수 있으며, 호스트 앱 자동 업데이트 이후에도 안정적으로 복구됩니다.
 
 ```mermaid
 flowchart LR
-  Plugin["AddonManifest.v3 플러그인"] --> Desktop["데스크톱 스테이징 런타임 (World 998)"]
+  Plugin["AddonManifest.v4 모듈형 플러그인"] --> Desktop["데스크톱 스테이징 런타임 (World 998)"]
   Plugin --> Remote["원격 웹 호스트 (Userscript / MV3)"]
   Desktop --> Kernel["공유 렌더러 커널 & AddonContextV3"]
   Remote --> Kernel
@@ -22,11 +22,11 @@ flowchart LR
 ## 주요 기능
 
 - **업데이트 생존 데스크톱 런타임**: 무의존성 런타임을 콘텐츠 주소 기반 `runtime/<buildSha8>/` 경로에 스테이징하고 경량 로더 심(`< 4 KB`), 정확 크기 ASAR 패치, `--reconcile` 자동 복구를 제공합니다.
-- **크로스 디바이스 원격 웹 호스트**: 공개 HTTPS `@require` 모듈형 유저스크립트, 단일 파일 유저스크립트, LAN QR 전송(`--serve-remote`), 격리된 MV3 확장(`world: "ISOLATED"`)을 지원하며, 슬롯 기반 closed Shadow DOM 다중 샌드박스 드로어 공존을 제공합니다.
-- **API-First 3계층 UI (`AddonManifest.v3`)**: 선언적 상태바·패널·툴바 슬롯(Tier 1), 호스트 렌더링 선언적 모달·설정 폼(Tier 2), 보호된 Shadow DOM 표면(Tier 3)을 단일 `AddonManifest.v3` 계약으로 제공합니다.
-- **심층 방어 신뢰 경계**: 명시적 `trusted` / `restricted` 등급, 기본 거부(default-deny) SHA-256 신뢰 피닝, 격리된 렌더러 월드(`World 998`), closed Shadow DOM 격리, 이중 키 SSRF 방어 `net.fetch`를 결합합니다.
+- **크로스 디바이스 원격 웹 호스트**: 모듈형 애드온을 공개 HTTPS `@require` 유저스크립트, 단일 파일 유저스크립트, LAN QR 전송(`--serve-remote`), 격리된 MV3 확장(`world: "ISOLATED"`)으로 배포하며, 슬롯 기반 closed Shadow DOM 다중 샌드박스 드로어 공존을 제공합니다.
+- **API-First 3계층 UI (`AddonManifest.v4` + `AddonContextV3`)**: 렌더러 플러그인을 검증된 다중 파일 CommonJS/JSON 디렉터리(`entry.rendererBundle`)와 결정적 `rendererBundleSha256` 머클 무결성으로 구성하고, 선언적 상태바·패널·툴바 슬롯(Tier 1), 호스트 렌더링 선언적 모달·설정 폼(Tier 2), 보호된 Shadow DOM 표면(Tier 3)을 제공합니다.
+- **심층 방어 신뢰 경계**: 명시적 `trusted` / `restricted` 등급, 기본 거부(default-deny) `rendererBundleSha256` 신뢰 피닝, 격리된 렌더러 월드(`World 998`), closed Shadow DOM 격리, 이중 키 SSRF 방어 `net.fetch`를 결합합니다.
 - **선택적 원격 호스트 브리지**: 256비트 CSPRNG Bearer 토큰과 셀프 호스팅 HTTPS 종단을 통해 원격 웹 클라이언트를 로컬 데스크톱 네이티브 호스트와 안전하게 페어링하여 `settingsBridge`, `configBridge`, 승인된 루프백 호출을 연동합니다.
-- **공식 플러그인 SDK (`@extenra/sdk`)**: `ag-addon`(`extenra-addon`) CLI(`init`, `check`, `pack`, `dev`)와 Electron 없이 실행되는 단위 테스트 하네스를 제공합니다.
+- **공식 플러그인 SDK (`@extenra/sdk`)**: `ag-addon`(`extenra-addon`) CLI(`init`, `check`, `build`, `pack`, `dev`), 무의존성 `--from-esm` 정적 ESM→CJS 변환기, 교차 모듈 정적 안전성 분석기, Electron 없이 실행되는 `mountPluginDir()` 단위 테스트 하네스를 제공합니다.
 
 ## 사전 요구사항
 
@@ -59,7 +59,7 @@ node ./bin/addon-host.js --doctor
 {
   "ok": true,
   "healthy": true,
-  "installedBuildSha8": "3f3f7ec5"
+  "installedBuildSha8": "540b7657"
 }
 ```
 
@@ -75,7 +75,7 @@ node ./bin/addon-host.js --install
 node ./bin/addon-host.js --upgrade
 ```
 
-### 3. 첫 `AddonManifest.v3` 플러그인 생성 및 검증
+### 3. 첫 `AddonManifest.v4` 플러그인 생성 및 검증
 
 ```bash
 node ./packages/sdk/bin/ag-addon.js init ./my-first-addon my-first-addon
@@ -96,7 +96,7 @@ Extenra는 호스트 상태, 신뢰 승인 목록, 스테이징 런타임을 호
 | --- | --- |
 | 호스트 CLI 플래그 (`--install`, `--upgrade`, `--reconcile`, `--doctor`, `trust ...`, `--build-remote`) | [CLI 및 설정 레퍼런스](docs/cli-reference.ko.md) |
 | 호스트 데이터 파일 (`trust-policy.json`, `remote-bridge.json`, `addon-host-loader.js`) | [CLI 및 설정 레퍼런스](docs/cli-reference.ko.md#호스트-데이터-파일) |
-| 플러그인 매니페스트 스키마(`AddonManifest.v3`) 및 `AddonContextV3` API | [AddonManifest.v3 API 레퍼런스](docs/API_V3.ko.md) |
+| 플러그인 매니페스트 스키마(`AddonManifest.v4`) 및 `AddonContextV3` API | [AddonManifest.v4 및 API V3 레퍼런스](docs/API_V3.ko.md) |
 | 원격 웹 유저스크립트 및 Remote Host Bridge 구성 | [원격 웹 배포 가이드](docs/REMOTE_WEB.ko.md) |
 
 ## 보안 모델
@@ -115,12 +115,13 @@ Extenra는 일반 UI 확장과 특권 호스트 기능 사이의 경계를 엄�
 
 | 문서 | 분류 | 설명 |
 | --- | --- | --- |
-| [시작하기](docs/getting-started.ko.md) | 튜토리얼 | 호스트 진단부터 첫 v3 플러그인 스캐폴딩까지 단계별 실습 |
+| [시작하기](docs/getting-started.ko.md) | 튜토리얼 | 호스트 진단부터 첫 모듈형 v4 플러그인 스캐폴딩까지 단계별 실습 |
 | [설치 및 운영 가이드](docs/installation-and-operations.ko.md) | 하우투 | 설치, 업그레이드, 업데이트 복구, 신뢰 관리, 브리지 페어링 및 롤백 |
 | [원격 웹 배포 가이드](docs/REMOTE_WEB.ko.md) | 하우투 | 공개 HTTPS `@require` 유저스크립트, MV3 확장, LAN QR 전송 및 원격 호스트 브리지 |
 | [CLI 및 설정 레퍼런스](docs/cli-reference.ko.md) | 레퍼런스 | 공식 플래그, 파일 경로, SDK CLI 명령 및 오류 코드 |
-| [AddonManifest.v3 API 레퍼런스](docs/API_V3.ko.md) | 레퍼런스 | 3계층 UI API, 역량 제한 네임스페이스 및 `@extenra/sdk` 테스트 하네스 |
+| [AddonManifest.v4 및 API V3 레퍼런스](docs/API_V3.ko.md) | 레퍼런스 | 모듈형 번들 계약, 3계층 UI API, 역량 제한 네임스페이스 및 `@extenra/sdk` 테스트 하네스 |
 | [아키텍처 개요](docs/ARCHITECTURE.ko.md) | 설명 | 헥사고날 포트·어댑터 구조, 스테이징 런타임 및 설계 트레이드오프 |
+| [ADR-0002: 다중 파일 모듈형 렌더러 애드온](docs/architecture/decisions/0002-multi-file-modular-renderer-addons.ko.md) | 결정 기록 | `v6.0.0` `AddonManifest.v4` 다중 파일 렌더러 번들 아키텍처 결정 기록 |
 | [보안 모델 및 신뢰 경계](docs/security-model.ko.md) | 설명 | 격리 계층, 신뢰 피닝, 네트워크 송신 통제 및 안전 배포 지침 |
 | [보안 정책](SECURITY.ko.md) | 정책 | 지원 버전 및 비공개 취약점 제보 절차 |
 | [릴리즈 노트 아카이브](docs/releases/README.ko.md) | 레퍼런스 | `docs/releases/`에 정리된 버전별 이중언어 릴리즈 변경 이력 |

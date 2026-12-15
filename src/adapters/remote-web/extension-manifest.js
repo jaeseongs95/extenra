@@ -184,7 +184,7 @@ function buildMv3ExtensionManifest({
     name,
     version: mv3Version,
     version_name: versionName,
-    description: `Self-contained AddonManifest.v3 renderer addon host for ${rawDisplayName}`,
+    description: `Self-contained AddonManifest.v4 renderer addon host for ${rawDisplayName}`,
     permissions: ['storage'],
     content_scripts: [
       {

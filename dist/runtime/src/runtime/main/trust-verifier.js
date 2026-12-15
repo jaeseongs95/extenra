@@ -3,7 +3,7 @@
 /**
  * Zero-TOCTOU TrustVerifier & Memory-Backed Isolated CJS Loader.
  *
- * - Single-Buffer Read-Then-Execute for `rendererScript`: reads disk ONCE, computes SHA-256,
+ * - Single-Snapshot Read-Then-Execute for `rendererBundle`: reads disk ONCE, computes SHA-256,
  *   evaluates Default-Deny `trust-policy.json`, and returns that EXACT buffer string.
  * - Memory-Backed CJS Loader for `mainHookScript`:
  *   1) Resolves `pluginRoot` via `fs.realpathSync` and reads all `.js`/`.cjs`/`.json` files
@@ -28,6 +28,13 @@ const { evaluateTrustDecision, SHA256_HEX_RE } = require('../../core/trust-polic
 const { TRUST_LEVELS, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS, freezeEnum } = require('../../core/domain-enums');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { parseSafeJson } = require('../shared/safe-json');
+const {
+  computeRendererBundleSha256,
+  extractSnapshotErrorReason: extractRawSnapshotErrorCode,
+  snapshotRendererBundleInMemory,
+  snapshotRendererBundleInMemoryAsync,
+  computeBundleStatVector,
+} = require('../shared/renderer-bundle-snapshot');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
@@ -77,10 +84,10 @@ function toPosixPath(rel) {
 function parseTrustPolicyReadRes(readRes) {
   if (!readRes.ok) {
     if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
-      return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
+      return { ok: true, policy: { schemaVersion: 2, approved: {} }, missing: true };
     }
     if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_TOO_LARGE', policy: { schemaVersion: 1, approved: {} } };
+      return { ok: false, reason: 'ERR_TRUST_POLICY_TOO_LARGE', policy: { schemaVersion: 2, approved: {} } };
     }
     if (
       readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
@@ -88,21 +95,27 @@ function parseTrustPolicyReadRes(readRes) {
       readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
       readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
     ) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE', policy: { schemaVersion: 1, approved: {} } };
+      return { ok: false, reason: 'ERR_TRUST_POLICY_SYMLINK_OR_NON_FILE', policy: { schemaVersion: 2, approved: {} } };
     }
     return {
       ok: false,
       reason: 'ERR_TRUST_POLICY_READ_FAILED',
       error: 'ERR_TRUST_POLICY_READ_FAILED',
-      policy: { schemaVersion: 1, approved: {} },
+      policy: { schemaVersion: 2, approved: {} },
     };
   }
   const parsed = parseSafeJson(readRes.text);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, reason: 'ERR_TRUST_POLICY_CORRUPTED', policy: { schemaVersion: 1, approved: {} } };
+    return { ok: false, reason: 'ERR_TRUST_POLICY_CORRUPTED', policy: { schemaVersion: 2, approved: {} } };
   }
   const approved = parsed.approved && typeof parsed.approved === 'object' && !Array.isArray(parsed.approved) ? parsed.approved : {};
-  return { ok: true, policy: { schemaVersion: 1, approved }, missing: false };
+  return { ok: true, policy: { schemaVersion: 2, approved }, missing: false };
+}
+
+const TRUST_POLICY_SCHEMA_VERSION = 2;
+
+function createEmptyTrustPolicy() {
+  return { schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} };
 }
 
 /**
@@ -113,14 +126,14 @@ function parseTrustPolicyReadRes(readRes) {
  */
 function loadTrustPolicyFile(trustPolicyPath) {
   if (!trustPolicyPath || typeof trustPolicyPath !== 'string') {
-    return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
+    return { ok: true, policy: createEmptyTrustPolicy(), missing: true };
   }
   if (isUnsafePlatformPath(trustPolicyPath)) {
     return {
       ok: false,
       reason: 'ERR_TRUST_POLICY_READ_FAILED',
       error: 'ERR_UNSAFE_PLATFORM_PATH',
-      policy: { schemaVersion: 1, approved: {} },
+      policy: createEmptyTrustPolicy(),
     };
   }
   try {
@@ -134,7 +147,7 @@ function loadTrustPolicyFile(trustPolicyPath) {
       ok: false,
       reason: 'ERR_TRUST_POLICY_READ_FAILED',
       error: 'ERR_TRUST_POLICY_READ_FAILED',
-      policy: { schemaVersion: 1, approved: {} },
+      policy: createEmptyTrustPolicy(),
     };
   }
 }
@@ -147,14 +160,14 @@ function loadTrustPolicyFile(trustPolicyPath) {
  */
 async function loadTrustPolicyFileAsync(trustPolicyPath) {
   if (!trustPolicyPath || typeof trustPolicyPath !== 'string') {
-    return { ok: true, policy: { schemaVersion: 1, approved: {} }, missing: true };
+    return { ok: true, policy: createEmptyTrustPolicy(), missing: true };
   }
   if (isUnsafePlatformPath(trustPolicyPath)) {
     return {
       ok: false,
       reason: 'ERR_TRUST_POLICY_READ_FAILED',
       error: 'ERR_UNSAFE_PLATFORM_PATH',
-      policy: { schemaVersion: 1, approved: {} },
+      policy: createEmptyTrustPolicy(),
     };
   }
   try {
@@ -168,7 +181,7 @@ async function loadTrustPolicyFileAsync(trustPolicyPath) {
       ok: false,
       reason: 'ERR_TRUST_POLICY_READ_FAILED',
       error: 'ERR_TRUST_POLICY_READ_FAILED',
-      policy: { schemaVersion: 1, approved: {} },
+      policy: createEmptyTrustPolicy(),
     };
   }
 }
@@ -423,98 +436,110 @@ function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
   return loadKey(entryRelPosix);
 }
 
-function evaluateVerifiedRendererReadResult(readRes, manifest, policy, strictTrustPolicy, { enoentReason, tooLargeReason }) {
-  if (!readRes.ok || !readRes.buffer) {
-    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
-      return enoentReason === 'ERR_RENDERER_SCRIPT_READ_FAILED'
-        ? { ok: false, reason: 'ERR_RENDERER_SCRIPT_READ_FAILED', error: BOUNDED_READ_FAILURE_KINDS.ENOENT }
-        : { ok: false, reason: enoentReason };
-    }
-    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
-      return { ok: false, reason: tooLargeReason };
-    }
-    if (
-      readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
-      readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
-      readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
-      readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH
-    ) {
-      return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
-    }
-    const readErr = readRes.err;
+function extractSnapshotErrorReason(err) {
+  const codeCand = extractRawSnapshotErrorCode(err, 'ERR_BUNDLE_SNAPSHOT_FAILED');
+  return isStrictDiagnosticCode(codeCand) ? codeCand : 'ERR_BUNDLE_SNAPSHOT_FAILED';
+}
+
+function finalizeVerifiedRendererBundle(snapshot, manifest, policy, strictTrustPolicy) {
+  const expectedManifestSha =
+    manifest && manifest.integrity && typeof manifest.integrity.rendererBundleSha256 === 'string'
+      ? manifest.integrity.rendererBundleSha256
+      : null;
+  if (expectedManifestSha && expectedManifestSha !== snapshot.bundleSha256) {
     return {
       ok: false,
-      reason: 'ERR_RENDERER_SCRIPT_READ_FAILED',
-      error: readErr && readErr.message ? readErr.message : String(readRes.kind || BOUNDED_READ_FAILURE_KINDS.READ_FAILED),
+      reason: 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH',
+      expectedSha256: expectedManifestSha,
+      actualSha256: snapshot.bundleSha256,
     };
   }
-  const buf = readRes.buffer;
-  const rendererSha256 = sha256Hex(buf);
-  if (manifest.integrity && manifest.integrity.rendererSha256 && manifest.integrity.rendererSha256 !== rendererSha256) {
-    return {
-      ok: false,
-      reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH',
-      expectedSha256: manifest.integrity.rendererSha256,
-      actualSha256: rendererSha256,
-    };
-  }
-  const decision = evaluateTrustDecision(manifest, { rendererSha256 }, policy, {
-    strictTrustPolicy,
-    checkTarget: CAPABILITIES.RENDERER,
-  });
+
+  const decision = evaluateTrustDecision(
+    manifest,
+    { rendererBundleSha256: snapshot.bundleSha256 },
+    policy,
+    { strictTrustPolicy, checkTarget: CAPABILITIES.RENDERER }
+  );
   if (!decision.ok) {
-    return { ok: false, reason: decision.reason, sha256: rendererSha256, decision };
+    return {
+      ok: false,
+      reason: decision.reason,
+      bundleSha256: snapshot.bundleSha256,
+      decision,
+    };
   }
+
   return {
     ok: true,
-    source: buf.toString('utf8'),
-    sha256: rendererSha256,
+    snapshot,
+    bundleSha256: snapshot.bundleSha256,
+    entryKey: snapshot.entryKey,
+    fileCount: snapshot.fileCount,
+    totalBytes: snapshot.totalBytes,
     effectiveTrustLevel: decision.effectiveTrustLevel,
     pinned: decision.pinned,
   };
 }
 
 /**
- * Reads a renderer script in a single file descriptor pass and verifies its SHA-256 against manifest/trust policy.
+ * Reads a modular CJS renderer bundle ONCE into memory, verifies manifest integrity and host
+ * trust-policy SHA-256 pinning, and returns the verified snapshot for zero-TOCTOU execution.
  *
- * @param {string} scriptPath
+ * @param {string} pluginRootDir
  * @param {Record<string, unknown>} manifest
  * @param {Record<string, unknown> | null} policy
  * @param {{ strictTrustPolicy?: boolean }} [options]
- * @returns {{ ok: boolean, source?: string, sha256?: string, effectiveTrustLevel?: string, pinned?: boolean, reason?: string, error?: string, expectedSha256?: string, actualSha256?: string, decision?: Record<string, unknown> }}
+ * @returns {Record<string, unknown>}
  */
-function readVerifiedRendererScript(scriptPath, manifest, policy, { strictTrustPolicy = true } = {}) {
-  if (!scriptPath || typeof scriptPath !== 'string' || isUnsafePlatformPath(scriptPath)) {
-    return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
+function readVerifiedRendererBundle(pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
+  const entry = manifest && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : null;
+  const bundleSpec = entry && entry.rendererBundle && typeof entry.rendererBundle === 'object' ? entry.rendererBundle : null;
+  if (!bundleSpec) {
+    return { ok: false, reason: 'ERR_MISSING_RENDERER_ENTRY' };
   }
-  const readRes = readFileBoundedNoFollowSync(scriptPath, { maxBytes: MAX_BUNDLE_TOTAL_BYTES });
-  return evaluateVerifiedRendererReadResult(readRes, manifest, policy, strictTrustPolicy, {
-    enoentReason: 'ERR_RENDERER_SCRIPT_READ_FAILED',
-    tooLargeReason: 'ERR_RENDERER_SCRIPT_SIZE_LIMIT_EXCEEDED',
-  });
+
+  let snapshot;
+  try {
+    snapshot = snapshotRendererBundleInMemory(pluginRootDir, bundleSpec, {
+      mainHookScript: entry.mainHookScript || null,
+    });
+  } catch (err) {
+    const reason = extractSnapshotErrorReason(err);
+    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
+  }
+
+  return finalizeVerifiedRendererBundle(snapshot, manifest, policy, strictTrustPolicy);
 }
 
 /**
- * Asynchronously reads a renderer script once, hashes its exact bytes, and evaluates trust policy pinning.
+ * Asynchronously reads a modular CJS renderer bundle ONCE into memory via `node:fs/promises`,
+ * verifies manifest integrity and host trust-policy SHA-256 pinning, and returns the verified snapshot.
  *
- * @param {string} rendererPath
+ * @param {string} pluginRootDir
  * @param {Record<string, unknown>} manifest
  * @param {Record<string, unknown> | null} policy
  * @param {{ strictTrustPolicy?: boolean }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function readVerifiedRendererScriptAsync(rendererPath, manifest, policy, { strictTrustPolicy = true } = {}) {
-  if (!rendererPath || typeof rendererPath !== 'string') {
-    return { ok: false, reason: 'ERR_RENDERER_SCRIPT_MISSING' };
+async function readVerifiedRendererBundleAsync(pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
+  const entry = manifest && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : null;
+  const bundleSpec = entry && entry.rendererBundle && typeof entry.rendererBundle === 'object' ? entry.rendererBundle : null;
+  if (!bundleSpec) {
+    return { ok: false, reason: 'ERR_MISSING_RENDERER_ENTRY' };
   }
-  if (isUnsafePlatformPath(rendererPath)) {
-    return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FILE' };
+
+  let snapshot;
+  try {
+    snapshot = await snapshotRendererBundleInMemoryAsync(pluginRootDir, bundleSpec, {
+      mainHookScript: entry.mainHookScript || null,
+    });
+  } catch (err) {
+    const reason = extractSnapshotErrorReason(err);
+    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
   }
-  const readRes = await readFileBoundedNoFollowAsync(rendererPath, { maxBytes: MAX_BUNDLE_TOTAL_BYTES });
-  return evaluateVerifiedRendererReadResult(readRes, manifest, policy, strictTrustPolicy, {
-    enoentReason: 'ERR_RENDERER_SCRIPT_MISSING',
-    tooLargeReason: 'ERR_RENDERER_SCRIPT_TOO_LARGE',
-  });
+
+  return finalizeVerifiedRendererBundle(snapshot, manifest, policy, strictTrustPolicy);
 }
 
 /**
@@ -563,8 +588,7 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
   try {
     snapshot = snapshotPluginBundleInMemory(pluginRootDir);
   } catch (err) {
-    const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
-    const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_BUNDLE_SNAPSHOT_FAILED';
+    const reason = extractSnapshotErrorReason(err);
     return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
   }
 
@@ -649,14 +673,19 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
 }
 
 module.exports = {
+  TRUST_POLICY_SCHEMA_VERSION,
   SAFE_MAIN_HOOK_BUILTINS,
   sha256Hex,
   loadTrustPolicyFile,
   loadTrustPolicyFileAsync,
   snapshotPluginBundleInMemory,
   snapshotPluginBundleInMemoryAsync,
+  computeRendererBundleSha256,
+  snapshotRendererBundleInMemory,
+  snapshotRendererBundleInMemoryAsync,
+  computeBundleStatVector,
   executeInMemoryMainHookBundle,
-  readVerifiedRendererScript,
-  readVerifiedRendererScriptAsync,
+  readVerifiedRendererBundle,
+  readVerifiedRendererBundleAsync,
   loadVerifiedMainHookModule,
 };

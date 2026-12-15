@@ -244,7 +244,7 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
 
     // Reject planted legacy sentinel symlinks, hardlinks (nlink > 1), or non-regular entries.
     const sentinelPath = `${lockPath}.target`;
-    const sentinelStat = lstatSafeNoFollow(sentinelPath);
+    const sentinelStat = lstatSafeNoFollow(sentinelPath, fs, { bigint: true });
     if (
       sentinelStat &&
       (sentinelStat.isSymbolicLink() ||
@@ -258,7 +258,7 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
       };
     }
 
-    const st = lstatSafeNoFollow(lockPath);
+    const st = lstatSafeNoFollow(lockPath, fs, { bigint: true });
     if (st) {
       if (st.isSymbolicLink()) {
         return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Symlink lockPath forbidden' };
@@ -267,7 +267,7 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
         if (statNlinkExceedsOne(st)) {
           return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Hardlink lockPath forbidden' };
         }
-        if (Date.now() - st.mtimeMs <= effectiveStaleMs) {
+        if (Date.now() - Number(st.mtimeMs) <= effectiveStaleMs) {
           return { ok: false, code: LOCK_ERROR_CODES.LOCK_BUSY, error: 'Active legacy file lock present' };
         }
         try {

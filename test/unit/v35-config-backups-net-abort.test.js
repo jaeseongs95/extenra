@@ -241,19 +241,19 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
     const addonsDir = path.join(tmpDir, 'addons.d');
     const pluginsDir = path.join(tmpDir, 'plugins');
     fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(path.join(pluginsDir, 'ipc-p1'), { recursive: true });
+    fs.mkdirSync(path.join(pluginsDir, 'ipc-p1', 'src'), { recursive: true });
     fs.writeFileSync(cfgPath, '{"a":1}', 'utf8');
-    fs.writeFileSync(path.join(pluginsDir, 'ipc-p1', 'index.js'), 'module.exports = () => {};', 'utf8');
+    fs.writeFileSync(path.join(pluginsDir, 'ipc-p1', 'src', 'index.js'), 'module.exports = () => {};', 'utf8');
     fs.writeFileSync(
       path.join(addonsDir, 'ipc-p1.json'),
       JSON.stringify({
-        schemaVersion: 3,
+        schemaVersion: 4,
         pluginId: 'ipc-p1',
         displayName: 'IPC P1',
         version: '1.0.0',
         trustLevel: 'trusted',
         capabilities: ['renderer'],
-        entry: { rendererScript: 'index.js' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
         permissions: { configBridge: { scopes: [{ scopeId: 'demo:cfg', access: 'rw' }] } },
       }),
       'utf8'
@@ -341,7 +341,9 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
     };
     ctrl.attachWebContents(fakeWc);
     for (const fn of wcListeners.get('dom-ready') || []) fn();
-    await new Promise((r) => setTimeout(r, 40));
+    for (let i = 0; i < 1000 && !(capturedNonce && ctrl.getAddonLifecycleStates()['ipc-p1'] === 'ACTIVE'); i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
 
     // Verify & claim frame
     const verifyEv = { sender: fakeWc, senderFrame: fakeWc.mainFrame, returnValue: null };
@@ -451,7 +453,9 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
     };
     minCtrl.attachWebContents(minWc);
     for (const fn of minWcListeners.get('dom-ready') || []) fn();
-    await new Promise((r) => setTimeout(r, 30));
+    for (let i = 0; i < 1000 && !(minNonce && minCtrl.getAddonLifecycleStates()['ipc-p1'] === 'ACTIVE'); i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
     minSync.get(IPC_CHANNELS.VERIFY_FRAME)({ sender: minWc, senderFrame: minWc.mainFrame, returnValue: null });
     const minClaimEv = { sender: minWc, senderFrame: minWc.mainFrame, returnValue: null };
     minSync.get(IPC_CHANNELS.CLAIM_NONCE)(minClaimEv, minNonce);
@@ -520,7 +524,10 @@ test('TC-V35-REMOTE-01: remote-bridge-server, remote-host-transport, and remote-
   const tmpDir = makeTempDir('extenra-v35-rem-');
   const cfgPath = path.join(tmpDir, 'cfg.json');
   const backupDir = path.join(tmpDir, 'backups');
-  const rendererFile = path.join(tmpDir, 'rem.js');
+  const pluginDir = path.join(tmpDir, 'rem-p1');
+  const bundleRoot = path.join(pluginDir, 'src');
+  fs.mkdirSync(bundleRoot, { recursive: true });
+  const rendererFile = path.join(bundleRoot, 'index.js');
   fs.writeFileSync(cfgPath, '{"v":1}', 'utf8');
   fs.writeFileSync(rendererFile, 'module.exports = () => {};', 'utf8');
 
@@ -529,30 +536,36 @@ test('TC-V35-REMOTE-01: remote-bridge-server, remote-host-transport, and remote-
       'demo:cfg': { kind: 'file', access: 'rw', path: cfgPath, backupDir, maxBackups: 5 },
     },
   });
+  const bundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
   const pluginEntry = {
     pluginId: 'rem-p1',
     manifest: {
-      schemaVersion: 3,
+      schemaVersion: 4,
       pluginId: 'rem-p1',
       displayName: 'Rem',
       version: '1.0.0',
       trustLevel: 'trusted',
       capabilities: ['renderer'],
+      entry: { rendererBundle: bundleSpec },
       configBridge: { scopes: [{ scopeId: 'demo:cfg', access: 'rw' }] },
       permissions: { configBridge: { scopes: [{ scopeId: 'demo:cfg', access: 'rw' }] } },
     },
-    resolvedEntries: { rendererScript: rendererFile },
+    resolvedEntries: { pluginRootDir: pluginDir, rendererBundleRoot: bundleRoot, rendererBundleEntryFile: rendererFile },
   };
-  const sha = require('node:crypto').createHash('sha256').update(fs.readFileSync(rendererFile)).digest('hex');
+  const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+  const sha = snapshotRendererBundleInMemory(pluginDir, bundleSpec).bundleSha256;
 
   const server = createRemoteBridgeServer({
     configPath: path.join(tmpDir, 'remote-bridge.json'),
-    hostVersion: '3.5.0',
+    hostVersion: '6.0.0',
     buildSha8: 't1',
     allowedOrigins: ['https://remote.example.com'],
     configBridge,
     planCurrentAddons: () => ({ active: [pluginEntry], disabled: [], rejected: [] }),
-    readCurrentPolicy: () => ({ schemaVersion: 1, approved: { 'rem-p1': { version: '1.0.0', rendererSha256: sha, mainHookBundleSha256: null } } }),
+    readCurrentPolicy: () => ({
+      schemaVersion: 2,
+      approved: { 'rem-p1': { version: '1.0.0', rendererMode: 'bundle', rendererBundleSha256: sha, mainHookBundleSha256: null } },
+    }),
   });
   const started = await server.configure({ enabled: true, port: 0, bindHost: '127.0.0.1' });
   assert.equal(started.ok, true);

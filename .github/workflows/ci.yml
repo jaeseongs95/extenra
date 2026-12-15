@@ -31,11 +31,30 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
+      - name: Configure npm Nexus mirror
+        shell: bash
+        env:
+          NEXUS_MIRROR_URL: ${{ secrets.NEXUS_MIRROR_URL }}
+          NEXUS_NPM_TOKEN: ${{ secrets.NEXUS_NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NEXUS_MIRROR_URL:-}" ] || [ -z "${NEXUS_NPM_TOKEN:-}" ]; then
+            echo "Nexus npm mirror secrets not configured; using default npm registry."
+            exit 0
+          fi
+          base="${NEXUS_MIRROR_URL%/}"
+          host="${base#https://}"
+          host="${host#http://}"
+          umask 077
+          printf 'registry=%s/repository/npm-group/\n//%s/repository/npm-group/:_authToken=${NEXUS_NPM_TOKEN}\n' "$base" "$host" > "$HOME/.npmrc"
+
       - name: Install dependencies
+        env:
+          NEXUS_NPM_TOKEN: ${{ secrets.NEXUS_NPM_TOKEN }}
         run: npm ci
 
       - name: Audit production dependencies
-        run: npm audit --omit=dev --audit-level=moderate
+        run: npm audit --omit=dev --audit-level=moderate --registry=https://registry.npmjs.org
 
       - name: Pre-download Electron binary (prevents parallel test worker ETXTBSY/EBUSY race)
         run: node -e "require('electron')"
@@ -52,10 +71,10 @@ jobs:
           node "$TMP_PACK_DIR/package/bin/ag-addon.js" check "$TMP_PACK_DIR/demo"
           node "$TMP_PACK_DIR/package/bin/ag-addon.js" pack "$TMP_PACK_DIR/demo"
 
-      - name: Run full v3 verification suite (Linux headless Electron via xvfb-run)
+      - name: Run full v6 verification suite (Linux headless Electron via xvfb-run)
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run test:all
 
-      - name: Run full v3 verification suite (Windows / macOS native Electron)
+      - name: Run full v6 verification suite (Windows / macOS native Electron)
         if: runner.os != 'Linux'
         run: npm run test:all

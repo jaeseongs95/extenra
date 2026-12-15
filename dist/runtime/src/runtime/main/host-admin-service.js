@@ -24,6 +24,8 @@ const {
   TRUST_LEVELS,
   HOST_SURFACES,
   CAPABILITIES,
+  RENDERER_ENTRY_MODES,
+  ADDON_DISABLE_REASONS,
   BOUNDED_READ_FAILURE_KINDS,
   CORE_ERROR_CODES,
   LIFECYCLE_STATES,
@@ -34,9 +36,14 @@ const {
 } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const {
-  readVerifiedRendererScript,
-  readVerifiedRendererScriptAsync,
-  sha256Hex,
+  snapshotRendererBundleInMemory,
+  snapshotRendererBundleInMemoryAsync,
+  extractSnapshotErrorReason,
+} = require('../shared/renderer-bundle-snapshot');
+const {
+  TRUST_POLICY_SCHEMA_VERSION,
+  readVerifiedRendererBundle,
+  readVerifiedRendererBundleAsync,
   loadTrustPolicyFile,
   loadTrustPolicyFileAsync,
   snapshotPluginBundleInMemory,
@@ -82,8 +89,12 @@ function hasOwnKey(obj, key) {
 function toSafeClosedCode(raw, fallbackCode) {
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
-    if (trimmed && isStrictDiagnosticCode(trimmed)) {
-      return trimmed;
+    if (trimmed) {
+      const colonIdx = trimmed.indexOf(':');
+      const codeCand = colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed;
+      if (isStrictDiagnosticCode(codeCand)) {
+        return codeCand;
+      }
     }
   }
   return fallbackCode;
@@ -928,19 +939,6 @@ function isRegularNonSymlinkEntry(targetPath, kind) {
   }
 }
 
-function resolveContainedChildFile(rootRealDir, relPosix) {
-  const candidate = resolveSafeChildPath(rootRealDir, relPosix);
-  if (!candidate || !isRegularNonSymlinkFile(candidate)) return null;
-  try {
-    const realTarget = fs.realpathSync(candidate);
-    const rel = path.relative(rootRealDir, realTarget);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
-    return realTarget;
-  } catch (_err) {
-    return null;
-  }
-}
-
 function inspectContainedPluginDir(pluginsRootDir, pluginId) {
   if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId) || isUnsafePlatformPath(pluginId)) {
     return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, dir: null };
@@ -994,19 +992,6 @@ async function isRegularNonSymlinkFileAsync(filePath) {
 
 async function isRegularNonSymlinkDirAsync(dirPath) {
   return isRegularNonSymlinkEntryAsync(dirPath, 'dir');
-}
-
-async function resolveContainedChildFileAsync(rootRealDir, relPosix) {
-  const candidate = resolveSafeChildPath(rootRealDir, relPosix);
-  if (!candidate || !(await isRegularNonSymlinkFileAsync(candidate))) return null;
-  try {
-    const realTarget = await fs.promises.realpath(candidate);
-    const rel = path.relative(rootRealDir, realTarget);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
-    return realTarget;
-  } catch (_err) {
-    return null;
-  }
 }
 
 async function inspectContainedPluginDirAsync(pluginsRootDir, pluginId) {
@@ -1066,7 +1051,8 @@ function parseRemoteBundleManifestPlan(remoteDistDir, manifestRead) {
       if (!a || typeof a !== 'object' || typeof a.pluginId !== 'string' || !a.pluginId) return null;
       packedAddonsById[a.pluginId] = {
         version: typeof a.version === 'string' && a.version ? a.version : null,
-        rendererSha256: typeof a.rendererSha256 === 'string' && a.rendererSha256 ? a.rendererSha256 : null,
+        rendererBundleSha256:
+          typeof a.rendererBundleSha256 === 'string' && a.rendererBundleSha256 ? a.rendererBundleSha256 : null,
       };
       return a.pluginId;
     })
@@ -1253,7 +1239,7 @@ function createHostAdminService({
   isEnabledInDesktopConfig = () => true,
   loadRawManifests = () => [],
   planDesktopAddons = () => ({ active: [], disabled: [], rejected: [] }),
-  readCurrentPolicy = () => ({ schemaVersion: 1, approved: {} }),
+  readCurrentPolicy = () => ({ schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} }),
   getLifecycleStates = () => ({}),
   onPolicyOrAddonsChanged = null,
   githubInstaller = null,
@@ -1311,18 +1297,35 @@ function createHostAdminService({
     ? profile.remoteSupportedCapabilities
     : [CAPABILITIES.RENDERER];
 
-  function verifyTrustedAddonPinning(rendererScript, activeManifest, policy, approvedEntry, hasMainHookEntry, liveMainHookBundleSha256) {
-    let trustApproved;
+  function finalizeTrustedAddonPinningResult({
+    verified,
+    hasRendererBundle,
+    approvedEntry,
+    hasMainHookEntry,
+    liveMainHookBundleSha256,
+  }) {
+    let trustApproved = false;
     let trustRejectReason = null;
-    let liveRendererSha256 = null;
-    if (rendererScript && isRegularNonSymlinkFile(rendererScript)) {
-      const verified = readVerifiedRendererScript(rendererScript, activeManifest, policy, { strictTrustPolicy });
-      trustApproved = verified.ok;
-      liveRendererSha256 = typeof verified.sha256 === 'string' ? verified.sha256 : null;
-      if (!verified.ok) trustRejectReason = verified.reason;
+    let liveRendererBundleSha256 = null;
+    let rendererBundleFileCount = null;
+    if (hasRendererBundle) {
+      if (!verified) {
+        trustApproved = false;
+        trustRejectReason = 'ERR_BUNDLE_ROOT_NOT_FOUND';
+      } else {
+        trustApproved = Boolean(verified.ok);
+        liveRendererBundleSha256 = typeof verified.bundleSha256 === 'string' ? verified.bundleSha256 : null;
+        rendererBundleFileCount = verified.snapshot ? verified.snapshot.fileCount : null;
+        if (!verified.ok) trustRejectReason = verified.reason || 'ERR_TRUST_POLICY_NOT_APPROVED';
+      }
+    } else if (!approvedEntry) {
+      trustApproved = false;
+      trustRejectReason = 'ERR_TRUST_POLICY_NOT_APPROVED';
+    } else if (approvedEntry.rendererBundleSha256 != null) {
+      trustApproved = false;
+      trustRejectReason = 'ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH';
     } else {
-      trustApproved = Boolean(approvedEntry);
-      if (!trustApproved) trustRejectReason = 'ERR_TRUST_POLICY_NOT_APPROVED';
+      trustApproved = true;
     }
     if (trustApproved && hasMainHookEntry) {
       if (!liveMainHookBundleSha256) {
@@ -1333,7 +1336,57 @@ function createHostAdminService({
         trustRejectReason = 'ERR_TRUST_MAIN_HOOK_SHA_MISMATCH';
       }
     }
-    return { trustApproved, trustRejectReason, liveRendererSha256 };
+    return { trustApproved, trustRejectReason, liveRendererBundleSha256, rendererBundleFileCount };
+  }
+
+  function verifyTrustedAddonPinning({
+    safePluginRoot,
+    activeManifest,
+    policy,
+    approvedEntry,
+    hasMainHookEntry,
+    liveMainHookBundleSha256,
+  }) {
+    const hasRendererBundle = Boolean(activeManifest.entry?.rendererBundle);
+    const verified =
+      hasRendererBundle && safePluginRoot
+        ? readVerifiedRendererBundle(safePluginRoot, activeManifest, policy, {
+            strictTrustPolicy,
+            mainHookScript: activeManifest.entry?.mainHookScript || null,
+          })
+        : null;
+    return finalizeTrustedAddonPinningResult({
+      verified,
+      hasRendererBundle,
+      approvedEntry,
+      hasMainHookEntry,
+      liveMainHookBundleSha256,
+    });
+  }
+
+  async function verifyTrustedAddonPinningAsync({
+    safePluginRoot,
+    activeManifest,
+    policy,
+    approvedEntry,
+    hasMainHookEntry,
+    liveMainHookBundleSha256,
+  }) {
+    const hasRendererBundle = Boolean(activeManifest.entry?.rendererBundle);
+    const verified =
+      hasRendererBundle && safePluginRoot
+        ? await readVerifiedRendererBundleAsync(safePluginRoot, activeManifest, policy, {
+            strictTrustPolicy,
+            mainHookScript: activeManifest.entry?.mainHookScript || null,
+          })
+        : null;
+    return finalizeTrustedAddonPinningResult({
+      verified,
+      hasRendererBundle,
+      approvedEntry,
+      hasMainHookEntry,
+      liveMainHookBundleSha256,
+    });
   }
 
   function snapshotLiveMainHookSha(hasMainHookEntry, safePluginRoot) {
@@ -1345,47 +1398,74 @@ function createHostAdminService({
     }
   }
 
-  function evaluateAddonTrustAndHashes(pluginId, activeManifest, trustLevel, policy, candidateAddon) {
+  function snapshotLiveRendererBundleMeta(safePluginRoot, activeManifest) {
+    const bundleSpec = activeManifest.entry?.rendererBundle;
+    if (!safePluginRoot || !bundleSpec) {
+      return { liveRendererBundleSha256: null, rendererBundleFileCount: null };
+    }
+    try {
+      const snap = snapshotRendererBundleInMemory(safePluginRoot, bundleSpec, {
+        mainHookScript: activeManifest.entry?.mainHookScript || null,
+      });
+      return { liveRendererBundleSha256: snap.bundleSha256, rendererBundleFileCount: snap.fileCount };
+    } catch (_snapErr) {
+      return { liveRendererBundleSha256: null, rendererBundleFileCount: null };
+    }
+  }
+
+  async function snapshotLiveRendererBundleMetaAsync(safePluginRoot, activeManifest) {
+    const bundleSpec = activeManifest.entry?.rendererBundle;
+    if (!safePluginRoot || !bundleSpec) {
+      return { liveRendererBundleSha256: null, rendererBundleFileCount: null };
+    }
+    try {
+      const snap = await snapshotRendererBundleInMemoryAsync(safePluginRoot, bundleSpec, {
+        mainHookScript: activeManifest.entry?.mainHookScript || null,
+      });
+      return { liveRendererBundleSha256: snap.bundleSha256, rendererBundleFileCount: snap.fileCount };
+    } catch (_snapErr) {
+      return { liveRendererBundleSha256: null, rendererBundleFileCount: null };
+    }
+  }
+
+  function evaluateAddonTrustAndHashes(pluginId, activeManifest, trustLevel, policy) {
     const approvedEntry = getOwnPlainObject(policy?.approved, pluginId);
     const hasMainHookEntry = Boolean(activeManifest.entry?.mainHookScript);
+    const rendererMode = activeManifest.entry?.rendererBundle ? RENDERER_ENTRY_MODES.BUNDLE : RENDERER_ENTRY_MODES.NONE;
     const pluginDirInfo = inspectContainedPluginDir(pluginsRootDir, pluginId);
     const safePluginRoot = pluginDirInfo.ok ? pluginDirInfo.dir : null;
     const liveMainHookBundleSha256 = snapshotLiveMainHookSha(hasMainHookEntry, safePluginRoot);
-    const fallbackRendererScript =
-      safePluginRoot && activeManifest.entry?.rendererScript
-        ? resolveContainedChildFile(safePluginRoot, String(activeManifest.entry.rendererScript).replace(/^\.\//, ''))
-        : null;
-    const rendererScript = candidateAddon?.resolvedEntries?.rendererScript || fallbackRendererScript;
 
     if (trustLevel === TRUST_LEVELS.TRUSTED) {
-      const trusted = verifyTrustedAddonPinning(
-        rendererScript,
+      const trusted = verifyTrustedAddonPinning({
+        safePluginRoot,
         activeManifest,
         policy,
         approvedEntry,
         hasMainHookEntry,
-        liveMainHookBundleSha256
-      );
-      return { approvedEntry, hasMainHookEntry, liveMainHookBundleSha256, ...trusted };
+        liveMainHookBundleSha256,
+      });
+      return { approvedEntry, hasMainHookEntry, rendererMode, liveMainHookBundleSha256, ...trusted };
     }
-    let liveRendererSha256 = null;
-    if (rendererScript && isRegularNonSymlinkFile(rendererScript)) {
-      const rendererRead = readFileBoundedNoFollowSync(rendererScript, { maxBytes: 8 * 1024 * 1024 });
-      liveRendererSha256 = rendererRead.ok && rendererRead.buffer ? sha256Hex(rendererRead.buffer) : null;
-    }
+    const { liveRendererBundleSha256, rendererBundleFileCount } = snapshotLiveRendererBundleMeta(
+      safePluginRoot,
+      activeManifest
+    );
     return {
       approvedEntry,
       hasMainHookEntry,
+      rendererMode,
       trustApproved: null,
       trustRejectReason: null,
-      liveRendererSha256,
+      liveRendererBundleSha256,
+      rendererBundleFileCount,
       liveMainHookBundleSha256,
     };
   }
 
   function deriveDesktopAddonStatus(desktopDisabled, desktopRejected, trustLevel, trustApproved, trustRejectReason, liveState, desktopActive) {
     if (desktopDisabled) {
-      return { desktopStatus: DESKTOP_ADDON_STATUSES.DISABLED, desktopReason: desktopDisabled.reason || 'DISABLED_IN_CONFIG' };
+      return { desktopStatus: DESKTOP_ADDON_STATUSES.DISABLED, desktopReason: desktopDisabled.reason || ADDON_DISABLE_REASONS.DISABLED_IN_CONFIG };
     }
     if (desktopRejected) {
       return { desktopStatus: DESKTOP_ADDON_STATUSES.REJECTED, desktopReason: desktopRejected.reason || 'ERR_REJECTED' };
@@ -1497,7 +1577,10 @@ function createHostAdminService({
     );
     const remoteEnabled = remoteEligible && isAddonEnabledInRemotePreferences(stateCtx.remotePrefs, base.pluginId);
     if (remoteEnabled) {
-      stateCtx.liveRemoteSnapshotById.set(base.pluginId, { version: base.version, rendererSha256: trustInfo.liveRendererSha256 });
+      stateCtx.liveRemoteSnapshotById.set(base.pluginId, {
+        version: base.version,
+        rendererBundleSha256: trustInfo.liveRendererBundleSha256,
+      });
     }
     const updateView = resolveAddonUpdateView(
       base.pluginId,
@@ -1511,11 +1594,13 @@ function createHostAdminService({
       displayName: base.displayName,
       version: base.version,
       loadOrder: base.loadOrder,
+      rendererMode: trustInfo.rendererMode,
       trustLevel: base.trustLevel,
       trustApproved: trustInfo.trustApproved,
       trustRejectReason: trustInfo.trustRejectReason,
-      liveRendererSha256: trustInfo.liveRendererSha256,
-      approvedRendererSha256: trustInfo.approvedEntry?.rendererSha256 || null,
+      liveRendererBundleSha256: trustInfo.liveRendererBundleSha256,
+      approvedRendererBundleSha256: trustInfo.approvedEntry?.rendererBundleSha256 || null,
+      rendererBundleFileCount: trustInfo.rendererBundleFileCount,
       liveMainHookBundleSha256: trustInfo.liveMainHookBundleSha256,
       approvedMainHookBundleSha256: trustInfo.approvedEntry?.mainHookBundleSha256 || null,
       approvedVersion: trustInfo.approvedEntry?.version || null,
@@ -1541,8 +1626,7 @@ function createHostAdminService({
       prefix.base.pluginId,
       prefix.base.activeManifest,
       prefix.base.trustLevel,
-      stateCtx.policy,
-      prefix.candidateAddon
+      stateCtx.policy
     );
     return assembleAddonStateItem(prefix, trustInfo, stateCtx);
   }
@@ -1555,7 +1639,11 @@ function createHostAdminService({
       const packed = getOwnPlainObject(packedMap, id);
       const live = liveRemoteSnapshotById.get(id);
       if (!packed || !live) continue;
-      const shaChanged = Boolean(packed.rendererSha256 && live.rendererSha256 && packed.rendererSha256 !== live.rendererSha256);
+      const shaChanged = Boolean(
+        packed.rendererBundleSha256 &&
+          live.rendererBundleSha256 &&
+          packed.rendererBundleSha256 !== live.rendererBundleSha256
+      );
       const versionChanged = Boolean(packed.version && live.version && packed.version !== live.version);
       if (shaChanged || versionChanged) stalePluginIds.push(id);
     }
@@ -1621,9 +1709,10 @@ function createHostAdminService({
     );
   }
 
-  async function evaluateAddonTrustAndHashesAsync(pluginId, activeManifest, trustLevel, policy, candidateAddon) {
+  async function evaluateAddonTrustAndHashesAsync(pluginId, activeManifest, trustLevel, policy) {
     const approvedEntry = getOwnPlainObject(policy?.approved, pluginId);
     const hasMainHookEntry = Boolean(activeManifest.entry?.mainHookScript);
+    const rendererMode = activeManifest.entry?.rendererBundle ? RENDERER_ENTRY_MODES.BUNDLE : RENDERER_ENTRY_MODES.NONE;
     const pluginDirInfo = await inspectContainedPluginDirAsync(pluginsRootDir, pluginId);
     const safePluginRoot = pluginDirInfo.ok ? pluginDirInfo.dir : null;
     let liveMainHookBundleSha256 = null;
@@ -1634,47 +1723,30 @@ function createHostAdminService({
         liveMainHookBundleSha256 = null;
       }
     }
-    const fallbackRendererScript =
-      safePluginRoot && activeManifest.entry?.rendererScript
-        ? await resolveContainedChildFileAsync(safePluginRoot, String(activeManifest.entry.rendererScript).replace(/^\.\//, ''))
-        : null;
-    const rendererScript = candidateAddon?.resolvedEntries?.rendererScript || fallbackRendererScript;
 
     if (trustLevel === TRUST_LEVELS.TRUSTED) {
-      let trustApproved;
-      let trustRejectReason = null;
-      let liveRendererSha256 = null;
-      if (rendererScript && (await isRegularNonSymlinkFileAsync(rendererScript))) {
-        const verified = await readVerifiedRendererScriptAsync(rendererScript, activeManifest, policy, { strictTrustPolicy });
-        trustApproved = verified.ok;
-        liveRendererSha256 = typeof verified.sha256 === 'string' ? verified.sha256 : null;
-        if (!verified.ok) trustRejectReason = verified.reason;
-      } else {
-        trustApproved = Boolean(approvedEntry);
-        if (!trustApproved) trustRejectReason = 'ERR_TRUST_POLICY_NOT_APPROVED';
-      }
-      if (trustApproved && hasMainHookEntry) {
-        if (!liveMainHookBundleSha256) {
-          trustApproved = false;
-          trustRejectReason = 'ERR_MAIN_HOOK_SNAPSHOT_FAILED';
-        } else if (!approvedEntry || approvedEntry.mainHookBundleSha256 !== liveMainHookBundleSha256) {
-          trustApproved = false;
-          trustRejectReason = 'ERR_TRUST_MAIN_HOOK_SHA_MISMATCH';
-        }
-      }
-      return { approvedEntry, hasMainHookEntry, liveMainHookBundleSha256, trustApproved, trustRejectReason, liveRendererSha256 };
+      const trusted = await verifyTrustedAddonPinningAsync({
+        safePluginRoot,
+        activeManifest,
+        policy,
+        approvedEntry,
+        hasMainHookEntry,
+        liveMainHookBundleSha256,
+      });
+      return { approvedEntry, hasMainHookEntry, rendererMode, liveMainHookBundleSha256, ...trusted };
     }
-    let liveRendererSha256 = null;
-    if (rendererScript && (await isRegularNonSymlinkFileAsync(rendererScript))) {
-      const rendererRead = await readFileBoundedNoFollowAsync(rendererScript, { maxBytes: 8 * 1024 * 1024 });
-      liveRendererSha256 = rendererRead.ok && rendererRead.buffer ? sha256Hex(rendererRead.buffer) : null;
-    }
+    const { liveRendererBundleSha256, rendererBundleFileCount } = await snapshotLiveRendererBundleMetaAsync(
+      safePluginRoot,
+      activeManifest
+    );
     return {
       approvedEntry,
       hasMainHookEntry,
+      rendererMode,
       trustApproved: null,
       trustRejectReason: null,
-      liveRendererSha256,
+      liveRendererBundleSha256,
+      rendererBundleFileCount,
       liveMainHookBundleSha256,
     };
   }
@@ -1686,8 +1758,7 @@ function createHostAdminService({
       prefix.base.pluginId,
       prefix.base.activeManifest,
       prefix.base.trustLevel,
-      stateCtx.policy,
-      prefix.candidateAddon
+      stateCtx.policy
     );
     return assembleAddonStateItem(prefix, trustInfo, stateCtx);
   }
@@ -2163,38 +2234,16 @@ function createHostAdminService({
     const pluginDirInfo = inspectContainedPluginDir(pluginsRootDir, cleanId);
     const safePluginRoot = pluginDirInfo.ok ? pluginDirInfo.dir : null;
     const entry = manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : {};
-
-    let trustApproved = false;
-    if (entry.rendererScript) {
-      const rendererScript = safePluginRoot
-        ? resolveContainedChildFile(safePluginRoot, String(entry.rendererScript).replace(/^\.\//, ''))
-        : null;
-      if (rendererScript && isRegularNonSymlinkFile(rendererScript)) {
-        const verified = readVerifiedRendererScript(rendererScript, manifest, policy, {
-          strictTrustPolicy,
-        });
-        trustApproved = Boolean(verified.ok);
-      } else {
-        trustApproved = Boolean(approvedEntry);
-      }
-    } else {
-      trustApproved = Boolean(approvedEntry);
-    }
-
-    if (trustApproved && entry.mainHookScript) {
-      if (!safePluginRoot || !approvedEntry) {
-        return true;
-      }
-      try {
-        const liveMainHookSha = snapshotPluginBundleInMemory(safePluginRoot).bundleSha256;
-        if (approvedEntry.mainHookBundleSha256 !== liveMainHookSha) {
-          return true;
-        }
-      } catch (_mhErr) {
-        return true;
-      }
-    }
-    return !trustApproved;
+    const liveMainHookBundleSha256 = snapshotLiveMainHookSha(Boolean(entry.mainHookScript), safePluginRoot);
+    const pinned = verifyTrustedAddonPinning({
+      safePluginRoot,
+      activeManifest: manifest,
+      policy,
+      approvedEntry,
+      hasMainHookEntry: Boolean(entry.mainHookScript),
+      liveMainHookBundleSha256,
+    });
+    return !pinned.trustApproved;
   }
 
   async function notifyPolicyOrAddonsChanged() {
@@ -2254,52 +2303,50 @@ function createHostAdminService({
     const realPluginRoot = pluginDirInfo.dir;
 
     const entry = activeManifest.entry && typeof activeManifest.entry === 'object' ? activeManifest.entry : {};
-    let rendererSha256 = null;
-    if (entry.rendererScript) {
-      const rendererPath = resolveSafeChildPath(realPluginRoot, String(entry.rendererScript).replace(/^\.\//, ''));
-      const rendererStat = rendererPath ? await lstatSafeNoFollowAsync(rendererPath) : null;
-      if (!rendererPath || !rendererStat || rendererStat.isSymbolicLink() || !rendererStat.isFile()) {
-        return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FOUND', pluginId: cleanId, state: await getStateAsync() };
-      }
-      let canonicalPluginRoot;
-      let realRendererPath;
-      try {
-        canonicalPluginRoot = await fs.promises.realpath(realPluginRoot);
-        realRendererPath = await fs.promises.realpath(rendererPath);
-      } catch (_err) {
-        return { ok: false, reason: 'ERR_RENDERER_SCRIPT_NOT_FOUND', pluginId: cleanId, state: await getStateAsync() };
-      }
-      const relRenderer = path.relative(canonicalPluginRoot, realRendererPath);
-      if (!relRenderer || relRenderer.startsWith('..') || path.isAbsolute(relRenderer)) {
-        return { ok: false, reason: 'ERR_RENDERER_SYMLINK_ESCAPE', pluginId: cleanId, state: await getStateAsync() };
-      }
-      const rendererRead = await readFileBoundedNoFollowAsync(realRendererPath, { maxBytes: 8 * 1024 * 1024 });
-      if (!rendererRead.ok || !rendererRead.buffer) {
-        const reason = rendererRead.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT ? 'ERR_RENDERER_SCRIPT_NOT_FOUND' : 'ERR_RENDERER_SYMLINK_ESCAPE';
-        return { ok: false, reason, pluginId: cleanId, state: await getStateAsync() };
-      }
-      rendererSha256 = sha256Hex(rendererRead.buffer);
+    const rendererMode = entry.rendererBundle ? RENDERER_ENTRY_MODES.BUNDLE : RENDERER_ENTRY_MODES.NONE;
+    const requireExpectedHashes = Boolean(opts && opts.requireExpectedHashes);
+    const expectedBundleSha =
+      opts && typeof opts.expectedRendererBundleSha256 === 'string' ? opts.expectedRendererBundleSha256.trim() : '';
+
+    if (rendererMode === RENDERER_ENTRY_MODES.NONE && expectedBundleSha) {
+      return {
+        ok: false,
+        reason: 'ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH',
+        pluginId: cleanId,
+        state: await getStateAsync(),
+      };
     }
 
-    const requireExpectedHashes = Boolean(opts && opts.requireExpectedHashes);
-    const expectedSha = opts && typeof opts.expectedRendererSha256 === 'string' ? opts.expectedRendererSha256.trim() : '';
-    if (requireExpectedHashes && entry.rendererScript && !expectedSha) {
-      return {
-        ok: false,
-        reason: 'ERR_TRUST_RENDERER_SHA_REQUIRED',
-        pluginId: cleanId,
-        liveRendererSha256: rendererSha256,
-        state: await getStateAsync(),
-      };
-    }
-    if (expectedSha && expectedSha !== rendererSha256) {
-      return {
-        ok: false,
-        reason: 'ERR_TRUST_SHA_CHANGED',
-        pluginId: cleanId,
-        liveRendererSha256: rendererSha256,
-        state: await getStateAsync(),
-      };
+    let rendererBundleSha256 = null;
+    if (rendererMode === RENDERER_ENTRY_MODES.BUNDLE) {
+      try {
+        const snap = await snapshotRendererBundleInMemoryAsync(realPluginRoot, entry.rendererBundle, {
+          mainHookScript: entry.mainHookScript || null,
+        });
+        rendererBundleSha256 = snap.bundleSha256;
+      } catch (snapErr) {
+        const extracted = extractSnapshotErrorReason(snapErr, 'ERR_BUNDLE_ROOT_NOT_FOUND');
+        const reason = toSafeClosedCode(extracted, 'ERR_BUNDLE_ROOT_NOT_FOUND');
+        return { ok: false, reason, pluginId: cleanId, state: await getStateAsync() };
+      }
+      if (requireExpectedHashes && !expectedBundleSha) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_RENDERER_SHA_REQUIRED',
+          pluginId: cleanId,
+          liveRendererBundleSha256: rendererBundleSha256,
+          state: await getStateAsync(),
+        };
+      }
+      if (expectedBundleSha && expectedBundleSha !== rendererBundleSha256) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_SHA_CHANGED',
+          pluginId: cleanId,
+          liveRendererBundleSha256: rendererBundleSha256,
+          state: await getStateAsync(),
+        };
+      }
     }
 
     let mainHookBundleSha256 = null;
@@ -2340,16 +2387,17 @@ function createHostAdminService({
     if (!loaded.ok) {
       return makeAdminFailure(loaded.reason, { state: await getStateAsync() }, 'ERR_TRUST_POLICY_READ_FAILED');
     }
-    const policy = loaded.policy || { schemaVersion: 1, approved: {} };
+    const policy = loaded.policy || { schemaVersion: 2, approved: {} };
     const record = {
       pluginId: cleanId,
       version: activeManifest.version || '0.0.0',
-      rendererSha256,
+      rendererMode,
+      rendererBundleSha256,
       mainHookBundleSha256,
       approvedAt: new Date().toISOString(),
     };
     const nextPolicy = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       approved: {
         ...(policy.approved || {}),
         [cleanId]: record,
@@ -2387,14 +2435,14 @@ function createHostAdminService({
     if (!loaded.ok) {
       return makeAdminFailure(loaded.reason, { state: await getStateAsync() }, 'ERR_TRUST_POLICY_READ_FAILED');
     }
-    const policy = loaded.policy || { schemaVersion: 1, approved: {} };
+    const policy = loaded.policy || { schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} };
     const existed = Object.hasOwn(policy.approved || {}, cleanId);
     if (existed) {
       const nextApproved = { ...(policy.approved || {}) };
       delete nextApproved[cleanId];
       const writeRes = await writeJsonFileAtomicAsync(
         effectiveTrustPolicyPath,
-        { schemaVersion: 1, approved: nextApproved },
+        { schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: nextApproved },
         { maxBytes: 512 * 1024, tmpPrefix: 'trust-policy', errPrefix: 'ERR_TRUST_POLICY' }
       );
       if (!writeRes.ok) {
@@ -2413,6 +2461,10 @@ function createHostAdminService({
     const installerFn = typeof githubInstaller === 'function' ? githubInstaller : defaultInstallAddonFromGitHub;
     githubInstallInFlight = (async () => {
       try {
+        const existingSourcesRes =
+          typeof activeUpdateManager.getPluginSourcesAsync === 'function'
+            ? await activeUpdateManager.getPluginSourcesAsync()
+            : activeUpdateManager.getPluginSources();
         const res = await installerFn({
           repoUrl,
           ref: opts && typeof opts.ref === 'string' ? opts.ref : null,
@@ -2421,7 +2473,7 @@ function createHostAdminService({
           profile,
           hostVersion,
           trustedSourcesPath: effectiveTrustedSourcesPath,
-          existingPluginSources: activeUpdateManager.getPluginSources().plugins,
+          existingPluginSources: existingSourcesRes ? existingSourcesRes.plugins : {},
           fsPort,
           httpsModule,
           lookupFn,
@@ -2429,15 +2481,19 @@ function createHostAdminService({
           recordDiag,
         });
         if (res && res.ok) {
-          activeUpdateManager.recordPluginSource(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED });
+          if (typeof activeUpdateManager.recordPluginSourceAsync === 'function') {
+            await activeUpdateManager.recordPluginSourceAsync(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED });
+          } else {
+            activeUpdateManager.recordPluginSource(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED });
+          }
           if (res.trustLevel !== TRUST_LEVELS.TRUSTED) {
             await notifyPolicyOrAddonsChanged();
           }
         }
         return { ...(res || { ok: false, reason: 'ERR_GITHUB_INSTALL_FAILED' }), state: await getStateAsync() };
       } catch (err) {
-        const rawMsg = err && typeof err.message === 'string' ? err.message : '';
-        const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_GITHUB_INSTALL_FAILED';
+        const extractedCode = extractSnapshotErrorReason(err, '');
+        const reason = extractedCode && isStrictDiagnosticCode(extractedCode) ? extractedCode : 'ERR_GITHUB_INSTALL_FAILED';
         return {
           ok: false,
           reason,

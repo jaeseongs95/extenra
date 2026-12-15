@@ -14,7 +14,7 @@ const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 
 function makeTrustedBridgeManifest(overrides = {}) {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     pluginId: 'sample-settings-plugin',
     displayName: 'Sample Settings Plugin',
     version: '2.1.0',
@@ -24,7 +24,7 @@ function makeTrustedBridgeManifest(overrides = {}) {
       minHostVersion: '2.1.0',
     },
     capabilities: ['renderer'],
-    entry: { rendererScript: 'dist/renderer.js' },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
     settingsBridge: { fileName: 'sample_settings.json' },
     isolation: { noTranslate: false, i18nSelfManaged: true, respectsNoTranslate: true },
     ...overrides,

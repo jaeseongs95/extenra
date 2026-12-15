@@ -21,6 +21,7 @@ const { createRemoteBridgeServer } = require('../../src/runtime/main/remote-brid
 const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
 const { createRemoteHostTransport } = require('../../src/adapters/remote-web/remote-host-transport');
 const { createTestHost } = require('../../packages/sdk/src/index');
+const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
 
 function createMockSafeStorage({ available = true } = {}) {
   const prefix = 'ENC_V1:';
@@ -37,14 +38,14 @@ function createMockSafeStorage({ available = true } = {}) {
 
 function makeTrustedSecretsManifest(overrides = {}) {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     apiVersion: 3,
     pluginId: 'demo-secrets-addon',
     displayName: 'Demo Secrets Addon',
     version: '1.0.0',
     trustLevel: 'trusted',
     capabilities: ['renderer'],
-    entry: { rendererScript: 'dist/renderer.js' },
+    entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
     permissions: {
       secrets: { maxKeys: 8, maxBytes: 4096, allowRead: false },
       net: { httpsHosts: ['api.openai.com', 'api.anthropic.com'] },
@@ -296,10 +297,13 @@ test('TC-V330-05: Remote Web standalone keeps secrets strictly in session-memory
 
 test('TC-V330-06: Remote Bridge server routes /v1/secrets/* and injects secretHeaders on Desktop vault', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v330-bridge-'));
-  const pluginScript = path.join(tmpDir, 'renderer.js');
-  fs.writeFileSync(pluginScript, "'use strict';\n", 'utf8');
-  const crypto = require('node:crypto');
-  const scriptSha = crypto.createHash('sha256').update(fs.readFileSync(pluginScript)).digest('hex');
+  const pluginDir = path.join(tmpDir, 'plugin');
+  const bundleRoot = path.join(pluginDir, 'dist');
+  fs.mkdirSync(bundleRoot, { recursive: true });
+  const pluginScript = path.join(bundleRoot, 'renderer.js');
+  fs.writeFileSync(pluginScript, "module.exports = function activate() {};\n", 'utf8');
+  const manifest = makeTrustedSecretsManifest();
+  const bundleSha = snapshotRendererBundleInMemory(pluginDir, manifest.entry.rendererBundle).bundleSha256;
 
   const vault = createSecretsVault({
     vaultPath: path.join(tmpDir, 'secrets-vault.json'),
@@ -332,19 +336,28 @@ test('TC-V330-06: Remote Bridge server routes /v1/secrets/* and injects secretHe
     resolvePluginSecret: (pid, key, binding) => vault.resolveSecretForHost(pid, binding.secretsBinding, key),
   });
 
-  const manifest = makeTrustedSecretsManifest();
   const bridgeServer = createRemoteBridgeServer({
     configPath: path.join(tmpDir, 'remote-bridge.json'),
     allowedOrigins: ['https://antigravity.google.com'],
     strictTrustPolicy: true,
     planCurrentAddons: () => ({
-      active: [{ pluginId: manifest.pluginId, manifest, resolvedEntries: { rendererScript: pluginScript } }],
+      active: [
+        {
+          pluginId: manifest.pluginId,
+          manifest,
+          resolvedEntries: {
+            pluginRootDir: pluginDir,
+            rendererBundleRoot: bundleRoot,
+            rendererBundleEntry: pluginScript,
+          },
+        },
+      ],
       disabled: [],
       rejected: [],
     }),
     readCurrentPolicy: () => ({
-      schemaVersion: 1,
-      approved: { [manifest.pluginId]: { rendererSha256: scriptSha } },
+      schemaVersion: 2,
+      approved: { [manifest.pluginId]: { rendererMode: 'bundle', rendererBundleSha256: bundleSha } },
     }),
     netFetchBroker: netBroker,
     secretsVault: vault,
