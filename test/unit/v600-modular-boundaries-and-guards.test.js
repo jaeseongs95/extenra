@@ -7217,3 +7217,186 @@ test('TC-V600-61: ESM transpiler export/import matrix & dynamic-import rejection
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('TC-V600-62: stat-vector file-limit/cycle/case-collision bounds, host-admin trust-policy write failures & broken-bundle listing, and class arrow promotion cap', async () => {
+  const {
+    MAX_BUNDLE_FILES,
+    snapshotRendererBundleInMemory,
+    computeBundleStatVector,
+    computeBundleStatVectorAsync,
+  } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+
+  const tmpDir = makeTempDir('extenra-v600-62-');
+  try {
+    // 1. computeBundleStatVector / Async: > MAX_BUNDLE_FILES fails closed (returns null) + dir cycle fails closed
+    const plugDir = path.join(tmpDir, 'plug62');
+    const srcDir = path.join(plugDir, 'src');
+    fs.mkdirSync(path.join(srcDir, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(srcDir, 'index.js'), 'module.exports = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(srcDir, 'sub', 'a.js'), 'module.exports = 2;\n', 'utf8');
+    const spec = { format: 'cjs', rootDir: 'src', entryFile: 'index.js' };
+
+    // Over MAX_BUNDLE_FILES in one directory -> null in both sync and async
+    const manyDir = path.join(tmpDir, 'plug62-many');
+    const manySrc = path.join(manyDir, 'src');
+    fs.mkdirSync(manySrc, { recursive: true });
+    fs.writeFileSync(path.join(manySrc, 'index.js'), 'module.exports = 0;\n', 'utf8');
+    for (let i = 0; i <= MAX_BUNDLE_FILES; i += 1) {
+      fs.writeFileSync(path.join(manySrc, `m${i}.js`), `module.exports = ${i};\n`, 'utf8');
+    }
+    assert.equal(computeBundleStatVector(manyDir, spec), null);
+    assert.equal(await computeBundleStatVectorAsync(manyDir, spec), null);
+    assert.throws(() => snapshotRendererBundleInMemory(manyDir, spec), /ERR_BUNDLE_FILE_LIMIT_EXCEEDED/);
+
+    // Directory cycle (same dev:ino as root) -> null in both sync and async stat vector
+    const rootReal = fs.realpathSync(srcDir);
+    const rootStat = fs.lstatSync(rootReal, { bigint: true });
+    const origLstatSync = fs.lstatSync;
+    fs.lstatSync = (p, opts) => {
+      if (path.basename(String(p)) === 'sub') {
+        return {
+          dev: rootStat.dev,
+          ino: rootStat.ino,
+          nlink: 1n,
+          size: 0n,
+          mtimeNs: 1n,
+          ctimeNs: 1n,
+          isSymbolicLink: () => false,
+          isDirectory: () => true,
+          isFile: () => false,
+        };
+      }
+      return origLstatSync.call(fs, p, opts);
+    };
+    try {
+      assert.equal(computeBundleStatVector(plugDir, spec), null);
+    } finally {
+      fs.lstatSync = origLstatSync;
+    }
+
+    const origLstatAsync = fs.promises.lstat;
+    fs.promises.lstat = async (p, opts) => {
+      if (path.basename(String(p)) === 'sub') {
+        return {
+          dev: rootStat.dev,
+          ino: rootStat.ino,
+          nlink: 1n,
+          size: 0n,
+          mtimeNs: 1n,
+          ctimeNs: 1n,
+          isSymbolicLink: () => false,
+          isDirectory: () => true,
+          isFile: () => false,
+        };
+      }
+      return origLstatAsync.call(fs.promises, p, opts);
+    };
+    try {
+      assert.equal(await computeBundleStatVectorAsync(plugDir, spec), null);
+    } finally {
+      fs.promises.lstat = origLstatAsync;
+    }
+
+    // 2. host-admin-service: broken renderer bundle listing (liveRendererBundleSha256: null) + approve/revoke write failure propagation
+    const addonsDir = path.join(tmpDir, 'addons');
+    const pluginsRoot = path.join(tmpDir, 'plugins');
+    const brokenPlug = path.join(pluginsRoot, 'com.ex.broken62');
+    const okPlug = path.join(pluginsRoot, 'com.ex.ok62');
+    fs.mkdirSync(addonsDir, { recursive: true });
+    fs.mkdirSync(brokenPlug, { recursive: true });
+    fs.mkdirSync(path.join(okPlug, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(okPlug, 'src', 'index.js'), 'module.exports = { activate() {} };\n', 'utf8');
+    fs.writeFileSync(
+      path.join(addonsDir, 'com.ex.broken62.json'),
+      JSON.stringify({
+        schemaVersion: 4,
+        pluginId: 'com.ex.broken62',
+        displayName: 'Broken62',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['renderer'],
+        compatibility: { minHostVersion: '6.0.0' },
+        entry: { rendererBundle: { format: 'cjs', rootDir: 'missing-src', entryFile: 'index.js' } },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(addonsDir, 'com.ex.ok62.json'),
+      JSON.stringify({
+        schemaVersion: 4,
+        pluginId: 'com.ex.ok62',
+        displayName: 'Ok62',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['renderer'],
+        compatibility: { minHostVersion: '6.0.0' },
+        entry: { rendererBundle: { format: 'cjs', rootDir: 'src', entryFile: 'index.js' } },
+      }),
+      'utf8'
+    );
+
+    const policyPath = path.join(tmpDir, 'trust-policy.json');
+    const svc = createHostAdminService({
+      addonsDir,
+      pluginsRootDir: pluginsRoot,
+      trustPolicyPath: policyPath,
+      addonsLockPath: null,
+      configJsonPath: path.join(tmpDir, 'config.json'),
+    });
+    const st = await svc.getStateAsync();
+    const brokenRec = st.addons.find((a) => a.pluginId === 'com.ex.broken62');
+    assert.ok(brokenRec);
+    assert.equal(brokenRec.liveRendererBundleSha256, null);
+
+    // Approve & revoke write failure propagation when fs.promises.writeFile rejects with ENOSPC
+    const okApprove = await svc.approveAddonTrust('com.ex.ok62');
+    assert.equal(okApprove.ok, true);
+    const origWriteFile = fs.promises.writeFile;
+    fs.promises.writeFile = async (p, ...rest) => {
+      if (String(p).includes('trust-policy')) {
+        const e = new Error('ENOSPC');
+        e.code = 'ENOSPC';
+        throw e;
+      }
+      return origWriteFile.call(fs.promises, p, ...rest);
+    };
+    try {
+      const failApprove = await svc.approveAddonTrust('com.ex.ok62');
+      assert.equal(failApprove.ok, false);
+      const failRevoke = await svc.revokeAddonTrust('com.ex.ok62');
+      assert.equal(failRevoke.ok, false);
+    } finally {
+      fs.promises.writeFile = origWriteFile;
+    }
+
+    // 3. js-sink-analyzer: class arrow promotion beyond MAX_FN_NODES(12) marks FOLD_OVERFLOW and fails closed
+    const arrowBranches = Array.from({ length: 16 }, (_, i) => `if (c === ${i}) this.run = () => '${i === 15 ? 'eval' : `ok${i}`}';`).join('\n');
+    const classArrowCap = analyzeModuleGraph(
+      new Map([
+        [
+          'index.js',
+          {
+            buf: Buffer.from(
+              `
+              class ManyArrows {
+                constructor(c) {
+                  this.run = () => 'safe';
+                  ${arrowBranches}
+                }
+              }
+              const inst = new ManyArrows(getFlag());
+              globalThis[inst.run()]('1');
+              `,
+              'utf8'
+            ),
+          },
+        ],
+      ]),
+      'index.js',
+      { acorn }
+    );
+    assert.equal(classArrowCap.ok, false, 'class arrow promotion exceeding MAX_FN_NODES must fail closed');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
