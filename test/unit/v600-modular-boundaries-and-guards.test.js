@@ -4180,3 +4180,67 @@ test('TC-V600-44: snapshotRendererBundleInMemoryAsync enforces non-directory roo
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json publish contracts enforce hardening invariants', () => {
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  const sdkPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'packages', 'sdk', 'package.json'), 'utf8'));
+  assert.equal(rootPkg.publishConfig && rootPkg.publishConfig.access, 'public');
+  assert.equal(sdkPkg.publishConfig && sdkPkg.publishConfig.access, 'public');
+  assert.ok(Array.isArray(rootPkg.files) && rootPkg.files.length >= 10, 'root package.json must declare a files whitelist');
+  for (const requiredEntry of ['bin/', 'src/', 'schemas/', 'dist/runtime/', 'scripts/build-remote.js', 'scripts/build-runtime.js', 'packages/sdk/src/js-sink-analyzer.js']) {
+    assert.ok(rootPkg.files.includes(requiredEntry), `root package.json files must include ${requiredEntry}`);
+  }
+  for (const excludedEntry of ['test/', 'docs/', '.github/']) {
+    assert.equal(rootPkg.files.includes(excludedEntry), false, `root package.json files must exclude ${excludedEntry}`);
+  }
+
+  const wfPath = path.join(repoRoot, '.github', 'workflows', 'publish-npm.yml');
+  const yml = fs.readFileSync(wfPath, 'utf8');
+  assert.match(yml, /^permissions:\s*\{\s*\}\s*$/m, 'publish-npm.yml must set top-level permissions: {}');
+  assert.doesNotMatch(yml, /\bwrite-all\b/);
+  assert.doesNotMatch(yml, /\bcontents:\s*write\b/);
+  assert.doesNotMatch(yml, /\bpull_request_target\b/);
+  assert.doesNotMatch(yml, /\bNODE_AUTH_TOKEN\b/, 'OIDC Trusted Publishing must not inject legacy NODE_AUTH_TOKEN');
+
+  const usesMatches = Array.from(yml.matchAll(/uses:\s*([^\s#]+)/g)).map((m) => m[1]);
+  assert.ok(usesMatches.length >= 6, 'publish-npm.yml must pin all actions');
+  for (const ref of usesMatches) {
+    assert.match(ref, /@[0-9a-f]{40}$/, `publish-npm.yml action ${ref} must be pinned to a 40-char commit SHA`);
+  }
+
+  const checkoutCount = (yml.match(/uses:\s*actions\/checkout@/g) || []).length;
+  assert.equal(checkoutCount, 1, 'only pack-and-verify job may checkout repository; publish jobs must stay isolated');
+  assert.match(yml, /persist-credentials:\s*false/);
+  assert.match(yml, /id-token:\s*write/);
+  assert.match(yml, /--provenance/);
+  assert.match(yml, /node-version:\s*'24'/);
+
+  // Verify no ${{ inputs.* }} or ${{ github.event.* }} direct shell interpolation inside run: commands
+  const lines = yml.split(/\r?\n/);
+  let inRunBlock = false;
+  let runIndent = 0;
+  for (const line of lines) {
+    const runMatch = /^(\s*)run:\s*(.*)$/.exec(line);
+    if (runMatch) {
+      const rest = runMatch[2].trim();
+      if (rest === '|' || rest === '>') {
+        inRunBlock = true;
+        runIndent = runMatch[1].length;
+      } else {
+        assert.equal(/\$\{\{\s*(?:inputs\.|github\.event\.)/.test(rest), false, `unsafe inline run interpolation: ${line}`);
+        inRunBlock = false;
+      }
+      continue;
+    }
+    if (inRunBlock) {
+      if (line.trim() === '') continue;
+      const curIndent = /^(\s*)/.exec(line)[1].length;
+      if (curIndent <= runIndent) {
+        inRunBlock = false;
+      } else {
+        assert.equal(/\$\{\{\s*(?:inputs\.|github\.event\.)/.test(line), false, `unsafe run block interpolation: ${line}`);
+      }
+    }
+  }
+});
