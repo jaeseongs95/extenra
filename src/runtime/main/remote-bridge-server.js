@@ -25,11 +25,19 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const { parseSafeJson, isUnsafeProtoKeyError } = require('../shared/safe-json');
 const { HOST_VERSION } = require('../shared/constants');
-const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
-const { TRUST_LEVELS, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES, BOUNDED_READ_FAILURE_KINDS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
+const { normalizeSafeReasonCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const {
+  TRUST_LEVELS,
+  CONFIG_SNAPSHOT_STATUSES,
+  CORE_ERROR_CODES,
+  BOUNDED_READ_FAILURE_KINDS,
+  DIAGNOSTIC_LOG_LEVELS,
+  LOCK_ERROR_CODES,
+} = require('../../core/domain-enums');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { computeBundleStatVectorAsync } = require('../shared/renderer-bundle-snapshot');
 const { readVerifiedRendererBundleAsync } = require('./trust-verifier');
+const { withExclusiveFileLockSync, withExclusiveFileLockAsync } = require('../../adapters/fs-lock-atomic');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
@@ -322,6 +330,32 @@ function buildParsedBridgeConfigResult(parsed) {
   };
 }
 
+function parseBridgeConfigReadResult(readRes, fallback) {
+  if (!readRes.ok) {
+    if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+      return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
+    }
+    return {
+      ok: false,
+      exists: true,
+      config: fallback,
+      needsBundleTokenPersist: false,
+      error: resolveBridgeConfigReadErrorCode(readRes.kind),
+    };
+  }
+  const parsed = parseSafeJson(readRes.text);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      exists: true,
+      config: fallback,
+      needsBundleTokenPersist: false,
+      error: 'ERR_REMOTE_BRIDGE_CONFIG_INVALID_ROOT',
+    };
+  }
+  return buildParsedBridgeConfigResult(parsed);
+}
+
 /**
  * Reads remote bridge config file.
  *
@@ -336,29 +370,26 @@ function readRemoteBridgeConfigFile(configPath, options = {}) {
   }
   try {
     const readRes = readFileBoundedNoFollowSync(configPath, buildBridgeConfigReadOptions(options));
-    if (!readRes.ok) {
-      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
-        return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
-      }
-      return {
-        ok: false,
-        exists: true,
-        config: fallback,
-        needsBundleTokenPersist: false,
-        error: resolveBridgeConfigReadErrorCode(readRes.kind),
-      };
-    }
-    const parsed = parseSafeJson(readRes.text);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {
-        ok: false,
-        exists: true,
-        config: fallback,
-        needsBundleTokenPersist: false,
-        error: 'ERR_REMOTE_BRIDGE_CONFIG_INVALID_ROOT',
-      };
-    }
-    return buildParsedBridgeConfigResult(parsed);
+    return parseBridgeConfigReadResult(readRes, fallback);
+  } catch (_err) {
+    return {
+      ok: false,
+      exists: true,
+      needsBundleTokenPersist: false,
+      config: fallback,
+      error: 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED',
+    };
+  }
+}
+
+async function readRemoteBridgeConfigFileAsync(configPath, options = {}) {
+  const fallback = defaultBridgeConfig();
+  if (!configPath || typeof configPath !== 'string') {
+    return { ok: true, exists: false, config: fallback, needsBundleTokenPersist: false, error: null };
+  }
+  try {
+    const readRes = await readFileBoundedNoFollowAsync(configPath, buildBridgeConfigReadOptions(options));
+    return parseBridgeConfigReadResult(readRes, fallback);
   } catch (_err) {
     return {
       ok: false,
@@ -715,6 +746,13 @@ function createRemoteBridgeServer({
     recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_CONFIG_READ_ERR', initialLoaded.error || '');
   }
   let config = initialLoaded.config;
+  let tokenEpoch = 0;
+  let latestTokens = {
+    token: config.token,
+    bundleToken: config.bundleToken,
+    epoch: 0,
+  };
+  let configLockDepth = 0;
   let needsBundleTokenPersist = Boolean(initialLoaded.needsBundleTokenPersist && configPath);
   let server = null;
   let listeningPort = null;
@@ -1629,10 +1667,10 @@ function createRemoteBridgeServer({
 
       const onStartupError = (err) => {
         const rawMsg = err && err.message ? err.message : String(err);
-        const safeReason =
-          err && typeof err.message === 'string' && isStrictDiagnosticCode(err.message.trim())
-            ? err.message.trim()
-            : 'ERR_REMOTE_BRIDGE_LISTEN_FAILED';
+        const safeReason = normalizeSafeReasonCode(
+          err && typeof err.message === 'string' ? err.message : '',
+          'ERR_REMOTE_BRIDGE_LISTEN_FAILED'
+        );
         lastError = safeReason;
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_LISTEN_ERR', rawMsg);
         try {
@@ -1646,14 +1684,14 @@ function createRemoteBridgeServer({
       };
 
       nextServer.once('error', onStartupError);
-      nextServer.listen(config.port, config.bindHost, () => {
+      nextServer.listen(config.port, config.bindHost, async () => {
         nextServer.removeListener('error', onStartupError);
         nextServer.on('error', (err) => {
           const rawMsg = err && err.message ? err.message : String(err);
-          const safeReason =
-            err && typeof err.message === 'string' && isStrictDiagnosticCode(err.message.trim())
-              ? err.message.trim()
-              : 'ERR_REMOTE_BRIDGE_SERVER_ERROR';
+          const safeReason = normalizeSafeReasonCode(
+            err && typeof err.message === 'string' ? err.message : '',
+            'ERR_REMOTE_BRIDGE_SERVER_ERROR'
+          );
           lastError = safeReason;
           recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_SERVER_ERR', rawMsg);
         });
@@ -1667,7 +1705,17 @@ function createRemoteBridgeServer({
         }
         if (needsBundleTokenPersist) {
           needsBundleTokenPersist = false;
-          persistConfig({ ...config });
+          try {
+            await persistConfigLockedAsync((baseCfg, activeTokens) => ({
+              ...baseCfg,
+              token: (activeTokens && activeTokens.token) || baseCfg.token || config.token || generateBridgeToken(),
+              bundleToken:
+                (activeTokens && activeTokens.bundleToken) || baseCfg.bundleToken || config.bundleToken || generateBridgeToken(),
+              updatedAt: new Date().toISOString(),
+            }));
+          } catch (_persistErr) {
+            // Best-effort persist of newly generated bundleToken on startup.
+          }
         }
         resolve({ ok: true, port: listeningPort, bindHost: listeningHost });
       });
@@ -1692,39 +1740,68 @@ function createRemoteBridgeServer({
     return next;
   }
 
-  async function persistConfigAsync(nextCfg) {
-    if (!configPath) {
-      config = nextCfg;
-      return { ok: true, reason: null };
+  function mapBridgeLockError(lockRes) {
+    if (lockRes && lockRes.code === LOCK_ERROR_CODES.SYMLINK_REJECTED) {
+      return { ok: false, reason: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE' };
     }
-    const writeRes = await writeRemoteBridgeConfigFileAtomicAsync(configPath, nextCfg);
-    if (!writeRes.ok) {
-      return writeRes;
+    if (lockRes && lockRes.code === LOCK_ERROR_CODES.LOCK_BUSY) {
+      return { ok: false, reason: 'ERR_REMOTE_BRIDGE_CONFIG_LOCK_BUSY' };
     }
-    config = nextCfg;
-    return { ok: true, reason: null };
+    return { ok: false, reason: 'ERR_REMOTE_BRIDGE_CONFIG_WRITE_FAILED' };
   }
 
-  function persistConfig(nextCfg) {
+  async function persistConfigLockedAsync(buildNextCfg) {
     if (!configPath) {
+      const nextCfg = buildNextCfg(config, tokenEpoch > 0 ? latestTokens : null);
       config = nextCfg;
+      latestTokens = { token: nextCfg.token, bundleToken: nextCfg.bundleToken, epoch: tokenEpoch };
       return { ok: true, reason: null };
     }
-    const writeRes = writeRemoteBridgeConfigFileAtomic(configPath, nextCfg);
-    if (!writeRes.ok) {
-      return writeRes;
+    if (isUnsafePlatformPath(configPath)) {
+      return { ok: false, reason: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE' };
     }
-    config = nextCfg;
-    return { ok: true, reason: null };
+    const lockPath = `${path.resolve(configPath)}.lock`;
+    return withExclusiveFileLockAsync(
+      lockPath,
+      async () => {
+        configLockDepth += 1;
+        try {
+          for (let attempt = 0; attempt < 4; attempt += 1) {
+            const attemptEpoch = tokenEpoch;
+            const diskLoaded = await readRemoteBridgeConfigFileAsync(configPath);
+            const baseCfg = diskLoaded.ok && diskLoaded.exists ? diskLoaded.config : config;
+            const nextCfg = buildNextCfg(baseCfg, attemptEpoch > 0 ? latestTokens : null);
+            const writeRes = await writeRemoteBridgeConfigFileAtomicAsync(configPath, nextCfg);
+            if (!writeRes.ok) {
+              return writeRes;
+            }
+            if (tokenEpoch === attemptEpoch) {
+              config = nextCfg;
+              latestTokens = { token: nextCfg.token, bundleToken: nextCfg.bundleToken, epoch: tokenEpoch };
+              return { ok: true, reason: null };
+            }
+          }
+          const finalCfg = buildNextCfg(config, latestTokens);
+          const finalWrite = await writeRemoteBridgeConfigFileAtomicAsync(configPath, finalCfg);
+          if (!finalWrite.ok) return finalWrite;
+          config = finalCfg;
+          latestTokens = { token: finalCfg.token, bundleToken: finalCfg.bundleToken, epoch: tokenEpoch };
+          return { ok: true, reason: null };
+        } finally {
+          configLockDepth -= 1;
+        }
+      },
+      { onLockError: mapBridgeLockError }
+    );
   }
 
   async function configure(patch = {}) {
     return enqueueConfigOp(async () => {
       if (disposed) {
-        return { ok: false, reason: 'ERR_REMOTE_BRIDGE_DISPOSED', status: getStatus({ includeSecrets: true }) };
+        return { ok: false, reason: 'ERR_REMOTE_BRIDGE_DISPOSED', status: await getStatusAsync({ includeSecrets: true }) };
       }
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
-        return { ok: false, reason: 'ERR_INVALID_PAYLOAD', status: getStatus({ includeSecrets: true }) };
+        return { ok: false, reason: 'ERR_INVALID_PAYLOAD', status: await getStatusAsync({ includeSecrets: true }) };
       }
       const nextEnabled =
         Object.hasOwn(patch, 'enabled') ? Boolean(patch.enabled) : config.enabled;
@@ -1732,19 +1809,19 @@ function createRemoteBridgeServer({
         ? normalizeBindHost(patch.bindHost)
         : config.bindHost;
       if (!nextBindHost) {
-        return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_BIND_HOST', status: getStatus({ includeSecrets: true }) };
+        return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_BIND_HOST', status: await getStatusAsync({ includeSecrets: true }) };
       }
       const nextPort = Object.hasOwn(patch, 'port')
         ? normalizePort(patch.port, { allowZero: true })
         : config.port;
       if (nextPort === null) {
-        return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_PORT', status: getStatus({ includeSecrets: true }) };
+        return { ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_PORT', status: await getStatusAsync({ includeSecrets: true }) };
       }
       const pubCheck = Object.hasOwn(patch, 'publicUrl')
         ? normalizePublicUrl(patch.publicUrl)
         : { ok: true, value: config.publicUrl };
       if (!pubCheck.ok) {
-        return { ok: false, reason: pubCheck.reason, status: getStatus({ includeSecrets: true }) };
+        return { ok: false, reason: pubCheck.reason, status: await getStatusAsync({ includeSecrets: true }) };
       }
       const nextAllowedOrigins = Object.hasOwn(patch, 'allowedOrigins')
         ? normalizeAllowedOrigins(patch.allowedOrigins)
@@ -1754,27 +1831,26 @@ function createRemoteBridgeServer({
         server !== null &&
         (nextBindHost !== listeningHost || (nextPort !== 0 && nextPort !== listeningPort));
 
-      const nextCfg = {
+      const saveRes = await persistConfigLockedAsync((baseCfg, activeTokens) => ({
         schemaVersion: 1,
         enabled: nextEnabled,
         bindHost: nextBindHost,
         port: nextPort,
         publicUrl: pubCheck.value,
-        token: config.token || generateBridgeToken(),
-        bundleToken: config.bundleToken || generateBridgeToken(),
+        token: (activeTokens && activeTokens.token) || baseCfg.token || config.token || generateBridgeToken(),
+        bundleToken:
+          (activeTokens && activeTokens.bundleToken) || baseCfg.bundleToken || config.bundleToken || generateBridgeToken(),
         allowedOrigins: nextAllowedOrigins,
         updatedAt: new Date().toISOString(),
-      };
-
-      const saveRes = await persistConfigAsync(nextCfg);
+      }));
       if (!saveRes.ok) {
-        return { ok: false, reason: saveRes.reason, status: getStatus({ includeSecrets: true }) };
+        return { ok: false, reason: saveRes.reason, status: await getStatusAsync({ includeSecrets: true }) };
       }
 
       if (!nextEnabled) {
         await stop();
         lastError = null;
-        return { ok: true, reason: null, status: getStatus({ includeSecrets: true }) };
+        return { ok: true, reason: null, status: await getStatusAsync({ includeSecrets: true }) };
       }
 
       if (needsRestart) {
@@ -1786,10 +1862,10 @@ function createRemoteBridgeServer({
           ok: false,
           reason: startRes.reason,
           diagnostic: startRes.diagnostic || normalizeHostDiagnostic({ code: startRes.reason }),
-          status: getStatus({ includeSecrets: true }),
+          status: await getStatusAsync({ includeSecrets: true }),
         };
       }
-      return { ok: true, reason: null, status: getStatus({ includeSecrets: true }) };
+      return { ok: true, reason: null, status: await getStatusAsync({ includeSecrets: true }) };
     });
   }
 
@@ -1797,31 +1873,91 @@ function createRemoteBridgeServer({
     if (disposed) {
       return { ok: false, reason: 'ERR_REMOTE_BRIDGE_DISPOSED', status: getStatus({ includeSecrets: true }) };
     }
-    const nextCfg = {
-      ...config,
-      token: generateBridgeToken(),
-      bundleToken: generateBridgeToken(),
-      updatedAt: new Date().toISOString(),
-    };
-    const saveRes = persistConfig(nextCfg);
+    const nextToken = generateBridgeToken();
+    const nextBundleToken = generateBridgeToken();
+    const nowIso = new Date().toISOString();
+
+    if (!configPath || configLockDepth > 0) {
+      tokenEpoch += 1;
+      latestTokens = { token: nextToken, bundleToken: nextBundleToken, epoch: tokenEpoch };
+      config = {
+        ...config,
+        token: nextToken,
+        bundleToken: nextBundleToken,
+        updatedAt: nowIso,
+      };
+      needsBundleTokenPersist = false;
+      return { ok: true, reason: null, status: getStatus({ includeSecrets: true }) };
+    }
+
+    if (isUnsafePlatformPath(configPath)) {
+      return {
+        ok: false,
+        reason: 'ERR_REMOTE_BRIDGE_CONFIG_SYMLINK_OR_NON_FILE',
+        status: getStatus({ includeSecrets: true }),
+      };
+    }
+
+    const saveRes = withExclusiveFileLockSync(
+      `${path.resolve(configPath)}.lock`,
+      () => {
+        const diskLoaded = readRemoteBridgeConfigFile(configPath);
+        const baseCfg = diskLoaded.ok && diskLoaded.exists ? diskLoaded.config : config;
+        const nextCfg = {
+          ...baseCfg,
+          token: nextToken,
+          bundleToken: nextBundleToken,
+          updatedAt: nowIso,
+        };
+        const writeRes = writeRemoteBridgeConfigFileAtomic(configPath, nextCfg);
+        if (!writeRes.ok) return writeRes;
+        tokenEpoch += 1;
+        latestTokens = { token: nextToken, bundleToken: nextBundleToken, epoch: tokenEpoch };
+        config = nextCfg;
+        needsBundleTokenPersist = false;
+        return { ok: true, reason: null };
+      },
+      { onLockError: mapBridgeLockError }
+    );
     if (!saveRes.ok) {
       return { ok: false, reason: saveRes.reason, status: getStatus({ includeSecrets: true }) };
     }
-    needsBundleTokenPersist = false;
     return { ok: true, reason: null, status: getStatus({ includeSecrets: true }) };
+  }
+
+  async function rotateTokenAsync() {
+    return enqueueConfigOp(async () => {
+      if (disposed) {
+        return { ok: false, reason: 'ERR_REMOTE_BRIDGE_DISPOSED', status: await getStatusAsync({ includeSecrets: true }) };
+      }
+      const nextToken = generateBridgeToken();
+      const nextBundleToken = generateBridgeToken();
+      const saveRes = await persistConfigLockedAsync((baseCfg) => ({
+        ...baseCfg,
+        token: nextToken,
+        bundleToken: nextBundleToken,
+        updatedAt: new Date().toISOString(),
+      }));
+      if (!saveRes.ok) {
+        return { ok: false, reason: saveRes.reason, status: await getStatusAsync({ includeSecrets: true }) };
+      }
+      tokenEpoch += 1;
+      latestTokens = { token: config.token, bundleToken: config.bundleToken, epoch: tokenEpoch };
+      needsBundleTokenPersist = false;
+      return { ok: true, reason: null, status: await getStatusAsync({ includeSecrets: true }) };
+    });
   }
 
   function formatTokenHint(rawTok) {
     return typeof rawTok === 'string' && rawTok.length >= 12 ? `${rawTok.slice(0, 6)}...${rawTok.slice(-4)}` : null;
   }
 
-  function getStatus({ includeSecrets = false } = {}) {
+  function assembleBridgeStatus(bundleDesc, includeSecrets) {
     const activePort = listeningPort !== null ? listeningPort : config.port;
     const localUrl = activePort ? `http://127.0.0.1:${activePort}` : null;
     const connectUrl = config.publicUrl || localUrl || '';
     const tokenHint = formatTokenHint(config.token);
     const bundleTokenHint = formatTokenHint(config.bundleToken);
-    const bundleDesc = resolveRemoteBundleDescriptor(remoteDistDir);
     const hasBundleToken = isValidBridgeTokenString(config.bundleToken);
     const hasBundleUpdateUrl = Boolean(connectUrl && bundleDesc.ok && hasBundleToken);
     const base = {
@@ -1860,6 +1996,14 @@ function createRemoteBridgeServer({
     return base;
   }
 
+  function getStatus({ includeSecrets = false } = {}) {
+    return assembleBridgeStatus(resolveRemoteBundleDescriptor(remoteDistDir), includeSecrets);
+  }
+
+  async function getStatusAsync({ includeSecrets = false } = {}) {
+    return assembleBridgeStatus(await resolveRemoteBundleDescriptorAsync(remoteDistDir), includeSecrets);
+  }
+
   function getReservedPorts() {
     const out = [];
     if (Number.isInteger(config.port)) out.push(config.port);
@@ -1879,7 +2023,9 @@ function createRemoteBridgeServer({
     stop,
     configure,
     rotateToken,
+    rotateTokenAsync,
     getStatus,
+    getStatusAsync,
     getReservedPorts,
     invalidatePluginCache,
     dispose,

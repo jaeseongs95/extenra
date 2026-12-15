@@ -314,7 +314,17 @@ test('TC-V338-LOCALE-03: initMain IPC persists hostLocale, broadcasts to peer wi
     ctrl1.attachWebContents(wc2);
     wc1.emit('dom-ready');
     wc2.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 40));
+    for (
+      let i = 0;
+      i < 300 &&
+      !(
+        wc1.executed.some((c) => c.includes('__addonHostKernel.boot(__CFG)')) &&
+        wc2.executed.some((c) => c.includes('__addonHostKernel.boot(__CFG)'))
+      );
+      i += 1
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
 
     // Verify both windows claimed via VERIFY_FRAME + CLAIM_NONCE so docGenId is valid
     const verifyFn = el1.syncHandlers.get(IPC_CHANNELS.VERIFY_FRAME);
@@ -337,14 +347,14 @@ test('TC-V338-LOCALE-03: initMain IPC persists hostLocale, broadcasts to peer wi
     assert.equal(claimEv1.returnValue.ok, true);
 
     // Invalid payload / unverified docGenId rejected
-    assert.equal(setLocaleHandler({ sender: wc1, senderFrame: wc1.mainFrame }, null).ok, false);
+    assert.equal((await setLocaleHandler({ sender: wc1, senderFrame: wc1.mainFrame }, null)).ok, false);
     assert.equal(
-      setLocaleHandler({ sender: wc1, senderFrame: wc1.mainFrame }, { docGenId: 99999, locale: 'ko' }).ok,
+      (await setLocaleHandler({ sender: wc1, senderFrame: wc1.mainFrame }, { docGenId: 99999, locale: 'ko' })).ok,
       false
     );
 
     // Valid setHostLocale IPC from wc1 persists to disk & broadcasts to wc2 (excluding wc1)
-    const setRes = setLocaleHandler(
+    const setRes = await setLocaleHandler(
       { sender: wc1, senderFrame: wc1.mainFrame },
       { docGenId: cfg1.docGenId, locale: 'ko' }
     );
@@ -353,7 +363,13 @@ test('TC-V338-LOCALE-03: initMain IPC persists hostLocale, broadcasts to peer wi
     assert.equal(ctrl1.getHostLocale(), 'ko');
     assert.equal(fs.existsSync(hostPrefsPath), true);
 
-    await new Promise((r) => setTimeout(r, 40));
+    for (
+      let i = 0;
+      i < 300 && !wc2.executed.some((c) => c.includes('setHostLocale("ko"') && c.includes('persist: false'));
+      i += 1
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
     const wc2Push = wc2.executed.find((c) => c.includes('setHostLocale("ko"') && c.includes('persist: false'));
     assert.ok(wc2Push, 'peer window wc2 must receive cross-window locale push with persist:false');
     const wc1Push = wc1.executed.find((c) => c.includes('setHostLocale("ko"'));
@@ -383,7 +399,13 @@ test('TC-V338-LOCALE-03: initMain IPC persists hostLocale, broadcasts to peer wi
     wc3.session = el2.session.defaultSession;
     ctrl2.attachWebContents(wc3);
     wc3.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 40));
+    for (
+      let i = 0;
+      i < 300 && !wc3.executed.some((c) => c.includes('__addonHostKernel.boot(__CFG)'));
+      i += 1
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
 
     const wc3Boot = wc3.executed.find((c) => c.includes('__addonHostKernel.boot(__CFG)'));
     assert.ok(wc3Boot);

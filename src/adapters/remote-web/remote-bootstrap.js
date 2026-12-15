@@ -19,7 +19,9 @@ const {
   createElementSafe,
   clearChildrenSafe,
   setTextSafe,
+  createStyleElementSafe,
   createShadowContainer,
+  getTrustedClosedShadowRoot,
 } = require('./dom-guard');
 const { createRemoteHostBridge } = require('./remote-host-bridge');
 const { createRemoteHostTransport } = require('./remote-host-transport');
@@ -110,12 +112,60 @@ const DRAWER_TABS = freezeNullDict({
   BRIDGE: 'bridge',
 });
 
+const HOST_LOCALES = freezeNullDict({
+  EN: 'en',
+  KO: 'ko',
+});
+
+const PEER_DRAWER_EVENTS = freezeNullDict({
+  SYNC: 'extenra:peer-drawer-sync',
+  CLOSE: 'extenra:peer-drawer-close',
+  OPEN: 'extenra:peer-drawer-open',
+  PROBE: 'extenra:peer-drawer-probe',
+});
+
+const FLOATING_PILL_PREFS = freezeNullDict({
+  SHOW: '1',
+  HIDE: '0',
+});
+
 const _Uint8Array = Uint8Array;
+const _ReflectApply = Reflect.apply;
+const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+const _CapturedGlobalCrypto =
+  typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto === 'object'
+    ? globalThis.crypto
+    : null;
+const _CapturedCryptoGetRandomValues =
+  _CapturedGlobalCrypto && typeof _CapturedGlobalCrypto.getRandomValues === 'function'
+    ? _CapturedGlobalCrypto.getRandomValues
+    : null;
 const _NativeMutationObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
     ? globalThis.MutationObserver
     : null;
+
+function normalizeHostLocale(raw) {
+  const lower = _StringToLowerCase(_String(raw || HOST_LOCALES.EN));
+  return lower === HOST_LOCALES.KO || _StringStartsWith(lower, `${HOST_LOCALES.KO}-`)
+    ? HOST_LOCALES.KO
+    : HOST_LOCALES.EN;
+}
+
+function querySelectorSafe(root, selector, onError = null) {
+  if (!root || typeof root.querySelector !== 'function' || typeof selector !== 'string' || !selector) {
+    return null;
+  }
+  try {
+    return root.querySelector(selector);
+  } catch (err) {
+    if (typeof onError === 'function') {
+      onError('selector_query', err);
+    }
+    return null;
+  }
+}
 function resolveMutationObserver(win) {
   if (win && win !== globalThis && typeof win.MutationObserver === 'function') return win.MutationObserver;
   return _NativeMutationObserver || (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
@@ -168,6 +218,65 @@ function makePortUnavailableError(extra = null) {
 const KERNEL_BOOT_STATE = new _WeakMap();
 const WINDOW_ADDON_REGISTRIES = new _WeakMap();
 const WINDOW_ACTIVE_CONTROLLERS = new _WeakMap();
+const WINDOW_INFLIGHT_BOOTS = new _WeakMap();
+const DOCUMENT_HOST_REGISTRY = new _WeakMap();
+const TRUSTED_SLOT_DOCKS = new _WeakSet();
+
+function getInflightBootForProfile(host, profileId) {
+  if (!host || !profileId) return null;
+  const map = _WeakMapGet(WINDOW_INFLIGHT_BOOTS, host);
+  return map ? _MapGet(map, profileId) || null : null;
+}
+
+function setInflightBootForProfile(host, profileId, promise) {
+  if (!host || !profileId) return;
+  let map = _WeakMapGet(WINDOW_INFLIGHT_BOOTS, host);
+  if (!map) {
+    map = new _Map();
+    _WeakMapSet(WINDOW_INFLIGHT_BOOTS, host, map);
+  }
+  _MapSet(map, profileId, promise);
+}
+
+function clearInflightBootForProfile(host, profileId, promise) {
+  if (!host || !profileId) return;
+  const map = _WeakMapGet(WINDOW_INFLIGHT_BOOTS, host);
+  if (!map) return;
+  if (_MapGet(map, profileId) === promise) {
+    _MapDelete(map, profileId);
+  }
+  if (_MapSize(map) === 0) {
+    _WeakMapDelete(WINDOW_INFLIGHT_BOOTS, host);
+  }
+}
+
+function getDocumentHostRecord(doc, profileId) {
+  if (!doc || typeof doc !== 'object' || !profileId) return null;
+  const map = _WeakMapGet(DOCUMENT_HOST_REGISTRY, doc);
+  return map ? _MapGet(map, profileId) || null : null;
+}
+
+function setDocumentHostRecord(doc, profileId, record) {
+  if (!doc || typeof doc !== 'object' || !profileId) return;
+  let map = _WeakMapGet(DOCUMENT_HOST_REGISTRY, doc);
+  if (!map) {
+    map = new _Map();
+    _WeakMapSet(DOCUMENT_HOST_REGISTRY, doc, map);
+  }
+  _MapSet(map, profileId, record);
+}
+
+function deleteDocumentHostRecord(doc, profileId, record) {
+  if (!doc || typeof doc !== 'object' || !profileId) return;
+  const map = _WeakMapGet(DOCUMENT_HOST_REGISTRY, doc);
+  if (!map) return;
+  if (_MapGet(map, profileId) === record) {
+    _MapDelete(map, profileId);
+  }
+  if (_MapSize(map) === 0) {
+    _WeakMapDelete(DOCUMENT_HOST_REGISTRY, doc);
+  }
+}
 
 function resolveRegistryHost(win) {
   if (win && typeof win === 'object') return win;
@@ -576,15 +685,31 @@ function writeMountedPlugins(docEl, pluginSet) {
   }
 }
 
-function claimMountedPlugin(docEl, pluginId) {
-  if (!docEl || !pluginId) return;
+function claimMountedPlugin(docEl, pluginId, docReg = null) {
+  if (!pluginId) return;
+  if (docReg && docReg.mountedPlugins) {
+    _SetAdd(docReg.mountedPlugins, pluginId);
+    if (!docReg.crossWorld) {
+      writeMountedPlugins(docEl, docReg.mountedPlugins);
+      return;
+    }
+  }
+  if (!docEl) return;
   const set = readMountedPlugins(docEl);
   _SetAdd(set, pluginId);
   writeMountedPlugins(docEl, set);
 }
 
-function releaseMountedPlugins(docEl, pluginIds) {
-  if (!docEl || !pluginIds || _SetSize(pluginIds) === 0) return;
+function releaseMountedPlugins(docEl, pluginIds, docReg = null) {
+  if (!pluginIds || _SetSize(pluginIds) === 0) return;
+  if (docReg && docReg.mountedPlugins) {
+    _SetForEach(pluginIds, (id) => _SetDelete(docReg.mountedPlugins, id));
+    if (!docReg.crossWorld) {
+      writeMountedPlugins(docEl, docReg.mountedPlugins);
+      return;
+    }
+  }
+  if (!docEl) return;
   const set = readMountedPlugins(docEl);
   _SetForEach(pluginIds, (id) => _SetDelete(set, id));
   writeMountedPlugins(docEl, set);
@@ -876,9 +1001,7 @@ function hasDelegatedWorkspaceIframe(doc, selectors) {
   for (let i = 0; i < selectors.length; i += 1) {
     const sel = typeof selectors[i] === 'string' ? _StringTrim(selectors[i]) : '';
     if (!sel) continue;
-    try {
-      if (doc.querySelector(sel)) return true;
-    } catch (_selErr) {}
+    if (querySelectorSafe(doc, sel)) return true;
   }
   return false;
 }
@@ -1391,12 +1514,21 @@ const DRAWER_CSS = `
 `;
 
 function generateHostToken(win) {
-  const cryptoObj = (win && win.crypto) || (typeof globalThis !== 'undefined' ? globalThis.crypto : null);
-  if (!cryptoObj || typeof cryptoObj.getRandomValues !== 'function') {
+  const winCrypto = win && typeof win === 'object' ? win.crypto : null;
+  const currentGlobalCrypto = typeof globalThis !== 'undefined' ? globalThis.crypto : null;
+  if (!winCrypto && !currentGlobalCrypto) {
     throw new _Error('ERR_WEBCRYPTO_UNAVAILABLE');
   }
   const bytes = new _Uint8Array(24);
-  cryptoObj.getRandomValues(bytes);
+  if (_CapturedGlobalCrypto && _CapturedCryptoGetRandomValues) {
+    _ReflectApply(_CapturedCryptoGetRandomValues, _CapturedGlobalCrypto, [bytes]);
+  } else {
+    const cryptoObj = currentGlobalCrypto || winCrypto;
+    if (!cryptoObj || typeof cryptoObj.getRandomValues !== 'function') {
+      throw new _Error('ERR_WEBCRYPTO_UNAVAILABLE');
+    }
+    _ReflectApply(cryptoObj.getRandomValues, cryptoObj, [bytes]);
+  }
   let hex = '';
   for (let i = 0; i < bytes.length; i += 1) {
     hex += _StringPadStart(_NumberToString(bytes[i], 16), 2, '0');
@@ -1404,19 +1536,30 @@ function generateHostToken(win) {
   return `rht-${hex}`;
 }
 
-function mountFallbackSlotDock(doc, noTranslateAttrs, profileAnchors) {
+function mountFallbackSlotDock(doc, noTranslateAttrs, profileAnchors, options = null) {
   const parent = doc.body || doc.documentElement;
   if (!parent || typeof parent.appendChild !== 'function') return null;
 
+  const allowCrossWorldReuse = _Boolean(options && options.allowVerifiedCrossWorldReuse === true);
   const existing = typeof doc.getElementById === 'function' ? doc.getElementById(SLOT_DOCK_ID) : null;
-  if (existing) return existing;
+  if (existing && _WeakSetHas(TRUSTED_SLOT_DOCKS, existing)) return existing;
+  if (
+    allowCrossWorldReuse &&
+    existing &&
+    existing.isConnected !== false &&
+    typeof existing.getAttribute === 'function' &&
+    existing.getAttribute('data-addon-host-ignore') === 'true'
+  ) {
+    return existing;
+  }
 
   const dock = createElementSafe(doc, 'div', {
-    id: SLOT_DOCK_ID,
+    id: existing ? undefined : SLOT_DOCK_ID,
     translate: 'no',
     'data-addon-host-ignore': 'true',
     'data-addon-host-no-translate': 'true',
   });
+  _WeakSetAdd(TRUSTED_SLOT_DOCKS, dock);
   dock.style.display = 'flex';
   dock.style.flexDirection = 'column';
   dock.style.gap = '6px';
@@ -2039,17 +2182,26 @@ function createHostDrawerUi({
   shadowMode = SHADOW_MODES.OPEN,
 }) {
   const safeTimers = captureSafeTimers(win);
+  const uiDiagnostics = [];
+  const recordUiDiag = (kind, err) => {
+    const detail = `${kind}: ${err && err.message ? err.message : _String(err)}`;
+    if (uiDiagnostics.length >= 50) {
+      for (let i = 1; i < uiDiagnostics.length; i += 1) {
+        uiDiagnostics[i - 1] = uiDiagnostics[i];
+      }
+      uiDiagnostics.length -= 1;
+    }
+    pushOwnSafe(uiDiagnostics, detail);
+  };
   const noTranslateAttrs = _ArrayIsArray(profile.extraNoTranslateAttributes) ? profile.extraNoTranslateAttributes : [];
   const { hostEl, shadowRoot } = createShadowContainer(doc, DRAWER_HOST_ID, {
     mode: shadowMode === SHADOW_MODES.CLOSED ? SHADOW_MODES.CLOSED : SHADOW_MODES.OPEN,
     noTranslateAttrs,
-    cssText: DRAWER_CSS,
+    cssText: '',
   });
 
   clearChildrenSafe(shadowRoot);
-  const styleEl = doc.createElement('style');
-  styleEl.textContent = DRAWER_CSS;
-  shadowRoot.appendChild(styleEl);
+  shadowRoot.appendChild(createStyleElementSafe(doc, DRAWER_CSS));
 
   const prefBase = storageNamespace || (profile && profile.storageNamespace) || `remote-addon-host:${profile.id}`;
   const dockModeKey = `${prefBase}:dock-mode`;
@@ -2117,8 +2269,8 @@ function createHostDrawerUi({
       'data-rah-lang-switch': '1',
     });
     const langDefs = [
-      { code: 'ko', label: '한국어' },
-      { code: 'en', label: 'EN' },
+      { code: HOST_LOCALES.KO, label: '한국어' },
+      { code: HOST_LOCALES.EN, label: 'EN' },
     ];
     for (let i = 0; i < langDefs.length; i += 1) {
       const def = langDefs[i];
@@ -2277,7 +2429,10 @@ function createHostDrawerUi({
   );
   const pillVisKey = `${prefBase}:show-floating-pill`;
   const savedPillVisRaw = readUiPref(win, pillVisKey);
-  let floatingPillPref = savedPillVisRaw === '1' || savedPillVisRaw === '0' ? savedPillVisRaw : null;
+  let floatingPillPref =
+    savedPillVisRaw === FLOATING_PILL_PREFS.SHOW || savedPillVisRaw === FLOATING_PILL_PREFS.HIDE
+      ? savedPillVisRaw
+      : null;
   let hasDetectedNativeSettingsHost = false;
   let injectedSettingsNavWrap = null;
   let injectedSettingsNavBtn = null;
@@ -2372,18 +2527,16 @@ function createHostDrawerUi({
     if (!settingsUi || !settingsUi.entryHostSelector || !doc || typeof doc.querySelector !== 'function') {
       return false;
     }
-    try {
-      if (doc.querySelector(settingsUi.entryHostSelector)) {
-        hasDetectedNativeSettingsHost = true;
-        return true;
-      }
-    } catch (_selErr) {}
+    if (querySelectorSafe(doc, settingsUi.entryHostSelector, recordUiDiag)) {
+      hasDetectedNativeSettingsHost = true;
+      return true;
+    }
     return false;
   }
 
   function isPillHiddenNow() {
-    if (floatingPillPref === '1') return false;
-    if (floatingPillPref === '0') return true;
+    if (floatingPillPref === FLOATING_PILL_PREFS.SHOW) return false;
+    if (floatingPillPref === FLOATING_PILL_PREFS.HIDE) return true;
     return hasDetectedNativeSettingsHost || detectNativeSettingsHost();
   }
 
@@ -2420,7 +2573,9 @@ function createHostDrawerUi({
       try {
         const exList = root.querySelectorAll(settingsUi.excludeNavItemSelector) || [];
         for (let i = 0; i < exList.length; i += 1) _SetAdd(excluded, exList[i]);
-      } catch (_exErr) {}
+      } catch (exErr) {
+        recordUiDiag('exclude_nav_selector', exErr);
+      }
     }
     return _ArrayFilter(raw, (el) => el && !_SetHas(excluded, el));
   }
@@ -2445,12 +2600,7 @@ function createHostDrawerUi({
         break;
       }
     }
-    let chevronSvg = null;
-    if (typeof templateBtn.querySelector === 'function') {
-      try {
-        chevronSvg = templateBtn.querySelector('svg');
-      } catch (_qErr) {}
-    }
+    let chevronSvg = querySelectorSafe(templateBtn, 'svg', recordUiDiag);
     if (!chevronSvg) {
       for (let i = 0; i < children.length; i += 1) {
         const ch = children[i];
@@ -2465,22 +2615,11 @@ function createHostDrawerUi({
 
   function syncSettingsNavEntry(activeLoc, activeCount, totalCount) {
     if (!settingsUi || !doc || typeof doc.querySelector !== 'function') return false;
-    let dialog = null;
-    if (settingsUi.dialogSelector) {
-      try {
-        dialog = doc.querySelector(settingsUi.dialogSelector);
-      } catch (_selErr) {}
-    }
-    let sidebar = null;
-    if (dialog && settingsUi.sidebarSelector && typeof dialog.querySelector === 'function') {
-      try {
-        sidebar = dialog.querySelector(settingsUi.sidebarSelector);
-      } catch (_selErr) {}
-    }
+    const dialog = settingsUi.dialogSelector ? querySelectorSafe(doc, settingsUi.dialogSelector, recordUiDiag) : null;
+    let sidebar =
+      dialog && settingsUi.sidebarSelector ? querySelectorSafe(dialog, settingsUi.sidebarSelector, recordUiDiag) : null;
     if (!sidebar && settingsUi.sidebarSelector) {
-      try {
-        sidebar = doc.querySelector(settingsUi.sidebarSelector);
-      } catch (_selErr) {}
+      sidebar = querySelectorSafe(doc, settingsUi.sidebarSelector, recordUiDiag);
     }
     let directTemplateBtn = null;
     if (!sidebar && settingsUi.navItemSelector) {
@@ -2546,7 +2685,9 @@ function createHostDrawerUi({
         try {
           const chevronClone = chevronSvg.cloneNode(true);
           if (chevronClone) navBtn.appendChild(chevronClone);
-        } catch (_cloneErr) {}
+        } catch (cloneErr) {
+          recordUiDiag('chevron_clone', cloneErr);
+        }
       }
       navBtn.addEventListener('click', (ev) => {
         if (ev && ev.isTrusted === false) return;
@@ -2635,7 +2776,9 @@ function createHostDrawerUi({
       try {
         saved.focus();
         return;
-      } catch (_e) {}
+      } catch (focusErr) {
+        recordUiDiag('restore_focus', focusErr);
+      }
     }
     if (typeof pillBtn.hasAttribute === 'function' && !pillBtn.hasAttribute('hidden') && typeof pillBtn.focus === 'function') {
       pillBtn.focus();
@@ -2661,7 +2804,9 @@ function createHostDrawerUi({
       if (!wasOpen && typeof closeBtn.focus === 'function') {
         try {
           closeBtn.focus();
-        } catch (_e) {}
+        } catch (focusErr) {
+          recordUiDiag('close_focus', focusErr);
+        }
       }
     } else {
       backdropEl.setAttribute('hidden', 'true');
@@ -2683,7 +2828,9 @@ function createHostDrawerUi({
     if (typeof pillBtn.setPointerCapture === 'function' && _NumberIsFinite(ev.pointerId)) {
       try {
         pillBtn.setPointerCapture(ev.pointerId);
-      } catch (_capErr) {}
+      } catch (capErr) {
+        recordUiDiag('pointer_capture', capErr);
+      }
     }
   };
   const onPointerMove = (ev) => {
@@ -2735,7 +2882,7 @@ function createHostDrawerUi({
     pillVisBtn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
       const currentlyHidden = isPillHiddenNow();
-      floatingPillPref = currentlyHidden ? '1' : '0';
+      floatingPillPref = currentlyHidden ? FLOATING_PILL_PREFS.SHOW : FLOATING_PILL_PREFS.HIDE;
       writeUiPref(win, pillVisKey, floatingPillPref);
       render();
     });
@@ -2788,6 +2935,7 @@ function createHostDrawerUi({
     win.addEventListener('resize', onResize);
   }
 
+  let drawerDisposed = false;
   const onPeerSync = () => {
     syncDockTrayVisibility();
     syncDrawerShellSummary(shadowRoot, hostEl);
@@ -2796,9 +2944,27 @@ function createHostDrawerUi({
   const onPeerClose = () => {
     setOpen(false);
   };
+  const onPeerOpen = () => {
+    setOpen(true);
+  };
+  const onPeerProbe = (ev) => {
+    if (drawerDisposed || !ev || typeof ev.preventDefault !== 'function') return;
+    if (shadowMode === SHADOW_MODES.CLOSED && (hostEl.shadowRoot != null || !getTrustedClosedShadowRoot(hostEl))) {
+      return;
+    }
+    const curDocEl = doc && doc.documentElement ? doc.documentElement : null;
+    if (!curDocEl || typeof curDocEl.getAttribute !== 'function') return;
+    if (curDocEl.getAttribute(ACTIVE_HOST_ATTR) !== (profile && profile.id)) return;
+    ev.preventDefault();
+    if (typeof ev.stopImmediatePropagation === 'function') {
+      ev.stopImmediatePropagation();
+    }
+  };
   if (typeof hostEl.addEventListener === 'function') {
-    hostEl.addEventListener('extenra:peer-drawer-sync', onPeerSync);
-    hostEl.addEventListener('extenra:peer-drawer-close', onPeerClose);
+    hostEl.addEventListener(PEER_DRAWER_EVENTS.SYNC, onPeerSync);
+    hostEl.addEventListener(PEER_DRAWER_EVENTS.CLOSE, onPeerClose);
+    hostEl.addEventListener(PEER_DRAWER_EVENTS.OPEN, onPeerOpen);
+    hostEl.addEventListener(PEER_DRAWER_EVENTS.PROBE, onPeerProbe);
   }
 
   const PRESERVED_INPUT_ATTRS = [
@@ -2863,7 +3029,9 @@ function createHostDrawerUi({
           if (typeof inp.focus === 'function') {
             try {
               inp.focus();
-            } catch (_e) {}
+            } catch (focusErr) {
+              recordUiDiag('input_focus', focusErr);
+            }
           }
           if (
             snap.focused.selectionStart !== null &&
@@ -2872,7 +3040,9 @@ function createHostDrawerUi({
           ) {
             try {
               inp.setSelectionRange(snap.focused.selectionStart, snap.focused.selectionEnd);
-            } catch (_e) {}
+            } catch (selErr) {
+              recordUiDiag('selection_range', selErr);
+            }
           }
         }
         break;
@@ -2891,8 +3061,7 @@ function createHostDrawerUi({
     shell.setAttribute('data-rah-primary-total', _String(state.addons.length));
     shell.setAttribute('data-rah-primary-errors', _String(errorCount));
 
-    const rawLoc = typeof getHostLocale === 'function' ? _StringToLowerCase(_String(getHostLocale() || 'en')) : 'en';
-    const activeLoc = rawLoc === 'ko' || _StringStartsWith(rawLoc, 'ko-') ? 'ko' : 'en';
+    const activeLoc = normalizeHostLocale(typeof getHostLocale === 'function' ? getHostLocale() : HOST_LOCALES.EN);
     const copy = DRAWER_COPY[activeLoc] || DRAWER_COPY.en;
 
     drawer.setAttribute('aria-label', `${profile.displayName || profile.id} ${copy.panelAriaSuffix || 'Control Panel'}`);
@@ -2972,8 +3141,7 @@ function createHostDrawerUi({
       const delegated = syncDelegatedVisibility();
       if (!delegated) {
         const st = getState();
-        const rawLoc = typeof getHostLocale === 'function' ? _StringToLowerCase(_String(getHostLocale() || 'en')) : 'en';
-        const activeLoc = rawLoc === 'ko' || _StringStartsWith(rawLoc, 'ko-') ? 'ko' : 'en';
+        const activeLoc = normalizeHostLocale(typeof getHostLocale === 'function' ? getHostLocale() : HOST_LOCALES.EN);
         const activeCount = countAddonsByStatus(st.addons, REMOTE_ADDON_STATUSES.ACTIVE);
         syncSettingsNavEntry(activeLoc, activeCount, st.addons.length);
         syncPillVisibility();
@@ -3012,7 +3180,9 @@ function createHostDrawerUi({
         if (typeof cur.matches === 'function') {
           try {
             if (cur.matches(sel)) return true;
-          } catch (_e) {}
+          } catch (matchErr) {
+            recordUiDiag('conv_matches', matchErr);
+          }
         } else if (matchConvSelectorFallback(cur, sel)) {
           return true;
         }
@@ -3068,6 +3238,7 @@ function createHostDrawerUi({
     },
     render,
     dispose() {
+      drawerDisposed = true;
       if (domSyncTimer) {
         if (typeof safeTimers.clearTimeout === 'function') {
           safeTimers.clearTimeout(domSyncTimer);
@@ -3077,7 +3248,9 @@ function createHostDrawerUi({
       if (domObserver && typeof domObserver.disconnect === 'function') {
         try {
           domObserver.disconnect();
-        } catch (_discErr) {}
+        } catch (discErr) {
+          recordUiDiag('observer_disconnect', discErr);
+        }
         domObserver = null;
       }
       if (injectedSettingsNavWrap && injectedSettingsNavWrap.parentNode && typeof injectedSettingsNavWrap.parentNode.removeChild === 'function') {
@@ -3095,8 +3268,10 @@ function createHostDrawerUi({
         win.removeEventListener('resize', onResize);
       }
       if (typeof hostEl.removeEventListener === 'function') {
-        hostEl.removeEventListener('extenra:peer-drawer-sync', onPeerSync);
-        hostEl.removeEventListener('extenra:peer-drawer-close', onPeerClose);
+        hostEl.removeEventListener(PEER_DRAWER_EVENTS.SYNC, onPeerSync);
+        hostEl.removeEventListener(PEER_DRAWER_EVENTS.CLOSE, onPeerClose);
+        hostEl.removeEventListener(PEER_DRAWER_EVENTS.OPEN, onPeerOpen);
+        hostEl.removeEventListener(PEER_DRAWER_EVENTS.PROBE, onPeerProbe);
       }
       if (hostEl && hostEl.parentNode && typeof hostEl.parentNode.removeChild === 'function') {
         hostEl.parentNode.removeChild(hostEl);
@@ -3105,18 +3280,54 @@ function createHostDrawerUi({
   });
 }
 
+function probeCrossWorldDrawerHost(doc, profileId) {
+  if (!doc || typeof doc.getElementById !== 'function' || !profileId) return null;
+  const docEl = doc.documentElement || null;
+  if (!docEl || typeof docEl.getAttribute !== 'function') return null;
+  if (docEl.getAttribute(ACTIVE_HOST_ATTR) !== profileId) return null;
+  const existingDrawerEl = doc.getElementById(DRAWER_HOST_ID);
+  if (!existingDrawerEl || existingDrawerEl.isConnected === false) return null;
+  // Never adopt a page-planted open ShadowRoot decoy.
+  if (existingDrawerEl.shadowRoot != null) return null;
+  if (
+    typeof existingDrawerEl.getAttribute !== 'function' ||
+    existingDrawerEl.getAttribute('data-addon-host-ignore') !== 'true' ||
+    existingDrawerEl.getAttribute('data-addon-host-no-translate') !== 'true' ||
+    typeof existingDrawerEl.dispatchEvent !== 'function'
+  ) {
+    return null;
+  }
+  try {
+    const EvCtor = _Event || _CustomEvent || null;
+    if (!EvCtor) return null;
+    const opts = _ObjectCreate(null);
+    opts.bubbles = false;
+    opts.cancelable = true;
+    opts.composed = false;
+    const probeEv = new EvCtor(PEER_DRAWER_EVENTS.PROBE, opts);
+    existingDrawerEl.dispatchEvent(probeEv);
+    return probeEv.defaultPrevented === true ? existingDrawerEl : null;
+  } catch (err) {
+    return err ? null : null;
+  }
+}
+
 function dispatchHostSignal(hostEl, eventName) {
-  if (!hostEl || typeof hostEl.dispatchEvent !== 'function') return;
+  if (!hostEl || typeof hostEl.dispatchEvent !== 'function') return false;
   try {
     const EvCtor = _CustomEvent || _Event || null;
     hostEl.dispatchEvent(EvCtor ? new EvCtor(eventName) : { type: eventName });
-  } catch (_err) {}
+    return true;
+  } catch (err) {
+    return err ? false : false;
+  }
 }
 
 function attachPeerDrawerContributor({
   doc,
   hostEl = null,
   shadowRoot = null,
+  primaryDrawerUi = null,
   sandboxId,
   getState,
   onSelectSettingsTab = null,
@@ -3174,7 +3385,9 @@ function attachPeerDrawerContributor({
   }
 
   function closeSharedDrawer() {
-    if (shadowRoot) {
+    if (primaryDrawerUi && typeof primaryDrawerUi.setOpen === 'function') {
+      primaryDrawerUi.setOpen(false);
+    } else if (shadowRoot) {
       const panel = findFirstInSubtree(
         shadowRoot,
         (n) => typeof n.getAttribute === 'function' && n.getAttribute('id') === 'rah-drawer-panel'
@@ -3183,7 +3396,7 @@ function attachPeerDrawerContributor({
       if (panel) panel.setAttribute('hidden', 'true');
       if (pill) pill.setAttribute('aria-expanded', 'false');
     } else {
-      dispatchHostSignal(effectiveHost, 'extenra:peer-drawer-close');
+      dispatchHostSignal(effectiveHost, PEER_DRAWER_EVENTS.CLOSE);
     }
   }
 
@@ -3217,7 +3430,7 @@ function attachPeerDrawerContributor({
     if (shadowRoot) {
       syncDrawerShellSummary(shadowRoot, effectiveHost);
     } else {
-      dispatchHostSignal(effectiveHost, 'extenra:peer-drawer-sync');
+      dispatchHostSignal(effectiveHost, PEER_DRAWER_EVENTS.SYNC);
     }
   }
 
@@ -3227,16 +3440,22 @@ function attachPeerDrawerContributor({
     hostEl: effectiveHost,
     shadowRoot,
     setOpen(nextOpen) {
-      if (shadowRoot) {
-        const panel = shadowRoot.querySelector('#rah-drawer-panel');
-        const pill = shadowRoot.querySelector('.rah-pill');
+      const openFlag = _Boolean(nextOpen);
+      if (primaryDrawerUi && typeof primaryDrawerUi.setOpen === 'function') {
+        primaryDrawerUi.setOpen(openFlag);
+      } else if (shadowRoot) {
+        const panel = findFirstInSubtree(
+          shadowRoot,
+          (n) => typeof n.getAttribute === 'function' && n.getAttribute('id') === 'rah-drawer-panel'
+        );
+        const pill = findFirstInSubtree(shadowRoot, (n) => hasClassSafe(n, 'rah-pill'));
         if (panel) {
-          if (nextOpen) panel.removeAttribute('hidden');
+          if (openFlag) panel.removeAttribute('hidden');
           else panel.setAttribute('hidden', 'true');
         }
-        if (pill) pill.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
-      } else if (!nextOpen) {
-        dispatchHostSignal(effectiveHost, 'extenra:peer-drawer-close');
+        if (pill) pill.setAttribute('aria-expanded', openFlag ? 'true' : 'false');
+      } else {
+        dispatchHostSignal(effectiveHost, openFlag ? PEER_DRAWER_EVENTS.OPEN : PEER_DRAWER_EVENTS.CLOSE);
       }
     },
     render,
@@ -3251,7 +3470,7 @@ function attachPeerDrawerContributor({
       if (shadowRoot) {
         syncDrawerShellSummary(shadowRoot, effectiveHost);
       } else {
-        dispatchHostSignal(effectiveHost, 'extenra:peer-drawer-sync');
+        dispatchHostSignal(effectiveHost, PEER_DRAWER_EVENTS.SYNC);
       }
     },
   });
@@ -3346,6 +3565,14 @@ function bootRemoteWebHost({
     // Block duplicate boot re-entry while an active controller exists and never re-expose the privileged controller handle.
     return makeResolvedPromise({ ok: true, alreadyBooted: true, controller: null });
   }
+  const existingInflight = getInflightBootForProfile(registryHost, profile.id);
+  if (existingInflight) {
+    return safeResolveAndThen(existingInflight, (res) =>
+      res && res.ok === true
+        ? shadowThenableOnResolvedValue({ ok: true, alreadyBooted: true, controller: null })
+        : res
+    );
+  }
 
   const delegatedIframeSelectors = _ArrayIsArray(profile.delegatedIframeSelectors)
     ? profile.delegatedIframeSelectors
@@ -3371,23 +3598,24 @@ function bootRemoteWebHost({
   }
 
   const docEl = doc.documentElement || null;
-  const hasActiveAttr = _Boolean(
-    docEl && typeof docEl.getAttribute === 'function' && docEl.getAttribute(ACTIVE_HOST_ATTR) === profile.id
-  );
-  const existingDrawer =
-    mountDrawer !== false && typeof doc.getElementById === 'function' ? doc.getElementById(DRAWER_HOST_ID) : null;
-  const hasExistingDrawer = _Boolean(existingDrawer && existingDrawer.isConnected !== false);
-  const isPeerCoexist = hasActiveAttr || hasExistingDrawer;
+  // Never trust unverified DOM attributes or page-created #remote-addon-host-drawer-root decoys.
+  // Same-world peer coexist requires a host-verified Document registry record; cross-world peer
+  // coexist requires candidate addons plus a synchronous closed-shadow probe handshake.
+  const verifiedDocReg = getDocumentHostRecord(doc, profile.id);
+  const isSameWorldPeer = _Boolean(verifiedDocReg && verifiedDocReg.active === true);
+  const crossWorldDrawerHostEl =
+    !isSameWorldPeer && candidateAddons.length > 0 ? probeCrossWorldDrawerHost(doc, profile.id) : null;
+  const isPeerCoexist = isSameWorldPeer || _Boolean(crossWorldDrawerHostEl);
 
   let initialAddons = candidateAddons;
   if (isPeerCoexist) {
-    const alreadyMounted = readMountedPlugins(docEl);
+    const alreadyMounted = isSameWorldPeer ? verifiedDocReg.mountedPlugins : null;
     const seenNew = new _Set();
     initialAddons = [];
     for (let i = 0; i < candidateAddons.length; i += 1) {
       const cand = candidateAddons[i];
       const pid = cand && cand.pluginMeta && typeof cand.pluginMeta.pluginId === 'string' ? _StringTrim(cand.pluginMeta.pluginId) : '';
-      if (!pid || _SetHas(alreadyMounted, pid) || _SetHas(seenNew, pid)) continue;
+      if (!pid || (alreadyMounted && _SetHas(alreadyMounted, pid)) || _SetHas(seenNew, pid)) continue;
       _SetAdd(seenNew, pid);
       pushOwnSafe(initialAddons, cand);
     }
@@ -3422,9 +3650,10 @@ function bootRemoteWebHost({
         })
       );
 
-  return safeResolveAndThen(transportPromise, (activeRemoteTransport) => {
+  const bootWorkPromise = safeResolveAndThen(transportPromise, (activeRemoteTransport) => {
     const addonStates = [];
     let drawerUi = null;
+    let disposed = false;
 
     const bridge = createRemoteHostBridge({
       doc,
@@ -3438,10 +3667,12 @@ function bootRemoteWebHost({
       forbiddenNetHosts: _ArrayIsArray(profile.forbiddenNetHosts) ? profile.forbiddenNetHosts : [],
       configScopeSnapshots,
       onSettingsSaved(pluginId, snapshot) {
+        if (disposed) return;
         activeKernel.pushPluginSettings(pluginId, snapshot, hostToken);
         if (drawerUi) drawerUi.render();
       },
       onError() {
+        if (disposed) return;
         if (drawerUi) drawerUi.render();
       },
     });
@@ -3489,27 +3720,56 @@ function bootRemoteWebHost({
     if (!existingKernelState) {
       _WeakMapSet(KERNEL_BOOT_STATE, activeKernel, kernelState);
     }
-    if (!isPeerCoexist && docEl && typeof docEl.setAttribute === 'function') {
-      docEl.setAttribute(ACTIVE_HOST_ATTR, profile.id);
+
+    const activeDocReg = isSameWorldPeer
+      ? verifiedDocReg
+      : {
+          active: true,
+          crossWorld: _Boolean(crossWorldDrawerHostEl),
+          profileId: profile.id,
+          drawerHostEl: crossWorldDrawerHostEl || null,
+          drawerShadowRoot: null,
+          drawerUi: null,
+          mountedPlugins: new _Set(),
+        };
+    if (!isPeerCoexist) {
+      setDocumentHostRecord(doc, profile.id, activeDocReg);
+      if (docEl && typeof docEl.setAttribute === 'function') {
+        docEl.setAttribute(ACTIVE_HOST_ATTR, profile.id);
+      }
     }
 
     let fallbackDockEl = null;
     let ownsFallbackDock = false;
     if (mountFallbackDock !== false) {
       const preExistingDock = typeof doc.getElementById === 'function' ? doc.getElementById(SLOT_DOCK_ID) : null;
-      fallbackDockEl = mountFallbackSlotDock(doc, safeExtraNoTranslateAttributes, profile && profile.uiAnchors);
-      ownsFallbackDock = !isPeerCoexist && !preExistingDock && _Boolean(fallbackDockEl);
+      const hadTrustedDock = _Boolean(preExistingDock && _WeakSetHas(TRUSTED_SLOT_DOCKS, preExistingDock));
+      fallbackDockEl = mountFallbackSlotDock(doc, safeExtraNoTranslateAttributes, profile && profile.uiAnchors, {
+        allowVerifiedCrossWorldReuse: _Boolean(crossWorldDrawerHostEl),
+      });
+      ownsFallbackDock = !isPeerCoexist && !hadTrustedDock && _Boolean(fallbackDockEl);
     }
 
     const mountedSettingsPluginIds = new _Set();
 
     function syncRemoteBridgeChange() {
+      if (disposed) {
+        return makeResolvedPromise(undefined);
+      }
       const status = bridge.getRemoteBridgeStatus();
       const finishSync = () => {
+        if (disposed) return;
         if (typeof activeKernel.emitHostEvent === 'function') {
           try {
             activeKernel.emitHostEvent('host:remote-bridge-changed', status, hostToken);
-          } catch (_evErr) {}
+          } catch (evErr) {
+            if (bridge && bridge.port && typeof bridge.port.reportError === 'function') {
+              bridge.port.reportError(
+                'remote-bootstrap',
+                `emit_host_event_failed: ${evErr && evErr.message ? evErr.message : _String(evErr)}`
+              );
+            }
+          }
         }
         if (drawerUi) drawerUi.render();
       };
@@ -3521,6 +3781,9 @@ function bootRemoteWebHost({
       _SetForEach(mountedSettingsPluginIds, (pid) => pushOwnSafe(pids, pid));
       let idx = 0;
       function nextPid() {
+        if (disposed) {
+          return makeResolvedPromise(undefined);
+        }
         if (idx >= pids.length) {
           finishSync();
           return makeResolvedPromise(undefined);
@@ -3530,12 +3793,14 @@ function bootRemoteWebHost({
         return invokePromiseSafe(
           () => bridge.hydrateSettings(pid),
           (snap) => {
+            if (disposed) return makeResolvedPromise(undefined);
             if (snap) {
               try {
                 activeKernel.pushPluginSettings(pid, snap, hostToken);
               } catch (pushErr) {
-                if (typeof bridge.recordError === 'function') {
-                  bridge.recordError(pid, pushErr, 'settings.sync');
+                const detail = `settings.sync: ${pushErr && pushErr.message ? pushErr.message : _String(pushErr)}`;
+                if (bridge && bridge.port && typeof bridge.port.reportError === 'function') {
+                  bridge.port.reportError(pid, detail);
                 }
               }
             }
@@ -3548,6 +3813,9 @@ function bootRemoteWebHost({
     }
 
     function connectRemoteHost(input) {
+      if (disposed) {
+        return makeResolvedPromise(makeDisposedError());
+      }
       if (!activeRemoteTransport) {
         return makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' });
       }
@@ -3559,10 +3827,16 @@ function bootRemoteWebHost({
       } else {
         return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_PAIRING_CODE' });
       }
-      return safeResolveAndThen(callPromise, (res) => safeResolveAndThen(syncRemoteBridgeChange(), () => res));
+      return safeResolveAndThen(callPromise, (res) => {
+        if (disposed) return makeDisposedError();
+        return safeResolveAndThen(syncRemoteBridgeChange(), () => res);
+      });
     }
 
     function disconnectRemoteHost() {
+      if (disposed) {
+        return makeDisposedError();
+      }
       if (!activeRemoteTransport || typeof activeRemoteTransport.disconnect !== 'function') {
         return { ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' };
       }
@@ -3580,39 +3854,47 @@ function bootRemoteWebHost({
         remoteBridge: bridge.getRemoteBridgeStatus(),
       }),
       onSelectSettingsTab(pluginId, tabId) {
-        if (typeof activeKernel.selectSettingsTab !== 'function') {
-          return { ok: false, reason: 'ERR_SELECT_SETTINGS_TAB_UNAVAILABLE' };
+        if (disposed || typeof activeKernel.selectSettingsTab !== 'function') {
+          return { ok: false, reason: disposed ? 'ERR_REMOTE_HOST_DISPOSED' : 'ERR_SELECT_SETTINGS_TAB_UNAVAILABLE' };
         }
         return activeKernel.selectSettingsTab(pluginId, tabId, hostToken);
       },
       onInvokeHostAction(pluginId, actionId) {
-        if (typeof activeKernel.invokeHostAction !== 'function') {
-          return { ok: false, reason: 'ERR_INVOKE_HOST_ACTION_UNAVAILABLE' };
+        if (disposed || typeof activeKernel.invokeHostAction !== 'function') {
+          return { ok: false, reason: disposed ? 'ERR_REMOTE_HOST_DISPOSED' : 'ERR_INVOKE_HOST_ACTION_UNAVAILABLE' };
         }
         return activeKernel.invokeHostAction(pluginId, actionId, [], hostToken);
       },
       getHostLocale() {
-        return typeof activeKernel.getHostLocale === 'function' ? activeKernel.getHostLocale() : 'en';
+        return typeof activeKernel.getHostLocale === 'function' ? activeKernel.getHostLocale() : HOST_LOCALES.EN;
       },
       onSetHostLocale(locale) {
-        if (typeof activeKernel.setHostLocale !== 'function') return 'en';
+        if (disposed || typeof activeKernel.setHostLocale !== 'function') return HOST_LOCALES.EN;
         return activeKernel.setHostLocale(locale, hostToken);
       },
       netConsent: {
-        listHosts: (pluginId) => bridge.listUserAllowedHttpsHosts(pluginId),
-        addHost: (pluginId, rawHostOrUrl) => bridge.addUserAllowedHttpsHost(pluginId, rawHostOrUrl),
-        removeHost: (pluginId, rawHost) => bridge.removeUserAllowedHttpsHost(pluginId, rawHost),
+        listHosts: (pluginId) => (disposed ? [] : bridge.listUserAllowedHttpsHosts(pluginId)),
+        addHost: (pluginId, rawHostOrUrl) =>
+          disposed ? { ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED', hosts: [] } : bridge.addUserAllowedHttpsHost(pluginId, rawHostOrUrl),
+        removeHost: (pluginId, rawHost) =>
+          disposed ? { ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED', hosts: [] } : bridge.removeUserAllowedHttpsHost(pluginId, rawHost),
       },
       remoteBridgeControls: {
         connect: connectRemoteHost,
         disconnect: disconnectRemoteHost,
         ping: () => {
+          if (disposed) {
+            return makeResolvedPromise(makeDisposedError());
+          }
           if (!activeRemoteTransport || typeof activeRemoteTransport.ping !== 'function') {
             return makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' });
           }
           return safeResolveAndThen(
             invokePromiseSafe(() => activeRemoteTransport.ping()),
-            (res) => safeResolveAndThen(syncRemoteBridgeChange(), () => res)
+            (res) => {
+              if (disposed) return makeDisposedError();
+              return safeResolveAndThen(syncRemoteBridgeChange(), () => res);
+            }
           );
         },
       },
@@ -3620,11 +3902,12 @@ function bootRemoteWebHost({
 
     if (mountDrawer !== false) {
       if (isPeerCoexist) {
-        if (existingDrawer) {
+        if (activeDocReg.drawerHostEl && activeDocReg.drawerHostEl.isConnected !== false) {
           drawerUi = attachPeerDrawerContributor({
             doc,
-            hostEl: existingDrawer,
-            shadowRoot: existingDrawer.shadowRoot || null,
+            hostEl: activeDocReg.drawerHostEl,
+            shadowRoot: activeDocReg.drawerShadowRoot || null,
+            primaryDrawerUi: activeDocReg.drawerUi || null,
             sandboxId: generateHostToken(win),
             ...drawerCallbacks,
           });
@@ -3639,6 +3922,11 @@ function bootRemoteWebHost({
           shadowMode: drawerShadowMode,
           ...drawerCallbacks,
         });
+        if (drawerUi) {
+          activeDocReg.drawerHostEl = drawerUi.hostEl || null;
+          activeDocReg.drawerShadowRoot = drawerUi.shadowRoot || null;
+          activeDocReg.drawerUi = drawerUi;
+        }
       }
       if (
         drawerUi &&
@@ -3646,6 +3934,7 @@ function bootRemoteWebHost({
         typeof activeKernel.setHostBridgeDialogOpener === 'function'
       ) {
         activeKernel.setHostBridgeDialogOpener(() => {
+          if (disposed) return false;
           drawerUi.openTab(DRAWER_TABS.BRIDGE);
           return true;
         }, hostToken);
@@ -3655,6 +3944,17 @@ function bootRemoteWebHost({
     const mountedPluginIds = new _Set();
 
     function mountAddon(addon) {
+      if (disposed) {
+        return makeResolvedPromise(
+          shadowThenableOnResolvedValue({
+            ok: false,
+            status: REMOTE_ADDON_STATUSES.FAILED,
+            pluginId: null,
+            reason: 'ERR_REMOTE_HOST_DISPOSED',
+            error: 'ERR_REMOTE_HOST_DISPOSED',
+          })
+        );
+      }
       const meta = addon && typeof addon === 'object' && _ObjectHasOwn(addon, 'pluginMeta') ? addon.pluginMeta : null;
       const rawPluginId = meta && typeof meta === 'object' && _ObjectHasOwn(meta, 'pluginId') ? meta.pluginId : null;
       if (!meta || typeof rawPluginId !== 'string' || !_StringTrim(rawPluginId)) {
@@ -3668,7 +3968,7 @@ function bootRemoteWebHost({
         );
       }
       const pluginId = _StringTrim(rawPluginId);
-      if (_SetHas(mountedPluginIds, pluginId) || _SetHas(readMountedPlugins(docEl), pluginId)) {
+      if (_SetHas(mountedPluginIds, pluginId) || _SetHas(activeDocReg.mountedPlugins, pluginId)) {
         return makeResolvedPromise(
           shadowThenableOnResolvedValue({
             ok: false,
@@ -3679,7 +3979,7 @@ function bootRemoteWebHost({
         );
       }
       _SetAdd(mountedPluginIds, pluginId);
-      claimMountedPlugin(docEl, pluginId);
+      claimMountedPlugin(docEl, pluginId, activeDocReg);
 
       const perms =
         _ObjectHasOwn(meta, 'permissions') && meta.permissions && typeof meta.permissions === 'object'
@@ -3741,13 +4041,32 @@ function bootRemoteWebHost({
           ? perms.secrets
           : null;
 
+      const abortDisposedMount = () => {
+        _SetDelete(mountedSettingsPluginIds, pluginId);
+        _SetDelete(mountedPluginIds, pluginId);
+        const single = new _Set();
+        _SetAdd(single, pluginId);
+        releaseMountedPlugins(docEl, single, activeDocReg);
+        record.status = REMOTE_ADDON_STATUSES.FAILED;
+        record.error = 'ERR_REMOTE_HOST_DISPOSED';
+        return shadowThenableOnResolvedValue({
+          ok: false,
+          status: REMOTE_ADDON_STATUSES.FAILED,
+          pluginId,
+          reason: 'ERR_REMOTE_HOST_DISPOSED',
+          error: 'ERR_REMOTE_HOST_DISPOSED',
+        });
+      };
+
       return safeResolveAndThen(settingsPromise, (initialSettings) => {
+        if (disposed) return abortDisposedMount();
         const netPrepPromise =
           needsNetBind && allowUserHttps && typeof bridge.hydrateUserAllowedHttpsHosts === 'function'
             ? invokePromiseSafe(() => bridge.hydrateUserAllowedHttpsHosts())
             : makeResolvedPromise(undefined);
 
         return safeResolveAndThen(netPrepPromise, () => {
+          if (disposed) return abortDisposedMount();
           if (needsNetBind) {
             bridge.bindNetPlugin(pluginId, {
               httpsHosts: staticHttpsHosts,
@@ -3770,10 +4089,12 @@ function bootRemoteWebHost({
           }
 
           return safeResolveAndThen(storagePromise, (initialStorage) => {
+            if (disposed) return abortDisposedMount();
             let stageRes;
             try {
               stageRes = activeKernel.stagePluginHandle(meta, hostToken, initialSettings, initialStorage);
             } catch (err) {
+              _SetDelete(mountedSettingsPluginIds, pluginId);
               record.status = REMOTE_ADDON_STATUSES.FAILED;
               record.error = err && err.message ? err.message : _String(err);
               bridge.port.reportError(pluginId, record.error);
@@ -3787,6 +4108,7 @@ function bootRemoteWebHost({
             }
 
             if (!stageRes || stageRes.ok !== true || typeof stageRes.runNonce !== 'string') {
+              _SetDelete(mountedSettingsPluginIds, pluginId);
               record.status = REMOTE_ADDON_STATUSES.FAILED;
               record.error = (stageRes && stageRes.reason) || 'ERR_STAGE_HANDLE_FAILED';
               bridge.port.reportError(pluginId, record.error);
@@ -3805,6 +4127,7 @@ function bootRemoteWebHost({
             const entryKey =
               addon && typeof addon === 'object' && _ObjectHasOwn(addon, 'entryKey') ? addon.entryKey : null;
             const finalizeMountFailure = (errMsg, reportedByKernel) => {
+              _SetDelete(mountedSettingsPluginIds, pluginId);
               record.status = REMOTE_ADDON_STATUSES.FAILED;
               record.error = errMsg;
               activeKernel.clearStagedHandle(runNonce, hostToken);
@@ -3835,6 +4158,10 @@ function bootRemoteWebHost({
                 if (!execRes || execRes.ok !== true) {
                   return finalizeMountFailure((execRes && execRes.error) || 'ERR_PLUGIN_EXEC', true);
                 }
+                if (disposed) {
+                  activeKernel.disposePlugin(pluginId, hostToken);
+                  return abortDisposedMount();
+                }
                 record.status = REMOTE_ADDON_STATUSES.ACTIVE;
                 if (drawerUi) drawerUi.render();
                 return shadowThenableOnResolvedValue({
@@ -3852,7 +4179,6 @@ function bootRemoteWebHost({
     }
 
     return safeResolveAndThen(mountAddonsSequentially(initialAddons, mountAddon), () => {
-      let disposed = false;
       const controller = {
         docGenId,
         profileId: profile.id,
@@ -3897,9 +4223,9 @@ function bootRemoteWebHost({
         connectRemoteHost,
         disconnectRemoteHost,
         getRemoteBridgeStatus: () => bridge.getRemoteBridgeStatus(),
-        getHostLocale: () => (typeof activeKernel.getHostLocale === 'function' ? activeKernel.getHostLocale() : 'en'),
+        getHostLocale: () => (typeof activeKernel.getHostLocale === 'function' ? activeKernel.getHostLocale() : HOST_LOCALES.EN),
         setHostLocale(locale) {
-          if (disposed || typeof activeKernel.setHostLocale !== 'function') return 'en';
+          if (disposed || typeof activeKernel.setHostLocale !== 'function') return HOST_LOCALES.EN;
           const next = activeKernel.setHostLocale(locale, hostToken);
           if (drawerUi) drawerUi.render();
           return next;
@@ -3921,7 +4247,8 @@ function bootRemoteWebHost({
           for (let i = 0; i < addonStates.length; i += 1) {
             activeKernel.disposePlugin(addonStates[i].pluginId, hostToken);
           }
-          releaseMountedPlugins(docEl, mountedPluginIds);
+          _SetClear(mountedSettingsPluginIds);
+          releaseMountedPlugins(docEl, mountedPluginIds, activeDocReg);
           if (drawerUi) {
             drawerUi.dispose();
           }
@@ -3933,14 +4260,20 @@ function bootRemoteWebHost({
           ) {
             fallbackDockEl.parentNode.removeChild(fallbackDockEl);
           }
-          if (
-            !isPeerCoexist &&
-            docEl &&
-            typeof docEl.getAttribute === 'function' &&
-            typeof docEl.removeAttribute === 'function' &&
-            docEl.getAttribute(ACTIVE_HOST_ATTR) === profile.id
-          ) {
-            docEl.removeAttribute(ACTIVE_HOST_ATTR);
+          if (!isPeerCoexist) {
+            activeDocReg.active = false;
+            activeDocReg.drawerHostEl = null;
+            activeDocReg.drawerShadowRoot = null;
+            activeDocReg.drawerUi = null;
+            deleteDocumentHostRecord(doc, profile.id, activeDocReg);
+            if (
+              docEl &&
+              typeof docEl.getAttribute === 'function' &&
+              typeof docEl.removeAttribute === 'function' &&
+              docEl.getAttribute(ACTIVE_HOST_ATTR) === profile.id
+            ) {
+              docEl.removeAttribute(ACTIVE_HOST_ATTR);
+            }
           }
           if (kernelState.currentBridge === bridge) {
             kernelState.currentBridge = null;
@@ -3960,6 +4293,19 @@ function bootRemoteWebHost({
       });
     });
   });
+
+  setInflightBootForProfile(registryHost, profile.id, bootWorkPromise);
+  return safeResolveAndThen(
+    bootWorkPromise,
+    (res) => {
+      clearInflightBootForProfile(registryHost, profile.id, bootWorkPromise);
+      return res;
+    },
+    (err) => {
+      clearInflightBootForProfile(registryHost, profile.id, bootWorkPromise);
+      return makeRejectedPromise(err);
+    }
+  );
 }
 
 module.exports = {

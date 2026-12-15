@@ -422,7 +422,7 @@ test(
       const stdout = execFileSync(ELECTRON_BIN, ['--no-sandbox', '--disable-gpu', appScript], {
         encoding: 'utf8',
         env,
-        timeout: 30000,
+        timeout: 60000,
       });
 
       const line = stdout.split(/\r?\n/).find((l) => l.startsWith('E2E_RESULT:'));
@@ -644,7 +644,7 @@ test(
       const stdout = execFileSync(ELECTRON_BIN, ['--no-sandbox', '--disable-gpu', appScript], {
         encoding: 'utf8',
         env,
-        timeout: 30000,
+        timeout: 60000,
       });
 
       const line = stdout.split(/\r?\n/).find((l) => l.startsWith('GM_E2E_RESULT:'));

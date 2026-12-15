@@ -16,7 +16,7 @@ const { HOST_VERSION, ISOLATED_WORLD_ID, LIFECYCLE_STATES } = require('../shared
 const { serializeSafeInlineJson } = require('../shared/safe-json');
 const { EMITTER_SURFACES, emitRegisterModulesFunctionSource } = require('../shared/plugin-module-emitter');
 const { readVerifiedRendererBundleAsync } = require('./trust-verifier');
-const { deriveScopeDisplayPath } = require('./config-bridge');
+const { deriveScopeDisplayPath, deriveScopeDisplayPathAsync } = require('./config-bridge');
 const { redactSensitiveText } = require('../../core/text-redactor');
 const { TRUST_LEVELS, ACCESS_MODES, CORE_ERROR_CODES, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 
@@ -139,15 +139,29 @@ function createRendererInjector({
   }
   const rendererErrors = [];
 
-  function syncSettingsBridgeBindings() {
-    if (!settingsBridge || typeof settingsBridge.syncPlugins !== 'function') return;
+  function collectActiveSettingsBridgeBindings() {
     const union = new Map();
     for (const map of trustedSettingsByWcId.values()) {
       for (const [pluginId, spec] of map.entries()) {
         if (!union.has(pluginId)) union.set(pluginId, spec);
       }
     }
-    settingsBridge.syncPlugins(Array.from(union.values()));
+    return Array.from(union.values());
+  }
+
+  function syncSettingsBridgeBindings() {
+    if (!settingsBridge || typeof settingsBridge.syncPlugins !== 'function') return;
+    settingsBridge.syncPlugins(collectActiveSettingsBridgeBindings());
+  }
+
+  async function syncSettingsBridgeBindingsAsync() {
+    if (!settingsBridge) return;
+    const list = collectActiveSettingsBridgeBindings();
+    if (typeof settingsBridge.syncPluginsAsync === 'function') {
+      await settingsBridge.syncPluginsAsync(list);
+    } else if (typeof settingsBridge.syncPlugins === 'function') {
+      settingsBridge.syncPlugins(list);
+    }
   }
 
   function recordRendererError(pluginId, detail) {
@@ -282,32 +296,39 @@ function createRendererInjector({
     };
   }
 
-  function buildConfigScopesForAddon(configSpec) {
-    return configSpec.scopes.map((s) => {
-      const hostSpec =
-        hostConfigScopes &&
-        typeof hostConfigScopes === 'object' &&
-        Object.hasOwn(hostConfigScopes, s.scopeId)
-          ? hostConfigScopes[s.scopeId]
+  async function buildConfigScopesForAddonAsync(configSpec) {
+    return Promise.all(
+      configSpec.scopes.map(async (s) => {
+        const hostSpec =
+          hostConfigScopes &&
+          typeof hostConfigScopes === 'object' &&
+          Object.hasOwn(hostConfigScopes, s.scopeId)
+            ? hostConfigScopes[s.scopeId]
+            : null;
+        const displayPath = hostSpec
+          ? typeof deriveScopeDisplayPathAsync === 'function'
+            ? await deriveScopeDisplayPathAsync(hostSpec)
+            : deriveScopeDisplayPath(hostSpec)
           : null;
-      return {
-        scopeId: s.scopeId,
-        access: s.access,
-        maxBytes: s.maxBytes,
-        displayPath: hostSpec ? deriveScopeDisplayPath(hostSpec) : null,
-        supportsRefresh: Boolean(hostSpec && hostSpec.postWriteRpc),
-        supportsBackups: Boolean(
-          hostSpec &&
-            hostSpec.backupDir &&
-            hostSpec.access === ACCESS_MODES.READ_WRITE &&
-            s.access === ACCESS_MODES.READ_WRITE
-        ),
-        actions:
-          hostSpec && hostSpec.scopeActions && typeof hostSpec.scopeActions === 'object'
-            ? Object.keys(hostSpec.scopeActions)
-            : [],
-      };
-    });
+        return {
+          scopeId: s.scopeId,
+          access: s.access,
+          maxBytes: s.maxBytes,
+          displayPath,
+          supportsRefresh: Boolean(hostSpec && hostSpec.postWriteRpc),
+          supportsBackups: Boolean(
+            hostSpec &&
+              hostSpec.backupDir &&
+              hostSpec.access === ACCESS_MODES.READ_WRITE &&
+              s.access === ACCESS_MODES.READ_WRITE
+          ),
+          actions:
+            hostSpec && hostSpec.scopeActions && typeof hostSpec.scopeActions === 'object'
+              ? Object.keys(hostSpec.scopeActions)
+              : [],
+        };
+      })
+    );
   }
 
   function extractAddonNetAndSecrets(manifest, effectiveTrustLevel, pluginId) {
@@ -344,17 +365,27 @@ function createRendererInjector({
     return { netBinding, secretsSpec };
   }
 
-  function extractAddonBridgeSpecs(manifest, isTrusted, pluginId) {
+  async function readSettingsSnapshotForAddonAsync(pluginId, settingsSpec) {
+    if (!settingsBridge) return null;
+    if (typeof settingsBridge.readSnapshotForPluginAsync === 'function') {
+      return settingsBridge.readSnapshotForPluginAsync(pluginId, settingsSpec);
+    }
+    if (typeof settingsBridge.readSnapshotForPlugin === 'function') {
+      return settingsBridge.readSnapshotForPlugin(pluginId, settingsSpec);
+    }
+    return null;
+  }
+
+  async function extractAddonBridgeSpecsAsync(manifest, isTrusted, pluginId) {
     const rawSettings = manifest.settingsBridge;
     const settingsSpec =
       rawSettings && typeof rawSettings === 'object' && typeof rawSettings.fileName === 'string' && rawSettings.fileName.length > 0
         ? rawSettings
         : null;
     const hasSettingsBridge = Boolean(settingsSpec && isTrusted);
-    const initialSettingsSnapshot =
-      hasSettingsBridge && settingsBridge && typeof settingsBridge.readSnapshotForPlugin === 'function'
-        ? settingsBridge.readSnapshotForPlugin(pluginId, settingsSpec)
-        : null;
+    const initialSettingsSnapshot = hasSettingsBridge
+      ? await readSettingsSnapshotForAddonAsync(pluginId, settingsSpec)
+      : null;
 
     const rawConfig = manifest.configBridge;
     const configSpec =
@@ -362,29 +393,36 @@ function createRendererInjector({
         ? rawConfig
         : null;
     const hasConfigBridge = Boolean(configSpec && isTrusted);
-    const configScopes = hasConfigBridge ? buildConfigScopesForAddon(configSpec) : [];
+    const configScopes = hasConfigBridge ? await buildConfigScopesForAddonAsync(configSpec) : [];
     return { settingsSpec, hasSettingsBridge, initialSettingsSnapshot, hasConfigBridge, configScopes };
   }
 
-  function extractAddonStorageSnapshot(manifest, pluginId) {
+  async function extractAddonStorageSnapshotAsync(manifest, pluginId) {
     const storagePerm = manifest.permissions && manifest.permissions.storage;
     const rawMax = storagePerm && typeof storagePerm === 'object' ? Number(storagePerm.maxBytes) : 65536;
     const storageMaxBytes = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 65536;
-    const initialStorageRead =
-      pluginStorageStore && typeof pluginStorageStore.readBucket === 'function'
-        ? pluginStorageStore.readBucket(pluginId, { maxBytes: storageMaxBytes })
-        : null;
+    let initialStorageRead = null;
+    if (pluginStorageStore) {
+      if (typeof pluginStorageStore.readBucketAsync === 'function') {
+        initialStorageRead = await pluginStorageStore.readBucketAsync(pluginId, { maxBytes: storageMaxBytes });
+      } else if (typeof pluginStorageStore.readBucket === 'function') {
+        initialStorageRead = pluginStorageStore.readBucket(pluginId, { maxBytes: storageMaxBytes });
+      }
+    }
     const initialStorageSnapshot =
       initialStorageRead && initialStorageRead.ok && initialStorageRead.data ? initialStorageRead.data : null;
     return { storageMaxBytes, initialStorageSnapshot };
   }
 
-  function buildAddonInjectionSpec(addon, verified) {
+  async function buildAddonInjectionSpecAsync(addon, verified) {
     const manifest = addon.manifest;
     const isTrusted = verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED;
-    const bridgeSpecs = extractAddonBridgeSpecs(manifest, isTrusted, addon.pluginId);
+    const [bridgeSpecs, storageInfo] = await Promise.all([
+      extractAddonBridgeSpecsAsync(manifest, isTrusted, addon.pluginId),
+      extractAddonStorageSnapshotAsync(manifest, addon.pluginId),
+    ]);
     const { netBinding, secretsSpec } = extractAddonNetAndSecrets(manifest, verified.effectiveTrustLevel, addon.pluginId);
-    const { storageMaxBytes, initialStorageSnapshot } = extractAddonStorageSnapshot(manifest, addon.pluginId);
+    const { storageMaxBytes, initialStorageSnapshot } = storageInfo;
 
     const pluginMeta = {
       pluginId: addon.pluginId,
@@ -461,8 +499,7 @@ function createRendererInjector({
       rejectSecrets: spec.settingsSpec.rejectSecrets !== false,
     });
     setDeliveredSettingsKey(wcId, pluginId, spec.initialSettingsSnapshot);
-    if (!settingsBridge || typeof settingsBridge.readSnapshotForPlugin !== 'function') return;
-    const postSnap = settingsBridge.readSnapshotForPlugin(pluginId, spec.settingsSpec);
+    const postSnap = await readSettingsSnapshotForAddonAsync(pluginId, spec.settingsSpec);
     if (postSnap && settingsDeliveryKey(postSnap) !== settingsDeliveryKey(spec.initialSettingsSnapshot)) {
       await execInWorld(
         contents,
@@ -605,7 +642,7 @@ function createRendererInjector({
       recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_BUNDLE_EMIT_FAILED', `${addon.pluginId}: ${detail}`);
       return true;
     }
-    const spec = buildAddonInjectionSpec(addon, verified);
+    const spec = await buildAddonInjectionSpecAsync(addon, verified);
     const staged = await stagePluginInWorld(contents, wcId, addon, spec, hostToken, injectedSet, isStillCurrent);
     if (staged.aborted) return false;
     if (!staged.runNonce) return true;
@@ -664,7 +701,7 @@ function createRendererInjector({
 
       injectedPluginsByWcId.set(wcId, injectedSet);
     } finally {
-      syncSettingsBridgeBindings();
+      await syncSettingsBridgeBindingsAsync();
     }
   }
 

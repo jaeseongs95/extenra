@@ -313,10 +313,10 @@ function createNetFetchBroker({
     return dispatchHopHttpRequest(transport, reqOpts, bodyBuf, plan, { remainingMs, maxResponseBytes, abortSignal, failOnSignal });
   }
 
-  function safeResolveDynamicList(enabled, resolver, pluginBinding) {
+  async function safeResolveDynamicListAsync(enabled, resolver, pluginBinding) {
     if (!enabled || typeof resolver !== 'function') return [];
     try {
-      const resolved = resolver(pluginBinding);
+      const resolved = await Promise.resolve(resolver(pluginBinding));
       return Array.isArray(resolved) ? resolved : [];
     } catch (err) {
       recordDiag(
@@ -328,12 +328,12 @@ function createNetFetchBroker({
     }
   }
 
-  function safeResolveNamedLoopbackMap(pluginBinding) {
+  async function safeResolveNamedLoopbackMapAsync(pluginBinding) {
     if (!pluginBinding.allowLoopback || typeof resolveNamedLoopbackTargets !== 'function') {
       return namedLoopbackTargets;
     }
     try {
-      const resolvedMap = resolveNamedLoopbackTargets(pluginBinding);
+      const resolvedMap = await Promise.resolve(resolveNamedLoopbackTargets(pluginBinding));
       if (resolvedMap && typeof resolvedMap === 'object' && !Array.isArray(resolvedMap)) {
         return { ...namedLoopbackTargets, ...resolvedMap };
       }
@@ -347,16 +347,19 @@ function createNetFetchBroker({
     return namedLoopbackTargets;
   }
 
-  function resolveDynamicBindingPolicy(pluginBinding) {
-    const dynamicLoopbackPorts = safeResolveDynamicList(pluginBinding.allowLoopback, resolveDynamicLoopbackPorts, pluginBinding);
-    const dynamicHttpsHosts = safeResolveDynamicList(pluginBinding.userApprovedHttps, resolveDynamicHttpsHosts, pluginBinding);
+  async function resolveDynamicBindingPolicyAsync(pluginBinding) {
+    const [dynamicLoopbackPorts, dynamicHttpsHosts, namedLoopbackPorts] = await Promise.all([
+      safeResolveDynamicListAsync(pluginBinding.allowLoopback, resolveDynamicLoopbackPorts, pluginBinding),
+      safeResolveDynamicListAsync(pluginBinding.userApprovedHttps, resolveDynamicHttpsHosts, pluginBinding),
+      safeResolveNamedLoopbackMapAsync(pluginBinding),
+    ]);
     const baseHttpsHosts = Array.isArray(pluginBinding.httpsHosts) ? pluginBinding.httpsHosts : [];
     const effectiveHttpsHosts =
       dynamicHttpsHosts.length > 0 ? Array.from(new Set([...baseHttpsHosts, ...dynamicHttpsHosts])) : baseHttpsHosts;
     return {
       httpsHosts: effectiveHttpsHosts,
       localLoopback: Array.isArray(pluginBinding.localLoopback) ? pluginBinding.localLoopback : [],
-      namedLoopbackPorts: safeResolveNamedLoopbackMap(pluginBinding),
+      namedLoopbackPorts,
       dynamicLoopbackPorts,
       forbiddenHosts,
       allowLoopback: Boolean(pluginBinding.allowLoopback),
@@ -629,7 +632,8 @@ function createNetFetchBroker({
       sigCtx,
     };
     try {
-      return await runRedirectHopLoop(state, resolveDynamicBindingPolicy(pluginBinding), pluginBinding);
+      const policy = await resolveDynamicBindingPolicyAsync(pluginBinding);
+      return await runRedirectHopLoop(state, policy, pluginBinding);
     } finally {
       sigCtx.cleanup();
     }

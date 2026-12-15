@@ -301,9 +301,11 @@ function startRemoteLanServer({
   }
 
   let closed = false;
+  let onceConsumed = false;
   let ttlTimer = null;
   let onceTimer = null;
   let downloadCount = 0;
+  let lastCallbackError = null;
 
   function setSecurityHeaders(res, contentType, extra = {}) {
     res.setHeader('Content-Type', contentType);
@@ -370,13 +372,36 @@ function startRemoteLanServer({
       return;
     }
 
+    let claimedOnceSlot = false;
+    if (once && method === 'GET' && assetEntry.isUserscript) {
+      if (onceConsumed) {
+        setSecurityHeaders(res, 'text/plain; charset=utf-8');
+        res.statusCode = 410;
+        res.end('Gone\n');
+        return;
+      }
+      onceConsumed = true;
+      claimedOnceSlot = true;
+    }
+
+    const releaseOnceSlotOnReadError = () => {
+      if (claimedOnceSlot) {
+        claimedOnceSlot = false;
+        onceConsumed = false;
+      }
+    };
+
     void readFileBoundedNoFollowAsync(assetEntry.filePath, {
       maxBytes: MAX_ASSET_BYTES,
       headOnly: method === 'HEAD',
     })
       .then((readRes) => {
-        if (res.writableEnded || res.destroyed) return;
+        if (res.writableEnded || res.destroyed) {
+          releaseOnceSlotOnReadError();
+          return;
+        }
         if (!readRes.ok || !readRes.stat || readRes.stat.size <= 0) {
+          releaseOnceSlotOnReadError();
           setSecurityHeaders(res, 'text/plain; charset=utf-8');
           const notFound =
             readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT ||
@@ -402,8 +427,8 @@ function startRemoteLanServer({
           if (typeof onDownload === 'function') {
             try {
               onDownload({ count: downloadCount, remoteAddress: req.socket ? req.socket.remoteAddress : null });
-            } catch (_cbErr) {
-              // Callback errors must not abort transfer.
+            } catch (cbErr) {
+              lastCallbackError = cbErr && cbErr.message ? cbErr.message : String(cbErr);
             }
           }
           if (once) {
@@ -421,6 +446,7 @@ function startRemoteLanServer({
         else res.end(readRes.buffer);
       })
       .catch(() => {
+        releaseOnceSlotOnReadError();
         if (res.writableEnded || res.destroyed) return;
         setSecurityHeaders(res, 'text/plain; charset=utf-8');
         res.statusCode = 500;
@@ -441,16 +467,32 @@ function startRemoteLanServer({
     }
     return new Promise((resolve) => {
       try {
-        server.close(() => {
+        server.close((closeErr) => {
           if (typeof onClose === 'function') {
             try {
               onClose({ reason, downloadCount });
-            } catch (_err) {}
+            } catch (cbErr) {
+              lastCallbackError = cbErr && cbErr.message ? cbErr.message : String(cbErr);
+            }
+          }
+          if (closeErr) {
+            resolve({
+              ok: false,
+              reason,
+              downloadCount,
+              error: closeErr && closeErr.message ? closeErr.message : String(closeErr),
+            });
+            return;
           }
           resolve({ ok: true, reason, downloadCount });
         });
-      } catch (_err) {
-        resolve({ ok: true, reason, downloadCount });
+      } catch (err) {
+        resolve({
+          ok: false,
+          reason,
+          downloadCount,
+          error: err && err.message ? err.message : String(err),
+        });
       }
     });
   }
@@ -490,6 +532,7 @@ function startRemoteLanServer({
           addonCount: assets.addonCount,
           qrAscii,
           getDownloadCount: () => downloadCount,
+          getLastCallbackError: () => lastCallbackError,
           isClosed: () => closed,
           close,
         })

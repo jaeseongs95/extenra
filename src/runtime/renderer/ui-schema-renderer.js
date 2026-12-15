@@ -48,6 +48,7 @@ const {
   _NumberIsInteger,
   defineSafeDataProp,
   pushSafeOwn,
+  reportSafeWarn,
   _Boolean,
 } = require('./primordials');
 
@@ -690,22 +691,27 @@ function createSchemaUiController(doc, containerEl, {
 
   let currentTree = tree;
   let currentState = state && typeof state === 'object' ? { ...state } : {};
+  let lastUpdateSignature = null;
   const elementsById = new _Map(); // nodeId -> { nodeType, wrapperEl, controlEl, labelEl }
   const refsByNode = new _WeakMap(); // nodeObj -> ref (supports state sync even without node.id)
 
   function reportCallbackError(kind, err) {
-    if (typeof onError !== 'function') return;
-    try {
-      onError(err, kind);
-    } catch (_reportErr) {
-      // Never allow host diagnostic callback error to break schema UI controller.
+    if (typeof onError === 'function') {
+      try {
+        onError(err, kind);
+        return;
+      } catch (reportErr) {
+        reportSafeWarn(`ui-schema-renderer:${kind}:onError`, reportErr);
+      }
     }
+    reportSafeWarn(`ui-schema-renderer:${kind}`, err);
   }
 
   function emitChange(field, value) {
     if (field) {
       setStateField(currentState, field, value);
     }
+    lastUpdateSignature = null;
     if (typeof onChange === 'function') {
       try {
         onChange({ field, value, state: { ...currentState } });
@@ -767,8 +773,8 @@ function createSchemaUiController(doc, containerEl, {
     if (!el || typeof el.focus !== 'function') return;
     try {
       el.focus();
-    } catch (_) {
-      // Ignore focus errors on detached elements
+    } catch (err) {
+      reportSafeWarn('ui-schema-renderer:focusElementSafe', err);
     }
   }
 
@@ -1013,7 +1019,9 @@ function createSchemaUiController(doc, containerEl, {
       case UI_NODE_TYPE.ALERT:
         ref.wrapperEl.textContent = _String(node.text !== undefined ? node.text : node.label || '');
         if (node.variant) ref.wrapperEl.setAttribute('data-variant', _String(node.variant));
+        else if (typeof ref.wrapperEl.removeAttribute === 'function') ref.wrapperEl.removeAttribute('data-variant');
         if (node.tone) ref.wrapperEl.setAttribute('data-tone', _String(node.tone));
+        else if (typeof ref.wrapperEl.removeAttribute === 'function') ref.wrapperEl.removeAttribute('data-tone');
         return true;
       case UI_NODE_TYPE.BUTTON:
         ref.controlEl.textContent = _String(node.label || node.text || 'Action');
@@ -1037,12 +1045,27 @@ function createSchemaUiController(doc, containerEl, {
         if (ref.controlEl && activeEl !== ref.controlEl) {
           ref.controlEl.value = val !== undefined && val !== null ? _String(val) : '';
         }
-        if (node.placeholder !== undefined && ref.controlEl) {
-          ref.controlEl.setAttribute('placeholder', _String(node.placeholder));
+        if (ref.controlEl) {
+          if (node.placeholder !== undefined && node.placeholder !== null && _String(node.placeholder) !== '') {
+            ref.controlEl.setAttribute('placeholder', _String(node.placeholder));
+          } else if (typeof ref.controlEl.removeAttribute === 'function') {
+            ref.controlEl.removeAttribute('placeholder');
+          }
         }
         if (ref.controlEl && node.type === UI_NODE_TYPE.INPUT) {
+          ref.controlEl.type =
+            node.inputType === 'password' || node.inputType === 'number' || node.inputType === 'url'
+              ? node.inputType
+              : 'text';
           if (node.inputMode) ref.controlEl.setAttribute('inputmode', _String(node.inputMode));
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('inputmode');
+        }
+        if (ref.controlEl && node.type === UI_NODE_TYPE.TEXTAREA) {
+          if (_NumberIsInteger(node.rows) && node.rows > 0) {
+            ref.controlEl.setAttribute('rows', _String(node.rows));
+          } else if (typeof ref.controlEl.removeAttribute === 'function') {
+            ref.controlEl.removeAttribute('rows');
+          }
         }
         syncFieldErrorEl(ref.wrapperEl, ref, node.error);
         return true;
@@ -1071,6 +1094,8 @@ function createSchemaUiController(doc, containerEl, {
       case UI_NODE_TYPE.TABS: {
         if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
         if (ref.controlEl) {
+          if (node.label) ref.controlEl.setAttribute('aria-label', _String(node.label));
+          else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('aria-label');
           const isTabs = node.type === UI_NODE_TYPE.TABS;
           const btnCfg = isTabs
             ? { btnClass: 'ag-tab-btn', valueAttr: 'data-ag-tab-value', activeAttr: 'aria-selected', role: 'tab' }
@@ -1114,14 +1139,18 @@ function createSchemaUiController(doc, containerEl, {
         if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
         if (ref.controlEl) {
           if (node.min !== undefined) ref.controlEl.setAttribute('min', _String(node.min));
+          else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('min');
           if (node.max !== undefined) ref.controlEl.setAttribute('max', _String(node.max));
+          else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('max');
           if (node.step !== undefined) ref.controlEl.setAttribute('step', _String(node.step));
+          else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('step');
           if (val !== undefined && val !== null) {
             ref.controlEl.value = _String(val);
           }
         }
         return true;
       case UI_NODE_TYPE.PROGRESS:
+        if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
         if (ref.controlEl) {
           const progVal = node.field ? val : node.value;
           ref.controlEl.value = _NumberIsFinite(_Number(progVal)) ? _Number(progVal) : 0;
@@ -1380,6 +1409,7 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl = doc.createElement('ul');
         wrapperEl.className = 'ag-list';
         populateListItems(wrapperEl, node.items);
+        optSig = safeSignature(node.items || []);
         break;
       }
       default:
@@ -1487,9 +1517,15 @@ function createSchemaUiController(doc, containerEl, {
   currentRootRef = _WeakMapGet(refsByNode, currentTree) || null;
   containerEl.appendChild(rootEl);
 
-  let lastUpdateSignature = safeSignature({ tree: currentTree, state: currentState });
+  lastUpdateSignature = safeSignature({ tree: currentTree, state: currentState });
 
   function update(nextTree, nextState) {
+    if (nextTree) {
+      const check = validateUiTree(nextTree);
+      if (!check.ok) {
+        throw new _Error(`${check.reason}: ${_ArrayJoin(check.errors || [], '; ')}`);
+      }
+    }
     const resolvedState = nextState && typeof nextState === 'object' ? { ...nextState } : currentState;
     const resolvedTree = nextTree || currentTree;
     const nextSignature = safeSignature({ tree: resolvedTree, state: resolvedState });
@@ -1500,10 +1536,6 @@ function createSchemaUiController(doc, containerEl, {
       currentState = resolvedState;
     }
     if (nextTree) {
-      const check = validateUiTree(nextTree);
-      if (!check.ok) {
-        throw new _Error(`${check.reason}: ${_ArrayJoin(check.errors || [], '; ')}`);
-      }
       const nextSeenIds = new _Set();
       const nextRootEl = reconcileNode(nextTree, nextSeenIds, true);
       if (nextRootEl !== containerEl.firstChild) {
@@ -1612,7 +1644,9 @@ function createHeaderLocaleSwitch(doc, themeAndI18n) {
       if (typeof unsub === 'function') {
         try {
           unsub();
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('ui-schema-renderer:localeSwitchDispose', err);
+        }
         unsub = null;
       }
     },
@@ -1654,7 +1688,9 @@ function buildOverlayChrome(doc, shadowRoot, {
           updateTokenCss(themeAndI18n.buildTokenCss(nextMode));
         });
       }
-    } catch (_e) {}
+    } catch (err) {
+      reportSafeWarn('ui-schema-renderer:chromeThemeSubscribe', err);
+    }
   }
 
   const shell = doc.createElement('div');
@@ -1705,7 +1741,9 @@ function buildOverlayChrome(doc, shadowRoot, {
         unsubCloseLocale = themeAndI18n.onLocaleDidChange(() => {
           syncCloseLabel();
         });
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('ui-schema-renderer:closeLocaleSubscribe', err);
+      }
     }
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', (ev) => {
@@ -1746,13 +1784,17 @@ function buildOverlayChrome(doc, shadowRoot, {
     if (typeof unsubTheme === 'function') {
       try {
         unsubTheme();
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('ui-schema-renderer:disposeChromeTheme', err);
+      }
       unsubTheme = null;
     }
     if (typeof unsubCloseLocale === 'function') {
       try {
         unsubCloseLocale();
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('ui-schema-renderer:disposeChromeLocale', err);
+      }
       unsubCloseLocale = null;
     }
     if (localeSwitch && typeof localeSwitch.dispose === 'function') {

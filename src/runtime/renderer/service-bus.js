@@ -15,7 +15,12 @@ const {
   sanitizeBusPayload,
 } = require('../../core/service-bus-policy');
 const { TRUST_LEVELS } = require('../../core/domain-enums');
-const { _bootSetTimeout, _bootClearTimeout } = require('./primordials');
+const { _bootSetTimeout, _bootClearTimeout, freezeNullDict, reportSafeWarn } = require('./primordials');
+
+const SERVICE_BUS_ACTIONS = freezeNullDict({
+  PROVIDE: 'provide',
+  DISPOSE: 'dispose',
+});
 const {
   _Promise,
   _PromiseThen,
@@ -121,13 +126,11 @@ function createServiceBus({ onServiceRegistryChange = null, onBusError = null } 
       try {
         onBusError(contextLabel, err);
         return;
-      } catch (_cbErr) {
-        // Fall through to captured diagnostic warning if error callback throws.
+      } catch (cbErr) {
+        reportSafeWarn(`service-bus:${contextLabel}:onBusError`, cbErr);
       }
     }
-    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
-      console.warn(`[extenra:service-bus] ${contextLabel}:`, err && err.message ? err.message : _String(err));
-    }
+    reportSafeWarn(`service-bus:${contextLabel}`, err);
   }
 
   function notifyChange(serviceName, action) {
@@ -148,7 +151,7 @@ function createServiceBus({ onServiceRegistryChange = null, onBusError = null } 
     for (let i = 0; i < listeners.length; i += 1) {
       const entry = listeners[i];
       const available = !!(rec && isCallerAllowed(rec.providerPluginId, entry.callerPluginId, rec.allowedCallers));
-      if (!available && action === 'provide') continue;
+      if (!available && action === SERVICE_BUS_ACTIONS.PROVIDE) continue;
       try {
         entry.cb(
           _ObjectFreeze(
@@ -242,7 +245,7 @@ function createServiceBus({ onServiceRegistryChange = null, onBusError = null } 
     record.allowedCallers = _ObjectFreeze(allowedCallers);
     record.impl = impl;
     _MapSet(services, serviceName, _ObjectFreeze(record));
-    notifyChange(serviceName, 'provide');
+    notifyChange(serviceName, SERVICE_BUS_ACTIONS.PROVIDE);
 
     return _ObjectFreeze({
       name: serviceName,
@@ -250,7 +253,7 @@ function createServiceBus({ onServiceRegistryChange = null, onBusError = null } 
         const cur = _MapGet(services, serviceName);
         if (cur && cur.providerPluginId === pluginId) {
           _MapDelete(services, serviceName);
-          notifyChange(serviceName, 'dispose');
+          notifyChange(serviceName, SERVICE_BUS_ACTIONS.DISPOSE);
         }
       },
     });
@@ -385,13 +388,17 @@ function createServiceBus({ onServiceRegistryChange = null, onBusError = null } 
         if (typeof unsub === 'function') {
           try {
             unsub();
-          } catch (_e) {}
+          } catch (err) {
+            reportBusError(`whenReady:unsub:${serviceName}`, err);
+          }
           unsub = null;
         }
         if (rawSignal && typeof rawSignal.removeEventListener === 'function') {
           try {
             rawSignal.removeEventListener('abort', onAbort);
-          } catch (_e) {}
+          } catch (err) {
+            reportBusError(`whenReady:removeAbort:${serviceName}`, err);
+          }
         }
       };
       const finish = (ready) => {
@@ -425,7 +432,7 @@ function createServiceBus({ onServiceRegistryChange = null, onBusError = null } 
     });
     for (let i = 0; i < toRemove.length; i += 1) {
       _MapDelete(services, toRemove[i]);
-      notifyChange(toRemove[i], 'dispose');
+      notifyChange(toRemove[i], SERVICE_BUS_ACTIONS.DISPOSE);
     }
     const listenerTopics = [];
     _MapForEach(serviceListeners, (set, svcName) => {

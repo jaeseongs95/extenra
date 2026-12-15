@@ -37,6 +37,7 @@ const {
   _NumberIsFinite,
   captureSafeTimers,
   createSafeAbortController,
+  reportSafeWarn,
   _Number,
   _Boolean,
 } = require('./primordials');
@@ -310,13 +311,7 @@ dialog[data-addon-host-modal-dialog="1"]::backdrop {
 const modalBackdropDocs = typeof _WeakSet === 'function' ? new _WeakSet() : null;
 
 function warnContextNonFatal(contextLabel, err) {
-  if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
-    try {
-      console.warn(`[extenra:context-v3] ${contextLabel}:`, err && err.message ? err.message : _String(err));
-    } catch (_logErr) {
-      // Ignore console failures in restricted environments.
-    }
-  }
+  reportSafeWarn(`context-v3:${contextLabel}`, err);
 }
 
 function ensureModalBackdropStyle(doc) {
@@ -455,7 +450,7 @@ function createAddonContextV3({
     if (!supportsRemoteHostBridge) return false;
     try {
       const st = hostBridge.getRemoteBridgeStatus();
-      return !!(st && st.connected === true);
+      return !!(st && getOwn(st, 'connected') === true);
     } catch (_err) {
       return false;
     }
@@ -510,8 +505,8 @@ function createAddonContextV3({
       try {
         onPluginError(`${label}: ${err && err.message ? err.message : _String(err)}`);
         return;
-      } catch (_cbErr) {
-        // Fall through to console warning if diagnostic sink throws.
+      } catch (cbErr) {
+        warnContextNonFatal(`${pluginId}:${label}:onPluginError`, cbErr);
       }
     }
     warnContextNonFatal(`${pluginId}:${label}`, err);
@@ -679,20 +674,35 @@ function createAddonContextV3({
         chromeCleanup = null;
       }
       if (tracker) {
+        const activeTracker = tracker;
+        tracker = null;
         try {
-          tracker.dispose();
+          const disposeRet = activeTracker.dispose();
+          observeAsyncValue(disposeRet, undefined, (asyncErr) => {
+            reportNonFatal('overlay_tracker_dispose_rejected', asyncErr);
+            return undefined;
+          });
         } catch (err) {
           reportNonFatal('overlay_tracker_dispose_failed', err);
         }
-        tracker = null;
       }
       if (outsideCleanup) {
-        outsideCleanup();
+        const fn = outsideCleanup;
         outsideCleanup = null;
+        try {
+          fn();
+        } catch (err) {
+          reportNonFatal('overlay_outside_cleanup_failed', err);
+        }
       }
       if (escCleanup) {
-        escCleanup();
+        const fn = escCleanup;
         escCleanup = null;
+        try {
+          fn();
+        } catch (err) {
+          reportNonFatal('overlay_esc_cleanup_failed', err);
+        }
       }
       try {
         if (isModal && typeof el.close === 'function' && el.open) el.close();
@@ -700,8 +710,12 @@ function createAddonContextV3({
       } catch (err) {
         reportNonFatal('overlay_dom_close_failed', err);
       }
-      if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
-        el.parentNode.removeChild(el);
+      try {
+        if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
+          el.parentNode.removeChild(el);
+        }
+      } catch (err) {
+        reportNonFatal('overlay_dom_remove_failed', err);
       }
       if (prevFocus && typeof prevFocus.focus === 'function') {
         try {
@@ -999,10 +1013,11 @@ function createAddonContextV3({
     }
     try {
       const st = hostBridge.getRemoteBridgeStatus();
+      const rawBaseUrl = getOwn(st, 'baseUrl');
       return _ObjectFreeze({
         available: true,
-        connected: !!(st && st.connected === true),
-        baseUrl: st && typeof st.baseUrl === 'string' ? st.baseUrl : null,
+        connected: !!(st && getOwn(st, 'connected') === true),
+        baseUrl: typeof rawBaseUrl === 'string' ? rawBaseUrl : null,
       });
     } catch (_err) {
       return _ObjectFreeze({ available: true, connected: false, baseUrl: null });
@@ -1047,11 +1062,12 @@ function createAddonContextV3({
       assertActive();
       if (typeof cb !== 'function') throw new _Error('ERR_INVALID_REMOTE_BRIDGE_LISTENER');
       const unsub = eventBus.on(pluginId, 'host:remote-bridge-changed', (payload) => {
+        const rawBaseUrl = getOwn(payload, 'baseUrl');
         cb(
           _ObjectFreeze({
             available: supportsRemoteHostBridge,
-            connected: !!(payload && payload.connected === true),
-            baseUrl: payload && typeof payload.baseUrl === 'string' ? payload.baseUrl : null,
+            connected: !!(payload && getOwn(payload, 'connected') === true),
+            baseUrl: typeof rawBaseUrl === 'string' ? rawBaseUrl : null,
           })
         );
       });
@@ -1675,26 +1691,36 @@ function createAddonContextV3({
               const onAbort = () => {
                 if (hostBridge && typeof hostBridge.abortNetFetch === 'function') {
                   try {
-                    observeAsyncValue(hostBridge.abortNetFetch(requestId, pluginId), undefined, () => undefined);
+                    observeAsyncValue(hostBridge.abortNetFetch(requestId, pluginId), undefined, (abortErr) => {
+                      reportNonFatal('net_abort_bridge_call_rejected', abortErr);
+                      return undefined;
+                    });
                   } catch (err) {
                     reportNonFatal('net_abort_bridge_call_failed', err);
                   }
                 }
                 finish({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, diagnostic: makeLocalDiag(CORE_ERROR_CODES.NET_ABORTED) });
               };
+              const fail = (err) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(err);
+              };
               if (typeof reqSignal.addEventListener === 'function') {
                 reqSignal.addEventListener('abort', onAbort, { once: true });
               }
-              observeAsyncValue(
-                hostBridge.netFetch(pluginId, url, cleanInit),
-                (val) => finish(val),
-                (err) => {
-                  if (settled) return;
-                  settled = true;
-                  cleanup();
-                  reject(err);
-                }
-              );
+              let rawNetRes;
+              try {
+                rawNetRes = hostBridge.netFetch(pluginId, url, cleanInit);
+              } catch (syncErr) {
+                fail(syncErr);
+                return;
+              }
+              const obs = observeAsyncValue(rawNetRes, (val) => finish(val), fail);
+              if (!obs.isAsync) {
+                finish(obs.value);
+              }
             })
           );
         },

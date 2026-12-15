@@ -95,7 +95,9 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
         try {
           const dynamic = spec.getTitle();
           if (typeof dynamic === 'string' && _StringTrim(dynamic)) return _StringTrim(dynamic);
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn(`settings-page-coordinator:getTitle(${key})`, err);
+        }
       }
       return _String(spec.title || spec.label || pageId);
     };
@@ -219,7 +221,9 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
         if (tabHandle && typeof tabHandle.unregister === 'function') {
           try {
             tabHandle.unregister();
-          } catch (_e) {}
+          } catch (err) {
+            reportSafeWarn(`settings-page-coordinator:unregisterTab(${key})`, err);
+          }
         }
         const deleted = _MapDelete(pagesByKey, key);
         if (deleted) notifyChange();
@@ -270,7 +274,9 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
       if (rec.tabHandle && typeof rec.tabHandle.unregister === 'function') {
         try {
           rec.tabHandle.unregister();
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn(`settings-page-coordinator:disposeTab(${key})`, err);
+        }
       }
       if (_MapDelete(pagesByKey, key)) removed = true;
     }

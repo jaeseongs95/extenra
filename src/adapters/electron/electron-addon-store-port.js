@@ -20,7 +20,9 @@ const { detectSlotConflicts } = require('../../core/slot-registry');
 const { createNodeFileSystemPort } = require('../node-fs-port');
 const {
   acquireExclusiveLockDetailed,
+  acquireExclusiveLockDetailedAsync,
   releaseExclusiveLock,
+  releaseExclusiveLockAsync,
   writeAtomicSync,
 } = require('../fs-lock-atomic');
 const {
@@ -254,7 +256,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
       } = {}
     ) {
       const { activeProfile, paths } = ctx;
-      const lockRes = acquireExclusiveLockDetailed(paths.ADDONS_LOCK_PATH, 30000);
+      const lockRes = await acquireExclusiveLockDetailedAsync(paths.ADDONS_LOCK_PATH, 30000);
       if (!lockRes.ok) {
         return { ok: false, reason: lockRes.code, error: lockRes.error };
       }
@@ -269,6 +271,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           trustedSourcesPath: resolvedTrustedPath,
           trustedSourcesPolicy,
         });
+        const existingSourcesRes = await cliUpdMgr.getPluginSourcesAsync();
         const res = await installAddonFromGitHub({
           repoUrl,
           ref,
@@ -278,7 +281,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           hostVersion,
           trustedSourcesPath: resolvedTrustedPath,
           trustedSourcesPolicy,
-          existingPluginSources: cliUpdMgr.getPluginSources().plugins,
+          existingPluginSources: existingSourcesRes ? existingSourcesRes.plugins : {},
           fsPort: activeFsPort,
           httpsModule,
           fetchJson,
@@ -286,11 +289,11 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           loadRawManifests: loadRawManifestsFromDir,
         });
         if (res && res.ok && res.pluginId) {
-          cliUpdMgr.recordPluginSource(res.pluginId, res);
+          await cliUpdMgr.recordPluginSourceAsync(res.pluginId, res);
         }
         return res;
       } finally {
-        releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);
+        await releaseExclusiveLockAsync(paths.ADDONS_LOCK_PATH, lockRes.token);
       }
     },
 
@@ -304,7 +307,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
 
     async updatePlugin(ctx, pluginId, opts = {}) {
       const { paths } = ctx;
-      const lockRes = acquireExclusiveLockDetailed(paths.ADDONS_LOCK_PATH, 30000);
+      const lockRes = await acquireExclusiveLockDetailedAsync(paths.ADDONS_LOCK_PATH, 30000);
       if (!lockRes.ok) {
         return { ok: false, reason: lockRes.code, error: lockRes.error };
       }
@@ -315,7 +318,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           allowDowngrade: Boolean(opts.allowDowngrade),
         });
       } finally {
-        releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);
+        await releaseExclusiveLockAsync(paths.ADDONS_LOCK_PATH, lockRes.token);
       }
     },
 

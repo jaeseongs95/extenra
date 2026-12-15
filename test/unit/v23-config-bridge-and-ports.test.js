@@ -750,9 +750,11 @@ test('v2.3.0 Main IPC CONFIG_READ / CONFIG_WRITE enforces claimed origin and tru
       async executeJavaScriptInIsolatedWorld(_worldId, [{ code }]) {
         if (code.includes('.boot(')) return { ok: true, hasBridge: true };
         if (code.includes('.stagePluginHandle(')) return { ok: true, runNonce: 'rn-1' };
+        if (code.includes('runStagedModuleBundle')) firstExecDone = true;
         return { ok: true };
       },
     };
+    let firstExecDone = false;
     mockWc.mainFrame.top = mockWc.mainFrame;
 
     controller.attachWebContents(mockWc);
@@ -762,10 +764,11 @@ test('v2.3.0 Main IPC CONFIG_READ / CONFIG_WRITE enforces claimed origin and tru
     ipcListeners.get(IPC_CHANNELS.VERIFY_FRAME)(verifyEv);
     assert.equal(verifyEv.returnValue.ok, true);
 
-    await controller.attachWebContents; // trigger sync via did-finish-load
-    const syncDone = new Promise((r) => setTimeout(r, 40));
     events['did-finish-load']();
-    await syncDone;
+    for (let i = 0; i < 500 && !firstExecDone; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(firstExecDone, true);
 
     // Wait for kernel boot to rotate generation & grab nonce from originResolver? Better: claim via captured boot code
     let capturedNonce = null;

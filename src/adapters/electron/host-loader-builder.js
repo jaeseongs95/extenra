@@ -501,7 +501,9 @@ function serializeDeduplicatedConfigJs(obj) {
             depth += 1;
           }
         }
-      } catch (_e) {}
+      } catch (_e) {
+        // Ignore non-JSON string fragments during static prefix analysis.
+      }
     }
     let bestPrefix = null;
     let bestSavings = 0;
@@ -525,7 +527,9 @@ function serializeDeduplicatedConfigJs(obj) {
           const rep = rest.length === 0 ? varName : `${varName}+${serializeSafeInlineJson(rest)}`;
           repMap.set(lit, rep);
         }
-      } catch (_e) {}
+      } catch (_e) {
+        // Ignore non-JSON string fragments during static prefix replacement.
+      }
     }
     if (repMap.size < minCount) break;
     if (pass > 0) vars.next();
@@ -607,7 +611,9 @@ function serializeDeduplicatedConfigJs(obj) {
               pos = val.indexOf(delim, pos + 1);
             }
           }
-        } catch (_e) {}
+        } catch (_e) {
+          // Ignore non-JSON string fragments while collecting common prefixes.
+        }
       }
     }
     let bestValPfx = null;
@@ -630,7 +636,9 @@ function serializeDeduplicatedConfigJs(obj) {
           const rest = val.slice(bestValPfx.length);
           pfxRepMap.set(lit, `${pVar}+${serializeSafeInlineJson(rest)}`);
         }
-      } catch (_e) {}
+      } catch (_e) {
+        // Ignore non-JSON string fragments while replacing common prefixes.
+      }
     }
     if (pfxRepMap.size >= 2) {
       vars.next();

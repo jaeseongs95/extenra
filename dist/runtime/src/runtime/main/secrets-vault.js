@@ -5,6 +5,7 @@ const {
   BOUNDED_READ_FAILURE_KINDS,
   DIAGNOSTIC_LOG_LEVELS,
   SECRETS_PERSISTENCE_MODES,
+  LOCK_ERROR_CODES,
 } = require('../../core/domain-enums');
 
 /**
@@ -42,6 +43,11 @@ const {
   unlinkTempNoFollowSafeAsync,
   resolveAsyncFsPromises,
 } = require('./fs-safety');
+const {
+  enqueueLockPathOp,
+  withExclusiveFileLockSync,
+  withExclusiveFileLockAsync,
+} = require('../../adapters/fs-lock-atomic');
 const {
   DEFAULT_MAX_SECRET_KEYS,
   MAX_SECRET_KEYS_LIMIT,
@@ -471,9 +477,7 @@ function createSecretsVault({
     return { ok: true, ...pathInfo, ...payload };
   }
 
-  function validateVaultTargetConfinement(lstat, realDir, realTarget) {
-    const stReason = validateExistingTargetStatForWrite(lstat);
-    if (stReason) return { ok: false, reason: stReason };
+  function checkRealVaultTargetConfinement(realDir, realTarget) {
     if (!isRealVaultTargetConfined(realDir, realTarget)) {
       return { ok: false, reason: 'ERR_SECRETS_VAULT_PATH_ESCAPE' };
     }
@@ -482,6 +486,16 @@ function createSecretsVault({
 
   function mapVaultStatError(err) {
     return !err || err.code !== 'ENOENT' ? { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED' } : null;
+  }
+
+  function mapVaultLockError(lockRes) {
+    if (lockRes && lockRes.code === LOCK_ERROR_CODES.SYMLINK_REJECTED) {
+      return 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN';
+    }
+    if (lockRes && lockRes.code === LOCK_ERROR_CODES.LOCK_BUSY) {
+      return 'ERR_SECRETS_VAULT_LOCK_BUSY';
+    }
+    return 'ERR_SECRETS_VAULT_WRITE_FAILED';
   }
 
   function failVaultWrite(reason) {
@@ -514,7 +528,9 @@ function createSecretsVault({
 
     try {
       const lstat = fsImpl.lstatSync(resolvedTarget, { bigint: true });
-      const confErr = validateVaultTargetConfinement(lstat, realDir, fsImpl.realpathSync(resolvedTarget));
+      const stReason = validateExistingTargetStatForWrite(lstat);
+      if (stReason) return { ok: false, reason: stReason };
+      const confErr = checkRealVaultTargetConfinement(realDir, fsImpl.realpathSync(resolvedTarget));
       if (confErr) return confErr;
     } catch (err) {
       const stErr = mapVaultStatError(err);
@@ -548,7 +564,9 @@ function createSecretsVault({
 
     try {
       const lstat = await fsp.lstat(resolvedTarget, { bigint: true });
-      const confErr = validateVaultTargetConfinement(lstat, realDir, await fsp.realpath(resolvedTarget));
+      const stReason = validateExistingTargetStatForWrite(lstat);
+      if (stReason) return { ok: false, reason: stReason };
+      const confErr = checkRealVaultTargetConfinement(realDir, await fsp.realpath(resolvedTarget));
       if (confErr) return confErr;
     } catch (err) {
       const stErr = mapVaultStatError(err);
@@ -702,41 +720,115 @@ function createSecretsVault({
     return { ok: true, b, kc, vc };
   }
 
+  function withVaultWriteLockSync(task, failBuilder) {
+    const pathInfo = resolveConfinedVaultPath();
+    if (!pathInfo.ok) {
+      cachedVault = null;
+      return failBuilder(pathInfo.reason);
+    }
+    try {
+      if (hasUnsafeAncestorDirectory(pathInfo.resolvedTarget, { fsImpl })) {
+        cachedVault = null;
+        return failBuilder('ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
+      }
+    } catch (_ancErr) {
+      cachedVault = null;
+      return failBuilder('ERR_SECRETS_VAULT_STAT_FAILED');
+    }
+    if (fsImpl !== fs) {
+      cachedVault = null;
+      return task();
+    }
+    return withExclusiveFileLockSync(
+      `${pathInfo.resolvedTarget}.lock`,
+      () => {
+        cachedVault = null;
+        return task();
+      },
+      { onLockError: (lockRes) => failBuilder(mapVaultLockError(lockRes)) }
+    );
+  }
+
+  async function withVaultWriteLockAsync(task, failBuilder) {
+    const pathInfo = resolveConfinedVaultPath();
+    if (!pathInfo.ok) {
+      cachedVault = null;
+      return failBuilder(pathInfo.reason);
+    }
+    const customFsp = resolveAsyncFsPromises(fsImpl);
+    try {
+      const unsafe = customFsp
+        ? await hasUnsafeAncestorDirectoryAsync(pathInfo.resolvedTarget, { fsPromises: customFsp })
+        : hasUnsafeAncestorDirectory(pathInfo.resolvedTarget, { fsImpl });
+      if (unsafe) {
+        cachedVault = null;
+        return failBuilder('ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
+      }
+    } catch (_ancErr) {
+      cachedVault = null;
+      return failBuilder('ERR_SECRETS_VAULT_STAT_FAILED');
+    }
+    const lockPath = `${pathInfo.resolvedTarget}.lock`;
+    if (fsImpl !== fs) {
+      return enqueueLockPathOp(lockPath, async () => {
+        cachedVault = null;
+        return task();
+      });
+    }
+    return withExclusiveFileLockAsync(
+      lockPath,
+      async () => {
+        cachedVault = null;
+        return task();
+      },
+      { fsPromises: fs.promises, onLockError: (lockRes) => failBuilder(mapVaultLockError(lockRes)) }
+    );
+  }
+
   function setSecret(pluginId, binding, rawKey, rawValue) {
     const v = validateSetSecretInputs(pluginId, binding, rawKey, rawValue);
     if (!v.ok) return { ok: false, reason: v.reason };
-    const prep = applySetSecretOnLoadedVault(v.b, v.kc, v.vc, readVaultFile());
-    if (!prep.ok) return { ok: false, reason: prep.reason };
-    const writeRes = writeVaultFileAtomic(prep.vault);
-    if (!writeRes.ok) {
-      return { ok: false, reason: writeRes.reason };
-    }
-    return { ok: true, key: prep.key, persistence: SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED, updatedAt: prep.updatedAt, reason: null };
-  }
-
-  let vaultWriteQueue = Promise.resolve();
-
-  function enqueueVaultWrite(task) {
-    const next = vaultWriteQueue.then(task, task);
-    vaultWriteQueue = next.then(
-      () => undefined,
-      () => undefined
+    return withVaultWriteLockSync(
+      () => {
+        const prep = applySetSecretOnLoadedVault(v.b, v.kc, v.vc, readVaultFile());
+        if (!prep.ok) return { ok: false, reason: prep.reason };
+        const writeRes = writeVaultFileAtomic(prep.vault);
+        if (!writeRes.ok) {
+          return { ok: false, reason: writeRes.reason };
+        }
+        return {
+          ok: true,
+          key: prep.key,
+          persistence: SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED,
+          updatedAt: prep.updatedAt,
+          reason: null,
+        };
+      },
+      (reason) => ({ ok: false, reason })
     );
-    return next;
   }
 
   async function setSecretAsync(pluginId, binding, rawKey, rawValue) {
     const v = validateSetSecretInputs(pluginId, binding, rawKey, rawValue);
     if (!v.ok) return { ok: false, reason: v.reason };
-    return enqueueVaultWrite(async () => {
-      const prep = applySetSecretOnLoadedVault(v.b, v.kc, v.vc, await readVaultFileAsync());
-      if (!prep.ok) return { ok: false, reason: prep.reason };
-      const writeRes = await writeVaultFileAtomicAsync(prep.vault);
-      if (!writeRes.ok) {
-        return { ok: false, reason: writeRes.reason };
-      }
-      return { ok: true, key: prep.key, persistence: SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED, updatedAt: prep.updatedAt, reason: null };
-    });
+    return withVaultWriteLockAsync(
+      async () => {
+        const prep = applySetSecretOnLoadedVault(v.b, v.kc, v.vc, await readVaultFileAsync());
+        if (!prep.ok) return { ok: false, reason: prep.reason };
+        const writeRes = await writeVaultFileAtomicAsync(prep.vault);
+        if (!writeRes.ok) {
+          return { ok: false, reason: writeRes.reason };
+        }
+        return {
+          ok: true,
+          key: prep.key,
+          persistence: SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED,
+          updatedAt: prep.updatedAt,
+          reason: null,
+        };
+      },
+      (reason) => ({ ok: false, reason })
+    );
   }
 
   function validateSecretKeyRequest(pluginId, binding, rawKey, requireAllowRead = false) {
@@ -799,19 +891,27 @@ function createSecretsVault({
   function deleteSecret(pluginId, binding, rawKey) {
     const req = validateSecretKeyRequest(pluginId, binding, rawKey);
     if (!req.ok) return { ok: false, deleted: false, reason: req.reason };
-    const prep = prepareDeleteFromLoaded(readVaultFile(), req.pluginId, req.key);
-    if (prep.done) return prep.result;
-    return formatDeleteWriteResult(writeVaultFileAtomic(prep.vault));
+    return withVaultWriteLockSync(
+      () => {
+        const prep = prepareDeleteFromLoaded(readVaultFile(), req.pluginId, req.key);
+        if (prep.done) return prep.result;
+        return formatDeleteWriteResult(writeVaultFileAtomic(prep.vault));
+      },
+      (reason) => ({ ok: false, deleted: false, reason })
+    );
   }
 
   async function deleteSecretAsync(pluginId, binding, rawKey) {
     const req = validateSecretKeyRequest(pluginId, binding, rawKey);
     if (!req.ok) return { ok: false, deleted: false, reason: req.reason };
-    return enqueueVaultWrite(async () => {
-      const prep = prepareDeleteFromLoaded(await readVaultFileAsync(), req.pluginId, req.key);
-      if (prep.done) return prep.result;
-      return formatDeleteWriteResult(await writeVaultFileAtomicAsync(prep.vault));
-    });
+    return withVaultWriteLockAsync(
+      async () => {
+        const prep = prepareDeleteFromLoaded(await readVaultFileAsync(), req.pluginId, req.key);
+        if (prep.done) return prep.result;
+        return formatDeleteWriteResult(await writeVaultFileAtomicAsync(prep.vault));
+      },
+      (reason) => ({ ok: false, deleted: false, reason })
+    );
   }
 
   function decryptRecord(rec) {

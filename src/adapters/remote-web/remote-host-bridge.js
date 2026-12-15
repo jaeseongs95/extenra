@@ -24,6 +24,7 @@ const {
   validateRawUrlSyntax,
 } = require('../../core/net-policy');
 const {
+  ONCE_LISTENER_OPTIONS,
   hasDangerousProtoKey,
   copyArrayOwn,
   toNullProtoJsonSafe,
@@ -49,6 +50,7 @@ const {
   CORE_ERROR_CODES,
   CONFIG_SNAPSHOT_STATUSES,
   HOST_SURFACES,
+  NET_CHANNELS,
   REMOTE_STORAGE_BACKENDS,
   SECRETS_PERSISTENCE_MODES,
 } = require('../../core/domain-enums');
@@ -146,6 +148,13 @@ const MAX_RECORDED_ERRORS = 200;
 const MAX_USER_ALLOWED_HTTPS_HOSTS = 16;
 const MAX_HTTPS_REDIRECTS = 3;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const BRIDGE_SYNC_MODES = _ObjectFreeze({
+  REMOTE_SYNC: 'remote-sync',
+  BROWSER_LOCAL: 'browser-local',
+});
+const CONFIG_PERSISTENCE_MODES = _ObjectFreeze({
+  PACKED_READONLY: 'packed-readonly',
+});
 const REDIRECT_STATUS_CODES = new _Set();
 _SetAdd(REDIRECT_STATUS_CODES, 301);
 _SetAdd(REDIRECT_STATUS_CODES, 302);
@@ -309,6 +318,7 @@ function createRemoteHostBridge({
 
   const activePortalClaims = new _Set();
   const recordedErrors = [];
+  let lastErrorCallbackFailure = null;
   const allowedSettings = new _Map(); // pluginId -> { maxBytes, revision, rejectSecrets }
   const allowedNet = new _Map(); // pluginId -> { httpsHosts: string[], userApprovedHttps: boolean, localLoopback: Array<number|string> }
   const allowedSecrets = new _Map(); // pluginId -> { maxKeys: number, maxBytes: number, allowRead: boolean }
@@ -530,7 +540,15 @@ function createRemoteHostBridge({
         defineOwnDataProperty(cloned, 'toJSON', undefined, false);
         defineOwnDataProperty(safeMap, k, cloned);
       }
-      policyStore.setItem(userHttpsHostsStorageKey(), _JsonStringify(safeMap));
+      const written = policyStore.setItem(userHttpsHostsStorageKey(), _JsonStringify(safeMap));
+      if (written === false) {
+        const detail =
+          typeof policyStore.getLastError === 'function' && policyStore.getLastError()
+            ? policyStore.getLastError()
+            : 'ERR_SETTINGS_STORAGE_WRITE_FAILED';
+        recordErrorInternal('remote-host-bridge', `user_https_hosts_save_failed: ${detail}`);
+        return false;
+      }
       return true;
     } catch (err) {
       recordErrorInternal('remote-host-bridge', `user_https_hosts_save_failed: ${err && err.message ? err.message : _String(err)}`);
@@ -649,7 +667,10 @@ function createRemoteHostBridge({
                 return null;
               }
               try {
-                store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(remoteRes.snapshot)));
+                const cached = store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(remoteRes.snapshot)));
+                if (cached === false) {
+                  recordErrorInternal(pluginId, 'settings_cache_write_failed: ERR_SETTINGS_STORAGE_WRITE_FAILED');
+                }
               } catch (cacheErr) {
                 recordErrorInternal(pluginId, `settings_cache_write_failed: ${cacheErr && cacheErr.message ? cacheErr.message : _String(cacheErr)}`);
               }
@@ -724,8 +745,8 @@ function createRemoteHostBridge({
     if (typeof onError === 'function') {
       try {
         onError(entry);
-      } catch (_cbErr) {
-        // Diagnostic callback failure must not disrupt bridge execution.
+      } catch (cbErr) {
+        lastErrorCallbackFailure = cbErr && cbErr.message ? cbErr.message : _String(cbErr);
       }
     }
     return entry;
@@ -792,13 +813,27 @@ function createRemoteHostBridge({
         () => remoteTransport.saveSettings(pluginId, rawJson),
         (res) => {
           if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
+            const remoteRev =
+              _NumberIsInteger(res.snapshot.revision) && res.snapshot.revision >= 0
+                ? res.snapshot.revision
+                : binding.revision + 1;
+            if (remoteRev > binding.revision) {
+              binding.revision = remoteRev;
+            }
             try {
-              store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(res.snapshot)));
+              const cached = store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(res.snapshot)));
+              if (cached === false) {
+                recordErrorInternal(pluginId, 'settings_cache_sync_failed: ERR_SETTINGS_STORAGE_WRITE_FAILED');
+              }
             } catch (cacheErr) {
               recordErrorInternal(pluginId, `settings_cache_sync_failed: ${cacheErr && cacheErr.message ? cacheErr.message : _String(cacheErr)}`);
             }
             if (typeof onSettingsSaved === 'function') {
-              onSettingsSaved(pluginId, res.snapshot);
+              try {
+                onSettingsSaved(pluginId, res.snapshot);
+              } catch (cbErr) {
+                recordErrorInternal(pluginId, `on_settings_saved_failed: ${cbErr && cbErr.message ? cbErr.message : _String(cbErr)}`);
+              }
             }
             return { ok: true, reason: null, snapshot: res.snapshot };
           }
@@ -827,23 +862,32 @@ function createRemoteHostBridge({
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', snapshot: null }));
     }
 
-    binding.revision += 1;
+    const nextRevision = binding.revision + 1;
     const snapshot = {
       status: CONFIG_SNAPSHOT_STATUSES.OK,
       data: parsed.data,
       sha256: deterministicHexDigest(canonical),
       reason: null,
-      revision: binding.revision,
+      revision: nextRevision,
       updatedAt: _DateToIso(new _Date()),
       persistence: storageKind,
     };
 
     try {
-      store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(snapshot)));
+      const written = store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(snapshot)));
+      if (written === false) {
+        const detail =
+          typeof store.getLastError === 'function' && store.getLastError()
+            ? store.getLastError()
+            : 'ERR_SETTINGS_STORAGE_WRITE_FAILED';
+        recordErrorInternal(pluginId, `local_storage_write_failed: ${detail}`);
+        return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SETTINGS_STORAGE_WRITE_FAILED', snapshot: null }));
+      }
     } catch (err) {
       recordErrorInternal(pluginId, `local_storage_write_failed: ${err && err.message ? err.message : _String(err)}`);
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SETTINGS_STORAGE_WRITE_FAILED', snapshot: null }));
     }
+    binding.revision = nextRevision;
 
     if (typeof onSettingsSaved === 'function') {
       try {
@@ -865,7 +909,7 @@ function createRemoteHostBridge({
       ok: true,
       docGenId: _Number(docGenId) || 1,
       profileId: _String(profileId || HOST_SURFACES.REMOTE_WEB),
-      mode: isRemoteTransportConnected() ? 'remote-sync' : 'browser-local',
+      mode: isRemoteTransportConnected() ? BRIDGE_SYNC_MODES.REMOTE_SYNC : BRIDGE_SYNC_MODES.BROWSER_LOCAL,
       storageKind,
       remoteBridge: getRemoteBridgeStatus(),
     });
@@ -902,7 +946,7 @@ function createRemoteHostBridge({
         rawText: typeof snap.rawText === 'string' ? snap.rawText : null,
         sha256: typeof snap.sha256 === 'string' ? snap.sha256 : null,
         reason: null,
-        persistence: 'packed-readonly',
+        persistence: CONFIG_PERSISTENCE_MODES.PACKED_READONLY,
       });
     }
 
@@ -1422,7 +1466,7 @@ function createRemoteHostBridge({
       headers: {},
       bodyText,
       url: finalUrl,
-      channel: 'https',
+      channel: NET_CHANNELS.HTTPS,
     }));
   }
 
@@ -1529,11 +1573,15 @@ function createRemoteHostBridge({
     const onExtAbort = () => {
       const activeXhr = getActiveXhr();
       if (activeXhr && typeof activeXhr.abort === 'function') {
-        try { activeXhr.abort(); } catch (_e) {}
+        try {
+          activeXhr.abort();
+        } catch (abortErr) {
+          recordErrorInternal('remote-host-bridge', `xhr_abort_failed: ${abortErr && abortErr.message ? abortErr.message : _String(abortErr)}`);
+        }
       }
       finish(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
     };
-    extSignal.addEventListener('abort', onExtAbort, { once: true });
+    extSignal.addEventListener('abort', onExtAbort, ONCE_LISTENER_OPTIONS);
     return onExtAbort;
   }
 
@@ -1562,7 +1610,11 @@ function createRemoteHostBridge({
 
   function detachXhrAbortListener(extSignal, onExtAbort) {
     if (!extSignal || !onExtAbort || typeof extSignal.removeEventListener !== 'function') return;
-    try { extSignal.removeEventListener('abort', onExtAbort); } catch (_e) {}
+    try {
+      extSignal.removeEventListener('abort', onExtAbort);
+    } catch (rmErr) {
+      recordErrorInternal('remote-host-bridge', `xhr_abort_detach_failed: ${rmErr && rmErr.message ? rmErr.message : _String(rmErr)}`);
+    }
   }
 
   function executeGmXhrFetch(xhrFn, plan, finalHeaders, injectedNamesSet, initialBody, timeoutVal, extSignal, init, effectiveHttpsHosts) {
@@ -1820,9 +1872,18 @@ function createRemoteHostBridge({
       return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason }));
     }
     try {
-      store.setItem(pluginStorageKey(pluginId), _JsonStringify(toNullProtoJsonSafe(parsed.data)));
+      const written = store.setItem(pluginStorageKey(pluginId), _JsonStringify(toNullProtoJsonSafe(parsed.data)));
+      if (written === false) {
+        const detail =
+          typeof store.getLastError === 'function' && store.getLastError()
+            ? store.getLastError()
+            : 'ERR_STORAGE_WRITE_FAILED';
+        recordErrorInternal(pluginId, `plugin_storage_write_failed: ${detail}`);
+        return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason: 'ERR_STORAGE_WRITE_FAILED' }));
+      }
       return makeResolvedPromise({ ok: true, data: parsed.data, reason: null });
-    } catch (_err) {
+    } catch (err) {
+      recordErrorInternal(pluginId, `plugin_storage_write_failed: ${err && err.message ? err.message : _String(err)}`);
       return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason: 'ERR_STORAGE_WRITE_FAILED' }));
     }
   }
@@ -1887,12 +1948,13 @@ function createRemoteHostBridge({
       return {
         docGenId: port.docGenId,
         profileId: port.profileId,
-        mode: isRemoteTransportConnected() ? 'remote-sync' : 'browser-local',
+        mode: isRemoteTransportConnected() ? BRIDGE_SYNC_MODES.REMOTE_SYNC : BRIDGE_SYNC_MODES.BROWSER_LOCAL,
         storageKind,
         remoteBridge: getRemoteBridgeStatus(),
         boundSettingsPlugins,
         portalClaimCount: _SetSize(activePortalClaims),
         errorCount: recordedErrors.length,
+        ...(lastErrorCallbackFailure ? { lastErrorCallbackFailure } : {}),
       };
     },
     dispose,

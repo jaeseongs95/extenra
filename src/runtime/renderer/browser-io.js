@@ -10,7 +10,7 @@
  */
 
 const { makeResolvedPromise, makeRejectedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
-const { _Error } = require('./primordials');
+const { _Error, reportSafeWarn } = require('./primordials');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 const { CORE_ERROR_CODES } = require('../../core/domain-enums');
@@ -114,7 +114,9 @@ const _BOOT_NAVIGATOR = (() => {
   if (_WindowNavigatorGet && _BOOT_GLOBAL) {
     try {
       return _ReflectApply(_WindowNavigatorGet, _BOOT_GLOBAL, []);
-    } catch (_e) {}
+    } catch (err) {
+      reportSafeWarn('browser-io:bootNavigator', err);
+    }
   }
   return typeof navigator === 'object' ? navigator : null;
 })();
@@ -220,7 +222,9 @@ function makeSafeSingleItemArray(item) {
       desc.configurable = false;
       desc.writable = false;
       _ObjectDefineProperty(arr, _SymbolIterator, desc);
-    } catch (_e) {}
+    } catch (err) {
+      reportSafeWarn('browser-io:pinArrayIterator', err);
+    }
   }
   return arr;
 }
@@ -441,7 +445,9 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
           pNode.removeChild(el);
         }
       }
-    } catch (_rmErr) {}
+    } catch (rmErr) {
+      reportSafeWarn('browser-io:removeElementSafe', rmErr);
+    }
   }
 
   function writeClipboardText(text) {
@@ -644,7 +650,9 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
           } else if (typeof UrlApi.revokeObjectURL === 'function') {
             UrlApi.revokeObjectURL(objUrl);
           }
-        } catch (_revErr) {}
+        } catch (revErr) {
+          reportSafeWarn('browser-io:revokeObjectURL', revErr);
+        }
       }
     }
   }

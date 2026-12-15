@@ -24,7 +24,9 @@ const {
   readFileBoundedNoFollowAsync,
   hasUnsafeAncestorDirectory,
   writeAtomicUtf8FileSafe,
+  writeAtomicUtf8FileSafeAsync,
 } = require('./fs-safety');
+const { withExclusiveFileLockSync, withExclusiveFileLockAsync } = require('../../adapters/fs-lock-atomic');
 const { sha256Hex } = require('./trust-verifier');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { normalizeSafeReasonCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
@@ -32,6 +34,7 @@ const {
   ASSET_VERIFICATION_TIERS,
   BOUNDED_READ_FAILURE_KINDS,
   TRUST_VERIFICATION_MODES,
+  LOCK_ERROR_CODES,
 } = require('../../core/domain-enums');
 
 const DEFAULT_TRUSTED_SOURCES_FILENAME = 'trusted-sources.json';
@@ -358,9 +361,10 @@ function parseTrustedSourcesPolicyReadRes(policyPath, readRes) {
     };
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);
+    const normalizedCode = normalizeSafeReasonCode(msg, 'ERR_TRUSTED_SOURCES_READ_FAILED');
     const reason =
-      msg === 'ERR_INVALID_ED25519_PUBLIC_KEY' || msg === 'ERR_TRUSTED_SOURCES_CORRUPTED'
-        ? msg
+      normalizedCode === 'ERR_INVALID_ED25519_PUBLIC_KEY' || normalizedCode === 'ERR_TRUSTED_SOURCES_CORRUPTED'
+        ? normalizedCode
         : 'ERR_TRUSTED_SOURCES_READ_FAILED';
     return {
       ok: false,
@@ -441,6 +445,69 @@ function loadTrustedSourcesPolicy(policyPath) {
   return parseTrustedSourcesPolicyReadRes(policyPath, readRes);
 }
 
+function prepareTrustedSourcesSave(policyPath, policy) {
+  if (!policyPath || typeof policyPath !== 'string') {
+    return { ok: false, result: { ok: false, reason: 'ERR_TRUSTED_SOURCES_PATH_UNCONFIGURED', policy: null } };
+  }
+  try {
+    const normalized = normalizeTrustedSourcesPolicy(policy);
+    return { ok: true, normalized, jsonText: JSON.stringify(normalized, null, 2) + '\n' };
+  } catch (err) {
+    const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
+    const reason = normalizeSafeReasonCode(rawMsg, 'ERR_TRUSTED_SOURCES_CORRUPTED');
+    return {
+      ok: false,
+      result: { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }), policy: null },
+    };
+  }
+}
+
+function buildTrustedSourcesWriteFailure(err) {
+  const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
+  const reason = normalizeSafeReasonCode(rawMsg, 'ERR_TRUSTED_SOURCES_WRITE_FAILED');
+  return {
+    ok: false,
+    reason,
+    diagnostic: normalizeHostDiagnostic({ code: reason }),
+    policy: null,
+  };
+}
+
+function mapTrustedSourcesLockError(lockRes) {
+  let reason = 'ERR_TRUSTED_SOURCES_WRITE_FAILED';
+  if (lockRes && lockRes.code === LOCK_ERROR_CODES.SYMLINK_REJECTED) {
+    reason = 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK';
+  } else if (lockRes && lockRes.code === LOCK_ERROR_CODES.LOCK_BUSY) {
+    reason = 'ERR_TRUSTED_SOURCES_LOCK_BUSY';
+  }
+  return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }), policy: null };
+}
+
+function preparePolicyPatchOnLoaded(loaded, patch) {
+  if (!loaded.ok || !loaded.policy) {
+    return { ok: false, result: { ok: false, reason: loaded.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED', policy: null } };
+  }
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return { ok: false, result: { ok: false, reason: 'ERR_INVALID_PAYLOAD', policy: loaded.policy } };
+  }
+  const next = JSON.parse(JSON.stringify(loaded.policy));
+  const patched = applyPolicyPatchFields(next, patch);
+  if (!patched.ok) {
+    return { ok: false, result: { ok: false, reason: patched.reason, policy: loaded.policy } };
+  }
+  return { ok: true, next };
+}
+
+function validatePolicyPathForUpdate(policyPath) {
+  if (!policyPath || typeof policyPath !== 'string') {
+    return { ok: false, reason: 'ERR_TRUSTED_SOURCES_PATH_UNCONFIGURED', policy: null };
+  }
+  if (isUnsafePlatformPath(policyPath)) {
+    return { ok: false, reason: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK', policy: null };
+  }
+  return null;
+}
+
 /**
  * Persists trusted sources policy atomic.
  *
@@ -449,29 +516,36 @@ function loadTrustedSourcesPolicy(policyPath) {
  * @returns {Record<string, unknown>}
  */
 function saveTrustedSourcesPolicyAtomic(policyPath, policy) {
-  if (!policyPath || typeof policyPath !== 'string') {
-    return { ok: false, reason: 'ERR_TRUSTED_SOURCES_PATH_UNCONFIGURED', policy: null };
-  }
-  let normalized;
+  const prep = prepareTrustedSourcesSave(policyPath, policy);
+  if (!prep.ok) return prep.result;
   try {
-    normalized = normalizeTrustedSourcesPolicy(policy);
+    writeAtomicUtf8(policyPath, prep.jsonText, 'trusted-sources');
+    return { ok: true, reason: null, policy: prep.normalized };
   } catch (err) {
-    const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
-    const reason = normalizeSafeReasonCode(rawMsg, 'ERR_TRUSTED_SOURCES_CORRUPTED');
-    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }), policy: null };
+    return buildTrustedSourcesWriteFailure(err);
   }
+}
+
+/**
+ * Asynchronously persists the host `trusted-sources.json` verification policy atomically.
+ *
+ * @param {string} policyPath
+ * @param {Record<string, unknown>} policy
+ * @returns {Promise<Record<string, unknown>>}
+ */
+async function saveTrustedSourcesPolicyAtomicAsync(policyPath, policy) {
+  const prep = prepareTrustedSourcesSave(policyPath, policy);
+  if (!prep.ok) return prep.result;
   try {
-    writeAtomicUtf8(policyPath, JSON.stringify(normalized, null, 2) + '\n', 'trusted-sources');
-    return { ok: true, reason: null, policy: normalized };
+    await writeAtomicUtf8FileSafeAsync(policyPath, prep.jsonText, {
+      tmpPrefix: 'trusted-sources',
+      errCodeSymlink: 'ERR_TRUSTED_SOURCES_NON_REGULAR_OR_SYMLINK',
+      retryCount: 4,
+      throwOnError: true,
+    });
+    return { ok: true, reason: null, policy: prep.normalized };
   } catch (err) {
-    const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
-    const reason = normalizeSafeReasonCode(rawMsg, 'ERR_TRUSTED_SOURCES_WRITE_FAILED');
-    return {
-      ok: false,
-      reason,
-      diagnostic: normalizeHostDiagnostic({ code: reason }),
-      policy: null,
-    };
+    return buildTrustedSourcesWriteFailure(err);
   }
 }
 
@@ -540,19 +614,38 @@ function applyPolicyPatchFields(next, patch) {
  * @returns {Record<string, unknown>}
  */
 function updateTrustedSourcesPolicy(policyPath, patch = {}) {
-  const loaded = loadTrustedSourcesPolicy(policyPath);
-  if (!loaded.ok || !loaded.policy) {
-    return { ok: false, reason: loaded.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED', policy: null };
-  }
-  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
-    return { ok: false, reason: 'ERR_INVALID_PAYLOAD', policy: loaded.policy };
-  }
-  const next = JSON.parse(JSON.stringify(loaded.policy));
-  const patched = applyPolicyPatchFields(next, patch);
-  if (!patched.ok) {
-    return { ok: false, reason: patched.reason, policy: loaded.policy };
-  }
-  return saveTrustedSourcesPolicyAtomic(policyPath, next);
+  const pathErr = validatePolicyPathForUpdate(policyPath);
+  if (pathErr) return pathErr;
+  return withExclusiveFileLockSync(
+    `${path.resolve(policyPath)}.lock`,
+    () => {
+      const prep = preparePolicyPatchOnLoaded(loadTrustedSourcesPolicy(policyPath), patch);
+      if (!prep.ok) return prep.result;
+      return saveTrustedSourcesPolicyAtomic(policyPath, prep.next);
+    },
+    { onLockError: mapTrustedSourcesLockError }
+  );
+}
+
+/**
+ * Asynchronously updates `trusted-sources.json` under an exclusive cross-process file lock.
+ *
+ * @param {string} policyPath
+ * @param {Record<string, unknown>} [patch]
+ * @returns {Promise<Record<string, unknown>>}
+ */
+async function updateTrustedSourcesPolicyAsync(policyPath, patch = {}) {
+  const pathErr = validatePolicyPathForUpdate(policyPath);
+  if (pathErr) return pathErr;
+  return withExclusiveFileLockAsync(
+    `${path.resolve(policyPath)}.lock`,
+    async () => {
+      const prep = preparePolicyPatchOnLoaded(await loadTrustedSourcesPolicyAsync(policyPath), patch);
+      if (!prep.ok) return prep.result;
+      return saveTrustedSourcesPolicyAtomicAsync(policyPath, prep.next);
+    },
+    { onLockError: mapTrustedSourcesLockError }
+  );
 }
 
 /**
@@ -950,7 +1043,9 @@ module.exports = {
   loadTrustedSourcesPolicy,
   loadTrustedSourcesPolicyAsync,
   saveTrustedSourcesPolicyAtomic,
+  saveTrustedSourcesPolicyAtomicAsync,
   updateTrustedSourcesPolicy,
+  updateTrustedSourcesPolicyAsync,
   evaluateTrustedSource,
   verifyGitHubReleaseMetadata,
   isChecksumAssetName,

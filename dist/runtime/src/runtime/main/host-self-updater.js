@@ -832,16 +832,19 @@ async function patchAndSwapLoaderShim(effectiveLoaderPath, targetVersion, buildS
   }
   const backupLoaderPath = path.join(path.dirname(effectiveLoaderPath), 'addon-host-loader.prev.js');
   await writeAtomicUtf8FileSafeAsync(backupLoaderPath, txState.prevLoaderContent, {
+    fsPromises,
     tmpPrefix: 'self-upd-loader',
     errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
     throwOnError: true,
   });
   await writeAtomicUtf8FileSafeAsync(effectiveLoaderPath, patchRes.source, {
+    fsPromises,
     tmpPrefix: 'self-upd-loader',
     errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
     throwOnError: true,
   });
   txState.loaderSwapped = true;
+  txState.committed = true;
   if (txState.runtimeBackupDir) {
     try { await removePathWithRetries(txState.runtimeBackupDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 }); } catch (_bakRmErr) {}
     txState.runtimeBackupDir = null;
@@ -885,11 +888,15 @@ async function executeSelfUpdateSwap({ relInfo, effectiveLoaderPath, effectiveRu
   );
   if (!loaderRes.ok) return loaderRes;
 
-  recordDiag(
-    DIAGNOSTIC_LOG_LEVELS.INFO,
-    'HOST_SELF_UPDATED',
-    `${currentHostVersion || 'unknown'} -> ${relInfo.targetVersion} (buildSha8=${extracted.treeCheck.buildSha8}, ${relInfo.verifiedTier})`
-  );
+  try {
+    recordDiag(
+      DIAGNOSTIC_LOG_LEVELS.INFO,
+      'HOST_SELF_UPDATED',
+      `${currentHostVersion || 'unknown'} -> ${relInfo.targetVersion} (buildSha8=${extracted.treeCheck.buildSha8}, ${relInfo.verifiedTier})`
+    );
+  } catch (_diagErr) {
+    // Post-commit diagnostic logging must not roll back or fail a committed swap.
+  }
   return {
     ok: true,
     applied: true,
@@ -973,6 +980,7 @@ async function applyHostUpdate({
     replacedExistingRuntime: false,
     prevLoaderContent: null,
     loaderSwapped: false,
+    committed: false,
   };
   try {
     return await executeSelfUpdateSwap({
@@ -986,18 +994,21 @@ async function applyHostUpdate({
       recordDiag,
     });
   } catch (err) {
-    if (txState.loaderSwapped && txState.prevLoaderContent !== null) {
-      try {
-        await writeAtomicUtf8FileSafeAsync(effectiveLoaderPath, txState.prevLoaderContent, {
-          tmpPrefix: 'self-upd-rollback',
-          errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
-          throwOnError: true,
-        });
-      } catch (_rbErr) {
-        // Best-effort loader rollback after failed swap.
+    if (!txState.committed) {
+      if (txState.loaderSwapped && txState.prevLoaderContent !== null) {
+        try {
+          await writeAtomicUtf8FileSafeAsync(effectiveLoaderPath, txState.prevLoaderContent, {
+            fsPromises,
+            tmpPrefix: 'self-upd-rollback',
+            errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
+            throwOnError: true,
+          });
+        } catch (_rbErr) {
+          // Best-effort loader rollback after failed swap.
+        }
       }
+      await rollbackStagedRuntimeSwap(txState, fsPromises);
     }
-    await rollbackStagedRuntimeSwap(txState, fsPromises);
     const reason = toClosedUpdateReason(err, 'ERR_HOST_SELF_UPDATE_FAILED');
     return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
   } finally {

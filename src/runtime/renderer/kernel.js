@@ -32,7 +32,14 @@ const { wrapHostBridgePort } = require('./host-bridge-port');
 const { createHostSettingsUi } = require('./host-settings-ui');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 const { safeJsonStringify } = require('../../core/primordial-json');
-const { TRUST_LEVELS, HOST_SURFACES, ACCESS_MODES, CONFIG_SNAPSHOT_STATUSES, CORE_ERROR_CODES } = require('../../core/domain-enums');
+const {
+  TRUST_LEVELS,
+  HOST_SURFACES,
+  ACCESS_MODES,
+  CONFIG_SNAPSHOT_STATUSES,
+  CORE_ERROR_CODES,
+  RESERVED_SURFACE_IDS,
+} = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const {
   captureSafeTimers,
@@ -689,12 +696,18 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           statusItemRegistry.syncDelegation();
         }
       },
+      onBusError: (ctx, err) => {
+        reportPluginError('__service_bus__', `${ctx}: ${err && err.message ? err.message : _String(err)}`);
+      },
     });
     statusItemRegistry = createStatusItemRegistry(doc, win, {
       serviceBus,
       themeAndI18n,
       extraNoTranslateAttributes,
       surface: hostSurface,
+      onError: (ctx, err) => {
+        reportPluginError('__status_bar__', `${ctx}: ${err && err.message ? err.message : _String(err)}`);
+      },
     });
     const conversationExcludeSelectors =
       cfg.uiAnchors && _ArrayIsArray(cfg.uiAnchors['conversation-view'])
@@ -706,6 +719,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       themeAndI18n,
       extraNoTranslateAttributes,
       surface: hostSurface,
+      onError: (ctx, err) => {
+        reportPluginError('__section_action__', `${ctx}: ${err && err.message ? err.message : _String(err)}`);
+      },
     });
     settingsPageCoordinator = createSettingsPageCoordinator({
       settingsTabs,
@@ -1464,10 +1480,14 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     };
 
     const normalizeSaveSettingsResult = (res) => {
-      if (res && res.ok === true && res.snapshot && typeof res.snapshot === 'object') {
-        return _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null, snapshot: deepFreezeClone(res.snapshot) }));
-      }
       if (res && typeof res === 'object') {
+        const resOk = _ObjectHasOwn(res, 'ok') ? res.ok : false;
+        const resSnap = _ObjectHasOwn(res, 'snapshot') ? res.snapshot : null;
+        if (resOk === true && resSnap && typeof resSnap === 'object') {
+          return _ObjectFreeze(
+            shadowThenableOnResolvedValue({ ok: true, reason: null, snapshot: deepFreezeClone(resSnap) })
+          );
+        }
         const reason = _ObjectHasOwn(res, 'reason') && res.reason ? res.reason : 'ERR_SETTINGS_SAVE_FAILED';
         const diag =
           _ObjectHasOwn(res, 'diagnostic') && res.diagnostic && typeof res.diagnostic === 'object'
@@ -1935,7 +1955,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     },
     getSurfaceBounds: (surfaceIdOrOpts) => (surfaceGeometry ? surfaceGeometry.getSurfaceBounds(surfaceIdOrOpts) : null),
     getActiveSurface: () => (surfaceGeometry ? surfaceGeometry.getActiveSurface() : null),
-    listSurfaces: () => (surfaceGeometry ? surfaceGeometry.listSurfaces() : _ObjectFreeze(['viewport'])),
+    listSurfaces: () => (surfaceGeometry ? surfaceGeometry.listSurfaces() : _ObjectFreeze([RESERVED_SURFACE_IDS.VIEWPORT])),
   });
 
   return api;

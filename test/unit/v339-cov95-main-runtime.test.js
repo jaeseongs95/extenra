@@ -3439,8 +3439,12 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
     for (let i = 0; i < 205; i += 1) {
       ipcOnErr.get(IPC_CHANNELS.VERIFY_FRAME)(throwEv);
     }
-    await new Promise((r) => setTimeout(r, 30));
-    const imDiags = ctrlErr.getDiagnostics();
+    const diagDeadline = Date.now() + 5000;
+    let imDiags = ctrlErr.getDiagnostics();
+    while (!imDiags.some((d) => d.code === 'REMOTE_BRIDGE_AUTOSTART_ERR') && Date.now() < diagDeadline) {
+      await new Promise((r) => setTimeout(r, 15));
+      imDiags = ctrlErr.getDiagnostics();
+    }
     assert.equal(imDiags.length, 200);
     assert.ok(imDiags.some((d) => d.code === 'REMOTE_BRIDGE_AUTOSTART_ERR'));
   } finally {

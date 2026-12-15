@@ -76,9 +76,14 @@ const {
   freezeNullDict,
   regexTestSafe,
   captureSafeTimers,
+  reportSafeWarn,
   _Boolean,
   _Number,
 } = require('./primordials');
+
+const INLINE_SURFACE_MODES = freezeNullDict({
+  INLINE_SETTINGS: 'inline-settings',
+});
 
 // Capture DOM/Event/JS primordials at kernel bundle load time (before any addon executes in World 998)
 // using pre-uncurried bound functions so mutating Function.prototype.call, Symbol.hasInstance,
@@ -98,6 +103,42 @@ const _ClipboardWriteTextNative =
 function getOwn(obj, key) {
   if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
   return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function makeNullProtoObj(entries) {
+  const out = _ObjectCreate(null);
+  if (entries && typeof entries === 'object') {
+    const keys = _ObjectKeys(entries);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (_ObjectHasOwn(entries, k)) {
+        defineSafeDataProp(out, k, entries[k]);
+      }
+    }
+  }
+  return out;
+}
+
+function toNullProtoDeep(val, depth = 0) {
+  if (val === null || typeof val !== 'object' || depth > 24) return val;
+  if (_ArrayIsArray(val)) {
+    const arr = [];
+    for (let i = 0; i < val.length; i += 1) {
+      if (_ObjectHasOwn(val, i)) {
+        pushSafeOwn(arr, toNullProtoDeep(val[i], depth + 1));
+      }
+    }
+    return arr;
+  }
+  const out = _ObjectCreate(null);
+  const keys = _ObjectKeys(val);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (_ObjectHasOwn(val, k)) {
+      defineSafeDataProp(out, k, toNullProtoDeep(val[k], depth + 1));
+    }
+  }
+  return out;
 }
 
 function uncurryMethod(proto, prop) {
@@ -1548,7 +1589,9 @@ function resolveLanguage(win, doc, overrideLang) {
       navLang = normalizeLang(nav.language || fallbackNavLang);
     }
     if (navLang) return navLang;
-  } catch (_err) {}
+  } catch (err) {
+    reportSafeWarn('host-settings-ui:resolveLanguage', err);
+  }
   return 'en';
 }
 
@@ -1568,7 +1611,9 @@ function applyShieldAttributes(el, extraNoTranslateAttributes, setAttrFn) {
       if (typeof attr === 'string' && attr) {
         try {
           setAttr(el, attr, 'true');
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn(`host-settings-ui:applyShieldAttr:${attr}`, err);
+        }
       }
     }
   }
@@ -1665,25 +1710,27 @@ function resolveRemoteReasonLabel(reason, t) {
 }
 
 function buildDesktopStatusBadge(addon, t, createBadgeFn, setAttrFn) {
-  if (addon.desktopStatus === DESKTOP_ADDON_STATUSES.ACTIVE) {
+  const desktopStatus = getOwn(addon, 'desktopStatus');
+  const desktopReason = getOwn(addon, 'desktopReason');
+  if (desktopStatus === DESKTOP_ADDON_STATUSES.ACTIVE) {
     return createBadgeFn(t.statusActive, 'ok', true);
   }
-  if (addon.desktopStatus === DESKTOP_ADDON_STATUSES.DISABLED) {
+  if (desktopStatus === DESKTOP_ADDON_STATUSES.DISABLED) {
     const isConfigDisabled =
-      !addon.desktopReason ||
-      addon.desktopReason === ADDON_DISABLE_REASONS.SKIPPED_DISABLED ||
-      addon.desktopReason === ADDON_DISABLE_REASONS.DISABLED_IN_CONFIG;
+      !desktopReason ||
+      desktopReason === ADDON_DISABLE_REASONS.SKIPPED_DISABLED ||
+      desktopReason === ADDON_DISABLE_REASONS.DISABLED_IN_CONFIG;
     const badge = createBadgeFn(isConfigDisabled ? t.statusDisabledConfig : t.statusDisabled, 'neutral', true);
     if (isConfigDisabled) {
       setAttrFn(badge, 'title', t.statusDisabledConfigHint);
-      setAttrFn(badge, 'data-ah-status-reason', addon.desktopReason || ADDON_DISABLE_REASONS.DISABLED_IN_CONFIG);
+      setAttrFn(badge, 'data-ah-status-reason', desktopReason || ADDON_DISABLE_REASONS.DISABLED_IN_CONFIG);
     }
     return badge;
   }
-  if (addon.desktopStatus === DESKTOP_ADDON_STATUSES.REJECTED) {
+  if (desktopStatus === DESKTOP_ADDON_STATUSES.REJECTED) {
     return createBadgeFn(t.statusRejected, 'err', true);
   }
-  if (addon.desktopStatus === DESKTOP_ADDON_STATUSES.FAILED) {
+  if (desktopStatus === DESKTOP_ADDON_STATUSES.FAILED) {
     return createBadgeFn(t.statusFailed, 'err', true);
   }
   return createBadgeFn(t.statusPending, 'warn', true);
@@ -1870,7 +1917,13 @@ function createHostSettingsUi(doc, win, opts = {}) {
   const suppressedSiblingStyles = new _Map(); // el -> { bg, color }
   let clickHostElement = null;
   let listClickHandler = null;
+  let navClickTarget = null;
+  let navClickHandler = null;
   const activeCopyFlashTimers = new _Set();
+
+  function setLastState(nextState) {
+    lastState = nextState && typeof nextState === 'object' ? toNullProtoDeep(nextState) : null;
+  }
 
   function getNavLabel(lang) {
     const labels = settingsUiCfg.navLabel;
@@ -2183,7 +2236,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
             activeBg = cs.backgroundColor;
             if (cs.color) activeColor = cs.color;
           }
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('host-settings-ui:inspectNodeStyle', err);
+        }
       }
     };
 
@@ -2429,8 +2484,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (!domPrims.addEventListener) return;
       try {
         domPrims.addEventListener(el, eventName, listener, options);
-      } catch (_err) {
-        // Non-native EventTarget fails closed
+      } catch (err) {
+        reportSafeWarn(`host-settings-ui:addEventListener:${eventName}`, err);
       }
       return;
     }
@@ -2445,8 +2500,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (!domPrims.removeEventListener) return;
       try {
         domPrims.removeEventListener(el, eventName, listener, options);
-      } catch (_err) {
-        // Non-native EventTarget fails closed
+      } catch (err) {
+        reportSafeWarn(`host-settings-ui:removeEventListener:${eventName}`, err);
       }
       return;
     }
@@ -2499,7 +2554,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
         if (snap && (snap.mode === THEME_MODES.LIGHT || snap.mode === THEME_MODES.DARK)) {
           return snap.mode;
         }
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:resolveThemeMode', err);
+      }
     }
     return THEME_MODES.DARK;
   }
@@ -2516,7 +2573,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
       try {
         const tokenCss = themeAndI18n.buildTokenCss(mode);
         pluginStyleEl.textContent = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:syncThemeTokenCss', err);
+      }
     }
   }
 
@@ -2599,7 +2658,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       (res) => {
         const nextState = getOwn(res, 'state');
         if (nextState) {
-          lastState = nextState;
+          setLastState(nextState);
           bridgeDraft = null;
         }
         if (getOwn(res, 'ok') === true) {
@@ -2651,7 +2710,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       () => hostBridge.rebuildRemoteBundle(),
       (res) => {
         const nextState = getOwn(res, 'state');
-        if (nextState) lastState = nextState;
+        if (nextState) setLastState(nextState);
         if (getOwn(res, 'ok') === true) {
           flashMessage = formatErrDetail(t.rebuildSuccess, getOwn(res, 'buildSha8'));
           clearFlashLater();
@@ -2684,7 +2743,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       (res) => {
         const nextState = getOwn(res, 'state');
         if (getOwn(res, 'ok') === true && nextState) {
-          lastState = nextState;
+          setLastState(nextState);
           flashMessage = t.remotePrefsSaved;
           clearFlashLater();
         } else {
@@ -2728,7 +2787,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       () => hostBridge.approveAddonTrust(addonPluginId, opts),
       (res) => {
         const nextState = getOwn(res, 'state');
-        if (nextState) lastState = nextState;
+        if (nextState) setLastState(nextState);
         if (getOwn(res, 'ok') === true) {
           confirmTrustPluginId = null;
           confirmRevokePluginId = null;
@@ -2762,7 +2821,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       () => hostBridge.revokeAddonTrust(addonPluginId),
       (res) => {
         const nextState = getOwn(res, 'state');
-        if (nextState) lastState = nextState;
+        if (nextState) setLastState(nextState);
         if (getOwn(res, 'ok') === true) {
           confirmRevokePluginId = null;
           confirmTrustPluginId = null;
@@ -2801,7 +2860,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       () => hostBridge.installAddonFromGitHub(cleanUrl),
       (res) => {
         const nextState = getOwn(res, 'state');
-        if (nextState) lastState = nextState;
+        if (nextState) setLastState(nextState);
         if (getOwn(res, 'ok') === true) {
           githubRepoInput = '';
           const resRequiresTrust = getOwn(res, 'requiresTrustApproval');
@@ -2838,10 +2897,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (!disposed && isOpen) renderPanel();
     };
     return invokePromiseSafe(
-      () => hostBridge.checkHostUpdates({ target: UPDATE_TARGETS.ALL }),
+      () => hostBridge.checkHostUpdates(makeNullProtoObj({ target: UPDATE_TARGETS.ALL })),
       (res) => {
         const nextState = getOwn(res, 'state');
-        if (nextState) lastState = nextState;
+        if (nextState) setLastState(nextState);
         if (getOwn(res, 'ok') === true) {
           flashMessage = t.updatesCheckedFlash;
           clearFlashLater();
@@ -2872,7 +2931,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       () => hostBridge.applyHostUpdate(),
       (res) => {
         const nextState = getOwn(res, 'state');
-        if (nextState) lastState = nextState;
+        if (nextState) setLastState(nextState);
         const resVersion = getOwn(res, 'version');
         if (getOwn(res, 'ok') === true && getOwn(res, 'applied')) {
           flashMessage = formatErrDetail(t.hostUpdateSuccess, resVersion ? `v${resVersion}` : null);
@@ -2905,7 +2964,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       () => hostBridge.applyPluginUpdate(addonPluginId),
       (res) => {
         const nextState = getOwn(res, 'state');
-        if (nextState) lastState = nextState;
+        if (nextState) setLastState(nextState);
         if (getOwn(res, 'ok') === true) {
           if (getOwn(res, 'requiresTrustApproval')) {
             confirmTrustPluginId = addonPluginId;
@@ -2943,7 +3002,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       () => hostBridge.updateTrustedSources(patch),
       (res) => {
         const nextState = getOwn(res, 'state');
-        if (nextState) lastState = nextState;
+        if (nextState) setLastState(nextState);
         if (getOwn(res, 'ok') === true) {
           if (clearOwner) trustedOwnerInput = '';
           if (clearRepo) {
@@ -2986,7 +3045,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       () => hostBridge.bindPluginUpdateSource(addonPluginId, cleanRepo),
       (res) => {
         const nextState = getOwn(res, 'state');
-        if (nextState) lastState = nextState;
+        if (nextState) setLastState(nextState);
         if (getOwn(res, 'ok') === true) {
           bindSourcePluginId = null;
           bindSourceInput = '';
@@ -3012,13 +3071,21 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function appendHostUpdateCard(root, t) {
-    const upd = lastState && lastState.updates && typeof lastState.updates === 'object' ? lastState.updates : null;
+    const rawUpd = getOwn(lastState, 'updates');
+    const upd = rawUpd && typeof rawUpd === 'object' ? rawUpd : null;
     if (!upd && typeof hostBridge?.checkHostUpdates !== 'function') return;
-    const hostUpd = upd && upd.host && typeof upd.host === 'object' ? upd.host : {};
-    const ts = upd && upd.trustedSources && typeof upd.trustedSources === 'object' ? upd.trustedSources : null;
-    const autoEnabled = ts && ts.autoUpdate ? _Boolean(ts.autoUpdate.enabled) : true;
-    const staged = upd && upd.pendingHostRestart ? upd.pendingHostRestart : null;
-    const hasAvail = _Boolean(hostUpd.updateAvailable);
+    const rawHostUpd = getOwn(upd, 'host');
+    const hostUpd = rawHostUpd && typeof rawHostUpd === 'object' ? rawHostUpd : _ObjectCreate(null);
+    const rawTs = getOwn(upd, 'trustedSources');
+    const ts = rawTs && typeof rawTs === 'object' ? rawTs : null;
+    const rawAutoUpdate = getOwn(ts, 'autoUpdate');
+    const autoEnabled = rawAutoUpdate && typeof rawAutoUpdate === 'object' ? _Boolean(getOwn(rawAutoUpdate, 'enabled')) : true;
+    const rawStaged = getOwn(upd, 'pendingHostRestart');
+    const staged = rawStaged && typeof rawStaged === 'object' ? rawStaged : null;
+    const hasAvail = _Boolean(getOwn(hostUpd, 'updateAvailable'));
+    const latestVersion = getOwn(hostUpd, 'latestVersion');
+    const stagedVersion = getOwn(staged, 'version');
+    const stagedSha8 = getOwn(staged, 'buildSha8');
 
     const card = createEl('div', hasAvail ? 'ah-update-card ah-update-card--avail' : 'ah-update-card');
     safeSetAttribute(card, 'data-ah-section', 'host-updates');
@@ -3027,9 +3094,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const titleWrap = createEl('div', 'ah-addon-top');
     safeAppendChild(titleWrap, createEl('h3', 'ah-sync-title', t.updateCardTitle));
     if (staged) {
-      safeAppendChild(titleWrap, createBadge(`v${staged.version}`, 'ok', true));
+      safeAppendChild(titleWrap, createBadge(`v${stagedVersion}`, 'ok', true));
     } else if (hasAvail) {
-      safeAppendChild(titleWrap, createBadge(`${t.hostUpdateAvailLabel}: v${hostUpd.latestVersion}`, 'ok', true));
+      safeAppendChild(titleWrap, createBadge(`${t.hostUpdateAvailLabel}: v${latestVersion}`, 'ok', true));
     } else {
       safeAppendChild(titleWrap, createBadge(t.hostUpToDateLabel, 'neutral'));
     }
@@ -3048,7 +3115,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
       autoSwitch.disabled = trustedSourcesBusy;
       safeAppendChild(autoSwitch, createEl('span', 'ah-switch-thumb'));
       onTrusted(autoSwitch, 'click', () => {
-        void handleUpdateTrustedSources({ autoUpdate: { enabled: !autoEnabled } }, t);
+        void handleUpdateTrustedSources(
+          makeNullProtoObj({ autoUpdate: makeNullProtoObj({ enabled: !autoEnabled }) }),
+          t
+        );
       });
       safeAppendChild(controls, autoSwitch);
     }
@@ -3068,7 +3138,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       const applyBtn = createEl(
         'button',
         'ah-btn ah-btn-primary',
-        hostUpdateBusy ? t.updatingHostBtn : `${t.updateHostBtn} v${hostUpd.latestVersion}`
+        hostUpdateBusy ? t.updatingHostBtn : `${t.updateHostBtn} v${latestVersion}`
       );
       safeSetAttribute(applyBtn, 'type', 'button');
       safeSetAttribute(applyBtn, 'data-ah-apply-host-update', '1');
@@ -3083,17 +3153,20 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(card, head);
 
     const metaRow = createEl('div', 'ah-update-meta');
-    const curVer = (lastState && lastState.host && lastState.host.version) || hostUpd.currentVersion || HOST_VERSION;
+    const hostInfo = getOwn(lastState, 'host');
+    const curVer = getOwn(hostInfo, 'version') || getOwn(hostUpd, 'currentVersion') || HOST_VERSION;
     safeAppendChild(metaRow, createEl('span', null, `${t.hostLabel} v${curVer}`));
-    if (hostUpd.source) {
-      safeAppendChild(metaRow, createEl('span', null, `· ${hostUpd.source}`));
+    const hostUpdSource = getOwn(hostUpd, 'source');
+    if (hostUpdSource) {
+      safeAppendChild(metaRow, createEl('span', null, `· ${hostUpdSource}`));
     }
-    const checkedLabel = upd && upd.lastCheckedAt ? `${t.lastCheckedPrefix}: ${upd.lastCheckedAt}` : `${t.lastCheckedPrefix}: ${t.neverChecked}`;
+    const lastCheckedAt = getOwn(upd, 'lastCheckedAt');
+    const checkedLabel = lastCheckedAt ? `${t.lastCheckedPrefix}: ${lastCheckedAt}` : `${t.lastCheckedPrefix}: ${t.neverChecked}`;
     safeAppendChild(metaRow, createEl('span', null, `· ${checkedLabel}`));
     safeAppendChild(card, metaRow);
 
     if (staged) {
-      const restartBanner = createEl('div', 'ah-banner ah-banner--ok', `${t.hostRestartBannerPrefix} v${staged.version} (${staged.buildSha8})`);
+      const restartBanner = createEl('div', 'ah-banner ah-banner--ok', `${t.hostRestartBannerPrefix} v${stagedVersion} (${stagedSha8})`);
       safeSetAttribute(restartBanner, 'data-ah-restart-required', '1');
       safeAppendChild(card, restartBanner);
     }
@@ -3102,8 +3175,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function appendTrustedSourcesSection(card, t) {
-    const upd = lastState && lastState.updates && typeof lastState.updates === 'object' ? lastState.updates : null;
-    const ts = upd && upd.trustedSources && typeof upd.trustedSources === 'object' ? upd.trustedSources : null;
+    const rawUpd = getOwn(lastState, 'updates');
+    const upd = rawUpd && typeof rawUpd === 'object' ? rawUpd : null;
+    const rawTs = getOwn(upd, 'trustedSources');
+    const ts = rawTs && typeof rawTs === 'object' ? rawTs : null;
     if (!ts && typeof hostBridge?.updateTrustedSources !== 'function') return;
 
     const headRow = createEl('div', 'ah-addon-actions');
@@ -3124,10 +3199,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeSetAttribute(panel, 'data-ah-trusted-sources-panel', '1');
     safeAppendChild(panel, createEl('p', 'ah-sync-desc', t.trustedSourcesDesc));
 
-    const owners = ts && _ArrayIsArray(ts.trustedOwners) ? ts.trustedOwners : [];
+    const rawOwners = getOwn(ts, 'trustedOwners');
+    const owners = _ArrayIsArray(rawOwners) ? rawOwners : [];
     safeAppendChild(panel, createEl('div', 'ah-field-label', t.trustedOwnersLabel));
     const ownerChips = createEl('div', 'ah-source-chips');
     for (let i = 0; i < owners.length; i += 1) {
+      if (!_ObjectHasOwn(owners, i)) continue;
       const ownerName = owners[i];
       const chip = createEl('span', 'ah-source-chip');
       safeAppendChild(chip, safeCreateTextNode(ownerName));
@@ -3138,7 +3215,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
         safeSetAttribute(rm, 'data-ah-remove-owner', ownerName);
         rm.disabled = trustedSourcesBusy;
         onTrusted(rm, 'click', () => {
-          void handleUpdateTrustedSources({ removeOwner: ownerName }, t);
+          void handleUpdateTrustedSources(makeNullProtoObj({ removeOwner: ownerName }), t);
         });
         safeAppendChild(chip, rm);
       }
@@ -3167,29 +3244,32 @@ function createHostSettingsUi(doc, win, opts = {}) {
       onTrusted(addOwnerBtn, 'click', () => {
         const val = _StringTrim(_String(ownerInput.value || ''));
         if (!val) return;
-        void handleUpdateTrustedSources({ addOwner: val }, t, { clearOwner: true });
+        void handleUpdateTrustedSources(makeNullProtoObj({ addOwner: val }), t, { clearOwner: true });
       });
       safeAppendChild(addOwnerRow, addOwnerBtn);
       safeAppendChild(panel, addOwnerRow);
     }
 
-    const repos = ts && _ArrayIsArray(ts.trustedRepos) ? ts.trustedRepos : [];
+    const rawRepos = getOwn(ts, 'trustedRepos');
+    const repos = _ArrayIsArray(rawRepos) ? rawRepos : [];
     safeAppendChild(panel, createEl('div', 'ah-field-label', t.trustedReposLabel));
     const repoChips = createEl('div', 'ah-source-chips');
     for (let i = 0; i < repos.length; i += 1) {
+      if (!_ObjectHasOwn(repos, i)) continue;
       const rec = repos[i];
-      if (!rec || !rec.repo) continue;
+      const recRepo = getOwn(rec, 'repo');
+      if (!rec || !recRepo) continue;
       const chip = createEl('span', 'ah-source-chip');
-      const label = rec.publicKeyPem ? `${rec.repo} [Ed25519]` : rec.repo;
+      const label = getOwn(rec, 'publicKeyPem') ? `${recRepo} [Ed25519]` : recRepo;
       safeAppendChild(chip, safeCreateTextNode(label));
       if (typeof hostBridge?.updateTrustedSources === 'function') {
         const rm = createEl('button', 'ah-source-chip-remove', '×');
         safeSetAttribute(rm, 'type', 'button');
-        safeSetAttribute(rm, 'aria-label', `${t.removeSourceBtn} ${rec.repo}`);
-        safeSetAttribute(rm, 'data-ah-remove-repo', rec.repo);
+        safeSetAttribute(rm, 'aria-label', `${t.removeSourceBtn} ${recRepo}`);
+        safeSetAttribute(rm, 'data-ah-remove-repo', recRepo);
         rm.disabled = trustedSourcesBusy;
         onTrusted(rm, 'click', () => {
-          void handleUpdateTrustedSources({ removeRepo: rec.repo }, t);
+          void handleUpdateTrustedSources(makeNullProtoObj({ removeRepo: recRepo }), t);
         });
         safeAppendChild(chip, rm);
       }
@@ -3233,8 +3313,11 @@ function createHostSettingsUi(doc, win, opts = {}) {
         const slug = _StringTrim(_String(repoInput.value || ''));
         if (!slug) return;
         const pem = _StringTrim(_String(pemInput.value || ''));
+        const addRepoEntry = pem
+          ? makeNullProtoObj({ repo: slug, publicKeyPem: pem, requireSignature: true })
+          : makeNullProtoObj({ repo: slug });
         void handleUpdateTrustedSources(
-          { addRepo: pem ? { repo: slug, publicKeyPem: pem, requireSignature: true } : { repo: slug } },
+          makeNullProtoObj({ addRepo: addRepoEntry }),
           t,
           { clearRepo: true }
         );
@@ -3247,8 +3330,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function buildBindSourceStrip(addon, t) {
+    const addonPluginId = getOwn(addon, 'pluginId');
     const box = createEl('div', 'ah-bind-strip');
-    safeSetAttribute(box, 'data-ah-bind-strip', addon.pluginId);
+    safeSetAttribute(box, 'data-ah-bind-strip', addonPluginId);
     const input = safeCreateElement('input');
     input.className = 'ah-input';
     input.type = 'text';
@@ -3256,7 +3340,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     input.disabled = bindSourceBusy;
     safeSetAttribute(input, 'placeholder', t.bindSourcePlaceholder);
     safeSetAttribute(input, 'aria-label', t.bindSourcePlaceholder);
-    safeSetAttribute(input, 'data-ah-bind-input', addon.pluginId);
+    safeSetAttribute(input, 'data-ah-bind-input', addonPluginId);
     onTrusted(input, 'input', () => {
       bindSourceInput = input.value;
     });
@@ -3264,7 +3348,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
     const saveBtn = createEl('button', 'ah-btn ah-btn-primary', t.bindSourceSaveBtn);
     safeSetAttribute(saveBtn, 'type', 'button');
-    safeSetAttribute(saveBtn, 'data-ah-bind-save', addon.pluginId);
+    safeSetAttribute(saveBtn, 'data-ah-bind-save', addonPluginId);
     saveBtn.disabled = bindSourceBusy;
     onTrusted(saveBtn, 'click', () => {
       bindSourceInput = input.value;
@@ -3274,7 +3358,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
     const cancelBtn = createEl('button', 'ah-btn', t.cancel);
     safeSetAttribute(cancelBtn, 'type', 'button');
-    safeSetAttribute(cancelBtn, 'data-ah-bind-cancel', addon.pluginId);
+    safeSetAttribute(cancelBtn, 'data-ah-bind-cancel', addonPluginId);
     cancelBtn.disabled = bindSourceBusy;
     onTrusted(cancelBtn, 'click', () => {
       bindSourcePluginId = null;
@@ -3381,9 +3465,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function buildRevokeReviewStrip(addon, t) {
-    const isTrustPending = _SetHas(pendingTrustIds, addon.pluginId);
+    const addonPluginId = getOwn(addon, 'pluginId');
+    const isTrustPending = _SetHas(pendingTrustIds, addonPluginId);
     const box = createEl('div', 'ah-trust-confirm ah-trust-confirm--revoke');
-    safeSetAttribute(box, 'data-ah-revoke-confirm-box', addon.pluginId);
+    safeSetAttribute(box, 'data-ah-revoke-confirm-box', addonPluginId);
     const actionsRow = createEl('div', 'ah-trust-confirm-actions');
     const confirmBtn = createEl(
       'button',
@@ -3391,7 +3476,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       isTrustPending ? t.revokingTrust : t.confirmRevokeTrust
     );
     safeSetAttribute(confirmBtn, 'type', 'button');
-    safeSetAttribute(confirmBtn, 'data-ah-revoke-confirm', addon.pluginId);
+    safeSetAttribute(confirmBtn, 'data-ah-revoke-confirm', addonPluginId);
     confirmBtn.disabled = isTrustPending;
     onTrusted(confirmBtn, 'click', () => {
       void handleRevokeAddon(addon, t);
@@ -3399,7 +3484,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(actionsRow, confirmBtn);
     const cancelBtn = createEl('button', 'ah-btn', t.cancel);
     safeSetAttribute(cancelBtn, 'type', 'button');
-    safeSetAttribute(cancelBtn, 'data-ah-revoke-cancel', addon.pluginId);
+    safeSetAttribute(cancelBtn, 'data-ah-revoke-cancel', addonPluginId);
     cancelBtn.disabled = isTrustPending;
     onTrusted(cancelBtn, 'click', () => {
       confirmRevokePluginId = null;
@@ -3443,7 +3528,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
       }
       if (setter) setter(el, clamped);
       else el[axis] = clamped;
-    } catch (_err) {}
+    } catch (err) {
+      reportSafeWarn(`host-settings-ui:writeScrollOffset:${axis}`, err);
+    }
   }
 
   function readElementRect(el) {
@@ -3564,13 +3651,15 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(header, titleWrap);
 
     const actions = createEl('div', 'ah-header-actions');
-    if (lastState && lastState.host) {
+    const hostMeta = getOwn(lastState, 'host');
+    if (hostMeta && typeof hostMeta === 'object') {
       safeAppendChild(
         actions,
-        createEl('span', 'ah-meta-pill', `${t.hostLabel} v${lastState.host.version || HOST_VERSION}`)
+        createEl('span', 'ah-meta-pill', `${t.hostLabel} v${getOwn(hostMeta, 'version') || HOST_VERSION}`)
       );
-      if (lastState.host.buildSha8) {
-        safeAppendChild(actions, createEl('span', 'ah-meta-pill', `${t.buildLabel} ${lastState.host.buildSha8}`));
+      const hostSha8 = getOwn(hostMeta, 'buildSha8');
+      if (hostSha8) {
+        safeAppendChild(actions, createEl('span', 'ah-meta-pill', `${t.buildLabel} ${hostSha8}`));
       }
     }
     const langGroup = createEl('div', 'ah-lang-switch');
@@ -3607,16 +3696,23 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function appendSummaryGrid(root, summary, bundle, bundleLabel, t) {
     const summaryGrid = createEl('div', 'ah-summary-grid');
+    const desktopActiveCount = getOwn(summary, 'desktopActiveCount') || 0;
+    const totalCount = getOwn(summary, 'totalCount') || 0;
+    const remoteEnabledCount = getOwn(summary, 'remoteEnabledCount') || 0;
+    const remoteEligibleCount = getOwn(summary, 'remoteEligibleCount') || 0;
+    const bundleBuilt = _Boolean(getOwn(bundle, 'built'));
+    const bundleNeedsRebuild = _Boolean(getOwn(bundle, 'needsRebuild'));
+    const bundleBuildSha8 = getOwn(bundle, 'buildSha8');
 
     const statDesktop = createEl('div', 'ah-stat-card');
     safeAppendChild(statDesktop, createEl('div', 'ah-stat-label', t.summaryDesktop));
     const desktopRow = createEl('div', 'ah-stat-value-row');
     safeAppendChild(
       desktopRow,
-      createEl('span', 'ah-stat-value ah-stat-value--ok', `${summary.desktopActiveCount} / ${summary.totalCount}`)
+      createEl('span', 'ah-stat-value ah-stat-value--ok', `${desktopActiveCount} / ${totalCount}`)
     );
     safeAppendChild(statDesktop, desktopRow);
-    safeAppendChild(statDesktop, createEl('div', 'ah-stat-sub', `${t.summaryDesktopSub}: ${summary.totalCount}`));
+    safeAppendChild(statDesktop, createEl('div', 'ah-stat-sub', `${t.summaryDesktopSub}: ${totalCount}`));
     safeAppendChild(summaryGrid, statDesktop);
 
     const statRemote = createEl('div', 'ah-stat-card');
@@ -3624,21 +3720,21 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const remoteRow = createEl('div', 'ah-stat-value-row');
     safeAppendChild(
       remoteRow,
-      createEl('span', 'ah-stat-value', `${summary.remoteEnabledCount} / ${summary.remoteEligibleCount}`)
+      createEl('span', 'ah-stat-value', `${remoteEnabledCount} / ${remoteEligibleCount}`)
     );
     safeAppendChild(statRemote, remoteRow);
-    safeAppendChild(statRemote, createEl('div', 'ah-stat-sub', `${t.summaryRemoteSub}: ${summary.remoteEligibleCount}`));
+    safeAppendChild(statRemote, createEl('div', 'ah-stat-sub', `${t.summaryRemoteSub}: ${remoteEligibleCount}`));
     safeAppendChild(summaryGrid, statRemote);
 
     const statBundle = createEl('div', 'ah-stat-card');
     safeAppendChild(statBundle, createEl('div', 'ah-stat-label', t.summaryBundle));
     const bundleRow = createEl('div', 'ah-stat-value-row');
-    const bundleValueClass = !bundle.built || bundle.needsRebuild ? 'ah-stat-value ah-stat-value--warn' : 'ah-stat-value ah-stat-value--ok';
+    const bundleValueClass = !bundleBuilt || bundleNeedsRebuild ? 'ah-stat-value ah-stat-value--warn' : 'ah-stat-value ah-stat-value--ok';
     safeAppendChild(bundleRow, createEl('span', bundleValueClass, bundleLabel));
     safeAppendChild(statBundle, bundleRow);
     safeAppendChild(
       statBundle,
-      createEl('div', 'ah-stat-sub', bundle.buildSha8 ? `SHA ${bundle.buildSha8}` : 'remote-dist')
+      createEl('div', 'ah-stat-sub', bundleBuildSha8 ? `SHA ${bundleBuildSha8}` : 'remote-dist')
     );
     safeAppendChild(summaryGrid, statBundle);
 
@@ -3646,33 +3742,37 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function appendSettingsPageButtons(actionRow, addon, pluginPages, renderedPageKeys, t) {
+    const addonPluginId = getOwn(addon, 'pluginId');
     for (let j = 0; j < pluginPages.length; j += 1) {
       const page = pluginPages[j];
-      const pageKey = `${addon.pluginId}:${page.id}`;
+      const pageId = getOwn(page, 'id');
+      const pageTitle = getOwn(page, 'title');
+      const pageKey = `${addonPluginId}:${pageId}`;
       _SetAdd(renderedPageKeys, pageKey);
-      const btnLabel = pluginPages.length === 1 ? t.openSettings : page.title;
+      const btnLabel = pluginPages.length === 1 ? t.openSettings : pageTitle;
       const openBtn = createEl('button', 'ah-btn ah-btn-primary', btnLabel);
       safeSetAttribute(openBtn, 'type', 'button');
-      safeSetAttribute(openBtn, 'title', page.title);
-      safeSetAttribute(openBtn, 'aria-label', page.title);
+      safeSetAttribute(openBtn, 'title', pageTitle);
+      safeSetAttribute(openBtn, 'aria-label', pageTitle);
       safeSetAttribute(openBtn, 'data-ah-settings-page', pageKey);
       onTrusted(openBtn, 'click', () => {
-        settingsPageCoordinator.openSettingsPage(addon.pluginId, page.id);
+        settingsPageCoordinator.openSettingsPage(addonPluginId, pageId);
       });
       safeAppendChild(actionRow, openBtn);
     }
   }
 
   function appendAddonUpdateOrBindButton(actionRow, addon, canUpdateAddon, canBindSource, t) {
+    const addonPluginId = getOwn(addon, 'pluginId');
     if (canUpdateAddon) {
-      const isUpdating = _SetHas(pendingPluginUpdateIds, addon.pluginId);
+      const isUpdating = _SetHas(pendingPluginUpdateIds, addonPluginId);
       const updBtn = createEl(
         'button',
         'ah-btn ah-btn-primary',
-        isUpdating ? t.updatingAddonBtn : `v${addon.latestVersion} ${t.updateAddonBtn}`
+        isUpdating ? t.updatingAddonBtn : `v${getOwn(addon, 'latestVersion')} ${t.updateAddonBtn}`
       );
       safeSetAttribute(updBtn, 'type', 'button');
-      safeSetAttribute(updBtn, 'data-ah-update-plugin', addon.pluginId);
+      safeSetAttribute(updBtn, 'data-ah-update-plugin', addonPluginId);
       updBtn.disabled = isUpdating;
       onTrusted(updBtn, 'click', () => {
         void handleApplyPluginUpdate(addon, t);
@@ -3683,9 +3783,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!canBindSource) return;
     const bindBtn = createEl('button', 'ah-btn', t.bindSourceBtn);
     safeSetAttribute(bindBtn, 'type', 'button');
-    safeSetAttribute(bindBtn, 'data-ah-bind-source', addon.pluginId);
+    safeSetAttribute(bindBtn, 'data-ah-bind-source', addonPluginId);
     onTrusted(bindBtn, 'click', () => {
-      bindSourcePluginId = bindSourcePluginId === addon.pluginId ? null : addon.pluginId;
+      bindSourcePluginId = bindSourcePluginId === addonPluginId ? null : addonPluginId;
       bindSourceInput = '';
       renderPanel();
     });
@@ -3693,14 +3793,15 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function appendAddonTrustButton(actionRow, addon, canApprove, canRevoke, t) {
-    const isTrustPending = _SetHas(pendingTrustIds, addon.pluginId);
+    const addonPluginId = getOwn(addon, 'pluginId');
+    const isTrustPending = _SetHas(pendingTrustIds, addonPluginId);
     if (canApprove) {
       const appBtn = createEl('button', 'ah-btn ah-btn-warn', isTrustPending ? t.approvingTrust : t.approveTrust);
       safeSetAttribute(appBtn, 'type', 'button');
-      safeSetAttribute(appBtn, 'data-ah-approve-trust', addon.pluginId);
+      safeSetAttribute(appBtn, 'data-ah-approve-trust', addonPluginId);
       appBtn.disabled = isTrustPending;
       onTrusted(appBtn, 'click', () => {
-        confirmTrustPluginId = confirmTrustPluginId === addon.pluginId ? null : addon.pluginId;
+        confirmTrustPluginId = confirmTrustPluginId === addonPluginId ? null : addonPluginId;
         confirmRevokePluginId = null;
         renderPanel();
       });
@@ -3710,10 +3811,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (!canRevoke) return;
     const revBtn = createEl('button', 'ah-btn', isTrustPending ? t.revokingTrust : t.revokeTrust);
     safeSetAttribute(revBtn, 'type', 'button');
-    safeSetAttribute(revBtn, 'data-ah-revoke-trust', addon.pluginId);
+    safeSetAttribute(revBtn, 'data-ah-revoke-trust', addonPluginId);
     revBtn.disabled = isTrustPending;
     onTrusted(revBtn, 'click', () => {
-      confirmRevokePluginId = confirmRevokePluginId === addon.pluginId ? null : addon.pluginId;
+      confirmRevokePluginId = confirmRevokePluginId === addonPluginId ? null : addonPluginId;
       confirmTrustPluginId = null;
       renderPanel();
     });
@@ -3721,17 +3822,19 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function buildAddonActionRow(addon, pluginPages, renderedPageKeys, t) {
+    const trustLevel = getOwn(addon, 'trustLevel');
+    const trustApproved = getOwn(addon, 'trustApproved');
     const canUpdateAddon =
-      _Boolean(addon.updateAvailable && addon.updateTrustedSource) &&
+      _Boolean(getOwn(addon, 'updateAvailable') && getOwn(addon, 'updateTrustedSource')) &&
       typeof hostBridge?.applyPluginUpdate === 'function';
-    const canBindSource = !addon.updateSource && typeof hostBridge?.bindPluginUpdateSource === 'function';
+    const canBindSource = !getOwn(addon, 'updateSource') && typeof hostBridge?.bindPluginUpdateSource === 'function';
     const canApprove =
-      addon.trustLevel === TRUST_LEVELS.TRUSTED &&
-      addon.trustApproved === false &&
+      trustLevel === TRUST_LEVELS.TRUSTED &&
+      trustApproved === false &&
       typeof hostBridge?.approveAddonTrust === 'function';
     const canRevoke =
-      addon.trustLevel === TRUST_LEVELS.TRUSTED &&
-      addon.trustApproved === true &&
+      trustLevel === TRUST_LEVELS.TRUSTED &&
+      trustApproved === true &&
       typeof hostBridge?.revokeAddonTrust === 'function';
     const hasSettingsBtns =
       pluginPages.length > 0 && _Boolean(settingsPageCoordinator?.openSettingsPage);
@@ -3748,29 +3851,40 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function buildAddonBadgeRow(addon, t) {
     const badges = createEl('div', 'ah-badge-row');
     safeAppendChild(badges, buildDesktopStatusBadge(addon, t, createBadge, safeSetAttribute));
-    if (addon.trustLevel === TRUST_LEVELS.TRUSTED) {
+    const trustLevel = getOwn(addon, 'trustLevel');
+    const trustApproved = getOwn(addon, 'trustApproved');
+    if (trustLevel === TRUST_LEVELS.TRUSTED) {
       safeAppendChild(
         badges,
-        createBadge(addon.trustApproved ? t.trustApproved : t.trustUnapproved, addon.trustApproved ? 'neutral' : 'warn')
+        createBadge(trustApproved ? t.trustApproved : t.trustUnapproved, trustApproved ? 'neutral' : 'warn')
       );
     } else {
       safeAppendChild(badges, createBadge(t.trustRestricted, 'neutral'));
     }
-    const caps = _ArrayIsArray(addon.capabilities) ? addon.capabilities : [];
+    const rawCaps = getOwn(addon, 'capabilities');
+    const caps = _ArrayIsArray(rawCaps) ? rawCaps : [];
     if (_ArrayIncludes(caps, CAPABILITIES.RENDERER)) safeAppendChild(badges, createBadge(t.capRenderer, 'neutral'));
     if (_ArrayIncludes(caps, CAPABILITIES.MAIN_HOOK)) safeAppendChild(badges, createBadge(t.capMainHook, 'neutral'));
-    if (addon.hasSettingsBridge) safeAppendChild(badges, createBadge(t.capSettings, 'neutral'));
-    if (addon.hasConfigBridge) safeAppendChild(badges, createBadge(t.capConfig, 'neutral'));
-    if (addon.updateSource) {
-      safeAppendChild(badges, createBadge(`${t.boundSourcePrefix}: ${addon.updateSource}`, 'neutral'));
+    if (getOwn(addon, 'hasSettingsBridge')) safeAppendChild(badges, createBadge(t.capSettings, 'neutral'));
+    if (getOwn(addon, 'hasConfigBridge')) safeAppendChild(badges, createBadge(t.capConfig, 'neutral'));
+    const updateSource = getOwn(addon, 'updateSource');
+    if (updateSource) {
+      safeAppendChild(badges, createBadge(`${t.boundSourcePrefix}: ${updateSource}`, 'neutral'));
     }
-    if (addon.updateAvailable && addon.latestVersion) {
-      safeAppendChild(badges, createBadge(`${t.hostUpdateAvailLabel} v${addon.latestVersion}`, 'ok', true));
+    const latestVersion = getOwn(addon, 'latestVersion');
+    if (getOwn(addon, 'updateAvailable') && latestVersion) {
+      safeAppendChild(badges, createBadge(`${t.hostUpdateAvailLabel} v${latestVersion}`, 'ok', true));
     }
     return badges;
   }
 
   function buildAddonRemoteControl(addon, pluginPages, renderedPageKeys, t) {
+    const addonPluginId = getOwn(addon, 'pluginId');
+    const addonDisplayName = getOwn(addon, 'displayName');
+    const remoteEnabled = _Boolean(getOwn(addon, 'remoteEnabled'));
+    const remoteToggleable = _Boolean(getOwn(addon, 'remoteToggleable'));
+    const remoteBlockedReason = getOwn(addon, 'remoteBlockedReason');
+
     const ctrl = createEl('div', 'ah-addon-control');
     const actionRow = buildAddonActionRow(addon, pluginPages, renderedPageKeys, t);
     if (actionRow) safeAppendChild(ctrl, actionRow);
@@ -3778,29 +3892,29 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const toggleRow = createEl('div', 'ah-toggle-row');
     safeAppendChild(toggleRow, createEl('span', 'ah-toggle-label', t.remoteToggleLabel));
 
-    const isPending = _SetHas(pendingToggleIds, addon.pluginId);
+    const isPending = _SetHas(pendingToggleIds, addonPluginId);
     const switchBtn = createEl('button', 'ah-switch');
     safeSetAttribute(switchBtn, 'type', 'button');
     safeSetAttribute(switchBtn, 'role', 'switch');
-    safeSetAttribute(switchBtn, 'aria-label', `${addon.displayName || addon.pluginId} ${t.remoteToggleLabel}`);
-    safeSetAttribute(switchBtn, 'aria-checked', addon.remoteEnabled ? 'true' : 'false');
-    safeSetAttribute(switchBtn, 'data-remote-toggle', addon.pluginId);
+    safeSetAttribute(switchBtn, 'aria-label', `${addonDisplayName || addonPluginId} ${t.remoteToggleLabel}`);
+    safeSetAttribute(switchBtn, 'aria-checked', remoteEnabled ? 'true' : 'false');
+    safeSetAttribute(switchBtn, 'data-remote-toggle', addonPluginId);
     if (isPending) safeSetAttribute(switchBtn, 'aria-busy', 'true');
-    switchBtn.disabled = !addon.remoteToggleable || isPending;
+    switchBtn.disabled = !remoteToggleable || isPending;
     safeAppendChild(switchBtn, createEl('span', 'ah-switch-thumb'));
 
-    if (addon.remoteToggleable) {
+    if (remoteToggleable) {
       onTrusted(switchBtn, 'click', () => {
-        void handleToggleRemote(addon, !addon.remoteEnabled, t);
+        void handleToggleRemote(addon, !remoteEnabled, t);
       });
     }
     safeAppendChild(toggleRow, switchBtn);
     safeAppendChild(ctrl, toggleRow);
 
     let hintText;
-    if (!addon.remoteToggleable) {
-      hintText = resolveRemoteReasonLabel(addon.remoteBlockedReason, t);
-    } else if (addon.remoteEnabled) {
+    if (!remoteToggleable) {
+      hintText = resolveRemoteReasonLabel(remoteBlockedReason, t);
+    } else if (remoteEnabled) {
       hintText = t.remoteToggleOn;
     } else {
       hintText = t.remoteToggleOff;
@@ -3810,30 +3924,36 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function buildAddonCard(addon, pagesByPlugin, renderedPageKeys, t) {
+    const addonPluginId = getOwn(addon, 'pluginId');
+    const addonDisplayName = getOwn(addon, 'displayName');
+    const addonVersion = getOwn(addon, 'version');
+    const trustLevel = getOwn(addon, 'trustLevel');
+    const trustApproved = getOwn(addon, 'trustApproved');
+
     const card = createEl('div', 'ah-addon-card');
-    safeSetAttribute(card, 'data-plugin-id', addon.pluginId);
+    safeSetAttribute(card, 'data-plugin-id', addonPluginId);
 
     const main = createEl('div', 'ah-addon-main');
     const top = createEl('div', 'ah-addon-top');
-    safeAppendChild(top, createEl('span', 'ah-addon-name', addon.displayName || addon.pluginId));
-    safeAppendChild(top, createEl('span', 'ah-addon-ver', `v${addon.version || '0.0.0'}`));
-    if (addon.displayName && addon.displayName !== addon.pluginId) {
+    safeAppendChild(top, createEl('span', 'ah-addon-name', addonDisplayName || addonPluginId));
+    safeAppendChild(top, createEl('span', 'ah-addon-ver', `v${addonVersion || '0.0.0'}`));
+    if (addonDisplayName && addonDisplayName !== addonPluginId) {
       safeSetAttribute(top, 'data-has-id', '1');
-      safeAppendChild(top, createEl('span', 'ah-addon-id', addon.pluginId));
+      safeAppendChild(top, createEl('span', 'ah-addon-id', addonPluginId));
     }
     safeAppendChild(main, top);
     safeAppendChild(main, buildAddonBadgeRow(addon, t));
     safeAppendChild(card, main);
 
-    const pluginPages = _MapGet(pagesByPlugin, addon.pluginId) || [];
+    const pluginPages = _MapGet(pagesByPlugin, addonPluginId) || [];
     safeAppendChild(card, buildAddonRemoteControl(addon, pluginPages, renderedPageKeys, t));
 
-    if (bindSourcePluginId === addon.pluginId) {
+    if (bindSourcePluginId === addonPluginId) {
       safeAppendChild(card, buildBindSourceStrip(addon, t));
     }
-    if (addon.trustLevel === TRUST_LEVELS.TRUSTED && addon.trustApproved === false && confirmTrustPluginId === addon.pluginId) {
+    if (trustLevel === TRUST_LEVELS.TRUSTED && trustApproved === false && confirmTrustPluginId === addonPluginId) {
       safeAppendChild(card, buildTrustReviewStrip(addon, t));
-    } else if (addon.trustLevel === TRUST_LEVELS.TRUSTED && addon.trustApproved === true && confirmRevokePluginId === addon.pluginId) {
+    } else if (trustLevel === TRUST_LEVELS.TRUSTED && trustApproved === true && confirmRevokePluginId === addonPluginId) {
       safeAppendChild(card, buildRevokeReviewStrip(addon, t));
     }
     return card;
@@ -3843,11 +3963,12 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const pagesByPlugin = new _Map();
     for (let p = 0; p < registeredPages.length; p += 1) {
       const pg = registeredPages[p];
-      if (!pg || !pg.pluginId) continue;
-      let bucket = _MapGet(pagesByPlugin, pg.pluginId);
+      const pgPluginId = getOwn(pg, 'pluginId');
+      if (!pg || !pgPluginId) continue;
+      let bucket = _MapGet(pagesByPlugin, pgPluginId);
       if (!bucket) {
         bucket = [];
-        _MapSet(pagesByPlugin, pg.pluginId, bucket);
+        _MapSet(pagesByPlugin, pgPluginId, bucket);
       }
       pushSafeOwn(bucket, pg);
     }
@@ -3857,7 +3978,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
   function appendExtraPluginPagesBar(root, registeredPages, renderedPageKeys, t) {
     const extraPages = _ArrayFilter(
       registeredPages,
-      (pg) => pg && !_SetHas(renderedPageKeys, `${pg.pluginId}:${pg.id}`)
+      (pg) => pg && !_SetHas(renderedPageKeys, `${getOwn(pg, 'pluginId')}:${getOwn(pg, 'id')}`)
     );
     if (extraPages.length === 0 || !settingsPageCoordinator || typeof settingsPageCoordinator.openSettingsPage !== 'function') {
       return;
@@ -3866,12 +3987,15 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const extraBar = createEl('div', 'ah-plugin-pages-bar');
     for (let e = 0; e < extraPages.length; e += 1) {
       const pg = extraPages[e];
-      const pageKey = `${pg.pluginId}:${pg.id}`;
-      const btn = createEl('button', 'ah-btn ah-btn-primary', pg.title);
+      const pgPluginId = getOwn(pg, 'pluginId');
+      const pgId = getOwn(pg, 'id');
+      const pgTitle = getOwn(pg, 'title');
+      const pageKey = `${pgPluginId}:${pgId}`;
+      const btn = createEl('button', 'ah-btn ah-btn-primary', pgTitle);
       safeSetAttribute(btn, 'type', 'button');
       safeSetAttribute(btn, 'data-ah-settings-page', pageKey);
       onTrusted(btn, 'click', () => {
-        settingsPageCoordinator.openSettingsPage(pg.pluginId, pg.id);
+        settingsPageCoordinator.openSettingsPage(pgPluginId, pgId);
       });
       safeAppendChild(extraBar, btn);
     }
@@ -3883,7 +4007,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const renderedPageKeys = new _Set();
 
     safeAppendChild(root, createEl('h3', 'ah-section-title', t.sectionAddons));
-    const addons = _ArrayIsArray(lastState.addons) ? lastState.addons : [];
+    const rawAddons = getOwn(lastState, 'addons');
+    const addons = _ArrayIsArray(rawAddons) ? rawAddons : [];
     if (addons.length === 0) {
       const empty = createEl('div', 'ah-empty');
       safeAppendChild(empty, createEl('div', 'ah-empty-title', t.emptyTitle));
@@ -3892,6 +4017,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     } else {
       const list = createEl('div', 'ah-addon-list');
       for (let i = 0; i < addons.length; i += 1) {
+        if (!_ObjectHasOwn(addons, i)) continue;
         safeAppendChild(list, buildAddonCard(addons[i], pagesByPlugin, renderedPageKeys, t));
       }
       safeAppendChild(root, list);
@@ -3949,26 +4075,29 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function buildBridgeConfigPayload(enabled) {
     const nextPort = _Number(bridgeDraft.port);
-    return {
-      enabled,
-      bindHost: bridgeDraft.bindHost,
-      ...(_NumberIsInteger(nextPort) ? { port: nextPort } : {}),
-      publicUrl: bridgeDraft.publicUrl,
-    };
+    const out = {};
+    defineSafeDataProp(out, 'enabled', _Boolean(enabled));
+    defineSafeDataProp(out, 'bindHost', bridgeDraft.bindHost);
+    if (_NumberIsInteger(nextPort)) {
+      defineSafeDataProp(out, 'port', nextPort);
+    }
+    defineSafeDataProp(out, 'publicUrl', bridgeDraft.publicUrl);
+    return out;
   }
 
   function buildRemoteBridgeActionsRow(rb, t) {
+    const rbEnabled = _Boolean(getOwn(rb, 'enabled'));
     const bridgeActions = createEl('div', 'ah-delivery-row');
     const saveBridgeBtn = createEl('button', 'ah-btn ah-btn-primary', bridgeBusy ? t.bridgeSaving : t.bridgeSave);
     safeSetAttribute(saveBridgeBtn, 'type', 'button');
     safeSetAttribute(saveBridgeBtn, 'data-ah-bridge-save', '1');
     saveBridgeBtn.disabled = bridgeBusy || typeof hostBridge.configureRemoteBridge !== 'function';
     onTrusted(saveBridgeBtn, 'click', () => {
-      void handleConfigureBridge(buildBridgeConfigPayload(rb.enabled), t);
+      void handleConfigureBridge(buildBridgeConfigPayload(rbEnabled), t);
     });
     safeAppendChild(bridgeActions, saveBridgeBtn);
 
-    if (rb.hasPairingCode === true && typeof hostBridge.copyRemotePairingCode === 'function') {
+    if (getOwn(rb, 'hasPairingCode') === true && typeof hostBridge.copyRemotePairingCode === 'function') {
       const copyPairBtn = createEl('button', 'ah-btn ah-btn-primary', t.bridgeCopyPairing);
       safeSetAttribute(copyPairBtn, 'type', 'button');
       safeSetAttribute(copyPairBtn, 'data-ah-bridge-copy-pairing', '1');
@@ -3977,7 +4106,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       });
       safeAppendChild(bridgeActions, copyPairBtn);
     }
-    if (rb.hasBundleUpdateUrl === true && typeof hostBridge.copyRemoteBundleUpdateUrl === 'function') {
+    if (getOwn(rb, 'hasBundleUpdateUrl') === true && typeof hostBridge.copyRemoteBundleUpdateUrl === 'function') {
       const copyBundleUrlBtn = createEl('button', 'ah-btn ah-btn-primary', t.bridgeCopyBundleUrl);
       safeSetAttribute(copyBundleUrlBtn, 'type', 'button');
       safeSetAttribute(copyBundleUrlBtn, 'data-ah-bridge-copy-bundle-url', '1');
@@ -4000,11 +4129,22 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function appendRemoteBridgeCard(root, rb, t) {
+    const rbPort = getOwn(rb, 'port');
+    const rbListeningPort = getOwn(rb, 'listeningPort');
+    const rbBindHost = getOwn(rb, 'bindHost');
+    const rbPublicUrl = getOwn(rb, 'publicUrl');
+    const rbRunning = _Boolean(getOwn(rb, 'running'));
+    const rbEnabled = _Boolean(getOwn(rb, 'enabled'));
+    const rbError = getOwn(rb, 'error');
+    const rbConnectUrl = getOwn(rb, 'connectUrl');
+    const rbTokenHint = getOwn(rb, 'tokenHint');
+    const rbHasBundleUpdateUrl = getOwn(rb, 'hasBundleUpdateUrl') === true;
+
     if (!bridgeDraft) {
       bridgeDraft = {
-        port: _String(rb.port || 19384),
-        bindHost: rb.bindHost || '127.0.0.1',
-        publicUrl: rb.publicUrl || '',
+        port: _String(rbPort || 19384),
+        bindHost: rbBindHost || '127.0.0.1',
+        publicUrl: rbPublicUrl || '',
       };
     }
     const bridgeCard = createEl('div', 'ah-sync-card');
@@ -4013,29 +4153,29 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(bridgeHead, createEl('h3', 'ah-sync-title', t.bridgeTitle));
 
     const bridgeHeadRight = createEl('div', 'ah-toggle-row');
-    const statusText = rb.running
-      ? `${t.bridgeStatusRunning} · :${rb.listeningPort || rb.port}`
+    const statusText = rbRunning
+      ? `${t.bridgeStatusRunning} · :${rbListeningPort || rbPort}`
       : t.bridgeStatusStopped;
-    safeAppendChild(bridgeHeadRight, createBadge(statusText, rb.running ? 'ok' : 'neutral', true));
+    safeAppendChild(bridgeHeadRight, createBadge(statusText, rbRunning ? 'ok' : 'neutral', true));
 
     const bridgeSwitch = createEl('button', 'ah-switch');
     safeSetAttribute(bridgeSwitch, 'type', 'button');
     safeSetAttribute(bridgeSwitch, 'role', 'switch');
     safeSetAttribute(bridgeSwitch, 'aria-label', t.bridgeToggleLabel);
-    safeSetAttribute(bridgeSwitch, 'aria-checked', rb.enabled ? 'true' : 'false');
+    safeSetAttribute(bridgeSwitch, 'aria-checked', rbEnabled ? 'true' : 'false');
     safeSetAttribute(bridgeSwitch, 'data-ah-bridge-toggle', '1');
     bridgeSwitch.disabled = bridgeBusy || typeof hostBridge.configureRemoteBridge !== 'function';
     safeAppendChild(bridgeSwitch, createEl('span', 'ah-switch-thumb'));
     onTrusted(bridgeSwitch, 'click', () => {
-      void handleConfigureBridge(buildBridgeConfigPayload(!rb.enabled), t);
+      void handleConfigureBridge(buildBridgeConfigPayload(!rbEnabled), t);
     });
     safeAppendChild(bridgeHeadRight, bridgeSwitch);
     safeAppendChild(bridgeHead, bridgeHeadRight);
     safeAppendChild(bridgeCard, bridgeHead);
 
     safeAppendChild(bridgeCard, createEl('p', 'ah-sync-desc', t.bridgeDesc));
-    if (rb.error) {
-      const bErr = createEl('div', 'ah-banner ah-banner--error', _String(rb.error));
+    if (rbError) {
+      const bErr = createEl('div', 'ah-banner ah-banner--error', _String(rbError));
       safeSetAttribute(bErr, 'role', 'alert');
       safeAppendChild(bridgeCard, bErr);
     }
@@ -4043,19 +4183,19 @@ function createHostSettingsUi(doc, win, opts = {}) {
     safeAppendChild(bridgeCard, buildRemoteBridgeFormGrid(t));
     safeAppendChild(bridgeCard, buildRemoteBridgeActionsRow(rb, t));
 
-    if (rb.connectUrl) {
-      const maskedHint = `${t.bridgePairingLabel}: ${rb.connectUrl}${rb.tokenHint ? ` · token ${rb.tokenHint}` : ''}`;
+    if (rbConnectUrl) {
+      const maskedHint = `${t.bridgePairingLabel}: ${rbConnectUrl}${rbTokenHint ? ` · token ${rbTokenHint}` : ''}`;
       safeAppendChild(bridgeCard, createEl('p', 'ah-install-guide', maskedHint));
     }
-    if (rb.hasBundleUpdateUrl === true) {
+    if (rbHasBundleUpdateUrl) {
       safeAppendChild(bridgeCard, createEl('p', 'ah-install-guide', t.bridgeBundleHint));
     }
     safeAppendChild(root, bridgeCard);
   }
 
   function resolveBundleSyncCopy(bundle, t) {
-    if (!bundle.built) return { title: t.syncTitleNotBuilt, desc: t.syncDescNotBuilt };
-    if (bundle.needsRebuild) return { title: t.syncTitleNeedsRebuild, desc: t.syncDescNeedsRebuild };
+    if (!getOwn(bundle, 'built')) return { title: t.syncTitleNotBuilt, desc: t.syncDescNotBuilt };
+    if (getOwn(bundle, 'needsRebuild')) return { title: t.syncTitleNeedsRebuild, desc: t.syncDescNeedsRebuild };
     return { title: t.syncTitleUpToDate, desc: t.syncDescUpToDate };
   }
 
@@ -4081,7 +4221,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function buildBundleCommandRow(bundle, needsAttention, hasRebuildBridge, canRebuildInApp, rebuildUnavailableHint, t) {
     const cmdRow = createEl('div', 'ah-cmd-row');
-    const buildCmd = bundle.buildCommand || 'addon-host --build-remote';
+    const buildCmd = getOwn(bundle, 'buildCommand') || 'addon-host --build-remote';
     safeAppendChild(cmdRow, createEl('code', 'ah-cmd-code', buildCmd));
     if (hasRebuildBridge) {
       safeAppendChild(cmdRow, buildRebuildButton(needsAttention, canRebuildInApp, rebuildUnavailableHint, t));
@@ -4098,12 +4238,15 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function buildBundleDeliveryRow(bundle, needsAttention, flags, t) {
     const deliveryRow = createEl('div', 'ah-delivery-row');
+    const userscriptPath = getOwn(bundle, 'userscriptPath');
+    const serveCommand = getOwn(bundle, 'serveCommand');
+    const extensionDir = getOwn(bundle, 'extensionDir');
     if (flags.canCopyUserscript) {
       const copyUserBtn = createEl('button', !needsAttention ? 'ah-btn ah-btn-primary' : 'ah-btn', t.copyUserscriptPath);
       safeSetAttribute(copyUserBtn, 'type', 'button');
       safeSetAttribute(copyUserBtn, 'data-ah-action', 'copy-userscript-path');
       onTrusted(copyUserBtn, 'click', () => {
-        void copyText(bundle.userscriptPath, copyUserBtn, t);
+        void copyText(userscriptPath, copyUserBtn, t);
       });
       safeAppendChild(deliveryRow, copyUserBtn);
     }
@@ -4112,7 +4255,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       safeSetAttribute(copyServeBtn, 'type', 'button');
       safeSetAttribute(copyServeBtn, 'data-ah-action', 'copy-serve-command');
       onTrusted(copyServeBtn, 'click', () => {
-        void copyText(bundle.serveCommand, copyServeBtn, t);
+        void copyText(serveCommand, copyServeBtn, t);
       });
       safeAppendChild(deliveryRow, copyServeBtn);
     }
@@ -4125,7 +4268,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       safeSetAttribute(copyExtBtn, 'type', 'button');
       safeSetAttribute(copyExtBtn, 'data-ah-action', 'copy-extension-path');
       onTrusted(copyExtBtn, 'click', () => {
-        void copyText(bundle.extensionDir, copyExtBtn, t);
+        void copyText(extensionDir, copyExtBtn, t);
       });
       safeAppendChild(deliveryRow, copyExtBtn);
     }
@@ -4133,7 +4276,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function appendBundleSyncCard(root, bundle, bundleLabel, t) {
-    const needsAttention = !bundle.built || bundle.needsRebuild;
+    const bundleBuilt = _Boolean(getOwn(bundle, 'built'));
+    const bundleNeedsRebuild = _Boolean(getOwn(bundle, 'needsRebuild'));
+    const needsAttention = !bundleBuilt || bundleNeedsRebuild;
     const syncCard = createEl('div', needsAttention ? 'ah-sync-card ah-sync-card--warn' : 'ah-sync-card');
     const syncHead = createEl('div', 'ah-sync-head');
     const syncCopy = resolveBundleSyncCopy(bundle, t);
@@ -4145,7 +4290,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     const hasRebuildBridge = typeof hostBridge.rebuildRemoteBundle === 'function';
     const canRebuildInApp = hasRebuildBridge && getOwn(bundle, 'canRebuildInApp') !== false;
     const rebuildUnavailableHint =
-      bundle.cliMetaError === 'ERR_HOST_CLI_ENTRY_MISSING'
+      getOwn(bundle, 'cliMetaError') === 'ERR_HOST_CLI_ENTRY_MISSING'
         ? t.rebuildUnavailableCliMissing
         : t.rebuildUnavailableGeneric;
     safeAppendChild(syncCard, buildBundleCommandRow(bundle, needsAttention, hasRebuildBridge, canRebuildInApp, rebuildUnavailableHint, t));
@@ -4157,11 +4302,14 @@ function createHostSettingsUi(doc, win, opts = {}) {
       safeAppendChild(syncCard, hintEl);
     }
 
+    const extensionDir = getOwn(bundle, 'extensionDir');
+    const userscriptPath = getOwn(bundle, 'userscriptPath');
+    const serveCommand = getOwn(bundle, 'serveCommand');
     const flags = {
-      canCopyExtension: _Boolean(bundle.built && bundle.hasExtension && typeof bundle.extensionDir === 'string' && bundle.extensionDir.length > 0),
-      canCopyUserscript: _Boolean(bundle.built && bundle.hasUserscript && typeof bundle.userscriptPath === 'string' && bundle.userscriptPath.length > 0),
+      canCopyExtension: _Boolean(bundleBuilt && getOwn(bundle, 'hasExtension') && typeof extensionDir === 'string' && extensionDir.length > 0),
+      canCopyUserscript: _Boolean(bundleBuilt && getOwn(bundle, 'hasUserscript') && typeof userscriptPath === 'string' && userscriptPath.length > 0),
     };
-    flags.canCopyServeCommand = _Boolean(flags.canCopyUserscript && typeof bundle.serveCommand === 'string' && bundle.serveCommand.length > 0);
+    flags.canCopyServeCommand = _Boolean(flags.canCopyUserscript && typeof serveCommand === 'string' && serveCommand.length > 0);
 
     if (flags.canCopyUserscript || flags.canCopyServeCommand || flags.canCopyExtension) {
       safeAppendChild(syncCard, buildBundleDeliveryRow(bundle, needsAttention, flags, t));
@@ -4208,28 +4356,37 @@ function createHostSettingsUi(doc, win, opts = {}) {
   }
 
   function resolveBundleBadgeLabel(bundle, t) {
-    if (!bundle.built) return t.bundleNotBuilt;
-    return bundle.needsRebuild ? t.bundleNeedsRebuild : t.bundleUpToDate;
+    if (!getOwn(bundle, 'built')) return t.bundleNotBuilt;
+    return getOwn(bundle, 'needsRebuild') ? t.bundleNeedsRebuild : t.bundleUpToDate;
   }
 
   function getPanelSectionsData() {
-    const summary = lastState.summary || {
-      totalCount: 0,
-      desktopActiveCount: 0,
-      remoteEligibleCount: 0,
-      remoteEnabledCount: 0,
-    };
-    const bundle = lastState.remoteBundle || {
-      built: false,
-      needsRebuild: true,
-      buildSha8: null,
-      buildCommand: 'addon-host --build-remote',
-    };
+    const rawSummary = getOwn(lastState, 'summary');
+    const summary =
+      rawSummary && typeof rawSummary === 'object'
+        ? rawSummary
+        : makeNullProtoObj({
+            totalCount: 0,
+            desktopActiveCount: 0,
+            remoteEligibleCount: 0,
+            remoteEnabledCount: 0,
+          });
+    const rawBundle = getOwn(lastState, 'remoteBundle');
+    const bundle =
+      rawBundle && typeof rawBundle === 'object'
+        ? rawBundle
+        : makeNullProtoObj({
+            built: false,
+            needsRebuild: true,
+            buildSha8: null,
+            buildCommand: 'addon-host --build-remote',
+          });
     const registeredPages =
       settingsPageCoordinator && typeof settingsPageCoordinator.listSettingsPages === 'function'
         ? settingsPageCoordinator.listSettingsPages()
         : [];
-    const rb = lastState.remoteBridge && typeof lastState.remoteBridge === 'object' ? lastState.remoteBridge : null;
+    const rawRb = getOwn(lastState, 'remoteBridge');
+    const rb = rawRb && typeof rawRb === 'object' ? rawRb : null;
     return { summary, bundle, registeredPages, rb };
   }
 
@@ -4287,7 +4444,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       () => hostBridge.getHostAdminState(),
       (res) => {
         if (getOwn(res, 'ok') === true) {
-          lastState = res;
+          setLastState(res);
           bridgeDraft = null;
         } else {
           lastError = formatErrDetail(t.loadError, getOwn(res, 'reason'));
@@ -4319,7 +4476,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (typeof closer === 'function') {
       try {
         closer();
-      } catch (_err) {}
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:closePluginPane:closer', err);
+      }
     }
     if (restoreNative && !isOpen) {
       restoreNativeActiveSiblings();
@@ -4357,7 +4516,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
     }
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-owner', pluginMeta.pluginId);
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-settings-page', key);
-    safeSetAttribute(pluginPaneHostElement, 'data-ag-surface-mode', 'inline-settings');
+    safeSetAttribute(pluginPaneHostElement, 'data-ag-surface-mode', INLINE_SURFACE_MODES.INLINE_SETTINGS);
     syncHostThemeAttribute();
 
     while (pluginShadowRoot.firstChild) {
@@ -4407,7 +4566,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
             if (typeof nextTitle === 'string' && _StringTrim(nextTitle)) {
               titleEl.textContent = _StringTrim(nextTitle);
             }
-          } catch (_e) {}
+          } catch (err) {
+            reportSafeWarn('host-settings-ui:inlinePage:getTitle', err);
+          }
         });
       } catch (_e) {
         unsubTitleLocale = null;
@@ -4420,30 +4581,38 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (typeof unsubTitleLocale === 'function') {
         try {
           unsubTitleLocale();
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('host-settings-ui:inlinePage:unsubTitleLocale', err);
+        }
         unsubTitleLocale = null;
       }
       if (localeSwitch && typeof localeSwitch.dispose === 'function') {
         try {
           localeSwitch.dispose();
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('host-settings-ui:inlinePage:disposeLocaleSwitch', err);
+        }
         localeSwitch = null;
       }
       if (typeof onClosed === 'function') {
         try {
           onClosed();
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('host-settings-ui:inlinePage:onClosed', err);
+        }
       }
       if (spec && typeof spec.onClose === 'function') {
         try {
           spec.onClose();
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('host-settings-ui:inlinePage:specOnClose', err);
+        }
       }
     };
 
     const handle = _ObjectFreeze({
-      kind: 'inline-settings',
-      surfaceMode: 'inline-settings',
+      kind: INLINE_SURFACE_MODES.INLINE_SETTINGS,
+      surfaceMode: INLINE_SURFACE_MODES.INLINE_SETTINGS,
       element: pluginPaneHostElement,
       bodyEl,
       attributionBadge: badge,
@@ -4539,10 +4708,40 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (clickHostElement && listClickHandler) {
       try {
         safeRemoveEventListener(clickHostElement, 'click', listClickHandler, true);
-      } catch (_err) {}
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:detachSidebarClick', err);
+      }
+    }
+    if (navClickTarget && navClickHandler) {
+      try {
+        safeRemoveEventListener(navClickTarget, 'click', navClickHandler);
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:detachNavClick', err);
+      }
     }
     clickHostElement = null;
     listClickHandler = null;
+    navClickTarget = null;
+    navClickHandler = null;
+  }
+
+  function attachNavClickListener(el) {
+    if (!el) return;
+    if (navClickTarget && navClickHandler) {
+      try {
+        safeRemoveEventListener(navClickTarget, 'click', navClickHandler);
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:replaceNavClick', err);
+      }
+    }
+    navClickTarget = el;
+    navClickHandler = (ev) => {
+      if (!isTrustedEvent(ev, el)) return;
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      openPanel();
+    };
+    safeAddEventListener(el, 'click', navClickHandler);
   }
 
   function buildNavItem(referenceItem, lang) {
@@ -4578,11 +4777,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       btn.style.cursor = 'pointer';
     }
 
-    onTrusted(btn, 'click', (ev) => {
-      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
-      openPanel();
-    });
+    attachNavClickListener(btn);
 
     return btn;
   }
@@ -4618,7 +4813,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
       if (el && el.parentNode && (domPrims.hasNativeDom || typeof el.parentNode.removeChild === 'function')) {
         try {
           safeRemoveChild(el.parentNode, el);
-        } catch (_err) {}
+        } catch (err) {
+          reportSafeWarn('host-settings-ui:removePluginNavItem', err);
+        }
       }
     }
     pluginNavElements = [];
@@ -4779,6 +4976,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       mountedContentPane = contentPane;
       mountedReferenceItem = referenceItem || null;
       mountedLang = getLanguage();
+      attachNavClickListener(existing);
       syncPluginNavItems();
       attachSidebarClickListener(mountedOuterSidebar || listParent);
       return true;
@@ -4957,37 +5155,49 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (domReadyHandler && doc) {
       try {
         safeRemoveEventListener(doc, 'DOMContentLoaded', domReadyHandler);
-      } catch (_err) {}
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:dispose:domReady', err);
+      }
       domReadyHandler = null;
     }
     if (observer) {
       try {
         observer.disconnect();
-      } catch (_err) {}
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:dispose:observer', err);
+      }
       observer = null;
     }
     if (unsubInlineHost) {
       try {
         unsubInlineHost();
-      } catch (_err) {}
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:dispose:unsubInlineHost', err);
+      }
       unsubInlineHost = null;
     }
     if (unsubSettingsPages) {
       try {
         unsubSettingsPages();
-      } catch (_err) {}
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:dispose:unsubSettingsPages', err);
+      }
       unsubSettingsPages = null;
     }
     if (unsubTheme) {
       try {
         unsubTheme();
-      } catch (_err) {}
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:dispose:unsubTheme', err);
+      }
       unsubTheme = null;
     }
     if (unsubLocale) {
       try {
         unsubLocale();
-      } catch (_err) {}
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:dispose:unsubLocale', err);
+      }
       unsubLocale = null;
     }
     closePluginPane({ restoreNative: false });
@@ -4999,17 +5209,23 @@ function createHostSettingsUi(doc, win, opts = {}) {
     if (navElement && navElement.parentNode) {
       try {
         safeRemoveChild(navElement.parentNode, navElement);
-      } catch (_err) {}
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:dispose:removeNav', err);
+      }
     }
     if (paneHostElement && paneHostElement.parentNode) {
       try {
         safeRemoveChild(paneHostElement.parentNode, paneHostElement);
-      } catch (_err) {}
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:dispose:removePane', err);
+      }
     }
     if (pluginPaneHostElement && pluginPaneHostElement.parentNode) {
       try {
         safeRemoveChild(pluginPaneHostElement.parentNode, pluginPaneHostElement);
-      } catch (_err) {}
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:dispose:removePluginPane', err);
+      }
     }
     navElement = null;
     navInactiveColor = '';

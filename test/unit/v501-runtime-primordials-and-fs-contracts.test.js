@@ -1029,7 +1029,10 @@ test('init-main decomposed IPC handlers enforce payload, origin, binding, clipbo
     };
     app.emit('web-contents-created', {}, wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 30));
+    for (let i = 0; i < 300 && !nonce; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(nonce, 'nonce must be issued after dom-ready');
 
     const ev = { sender: wc, senderFrame: wc.mainFrame, returnValue: null };
     ipcOn.get(IPC_CHANNELS.CLAIM_NONCE)(ev, nonce);
@@ -1170,7 +1173,10 @@ test('init-main decomposed IPC handlers enforce payload, origin, binding, clipbo
     };
     app2.emit('web-contents-created', {}, wc2);
     wc2.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 30));
+    for (let i = 0; i < 300 && !nonce2; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(nonce2, 'nonce2 must be issued after dom-ready');
     const ev2 = { sender: wc2, senderFrame: wc2.mainFrame, returnValue: null };
     ipcOn2.get(IPC_CHANNELS.CLAIM_NONCE)(ev2, nonce2);
     const gen2 = ev2.returnValue.docGenId;
@@ -6908,7 +6914,7 @@ test('github-addon-installer: async install refuses hardlinked data/lock, reclai
       allowDowngrade: true,
     });
     assert.equal(hlDataRes.ok, false);
-    assert.equal(hlDataRes.reason, 'ERR_PLUGIN_INSTALL_COPY_FAILED');
+    assert.equal(hlDataRes.reason, 'ERR_HARDLINK_NOT_ALLOWED');
     assert.equal(fs.readFileSync(extSecret, 'utf8'), 'EXTERNAL_INTACT');
     fs.unlinkSync(linkedDataFile);
   } finally {

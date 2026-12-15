@@ -782,8 +782,9 @@ test('TC-V400-03: Node >=24.0.0 metadata, AST JSDoc contracts, port typedefs, an
 
   // 3) SDK index.d.ts signature, overload, and return-type parity (kills M8-ADV)
   const sdkDts = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'index.d.ts'), 'utf8');
-  for (const exportedFn of Object.keys(sdkEntry)) {
-    assert.match(sdkDts, new RegExp(`export\\s+(?:declare\\s+)?function\\s+${exportedFn}\\b`));
+  for (const exportedName of Object.keys(sdkEntry)) {
+    const declKind = typeof sdkEntry[exportedName] === 'function' ? 'function' : 'const';
+    assert.match(sdkDts, new RegExp(`export\\s+(?:declare\\s+)?${declKind}\\s+${exportedName}\\b`));
   }
   assert.match(
     sdkDts,

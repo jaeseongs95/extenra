@@ -244,7 +244,7 @@ function checkMainHookStaticOverlap(realPluginRoot, relFromPlugin, mainHookScrip
   if (hasPathPrefixCaseInsensitive(checked.mhPosix, relFromPlugin)) {
     throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
   }
-  return checked.mhCand;
+  return checked;
 }
 
 function assertRealMainHookNoOverlap(realBundleRoot, realMh) {
@@ -253,6 +253,28 @@ function assertRealMainHookNoOverlap(realBundleRoot, realMh) {
   if (mhRelBundle === '' || (!mhRelBundle.startsWith('..') && !path.isAbsolute(mhRelBundle))) {
     throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
   }
+}
+
+function validateMainHookSegmentStat(st, isTerminal) {
+  if (st.isSymbolicLink()) {
+    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
+  }
+  if (isTerminal) {
+    if (!st.isFile() || statNlinkExceedsOne(st)) {
+      throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
+    }
+  } else if (!st.isDirectory()) {
+    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
+  }
+}
+
+function assertRealMainHookConfinedAndNoOverlap(realPluginRoot, realBundleRoot, realMh) {
+  if (!realMh) return;
+  const mhRelPlugin = toPosixPath(path.relative(realPluginRoot, realMh));
+  if (!mhRelPlugin || mhRelPlugin.startsWith('..') || path.isAbsolute(mhRelPlugin)) {
+    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
+  }
+  assertRealMainHookNoOverlap(realBundleRoot, realMh);
 }
 
 function assertPluginRootStat(pluginStat) {
@@ -274,6 +296,56 @@ function handleMainHookRealpathMissingError(missingErr) {
   }
 }
 
+function resolveValidatedMainHookSync(realPluginRoot, realBundleRoot, mhChecked) {
+  if (!mhChecked) return;
+  const mhSegs = mhChecked.mhPosix.split('/');
+  let walkCur = realPluginRoot;
+  for (let i = 0; i < mhSegs.length; i += 1) {
+    walkCur = path.join(walkCur, mhSegs[i]);
+    assertBundleSegmentPathSafe(walkCur);
+    let st;
+    try {
+      st = lstatSafeNoFollow(walkCur, fs, { bigint: true });
+    } catch (lstatErr) {
+      throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE', { cause: lstatErr });
+    }
+    if (!st) break;
+    validateMainHookSegmentStat(st, i === mhSegs.length - 1);
+  }
+  let realMh = null;
+  try {
+    realMh = fs.realpathSync(mhChecked.mhCand);
+  } catch (missingErr) {
+    handleMainHookRealpathMissingError(missingErr);
+  }
+  assertRealMainHookConfinedAndNoOverlap(realPluginRoot, realBundleRoot, realMh);
+}
+
+async function resolveValidatedMainHookAsync(realPluginRoot, realBundleRoot, mhChecked, fsp) {
+  if (!mhChecked) return;
+  const mhSegs = mhChecked.mhPosix.split('/');
+  let walkCur = realPluginRoot;
+  for (let i = 0; i < mhSegs.length; i += 1) {
+    walkCur = path.join(walkCur, mhSegs[i]);
+    assertBundleSegmentPathSafe(walkCur);
+    let st;
+    try {
+      st = await lstatSafeNoFollowAsync(walkCur, fsp, { bigint: true });
+    } catch (lstatErr) {
+      throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE', { cause: lstatErr });
+    }
+    if (!st) break;
+    validateMainHookSegmentStat(st, i === mhSegs.length - 1);
+  }
+  let realMh = null;
+  try {
+    realMh = await fsp.realpath(mhChecked.mhCand);
+  } catch (missingErr) {
+    handleMainHookRealpathMissingError(missingErr);
+  }
+  assertRealMainHookConfinedAndNoOverlap(realPluginRoot, realBundleRoot, realMh);
+}
+
 function resolveValidatedBundleRoots(pluginRootDir, bundleSpec, mainHookScript) {
   const { rootPosix, entryPosix } = validateBundleRootSpecArgs(pluginRootDir, bundleSpec);
   if (hasUnsafeAncestorDirectory(pluginRootDir)) {
@@ -292,16 +364,8 @@ function resolveValidatedBundleRoots(pluginRootDir, bundleSpec, mainHookScript) 
 
   const realBundleRoot = fs.realpathSync(walkCur);
   const relFromPlugin = assertRealBundleRootConfined(realPluginRoot, realBundleRoot);
-  const mhCand = checkMainHookStaticOverlap(realPluginRoot, relFromPlugin, mainHookScript);
-  if (mhCand) {
-    let realMh = null;
-    try {
-      realMh = fs.realpathSync(mhCand);
-    } catch (missingErr) {
-      handleMainHookRealpathMissingError(missingErr);
-    }
-    assertRealMainHookNoOverlap(realBundleRoot, realMh);
-  }
+  const mhChecked = checkMainHookStaticOverlap(realPluginRoot, relFromPlugin, mainHookScript);
+  resolveValidatedMainHookSync(realPluginRoot, realBundleRoot, mhChecked);
 
   const bundleRootStat = lstatSafeNoFollow(realBundleRoot, fs, { bigint: true });
   return { realPluginRoot, realBundleRoot, bundleRootStat, rootPosix, entryPosix };
@@ -326,16 +390,8 @@ async function resolveValidatedBundleRootsAsync(pluginRootDir, bundleSpec, mainH
 
   const realBundleRoot = await fsp.realpath(walkCur);
   const relFromPlugin = assertRealBundleRootConfined(realPluginRoot, realBundleRoot);
-  const mhCand = checkMainHookStaticOverlap(realPluginRoot, relFromPlugin, mainHookScript);
-  if (mhCand) {
-    let realMh = null;
-    try {
-      realMh = await fsp.realpath(mhCand);
-    } catch (missingErr) {
-      handleMainHookRealpathMissingError(missingErr);
-    }
-    assertRealMainHookNoOverlap(realBundleRoot, realMh);
-  }
+  const mhChecked = checkMainHookStaticOverlap(realPluginRoot, relFromPlugin, mainHookScript);
+  await resolveValidatedMainHookAsync(realPluginRoot, realBundleRoot, mhChecked, fsp);
 
   const bundleRootStat = await lstatSafeNoFollowAsync(realBundleRoot, fsp, { bigint: true });
   return { realPluginRoot, realBundleRoot, bundleRootStat, rootPosix, entryPosix };
@@ -691,7 +747,13 @@ function computeBundleStatVector(pluginRootDir, bundleSpec, { mainHookScript = n
       const prep = prepareStatVectorEntry(dirPath, ent, realBundleRoot, state, siblingLower);
       if (prep.action === 'skip') continue;
       if (prep.action === 'stop') return;
-      const entryStat = lstatSafeNoFollow(prep.full, fs, { bigint: true });
+      let entryStat;
+      try {
+        entryStat = lstatSafeNoFollow(prep.full, fs, { bigint: true });
+      } catch (_stErr) {
+        state.anomaly = true;
+        return;
+      }
       if (!entryStat || entryStat.isSymbolicLink()) {
         state.anomaly = true;
         return;
@@ -758,7 +820,13 @@ async function computeBundleStatVectorAsync(pluginRootDir, bundleSpec, { mainHoo
       const prep = prepareStatVectorEntry(dirPath, ent, realBundleRoot, state, siblingLower);
       if (prep.action === 'skip') continue;
       if (prep.action === 'stop') return;
-      const entryStat = await lstatSafeNoFollowAsync(prep.full, fsp, { bigint: true });
+      let entryStat;
+      try {
+        entryStat = await lstatSafeNoFollowAsync(prep.full, fsp, { bigint: true });
+      } catch (_stErr) {
+        state.anomaly = true;
+        return;
+      }
       if (!entryStat || entryStat.isSymbolicLink()) {
         state.anomaly = true;
         return;

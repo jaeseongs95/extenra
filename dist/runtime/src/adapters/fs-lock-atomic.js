@@ -27,8 +27,43 @@ const { LOCK_ERROR_CODES, LOCK_RECLAIM_STATES, BOUNDED_READ_FAILURE_KINDS } = re
 
 const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const OWNER_METADATA_FILE = 'owner.json';
+const DEFAULT_JSON_STORE_LOCK_RETRIES_MS = Object.freeze([10, 20, 40, 80, 120, 200, 300]);
 const activeLockReleases = new Map();
+const inProcessLockQueues = new Map();
 let exitCleanupRegistered = false;
+
+function normalizeLockQueueKey(lockPath) {
+  return path.resolve(String(lockPath || '')).toLowerCase();
+}
+
+/**
+ * Serializes asynchronous operations targeting the same logical lock path within the current
+ * process (preventing in-process cross-instance contention before cross-process lock acquisition).
+ *
+ * @template T
+ * @param {string} lockPath
+ * @param {() => Promise<T>} task
+ * @returns {Promise<T>}
+ */
+function enqueueLockPathOp(lockPath, task) {
+  const key = normalizeLockQueueKey(lockPath);
+  const prev = inProcessLockQueues.get(key) || Promise.resolve();
+  const next = prev.then(task, task);
+  const settled = next.then(
+    () => {
+      if (inProcessLockQueues.get(key) === settled) {
+        inProcessLockQueues.delete(key);
+      }
+    },
+    () => {
+      if (inProcessLockQueues.get(key) === settled) {
+        inProcessLockQueues.delete(key);
+      }
+    }
+  );
+  inProcessLockQueues.set(key, settled);
+  return next;
+}
 
 function ensureExitCleanupHook() {
   if (exitCleanupRegistered) return;
@@ -426,8 +461,8 @@ function writeAtomicSync(targetPath, data, { isBinary = false, mode = 0o600, ret
   if (!targetPath || typeof targetPath !== 'string' || isUnsafePlatformPath(targetPath) || hasUnsafeAncestorDirectory(targetPath)) {
     throw new Error('ERR_ATOMIC_WRITE_UNSAFE_PATH');
   }
-  const existingTarget = lstatSafeNoFollow(targetPath);
-  if (existingTarget && (existingTarget.isSymbolicLink() || !existingTarget.isFile())) {
+  const existingTarget = lstatSafeNoFollow(targetPath, fs, { bigint: true });
+  if (existingTarget && (existingTarget.isSymbolicLink() || !existingTarget.isFile() || statNlinkExceedsOne(existingTarget))) {
     throw new Error('ERR_ATOMIC_WRITE_SYMLINK_REJECTED');
   }
   fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
@@ -633,11 +668,68 @@ async function releaseExclusiveLockAsync(lockPath, token) {
   }
 }
 
+/**
+ * Synchronously executes `task` while holding an exclusive cross-process directory lock on `lockPath`.
+ *
+ * @template T
+ * @param {string} lockPath
+ * @param {() => T} task
+ * @param {{ staleMs?: number, onLockError?: (lockRes: Record<string, unknown>) => T }} [options]
+ * @returns {T}
+ */
+function withExclusiveFileLockSync(lockPath, task, { staleMs = 30000, onLockError } = {}) {
+  const lockRes = acquireExclusiveLockDetailed(lockPath, staleMs);
+  if (!lockRes.ok) {
+    if (typeof onLockError === 'function') return onLockError(lockRes);
+    return { ok: false, reason: lockRes.code, error: lockRes.error };
+  }
+  try {
+    return task(lockRes);
+  } finally {
+    releaseExclusiveLock(lockPath, lockRes.token);
+  }
+}
+
+/**
+ * Asynchronously executes `task` serialized per lock path in-process and guarded by an
+ * exclusive cross-process directory lock on `lockPath`.
+ *
+ * @template T
+ * @param {string} lockPath
+ * @param {() => Promise<T>} task
+ * @param {{ staleMs?: number, fsPromises?: typeof fs.promises, retryDelaysMs?: readonly number[], onLockError?: (lockRes: Record<string, unknown>) => T }} [options]
+ * @returns {Promise<T>}
+ */
+async function withExclusiveFileLockAsync(
+  lockPath,
+  task,
+  { staleMs = 30000, fsPromises, retryDelaysMs = DEFAULT_JSON_STORE_LOCK_RETRIES_MS, onLockError } = {}
+) {
+  return enqueueLockPathOp(lockPath, async () => {
+    const lockRes = await acquireExclusiveLockDetailedAsync(lockPath, staleMs, {
+      fsPromises,
+      retryDelaysMs,
+    });
+    if (!lockRes.ok) {
+      if (typeof onLockError === 'function') return onLockError(lockRes);
+      return { ok: false, reason: lockRes.code, error: lockRes.error };
+    }
+    try {
+      return await task(lockRes);
+    } finally {
+      await releaseExclusiveLockAsync(lockPath, lockRes.token);
+    }
+  });
+}
+
 module.exports = {
   acquireExclusiveLockDetailed,
   acquireExclusiveLockDetailedAsync,
   acquireExclusiveLock,
   releaseExclusiveLock,
   releaseExclusiveLockAsync,
+  enqueueLockPathOp,
+  withExclusiveFileLockSync,
+  withExclusiveFileLockAsync,
   writeAtomicSync,
 };

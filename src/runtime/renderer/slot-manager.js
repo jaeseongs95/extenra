@@ -15,6 +15,7 @@ const _Boolean = Boolean;
  */
 
 const { TRUST_LEVELS, SLOT_KINDS, SHADOW_MODES } = require('../../core/domain-enums');
+const { reportSafeWarn } = require('./primordials');
 
 const _Error = Error;
 const _Map = Map;
@@ -93,7 +94,9 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
         try {
           const found = typeof doc.querySelector === 'function' ? doc.querySelector(selectors[i]) : null;
           if (found) return found;
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('slot-manager:anchorSelector', err);
+        }
       }
       // Anchor was explicitly defined in HostProfile but not present in current DOM -> return null!
       return null;
@@ -227,7 +230,9 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
     if (rec.hostEl && rec.hostEl.parentNode && typeof rec.hostEl.parentNode.removeChild === 'function') {
       try {
         rec.hostEl.parentNode.removeChild(rec.hostEl);
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn(`slot-manager:unmountSlot(${key})`, err);
+      }
     }
     _MapDelete(mountedByKey, key);
     return true;

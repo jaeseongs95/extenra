@@ -603,6 +603,7 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
 async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
   const {
     fsImpl = fs,
+    fsPromises = null,
     maxBytes = null,
     mode = 0o600,
     dirMode = 0o700,
@@ -616,7 +617,8 @@ async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
     errCodeWriteFailed = null,
     throwOnError = false,
   } = opts;
-  const fsp = resolveAsyncFsPromises(fsImpl);
+  const effectiveFsImpl = fsPromises ? (fsPromises === fs.promises ? fs : { promises: fsPromises }) : fsImpl;
+  const fsp = fsPromises || resolveAsyncFsPromises(fsImpl);
   if (!fsp) {
     return writeAtomicUtf8FileSafe(filePath, content, opts);
   }
@@ -670,7 +672,7 @@ async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
     for (let i = 0; i < normalizedRetryCount; i += 1) {
       retryDelaysMs.push(baseDelays[Math.min(i, baseDelays.length - 1)]);
     }
-    await renameWithTransientRetryAsync(tmpPath, absPath, { fsImpl, retryDelaysMs });
+    await renameWithTransientRetryAsync(tmpPath, absPath, { fsImpl: effectiveFsImpl, retryDelaysMs });
     if (chmodAfterRename && typeof fsp.chmod === 'function') {
       try {
         await fsp.chmod(absPath, mode);
@@ -680,7 +682,7 @@ async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
     }
     return { ok: true, reason: null };
   } catch (err) {
-    await unlinkTempNoFollowSafeAsync(tmpPath, fsImpl);
+    await unlinkTempNoFollowSafeAsync(tmpPath, effectiveFsImpl);
     if (throwOnError) throw err;
     return { ok: false, reason: writeFailedCode };
   }

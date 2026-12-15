@@ -487,15 +487,27 @@ function createSafeAbortController() {
  * @returns {boolean}
  */
 function reportSafeWarn(tag, err) {
-  if (!_bootConsoleWarn) return false;
   let detail = '';
   try {
     detail = err && typeof err.message === 'string' ? err.message : _String(err);
   } catch (_fmtErr) {
     detail = 'ERR_UNSERIALIZABLE_ERROR';
   }
+  const msg = `[addon-host] ${tag}: ${detail}`;
+  let liveWarn = null;
   try {
-    _ReflectApply(_bootConsoleWarn, _bootConsole, [`[addon-host] ${tag}: ${detail}`]);
+    const liveConsole = typeof console === 'object' && console ? console : null;
+    if (liveConsole && typeof liveConsole.warn === 'function') {
+      liveWarn = liveConsole.warn;
+      _ReflectApply(liveWarn, liveConsole, [msg]);
+      return true;
+    }
+  } catch (_liveErr) {
+    liveWarn = null;
+  }
+  if (!_bootConsoleWarn || liveWarn === _bootConsoleWarn) return false;
+  try {
+    _ReflectApply(_bootConsoleWarn, _bootConsole, [msg]);
     return true;
   } catch (_warnErr) {
     return false;

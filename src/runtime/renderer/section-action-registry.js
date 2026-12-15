@@ -47,10 +47,19 @@ const {
   _StringReplace,
   _Error,
   pushSafeOwn: pushSafe,
+  freezeNullDict,
   regexTestSafe,
   captureSafeTimers,
+  reportSafeWarn,
   _Boolean,
 } = require('./primordials');
+
+const SECTION_INSERT_POSITIONS = freezeNullDict({
+  BEFORE_FIRST_CHILD: 'before-first-child',
+  BEFORE_NODE: 'before-node',
+  PREPEND: 'prepend',
+  APPEND: 'append',
+});
 
 const _Number = Number;
 const _NumberIsInteger = Number.isInteger;
@@ -154,7 +163,9 @@ function applyShieldAttrs(el, extraNoTranslateAttributes) {
       if (typeof attr === 'string' && attr) {
         try {
           el.setAttribute(attr, 'true');
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn(`section-action-registry:shieldAttr:${attr}`, err);
+        }
       }
     }
   }
@@ -266,7 +277,7 @@ function findHeaderRowMount(matchedEl, doc, targetConfig) {
         if (hasInteractive) {
           return {
             container: sib,
-            insertPosition: targetConfig.insertPosition || 'before-first-child',
+            insertPosition: targetConfig.insertPosition || SECTION_INSERT_POSITIONS.BEFORE_FIRST_CHILD,
           };
         }
       }
@@ -288,7 +299,7 @@ function findHeaderRowMount(matchedEl, doc, targetConfig) {
     if (firstDirectInteractive) {
       return {
         container: row,
-        insertPosition: 'before-node',
+        insertPosition: SECTION_INSERT_POSITIONS.BEFORE_NODE,
         referenceNode: firstDirectInteractive,
       };
     }
@@ -307,7 +318,7 @@ function findHeaderRowMount(matchedEl, doc, targetConfig) {
   }
   return {
     container: directParent,
-    insertPosition: 'append',
+    insertPosition: SECTION_INSERT_POSITIONS.APPEND,
   };
 }
 
@@ -325,7 +336,9 @@ function resolveTargetMountPoint(doc, targetConfig, defaultExcludeAncestorSelect
           root = hit;
           break;
         }
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('section-action-registry:rootSelector', err);
+      }
     }
     if (!root) {
       if (targetConfig.fallbackToDocumentRoot === true) {
@@ -348,10 +361,12 @@ function resolveTargetMountPoint(doc, targetConfig, defaultExcludeAncestorSelect
         if (hit) {
           return {
             container: hit,
-            insertPosition: targetConfig.insertPosition || 'before-first-child',
+            insertPosition: targetConfig.insertPosition || SECTION_INSERT_POSITIONS.BEFORE_FIRST_CHILD,
           };
         }
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('section-action-registry:containerSelector', err);
+      }
     }
   }
 
@@ -485,13 +500,11 @@ function createSectionActionRegistry(
       try {
         onError(contextLabel, err);
         return;
-      } catch (_cbErr) {
-        // Fall through to diagnostic warning.
+      } catch (cbErr) {
+        reportSafeWarn(`section-action-registry:${contextLabel}:onError`, cbErr);
       }
     }
-    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
-      console.warn(`[extenra:section-action] ${contextLabel}:`, err && err.message ? err.message : _String(err));
-    }
+    reportSafeWarn(`section-action-registry:${contextLabel}`, err);
   }
   const timers = captureSafeTimers(win);
   const targetsConfig = uiSectionTargets && typeof uiSectionTargets === 'object' ? uiSectionTargets : {};
@@ -595,7 +608,9 @@ function createSectionActionRegistry(
     if (observer && typeof observer.takeRecords === 'function') {
       try {
         observer.takeRecords();
-      } catch (_e) {}
+      } catch (err) {
+        reportActionError('drainObserverRecords', err);
+      }
     }
   }
 
@@ -607,7 +622,9 @@ function createSectionActionRegistry(
     if (observer) {
       try {
         observer.disconnect();
-      } catch (_e) {}
+      } catch (err) {
+        reportActionError('disconnectObserver', err);
+      }
       observer = null;
     }
   }
@@ -775,22 +792,23 @@ function createSectionActionRegistry(
               try {
                 grp.parentNode.removeChild(grp);
               } catch (err) {
-            reportActionError(`getLabelLocale:${rec.pluginId}:${rec.id}`, err);
-          }
+                reportActionError(`remountRemoveGroup:${target}`, err);
+              }
             }
             grp = doc.createElement('span');
             grp.setAttribute(SECTION_GROUP_ATTR, target);
             applyShieldAttrs(grp, extraNoTranslateAttributes);
 
             if (
-              mount.insertPosition === 'before-node' &&
+              mount.insertPosition === SECTION_INSERT_POSITIONS.BEFORE_NODE &&
               mount.referenceNode &&
               mount.referenceNode.parentNode === mount.container &&
               typeof mount.container.insertBefore === 'function'
             ) {
               mount.container.insertBefore(grp, mount.referenceNode);
             } else if (
-              (mount.insertPosition === 'before-first-child' || mount.insertPosition === 'prepend') &&
+              (mount.insertPosition === SECTION_INSERT_POSITIONS.BEFORE_FIRST_CHILD ||
+                mount.insertPosition === SECTION_INSERT_POSITIONS.PREPEND) &&
               mount.container.firstChild &&
               typeof mount.container.insertBefore === 'function'
             ) {
@@ -823,7 +841,9 @@ function createSectionActionRegistry(
           if (!disposed && styleEl) ensureStyle();
         });
       }
-    } catch (_e) {}
+    } catch (err) {
+      reportActionError('subscribeTheme', err);
+    }
   }
 
   if (themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
@@ -988,13 +1008,17 @@ function createSectionActionRegistry(
     if (typeof unsubTheme === 'function') {
       try {
         unsubTheme();
-      } catch (_e) {}
+      } catch (err) {
+        reportActionError('dispose:unsubTheme', err);
+      }
       unsubTheme = null;
     }
     if (typeof unsubLocale === 'function') {
       try {
         unsubLocale();
-      } catch (_e) {}
+      } catch (err) {
+        reportActionError('dispose:unsubLocale', err);
+      }
       unsubLocale = null;
     }
     _MapClear(items);
@@ -1008,7 +1032,9 @@ function createSectionActionRegistry(
     if (styleEl && styleEl.parentNode && typeof styleEl.parentNode.removeChild === 'function') {
       try {
         styleEl.parentNode.removeChild(styleEl);
-      } catch (_e) {}
+      } catch (err) {
+        reportActionError('dispose:removeStyle', err);
+      }
     }
     styleEl = null;
   }

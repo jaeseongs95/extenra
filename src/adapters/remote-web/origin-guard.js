@@ -247,4 +247,4 @@ _ObjectDefineProperty(originGuardExports, 'LOOPBACK_HOSTS', {
   },
 });
 
-module.exports = originGuardExports;
+module.exports = _ObjectFreeze(originGuardExports);

@@ -394,18 +394,28 @@ function createHostRuntimeController(cfg, deps = {}) {
         [PORT_HEADER_LEASE_TOKEN]: lease.leaseToken,
       };
     },
-    resolveDynamicLoopbackPorts: (binding) => {
+    resolveDynamicLoopbackPorts: async (binding) => {
       if (!binding || !binding.allowLoopback || typeof binding.pluginId !== 'string') return [];
       const declared = Array.isArray(binding.localLoopback) ? binding.localLoopback : [];
       if (!declared.some((entry) => typeof entry === 'string')) return [];
-      if (!hostAdminServiceRef || typeof hostAdminServiceRef.getPluginNetApprovals !== 'function') return [];
-      const approvals = hostAdminServiceRef.getPluginNetApprovals(binding.pluginId);
+      if (!hostAdminServiceRef) return [];
+      const approvals =
+        typeof hostAdminServiceRef.getPluginNetApprovalsAsync === 'function'
+          ? await hostAdminServiceRef.getPluginNetApprovalsAsync(binding.pluginId)
+          : typeof hostAdminServiceRef.getPluginNetApprovals === 'function'
+            ? hostAdminServiceRef.getPluginNetApprovals(binding.pluginId)
+            : null;
       return Array.isArray(approvals && approvals.loopbackPorts) ? approvals.loopbackPorts : [];
     },
-    resolveDynamicHttpsHosts: (binding) => {
+    resolveDynamicHttpsHosts: async (binding) => {
       if (!binding || !binding.userApprovedHttps || typeof binding.pluginId !== 'string') return [];
-      if (!hostAdminServiceRef || typeof hostAdminServiceRef.getPluginNetApprovals !== 'function') return [];
-      const approvals = hostAdminServiceRef.getPluginNetApprovals(binding.pluginId);
+      if (!hostAdminServiceRef) return [];
+      const approvals =
+        typeof hostAdminServiceRef.getPluginNetApprovalsAsync === 'function'
+          ? await hostAdminServiceRef.getPluginNetApprovalsAsync(binding.pluginId)
+          : typeof hostAdminServiceRef.getPluginNetApprovals === 'function'
+            ? hostAdminServiceRef.getPluginNetApprovals(binding.pluginId)
+            : null;
       return Array.isArray(approvals && approvals.approvedHttpsHosts) ? approvals.approvedHttpsHosts : [];
     },
     resolvePluginSecret: (pluginId, secretKey, binding) => {
@@ -748,12 +758,17 @@ function createHostRuntimeController(cfg, deps = {}) {
 
     handleClaimed(IPC_CHANNELS.HOST_ADMIN_STATE, () => hostAdminService.getStateAsync());
     handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_SET_REMOTE_PREF, (_ev, payload) =>
-      hostAdminService.setRemoteAddonPreference(payload.pluginId, Boolean(payload.enabled))
+      typeof hostAdminService.setRemoteAddonPreferenceAsync === 'function'
+        ? hostAdminService.setRemoteAddonPreferenceAsync(payload.pluginId, Boolean(payload.enabled))
+        : hostAdminService.setRemoteAddonPreference(payload.pluginId, Boolean(payload.enabled))
     );
     handleClaimedObj(
       IPC_CHANNELS.HOST_ADMIN_SET_HOST_LOCALE,
-      (ev, payload) => {
-        const res = hostAdminService.setHostLocale(payload.locale);
+      async (ev, payload) => {
+        const res =
+          typeof hostAdminService.setHostLocaleAsync === 'function'
+            ? await hostAdminService.setHostLocaleAsync(payload.locale)
+            : hostAdminService.setHostLocale(payload.locale);
         if (res && res.ok && res.hostLocale) {
           const senderWcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
           void Promise.resolve(
@@ -767,9 +782,24 @@ function createHostRuntimeController(cfg, deps = {}) {
     handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_CONFIGURE_REMOTE_BRIDGE, (_ev, payload) =>
       hostAdminService.configureRemoteBridge(payload.patch || {})
     );
-    handleClaimed(IPC_CHANNELS.HOST_ADMIN_ROTATE_REMOTE_TOKEN, () => hostAdminService.rotateRemoteBridgeToken(), { state: null });
-    handleClaimed(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_PAIRING_CODE, () => hostAdminService.copyRemotePairingCode());
-    handleClaimed(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_BUNDLE_URL, () => hostAdminService.copyRemoteBundleUpdateUrl());
+    handleClaimed(
+      IPC_CHANNELS.HOST_ADMIN_ROTATE_REMOTE_TOKEN,
+      () =>
+        typeof hostAdminService.rotateRemoteBridgeTokenAsync === 'function'
+          ? hostAdminService.rotateRemoteBridgeTokenAsync()
+          : hostAdminService.rotateRemoteBridgeToken(),
+      { state: null }
+    );
+    handleClaimed(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_PAIRING_CODE, () =>
+      typeof hostAdminService.copyRemotePairingCodeAsync === 'function'
+        ? hostAdminService.copyRemotePairingCodeAsync()
+        : hostAdminService.copyRemotePairingCode()
+    );
+    handleClaimed(IPC_CHANNELS.HOST_ADMIN_COPY_REMOTE_BUNDLE_URL, () =>
+      typeof hostAdminService.copyRemoteBundleUpdateUrlAsync === 'function'
+        ? hostAdminService.copyRemoteBundleUpdateUrlAsync()
+        : hostAdminService.copyRemoteBundleUpdateUrl()
+    );
     handleClaimed(IPC_CHANNELS.HOST_ADMIN_REBUILD_REMOTE_BUNDLE, () => hostAdminService.rebuildRemoteBundle(), { state: null });
     handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_APPROVE_ADDON, (_ev, payload) =>
       hostAdminService.approveAddonTrust(payload.pluginId, {
@@ -803,16 +833,20 @@ function createHostRuntimeController(cfg, deps = {}) {
       })
     );
     handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_BIND_PLUGIN_SOURCE, (_ev, payload) =>
-      hostAdminService.bindPluginUpdateSource(payload.pluginId, payload.repoUrl)
+      typeof hostAdminService.bindPluginUpdateSourceAsync === 'function'
+        ? hostAdminService.bindPluginUpdateSourceAsync(payload.pluginId, payload.repoUrl)
+        : hostAdminService.bindPluginUpdateSource(payload.pluginId, payload.repoUrl)
     );
     handleClaimedObj(IPC_CHANNELS.HOST_ADMIN_UPDATE_TRUSTED_SOURCES, (_ev, payload) =>
-      hostAdminService.updateTrustedSources(payload.patch || {})
+      typeof hostAdminService.updateTrustedSourcesAsync === 'function'
+        ? hostAdminService.updateTrustedSourcesAsync(payload.patch || {})
+        : hostAdminService.updateTrustedSources(payload.patch || {})
     );
   }
 
   function registerPluginUpdateIpcHandlers(ipcHelpers) {
     const { handleIpcWithDiag, verifyClaimedIpcPayload } = ipcHelpers;
-    const resolveActivePluginForUpdateIpc = (ev, payload) => {
+    const resolveActivePluginForUpdateIpcAsync = async (ev, payload) => {
       const verified = verifyClaimedIpcPayload(ev, payload, { supported: true });
       if (!verified.ok) return verified;
       const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId.trim() : '';
@@ -821,10 +855,12 @@ function createHostRuntimeController(cfg, deps = {}) {
         return { ok: false, error: { ok: false, supported: true, reason: 'ERR_PLUGIN_UPDATES_NOT_BOUND' } };
       }
       let pendingTrustApproval = false;
-      if (typeof hostAdminService.isPluginPendingTrustApproval === 'function') {
+      if (typeof hostAdminService.isPluginPendingTrustApprovalAsync === 'function') {
+        pendingTrustApproval = Boolean(await hostAdminService.isPluginPendingTrustApprovalAsync(pluginId));
+      } else if (typeof hostAdminService.isPluginPendingTrustApproval === 'function') {
         pendingTrustApproval = Boolean(hostAdminService.isPluginPendingTrustApproval(pluginId));
       } else {
-        const adminState = hostAdminService.getState();
+        const adminState = await hostAdminService.getStateAsync();
         const addonRec = Array.isArray(adminState.addons) ? adminState.addons.find((a) => a.pluginId === pluginId) : null;
         pendingTrustApproval = Boolean(
           addonRec && addonRec.trustLevel === TRUST_LEVELS.TRUSTED && addonRec.trustApproved === false
@@ -833,24 +869,28 @@ function createHostRuntimeController(cfg, deps = {}) {
       return { ok: true, pluginId, pendingTrustApproval };
     };
 
-    handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_STATUS, (ev, payload) => {
-      const resolved = resolveActivePluginForUpdateIpc(ev, payload);
+    handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_STATUS, async (ev, payload) => {
+      const resolved = await resolveActivePluginForUpdateIpcAsync(ev, payload);
       if (!resolved.ok) return resolved.error;
-      return updateManager.getPluginSelfUpdateStatus(resolved.pluginId, {
-        pendingTrustApproval: resolved.pendingTrustApproval,
-      });
+      return typeof updateManager.getPluginSelfUpdateStatusAsync === 'function'
+        ? updateManager.getPluginSelfUpdateStatusAsync(resolved.pluginId, {
+            pendingTrustApproval: resolved.pendingTrustApproval,
+          })
+        : updateManager.getPluginSelfUpdateStatus(resolved.pluginId, {
+            pendingTrustApproval: resolved.pendingTrustApproval,
+          });
     });
 
-    handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_CHECK, (ev, payload) => {
-      const resolved = resolveActivePluginForUpdateIpc(ev, payload);
+    handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_CHECK, async (ev, payload) => {
+      const resolved = await resolveActivePluginForUpdateIpcAsync(ev, payload);
       if (!resolved.ok) return resolved.error;
       return updateManager.checkPluginSelfUpdate(resolved.pluginId, {
         pendingTrustApproval: resolved.pendingTrustApproval,
       });
     });
 
-    handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_REQUEST, (ev, payload) => {
-      const resolved = resolveActivePluginForUpdateIpc(ev, payload);
+    handleIpcWithDiag(IPC_CHANNELS.PLUGIN_UPDATES_REQUEST, async (ev, payload) => {
+      const resolved = await resolveActivePluginForUpdateIpcAsync(ev, payload);
       if (!resolved.ok) return resolved.error;
       return updateManager.requestPluginSelfUpdate(resolved.pluginId);
     });
@@ -1045,7 +1085,11 @@ function createHostRuntimeController(cfg, deps = {}) {
     handleIpcWithDiag(IPC_CHANNELS.STORAGE_READ, (ev, payload) => {
       const ctx = resolveBoundPluginIpc(ev, payload, lookupStorage, 'ERR_STORAGE_PLUGIN_NOT_BOUND', { data: null });
       if (!ctx.ok) return ctx.error;
-      return pluginStorageStore.readBucket(ctx.binding.pluginId, { maxBytes: ctx.binding.maxBytes });
+      const readFn =
+        typeof pluginStorageStore.readBucketAsync === 'function'
+          ? pluginStorageStore.readBucketAsync
+          : pluginStorageStore.readBucket;
+      return readFn(ctx.binding.pluginId, { maxBytes: ctx.binding.maxBytes });
     });
 
     handleIpcWithDiag(IPC_CHANNELS.STORAGE_WRITE, (ev, payload) => {
@@ -1054,7 +1098,11 @@ function createHostRuntimeController(cfg, deps = {}) {
         sha256: null,
       });
       if (!ctx.ok) return ctx.error;
-      return pluginStorageStore.writeBucket(ctx.binding.pluginId, payload.rawJson, { maxBytes: ctx.binding.maxBytes });
+      const writeFn =
+        typeof pluginStorageStore.writeBucketAsync === 'function'
+          ? pluginStorageStore.writeBucketAsync
+          : pluginStorageStore.writeBucket;
+      return writeFn(ctx.binding.pluginId, payload.rawJson, { maxBytes: ctx.binding.maxBytes });
     });
   }
 

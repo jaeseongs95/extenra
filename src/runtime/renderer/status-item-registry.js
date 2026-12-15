@@ -17,7 +17,7 @@
  */
 
 const { HOST_SURFACES, THEME_MODES, SHADOW_MODES, PLACEMENT_SIDES } = require('../../core/domain-enums');
-const { _Set, _SetAdd, _SetForEach, _StringStartsWith, _StringToLowerCase } = require('./primordials');
+const { _Set, _SetAdd, _SetForEach, _StringStartsWith, _StringToLowerCase, reportSafeWarn } = require('./primordials');
 
 const FALLBACK_BAR_CSS = `
 .ag-fallback-bar {
@@ -133,15 +133,35 @@ function createStatusItemRegistry(
       try {
         onError(context, err);
         return;
-      } catch (_cbErr) {
-        // Fall through to console warning if custom error sink throws.
+      } catch (cbErr) {
+        reportSafeWarn(`status-item-registry:${context}:onError`, cbErr);
       }
     }
-    if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+    reportSafeWarn(`status-item-registry:${context}`, err);
+  }
+
+  function releaseDelegatedItem(key, pluginId, id, errorPrefix) {
+    const del = _MapGet(delegatedByKey, key);
+    _MapDelete(delegatedByKey, key);
+    const disposeFn = getOwn(del, 'dispose');
+    if (typeof disposeFn === 'function') {
       try {
-        console.warn(`[extenra:status-item-registry] ${context}:`, err && err.message ? err.message : _String(err));
-      } catch (_logErr) {
-        // Ignore console failures in restricted environments.
+        disposeFn();
+      } catch (err) {
+        reportStatusError(`${errorPrefix}_dispose_failed:${key}`, err);
+      }
+      return;
+    }
+    const activeSvc = getDelegatedService();
+    const removeFn = getOwn(activeSvc, 'removeItem');
+    if (typeof removeFn === 'function') {
+      try {
+        const removeArgs = [];
+        defineSafeDataProp(removeArgs, 0, pluginId);
+        defineSafeDataProp(removeArgs, 1, id);
+        _ReflectApply(removeFn, activeSvc, removeArgs);
+      } catch (err) {
+        reportStatusError(`${errorPrefix}_remove_failed:${key}`, err);
       }
     }
   }
@@ -535,29 +555,7 @@ function createStatusItemRegistry(
           }
           record.unsubLocale = null;
         }
-        const del = _MapGet(delegatedByKey, key);
-        _MapDelete(delegatedByKey, key);
-        const disposeFn = getOwn(del, 'dispose');
-        if (typeof disposeFn === 'function') {
-          try {
-            disposeFn();
-          } catch (err) {
-            reportStatusError(`delegate_dispose_failed:${key}`, err);
-          }
-        } else {
-          const activeSvc = getDelegatedService();
-          const removeFn = getOwn(activeSvc, 'removeItem');
-          if (typeof removeFn === 'function') {
-            try {
-              const removeArgs = [];
-              defineSafeDataProp(removeArgs, 0, pluginId);
-              defineSafeDataProp(removeArgs, 1, id);
-              _ReflectApply(removeFn, activeSvc, removeArgs);
-            } catch (err) {
-              reportStatusError(`delegate_remove_failed:${key}`, err);
-            }
-          }
-        }
+        releaseDelegatedItem(key, pluginId, id, 'delegate');
         renderFallbackItems();
       },
     });
@@ -610,16 +608,7 @@ function createStatusItemRegistry(
         }
         rec.unsubLocale = null;
       }
-      const del = _MapGet(delegatedByKey, key);
-      _MapDelete(delegatedByKey, key);
-      const disposeFn = getOwn(del, 'dispose');
-      if (typeof disposeFn === 'function') {
-        try {
-          disposeFn();
-        } catch (err) {
-          reportStatusError(`dispose_plugin_delegate_failed:${key}`, err);
-        }
-      }
+      releaseDelegatedItem(key, pluginId, rec ? rec.id : '', 'dispose_plugin_delegate');
     }
     renderFallbackItems();
   }

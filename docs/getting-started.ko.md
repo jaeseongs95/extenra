@@ -90,5 +90,5 @@ JSON 출력에 `"ok": true`가 표시되면 정상입니다.
 ## 다음 단계
 
 - 데스크톱 호스트 설치 및 플러그인 등록 절차는 [설치 및 운영 가이드](installation-and-operations.ko.md)를 참고하세요.
-- Tier 1/2/3 UI 작성 및 `createTestHost()` 테스트 방법은 [API 레퍼런스](API_V3.ko.md)를 확인하세요.
+- Tier 1/2/3 UI 작성 및 `createTestHost().mountPluginDir()` 테스트 방법은 [API 레퍼런스](API_V3.ko.md)를 확인하세요.
 - `trusted` 권한을 선언하기 전에 [보안 모델 및 신뢰 경계](security-model.ko.md)를 확인하세요.

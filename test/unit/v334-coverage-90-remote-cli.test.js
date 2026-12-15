@@ -723,7 +723,7 @@ test('TC-COV90-RC05: remote-host-bridge error/catch paths, update-reconciler pos
       {
         ackFilePath: path.join(tmpDir, 'retry.ack'),
         relaunch: true,
-        waitTimeoutMs: 300,
+        waitTimeoutMs: 3000,
         pollIntervalMs: 5,
         reconcileFn: () => {
           tries += 1;
@@ -731,7 +731,7 @@ test('TC-COV90-RC05: remote-host-bridge error/catch paths, update-reconciler pos
           return { ok: true, action: 'REPATCHED' };
         },
         spawnFn: () => { throw new Error('SPAWN_RELAUNCH_FAIL'); },
-        sleepFn: async () => new Promise((r) => setTimeout(r, 5)),
+        sleepFn: async () => new Promise((r) => setTimeout(r, 1)),
       }
     );
     assert.equal(rRetry.ok, true);

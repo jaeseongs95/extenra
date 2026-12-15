@@ -47,6 +47,30 @@ const FORBIDDEN_URL_SCHEME_RE = /^(?:javascript|vbscript|data):/i;
 const SAFE_EXTRA_ATTR_NAME_RE = /^[a-z][a-z0-9-]*$/i;
 const SAFE_TAG_NAME_RE = /^[a-z][a-z0-9-]*$/;
 const closedShadowRootsByHost = new _WeakMap();
+const openShadowRootsByHost = new _WeakMap();
+
+/**
+ * Returns the host-owned closed ShadowRoot previously created by `createShadowContainer`, or `null`
+ * if `hostEl` is untrusted or was not created in `closed` mode by this module.
+ *
+ * @param {Element | null | undefined} hostEl
+ * @returns {ShadowRoot | null}
+ */
+function getTrustedClosedShadowRoot(hostEl) {
+  if (!hostEl || typeof hostEl !== 'object') return null;
+  return _WeakMapGet(closedShadowRootsByHost, hostEl) || null;
+}
+
+/**
+ * Returns whether `hostEl` was created by this module's `createShadowContainer`.
+ *
+ * @param {Element | null | undefined} hostEl
+ * @returns {boolean}
+ */
+function isTrustedShadowHost(hostEl) {
+  if (!hostEl || typeof hostEl !== 'object') return false;
+  return !!(_WeakMapGet(closedShadowRootsByHost, hostEl) || _WeakMapGet(openShadowRootsByHost, hostEl));
+}
 
 /**
  * Returns whether a URL string starts with a dangerous executable scheme (`javascript:`, `vbscript:`, `data:`),
@@ -185,16 +209,30 @@ function createShadowContainer(
     throw new SecurityPolicyError('ERR_NO_DOM_MOUNT_PARENT', 'No valid DOM mount parent available');
   }
 
+  const effectiveMode = mode === SHADOW_MODES.CLOSED ? SHADOW_MODES.CLOSED : SHADOW_MODES.OPEN;
   let hostEl = typeof doc.getElementById === 'function' ? doc.getElementById(hostId) : null;
+  let collidedUntrustedId = false;
   if (hostEl) {
-    const existingRoot = hostEl.shadowRoot || _WeakMapGet(closedShadowRootsByHost, hostEl) || null;
-    if (existingRoot) {
-      return { hostEl, shadowRoot: existingRoot, reused: true };
+    if (effectiveMode === SHADOW_MODES.CLOSED) {
+      const trustedClosedRoot = _WeakMapGet(closedShadowRootsByHost, hostEl) || null;
+      if (trustedClosedRoot) {
+        return { hostEl, shadowRoot: trustedClosedRoot, reused: true };
+      }
+      collidedUntrustedId = true;
+    } else {
+      const existingRoot =
+        _WeakMapGet(openShadowRootsByHost, hostEl) ||
+        hostEl.shadowRoot ||
+        _WeakMapGet(closedShadowRootsByHost, hostEl) ||
+        null;
+      if (existingRoot) {
+        return { hostEl, shadowRoot: existingRoot, reused: true };
+      }
     }
   }
 
   hostEl = createElementSafe(doc, 'div', {
-    id: hostId,
+    id: collidedUntrustedId ? undefined : hostId,
     translate: 'no',
     'data-addon-host-ignore': 'true',
     'data-addon-host-no-translate': 'true',
@@ -210,12 +248,15 @@ function createShadowContainer(
 
   let shadowRoot = null;
   if (typeof hostEl.attachShadow === 'function') {
-    const effectiveMode = mode === SHADOW_MODES.CLOSED ? SHADOW_MODES.CLOSED : SHADOW_MODES.OPEN;
     const shadowInit = _ObjectCreate(null);
     shadowInit.mode = effectiveMode;
     shadowRoot = hostEl.attachShadow(shadowInit);
-    if (shadowRoot && effectiveMode === SHADOW_MODES.CLOSED) {
-      _WeakMapSet(closedShadowRootsByHost, hostEl, shadowRoot);
+    if (shadowRoot) {
+      if (effectiveMode === SHADOW_MODES.CLOSED) {
+        _WeakMapSet(closedShadowRootsByHost, hostEl, shadowRoot);
+      } else {
+        _WeakMapSet(openShadowRootsByHost, hostEl, shadowRoot);
+      }
     }
     if (cssText) {
       shadowRoot.appendChild(createStyleElementSafe(doc, cssText));
@@ -239,6 +280,8 @@ const domGuardExports = {
   setTextSafe,
   createStyleElementSafe,
   createShadowContainer,
+  getTrustedClosedShadowRoot,
+  isTrustedShadowHost,
 };
 
 _ObjectDefineProperty(domGuardExports, 'FORBIDDEN_TAGS', {
@@ -250,4 +293,4 @@ _ObjectDefineProperty(domGuardExports, 'FORBIDDEN_TAGS', {
   },
 });
 
-module.exports = domGuardExports;
+module.exports = _ObjectFreeze(domGuardExports);

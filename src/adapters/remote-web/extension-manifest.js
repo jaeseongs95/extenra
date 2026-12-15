@@ -6,8 +6,8 @@
  * - Pure Browser + Node CJS (ZERO Node built-in imports, ZERO vendor literals).
  * - Derives `content_scripts[0].matches` fail-closed strictly from `profile.allowedOrigins`
  *   (HTTPS only, zero wildcards, zero credentials, zero custom ports).
- * - Emits least-privilege Manifest V3 with explicit `"world": "ISOLATED"` and zero
- *   `permissions`, `host_permissions`, `background`, or `web_accessible_resources`.
+ * - Emits least-privilege Manifest V3 with explicit `"world": "ISOLATED"`, minimal
+ *   `permissions: ["storage"]`, and zero `host_permissions`, `background`, or `web_accessible_resources`.
  */
 
 const { SecurityPolicyError } = require('./origin-guard');
