@@ -1737,6 +1737,9 @@ function collectMemberObjectFlags(memberNode, state, out, depth) {
   if (props.includes('prototype')) {
     addProtoFlagsFromBase(baseFlags, out);
   }
+  if (props.includes('__proto__')) {
+    collectGetPrototypeOfFlags(memberNode.object, state, out, depth + 1);
+  }
   const isDocOrEl = baseFlags.has(OBJ_FLAG.DOCUMENT) || baseFlags.has(OBJ_FLAG.DOM_EL);
   const isEvent = baseFlags.has(OBJ_FLAG.DOM_EVENT);
   if ((isDocOrEl || isEvent) && props.some((p) => DOM_EL_PRODUCER_PROPS.has(p))) {
@@ -1776,6 +1779,37 @@ const CTOR_FLAG_TO_INSTANCE_FLAG = [
   [OBJ_FLAG.FILE_CTOR, OBJ_FLAG.BLOB_INSTANCE],
 ];
 
+const CTOR_FUNCTION_PROTO_FLAGS = [
+  OBJ_FLAG.FUNCTION,
+  OBJ_FLAG.FUNCTION_PROTO,
+  OBJ_FLAG.DOM_CTOR,
+  OBJ_FLAG.DOCUMENT_CTOR,
+  OBJ_FLAG.DOM_PARSER_CTOR,
+  OBJ_FLAG.OBJECT,
+  OBJ_FLAG.STRING,
+  OBJ_FLAG.ARRAY,
+  OBJ_FLAG.MAP_CTOR,
+  OBJ_FLAG.SET_CTOR,
+  OBJ_FLAG.URL_CTOR,
+  OBJ_FLAG.PROXY_CTOR,
+  OBJ_FLAG.PROMISE_CTOR,
+];
+
+const DOM_INSTANCE_PROTO_FLAGS = [
+  OBJ_FLAG.DOM_EL,
+  OBJ_FLAG.DOM_EL_LIST,
+  OBJ_FLAG.DOM_EVENT,
+  OBJ_FLAG.DOCUMENT,
+  OBJ_FLAG.DOM_PROTO,
+  OBJ_FLAG.DOM_CTOR,
+  OBJ_FLAG.DOCUMENT_CTOR,
+  OBJ_FLAG.DOM_PARSER_CTOR,
+  OBJ_FLAG.GLOBAL,
+  OBJ_FLAG.LOCATION,
+  OBJ_FLAG.NAVIGATOR,
+  OBJ_FLAG.SERVICE_WORKER,
+];
+
 function collectGetPrototypeOfFlags(targetArg, state, out, depth) {
   if (!targetArg) return;
   const cands = expandAstCandidates(targetArg, 0, state);
@@ -1783,13 +1817,8 @@ function collectGetPrototypeOfFlags(targetArg, state, out, depth) {
     out.add(OBJ_FLAG.FUNCTION_PROTO);
   }
   const argFlags = collectObjectFlags(targetArg, state, depth + 1);
-  if (argFlags.has(OBJ_FLAG.FUNCTION) || argFlags.has(OBJ_FLAG.FUNCTION_PROTO)) out.add(OBJ_FLAG.FUNCTION_PROTO);
-  if (argFlags.has(OBJ_FLAG.DOM_EL) || argFlags.has(OBJ_FLAG.DOCUMENT) || argFlags.has(OBJ_FLAG.DOM_PROTO)) {
-    out.add(OBJ_FLAG.DOM_PROTO);
-  }
-  if (argFlags.has(OBJ_FLAG.GLOBAL) || argFlags.has(OBJ_FLAG.LOCATION) || argFlags.has(OBJ_FLAG.NAVIGATOR)) {
-    out.add(OBJ_FLAG.DOM_PROTO);
-  }
+  if (CTOR_FUNCTION_PROTO_FLAGS.some((f) => argFlags.has(f))) out.add(OBJ_FLAG.FUNCTION_PROTO);
+  if (DOM_INSTANCE_PROTO_FLAGS.some((f) => argFlags.has(f))) out.add(OBJ_FLAG.DOM_PROTO);
   const argRec = extractAstRhsRec(targetArg, state, depth + 1);
   if (argRec && (argRec.fnNodes.length > 0 || argRec.boundFnNodes.length > 0)) {
     out.add(OBJ_FLAG.FUNCTION_PROTO);
@@ -2486,22 +2515,69 @@ function evalStringSliceLikeFromRecs(prop, baseVals, argRecs, state = null) {
   return dedupeStrings(out);
 }
 
-function applyReplaceAcrossBases(prop, baseVals, pat, repls, out) {
+function applyReplaceAcrossBases(prop, baseVals, pat, repls, out, asLiteral = false) {
   for (const base of baseVals) {
     if (base.length > MAX_FOLD_STRING_LEN) continue;
     for (const r of repls) {
-      const res = prop === 'replaceAll' ? base.replaceAll(pat, r) : base.replace(pat, r);
+      const replArg = asLiteral ? () => r : r;
+      const res = prop === 'replaceAll' ? base.replaceAll(pat, replArg) : base.replace(pat, replArg);
       if (res.length <= MAX_FOLD_STRING_LEN) out.push(res);
     }
   }
 }
 
-function resolveReplaceCallbackStrings(replRec, matchStr, state) {
+const STATEFUL_CALLBACK_NODE_TYPES = new Set([
+  'UpdateExpression',
+  'AssignmentExpression',
+  'YieldExpression',
+  'AwaitExpression',
+]);
+
+function isStatefulCallbackAstNode(node, disallowCalls) {
+  if (STATEFUL_CALLBACK_NODE_TYPES.has(node.type)) return true;
+  if (node.type === 'UnaryExpression' && node.operator === 'delete') return true;
+  if (node.type === 'Identifier' && node.name === 'arguments') return true;
+  return disallowCalls && (node.type === 'CallExpression' || node.type === 'NewExpression');
+}
+
+function astSubtreeHasStatefulCallbackNode(node, disallowCalls, depth = 0) {
+  if (!node || typeof node !== 'object') return false;
+  if (depth > 24) return true;
+  if (isStatefulCallbackAstNode(node, disallowCalls)) return true;
+  if (depth > 0 && AST_FUNCTION_TYPES.has(node.type)) return false;
+  for (const key of Object.keys(node)) {
+    if (key === 'loc' || key === 'start' || key === 'end' || key === 'range') continue;
+    const val = node[key];
+    if (Array.isArray(val)) {
+      if (val.some((item) => astSubtreeHasStatefulCallbackNode(item, disallowCalls, depth + 1))) return true;
+    } else if (val && typeof val.type === 'string' && astSubtreeHasStatefulCallbackNode(val, disallowCalls, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isReplaceCallbackUnsafeToFold(fnNode, isMultiMatch) {
+  const params = Array.isArray(fnNode.params) ? fnNode.params : [];
+  if (params.length > 1 || params.some((p) => p && p.type === 'RestElement')) return true;
+  return astSubtreeHasStatefulCallbackNode(fnNode.body, isMultiMatch, 0);
+}
+
+function isMultiMatchStringPattern(prop, baseVals, pat) {
+  if (prop !== 'replaceAll') return false;
+  if (pat === '') return true;
+  return baseVals.some((b) => {
+    const first = b.indexOf(pat);
+    return first >= 0 && b.indexOf(pat, first + pat.length) >= 0;
+  });
+}
+
+function resolveReplaceCallbackStrings(replRec, matchStr, state, isMultiMatch = false) {
   if (!replRec || !state) return [];
   const out = [];
   const argRecs = [makeStringRec(matchStr)];
   const evalFn = (fnNode, callArgs) => {
-    if (Array.isArray(fnNode.params) && fnNode.params.length > 1) {
+    if (isReplaceCallbackUnsafeToFold(fnNode, isMultiMatch)) {
       markFoldOverflow(state);
       return;
     }
@@ -2522,24 +2598,20 @@ function resolveReplaceCallbackStrings(replRec, matchStr, state) {
   return dedupeStrings(out);
 }
 
-function resolveEffectiveRepls(staticRepls, hasCallback, replRec, matchStr, state) {
-  if (!hasCallback) return staticRepls;
-  return dedupeStrings([...staticRepls, ...resolveReplaceCallbackStrings(replRec, matchStr, state)]);
-}
-
-function applyReplaceRegexPatterns(prop, baseVals, regexVals, staticRepls, hasCallback, replRec, state, out) {
+function applyReplaceRegexPatterns(prop, baseVals, regexVals, staticRepls, hasCallback, state, out) {
   if (regexVals.length > 0 && hasCallback) {
     markFoldOverflow(state);
     return;
   }
   for (const rx of regexVals) {
     if (!isLinearTimeSafeRegex(rx.pattern, rx.flags)) {
+      markFoldOverflow(state);
       continue;
     }
     try {
       const re = new RegExp(rx.pattern, rx.flags);
       if (staticRepls.length > 0 && (prop !== 'replaceAll' || re.global)) {
-        applyReplaceAcrossBases(prop, baseVals, re, staticRepls, out);
+        applyReplaceAcrossBases(prop, baseVals, re, staticRepls, out, false);
       }
     } catch (_err) {
       markFoldOverflow(state);
@@ -2560,10 +2632,14 @@ function evalStringReplaceLikeFromRecs(prop, baseVals, argRecs, state = null) {
     return [];
   }
   const out = [];
-  applyReplaceRegexPatterns(prop, baseVals, patRec.regexVals, staticRepls, hasCallback, replRec, state, out);
+  applyReplaceRegexPatterns(prop, baseVals, patRec.regexVals, staticRepls, hasCallback, state, out);
   for (const pat of patStrings) {
-    const repls = resolveEffectiveRepls(staticRepls, hasCallback, replRec, pat, state);
-    if (repls.length > 0) applyReplaceAcrossBases(prop, baseVals, pat, repls, out);
+    if (staticRepls.length > 0) applyReplaceAcrossBases(prop, baseVals, pat, staticRepls, out, false);
+    if (hasCallback) {
+      const multiMatch = isMultiMatchStringPattern(prop, baseVals, pat);
+      const cbRepls = resolveReplaceCallbackStrings(replRec, pat, state, multiMatch);
+      if (cbRepls.length > 0) applyReplaceAcrossBases(prop, baseVals, pat, cbRepls, out, true);
+    }
   }
   return dedupeStrings(out);
 }
@@ -3983,21 +4059,28 @@ function evalArrayMethodTransformSingle(props, baseItems, safeArgs, state, depth
   return [];
 }
 
-function splitBaseByRegexSeps(base, regexSeps, out) {
+function splitBaseByRegexSeps(base, regexSeps, out, state = null) {
   for (const rx of regexSeps) {
-    if (!isLinearTimeSafeRegex(rx.pattern, rx.flags)) continue;
+    if (!isLinearTimeSafeRegex(rx.pattern, rx.flags)) {
+      markFoldOverflow(state);
+      out.push([makeOverflowRec()]);
+      if (out.length >= MAX_ARR_CANDIDATES) return true;
+      continue;
+    }
     try {
       const parts = base.split(new RegExp(rx.pattern, rx.flags));
       out.push(parts.slice(0, MAX_ARR_ITEMS).map(makeStringRec));
       if (out.length >= MAX_ARR_CANDIDATES) return true;
     } catch (_err) {
-      // ignore invalid regex
+      markFoldOverflow(state);
+      out.push([makeOverflowRec()]);
+      if (out.length >= MAX_ARR_CANDIDATES) return true;
     }
   }
   return false;
 }
 
-function evalStringSplitToArrays(baseVals, seps, regexSeps = []) {
+function evalStringSplitToArrays(baseVals, seps, regexSeps = [], state = null) {
   const out = [];
   const orderedBases =
     baseVals.length > MAX_ARR_CANDIDATES
@@ -4009,7 +4092,7 @@ function evalStringSplitToArrays(baseVals, seps, regexSeps = []) {
       out.push(parts.slice(0, MAX_ARR_ITEMS).map(makeStringRec));
       if (out.length >= MAX_ARR_CANDIDATES) return out;
     }
-    if (splitBaseByRegexSeps(base, regexSeps, out)) return out;
+    if (splitBaseByRegexSeps(base, regexSeps, out, state)) return out;
   }
   return out;
 }
@@ -4056,7 +4139,7 @@ function evalArrayMetaTagSingle(tag, thisArgNode, fwdRecs, safeArgs, state, dept
     const bases = evalStaticStringCandidates(thisArgNode, state, depth + 1);
     const sepRec = fwdRecs && fwdRecs[0] ? fwdRecs[0] : null;
     const seps = sepRec ? recToCoercibleStrings(sepRec) : [undefined];
-    out.push(...evalStringSplitToArrays(bases, seps, sepRec ? sepRec.regexVals : []));
+    out.push(...evalStringSplitToArrays(bases, seps, sepRec ? sepRec.regexVals : [], state));
     return;
   }
   if (tag.startsWith(TAG_PREFIX.ARR_PROTO)) {
@@ -4087,7 +4170,7 @@ function evalStringSplitMemberCall(cc, safeArgs, state, depth, out) {
   const bases = evalStaticStringCandidates(cc.object, state, depth + 1);
   if (bases.length === 0) return;
   const sepRec = safeArgs[0] ? extractAstRhsRec(safeArgs[0], state, depth + 1) : null;
-  out.push(...evalStringSplitToArrays(bases, sepRec ? recToCoercibleStrings(sepRec) : [undefined], sepRec ? sepRec.regexVals : []));
+  out.push(...evalStringSplitToArrays(bases, sepRec ? recToCoercibleStrings(sepRec) : [undefined], sepRec ? sepRec.regexVals : [], state));
 }
 
 function evalSetAddMemberCall(cc, safeArgs, state, depth, out) {
@@ -4098,22 +4181,26 @@ function evalSetAddMemberCall(cc, safeArgs, state, depth, out) {
   out.push(nextItems);
 }
 
-function execSingleSafeRegex(base, rx) {
-  if (!isLinearTimeSafeRegex(rx.pattern, rx.flags)) return null;
+function execSingleSafeRegex(base, rx, state = null) {
+  if (!isLinearTimeSafeRegex(rx.pattern, rx.flags)) {
+    markFoldOverflow(state);
+    return [makeOverflowRec()];
+  }
   try {
     const re = new RegExp(rx.pattern, rx.flags);
     const res = rx.flags.includes('g') ? base.match(re) : re.exec(base);
     if (!Array.isArray(res) || res.length === 0) return null;
     return res.slice(0, MAX_ARR_ITEMS).map((s) => (typeof s === 'string' ? makeStringRec(s) : createEmptyRec()));
   } catch (_err) {
-    return null;
+    markFoldOverflow(state);
+    return [makeOverflowRec()];
   }
 }
 
-function evalRegexMatchOrExecToArrays(baseStrs, regexVals, out) {
+function evalRegexMatchOrExecToArrays(baseStrs, regexVals, out, state = null) {
   for (const base of baseStrs) {
     for (const rx of regexVals) {
-      const matched = execSingleSafeRegex(base, rx);
+      const matched = execSingleSafeRegex(base, rx, state);
       if (matched) out.push(matched);
       if (out.length >= MAX_ARR_CANDIDATES) return;
     }
@@ -4148,12 +4235,12 @@ function evalArrayMemberCallCand(cc, safeArgs, state, depth, out) {
   if (props.includes('match') && safeArgs[0]) {
     const baseStrs = evalStaticStringCandidates(cc.object, state, depth + 1);
     const rxRec = extractAstRhsRec(safeArgs[0], state, depth + 1);
-    if (baseStrs.length > 0 && rxRec.regexVals.length > 0) evalRegexMatchOrExecToArrays(baseStrs, rxRec.regexVals, out);
+    if (baseStrs.length > 0 && rxRec.regexVals.length > 0) evalRegexMatchOrExecToArrays(baseStrs, rxRec.regexVals, out, state);
   }
   if (props.includes('exec') && safeArgs[0]) {
     const rxRec = extractAstRhsRec(cc.object, state, depth + 1);
     const argStrs = evalStaticStringCandidates(safeArgs[0], state, depth + 1);
-    if (rxRec.regexVals.length > 0 && argStrs.length > 0) evalRegexMatchOrExecToArrays(argStrs, rxRec.regexVals, out);
+    if (rxRec.regexVals.length > 0 && argStrs.length > 0) evalRegexMatchOrExecToArrays(argStrs, rxRec.regexVals, out, state);
   }
   if (props.includes('subarray')) {
     const recvRec = extractAstRhsRec(cc.object, state, depth + 1);
@@ -4893,6 +4980,10 @@ function evalDirectNonComputedMember(memberNode, state) {
 
 function mergeParentObjPropsIntoRec(memberNode, parentObj, state, out) {
   const ov = parentObj.get(OBJ_OVERFLOW_KEY) || null;
+  if (memberNode.computed && collectObjectFlags(memberNode.property, state).has(OBJ_FLAG.FOLD_OVERFLOW)) {
+    out.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+    markFoldOverflow(state);
+  }
   for (const prop of extractMemberPropertyCandidates(memberNode, state)) {
     const sub = parentObj.get(prop);
     if (sub) mergeRecInto(out, sub, 0);
@@ -6138,6 +6229,12 @@ function populateReflectGetHelperFlags(rec, safeArgs, state, depth) {
   }
   if (targetFlags.has(OBJ_FLAG.NAVIGATOR) && keys.includes('serviceWorker')) {
     rec.flags.add(OBJ_FLAG.SERVICE_WORKER);
+  }
+  if (keys.includes('prototype')) {
+    addProtoFlagsFromBase(targetFlags, rec.flags);
+  }
+  if (keys.includes('__proto__')) {
+    collectGetPrototypeOfFlags(safeArgs[0], state, rec.flags, depth + 1);
   }
   if (targetFlags.has(OBJ_FLAG.URL_CTOR) && keys.includes('createObjectURL')) {
     rec.specialTags.add(`${TAG_PREFIX.URL}createObjectURL`);

@@ -586,13 +586,22 @@ test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns rapidl
   }
 
   // Real ReDoS safety guard: n=40 must skip unsafe regexes without catastrophic backtracking
-  const redosInputs = [
+  // Non-sink expressions stay ok=true rapidly; computed property sinks fail closed via FOLD_OVERFLOW.
+  const benignRedosInputs = [
+    'const s = ("a".repeat(40) + "b").replace(/(a+)+$/, "");',
+    `const s = "${'a'.repeat(40)}b".replace(/(a+)+$/, "");`,
+    `const re = new RegExp("(a+)+$"); const s = "${'a'.repeat(40)}b".replace(re, "");`,
+  ];
+  for (const code of benignRedosInputs) {
+    assertBothModes(code, true, 'Benign non-sink ReDoS input skipped safely without hanging');
+  }
+  const sinkRedosInputs = [
     'el[("a".repeat(40) + "b").replace(/(a+)+$/, "")] = x;',
     `el["${'a'.repeat(40)}b".replace(/(a+)+$/, "")] = x;`,
     `const re = new RegExp("(a+)+$"); el["${'a'.repeat(40)}b".replace(re, "")] = x;`,
   ];
-  for (const code of redosInputs) {
-    assertBothModes(code, true, 'ReDoS input skipped safely without hanging');
+  for (const code of sinkRedosInputs) {
+    assertBothModes(code, false, 'ReDoS input flowing into computed property sink must fail closed without hanging');
   }
 
   // Safe regexes (direct, branching, variable-bound, new RegExp) still fold and catch sinks
@@ -606,8 +615,10 @@ test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns rapidl
   for (const [label, code] of safeReplaceSinks) {
     assertBothModes(code, false, label);
   }
-  // Invalid regex pattern inside new RegExp and non-global replaceAll fail safely without throwing
-  assertBothModes('const re = new RegExp("["); el["safe".replace(re, "")] = x;', true, 'invalid new RegExp handled safely');
+  // Invalid regex pattern inside new RegExp: benign expression stays ok=true without throwing,
+  // while sink-bound expression fails closed; non-global replaceAll throws at runtime and stays safe.
+  assertBothModes('const re = new RegExp("["); const s = "safe".replace(re, "");', true, 'invalid new RegExp benign expression handled safely');
+  assertBothModes('const re = new RegExp("["); el["safe".replace(re, "")] = x;', false, 'invalid new RegExp in sink key fails closed');
   assertBothModes('el["ixxnerHTML".replaceAll(/xx/, "n")] = x;', true, 'non-global regex replaceAll ignored safely');
 });
 

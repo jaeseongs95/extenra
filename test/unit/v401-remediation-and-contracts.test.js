@@ -116,10 +116,14 @@ test('TC-V401-03: isLinearTimeSafeRegex blocks nested-group alternation and chai
   ];
   for (const [pat, fl] of redosPatterns) {
     assert.equal(isLinearTimeSafeRegex(pat, fl), false, `Expected /${pat}/${fl} to be rejected as non-linear`);
-    const code = `el[("a".repeat(40) + "b").replace(/${pat}/${fl}, "")] = x;`;
-    const scanRes = scanUnsafeSinksAst(code);
-    assert.equal(scanRes.ok, true);
-    assert.deepEqual(scanRes.violations, []);
+    const benignCode = `const s = ("a".repeat(40) + "b").replace(/${pat}/${fl}, "");`;
+    const benignRes = scanUnsafeSinksAst(benignCode);
+    assert.equal(benignRes.ok, true);
+    assert.deepEqual(benignRes.violations, []);
+    const sinkCode = `el[("a".repeat(40) + "b").replace(/${pat}/${fl}, "")] = x;`;
+    const sinkRes = scanUnsafeSinksAst(sinkCode);
+    assert.equal(sinkRes.ok, false);
+    assert.ok(sinkRes.violations.some((v) => v.includes('truncated')));
   }
 
   // Safe linear patterns including ES2022+ `d` flag remain accepted

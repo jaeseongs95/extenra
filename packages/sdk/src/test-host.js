@@ -92,6 +92,12 @@ const TEST_HOST_ERROR = freezeEnum({
   PORT_ALLOC_TRUSTED_REQUIRED: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED',
   ALREADY_UP_TO_DATE: 'ERR_ALREADY_UP_TO_DATE',
   UPDATE_CHECK_FAILED: 'ERR_UPDATE_CHECK_FAILED',
+  STAGE_HANDLE_FAILED: 'ERR_STAGE_HANDLE_FAILED',
+  PLUGIN_EXEC: 'ERR_PLUGIN_EXEC',
+  AMBIGUOUS_MANIFEST: 'ERR_AMBIGUOUS_MANIFEST',
+  MANIFEST_FILE_NOT_FOUND: 'ERR_MANIFEST_FILE_NOT_FOUND',
+  MANIFEST_SCHEMA_INVALID: TEST_HOST_CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+  MISSING_RENDERER_ENTRY: 'ERR_MISSING_RENDERER_ENTRY',
 });
 
 function hasDangerousProtoKeyInValue(value) {
@@ -1132,11 +1138,11 @@ function createTestHost({
     const registerFn = registerFactory();
     const stageRes = kernel.stagePluginHandle(pluginMeta, hostToken, initialSnap);
     if (!stageRes || stageRes.ok !== true || typeof stageRes.runNonce !== 'string') {
-      throw new Error((stageRes && stageRes.reason) || 'ERR_STAGE_HANDLE_FAILED');
+      throw new Error((stageRes && stageRes.reason) || TEST_HOST_ERROR.STAGE_HANDLE_FAILED);
     }
     const execRes = await kernel.runStagedModuleBundle(stageRes.runNonce, registerFn, entryKey);
     if (!execRes || execRes.ok !== true) {
-      throw new Error((execRes && execRes.error) || 'ERR_PLUGIN_EXEC');
+      throw new Error((execRes && execRes.error) || TEST_HOST_ERROR.PLUGIN_EXEC);
     }
     return { ok: true, pluginId, entryKey, execRes };
   }
@@ -1177,8 +1183,8 @@ function createTestHost({
           throw err;
         }
       });
-    if (found.length > 1) throw new Error('ERR_AMBIGUOUS_MANIFEST');
-    if (found.length === 0) throw new Error('ERR_MANIFEST_FILE_NOT_FOUND');
+    if (found.length > 1) throw new Error(TEST_HOST_ERROR.AMBIGUOUS_MANIFEST);
+    if (found.length === 0) throw new Error(TEST_HOST_ERROR.MANIFEST_FILE_NOT_FOUND);
     return JSON.parse(fs.readFileSync(found[0], 'utf8'));
   }
 
@@ -1186,11 +1192,11 @@ function createTestHost({
     const manifest = resolvePluginDirManifest(pluginDir, opts && opts.manifest);
     const validation = validateAddonManifest(manifest, { checkFilesExist: false });
     if (!validation.ok) {
-      throw new Error(`${validation.reason || 'ERR_MANIFEST_SCHEMA_INVALID'}:${(validation.errors || []).join('; ')}`);
+      throw new Error(`${validation.reason || TEST_HOST_ERROR.MANIFEST_SCHEMA_INVALID}:${(validation.errors || []).join('; ')}`);
     }
     const bundleSpec = validation.manifest.entry && validation.manifest.entry.rendererBundle;
     if (!bundleSpec) {
-      throw new Error('ERR_MISSING_RENDERER_ENTRY');
+      throw new Error(TEST_HOST_ERROR.MISSING_RENDERER_ENTRY);
     }
     const snap = snapshotRendererBundleInMemory(path.resolve(String(pluginDir)), bundleSpec, {
       mainHookScript: validation.manifest.entry.mainHookScript || null,
