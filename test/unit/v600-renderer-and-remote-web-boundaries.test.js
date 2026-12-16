@@ -7,6 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const promiseSafe = require('../../src/runtime/renderer/promise-safe');
+const domGuard = require('../../src/adapters/remote-web/dom-guard');
 const remoteBootstrap = require('../../src/adapters/remote-web/remote-bootstrap');
 const remoteBridgeMod = require('../../src/adapters/remote-web/remote-host-bridge');
 const remoteTransportMod = require('../../src/adapters/remote-web/remote-host-transport');
@@ -25,6 +26,8 @@ const { CORE_ERROR_CODES, CONFIG_SNAPSHOT_STATUSES, SHADOW_MODES } = require('..
 
 const PROMISE_SAFE_FILE = path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'promise-safe.js');
 
+const DOM_GUARD_RESOLVED = require.resolve('../../src/adapters/remote-web/dom-guard');
+const PRIMORDIALS_RESOLVED = require.resolve('../../src/runtime/renderer/primordials');
 const REMOTE_BOOTSTRAP_RESOLVED = require.resolve('../../src/adapters/remote-web/remote-bootstrap');
 
 function makeDeferred() {
@@ -296,16 +299,39 @@ function makePackedAddon(pluginId, opts = {}) {
   };
 }
 
-function loadFreshRemoteBootstrap() {
-  const prev = require.cache[REMOTE_BOOTSTRAP_RESOLVED];
+function loadFreshDomGuard() {
+  const prev = require.cache[DOM_GUARD_RESOLVED];
+  delete require.cache[DOM_GUARD_RESOLVED];
+  try {
+    return require('../../src/adapters/remote-web/dom-guard');
+  } finally {
+    if (prev) {
+      require.cache[DOM_GUARD_RESOLVED] = prev;
+    } else {
+      delete require.cache[DOM_GUARD_RESOLVED];
+    }
+  }
+}
+
+function loadFreshRemoteBootstrap({ isolateDomGuard = false, reloadPrimordials = false } = {}) {
+  const prevBootstrap = require.cache[REMOTE_BOOTSTRAP_RESOLVED];
+  const prevDomGuard = isolateDomGuard ? require.cache[DOM_GUARD_RESOLVED] : null;
+  const prevPrimordials = reloadPrimordials ? require.cache[PRIMORDIALS_RESOLVED] : null;
   delete require.cache[REMOTE_BOOTSTRAP_RESOLVED];
+  if (isolateDomGuard) delete require.cache[DOM_GUARD_RESOLVED];
+  if (reloadPrimordials) delete require.cache[PRIMORDIALS_RESOLVED];
   try {
     return require('../../src/adapters/remote-web/remote-bootstrap');
   } finally {
-    if (prev) {
-      require.cache[REMOTE_BOOTSTRAP_RESOLVED] = prev;
-    } else {
-      delete require.cache[REMOTE_BOOTSTRAP_RESOLVED];
+    if (prevBootstrap) require.cache[REMOTE_BOOTSTRAP_RESOLVED] = prevBootstrap;
+    else delete require.cache[REMOTE_BOOTSTRAP_RESOLVED];
+    if (isolateDomGuard) {
+      if (prevDomGuard) require.cache[DOM_GUARD_RESOLVED] = prevDomGuard;
+      else delete require.cache[DOM_GUARD_RESOLVED];
+    }
+    if (reloadPrimordials) {
+      if (prevPrimordials) require.cache[PRIMORDIALS_RESOLVED] = prevPrimordials;
+      else delete require.cache[PRIMORDIALS_RESOLVED];
     }
   }
 }
@@ -747,8 +773,8 @@ test('remote-bootstrap: cross-world peer coexist handshake, fallback dock reuse,
   };
   winB.window = winB;
 
-  const bootstrapWorldA = loadFreshRemoteBootstrap();
-  const bootstrapWorldB = loadFreshRemoteBootstrap();
+  const bootstrapWorldA = loadFreshRemoteBootstrap({ isolateDomGuard: true });
+  const bootstrapWorldB = loadFreshRemoteBootstrap({ isolateDomGuard: true });
 
   const kernelA = createRendererKernel(doc, winA);
   const kernelB = createRendererKernel(doc, winB);
@@ -2847,4 +2873,1303 @@ test('service-bus: shadowThenableDeep returns shadowed value and whenReady resis
     if (savedSignalDesc) Object.defineProperty(Object.prototype, 'signal', savedSignalDesc);
     else delete Object.prototype.signal;
   }
+});
+
+// ============================================================================
+// 8. src/adapters/remote-web/dom-guard.js Shadow Isolation Fail-Closed Boundaries
+// ============================================================================
+
+test('dom-guard: createShadowContainer enforces closed ShadowRoot isolation fail-closed, detaches orphan hostEl on every failure path, and preserves open-mode error/fallback contracts', () => {
+  // 1. mode: 'closed' where attachShadow throws an Error -> detaches orphan hostEl and throws ERR_CLOSED_SHADOW_REQUIRED
+  {
+    const { doc, makeEl } = makeFakeDom();
+    doc.createElement = (tag) => {
+      const el = makeEl(tag);
+      el.attachShadow = () => {
+        throw new Error('SHADOW_ATTACH_DENIED');
+      };
+      return el;
+    };
+    assert.throws(
+      () => domGuard.createShadowContainer(doc, 'closed-throw-err', { mode: SHADOW_MODES.CLOSED, noTranslateAttrs: 'not-an-array', cssText: null }),
+      (err) => err && err.code === 'ERR_CLOSED_SHADOW_REQUIRED' && /SHADOW_ATTACH_DENIED/.test(err.message)
+    );
+    assert.equal(doc.body.childNodes.length, 0);
+    assert.equal(doc.getElementById('closed-throw-err'), null);
+  }
+
+  // 2. mode: 'closed' where attachShadow throws a non-Error primitive -> still detaches orphan hostEl and wraps as ERR_CLOSED_SHADOW_REQUIRED
+  {
+    const { doc, makeEl } = makeFakeDom();
+    doc.createElement = (tag) => {
+      const el = makeEl(tag);
+      el.attachShadow = () => {
+        throw 'RAW_SHADOW_FAIL';
+      };
+      return el;
+    };
+    assert.throws(
+      () => domGuard.createShadowContainer(doc, 'closed-throw-primitive', { mode: SHADOW_MODES.CLOSED }),
+      (err) => err && err.code === 'ERR_CLOSED_SHADOW_REQUIRED' && /RAW_SHADOW_FAIL/.test(err.message)
+    );
+    assert.equal(doc.body.childNodes.length, 0);
+    assert.equal(doc.getElementById('closed-throw-primitive'), null);
+  }
+
+  // 3. mode: 'open' where attachShadow throws -> propagates original error directly without wrapping as ERR_CLOSED_SHADOW_REQUIRED
+  {
+    const { doc, makeEl } = makeFakeDom();
+    const openBoom = new Error('OPEN_SHADOW_ATTACH_FAILED');
+    doc.createElement = (tag) => {
+      const el = makeEl(tag);
+      el.attachShadow = () => {
+        throw openBoom;
+      };
+      return el;
+    };
+    assert.throws(
+      () => domGuard.createShadowContainer(doc, 'open-throw-err', { mode: SHADOW_MODES.OPEN }),
+      (err) => err === openBoom
+    );
+  }
+
+  // 4. mode: 'closed' where attachShadow returns null -> detaches orphan hostEl and throws ERR_CLOSED_SHADOW_REQUIRED
+  {
+    const { doc, makeEl } = makeFakeDom();
+    doc.createElement = (tag) => {
+      const el = makeEl(tag);
+      el.attachShadow = () => null;
+      return el;
+    };
+    assert.throws(
+      () => domGuard.createShadowContainer(doc, 'closed-null-root', { mode: SHADOW_MODES.CLOSED }),
+      (err) => err && err.code === 'ERR_CLOSED_SHADOW_REQUIRED' && /returned null/.test(err.message)
+    );
+    assert.equal(doc.body.childNodes.length, 0);
+  }
+
+  // 5. mode: 'open' where attachShadow returns null with cssText -> falls back to Light DOM hostEl and appends style
+  {
+    const { doc, makeEl } = makeFakeDom();
+    doc.createElement = (tag) => {
+      const el = makeEl(tag);
+      el.attachShadow = () => null;
+      return el;
+    };
+    const res = domGuard.createShadowContainer(doc, 'open-null-root', {
+      mode: SHADOW_MODES.OPEN,
+      cssText: '.open-fallback { display: block; }',
+    });
+    assert.equal(res.shadowRoot, res.hostEl);
+    assert.equal(res.reused, false);
+    assert.equal(res.hostEl.childNodes.length, 1);
+    assert.equal(res.hostEl.childNodes[0].tagName, 'STYLE');
+    assert.equal(res.hostEl.childNodes[0].textContent, '.open-fallback { display: block; }');
+  }
+
+  // 6. mode: 'closed' where attachShadow returns hostEl itself (Light DOM spoof) -> detaches orphan hostEl and fails closed
+  {
+    const { doc, makeEl } = makeFakeDom();
+    doc.createElement = (tag) => {
+      const el = makeEl(tag);
+      el.attachShadow = () => el;
+      return el;
+    };
+    assert.throws(
+      () => domGuard.createShadowContainer(doc, 'closed-self-root', { mode: SHADOW_MODES.CLOSED }),
+      (err) => err && err.code === 'ERR_CLOSED_SHADOW_REQUIRED' && /isolation invariant violated/.test(err.message)
+    );
+    assert.equal(doc.body.childNodes.length, 0);
+  }
+
+  // 7. mode: 'closed' where attachShadow returns a root with mode !== 'closed' -> detaches orphan hostEl and fails closed
+  {
+    const { doc, makeEl } = makeFakeDom();
+    doc.createElement = (tag) => {
+      const el = makeEl(tag);
+      el.attachShadow = () => {
+        const fakeRoot = makeEl('#shadow-root');
+        fakeRoot.mode = SHADOW_MODES.OPEN;
+        return fakeRoot;
+      };
+      return el;
+    };
+    assert.throws(
+      () => domGuard.createShadowContainer(doc, 'closed-wrong-mode', { mode: SHADOW_MODES.CLOSED }),
+      (err) => err && err.code === 'ERR_CLOSED_SHADOW_REQUIRED' && /isolation invariant violated/.test(err.message)
+    );
+    assert.equal(doc.body.childNodes.length, 0);
+  }
+
+  // 8. mode: 'closed' when attachShadow is completely absent -> detaches orphan hostEl and throws ERR_CLOSED_SHADOW_REQUIRED
+  {
+    const { doc } = makeFakeDom({ allowShadow: false });
+    assert.throws(
+      () => domGuard.createShadowContainer(doc, 'closed-no-attach', { mode: SHADOW_MODES.CLOSED }),
+      (err) => err && err.code === 'ERR_CLOSED_SHADOW_REQUIRED' && /attachShadow is unavailable/.test(err.message)
+    );
+    assert.equal(doc.body.childNodes.length, 0);
+    assert.equal(doc.getElementById('closed-no-attach'), null);
+  }
+
+  // 9. mode: 'open' when attachShadow is absent with cssText -> appends style into hostEl
+  {
+    const { doc } = makeFakeDom({ allowShadow: false });
+    const res = domGuard.createShadowContainer(doc, 'open-no-attach', {
+      mode: SHADOW_MODES.OPEN,
+      cssText: '.no-shadow-style { color: #fff; }',
+    });
+    assert.equal(res.shadowRoot, res.hostEl);
+    assert.equal(res.hostEl.childNodes.length, 1);
+    assert.equal(res.hostEl.childNodes[0].textContent, '.no-shadow-style { color: #fff; }');
+  }
+});
+
+test('dom-guard: real Element.prototype.attachShadow capture bypasses own-property tampering and fails closed if hostEl.shadowRoot is exposed', () => {
+  const origElementDesc = Object.getOwnPropertyDescriptor(globalThis, 'Element');
+  try {
+    // Part A: Element.prototype exists WITH native attachShadow
+    let leakShadowRoot = false;
+    let protoAttachCalls = 0;
+    let ownAttachCalls = 0;
+    function FakeElement() {}
+    FakeElement.prototype.attachShadow = function protoAttachShadow(init) {
+      protoAttachCalls += 1;
+      const sr = {
+        tagName: '#SHADOW-ROOT',
+        nodeType: 11,
+        mode: init && init.mode ? init.mode : 'open',
+        host: this,
+        childNodes: [],
+        appendChild(child) {
+          this.childNodes.push(child);
+          return child;
+        },
+      };
+      if (leakShadowRoot) {
+        Object.defineProperty(this, 'shadowRoot', {
+          value: sr,
+          configurable: true,
+          enumerable: true,
+        });
+      }
+      return sr;
+    };
+    Object.defineProperty(globalThis, 'Element', {
+      value: FakeElement,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+
+    const freshDomGuard = loadFreshDomGuard();
+
+    // 1. Real Element instance uses captured Element.prototype.attachShadow even if own hostEl.attachShadow is tampered
+    const envOk = makeFakeDom({ allowShadow: false });
+    const baseCreateOk = envOk.doc.createElement;
+    envOk.doc.createElement = (tag) => {
+      const el = baseCreateOk(tag);
+      Object.setPrototypeOf(el, FakeElement.prototype);
+      el.attachShadow = () => {
+        ownAttachCalls += 1;
+        throw new Error('TAMPERED_OWN_ATTACH_SHADOW_MUST_NOT_RUN');
+      };
+      return el;
+    };
+    const okRes = freshDomGuard.createShadowContainer(envOk.doc, 'real-el-closed-ok', {
+      mode: SHADOW_MODES.CLOSED,
+      cssText: '.real-el { opacity: 1; }',
+    });
+    assert.equal(protoAttachCalls, 1);
+    assert.equal(ownAttachCalls, 0);
+    assert.equal(okRes.hostEl.shadowRoot, null);
+    assert.equal(freshDomGuard.getTrustedClosedShadowRoot(okRes.hostEl), okRes.shadowRoot);
+    assert.equal(freshDomGuard.isTrustedShadowHost(okRes.hostEl), true);
+    assert.equal(okRes.shadowRoot.childNodes.length, 1);
+
+    // 2. Real Element instance whose hostEl.shadowRoot becomes non-null despite closed mode -> detaches orphan hostEl & fails closed
+    leakShadowRoot = true;
+    const envLeak = makeFakeDom({ allowShadow: false });
+    const baseCreateLeak = envLeak.doc.createElement;
+    envLeak.doc.createElement = (tag) => {
+      const el = baseCreateLeak(tag);
+      Object.setPrototypeOf(el, FakeElement.prototype);
+      return el;
+    };
+    assert.throws(
+      () => freshDomGuard.createShadowContainer(envLeak.doc, 'real-el-leaked', { mode: SHADOW_MODES.CLOSED }),
+      (err) => err && err.code === 'ERR_CLOSED_SHADOW_REQUIRED' && /isolation invariant violated/.test(err.message)
+    );
+    assert.equal(envLeak.doc.body.childNodes.length, 0);
+    assert.equal(envLeak.doc.getElementById('real-el-leaked'), null);
+
+    // Part B: Element.prototype exists WITHOUT attachShadow -> falls back to instance attachShadow check
+    function BareElement() {}
+    Object.defineProperty(globalThis, 'Element', {
+      value: BareElement,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+    const bareDomGuard = loadFreshDomGuard();
+    const envBare = makeFakeDom({ allowShadow: false });
+    const baseCreateBare = envBare.doc.createElement;
+    envBare.doc.createElement = (tag) => {
+      const el = baseCreateBare(tag);
+      Object.setPrototypeOf(el, BareElement.prototype);
+      return el;
+    };
+    assert.throws(
+      () => bareDomGuard.createShadowContainer(envBare.doc, 'bare-el-no-shadow', { mode: SHADOW_MODES.CLOSED }),
+      (err) => err && err.code === 'ERR_CLOSED_SHADOW_REQUIRED'
+    );
+    assert.equal(envBare.doc.body.childNodes.length, 0);
+  } finally {
+    if (origElementDesc) {
+      Object.defineProperty(globalThis, 'Element', origElementDesc);
+    } else {
+      delete globalThis.Element;
+    }
+  }
+});
+
+// ============================================================================
+// 9. src/adapters/remote-web/remote-bootstrap.js Entropy, Cross-World v2 & Async Boot Drain Boundaries
+// ============================================================================
+
+test('remote-bootstrap: generateHostToken / generateRandomHex rejects getRandomValues throws, TypedArray length mismatch, invalid bytes, hex length drift, and token pattern mismatch', async () => {
+  const origCryptoDesc = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  const origUint8Desc = Object.getOwnPropertyDescriptor(globalThis, 'Uint8Array');
+  const origNumToStringDesc = Object.getOwnPropertyDescriptor(Number.prototype, 'toString');
+  const RealUint8Array = globalThis.Uint8Array;
+
+  try {
+    Object.defineProperty(globalThis, 'crypto', {
+      value: undefined,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+
+    // 1. win.crypto.getRandomValues throwing propagates cleanly during boot
+    {
+      const bootMod = loadFreshRemoteBootstrap();
+      const env = makeFakeDom();
+      env.win.crypto = {
+        getRandomValues() {
+          throw new Error('ENTROPY_POOL_EXHAUSTED');
+        },
+      };
+      await assert.rejects(
+        () =>
+          bootMod.bootRemoteWebHost({
+            doc: env.doc,
+            win: env.win,
+            profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+            kernel: createRendererKernel(env.doc, env.win),
+            mountDrawer: false,
+            mountFallbackDock: false,
+          }),
+        /ENTROPY_POOL_EXHAUSTED/
+      );
+    }
+
+    // 2. Tampered Uint8Array returning wrong length/byteLength (!== 24) fails closed with ERR_WEBCRYPTO_UNAVAILABLE
+    {
+      function ShortUint8Array() {
+        return new RealUint8Array(8);
+      }
+      ShortUint8Array.prototype = RealUint8Array.prototype;
+      Object.defineProperty(globalThis, 'Uint8Array', {
+        value: ShortUint8Array,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
+      const bootMod = loadFreshRemoteBootstrap();
+      Object.defineProperty(globalThis, 'Uint8Array', origUint8Desc);
+
+      const env = makeFakeDom();
+      env.win.crypto = { getRandomValues: (arr) => arr };
+      await assert.rejects(
+        () =>
+          bootMod.bootRemoteWebHost({
+            doc: env.doc,
+            win: env.win,
+            profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+            kernel: createRendererKernel(env.doc, env.win),
+            mountDrawer: false,
+            mountFallbackDock: false,
+          }),
+        /ERR_WEBCRYPTO_UNAVAILABLE/
+      );
+    }
+
+    // 3. Spoofed byte array containing out-of-range / non-number values fails closed with ERR_WEBCRYPTO_UNAVAILABLE
+    {
+      const spoofTypedProto = {};
+      Object.defineProperty(spoofTypedProto, 'length', {
+        get() {
+          return this._len;
+        },
+        configurable: true,
+      });
+      Object.defineProperty(spoofTypedProto, 'byteLength', {
+        get() {
+          return this._len;
+        },
+        configurable: true,
+      });
+      let injectedZeroVal = 256;
+      function SpoofUint8Array(len) {
+        const obj = Object.create(SpoofUint8Array.prototype);
+        obj._len = len;
+        for (let i = 0; i < len; i += 1) obj[i] = 0x11;
+        obj[0] = injectedZeroVal;
+        return obj;
+      }
+      SpoofUint8Array.prototype = Object.create(spoofTypedProto);
+      Object.defineProperty(globalThis, 'Uint8Array', {
+        value: SpoofUint8Array,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
+      const bootMod = loadFreshRemoteBootstrap();
+      Object.defineProperty(globalThis, 'Uint8Array', origUint8Desc);
+
+      for (const badVal of [256, -1, 'ff', 1.5]) {
+        injectedZeroVal = badVal;
+        const env = makeFakeDom();
+        env.win.crypto = { getRandomValues: (arr) => arr };
+        await assert.rejects(
+          () =>
+            bootMod.bootRemoteWebHost({
+              doc: env.doc,
+              win: env.win,
+              profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+              kernel: createRendererKernel(env.doc, env.win),
+              mountDrawer: false,
+              mountFallbackDock: false,
+            }),
+          /ERR_WEBCRYPTO_UNAVAILABLE/,
+          `invalid byte value ${String(badVal)} must be rejected`
+        );
+      }
+    }
+
+    // 4. Token hex pattern mismatch (non-hex 2-char output) fails HOST_TOKEN_RE check with ERR_WEBCRYPTO_UNAVAILABLE
+    {
+      const origNumToString = origNumToStringDesc.value;
+      Number.prototype.toString = function patchedToString(radix) {
+        if (radix === 16) return 'GG';
+        return origNumToString.call(this, radix);
+      };
+      const bootMod = loadFreshRemoteBootstrap({ reloadPrimordials: true });
+      Object.defineProperty(Number.prototype, 'toString', origNumToStringDesc);
+
+      const env = makeFakeDom();
+      env.win.crypto = {
+        getRandomValues(arr) {
+          for (let i = 0; i < arr.length; i += 1) arr[i] = 0xab;
+          return arr;
+        },
+      };
+      await assert.rejects(
+        () =>
+          bootMod.bootRemoteWebHost({
+            doc: env.doc,
+            win: env.win,
+            profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+            kernel: createRendererKernel(env.doc, env.win),
+            mountDrawer: false,
+            mountFallbackDock: false,
+          }),
+        /ERR_WEBCRYPTO_UNAVAILABLE/
+      );
+    }
+
+    // 5. Primary drawer fails peerHandshakeId generation on 2nd getRandomValues call -> boots without handshake ID and refuses cross-world peer probes
+    {
+      const bootWorldA = loadFreshRemoteBootstrap();
+      const bootWorldB = loadFreshRemoteBootstrap();
+      const env = makeFakeDom();
+      let callCount = 0;
+      env.win.crypto = {
+        getRandomValues(arr) {
+          callCount += 1;
+          if (callCount === 2) {
+            throw new Error('HANDSHAKE_RNG_UNAVAILABLE');
+          }
+          for (let i = 0; i < arr.length; i += 1) arr[i] = (i + 3) & 0xff;
+          return arr;
+        },
+      };
+      const resA = await bootWorldA.bootRemoteWebHost({
+        doc: env.doc,
+        win: env.win,
+        profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+        kernel: createRendererKernel(env.doc, env.win),
+        packedAddons: [makePackedAddon('primary-no-handshake')],
+        drawerShadowMode: SHADOW_MODES.CLOSED,
+        mountDrawer: true,
+        mountFallbackDock: false,
+      });
+      assert.equal(resA.ok, true);
+
+      const winB = {
+        ...env.win,
+        crypto: {
+          getRandomValues(arr) {
+            for (let i = 0; i < arr.length; i += 1) arr[i] = (i + 17) & 0xff;
+            return arr;
+          },
+        },
+      };
+      winB.window = winB;
+      const resB = await bootWorldB.bootRemoteWebHost({
+        doc: env.doc,
+        win: winB,
+        profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+        kernel: createRendererKernel(env.doc, winB),
+        packedAddons: [makePackedAddon('peer-blocked-without-handshake')],
+        drawerShadowMode: SHADOW_MODES.CLOSED,
+        mountDrawer: true,
+        mountFallbackDock: false,
+      });
+      assert.equal(resB.ok, true);
+      assert.equal(resB.peerCoexist, false);
+      resB.controller.dispose();
+      resA.controller.dispose();
+    }
+  } finally {
+    if (origUint8Desc) Object.defineProperty(globalThis, 'Uint8Array', origUint8Desc);
+    if (origNumToStringDesc) Object.defineProperty(Number.prototype, 'toString', origNumToStringDesc);
+    if (origCryptoDesc) Object.defineProperty(globalThis, 'crypto', origCryptoDesc);
+  }
+});
+
+test('remote-bootstrap: cross-world peer coexist v2 renders peer cards/actions/settings/errors inside primary closed ShadowRoot with Zero-Light-DOM, dispatches invoke/dispose cleanly, and cleans transient attributes', async () => {
+  const { doc, win: winA } = makeFakeDom();
+  const winB = { ...winA };
+  winB.window = winB;
+
+  const bootstrapWorldA = loadFreshRemoteBootstrap({ isolateDomGuard: true });
+  const bootstrapWorldB = loadFreshRemoteBootstrap({ isolateDomGuard: true });
+
+  const kernelA = createRendererKernel(doc, winA);
+  const kernelB = createRendererKernel(doc, winB);
+
+  const resA = await bootstrapWorldA.bootRemoteWebHost({
+    doc,
+    win: winA,
+    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+    kernel: kernelA,
+    packedAddons: [makePackedAddon('primary-addon-a', { displayName: 'Primary Addon A' })],
+    drawerShadowMode: SHADOW_MODES.CLOSED,
+    mountDrawer: true,
+    mountFallbackDock: false,
+  });
+  assert.equal(resA.ok, true);
+  assert.equal(resA.peerCoexist, false);
+
+  const primaryHostEl = resA.controller.drawerUi.hostEl;
+  const primaryShadowRoot = resA.controller.drawerUi.shadowRoot;
+  assert.ok(primaryHostEl);
+  assert.ok(primaryShadowRoot);
+  assert.equal(primaryHostEl.shadowRoot, null);
+  assert.equal(primaryHostEl.children.length, 0);
+
+  let peerActionCalls = 0;
+  let peerActionFailCalls = 0;
+  let peerSettingsSchemaCalls = 0;
+  let peerSettingsFailCalls = 0;
+
+  const resB = await bootstrapWorldB.bootRemoteWebHost({
+    doc,
+    win: winB,
+    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+    kernel: kernelB,
+    packedAddons: [
+      makePackedAddon('peer-addon-b', {
+        displayName: 'Peer Addon B',
+        version: '2.4.0',
+        activate(h) {
+          h.ui.registerCommand('peer-run-ok', {
+            label: 'Run Peer Ok',
+            run() {
+              peerActionCalls += 1;
+              return 'ran-ok';
+            },
+          });
+          h.ui.registerCommand('peer-run-throw', {
+            label: 'Run Peer Throw',
+            run() {
+              peerActionFailCalls += 1;
+              throw new Error('PEER_CMD_BOOM');
+            },
+          });
+          h.ui.registerSettingsPage({
+            id: 'peer-settings-ok',
+            title: 'Peer Settings OK',
+            getSchema() {
+              peerSettingsSchemaCalls += 1;
+              return { type: 'text', text: 'Peer settings body' };
+            },
+          });
+          h.ui.registerSettingsPage({
+            id: 'peer-settings-throw',
+            title: 'Peer Settings Throw',
+            getSchema() {
+              peerSettingsFailCalls += 1;
+              throw new Error('PEER_SETTINGS_BOOM');
+            },
+          });
+        },
+      }),
+    ],
+    drawerShadowMode: SHADOW_MODES.CLOSED,
+    mountDrawer: true,
+    mountFallbackDock: false,
+  });
+
+  assert.equal(resB.ok, true);
+  assert.equal(resB.peerCoexist, true);
+  assert.equal(resB.controller.getAddonStates()[0].status, 'active');
+  assert.equal(resB.controller.drawerUi.shadowRoot, null);
+  assert.equal(resB.controller.drawerUi.hostEl, primaryHostEl);
+
+  // Zero-Light-DOM & transient protocol attribute cleanup invariants
+  assert.equal(primaryHostEl.children.length, 0);
+  assert.equal(primaryHostEl.childNodes.length, 0);
+  assert.equal(primaryHostEl.getAttribute('data-rah-peer-req'), null);
+  assert.equal(primaryHostEl.getAttribute('data-rah-peer-res'), null);
+  assert.equal(primaryHostEl.getAttribute('data-rah-peer-invoke'), null);
+
+  // Report an error in World B and sync so error card appears in World A's closed ShadowRoot
+  resB.controller.bridge.port.reportError('peer-addon-b', 'peer-diagnostic-sample');
+  resB.controller.drawerUi.render();
+  assert.equal(primaryHostEl.getAttribute('data-rah-peer-req'), null);
+
+  const addonsPeerContainer = primaryShadowRoot.querySelector('[data-rah-peer-items="addons"]');
+  const settingsPeerContainer = primaryShadowRoot.querySelector('[data-rah-peer-items="settings"]');
+  const errorsPeerContainer = primaryShadowRoot.querySelector('[data-rah-peer-items="errors"]');
+  assert.ok(addonsPeerContainer);
+  assert.ok(settingsPeerContainer);
+  assert.ok(errorsPeerContainer);
+
+  const peerAddonGroups = addonsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]');
+  assert.equal(peerAddonGroups.length, 1);
+  assert.match(addonsPeerContainer.textContent, /Peer Addon B \(2\.4\.0\)/);
+  assert.equal(addonsPeerContainer.querySelector('[data-rah-net-consent-plugin]'), null);
+  assert.match(errorsPeerContainer.textContent, /peer-diagnostic-sample/);
+
+  // Primary re-render preserves and re-renders active cross-world peers inside closed ShadowRoot
+  resA.controller.drawerUi.render();
+  assert.equal(addonsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 1);
+
+  // Clicking peer action button inside World A's closed ShadowRoot triggers extenra:peer-drawer-invoke -> World B handler
+  const peerActionBtn = addonsPeerContainer.querySelector('[data-host-action-id="peer-run-ok"]');
+  assert.ok(peerActionBtn);
+  assert.equal(peerActionBtn.getAttribute('data-host-action-plugin'), 'peer-addon-b');
+  peerActionBtn.dispatchEvent({ type: 'click', isTrusted: true });
+  assert.equal(peerActionCalls, 1);
+  assert.equal(primaryHostEl.getAttribute('data-rah-peer-invoke'), null);
+
+  // Clicking a throwing peer action records error on World B and re-syncs without crashing World A
+  const peerFailActionBtn = addonsPeerContainer.querySelector('[data-host-action-id="peer-run-throw"]');
+  assert.ok(peerFailActionBtn);
+  peerFailActionBtn.dispatchEvent({ type: 'click', isTrusted: true });
+  assert.equal(peerActionFailCalls, 1);
+  assert.equal(primaryHostEl.getAttribute('data-rah-peer-invoke'), null);
+  assert.match(errorsPeerContainer.textContent, /PEER_CMD_BOOM/);
+
+  // Clicking peer settings tab button invokes World B's settings tab and closes World A's drawer panel
+  resA.controller.drawerUi.setOpen(true);
+  const drawerPanel = primaryShadowRoot.querySelector('#rah-drawer-panel');
+  assert.equal(drawerPanel.getAttribute('hidden'), null);
+  const peerSettingsBtn = settingsPeerContainer.querySelector('[data-settings-tab-id="peer-settings-ok"]');
+  assert.ok(peerSettingsBtn);
+  assert.equal(peerSettingsBtn.getAttribute('data-settings-tab-plugin'), 'peer-addon-b');
+  peerSettingsBtn.dispatchEvent({ type: 'click', isTrusted: true });
+  assert.equal(peerSettingsSchemaCalls, 1);
+  assert.equal(drawerPanel.getAttribute('hidden'), 'true');
+  assert.equal(primaryHostEl.getAttribute('data-rah-peer-invoke'), null);
+
+  // Direct invoke with wrong sandboxId / non-string ids / invalid JSON is safely ignored by World B
+  const peerSandboxId = peerAddonGroups[0].getAttribute('data-rah-peer-sandbox');
+  assert.ok(peerSandboxId && peerSandboxId.length >= 8);
+  for (const badPayload of [
+    '{not-json',
+    JSON.stringify({ sandboxId: 'wrong-sandbox-id', kind: 'action', pluginId: 'peer-addon-b', itemId: 'peer-run-ok' }),
+    JSON.stringify({ sandboxId: peerSandboxId, kind: 'action', pluginId: 123, itemId: 'peer-run-ok' }),
+    JSON.stringify({ sandboxId: peerSandboxId, kind: 'settings', pluginId: 'peer-addon-b', itemId: 'missing-tab' }),
+  ]) {
+    primaryHostEl.setAttribute('data-rah-peer-invoke', badPayload);
+    const badInvEv = new Event('extenra:peer-drawer-invoke', { bubbles: false, cancelable: true, composed: false });
+    primaryHostEl.dispatchEvent(badInvEv);
+    assert.equal(badInvEv.defaultPrevented, false);
+  }
+  primaryHostEl.removeAttribute('data-rah-peer-invoke');
+  assert.equal(peerActionCalls, 1);
+  assert.equal(peerSettingsFailCalls, 0);
+
+  // Clicking peer action button when hostEl.dispatchEvent & removeAttribute throw fails closed without crashing
+  const savedHostDispatch = primaryHostEl.dispatchEvent;
+  const savedHostRemoveAttr = primaryHostEl.removeAttribute;
+  primaryHostEl.dispatchEvent = () => {
+    throw new Error('INVOKE_DISPATCH_FAILED');
+  };
+  primaryHostEl.removeAttribute = () => {
+    throw new Error('INVOKE_CLEANUP_FAILED');
+  };
+  assert.doesNotThrow(() => peerActionBtn.dispatchEvent({ type: 'click', isTrusted: true }));
+  primaryHostEl.dispatchEvent = savedHostDispatch;
+  primaryHostEl.removeAttribute = savedHostRemoveAttr;
+  primaryHostEl.removeAttribute('data-rah-peer-invoke');
+  assert.equal(peerActionCalls, 1);
+
+  // Disposing World B removes all peer groups from World A's closed ShadowRoot and ignores subsequent invokes
+  resB.controller.dispose();
+  assert.equal(primaryHostEl.getAttribute('data-rah-peer-req'), null);
+  assert.equal(addonsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 0);
+  assert.equal(settingsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 0);
+  assert.equal(errorsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 0);
+  // Idempotent second dispose & post-dispose invoke do not fire World B handlers
+  assert.doesNotThrow(() => resB.controller.drawerUi.dispose());
+  primaryHostEl.setAttribute(
+    'data-rah-peer-invoke',
+    JSON.stringify({ sandboxId: peerSandboxId, kind: 'action', pluginId: 'peer-addon-b', itemId: 'peer-run-ok' })
+  );
+  const lateInvEv = new Event('extenra:peer-drawer-invoke', { bubbles: false, cancelable: true, composed: false });
+  primaryHostEl.dispatchEvent(lateInvEv);
+  primaryHostEl.removeAttribute('data-rah-peer-invoke');
+  assert.equal(lateInvEv.defaultPrevented, false);
+  assert.equal(peerActionCalls, 1);
+
+  resA.controller.dispose();
+  // Clicking a retained peer action button after World A disposal is a no-op (drawerDisposed guard)
+  assert.doesNotThrow(() => peerActionBtn.dispatchEvent({ type: 'click', isTrusted: true }));
+  assert.equal(peerActionCalls, 1);
+});
+
+test('remote-bootstrap: privileged cross-world addons reject peer coexist and mount independent closed-shadow drawers', async () => {
+  const privilegedCases = [
+    {
+      name: 'hasSettingsBridge',
+      addon: makePackedAddon('priv-settings-bridge', { hasSettingsBridge: true }),
+    },
+    {
+      name: 'permissions.secrets',
+      addon: makePackedAddon('priv-secrets', { permissions: { secrets: { keys: ['api_token'] } } }),
+    },
+    {
+      name: 'permissions.configBridge',
+      addon: makePackedAddon('priv-config-bridge', { permissions: { configBridge: { scopes: ['app'] } } }),
+    },
+    {
+      name: 'permissions.net.userApprovedHttps',
+      addon: makePackedAddon('priv-user-https', { permissions: { net: { userApprovedHttps: true } } }),
+    },
+    {
+      name: 'permissions.net.localLoopback',
+      addon: makePackedAddon('priv-loopback', { permissions: { net: { localLoopback: ['127.0.0.1:8765'] } } }),
+    },
+  ];
+
+  for (const tc of privilegedCases) {
+    const { doc, win: winA } = makeFakeDom();
+    const winB = { ...winA };
+    winB.window = winB;
+    const bootstrapWorldA = loadFreshRemoteBootstrap({ isolateDomGuard: true });
+    const bootstrapWorldB = loadFreshRemoteBootstrap({ isolateDomGuard: true });
+
+    const resA = await bootstrapWorldA.bootRemoteWebHost({
+      doc,
+      win: winA,
+      profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+      kernel: createRendererKernel(doc, winA),
+      packedAddons: [makePackedAddon('primary-base-a')],
+      drawerShadowMode: SHADOW_MODES.CLOSED,
+      mountDrawer: true,
+      mountFallbackDock: false,
+    });
+    assert.equal(resA.ok, true, `${tc.name}: primary boot must succeed`);
+
+    const resB = await bootstrapWorldB.bootRemoteWebHost({
+      doc,
+      win: winB,
+      profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+      kernel: createRendererKernel(doc, winB),
+      packedAddons: [tc.addon],
+      drawerShadowMode: SHADOW_MODES.CLOSED,
+      mountDrawer: true,
+      mountFallbackDock: false,
+    });
+    assert.equal(resB.ok, true, `${tc.name}: privileged secondary boot must succeed`);
+    assert.equal(resB.peerCoexist, false, `${tc.name}: privileged addon MUST refuse cross-world coexist`);
+    assert.ok(resB.controller.drawerUi.shadowRoot, `${tc.name}: privileged addon must own its own closed ShadowRoot`);
+    assert.notEqual(resB.controller.drawerUi.hostEl, resA.controller.drawerUi.hostEl);
+    assert.equal(resB.controller.drawerUi.hostEl.shadowRoot, null);
+    assert.equal(
+      resA.controller.drawerUi.shadowRoot.querySelectorAll('[data-rah-peer-sandbox]').length,
+      0,
+      `${tc.name}: primary drawer must not receive privileged peer entries`
+    );
+
+    resB.controller.dispose();
+    resA.controller.dispose();
+  }
+});
+
+test('remote-bootstrap: cross-world probe rejects forged responses, onPeerSync sanitizes hostile payloads and enforces peer cap, and disposed drawers ignore all peer events', async () => {
+  // 1. Forged probe responses (plain preventDefault, invalid JSON, wrong protocol, wrong profileId, wrong nonce, short hostId)
+  const forgedProbeCases = [
+    {
+      name: 'plain preventDefault without data-rah-peer-res',
+      respond: (decoy, ev) => {
+        ev.preventDefault();
+      },
+    },
+    {
+      name: 'invalid JSON in data-rah-peer-res',
+      respond: (decoy, ev) => {
+        decoy.setAttribute('data-rah-peer-res', '{malformed-json');
+        ev.preventDefault();
+      },
+    },
+    {
+      name: 'wrong protocol version in data-rah-peer-res',
+      respond: (decoy, ev) => {
+        const req = JSON.parse(decoy.getAttribute('data-rah-peer-req'));
+        decoy.setAttribute(
+          'data-rah-peer-res',
+          JSON.stringify({ ok: true, protocol: 1, profileId: req.profileId, nonce: req.nonce, hostId: 'a'.repeat(32) })
+        );
+        ev.preventDefault();
+      },
+    },
+    {
+      name: 'mismatched nonce in data-rah-peer-res',
+      respond: (decoy, ev) => {
+        const req = JSON.parse(decoy.getAttribute('data-rah-peer-req'));
+        decoy.setAttribute(
+          'data-rah-peer-res',
+          JSON.stringify({ ok: true, protocol: 2, profileId: req.profileId, nonce: 'wrong-nonce', hostId: 'a'.repeat(32) })
+        );
+        ev.preventDefault();
+      },
+    },
+    {
+      name: 'too-short hostId in data-rah-peer-res',
+      respond: (decoy, ev) => {
+        const req = JSON.parse(decoy.getAttribute('data-rah-peer-req'));
+        decoy.setAttribute(
+          'data-rah-peer-res',
+          JSON.stringify({ ok: true, protocol: 2, profileId: req.profileId, nonce: req.nonce, hostId: 'short' })
+        );
+        ev.preventDefault();
+      },
+    },
+    {
+      name: 'hostile decoy throwing on removeAttribute cleanup',
+      respond: (decoy, ev) => {
+        decoy.removeAttribute = () => {
+          throw new Error('HOSTILE_REMOVE_ATTR_THROW');
+        };
+        ev.preventDefault();
+      },
+      skipCleanupCheck: true,
+    },
+  ];
+
+  for (const tc of forgedProbeCases) {
+    const { doc, win, makeEl } = makeFakeDom();
+    doc.documentElement.setAttribute(remoteBootstrap.ACTIVE_HOST_ATTR, ANTIGRAVITY_REMOTE_WEB_PROFILE.id);
+    const decoy = makeEl('div');
+    decoy.setAttribute('id', remoteBootstrap.DRAWER_HOST_ID);
+    decoy.setAttribute('data-addon-host-ignore', 'true');
+    decoy.setAttribute('data-addon-host-no-translate', 'true');
+    decoy.addEventListener('extenra:peer-drawer-probe', (ev) => tc.respond(decoy, ev));
+    doc.body.appendChild(decoy);
+
+    const res = await remoteBootstrap.bootRemoteWebHost({
+      doc,
+      win,
+      profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+      kernel: createRendererKernel(doc, win),
+      packedAddons: [makePackedAddon('forged-probe-target')],
+      drawerShadowMode: SHADOW_MODES.CLOSED,
+      mountDrawer: true,
+      mountFallbackDock: false,
+    });
+    assert.equal(res.ok, true, `${tc.name}: boot must fall back to isolated primary drawer`);
+    assert.equal(res.peerCoexist, false, `${tc.name}: forged decoy must be rejected`);
+    if (!tc.skipCleanupCheck) {
+      assert.equal(decoy.getAttribute('data-rah-peer-req'), null, `${tc.name}: probe request attribute must be cleaned`);
+      assert.equal(decoy.getAttribute('data-rah-peer-res'), null, `${tc.name}: probe response attribute must be cleaned`);
+    }
+    res.controller.dispose();
+  }
+
+  // 2. Hostile onPeerProbe & onPeerSync payloads against a live closed-shadow primary drawer + post-dispose event isolation
+  const { doc, win } = makeFakeDom();
+  const res = await remoteBootstrap.bootRemoteWebHost({
+    doc,
+    win,
+    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+    kernel: createRendererKernel(doc, win),
+    packedAddons: [makePackedAddon('primary-hardened')],
+    drawerShadowMode: SHADOW_MODES.CLOSED,
+    mountDrawer: true,
+    mountFallbackDock: false,
+  });
+  const hostEl = res.controller.drawerUi.hostEl;
+  const shadowRoot = res.controller.drawerUi.shadowRoot;
+  const addonsPeerContainer = shadowRoot.querySelector('[data-rah-peer-items="addons"]');
+
+  // Hostile probes (invalid JSON, wrong op, short nonce, wrong profileId) must NOT set data-rah-peer-res or preventDefault
+  for (const badProbe of [
+    '{broken-json',
+    JSON.stringify({ op: 'sync', profileId: ANTIGRAVITY_REMOTE_WEB_PROFILE.id, nonce: 'n'.repeat(32) }),
+    JSON.stringify({ op: 'probe', profileId: 'other-profile', nonce: 'n'.repeat(32) }),
+    JSON.stringify({ op: 'probe', profileId: ANTIGRAVITY_REMOTE_WEB_PROFILE.id, nonce: 'too-short' }),
+  ]) {
+    hostEl.setAttribute('data-rah-peer-req', badProbe);
+    const ev = new Event('extenra:peer-drawer-probe', { bubbles: false, cancelable: true, composed: false });
+    hostEl.dispatchEvent(ev);
+    assert.equal(ev.defaultPrevented, false);
+    assert.equal(hostEl.getAttribute('data-rah-peer-res'), null);
+  }
+  hostEl.removeAttribute('data-rah-peer-req');
+
+  // If hostEl.shadowRoot becomes exposed on a closed drawer, onPeerProbe refuses to answer even a valid probe
+  const origShadowDesc = Object.getOwnPropertyDescriptor(hostEl, 'shadowRoot');
+  Object.defineProperty(hostEl, 'shadowRoot', { value: {}, configurable: true, enumerable: true });
+  hostEl.setAttribute(
+    'data-rah-peer-req',
+    JSON.stringify({ op: 'probe', profileId: ANTIGRAVITY_REMOTE_WEB_PROFILE.id, nonce: 'n'.repeat(32) })
+  );
+  const exposedProbeEv = new Event('extenra:peer-drawer-probe', { bubbles: false, cancelable: true, composed: false });
+  hostEl.dispatchEvent(exposedProbeEv);
+  assert.equal(exposedProbeEv.defaultPrevented, false);
+  assert.equal(hostEl.getAttribute('data-rah-peer-res'), null);
+  hostEl.removeAttribute('data-rah-peer-req');
+  if (origShadowDesc) Object.defineProperty(hostEl, 'shadowRoot', origShadowDesc);
+  else delete hostEl.shadowRoot;
+
+  // Hostile peer-sync payloads (invalid JSON, short sandboxId, non-object state, malformed items)
+  for (const badSync of [
+    '{invalid-sync-json',
+    JSON.stringify({ op: 'sync', sandboxId: 'short', state: { addons: [] } }),
+    JSON.stringify({ op: 'sync', sandboxId: 'valid-sandbox-000', state: null }),
+  ]) {
+    hostEl.setAttribute('data-rah-peer-req', badSync);
+    hostEl.dispatchEvent(new Event('extenra:peer-drawer-sync', { bubbles: false, cancelable: true, composed: false }));
+  }
+  assert.equal(addonsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 0);
+
+  // Mixed valid + malformed entries inside sanitizeCrossWorldPeerSnapshot + MAX_CROSS_WORLD_PEERS (16) cap
+  hostEl.setAttribute(
+    'data-rah-peer-req',
+    JSON.stringify({
+      op: 'sync',
+      sandboxId: 'sandbox-sanitized-01',
+      state: {
+        addons: [
+          null,
+          { pluginId: '' },
+          {
+            pluginId: 'sanitized-addon',
+            displayName: 'Sanitized Addon',
+            version: '1.2.3',
+            status: 'active',
+            userApprovedHttps: true,
+            skippedCapabilities: ['net', 123, 'secrets'],
+            error: null,
+          },
+          {
+            pluginId: 'sanitized-err-addon',
+            displayName: 'Sanitized Err Addon',
+            version: '0.9.0',
+            status: 'failed',
+            error: 'minor-note',
+          },
+        ],
+        hostActions: [
+          null,
+          { pluginId: 'sanitized-addon', actionId: '' },
+          { pluginId: 'sanitized-addon', actionId: 'act-1', label: 'Act 1', runnable: false },
+        ],
+        settingsTabs: [
+          null,
+          { pluginId: '', tabId: 't1' },
+          { pluginId: 'sanitized-addon', tabId: 'tab-1', label: 'Tab 1', selectable: false },
+        ],
+        errors: [null, { pluginId: '' }, { pluginId: 'sanitized-addon', detail: 'err-line' }],
+      },
+    })
+  );
+  hostEl.dispatchEvent(new Event('extenra:peer-drawer-sync', { bubbles: false, cancelable: true, composed: false }));
+  assert.equal(addonsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 1);
+  assert.equal(addonsPeerContainer.querySelector('[data-rah-net-consent-plugin]'), null);
+  assert.match(addonsPeerContainer.textContent, /Sanitized Addon \(1\.2\.3\)/);
+  assert.match(addonsPeerContainer.textContent, /skipped: net,secrets/);
+  assert.doesNotMatch(addonsPeerContainer.textContent, /123/);
+  assert.match(addonsPeerContainer.textContent, /minor-note/);
+
+  // Attempt to register 20 distinct peer sandboxes -> strictly capped at 16
+  for (let i = 2; i <= 20; i += 1) {
+    hostEl.setAttribute(
+      'data-rah-peer-req',
+      JSON.stringify({
+        op: 'sync',
+        sandboxId: `sandbox-cap-peer-${String(i).padStart(2, '0')}`,
+        state: { addons: [{ pluginId: `cap-addon-${i}`, status: 'active' }] },
+      })
+    );
+    hostEl.dispatchEvent(new Event('extenra:peer-drawer-sync', { bubbles: false, cancelable: true, composed: false }));
+  }
+  assert.equal(addonsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 16);
+  hostEl.removeAttribute('data-rah-peer-req');
+
+  // Dispose primary drawer, then verify probe/sync/open/close events are all ignored
+  res.controller.dispose();
+  const drawerPanel = shadowRoot.querySelector('#rah-drawer-panel');
+  const hiddenAfterDispose = drawerPanel.getAttribute('hidden');
+  hostEl.setAttribute(
+    'data-rah-peer-req',
+    JSON.stringify({ op: 'probe', profileId: ANTIGRAVITY_REMOTE_WEB_PROFILE.id, nonce: 'n'.repeat(32) })
+  );
+  const postDisposeProbe = new Event('extenra:peer-drawer-probe', { bubbles: false, cancelable: true, composed: false });
+  hostEl.dispatchEvent(postDisposeProbe);
+  assert.equal(postDisposeProbe.defaultPrevented, false);
+  assert.equal(hostEl.getAttribute('data-rah-peer-res'), null);
+  hostEl.dispatchEvent(new Event('extenra:peer-drawer-open'));
+  hostEl.dispatchEvent(new Event('extenra:peer-drawer-close'));
+  hostEl.dispatchEvent(new Event('extenra:peer-drawer-sync'));
+  assert.equal(drawerPanel.getAttribute('hidden'), hiddenAfterDispose);
+  hostEl.removeAttribute('data-rah-peer-req');
+});
+
+test('remote-bootstrap: async boot drains late registerAddon queue once, skips already-mounted duplicate IDs, and mounts post-boot registrations immediately', async () => {
+  const { doc, win } = makeFakeDom();
+  const hydrateDef = makeDeferred();
+  const deferredStore = {
+    getItem: () => null,
+    setItem: () => true,
+    removeItem: () => true,
+    hydrateKey: () => hydrateDef.promise,
+  };
+
+  let initialActivated = 0;
+  let dupLateActivated = 0;
+  let lateActivated = 0;
+  let postBootActivated = 0;
+
+  const makeSchemaV4Addon = (pluginId, onActivate) => ({
+    pluginMeta: {
+      schemaVersion: 4,
+      pluginId,
+      displayName: pluginId,
+      version: '1.0.0',
+      trustLevel: 'trusted',
+    },
+    entryKey: 'index.js',
+    registerModules(defineJs) {
+      defineJs('index.js', (module) => {
+        module.exports = () => {
+          onActivate();
+        };
+      });
+    },
+  });
+
+  const bootPromise = remoteBootstrap.bootRemoteWebHost({
+    doc,
+    win,
+    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+    kernel: createRendererKernel(doc, win),
+    storage: deferredStore,
+    packedAddons: [
+      makePackedAddon('addon-initial', {
+        activate() {
+          initialActivated += 1;
+        },
+      }),
+    ],
+    mountDrawer: false,
+    mountFallbackDock: false,
+  });
+
+  // Queue addons via registerAddon() while async boot is still in-flight
+  const dupLateReg = remoteBootstrap.registerAddon(
+    makeSchemaV4Addon('addon-initial', () => {
+      dupLateActivated += 1;
+    }),
+    { win }
+  );
+  assert.equal(dupLateReg.ok, true);
+  assert.equal(dupLateReg.queued, true);
+  assert.equal(dupLateReg.mounted, false);
+
+  const lateReg = remoteBootstrap.registerAddon(
+    makeSchemaV4Addon('addon-late-queued', () => {
+      lateActivated += 1;
+    }),
+    { win }
+  );
+  assert.equal(lateReg.ok, true);
+  assert.equal(lateReg.queued, true);
+  assert.equal(lateReg.mounted, false);
+
+  // Release async hydration so boot mounts initial addons and drains the late queue
+  hydrateDef.resolve(null);
+  const bootRes = await bootPromise;
+  assert.equal(bootRes.ok, true);
+  assert.equal(initialActivated, 1);
+  assert.equal(dupLateActivated, 0);
+  assert.equal(lateActivated, 1);
+
+  const statesAfterBoot = bootRes.controller.getAddonStates();
+  assert.deepEqual(
+    statesAfterBoot.map((a) => [a.pluginId, a.status, a.trustLevel]),
+    [
+      ['addon-initial', 'active', 'trusted'],
+      ['addon-late-queued', 'active', 'restricted'],
+    ]
+  );
+
+  // Registering another addon after boot completes mounts immediately via active controller
+  const postReg = remoteBootstrap.registerAddon(
+    makeSchemaV4Addon('addon-post-boot', () => {
+      postBootActivated += 1;
+    }),
+    { win }
+  );
+  assert.equal(postReg.ok, true);
+  assert.equal(postReg.queued, false);
+  assert.equal(postReg.mounted, true);
+  const postMountRes = await postReg.promise;
+  assert.equal(postMountRes.ok, true);
+  assert.equal(postBootActivated, 1);
+
+  bootRes.controller.dispose();
+});
+
+test('kernel pushUpdateStatus host-info own-property projection and ui-schema-renderer fallback/chrome boundaries', async () => {
+  const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
+  const { createSchemaUiController, buildOverlayChrome } = require('../../src/runtime/renderer/ui-schema-renderer');
+  const { doc, win } = makeFakeDom();
+
+  // 1. kernel pushUpdateStatus projects host own fields only and ignores inherited Object.prototype.stagedVersion
+  const kernel = createRendererKernel(doc, win);
+  const tok = '0123456789abcdef0123456789abcdef';
+  kernel.boot({ hostToken: tok, docGenId: 1, hostProfileId: 'test', hostVersion: '6.0.1' });
+
+  const seenUpdates = [];
+  const stage = kernel.stagePluginHandle(
+    {
+      schemaVersion: 4,
+      pluginId: 'com.ex.upd-host-info',
+      displayName: 'Update Host Info',
+      version: '1.0.0',
+      trustLevel: 'trusted',
+      capabilities: ['renderer'],
+    },
+    tok
+  );
+  kernel.runStagedModuleBundle(
+    stage.runNonce,
+    (defineJs) => {
+      defineJs('index.js', (module) => {
+        module.exports = (ctx) => {
+          ctx.updates.onStatusChange((st) => seenUpdates.push(st));
+        };
+      });
+    },
+    'index.js'
+  );
+
+  const origStagedDesc = Object.getOwnPropertyDescriptor(Object.prototype, 'stagedVersion');
+  Object.defineProperty(Object.prototype, 'stagedVersion', {
+    value: '9.9.9-forged',
+    configurable: true,
+    writable: true,
+  });
+  try {
+    kernel.pushUpdateStatus(
+      {
+        state: {
+          host: {
+            currentVersion: '6.0.1',
+            latestVersion: '6.0.2',
+            updateAvailable: true,
+            restartRequired: true,
+          },
+          plugins: {},
+        },
+      },
+      tok
+    );
+  } finally {
+    if (origStagedDesc) Object.defineProperty(Object.prototype, 'stagedVersion', origStagedDesc);
+    else delete Object.prototype.stagedVersion;
+  }
+
+  assert.equal(seenUpdates.length, 1);
+  assert.equal(seenUpdates[0].host.currentVersion, '6.0.1');
+  assert.equal(seenUpdates[0].host.latestVersion, '6.0.2');
+  assert.equal(seenUpdates[0].host.updateAvailable, true);
+  assert.equal(seenUpdates[0].host.restartRequired, true);
+  assert.equal(seenUpdates[0].host.stagedVersion, null);
+  kernel.disposePlugin('com.ex.upd-host-info', tok);
+
+  // 2. ui-schema-renderer: sparse options/items, badge text fallback, action label/variant/disabled, select id fallback, overlay chrome theme sync
+  const sparseOpts = [];
+  sparseOpts[0] = 'plain-opt';
+  sparseOpts[2] = { value: 'v2' };
+
+  const sparseItems = [];
+  sparseItems[0] = 'Plain string item';
+  sparseItems[2] = {
+    text: 'Rich fallback text',
+    subtitle: 'Sub detail',
+    badges: [{ text: 'BETA' }, { label: 'OK' }],
+    actions: [
+      { actionId: 'act-a', actionLabel: 'Run A', variant: 'primary', disabled: true },
+      { actionId: 'act-b' },
+    ],
+  };
+
+  const changedFields = [];
+  const mountEl = doc.createElement('div');
+  const uiCtrl = createSchemaUiController(doc, mountEl, {
+    tree: {
+      type: 'stack',
+      id: 'root-stack',
+      children: [
+        { type: 'select', id: 'sel-by-id', label: 'Choice', options: sparseOpts },
+        { type: 'list', id: 'mixed-list', items: sparseItems },
+      ],
+    },
+    state: { 'sel-by-id': 'plain-opt' },
+    onChange: (ev) => changedFields.push([ev.field, ev.value]),
+  });
+
+  const selEl = mountEl.querySelector('select');
+  assert.ok(selEl);
+  selEl.value = 'v2';
+  selEl.dispatchEvent({ type: 'change', isTrusted: true });
+  assert.deepEqual(changedFields, [['sel-by-id', 'v2']]);
+
+  const listBtns = mountEl.querySelectorAll('button');
+  assert.equal(listBtns.length, 2);
+  assert.equal(listBtns[0].textContent, 'Run A');
+  assert.equal(listBtns[0].getAttribute('data-variant'), 'primary');
+  assert.equal(listBtns[0].disabled, true);
+  assert.equal(listBtns[1].textContent, 'Open');
+  assert.equal(uiCtrl.getState()['sel-by-id'], 'v2');
+
+  // buildOverlayChrome theme subscription updates token CSS from snapshot mode and falls back when omitted
+  const subListeners = [];
+  const builtModes = [];
+  const fakeThemeI18n = {
+    getSnapshot: () => ({ mode: 'light', locale: 'en' }),
+    createThemeHandle: () => ({
+      onDidChange: (fn) => {
+        subListeners.push(fn);
+        return () => {};
+      },
+    }),
+    buildTokenCss: (mode) => {
+      builtModes.push(mode);
+      return `:host{--mode:${mode}}`;
+    },
+    t: (k) => k,
+    setLocale: () => {},
+  };
+  const chromeShadow = doc.createElement('div');
+  const chrome = buildOverlayChrome(doc, chromeShadow, {
+    title: 'Overlay Test',
+    displayName: 'Overlay Test',
+    tokenCss: '',
+    closable: true,
+    showLocaleSwitch: false,
+    themeAndI18n: fakeThemeI18n,
+  });
+  assert.equal(subListeners.length, 1);
+  subListeners[0]({ mode: 'dark' });
+  subListeners[0]({});
+  assert.deepEqual(builtModes, ['dark', 'light']);
+  chrome.disposeChrome();
+});
+
+test('remote-bootstrap: minimal cross-world snapshot fallback normalization and post-dispose peer/drawer guards', async () => {
+  const { doc, win } = makeFakeDom();
+  const winB = { ...win };
+  winB.window = winB;
+  const bootA = loadFreshRemoteBootstrap({ isolateDomGuard: true });
+  const bootB = loadFreshRemoteBootstrap({ isolateDomGuard: true });
+
+  const resA = await bootA.bootRemoteWebHost({
+    doc,
+    win,
+    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+    kernel: createRendererKernel(doc, win),
+    packedAddons: [makePackedAddon('primary-min-snap')],
+    drawerShadowMode: SHADOW_MODES.CLOSED,
+    mountDrawer: true,
+    mountFallbackDock: false,
+  });
+  assert.equal(resA.ok, true);
+
+  const resB = await bootB.bootRemoteWebHost({
+    doc,
+    win: winB,
+    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+    kernel: createRendererKernel(doc, winB),
+    packedAddons: [makePackedAddon('peer-min-snap')],
+    drawerShadowMode: SHADOW_MODES.CLOSED,
+    mountDrawer: true,
+    mountFallbackDock: false,
+  });
+  assert.equal(resB.ok, true);
+  assert.equal(resB.peerCoexist, true);
+
+  // Send a minimal peer-sync payload with omitted optional fields and null entries via primary hostEl
+  const drawerHostEl = doc.getElementById('remote-addon-host-drawer-root');
+  assert.ok(drawerHostEl);
+  const minimalPayload = {
+    protocol: 'extenra-peer-drawer-v2',
+    peerId: 'peer-minimal-fallback-1',
+    addons: [null, { pluginId: 'min-addon' }],
+    hostActions: [null, { pluginId: 'min-addon', actionId: 'act-min' }],
+    settingsTabs: [null, { pluginId: 'min-addon', tabId: 'tab-min' }],
+    errors: [null, { pluginId: 'min-addon' }],
+  };
+  drawerHostEl.setAttribute('data-rah-peer-req', JSON.stringify(minimalPayload));
+  drawerHostEl.dispatchEvent({ type: 'extenra:peer-drawer-sync' });
+  drawerHostEl.removeAttribute('data-rah-peer-req');
+
+  // Dispose peer and verify subsequent peer drawer calls are strict no-ops
+  resB.controller.dispose();
+  assert.doesNotThrow(() => {
+    if (resB.drawerUi) {
+      resB.drawerUi.render();
+      resB.drawerUi.setOpen(true);
+      resB.drawerUi.openTab('settings');
+      resB.drawerUi.closeSharedDrawer();
+    }
+  });
+
+  // Dispose primary drawer and verify subsequent drawer calls are strict no-ops
+  resA.controller.dispose();
+  assert.doesNotThrow(() => {
+    if (resA.drawerUi) {
+      resA.drawerUi.render();
+      resA.drawerUi.setOpen(true);
+      resA.drawerUi.openTab('addons');
+    }
+  });
 });

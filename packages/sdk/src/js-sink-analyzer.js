@@ -6040,12 +6040,12 @@ function evalDirectNonComputedMember(memberNode, state) {
     const key = prop.type === 'PrivateIdentifier' ? `#${prop.name}` : prop.name;
     const base = state && state.thisRec ? state.thisRec : null;
     const hit = lookupDirectObjProp(base, key, state);
-    return base && base.exportOriginPaths.size > 0 ? propagateExportOriginPath(base, hit, key, state) : hit;
+    return base && base.exportOriginPaths.size > 0 ? propagateExportOriginPath(base, hit, key) : hit;
   }
   if (obj.type === 'Identifier' && prop.type === 'Identifier') {
     const base = resolveDeferredRec(getBindingRec(state, obj.name), state);
     const hit = lookupDirectObjProp(base, prop.name, state);
-    return base && base.exportOriginPaths.size > 0 ? propagateExportOriginPath(base, hit, prop.name, state) : hit;
+    return base && base.exportOriginPaths.size > 0 ? propagateExportOriginPath(base, hit, prop.name) : hit;
   }
   return undefined;
 }
@@ -6119,7 +6119,7 @@ function evalMemberAccessRec(memberNode, state, depth = 0) {
   if (idxs.length > 0) {
     mergeComputedIndexIntoRec(memberNode.object, idxs, state, depth, out);
     if (hasOrigin) {
-      for (const idx of idxs) mergeRecInto(out, propagateExportOriginPath(baseRec, null, idx, state), 0);
+      for (const idx of idxs) mergeRecInto(out, propagateExportOriginPath(baseRec, null, idx), 0);
     }
   }
   const propCands = extractMemberPropertyCandidates(memberNode, state);
@@ -6137,9 +6137,9 @@ function evalMemberAccessRec(memberNode, state, depth = 0) {
     }
     if (hasOrigin) {
       if (propCands.length === 0 && idxs.length === 0) {
-        mergeRecInto(out, propagateExportOriginPath(baseRec, null, null, state), 0);
+        mergeRecInto(out, propagateExportOriginPath(baseRec, null, null), 0);
       } else {
-        for (const p of propCands) mergeRecInto(out, propagateExportOriginPath(baseRec, null, p, state), 0);
+        for (const p of propCands) mergeRecInto(out, propagateExportOriginPath(baseRec, null, p), 0);
       }
     }
   }
@@ -6220,7 +6220,7 @@ function evalDecoderStringTag(tag, argRecs, state = null) {
   const decoder = Object.hasOwn(DECODER_TAG_HANDLERS, tag) ? DECODER_TAG_HANDLERS[tag] : null;
   if (!decoder) return [];
   const inputs = recToCoercibleStrings(argRecs[0]);
-  return dedupeStrings(inputs.map(decoder).filter((v) => v !== null));
+  return dedupeStrings(inputs.map((s) => decoder(s)).filter((v) => v !== null));
 }
 
 function evalReflectApplyStringCall(argRecs, depth, state = null) {
@@ -8449,7 +8449,7 @@ function buildSpecialDestructRec(keys, rhsRec, state = null) {
     const propRec = rhsRec.objProps.get(k);
     if (propRec) mergeRecInto(out, propRec, 0);
     if (rhsRec.exportOriginPaths.size > 0) {
-      mergeRecInto(out, propagateExportOriginPath(rhsRec, null, k, state), 0);
+      mergeRecInto(out, propagateExportOriginPath(rhsRec, null, k), 0);
     }
   }
   return out;
@@ -8468,7 +8468,7 @@ function applyArrayPatternFromRec(lhs, safeRec, state, emitFn, depth) {
       applyPatternFromRec(el.argument, restRec, state, emitFn, depth + 1);
     } else {
       const rawItem = i < safeRec.arrItems.length ? cloneRec(safeRec.arrItems[i]) : createEmptyRec();
-      const itemRec = hasOrigin ? propagateExportOriginPath(safeRec, rawItem, i, state) : rawItem;
+      const itemRec = hasOrigin ? propagateExportOriginPath(safeRec, rawItem, i) : rawItem;
       if (isDomList) itemRec.flags.add(OBJ_FLAG.DOM_EL);
       applyPatternFromRec(el, itemRec, state, emitFn, depth + 1);
     }
