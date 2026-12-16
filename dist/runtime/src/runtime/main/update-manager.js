@@ -275,6 +275,63 @@ function isPendingHostRestartSatisfied(staged, currentHostVersion, currentBuildS
 }
 
 /**
+ * Reconciles a cached plugin update entry against the currently installed manifest version.
+ * Never allows a cached version equal to or older than `installedVersion` to advertise `updateAvailable: true`.
+ *
+ * @param {Record<string, unknown> | null | undefined} cachedPlugin
+ * @param {string | null | undefined} installedVersion
+ * @returns {{ record: Record<string, unknown> | null, changed: boolean }}
+ */
+function reconcilePluginUpdateRecord(cachedPlugin, installedVersion) {
+  if (!cachedPlugin || typeof cachedPlugin !== 'object' || Array.isArray(cachedPlugin)) {
+    return { record: null, changed: false };
+  }
+  const curVer = typeof installedVersion === 'string' ? installedVersion.trim() : '';
+  if (!curVer) {
+    return { record: cachedPlugin, changed: false };
+  }
+  const latestVer = typeof cachedPlugin.latestVersion === 'string' ? cachedPlugin.latestVersion.trim() : '';
+  const cmp = latestVer ? compareSemver(latestVer, curVer) : null;
+  if (typeof cmp === 'number' && cmp > 0) {
+    if (cachedPlugin.currentVersion !== curVer) {
+      return { record: { ...cachedPlugin, currentVersion: curVer }, changed: true };
+    }
+    return { record: cachedPlugin, changed: false };
+  }
+  if (typeof cmp === 'number' && cmp < 0) {
+    return {
+      record: {
+        ...cachedPlugin,
+        currentVersion: curVer,
+        latestVersion: curVer,
+        updateAvailable: false,
+        releaseTag: null,
+        releaseUrl: null,
+        publishedAt: null,
+      },
+      changed: true,
+    };
+  }
+  const resolvedLatest = typeof cmp === 'number' ? latestVer : latestVer || curVer;
+  if (
+    cachedPlugin.updateAvailable === true ||
+    cachedPlugin.currentVersion !== curVer ||
+    cachedPlugin.latestVersion !== resolvedLatest
+  ) {
+    return {
+      record: {
+        ...cachedPlugin,
+        currentVersion: curVer,
+        latestVersion: resolvedLatest,
+        updateAvailable: false,
+      },
+      changed: true,
+    };
+  }
+  return { record: cachedPlugin, changed: false };
+}
+
+/**
  * Creates the host & addon update manager coordinating GitHub release polling, checksum verification, and safe apply.
  *
  * @param {Record<string, unknown>} [options]
@@ -437,7 +494,39 @@ function createUpdateManager({
     return changed;
   }
 
+  function reconcileStalePluginStates(manifestsById, { persist = true } = {}) {
+    if (!manifestsById || typeof manifestsById.get !== 'function') return false;
+    let changed = false;
+    for (const pluginId of Object.keys(stateCache.plugins)) {
+      const manifest = manifestsById.get(pluginId);
+      const installedVersion = manifest && typeof manifest.version === 'string' ? manifest.version : '';
+      if (!installedVersion) continue;
+      const existing = getOwnPlainRecord(stateCache.plugins, pluginId);
+      const res = reconcilePluginUpdateRecord(existing, installedVersion);
+      if (res.changed && res.record) {
+        stateCache.plugins[pluginId] = res.record;
+        changed = true;
+      }
+    }
+    if (changed && persist) {
+      persistUpdateState();
+    }
+    return changed;
+  }
+
+  function syncPluginCacheForVersion(pluginId, version) {
+    const existing = getOwnPlainRecord(stateCache.plugins, pluginId);
+    if (!existing || typeof version !== 'string' || !version.trim()) return false;
+    const res = reconcilePluginUpdateRecord(existing, version);
+    if (!res.changed || !res.record) return false;
+    stateCache.plugins[pluginId] = res.record;
+    return true;
+  }
+
   reconcileStaleHostState();
+  if (Object.keys(stateCache.plugins).length > 0 && (addonsDir || typeof loadRawManifests === 'function')) {
+    reconcileStalePluginStates(readAllRegisteredManifests());
+  }
 
   function getTrustedSources() {
     if (inMemoryPolicy && !effectiveTrustedSourcesPath) {
@@ -637,7 +726,7 @@ function createUpdateManager({
   function recordPluginSource(pluginId, installResult = {}) {
     const preErr = validatePluginSourcesPreconditions(pluginId, installResult);
     if (preErr) return preErr;
-    return withExclusiveFileLockSync(
+    const out = withExclusiveFileLockSync(
       `${path.resolve(effectivePluginSourcesPath)}.lock`,
       () => {
         const loaded = getPluginSources();
@@ -649,12 +738,16 @@ function createUpdateManager({
       },
       { onLockError: mapPluginSourcesLockError }
     );
+    if (out && out.ok && syncPluginCacheForVersion(pluginId, out.entry && out.entry.version)) {
+      persistUpdateState();
+    }
+    return out;
   }
 
   async function recordPluginSourceAsync(pluginId, installResult = {}) {
     const preErr = validatePluginSourcesPreconditions(pluginId, installResult);
     if (preErr) return preErr;
-    return withExclusiveFileLockAsync(
+    const out = await withExclusiveFileLockAsync(
       `${path.resolve(effectivePluginSourcesPath)}.lock`,
       async () => {
         const loaded = await getPluginSourcesAsync();
@@ -666,6 +759,10 @@ function createUpdateManager({
       },
       { onLockError: mapPluginSourcesLockError }
     );
+    if (out && out.ok && syncPluginCacheForVersion(pluginId, out.entry && out.entry.version)) {
+      await persistUpdateStateAsync();
+    }
+    return out;
   }
 
   function resolveEffectivePluginSource(pluginId, manifest = null, pluginSourcesMap = null) {
@@ -1231,14 +1328,18 @@ function createUpdateManager({
   }
 
   function formatPluginSelfUpdateStatus(pluginId, manifest, effectiveSource, pendingTrustApproval) {
-    const cachedPlugin = getOwnPlainRecord(stateCache.plugins, pluginId);
+    const rawCachedPlugin = getOwnPlainRecord(stateCache.plugins, pluginId);
+    const installedVersion = manifest && typeof manifest.version === 'string' ? manifest.version : null;
+    const cachedPlugin = rawCachedPlugin
+      ? reconcilePluginUpdateRecord(rawCachedPlugin, installedVersion).record
+      : null;
     const hostSummary = buildHostSummary();
     return {
       ok: true,
       supported: true,
       pluginId,
-      currentVersion: (manifest && manifest.version) || (cachedPlugin && cachedPlugin.currentVersion) || null,
-      latestVersion: (cachedPlugin && cachedPlugin.latestVersion) || (manifest && manifest.version) || null,
+      currentVersion: installedVersion || (cachedPlugin && cachedPlugin.currentVersion) || null,
+      latestVersion: (cachedPlugin && cachedPlugin.latestVersion) || installedVersion || null,
       updateAvailable: Boolean(cachedPlugin && cachedPlugin.updateAvailable),
       releaseTag: (cachedPlugin && cachedPlugin.releaseTag) || null,
       releaseUrl: (cachedPlugin && cachedPlugin.releaseUrl) || null,
@@ -1490,5 +1591,6 @@ module.exports = {
   DEFAULT_UPDATE_STATE_FILENAME,
   DEFAULT_PLUGIN_CHECK_COOLDOWN_MS,
   isPendingHostRestartSatisfied,
+  reconcilePluginUpdateRecord,
   createUpdateManager,
 };

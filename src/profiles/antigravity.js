@@ -33,7 +33,7 @@ const PATCH_MARKER = 'ADDON_HOST_LOADER_V2';
 const PRIOR_HOST_MARKERS = Object.freeze(['ADDON_HOST_LOADER_V1']);
 const LOADER_ENV_VAR = 'AGY_ADDON_HOST_LOADER_PATH';
 const ISOLATED_WORLD_ID = 998;
-const WINDOW_ORIGIN = 'https://127.0.0.1';
+const WINDOW_ORIGIN = 'http://127.0.0.1';
 
 const MAIN_ANCHOR_TARGET = "electron_1.app.on('web-contents-created', (_event, contents) => {";
 // Pre-L339 synchronous initMain(electron_1.app) entry:
@@ -145,6 +145,7 @@ function resolveAntigravityConfigScopes(paths = {}) {
       ancestorSymlinkDepth: 2,
       postWriteRpc: Object.freeze({
         modules: Object.freeze(['languageServer.js', 'authBootstrap.js']),
+        baseUrlFns: Object.freeze(['getLsBaseUrl', 'getActiveLsBaseUrl']),
         portFns: Object.freeze(['getLsPort', 'getActiveLsPort']),
         csrfFns: Object.freeze(['getLsCsrfToken', 'getActiveLsCsrfToken']),
         csrfHeader: 'x-codeium-csrf-token',

@@ -1207,6 +1207,8 @@ function mergeRecInto(target, source, depth = 0, seen = null, srcToTarget = null
   });
 }
 
+let scopeBindingMutationSeq = 0;
+
 function mergeRecIntoMap(map, name, rec) {
   if (!name || isRecEmpty(rec)) return false;
   let existing = map.get(name);
@@ -1214,7 +1216,9 @@ function mergeRecIntoMap(map, name, rec) {
     existing = createEmptyRec();
     map.set(name, existing);
   }
-  return mergeRecInto(existing, rec, 0);
+  const changed = mergeRecInto(existing, rec, 0);
+  if (changed) scopeBindingMutationSeq += 1;
+  return changed;
 }
 
 function isSetSubset(sub, sup) {
@@ -1281,10 +1285,44 @@ function isRecChildrenSubset(sub, sup, depth, seen, budget, strict = false) {
   return isRecSubset(sub.arrOverflow, sup.arrOverflow, depth + 1, seen, budget, strict);
 }
 
+function isRecScalarsSubset(sub, sup) {
+  return (
+    isSetSubset(sub.constVals, sup.constVals) &&
+    isSetSubset(sub.prefixVals, sup.prefixVals) &&
+    isSetSubset(sub.coercedVals, sup.coercedVals) &&
+    isSetSubset(sub.numVals, sup.numVals) &&
+    isSetSubset(sub.flags, sup.flags) &&
+    isSetSubset(sub.specialTags, sup.specialTags) &&
+    isSetSubset(sub.protoRefs, sup.protoRefs) &&
+    isSetSubset(sub.deferredIds, sup.deferredIds) &&
+    isSetSubset(sub.settlerIds, sup.settlerIds) &&
+    isSetSubset(sub.cjsExportMods, sup.cjsExportMods) &&
+    isSetSubset(sub.cjsModuleMods, sup.cjsModuleMods) &&
+    isSetSubset(sub.exportOriginPaths, sup.exportOriginPaths) &&
+    isRegexListSubset(sub.regexVals, sup.regexVals) &&
+    sub.fnNodes.every((fn) => sup.fnNodes.includes(fn)) &&
+    sub.classNodes.every((cn) => sup.classNodes.includes(cn))
+  );
+}
+
+function isFlatLeafRec(rec) {
+  return (
+    rec.objProps.size === 0 &&
+    rec.arrItems.length === 0 &&
+    !rec.objOverflow &&
+    !rec.arrOverflow &&
+    rec.boundCalls.length === 0 &&
+    rec.boundFnNodes.length === 0
+  );
+}
+
 function isRecSubset(sub, sup, depth = 0, seen = null, budget = null, strict = false) {
   if (!sub || sub === sup) return true;
   if (depth > MAX_REC_STRUCT_DEPTH) return !strict;
   if (!sup) return isRecEmpty(sub);
+  if (depth === 0 && !seen && isFlatLeafRec(sub)) {
+    return isRecScalarsSubset(sub, sup);
+  }
   const visited = seen || new Set();
   const pairKey = `${sub._id}:${sup._id}`;
   if (visited.has(pairKey)) return true;
@@ -1292,26 +1330,8 @@ function isRecSubset(sub, sup, depth = 0, seen = null, budget = null, strict = f
   if (tracker.count >= MAX_GRAPH_NODES) return !strict;
   visited.add(pairKey);
   tracker.count += 1;
-  if (
-    !isSetSubset(sub.constVals, sup.constVals) ||
-    !isSetSubset(sub.prefixVals, sup.prefixVals) ||
-    !isSetSubset(sub.coercedVals, sup.coercedVals) ||
-    !isSetSubset(sub.numVals, sup.numVals) ||
-    !isSetSubset(sub.flags, sup.flags) ||
-    !isSetSubset(sub.specialTags, sup.specialTags) ||
-    !isSetSubset(sub.protoRefs, sup.protoRefs) ||
-    !isSetSubset(sub.deferredIds, sup.deferredIds) ||
-    !isSetSubset(sub.settlerIds, sup.settlerIds) ||
-    !isSetSubset(sub.cjsExportMods, sup.cjsExportMods) ||
-    !isSetSubset(sub.cjsModuleMods, sup.cjsModuleMods) ||
-    !isSetSubset(sub.exportOriginPaths, sup.exportOriginPaths)
-  ) {
-    return false;
-  }
+  if (!isRecScalarsSubset(sub, sup)) return false;
   if (!isBoundCallListSubset(sub.boundCalls, sup.boundCalls, depth, visited, tracker, strict)) return false;
-  if (!isRegexListSubset(sub.regexVals, sup.regexVals)) return false;
-  if (!sub.fnNodes.every((fn) => sup.fnNodes.includes(fn))) return false;
-  if (!sub.classNodes.every((cn) => sup.classNodes.includes(cn))) return false;
   if (!isBoundFnListSubset(sub.boundFnNodes, sup.boundFnNodes, depth, visited, tracker, strict)) return false;
   if (depth >= MAX_REC_STRUCT_DEPTH) return !strict;
   return isRecChildrenSubset(sub, sup, depth, visited, tracker, strict);
@@ -1427,9 +1447,10 @@ function seedSharedGlobalBindings(bindings, sharedGlobalRec) {
   }
 }
 
-function createScannerState(bundleCtx = null) {
+let cachedDefaultBuiltinBindings = null;
+
+function buildBuiltinBindingsMap(sharedGlobalRec) {
   const bindings = new Map();
-  const sharedGlobalRec = bundleCtx && bundleCtx.sharedGlobalRec ? bundleCtx.sharedGlobalRec : null;
   seedSharedGlobalBindings(bindings, sharedGlobalRec);
   for (const dc of DOCUMENT_CTOR_NAMES) seedBuiltinBinding(bindings, dc, { flag: OBJ_FLAG.DOCUMENT_CTOR });
   for (const dec of GLOBAL_DECODER_NAMES) seedBuiltinBinding(bindings, dec, { tag: `${TAG_PREFIX.GLOBAL}${dec}` });
@@ -1442,6 +1463,25 @@ function createScannerState(bundleCtx = null) {
   seedBuiltinBinding(bindings, 'Function', { flag: OBJ_FLAG.FUNCTION, tag: `${TAG_PREFIX.GLOBAL}Function` });
   seedBuiltinBinding(bindings, 'Worker', { tag: `${TAG_PREFIX.GLOBAL}Worker` });
   seedBuiltinBinding(bindings, 'SharedWorker', { tag: `${TAG_PREFIX.GLOBAL}SharedWorker` });
+  return bindings;
+}
+
+function getBuiltinBindingsTemplate(bundleCtx = null) {
+  const sharedGlobalRec = bundleCtx && bundleCtx.sharedGlobalRec ? bundleCtx.sharedGlobalRec : null;
+  if (!sharedGlobalRec) {
+    if (!cachedDefaultBuiltinBindings) {
+      cachedDefaultBuiltinBindings = buildBuiltinBindingsMap(null);
+    }
+    return cachedDefaultBuiltinBindings;
+  }
+  if (!bundleCtx._builtinBindings) {
+    bundleCtx._builtinBindings = buildBuiltinBindingsMap(sharedGlobalRec);
+  }
+  return bundleCtx._builtinBindings;
+}
+
+function createScannerState(bundleCtx = null) {
+  const bindings = new Map(getBuiltinBindingsTemplate(bundleCtx));
   return {
     bindings,
     parent: null,
@@ -1566,14 +1606,44 @@ function createLexicalCalleeEvalState(fnNode, callerState, recvThisRec = null, c
     return child;
   }
 
-  // Build static-link base state from builtin globals + static lexical ancestors of calleeScopeInfo.
-  const baseState = createScannerState(bCtx);
-  baseState.activeFnCalls = callerState && callerState.activeFnCalls ? callerState.activeFnCalls : new Set();
-  baseState.deferredChannels = callerState && callerState.deferredChannels ? callerState.deferredChannels : baseState.deferredChannels;
-  for (const anc of collectAncestorChainOldestFirst(calleeScopeInfo)) {
-    for (const [bName, bRec] of anc.bindings.entries()) applyBindingRec(bName, bRec, baseState, true);
-    for (const [pName, pRec] of anc.paramArgs.entries()) applyBindingRec(pName, pRec, baseState, true);
+  // Build or reuse read-only static-link base bindings from builtin globals + static lexical ancestors of calleeScopeInfo.
+  const parentScope = calleeScopeInfo.parent || null;
+  let baseBindings;
+  if (!parentScope) {
+    baseBindings = getBuiltinBindingsTemplate(bCtx);
+  } else if (
+    parentScope._cachedStaticBase &&
+    parentScope._cachedStaticBase.seq === scopeBindingMutationSeq &&
+    parentScope._cachedStaticBase.bCtx === bCtx
+  ) {
+    baseBindings = parentScope._cachedStaticBase.bindings;
+  } else {
+    const builtState = createScannerState(bCtx);
+    for (const anc of collectAncestorChainOldestFirst(calleeScopeInfo)) {
+      for (const [bName, bRec] of anc.bindings.entries()) applyBindingRec(bName, bRec, builtState, true);
+      for (const [pName, pRec] of anc.paramArgs.entries()) applyBindingRec(pName, pRec, builtState, true);
+    }
+    baseBindings = builtState.bindings;
+    parentScope._cachedStaticBase = { seq: scopeBindingMutationSeq, bCtx, bindings: baseBindings };
   }
+  const baseState = {
+    bindings: baseBindings,
+    parent: null,
+    activeFnCalls: callerState && callerState.activeFnCalls ? callerState.activeFnCalls : new Set(),
+    foldOverflow: false,
+    callRetCache: new WeakMap(),
+    deferredChannels:
+      callerState && callerState.deferredChannels
+        ? callerState.deferredChannels
+        : bCtx && bCtx.deferredChannels
+          ? bCtx.deferredChannels
+          : new Map(),
+    bundleCtx: bCtx || null,
+    evalScopeInfo: null,
+    thisRec: null,
+    moduleThisRec: null,
+    moduleKey: null,
+  };
 
   // Filter dynamic caller frames to ONLY genuine lexical ancestors of calleeScopeInfo (static link).
   const callerChain = [];
