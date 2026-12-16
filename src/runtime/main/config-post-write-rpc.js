@@ -32,6 +32,17 @@ function isNonEmptyStringArray(arr) {
   return Array.isArray(arr) && arr.length > 0 && arr.every((s) => typeof s === 'string' && s.length > 0);
 }
 
+function deriveBaseUrlGettersFromPortFns(portFns) {
+  const out = [];
+  for (const name of portFns) {
+    if (typeof name === 'string' && name.length > 4 && name.endsWith('Port')) {
+      const derived = `${name.slice(0, -4)}BaseUrl`;
+      if (!out.includes(derived)) out.push(derived);
+    }
+  }
+  return out;
+}
+
 function normalizeRpcProtocol(raw) {
   if (raw === undefined) return 'https:';
   if (raw === 'http:' || raw === 'https:') return raw;
@@ -104,13 +115,19 @@ function validatePostWriteRpcSpec(spec) {
   if (hasBaseUrlFns && !isNonEmptyStringArray(baseUrlFns)) return null;
   if (hasPortFns && !isNonEmptyStringArray(portFns)) return null;
   if (!hasBaseUrlFns && !hasPortFns) return null;
+  let resolvedBaseUrlGetters = [];
+  if (hasBaseUrlFns) {
+    resolvedBaseUrlGetters = baseUrlFns;
+  } else if (spec.protocol === undefined && hasPortFns) {
+    resolvedBaseUrlGetters = deriveBaseUrlGettersFromPortFns(portFns);
+  }
   return {
     protocol,
     hostname,
     rpcPath,
     csrfHeader,
     moduleSiblingNames: modules,
-    baseUrlGetters: hasBaseUrlFns ? baseUrlFns : [],
+    baseUrlGetters: resolvedBaseUrlGetters,
     portGetters: hasPortFns ? portFns : [],
     csrfGetters: csrfFns,
     body: spec.body && typeof spec.body === 'object' && !Array.isArray(spec.body) ? spec.body : {},

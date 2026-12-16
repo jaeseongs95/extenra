@@ -1685,39 +1685,105 @@ function createLexicalCalleeEvalState(fnNode, callerState, recvThisRec = null, c
   return childState;
 }
 
-function restoreStateBindings(state, snap) {
-  if (!state || !snap) return;
-  state.bindings = new Map(snap);
+const UNSET_BINDING = Symbol('UNSET_BINDING');
+
+function recordBranchUndo(state, name) {
+  const stack = state && state._branchUndoStack;
+  if (!stack || stack.length === 0) return;
+  const top = stack[stack.length - 1];
+  if (!top.has(name)) {
+    top.set(name, state.bindings.has(name) ? state.bindings.get(name) : UNSET_BINDING);
+  }
+}
+
+function restoreBranchUndo(state, undoMap) {
+  if (!state || !state.bindings || !undoMap || undoMap.size === 0) return;
+  for (const [k, prev] of undoMap.entries()) {
+    recordBranchUndo(state, k);
+    if (prev === UNSET_BINDING) state.bindings.delete(k);
+    else state.bindings.set(k, prev);
+  }
   state.callRetCache = new WeakMap();
 }
 
-function joinStateBindings(state, otherSnap) {
-  if (!state || !state.bindings || !otherSnap) return;
-  for (const [k, v] of otherSnap.entries()) {
-    if (state.bindings.get(k) !== v) {
-      applyBindingRec(k, v, state, true);
+function runBranchingBindings(state, runConsequent, runAlternate) {
+  const hasBindings = Boolean(state && state.bindings);
+  if (hasBindings && !state._branchUndoStack) state._branchUndoStack = [];
+  const consUndo = hasBindings ? new Map() : null;
+  if (consUndo) state._branchUndoStack.push(consUndo);
+  try {
+    runConsequent();
+  } finally {
+    if (consUndo) state._branchUndoStack.pop();
+  }
+  if (typeof runAlternate === 'function') {
+    const consWrites = consUndo && consUndo.size > 0 ? new Map() : null;
+    if (consWrites) {
+      for (const k of consUndo.keys()) {
+        consWrites.set(k, state.bindings.has(k) ? state.bindings.get(k) : UNSET_BINDING);
+      }
+      restoreBranchUndo(state, consUndo);
+    }
+    const altUndo = hasBindings ? new Map() : null;
+    if (altUndo) state._branchUndoStack.push(altUndo);
+    try {
+      runAlternate();
+    } finally {
+      if (altUndo) state._branchUndoStack.pop();
+    }
+    if (consWrites) {
+      for (const [k, consVal] of consWrites.entries()) {
+        if (consVal !== UNSET_BINDING) applyBindingRec(k, consVal, state, true);
+      }
+    }
+    if (altUndo && altUndo.size > 0) {
+      for (const [k, preVal] of altUndo.entries()) {
+        if ((!consWrites || !consWrites.has(k)) && preVal !== UNSET_BINDING) {
+          applyBindingRec(k, preVal, state, true);
+        }
+      }
+    }
+    return;
+  }
+  if (consUndo && consUndo.size > 0) {
+    for (const [k, preVal] of consUndo.entries()) {
+      if (preVal !== UNSET_BINDING) applyBindingRec(k, preVal, state, true);
     }
   }
 }
 
 function applyBindingRec(name, rec, state, preserveExisting = false) {
   if (!name || !state || !state.bindings) return;
-  state.callRetCache = new WeakMap();
   if (preserveExisting) {
     if (isRecEmpty(rec)) return;
     const prev = state.bindings.get(name);
     if (!prev) {
+      recordBranchUndo(state, name);
       state.bindings.set(name, rec);
+      state.callRetCache = new WeakMap();
       return;
     }
     if (prev === rec || isRecSubset(rec, prev, 0)) return;
+    recordBranchUndo(state, name);
     const merged = cloneRec(prev);
     mergeRecInto(merged, rec, 0);
     state.bindings.set(name, merged);
+    state.callRetCache = new WeakMap();
     return;
   }
-  if (isRecEmpty(rec)) state.bindings.delete(name);
-  else state.bindings.set(name, rec);
+  if (isRecEmpty(rec)) {
+    if (state.bindings.has(name)) {
+      recordBranchUndo(state, name);
+      state.bindings.delete(name);
+      state.callRetCache = new WeakMap();
+    }
+  } else {
+    if (state.bindings.get(name) !== rec) {
+      recordBranchUndo(state, name);
+      state.bindings.set(name, rec);
+      state.callRetCache = new WeakMap();
+    }
+  }
 }
 
 function dedupeStrings(arr, limit = MAX_CONST_CANDIDATES) {
@@ -2217,15 +2283,17 @@ function runWithTransientMemoSlot(slotName, node, state, maxDepth, depth, cloneV
   }
   const created = !state._tmpEvalMemo;
   if (created) {
-    state._tmpEvalMemo = {
-      [MEMO_SLOT.STR]: new WeakMap(),
-      [MEMO_SLOT.ARR]: new WeakMap(),
-      [MEMO_SLOT.RHS]: new WeakMap(),
-      [MEMO_SLOT.FLAGS]: new WeakMap(),
-    };
+    state._tmpEvalMemo = Object.create(null);
   }
   try {
-    const memo = depth <= maxDepth ? state._tmpEvalMemo[slotName] : null;
+    let memo = null;
+    if (depth <= maxDepth) {
+      memo = state._tmpEvalMemo[slotName];
+      if (!memo) {
+        memo = new WeakMap();
+        state._tmpEvalMemo[slotName] = memo;
+      }
+    }
     if (memo && memo.has(node)) {
       const hit = memo.get(node);
       if (hit.overflow) markFoldOverflow(state);
@@ -2287,11 +2355,20 @@ const PROTO_FLAG_TAG_RULES = [
 ];
 
 function collectProtoMemberTag(prop, objFlags, isLitStrProto, isLitArrProto, isMetaReceiver, out) {
-  if ((objFlags.has(OBJ_FLAG.STRING_PROTO) || isLitStrProto) && STR_PROTO_METHODS.has(prop)) out.push(`${TAG_PREFIX.STR_PROTO}${prop}`);
-  if ((objFlags.has(OBJ_FLAG.ARRAY_PROTO) || isLitArrProto) && ARR_PROTO_METHODS.has(prop)) out.push(`${TAG_PREFIX.ARR_PROTO}${prop}`);
-  if ((objFlags.has(OBJ_FLAG.FUNCTION_PROTO) || isMetaReceiver) && META_CALL_NAMES.has(prop)) out.push(`${TAG_PREFIX.META}${prop}`);
-  for (const [flag, methods, prefix] of PROTO_FLAG_TAG_RULES) {
-    if (objFlags.has(flag) && methods.has(prop)) out.push(`${prefix}${prop}`);
+  const hasFlags = objFlags.size > 0;
+  if ((isLitStrProto || (hasFlags && objFlags.has(OBJ_FLAG.STRING_PROTO))) && STR_PROTO_METHODS.has(prop)) {
+    out.push(`${TAG_PREFIX.STR_PROTO}${prop}`);
+  }
+  if ((isLitArrProto || (hasFlags && objFlags.has(OBJ_FLAG.ARRAY_PROTO))) && ARR_PROTO_METHODS.has(prop)) {
+    out.push(`${TAG_PREFIX.ARR_PROTO}${prop}`);
+  }
+  if ((isMetaReceiver || (hasFlags && objFlags.has(OBJ_FLAG.FUNCTION_PROTO))) && META_CALL_NAMES.has(prop)) {
+    out.push(`${TAG_PREFIX.META}${prop}`);
+  }
+  if (hasFlags) {
+    for (const [flag, methods, prefix] of PROTO_FLAG_TAG_RULES) {
+      if (objFlags.has(flag) && methods.has(prop)) out.push(`${prefix}${prop}`);
+    }
   }
 }
 
@@ -2314,13 +2391,16 @@ function isGlobalTaggedProp(prop) {
 }
 
 function collectMemberTagForProp(prop, objFlags, isLitStrProto, isLitArrProto, isMetaReceiver, out) {
-  for (const [flag, methods, prefix] of FLAG_MEMBER_TAG_RULES) {
-    if (objFlags.has(flag) && methods.has(prop)) out.push(`${prefix}${prop}`);
+  const hasFlags = objFlags.size > 0;
+  if (hasFlags) {
+    for (const [flag, methods, prefix] of FLAG_MEMBER_TAG_RULES) {
+      if (objFlags.has(flag) && methods.has(prop)) out.push(`${prefix}${prop}`);
+    }
   }
   if (DOM_CALL_METHODS.has(prop)) out.push(`${TAG_PREFIX.DOM}${prop}`);
   if (TIMER_CALL_NAMES.has(prop)) out.push(`${TAG_PREFIX.TIMER}${prop}`);
-  if (objFlags.has(OBJ_FLAG.GLOBAL) && isGlobalTaggedProp(prop)) out.push(`${TAG_PREFIX.GLOBAL}${prop}`);
-  if (objFlags.has(OBJ_FLAG.SYMBOL) && Object.hasOwn(WELL_KNOWN_SYMBOL_KEY_MAP, prop)) {
+  if (hasFlags && objFlags.has(OBJ_FLAG.GLOBAL) && isGlobalTaggedProp(prop)) out.push(`${TAG_PREFIX.GLOBAL}${prop}`);
+  if (hasFlags && objFlags.has(OBJ_FLAG.SYMBOL) && Object.hasOwn(WELL_KNOWN_SYMBOL_KEY_MAP, prop)) {
     out.push(`${TAG_PREFIX.WELL_KNOWN_SYM}${WELL_KNOWN_SYMBOL_KEY_MAP[prop]}`);
   }
   collectProtoMemberTag(prop, objFlags, isLitStrProto, isLitArrProto, isMetaReceiver, out);
@@ -9837,7 +9917,8 @@ function declareLocalInFrame(frame, name, state, { clearNow = false } = {}) {
   if (!frame || typeof name !== 'string' || !name) return;
   snapshotNameInFrame(frame, name, state);
   frame.locals.add(name);
-  if (clearNow) {
+  if (clearNow && state.bindings.has(name)) {
+    recordBranchUndo(state, name);
     state.bindings.delete(name);
     state.callRetCache = new WeakMap();
   }
@@ -9845,11 +9926,21 @@ function declareLocalInFrame(frame, name, state, { clearNow = false } = {}) {
 
 function restoreScopeFrame(frame, state) {
   if (!frame) return;
+  let mutated = false;
   for (const [name, snap] of frame.saved.entries()) {
-    if (snap.had) state.bindings.set(name, snap.rec);
-    else state.bindings.delete(name);
+    if (snap.had) {
+      if (state.bindings.get(name) !== snap.rec) {
+        recordBranchUndo(state, name);
+        state.bindings.set(name, snap.rec);
+        mutated = true;
+      }
+    } else if (state.bindings.has(name)) {
+      recordBranchUndo(state, name);
+      state.bindings.delete(name);
+      mutated = true;
+    }
   }
-  if (frame.saved.size > 0) state.callRetCache = new WeakMap();
+  if (mutated) state.callRetCache = new WeakMap();
 }
 
 function isVarBoundaryKind(kind) {
@@ -11772,17 +11863,12 @@ class AstScopeSummaryBuilder {
     }
     if (node.type === 'IfStatement' || node.type === 'ConditionalExpression') {
       this.collectPass(node.test, activeScope, passState, passStack, loopStack);
-      const preSnap = passState && passState.bindings ? new Map(passState.bindings) : null;
       this.branchDepth += 1;
-      this.collectPass(node.consequent, activeScope, passState, passStack, loopStack);
-      if (node.alternate) {
-        const consSnap = passState && passState.bindings ? new Map(passState.bindings) : null;
-        restoreStateBindings(passState, preSnap);
-        this.collectPass(node.alternate, activeScope, passState, passStack, loopStack);
-        joinStateBindings(passState, consSnap);
-      } else {
-        joinStateBindings(passState, preSnap);
-      }
+      runBranchingBindings(
+        passState,
+        () => this.collectPass(node.consequent, activeScope, passState, passStack, loopStack),
+        node.alternate ? () => this.collectPass(node.alternate, activeScope, passState, passStack, loopStack) : null
+      );
       this.branchDepth -= 1;
       return;
     }
@@ -12472,17 +12558,12 @@ class AstSinkAnalyzer {
     }
     if (node.type === 'IfStatement' || node.type === 'ConditionalExpression') {
       this.visit(node.test, node, 'test');
-      const preSnap = this.state && this.state.bindings ? new Map(this.state.bindings) : null;
       this.branchDepth += 1;
-      this.visit(node.consequent, node, 'consequent');
-      if (node.alternate) {
-        const consSnap = this.state && this.state.bindings ? new Map(this.state.bindings) : null;
-        restoreStateBindings(this.state, preSnap);
-        this.visit(node.alternate, node, 'alternate');
-        joinStateBindings(this.state, consSnap);
-      } else {
-        joinStateBindings(this.state, preSnap);
-      }
+      runBranchingBindings(
+        this.state,
+        () => this.visit(node.consequent, node, 'consequent'),
+        node.alternate ? () => this.visit(node.alternate, node, 'alternate') : null
+      );
       this.branchDepth -= 1;
       return;
     }
@@ -12661,12 +12742,7 @@ function isMissingModuleError(err) {
 
 function loadDefaultAcorn(injectedAcorn) {
   if (injectedAcorn && typeof injectedAcorn.parse === 'function') return injectedAcorn;
-  try {
-    return require('../dist/acorn.cjs');
-  } catch (distErr) {
-    if (!isMissingModuleError(distErr)) throw distErr;
-    return require('acorn');
-  }
+  return require('../dist/acorn.cjs');
 }
 
 function loadNodeVmOptional() {
@@ -13033,6 +13109,8 @@ function runBundleFixedPoint({
 }) {
   let bundleUnconverged = false;
   let outerUnconverged = false;
+  let bundleExportSeq = 0;
+  const sccConvergedExportSeq = new Map();
   const unconvergedMods = new Set();
   const unconvergedExportKeys = new Map();
   for (let outerRound = 0; outerRound < MAX_BUNDLE_FP_ROUNDS; outerRound += 1) {
@@ -13052,12 +13130,22 @@ function runBundleFixedPoint({
       if (outerBuilder.roundMutated) {
         bundleCtx.roundMutated = true;
         outerUnconverged = true;
+        bundleExportSeq += 1;
       }
       mergeUnconvergedExportKeys(unconvergedExportKeys, bundleCtx.roundMutatedExportKeys);
       if (bundleCtx.astNodeBudget.exceeded) return { budgetExceeded: true, unconverged: true };
     }
     for (const scc of sccs) {
+      if (
+        outerRound > 0 &&
+        !outerUnconverged &&
+        sccConvergedExportSeq.has(scc) &&
+        sccConvergedExportSeq.get(scc) === bundleExportSeq
+      ) {
+        continue;
+      }
       const maxInner = Math.min(scc.length + 2, MAX_BUNDLE_FP_ROUNDS);
+      let sccEndedMutated = false;
       for (let innerRound = 0; innerRound < maxInner; innerRound += 1) {
         let sccMutated = false;
         const roundIdx = outerRound + innerRound;
@@ -13075,7 +13163,11 @@ function runBundleFixedPoint({
           const passState = createModulePassState(modKey, bundleCtx, roundIdx);
           b.collectPass(b.ast, b.programScope, passState, [], []);
           if (bundleCtx.astNodeBudget.exceeded) return { budgetExceeded: true, unconverged: true };
-          const modMutated = b.roundMutated || bundleCtx.roundMutated;
+          const exportMutated = Boolean(bundleCtx.roundMutated);
+          if (exportMutated) {
+            bundleExportSeq += 1;
+          }
+          const modMutated = b.roundMutated || exportMutated;
           if (modMutated) {
             sccMutated = true;
             unconvergedMods.add(modKey);
@@ -13086,7 +13178,13 @@ function runBundleFixedPoint({
           }
           bundleCtx.roundMutated = prevFlag || sccMutated;
         }
+        sccEndedMutated = sccMutated;
         if (!sccMutated) break;
+      }
+      if (!sccEndedMutated) {
+        sccConvergedExportSeq.set(scc, bundleExportSeq);
+      } else {
+        sccConvergedExportSeq.delete(scc);
       }
     }
     if (!bundleCtx.roundMutated) {

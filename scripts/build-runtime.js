@@ -246,6 +246,64 @@ function buildDistRuntime(targetDistDir, sourceGenDir) {
   const kernelBundleSrc = buildRendererKernelBundleSource();
   writeFileLf(path.join(targetDistDir, 'renderer', 'kernel-bundle.cjs'), kernelBundleSrc);
 
+  // 6b. Emit zero-dependency in-app Remote Web builder (`dist/runtime/tools/build-remote-cli.cjs`)
+  // so in-app host self-updates always execute the exact matching builder version without stale _npx CLI caches.
+  const remoteKernelBundleSrc = buildRendererKernelBundleSource({ includeHostSettingsUi: false });
+  writeFileLf(path.join(targetDistDir, 'renderer', 'remote-kernel-bundle.cjs'), remoteKernelBundleSrc);
+  writeFileLf(
+    path.join(targetDistDir, 'packages', 'sdk', 'dist', 'acorn.cjs'),
+    fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'dist', 'acorn.cjs'), 'utf8')
+  );
+  writeFileLf(
+    path.join(targetDistDir, 'packages', 'sdk', 'src', 'js-sink-analyzer.js'),
+    fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'src', 'js-sink-analyzer.js'), 'utf8')
+  );
+  for (const relFile of [
+    'src/adapters/remote-web/addon-collector.js',
+    'src/adapters/remote-web/dom-guard.js',
+    'src/adapters/remote-web/extension-manifest.js',
+    'src/adapters/remote-web/origin-guard.js',
+    'src/adapters/remote-web/remote-bootstrap.js',
+    'src/adapters/remote-web/remote-host-bridge.js',
+    'src/adapters/remote-web/remote-host-transport.js',
+    'src/adapters/remote-web/trusted-types-guard.js',
+    'src/profiles/antigravity.js',
+    'src/profiles/antigravity-remote-web.js',
+    'src/runtime/renderer/primordials.js',
+    'src/runtime/renderer/promise-safe.js',
+    'scripts/build-remote.js',
+  ]) {
+    writeFileLf(
+      path.join(targetDistDir, ...relFile.split('/')),
+      fs.readFileSync(path.join(REPO_ROOT, ...relFile.split('/')), 'utf8')
+    );
+  }
+  const runtimeBuildFacadeSrc = [
+    "'use strict';",
+    "const fs = require('node:fs');",
+    "const path = require('node:path');",
+    `const PUBLIC_HYGIENE_FORBIDDEN_RE = ${PUBLIC_HYGIENE_FORBIDDEN_RE.toString()};`,
+    "function scanPublicHygiene(text, label = '<input>') {",
+    '  const violations = [];',
+    "  const lines = String(text || '').split(/\\r?\\n/);",
+    '  for (let i = 0; i < lines.length; i += 1) {',
+    '    const m = PUBLIC_HYGIENE_FORBIDDEN_RE.exec(lines[i]);',
+    '    if (m) violations.push({ label, line: i + 1, match: m[0] });',
+    '  }',
+    '  return violations;',
+    '}',
+    'function buildRendererKernelBundleSource() {',
+    "  return fs.readFileSync(path.join(__dirname, '..', 'renderer', 'remote-kernel-bundle.cjs'), 'utf8');",
+    '}',
+    'module.exports = { PUBLIC_HYGIENE_FORBIDDEN_RE, scanPublicHygiene, buildRendererKernelBundleSource };',
+    '',
+  ].join('\n');
+  writeFileLf(path.join(targetDistDir, 'scripts', 'build-runtime.js'), runtimeBuildFacadeSrc);
+  writeFileLf(
+    path.join(targetDistDir, 'tools', 'build-remote-cli.cjs'),
+    `'use strict';\nconst { main } = require('../scripts/build-remote.js');\nmain();\n`
+  );
+
   // 7. Emit canonical main entry facade (`dist/runtime/main/init-main.js`)
   writeFileLf(
     path.join(targetDistDir, 'main', 'init-main.js'),
@@ -477,7 +535,8 @@ function verifyZeroDepTree(rootDir) {
         checkedCount++;
         const rel = path.relative(rootDir, full).replace(/\\/g, '/');
         const preloadStrict = rel === 'preload/preload-bridge.cjs';
-        const isSelfContainedBundle = rel === 'renderer/kernel-bundle.cjs';
+        const isSelfContainedBundle =
+          rel === 'renderer/kernel-bundle.cjs' || rel === 'renderer/remote-kernel-bundle.cjs';
         const viols = scanAstZeroDepFile(full, { preloadStrict, rootDir, isSelfContainedBundle });
         if (viols.length > 0) {
           errors.push({ file: rel, violations: viols });
