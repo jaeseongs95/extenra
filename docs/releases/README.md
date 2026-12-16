@@ -6,6 +6,7 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v6.0.3](RELEASE_NOTES_v6.0.3.md) | 2026-12-16 | In-app host self-update compatibility: automatic `*Port`→`*BaseUrl` loopback HTTP/HTTPS detection for legacy loader shims and self-contained zero-dependency Remote Web builder (`dist/runtime/tools/build-remote-cli.cjs`) immune to stale `_npx` CLI caches |
 | [v6.0.2](RELEASE_NOTES_v6.0.2.md) | 2026-12-16 | Dynamic HTTP/HTTPS loopback `baseUrlFns` support for host post-write ConnectRPC (Antigravity `v2.41.1+` HTTP Language Server compatibility), aligned `WINDOW_ORIGIN`, SemVer-verified stale plugin update cache reconciliation, and faster, reliable in-app Remote Web bundle rebuilds |
 | [v6.0.1](RELEASE_NOTES_v6.0.1.md) | 2026-12-16 | Security, concurrency, and static-analysis hardening patch for the `6.0.x` line: deeper cross-module static verification and convergence, hardened shared-world renderer and Remote Web isolation, non-blocking async Main runtime & atomic persistence parity, and synchronized `v6.0.1` Hub SRI and release assets |
 | [v6.0.0](RELEASE_NOTES_v6.0.0.md) | 2026-12-15 | Clean-break major release (`AddonManifest.v4` only): multi-file modular CJS renderer bundles, cross-module `@extenra/sdk` static graph analysis and `--from-esm`, non-blocking async Main runtime I/O, single-boundary platform profiles, and `5.x` EOL transition |

@@ -559,16 +559,54 @@ function extractCliMetaResolution(meta) {
   return { candidateCli: null, cliMetaError: null };
 }
 
+const DEFAULT_BUNDLED_BUILD_REMOTE_CLI = path.resolve(__dirname, '../../../tools/build-remote-cli.cjs');
+
+function resolveSafeCliFileSync(rawPath) {
+  if (!isSafeShellQuotedPath(rawPath) || isUnsafePlatformPath(rawPath.trim())) return null;
+  const resolved = path.resolve(rawPath.trim());
+  try {
+    if (!hasUnsafeAncestorDirectory(resolved)) {
+      const cliStat = lstatSafeNoFollow(resolved);
+      if (cliStat && !cliStat.isSymbolicLink() && cliStat.isFile()) return resolved;
+    }
+  } catch (_err) {
+    return null;
+  }
+  return null;
+}
+
+async function resolveSafeCliFileAsync(rawPath) {
+  if (!isSafeShellQuotedPath(rawPath) || isUnsafePlatformPath(rawPath.trim())) return null;
+  const resolved = path.resolve(rawPath.trim());
+  try {
+    if (!(await hasUnsafeAncestorDirectoryAsync(resolved))) {
+      const cliStat = await lstatSafeNoFollowAsync(resolved);
+      if (cliStat && !cliStat.isSymbolicLink() && cliStat.isFile()) return resolved;
+    }
+  } catch (_err) {
+    return null;
+  }
+  return null;
+}
+
 function resolveCliSubcommand({
   subcommandFlag = '--build-remote',
   remoteDistDir = null,
   cliCommandName = DEFAULT_CLI_COMMAND_NAME,
   cliEntryPath = null,
   hostCliMetaPath = null,
+  bundledBuildRemoteCliPath = DEFAULT_BUNDLED_BUILD_REMOTE_CLI,
   pathEnv = undefined,
   pathExtEnv = undefined,
 } = {}) {
   const { safeCmd, argsSuffix } = parseCliSubcommandInputs(subcommandFlag, remoteDistDir, cliCommandName);
+  const bundledCli =
+    subcommandFlag === '--build-remote' && !cliEntryPath && pathEnv === undefined
+      ? resolveSafeCliFileSync(bundledBuildRemoteCliPath)
+      : null;
+  if (bundledCli) {
+    return finalizeCliSubcommandResult(safeCmd, argsSuffix, null, bundledCli, null);
+  }
   const pathRes = findCliCommandResolutionOnPath(safeCmd, { pathEnv, pathExtEnv });
   if (pathRes && (pathRes.directlyExecutable || pathRes.jsEntryPath)) {
     return {
@@ -579,19 +617,8 @@ function resolveCliSubcommand({
       cliMetaError: null,
     };
   }
-  let candidateCli = null;
+  let candidateCli = resolveSafeCliFileSync(cliEntryPath);
   let cliMetaError = null;
-  if (isSafeShellQuotedPath(cliEntryPath) && !isUnsafePlatformPath(cliEntryPath.trim())) {
-    const resolvedExplicit = path.resolve(cliEntryPath.trim());
-    try {
-      if (!hasUnsafeAncestorDirectory(resolvedExplicit)) {
-        const cliStat = lstatSafeNoFollow(resolvedExplicit);
-        if (cliStat && !cliStat.isSymbolicLink() && cliStat.isFile()) candidateCli = resolvedExplicit;
-      }
-    } catch (_err) {
-      candidateCli = null;
-    }
-  }
   if (!candidateCli && hostCliMetaPath) {
     const metaRes = extractCliMetaResolution(readHostCliMetaFile(hostCliMetaPath));
     candidateCli = metaRes.candidateCli;
@@ -606,10 +633,18 @@ async function resolveCliSubcommandAsync({
   cliCommandName = DEFAULT_CLI_COMMAND_NAME,
   cliEntryPath = null,
   hostCliMetaPath = null,
+  bundledBuildRemoteCliPath = DEFAULT_BUNDLED_BUILD_REMOTE_CLI,
   pathEnv = undefined,
   pathExtEnv = undefined,
 } = {}) {
   const { safeCmd, argsSuffix } = parseCliSubcommandInputs(subcommandFlag, remoteDistDir, cliCommandName);
+  const bundledCli =
+    subcommandFlag === '--build-remote' && !cliEntryPath && pathEnv === undefined
+      ? await resolveSafeCliFileAsync(bundledBuildRemoteCliPath)
+      : null;
+  if (bundledCli) {
+    return finalizeCliSubcommandResult(safeCmd, argsSuffix, null, bundledCli, null);
+  }
   const pathRes = await findCliCommandResolutionOnPathAsync(safeCmd, { pathEnv, pathExtEnv });
   if (pathRes && (pathRes.directlyExecutable || pathRes.jsEntryPath)) {
     return {
@@ -620,19 +655,8 @@ async function resolveCliSubcommandAsync({
       cliMetaError: null,
     };
   }
-  let candidateCli = null;
+  let candidateCli = await resolveSafeCliFileAsync(cliEntryPath);
   let cliMetaError = null;
-  if (isSafeShellQuotedPath(cliEntryPath) && !isUnsafePlatformPath(cliEntryPath.trim())) {
-    const resolvedExplicit = path.resolve(cliEntryPath.trim());
-    try {
-      if (!(await hasUnsafeAncestorDirectoryAsync(resolvedExplicit))) {
-        const cliStat = await lstatSafeNoFollowAsync(resolvedExplicit);
-        if (cliStat && !cliStat.isSymbolicLink() && cliStat.isFile()) candidateCli = resolvedExplicit;
-      }
-    } catch (_err) {
-      candidateCli = null;
-    }
-  }
   if (!candidateCli && hostCliMetaPath) {
     const metaRes = extractCliMetaResolution(await readHostCliMetaFileAsync(hostCliMetaPath));
     candidateCli = metaRes.candidateCli;
@@ -1257,6 +1281,7 @@ function createHostAdminService({
   remoteDistDir = null,
   hostCliMetaPath = null,
   cliEntryPath = null,
+  bundledBuildRemoteCliPath = DEFAULT_BUNDLED_BUILD_REMOTE_CLI,
   cliCommandName = DEFAULT_CLI_COMMAND_NAME,
   pathEnv = undefined,
   pathExtEnv = undefined,
@@ -1347,6 +1372,7 @@ function createHostAdminService({
   const effectiveHostCliMetaPath =
     hostCliMetaPath ||
     (effectiveHostDataDir ? path.join(effectiveHostDataDir, DEFAULT_HOST_CLI_META_FILENAME) : null);
+  const effectiveBundledBuildRemoteCliPath = bundledBuildRemoteCliPath;
   const activeUpdateManager =
     updateManager ||
     createUpdateManager({
@@ -1742,6 +1768,7 @@ function createHostAdminService({
       cliCommandName,
       cliEntryPath,
       hostCliMetaPath: effectiveHostCliMetaPath,
+      bundledBuildRemoteCliPath: effectiveBundledBuildRemoteCliPath,
       pathEnv,
       pathExtEnv,
     };
@@ -2196,16 +2223,12 @@ function createHostAdminService({
 
   async function execBuildRemoteCli() {
     const cliMeta = effectiveHostCliMetaPath ? await readHostCliMetaFileAsync(effectiveHostCliMetaPath) : null;
-    const rawExplicitCli = typeof cliEntryPath === 'string' ? cliEntryPath.trim() : '';
-    const explicitCli =
-      isSafeShellQuotedPath(rawExplicitCli) &&
-      !isUnsafePlatformPath(rawExplicitCli) &&
-      (await isRegularNonSymlinkFileAsync(rawExplicitCli))
-        ? path.resolve(rawExplicitCli)
-        : null;
+    const explicitCli = await resolveSafeCliFileAsync(cliEntryPath);
+    const bundledCli = !explicitCli ? await resolveSafeCliFileAsync(effectiveBundledBuildRemoteCliPath) : null;
     const pathRes = await findCliCommandResolutionOnPathAsync(cliCommandName, { pathEnv, pathExtEnv });
     const resolvedCli =
       explicitCli ||
+      bundledCli ||
       (cliMeta && cliMeta.ok && cliMeta.cliEntryPath ? cliMeta.cliEntryPath : null) ||
       (pathRes && pathRes.jsEntryPath ? pathRes.jsEntryPath : null);
     const args = effectiveRemoteDistDir ? ['--build-remote', '--out-dir', effectiveRemoteDistDir] : ['--build-remote'];

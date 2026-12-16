@@ -1,6 +1,6 @@
 {
   "name": "@extenra/host",
-  "version": "6.0.2",
+  "version": "6.0.3",
   "description": "Extenra — Vendor-independent API-First native desktop & remote web addon host framework (AddonManifest.v4, modular multi-file renderer bundles, 3-Tier AddonContextV3, dual-key net.fetch, zero-dependency staged runtime, Shadow DOM isolation, SHA-256 trust pinning).",
   "license": "MIT",
   "keywords": [

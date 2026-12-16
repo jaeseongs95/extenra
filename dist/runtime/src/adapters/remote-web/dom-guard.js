@@ -1,0 +1,357 @@
+'use strict';
+
+/**
+ * Vendor-neutral Zero-HTML-Sink DOM Helper Guard (Browser + Node CJS).
+ *
+ * - Constructs DOM trees exclusively via `createElement`, `textContent`,
+ *   and validated `setAttribute` calls.
+ * - Blocks dangerous element tags (`script`, `iframe`, `object`, `embed`, `base`, `link`),
+ *   inline event attributes (`on*`), and executable URL attributes (`javascript:`, `data:`).
+ */
+
+const { SecurityPolicyError } = require('./origin-guard');
+const { SHADOW_MODES } = require('../../core/domain-enums');
+
+const _String = String;
+const _ObjectCreate = Object.create;
+const _ObjectFreeze = Object.freeze;
+const _ObjectKeys = Object.keys;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ObjectIsPrototypeOf = Function.prototype.call.bind(Object.prototype.isPrototypeOf);
+const _ArrayIsArray = Array.isArray;
+const _ReflectApply = Reflect.apply;
+const _ElementProto = typeof Element !== 'undefined' && Element && Element.prototype ? Element.prototype : null;
+const _ElementAttachShadow =
+  _ElementProto && typeof _ElementProto.attachShadow === 'function' ? _ElementProto.attachShadow : null;
+const _WeakMap = WeakMap;
+const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
+const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
+const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
+const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
+const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+const _StringFromCharCode = String.fromCharCode;
+
+const FORBIDDEN_TAG_LIST = _ObjectFreeze(['script', 'iframe', 'object', 'embed', 'base', 'link', 'meta', 'style']);
+const FORBIDDEN_TAG_MAP = _ObjectFreeze(
+  (() => {
+    const m = _ObjectCreate(null);
+    for (let i = 0; i < FORBIDDEN_TAG_LIST.length; i += 1) m[FORBIDDEN_TAG_LIST[i]] = true;
+    return m;
+  })()
+);
+const URL_ATTR_MAP = _ObjectFreeze(
+  (() => {
+    const m = _ObjectCreate(null);
+    const attrs = ['href', 'src', 'xlink:href', 'formaction', 'action'];
+    for (let i = 0; i < attrs.length; i += 1) m[attrs[i]] = true;
+    return m;
+  })()
+);
+const FORBIDDEN_URL_SCHEME_RE = /^(?:javascript|vbscript|data):/i;
+const SAFE_EXTRA_ATTR_NAME_RE = /^[a-z][a-z0-9-]*$/i;
+const SAFE_TAG_NAME_RE = /^[a-z][a-z0-9-]*$/;
+const closedShadowRootsByHost = new _WeakMap();
+const openShadowRootsByHost = new _WeakMap();
+
+/**
+ * Returns the host-owned closed ShadowRoot previously created by `createShadowContainer`, or `null`
+ * if `hostEl` is untrusted or was not created in `closed` mode by this module.
+ *
+ * @param {Element | null | undefined} hostEl
+ * @returns {ShadowRoot | null}
+ */
+function getTrustedClosedShadowRoot(hostEl) {
+  if (!hostEl || typeof hostEl !== 'object') return null;
+  return _WeakMapGet(closedShadowRootsByHost, hostEl) || null;
+}
+
+/**
+ * Returns whether `hostEl` was created by this module's `createShadowContainer`.
+ *
+ * @param {Element | null | undefined} hostEl
+ * @returns {boolean}
+ */
+function isTrustedShadowHost(hostEl) {
+  if (!hostEl || typeof hostEl !== 'object') return false;
+  return !!(_WeakMapGet(closedShadowRootsByHost, hostEl) || _WeakMapGet(openShadowRootsByHost, hostEl));
+}
+
+/**
+ * Returns whether a URL string starts with a dangerous executable scheme (`javascript:`, `vbscript:`, `data:`),
+ * ignoring leading ASCII control/whitespace characters without invoking `String.prototype.replace`.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function hasForbiddenUrlScheme(value) {
+  const raw = _String(value || '');
+  let normalized = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = _StringCharCodeAt(raw, i);
+    if (code <= 0x20) continue;
+    normalized += _StringFromCharCode(code);
+    if (normalized.length >= 16) break;
+  }
+  return _RegExpExec(FORBIDDEN_URL_SCHEME_RE, normalized) !== null;
+}
+
+/**
+ * Checks whether an extra attribute name is syntactically safe and not an inline `on*` event handler.
+ *
+ * @param {unknown} attr
+ * @returns {boolean}
+ */
+function isSafeExtraAttrName(attr) {
+  if (typeof attr !== 'string') return false;
+  const trimmed = _StringTrim(attr);
+  if (!trimmed || _RegExpExec(SAFE_EXTRA_ATTR_NAME_RE, trimmed) === null) return false;
+  if (_StringStartsWith(_StringToLowerCase(trimmed), 'on')) return false;
+  return true;
+}
+
+/**
+ * Safely creates a DOM element via `createElement` + validated `setAttribute` + `textContent`,
+ * rejecting forbidden tags, `on*` event attributes, and dangerous URL attribute schemes.
+ *
+ * @param {Document} doc
+ * @param {string} tagName
+ * @param {Record<string, unknown> | null} [attrs=null]
+ * @param {string | null} [text=null]
+ * @returns {HTMLElement}
+ */
+function createElementSafe(doc, tagName, attrs = null, text = null) {
+  if (!doc || typeof doc.createElement !== 'function') {
+    throw new SecurityPolicyError('ERR_INVALID_DOCUMENT', 'Document with createElement is required');
+  }
+  const tag = _StringToLowerCase(_StringTrim(_String(tagName || '')));
+  if (!tag || _RegExpExec(SAFE_TAG_NAME_RE, tag) === null || _ObjectHasOwn(FORBIDDEN_TAG_MAP, tag)) {
+    throw new SecurityPolicyError('ERR_FORBIDDEN_DOM_TAG', `Forbidden or invalid tag: ${_String(tagName || '')}`);
+  }
+  const el = doc.createElement(tag);
+  if (attrs && typeof attrs === 'object') {
+    const keys = _ObjectKeys(attrs);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      const v = attrs[k];
+      if (v === undefined || v === null) continue;
+      const lowerKey = _StringToLowerCase(k);
+      if (_StringStartsWith(lowerKey, 'on')) {
+        throw new SecurityPolicyError('ERR_FORBIDDEN_INLINE_HANDLER_ATTR', `Forbidden event attribute: ${k}`);
+      }
+      const strVal = _String(v);
+      if (_ObjectHasOwn(URL_ATTR_MAP, lowerKey) && hasForbiddenUrlScheme(strVal)) {
+        throw new SecurityPolicyError('ERR_FORBIDDEN_URL_ATTR_SCHEME', `Forbidden URL scheme in attribute ${k}`);
+      }
+      el.setAttribute(k, strVal);
+    }
+  }
+  if (text !== undefined && text !== null) {
+    el.textContent = _String(text);
+  }
+  return el;
+}
+
+/**
+ * Removes all child nodes from a DOM element without touching `innerHTML`.
+ *
+ * @param {Element | null | undefined} el
+ * @returns {void}
+ */
+function clearChildrenSafe(el) {
+  if (!el) return;
+  while (el.firstChild) {
+    el.removeChild(el.firstChild);
+  }
+}
+
+/**
+ * Safely assigns plain text content to a DOM element via `textContent`.
+ *
+ * @param {Element | null | undefined} el
+ * @param {unknown} text
+ * @returns {void}
+ */
+function setTextSafe(el, text) {
+  if (!el) return;
+  el.textContent = text === undefined || text === null ? '' : _String(text);
+}
+
+/**
+ * Creates a `<style>` element populated strictly via `textContent`.
+ *
+ * @param {Document} doc
+ * @param {string} cssText
+ * @returns {HTMLStyleElement}
+ */
+function createStyleElementSafe(doc, cssText) {
+  if (!doc || typeof doc.createElement !== 'function') {
+    throw new SecurityPolicyError('ERR_INVALID_DOCUMENT', 'Document with createElement is required');
+  }
+  const styleEl = doc.createElement('style');
+  styleEl.textContent = _String(cssText || '');
+  return styleEl;
+}
+
+function readOwnOpt(obj, key, defaultVal) {
+  if (!obj || typeof obj !== 'object') return defaultVal;
+  return _ObjectHasOwn(obj, key) && obj[key] !== undefined ? obj[key] : defaultVal;
+}
+
+function detachOrphanHostEl(hostEl) {
+  if (hostEl && hostEl.parentNode && typeof hostEl.parentNode.removeChild === 'function') {
+    hostEl.parentNode.removeChild(hostEl);
+  }
+}
+
+/**
+ * Mounts or reuses an isolated Shadow DOM host container with optional stylesheet and anti-translation attributes.
+ *
+ * @param {Document} doc
+ * @param {string} hostId
+ * @param {{ mode?: 'open' | 'closed', noTranslateAttrs?: string[], cssText?: string, parent?: Element | null } | null} [rawOptions=null]
+ * @returns {{ hostEl: HTMLElement, shadowRoot: ShadowRoot | HTMLElement, reused: boolean }}
+ */
+function createShadowContainer(doc, hostId, rawOptions = null) {
+  if (!doc || typeof doc.createElement !== 'function') {
+    throw new SecurityPolicyError('ERR_INVALID_DOCUMENT', 'Document with createElement is required');
+  }
+  const mode = readOwnOpt(rawOptions, 'mode', SHADOW_MODES.OPEN);
+  const rawNoTranslate = readOwnOpt(rawOptions, 'noTranslateAttrs', []);
+  const noTranslateAttrs = _ArrayIsArray(rawNoTranslate) ? rawNoTranslate : [];
+  const rawCssText = readOwnOpt(rawOptions, 'cssText', '');
+  const cssText = rawCssText === null ? '' : _String(rawCssText);
+  const parent = readOwnOpt(rawOptions, 'parent', null);
+
+  const containerParent = parent || doc.body || doc.documentElement;
+  if (!containerParent || typeof containerParent.appendChild !== 'function') {
+    throw new SecurityPolicyError('ERR_NO_DOM_MOUNT_PARENT', 'No valid DOM mount parent available');
+  }
+
+  const effectiveMode = mode === SHADOW_MODES.CLOSED ? SHADOW_MODES.CLOSED : SHADOW_MODES.OPEN;
+  let hostEl = typeof doc.getElementById === 'function' ? doc.getElementById(hostId) : null;
+  let collidedUntrustedId = false;
+  if (hostEl) {
+    if (effectiveMode === SHADOW_MODES.CLOSED) {
+      const trustedClosedRoot = _WeakMapGet(closedShadowRootsByHost, hostEl) || null;
+      if (trustedClosedRoot) {
+        return { hostEl, shadowRoot: trustedClosedRoot, reused: true };
+      }
+      collidedUntrustedId = true;
+    } else {
+      const existingRoot =
+        _WeakMapGet(openShadowRootsByHost, hostEl) ||
+        hostEl.shadowRoot ||
+        _WeakMapGet(closedShadowRootsByHost, hostEl) ||
+        null;
+      if (existingRoot) {
+        return { hostEl, shadowRoot: existingRoot, reused: true };
+      }
+    }
+  }
+
+  hostEl = createElementSafe(doc, 'div', {
+    id: collidedUntrustedId ? undefined : hostId,
+    translate: 'no',
+    'data-addon-host-ignore': 'true',
+    'data-addon-host-no-translate': 'true',
+  });
+  for (let i = 0; i < noTranslateAttrs.length; i += 1) {
+    const attr = _StringTrim(_String(noTranslateAttrs[i] || ''));
+    if (isSafeExtraAttrName(attr)) {
+      hostEl.setAttribute(attr, 'true');
+    }
+  }
+
+  containerParent.appendChild(hostEl);
+
+  const isRealElement = !!(_ElementProto && _ObjectIsPrototypeOf(_ElementProto, hostEl));
+  const attachShadowFn =
+    isRealElement && _ElementAttachShadow
+      ? _ElementAttachShadow
+      : typeof hostEl.attachShadow === 'function'
+        ? hostEl.attachShadow
+        : null;
+
+  let shadowRoot = null;
+  if (attachShadowFn) {
+    const shadowInit = _ObjectCreate(null);
+    shadowInit.mode = effectiveMode;
+    try {
+      shadowRoot = _ReflectApply(attachShadowFn, hostEl, [shadowInit]);
+    } catch (err) {
+      if (effectiveMode === SHADOW_MODES.CLOSED) {
+        detachOrphanHostEl(hostEl);
+        throw new SecurityPolicyError(
+          'ERR_CLOSED_SHADOW_REQUIRED',
+          `Closed ShadowRoot creation failed: ${err && err.message ? err.message : _String(err)}`
+        );
+      }
+      throw err;
+    }
+    if (shadowRoot) {
+      if (effectiveMode === SHADOW_MODES.CLOSED) {
+        if (
+          shadowRoot === hostEl ||
+          (shadowRoot.mode && shadowRoot.mode !== SHADOW_MODES.CLOSED) ||
+          (isRealElement && hostEl.shadowRoot != null)
+        ) {
+          detachOrphanHostEl(hostEl);
+          throw new SecurityPolicyError(
+            'ERR_CLOSED_SHADOW_REQUIRED',
+            'Closed ShadowRoot isolation invariant violated'
+          );
+        }
+        _WeakMapSet(closedShadowRootsByHost, hostEl, shadowRoot);
+      } else {
+        _WeakMapSet(openShadowRootsByHost, hostEl, shadowRoot);
+      }
+      if (cssText) {
+        shadowRoot.appendChild(createStyleElementSafe(doc, cssText));
+      }
+    } else if (effectiveMode === SHADOW_MODES.CLOSED) {
+      detachOrphanHostEl(hostEl);
+      throw new SecurityPolicyError('ERR_CLOSED_SHADOW_REQUIRED', 'Closed ShadowRoot creation returned null');
+    } else if (cssText) {
+      hostEl.appendChild(createStyleElementSafe(doc, cssText));
+    }
+  } else if (effectiveMode === SHADOW_MODES.CLOSED) {
+    detachOrphanHostEl(hostEl);
+    throw new SecurityPolicyError(
+      'ERR_CLOSED_SHADOW_REQUIRED',
+      'Element.prototype.attachShadow is unavailable for closed shadow container'
+    );
+  } else if (cssText) {
+    hostEl.appendChild(createStyleElementSafe(doc, cssText));
+  }
+
+  return { hostEl, shadowRoot: shadowRoot || hostEl, reused: false };
+}
+
+const _Set = Set;
+const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
+const _ObjectDefineProperty = Object.defineProperty;
+
+const domGuardExports = {
+  hasForbiddenUrlScheme,
+  isSafeExtraAttrName,
+  createElementSafe,
+  clearChildrenSafe,
+  setTextSafe,
+  createStyleElementSafe,
+  createShadowContainer,
+  getTrustedClosedShadowRoot,
+  isTrustedShadowHost,
+};
+
+_ObjectDefineProperty(domGuardExports, 'FORBIDDEN_TAGS', {
+  enumerable: true,
+  get() {
+    const s = new _Set();
+    for (let i = 0; i < FORBIDDEN_TAG_LIST.length; i += 1) _SetAdd(s, FORBIDDEN_TAG_LIST[i]);
+    return s;
+  },
+});
+
+module.exports = _ObjectFreeze(domGuardExports);

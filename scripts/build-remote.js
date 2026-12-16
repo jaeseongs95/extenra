@@ -26,7 +26,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const acorn = require('acorn');
+const acorn = require('../packages/sdk/dist/acorn.cjs');
+const { HOST_VERSION } = require('../src/runtime/shared/constants');
 
 const { buildRendererKernelBundleSource, scanPublicHygiene } = require('./build-runtime');
 const { analyzeEstreeProgram, analyzeModuleGraph } = require('../packages/sdk/src/js-sink-analyzer');
@@ -290,7 +291,12 @@ function syncRemoteDistInPlace(targetDir, fileMap) {
   pruneStale(safeTargetDir, '');
 }
 
-function readPackageVersion(pkgPath = path.join(REPO_ROOT, 'package.json')) {
+const DEFAULT_PACKAGE_JSON_PATH = path.join(REPO_ROOT, 'package.json');
+
+function readPackageVersion(pkgPath = DEFAULT_PACKAGE_JSON_PATH) {
+  if (pkgPath === DEFAULT_PACKAGE_JSON_PATH && !lstatSafeNoFollow(pkgPath)) {
+    return HOST_VERSION;
+  }
   const raw = fs.readFileSync(pkgPath, 'utf8');
   const pkg = JSON.parse(raw);
   if (!pkg || typeof pkg.version !== 'string' || !pkg.version.trim()) {
@@ -3612,4 +3618,5 @@ module.exports = {
   buildAddonUserscript,
   readPackageVersion,
   parseCliArgs,
+  main,
 };
