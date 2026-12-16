@@ -6,6 +6,7 @@
 
 | 버전 | 배포일 | 핵심 요약 |
 | --- | --- | --- |
+| [v6.0.2](RELEASE_NOTES_v6.0.2.md) | 2026-12-16 | 호스트 쓰기 후 ConnectRPC 동적 HTTP/HTTPS 루프백 `baseUrlFns` 지원(Antigravity `v2.41.1+` HTTP Language Server 호환), `WINDOW_ORIGIN` 정렬, SemVer 기반 플러그인 업데이트 stale 캐시 보정 및 인앱 원격 웹 번들 재빌드 고속화·안정화 |
 | [v6.0.1](RELEASE_NOTES_v6.0.1.md) | 2026-12-16 | `6.0.x` 보안·동시성·정적 분석 강화 패치: 교차 모듈 정적 분석 정확도·수렴성 개선, 공유 월드 렌더러 및 원격 웹 격리 강화, 메인 런타임 비동기 I/O·원자적 백업/재시도 일관성 개선 및 `v6.0.1` 1-Click 허브 SRI·릴리즈 자산 동기화 |
 | [v6.0.0](RELEASE_NOTES_v6.0.0.md) | 2026-12-15 | `AddonManifest.v4` 단독 메이저 릴리즈: 다중 파일 모듈러 CJS 렌더러 번들, `@extenra/sdk` 교차 모듈 정적 그래프 분석·`--from-esm`, 비동기 메인 런타임 I/O, 단일 경계 호스트 프로필 및 `5.x` 지원 종료(EOL) 전환 |
 | [v5.0.1](RELEASE_NOTES_v5.0.1.md) | 2026-12-14 | `5.x` 최종 릴리즈(지원 종료·치명적 보안 결함만 예외 수정): 심층 방어 보안 강화, 순수 Node 24 원자적 잠금, 100배 빨라진 건전 `@extenra/sdk` 정적 분석기, `@electron/asar` `^4.3.4`, 1-Click 허브 SRI·릴리즈 에셋 1:1 일치 및 SDK·문서 완전 동기화 |

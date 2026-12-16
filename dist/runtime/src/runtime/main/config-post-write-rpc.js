@@ -38,6 +38,40 @@ function normalizeRpcProtocol(raw) {
   return '';
 }
 
+function normalizeLoopbackHost(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().toLowerCase().replace(/^\[|\]$/g, '');
+}
+
+/**
+ * Parses and validates a loopback HTTP/HTTPS base URL returned by a host module getter.
+ *
+ * @param {unknown} rawUrl
+ * @returns {{ protocol: string, hostname: string, port: number } | null}
+ */
+function parseLoopbackBaseUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const parsed = URL.parse(trimmed);
+  if (!parsed) return null;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+  if (parsed.pathname && parsed.pathname !== '/') return null;
+  const hostname = normalizeLoopbackHost(parsed.hostname);
+  if (!ALLOWED_LOOPBACK_HOSTS.has(hostname)) return null;
+  let port = 0;
+  if (parsed.port) {
+    port = Number(parsed.port);
+  } else if (parsed.protocol === 'http:' && /:80\/?$/.test(trimmed)) {
+    port = 80;
+  } else if (parsed.protocol === 'https:' && /:443\/?$/.test(trimmed)) {
+    port = 443;
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { protocol: parsed.protocol, hostname, port };
+}
+
 function resolveMainFilename(deps) {
   if (deps.mainFilename !== undefined) return deps.mainFilename;
   if (require.main && typeof require.main.filename === 'string') return require.main.filename;
@@ -55,23 +89,29 @@ function validatePostWriteRpcSpec(spec) {
   if (spec.kind !== undefined && spec.kind !== 'loopback-connect-rpc') return null;
   const protocol = normalizeRpcProtocol(spec.protocol);
   const rawHost = spec.hostname === undefined ? '127.0.0.1' : spec.hostname;
-  const hostname = typeof rawHost === 'string' ? rawHost.trim().toLowerCase() : '';
+  const hostname = normalizeLoopbackHost(rawHost);
   const rpcPath = typeof spec.rpcPath === 'string' ? spec.rpcPath : '';
   const csrfHeader = typeof spec.csrfHeader === 'string' ? spec.csrfHeader.trim().toLowerCase() : '';
   if (!protocol || !ALLOWED_LOOPBACK_HOSTS.has(hostname)) return null;
   if (!SAFE_RPC_PATH_RE.test(rpcPath) || rpcPath.includes('..') || !SAFE_HEADER_NAME_RE.test(csrfHeader)) return null;
   const modules = spec.modules || spec.moduleSiblingNames;
-  const portFns = spec.portFns || spec.portGetters;
+  const hasBaseUrlFns = spec.baseUrlFns !== undefined || spec.baseUrlGetters !== undefined;
+  const baseUrlFns = spec.baseUrlFns ?? spec.baseUrlGetters;
+  const hasPortFns = spec.portFns !== undefined || spec.portGetters !== undefined;
+  const portFns = spec.portFns ?? spec.portGetters;
   const csrfFns = spec.csrfFns || spec.csrfGetters;
-  if (!isNonEmptyStringArray(modules)) return null;
-  if (!isNonEmptyStringArray(portFns) || !isNonEmptyStringArray(csrfFns)) return null;
+  if (!isNonEmptyStringArray(modules) || !isNonEmptyStringArray(csrfFns)) return null;
+  if (hasBaseUrlFns && !isNonEmptyStringArray(baseUrlFns)) return null;
+  if (hasPortFns && !isNonEmptyStringArray(portFns)) return null;
+  if (!hasBaseUrlFns && !hasPortFns) return null;
   return {
     protocol,
     hostname,
     rpcPath,
     csrfHeader,
     moduleSiblingNames: modules,
-    portGetters: portFns,
+    baseUrlGetters: hasBaseUrlFns ? baseUrlFns : [],
+    portGetters: hasPortFns ? portFns : [],
     csrfGetters: csrfFns,
     body: spec.body && typeof spec.body === 'object' && !Array.isArray(spec.body) ? spec.body : {},
     timeoutMs: clampTimeoutMs(spec.timeoutMs),
@@ -98,6 +138,22 @@ function pathMatchesSibling(modulePath, siblingName, mainDir) {
   return normDir === mainDir.toLowerCase();
 }
 
+function matchHostModuleExports(exportsObj, validSpec) {
+  const baseUrlFn =
+    Array.isArray(validSpec.baseUrlGetters) && validSpec.baseUrlGetters.length > 0
+      ? findExportFunction(exportsObj, validSpec.baseUrlGetters)
+      : null;
+  const portFn =
+    Array.isArray(validSpec.portGetters) && validSpec.portGetters.length > 0
+      ? findExportFunction(exportsObj, validSpec.portGetters)
+      : null;
+  const csrfFn = findExportFunction(exportsObj, validSpec.csrfGetters);
+  if ((baseUrlFn || portFn) && csrfFn) {
+    return { baseUrlFn, portFn, csrfFn };
+  }
+  return null;
+}
+
 /**
  * Resolves cached host module.
  *
@@ -111,40 +167,57 @@ function resolveCachedHostModule(validSpec, requireCache, mainFilename) {
   const entries = Object.entries(requireCache);
   const mainDir = typeof mainFilename === 'string' && mainFilename ? path.dirname(mainFilename) : '';
 
-  for (const siblingName of validSpec.moduleSiblingNames) {
-    for (const [modPath, mod] of entries) {
-      if (!mod || !pathMatchesSibling(modPath, siblingName, mainDir)) continue;
-      const portFn = findExportFunction(mod.exports, validSpec.portGetters);
-      const csrfFn = findExportFunction(mod.exports, validSpec.csrfGetters);
-      if (portFn && csrfFn) return { portFn, csrfFn };
-    }
-  }
-
-  for (const siblingName of validSpec.moduleSiblingNames) {
-    for (const [modPath, mod] of entries) {
-      if (!mod || !pathMatchesSibling(modPath, siblingName, '')) continue;
-      const portFn = findExportFunction(mod.exports, validSpec.portGetters);
-      const csrfFn = findExportFunction(mod.exports, validSpec.csrfGetters);
-      if (portFn && csrfFn) return { portFn, csrfFn };
+  const dirFilters = mainDir ? [mainDir, ''] : [''];
+  for (const dirFilter of dirFilters) {
+    for (const siblingName of validSpec.moduleSiblingNames) {
+      for (const [modPath, mod] of entries) {
+        if (!mod || !pathMatchesSibling(modPath, siblingName, dirFilter)) continue;
+        const matched = matchHostModuleExports(mod.exports, validSpec);
+        if (matched) return matched;
+      }
     }
   }
   return null;
 }
 
-function readLoopbackCredentials(resolved) {
-  let port = 0;
+function readLoopbackCredentials(resolved, validSpec) {
   let csrfToken = '';
   try {
-    port = Number(resolved.portFn());
     const rawToken = resolved.csrfFn();
     csrfToken = typeof rawToken === 'string' ? rawToken.trim() : '';
   } catch (_err) {
     return null;
   }
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || !csrfToken) {
+  if (!csrfToken) return null;
+
+  if (typeof resolved.baseUrlFn === 'function') {
+    let rawBaseUrl;
+    try {
+      rawBaseUrl = resolved.baseUrlFn();
+    } catch (_err) {
+      return null;
+    }
+    if (rawBaseUrl !== null && rawBaseUrl !== undefined && rawBaseUrl !== '') {
+      if (typeof rawBaseUrl !== 'string') return null;
+      if (rawBaseUrl.trim() !== '') {
+        const endpoint = parseLoopbackBaseUrl(rawBaseUrl);
+        if (!endpoint) return null;
+        return { protocol: endpoint.protocol, hostname: endpoint.hostname, port: endpoint.port, csrfToken };
+      }
+    }
+  }
+
+  if (typeof resolved.portFn !== 'function') return null;
+  let port = 0;
+  try {
+    port = Number(resolved.portFn());
+  } catch (_err) {
     return null;
   }
-  return { port, csrfToken };
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return null;
+  }
+  return { protocol: validSpec.protocol, hostname: validSpec.hostname, port, csrfToken };
 }
 
 function safeDestroyStream(stream) {
@@ -247,10 +320,12 @@ function sendLoopbackConnectRpc(validSpec, creds, deps = {}) {
     if (typeof timer.unref === 'function') timer.unref();
 
     const bodyBuf = Buffer.from(JSON.stringify(validSpec.body), 'utf8');
+    const protocol = creds.protocol || validSpec.protocol;
+    const hostname = creds.hostname || validSpec.hostname;
     const requestImpl =
-      deps.requestImpl || (validSpec.protocol === 'http:' ? http.request : https.request);
+      deps.requestImpl || (protocol === 'http:' ? http.request : https.request);
     const reqOptions = {
-      hostname: validSpec.hostname,
+      hostname,
       port: creds.port,
       path: validSpec.rpcPath,
       method: 'POST',
@@ -262,7 +337,7 @@ function sendLoopbackConnectRpc(validSpec, creds, deps = {}) {
         'content-length': String(bodyBuf.length),
       },
     };
-    if (validSpec.protocol === 'https:') {
+    if (protocol === 'https:') {
       reqOptions.rejectUnauthorized = !validSpec.allowSelfSignedLoopback;
     }
 
@@ -327,7 +402,7 @@ async function invokePostWriteRpc(spec, deps = {}) {
   if (!resolved) {
     return { ok: false, hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_MODULE_NOT_FOUND' };
   }
-  const creds = readLoopbackCredentials(resolved);
+  const creds = readLoopbackCredentials(resolved, validSpec);
   if (!creds) {
     return { ok: false, hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_LS_UNAVAILABLE' };
   }
@@ -355,6 +430,7 @@ module.exports = {
   MIN_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
   MAX_RESPONSE_BYTES,
+  parseLoopbackBaseUrl,
   validatePostWriteRpcSpec,
   resolveCachedHostModule,
   deriveSiblingRpcSpec,

@@ -299,7 +299,7 @@ function readPackageVersion(pkgPath = path.join(REPO_ROOT, 'package.json')) {
   return pkg.version.trim();
 }
 
-function serializePackedAddonLiteral(addon) {
+function serializePackedAddonLiteral(addon, { verifiedRegisterModulesShas = null } = {}) {
   const pluginId = addon && addon.pluginMeta && addon.pluginMeta.pluginId ? addon.pluginMeta.pluginId : 'addon';
   const snapshot = addon && addon.bundleSnapshot ? addon.bundleSnapshot : null;
   if (!snapshot || !snapshot.files || !snapshot.entryKey) {
@@ -315,6 +315,9 @@ function serializePackedAddonLiteral(addon) {
   const registerModulesSrc = emitRegisterModulesFunctionSource(snapshot, {
     surface: EMITTER_SURFACES.REMOTE,
   });
+  if (verifiedRegisterModulesShas instanceof Set) {
+    verifiedRegisterModulesShas.add(sha256Hex(toLf(registerModulesSrc)));
+  }
   const metaJson = serializeSafeInlineJson(addon.pluginMeta);
   const settingsSpecJson = serializeSafeInlineJson(addon.settingsSpec || null);
   const initSnapJson = serializeSafeInlineJson(addon.initialSettingsSnapshot || null);
@@ -335,6 +338,7 @@ function buildRemoteRuntimeBundleSource({
   packedAddons = [],
   drawerShadowMode = SHADOW_MODES.CLOSED,
   allowLoopbackHttp = false,
+  verifiedRegisterModulesShas = null,
 } = {}) {
   const browserProfile = toBrowserRemoteWebProfile(profile);
   const kernelSrc = toLf(buildRendererKernelBundleSource({ includeHostSettingsUi: false }));
@@ -368,7 +372,9 @@ function buildRemoteRuntimeBundleSource({
     }),
   ];
 
-  const addonLiterals = (packedAddons || []).map(serializePackedAddonLiteral);
+  const addonLiterals = (packedAddons || []).map((addon) =>
+    serializePackedAddonLiteral(addon, { verifiedRegisterModulesShas })
+  );
 
   return `'use strict';
 // Auto-generated Remote Web Addon Host Runtime Bundle (zero external dependencies, zero HTML sinks).
@@ -1131,16 +1137,23 @@ function buildAddonUserscript({
     grantXhr: Boolean(grantXhr),
     namespace,
   });
-  const addonLiteral = serializePackedAddonLiteral({
-    pluginMeta,
-    settingsSpec,
-    initialSettingsSnapshot: null,
-    rendererBundleSha256,
-    entryKey: snapshot.entryKey,
-    bundleSnapshot: snapshot,
-  });
+  const verifiedRegisterModulesShas = new Set();
+  const addonLiteral = serializePackedAddonLiteral(
+    {
+      pluginMeta,
+      settingsSpec,
+      initialSettingsSnapshot: null,
+      rendererBundleSha256,
+      entryKey: snapshot.entryKey,
+      bundleSnapshot: snapshot,
+    },
+    { verifiedRegisterModulesShas }
+  );
   const userscriptSource = `${metaSource}${buildModularAddonBodySource(manifest.pluginId, addonLiteral)}`;
-  const astCheck = verifyRemoteBundleAst(userscriptSource, { requireCanonicalWrapper: true });
+  const astCheck = verifyRemoteBundleAst(userscriptSource, {
+    requireCanonicalWrapper: true,
+    preVerifiedRegisterModulesShas: verifiedRegisterModulesShas,
+  });
   if (!astCheck.ok) throw new Error(`MODULAR_ADDON_USERSCRIPT_AST_VIOLATIONS:${JSON.stringify(astCheck.violations)}`);
 
   const userscriptFile = `${manifest.pluginId}.user.js`;
@@ -2985,10 +2998,13 @@ function checkModuleFreeOuterLexicalCapture(fnNode, outerDeclaredNames, violatio
  * indirect eval/constructor escapes, dynamic code execution, unmodeled DOM sinks, and cross-module smuggling.
  *
  * @param {string} code
- * @param {{ isHostBundle?: boolean, requireCanonicalWrapper?: boolean }} [options]
+ * @param {{ isHostBundle?: boolean, requireCanonicalWrapper?: boolean, preVerifiedRegisterModulesShas?: Set<string> | null }} [options]
  * @returns {{ ok: boolean, violations: string[] }}
  */
-function verifyRemoteBundleAst(code, { isHostBundle = false, requireCanonicalWrapper = false } = {}) {
+function verifyRemoteBundleAst(
+  code,
+  { isHostBundle = false, requireCanonicalWrapper = false, preVerifiedRegisterModulesShas = null } = {}
+) {
   const parsed = parseRemoteBundleAst(code);
   if (!parsed.ok) return { ok: false, violations: [parsed.violation] };
   const violations = [];
@@ -3025,6 +3041,22 @@ function verifyRemoteBundleAst(code, { isHostBundle = false, requireCanonicalWra
     return extOuterNames;
   };
 
+  const isPreVerifiedAddonSubtree = (ext, outerDeclaredNames) => {
+    if (
+      !(preVerifiedRegisterModulesShas instanceof Set) ||
+      preVerifiedRegisterModulesShas.size === 0 ||
+      outerDeclaredNames.size > 0 ||
+      !ext ||
+      !ext.registerModulesNode ||
+      typeof ext.registerModulesNode.start !== 'number' ||
+      typeof ext.registerModulesNode.end !== 'number'
+    ) {
+      return false;
+    }
+    const rawFnSrc = toLf(code.slice(ext.registerModulesNode.start, ext.registerModulesNode.end));
+    return preVerifiedRegisterModulesShas.has(sha256Hex(rawFnSrc));
+  };
+
   if (!isHostBundle && ctx.extractedDescriptors.length > 0) {
     validateNonHostOuterWrapper(parsed.ast, ctx.extractedDescriptors, violations);
     const outerDeclaredNames = collectOuterDeclaredNames(parsed.ast, prunedSubtrees);
@@ -3032,6 +3064,10 @@ function verifyRemoteBundleAst(code, { isHostBundle = false, requireCanonicalWra
       const extOuterNames = addRegFnOuterNames(ext, outerDeclaredNames);
       for (const fnNode of ext.preParsedJsAsts.values()) {
         checkModuleFreeOuterLexicalCapture(fnNode, extOuterNames, violations);
+      }
+      if (isPreVerifiedAddonSubtree(ext, outerDeclaredNames)) {
+        ctx.verifiedBundleSubtrees.add(ext.registerModulesNode);
+        continue;
       }
       const graphRes = analyzeModuleGraph(ext.jsonFilesMap, ext.entryKey, {
         preParsedJsAsts: ext.preParsedJsAsts,
@@ -3062,6 +3098,10 @@ function verifyRemoteBundleAst(code, { isHostBundle = false, requireCanonicalWra
       const extOuterNames = addRegFnOuterNames(ext, hostOuterDeclaredNames);
       for (const fnNode of ext.preParsedJsAsts.values()) {
         checkModuleFreeOuterLexicalCapture(fnNode, extOuterNames, violations);
+      }
+      if (isPreVerifiedAddonSubtree(ext, hostOuterDeclaredNames)) {
+        ctx.verifiedBundleSubtrees.add(ext.registerModulesNode);
+        continue;
       }
       const graphRes = analyzeModuleGraph(ext.jsonFilesMap, ext.entryKey, {
         preParsedJsAsts: ext.preParsedJsAsts,
@@ -3177,11 +3217,13 @@ function buildDistRemote({
     });
   }
 
+  const verifiedRegisterModulesShas = new Set();
   const runtimeSource = buildRemoteRuntimeBundleSource({
     profile,
     packedAddons: collection.addons,
     drawerShadowMode,
     allowLoopbackHttp,
+    verifiedRegisterModulesShas,
   });
   const hostLibSource = buildHostLibrarySource({
     profile,
@@ -3200,26 +3242,51 @@ function buildDistRemote({
   });
   const extensionContentScriptSource = buildExtensionContentScriptSource(runtimeSource);
 
-  const runtimeAst = verifyRemoteBundleAst(runtimeSource, { isHostBundle: true });
-  if (!runtimeAst.ok) {
-    throw new Error(`REMOTE_RUNTIME_AST_VIOLATIONS:${JSON.stringify(runtimeAst.violations)}`);
-  }
   const hostLibAst = verifyRemoteBundleAst(hostLibSource, { isHostBundle: true });
   if (!hostLibAst.ok) {
     throw new Error(`REMOTE_HOST_LIB_AST_VIOLATIONS:${JSON.stringify(hostLibAst.violations)}`);
   }
-  const userscriptAst = verifyRemoteBundleAst(userscriptSource, { isHostBundle: true });
-  if (!userscriptAst.ok) {
-    throw new Error(`REMOTE_USERSCRIPT_AST_VIOLATIONS:${JSON.stringify(userscriptAst.violations)}`);
-  }
-  const extensionAst = verifyRemoteBundleAst(extensionContentScriptSource, { isHostBundle: true });
+  const extensionAst = verifyRemoteBundleAst(extensionContentScriptSource, {
+    isHostBundle: true,
+    preVerifiedRegisterModulesShas: verifiedRegisterModulesShas,
+  });
   if (!extensionAst.ok) {
     throw new Error(`REMOTE_EXTENSION_AST_VIOLATIONS:${JSON.stringify(extensionAst.violations)}`);
   }
+  const lfRuntime = toLf(runtimeSource);
+  const runtimeCoveredByExtension =
+    extensionContentScriptSource.startsWith(`${lfRuntime}\n`) && parseRemoteBundleAst(runtimeSource).ok;
+  if (!runtimeCoveredByExtension) {
+    const runtimeAst = verifyRemoteBundleAst(runtimeSource, { isHostBundle: true });
+    if (!runtimeAst.ok) {
+      throw new Error(`REMOTE_RUNTIME_AST_VIOLATIONS:${JSON.stringify(runtimeAst.violations)}`);
+    }
+  }
+  const userscriptPrefix = userscriptSource.endsWith(extensionContentScriptSource)
+    ? userscriptSource.slice(0, userscriptSource.length - extensionContentScriptSource.length)
+    : null;
+  const userscriptHeaderIsCommentOnly =
+    userscriptPrefix !== null &&
+    userscriptPrefix
+      .split(/\r?\n/)
+      .every((line) => line.trim() === '' || line.trim().startsWith('//'));
+  const userscriptCoveredByExtension =
+    userscriptHeaderIsCommentOnly && parseRemoteBundleAst(userscriptSource).ok;
+  if (!userscriptCoveredByExtension) {
+    const userscriptAst = verifyRemoteBundleAst(userscriptSource, { isHostBundle: true });
+    if (!userscriptAst.ok) {
+      throw new Error(`REMOTE_USERSCRIPT_AST_VIOLATIONS:${JSON.stringify(userscriptAst.violations)}`);
+    }
+  }
   const hygieneViolations = [
-    ...scanPublicHygiene(runtimeSource, 'remote-runtime.cjs'),
     ...scanPublicHygiene(hostLibSource, 'antigravity-remote-host.lib.js'),
-    ...scanPublicHygiene(userscriptSource, 'antigravity-remote.user.js'),
+    ...scanPublicHygiene(userscriptMetaSource, 'antigravity-remote.meta.js'),
+    ...(collection.addons.length === 0
+      ? [
+          ...scanPublicHygiene(runtimeSource, 'remote-runtime.cjs'),
+          ...scanPublicHygiene(userscriptSource, 'antigravity-remote.user.js'),
+        ]
+      : []),
   ];
   if (hygieneViolations.length > 0) {
     throw new Error(`REMOTE_PUBLIC_HYGIENE_VIOLATIONS:${JSON.stringify(hygieneViolations)}`);

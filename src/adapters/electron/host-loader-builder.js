@@ -300,6 +300,13 @@ function addSuffixCandidatesForValue(val, sufCounts) {
       pos = val.indexOf(delim, pos + 1);
     }
   }
+  for (let ci = 1; ci <= val.length - 6; ci += 1) {
+    const prevCode = val.charCodeAt(ci - 1);
+    const currCode = val.charCodeAt(ci);
+    if (prevCode >= 97 && prevCode <= 122 && currCode >= 65 && currCode <= 90) {
+      record(val.slice(ci), 6);
+    }
+  }
   record(val, 8);
 }
 
@@ -357,7 +364,8 @@ function buildSuffixRepMap(sufLiterals, bestSfx, xVar) {
   return sfxRepMap;
 }
 
-const SHORT_SHIM_VARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOQRSTUVWXYZ_';
+// Exclude 'H' and 'R' because the shim wrapper declares `const H=...` and `const R=...`.
+const SHORT_SHIM_VARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGIJKLMNOQSTUVWXYZ_';
 function createShortVarAllocator() {
   let idx = 0;
   const peek = () => (idx < SHORT_SHIM_VARS.length ? SHORT_SHIM_VARS[idx] : `v${idx - SHORT_SHIM_VARS.length}`);
@@ -369,15 +377,71 @@ function createShortVarAllocator() {
   return { peek, next };
 }
 
+function replaceIdentifierOutsideStrings(text, ident, replacement) {
+  let out = '';
+  let i = 0;
+  const len = text.length;
+  const isIdentChar = (c) => Boolean(c && /[A-Za-z0-9_$]/.test(c));
+  while (i < len) {
+    const ch = text[i];
+    if (ch === '"' || ch === "'") {
+      const start = i;
+      i += 1;
+      while (i < len) {
+        if (text[i] === '\\') i += 2;
+        else if (text[i] === ch) {
+          i += 1;
+          break;
+        } else i += 1;
+      }
+      out += text.slice(start, i);
+      continue;
+    }
+    if (
+      text.startsWith(ident, i) &&
+      !isIdentChar(text[i - 1]) &&
+      text[i - 1] !== '.' &&
+      !isIdentChar(text[i + ident.length]) &&
+      text[i + ident.length] !== ':'
+    ) {
+      out += replacement;
+      i += ident.length;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function collapseTrivialAliasBindings(state) {
+  for (let i = state.strBindings.length - 1; i >= 0; i -= 1) {
+    const aliasMatch = /^([A-Za-z_]\w*)=([A-Za-z_]\w*)$/.exec(state.strBindings[i]);
+    if (!aliasMatch) continue;
+    const [, aliasVar, targetVar] = aliasMatch;
+    state.strBindings.splice(i, 1);
+    for (let j = 0; j < state.strBindings.length; j += 1) {
+      state.strBindings[j] = replaceIdentifierOutsideStrings(state.strBindings[j], aliasVar, targetVar);
+    }
+    for (let j = 0; j < state.arrBindings.length; j += 1) {
+      state.arrBindings[j] = replaceIdentifierOutsideStrings(state.arrBindings[j], aliasVar, targetVar);
+    }
+    for (let j = 0; j < state.objBindings.length; j += 1) {
+      state.objBindings[j] = replaceIdentifierOutsideStrings(state.objBindings[j], aliasVar, targetVar);
+    }
+    state.expr = replaceIdentifierOutsideStrings(state.expr, aliasVar, targetVar);
+  }
+}
+
 function hoistCommonSuffixes(state, vars = createShortVarAllocator()) {
-  for (let xPass = 0; xPass < 12; xPass += 1) {
+  for (let xPass = 0; xPass < 18; xPass += 1) {
     const xVar = vars.peek();
     const chunks = [...state.strBindings, ...state.arrBindings, ...state.objBindings, state.expr];
     const { sufCounts, sufLiterals } = collectSuffixCandidates(chunks);
     const bestSfx = findBestSuffix(sufCounts, xVar);
     if (!bestSfx) break;
     const sfxRepMap = buildSuffixRepMap(sufLiterals, bestSfx, xVar);
-    if (sfxRepMap.size < 2) break;
+    if (sfxRepMap.size === 0) break;
     vars.next();
     applyRepMapToTargets(state, sfxRepMap);
     state.strBindings.unshift(`${xVar}=${serializeSafeInlineJson(bestSfx)}`);
@@ -471,6 +535,13 @@ function serializeDeduplicatedConfigJs(obj) {
     const varName = vars.next();
     objBindings.push(`${varName}={${frag}}`);
     expr = expr.split(frag).join(`...${varName}`);
+  }
+  const allowRawFrag = '"allowRawRecovery":true';
+  const allowRawCount = expr.split(allowRawFrag).length - 1;
+  if (allowRawCount >= 3) {
+    const varName = vars.next();
+    objBindings.push(`${varName}={${allowRawFrag}}`);
+    expr = expr.split(allowRawFrag).join(`...${varName}`);
   }
 
   // 2. Deduplicate up to 3 shared base directory prefixes repeated across path values (e.g. long Windows/Linux CI paths)
@@ -577,8 +648,8 @@ function serializeDeduplicatedConfigJs(obj) {
     expr = replaceStringValueLiterals(expr, strRepMap);
   }
 
-  // 4. Hoist up to 12 high-frequency common string prefixes across remaining non-key string values (keeps thin shim well <4096 B)
-  for (let pPass = 0; pPass < 12; pPass += 1) {
+  // 4. Hoist up to 18 high-frequency common string prefixes across remaining non-key string values (keeps thin shim well <4096 B)
+  for (let pPass = 0; pPass < 18; pPass += 1) {
     const pVar = vars.peek();
     const prefCounts = new Map();
     const allTargets = [...strBindings, ...arrBindings, ...objBindings, expr];
@@ -591,24 +662,29 @@ function serializeDeduplicatedConfigJs(obj) {
           const val = JSON.parse(lit);
           if (typeof val !== 'string' || val.length < 7) continue;
           const seenPfx = new Set();
-          for (const delim of ['="', ':', '/', '\\', '-', '.']) {
+          const recordPrefix = (candidate) => {
+            if (!seenPfx.has(candidate)) {
+              seenPfx.add(candidate);
+              prefCounts.set(candidate, (prefCounts.get(candidate) || 0) + 1);
+            }
+          };
+          for (const delim of ['="', ':', '/', '\\', '-', '.', '"']) {
             let pos = val.indexOf(delim);
             while (pos >= 0) {
               if (delim !== '-' && pos >= 5 && pos < val.length - 2) {
-                const head = val.slice(0, pos);
-                if (!seenPfx.has(head)) {
-                  seenPfx.add(head);
-                  prefCounts.set(head, (prefCounts.get(head) || 0) + 1);
-                }
+                recordPrefix(val.slice(0, pos));
               }
               if (pos >= 5 && pos + delim.length < val.length - 2) {
-                const pfx = val.slice(0, pos + delim.length);
-                if (!seenPfx.has(pfx)) {
-                  seenPfx.add(pfx);
-                  prefCounts.set(pfx, (prefCounts.get(pfx) || 0) + 1);
-                }
+                recordPrefix(val.slice(0, pos + delim.length));
               }
               pos = val.indexOf(delim, pos + 1);
+            }
+          }
+          for (let ci = 5; ci < val.length - 2; ci += 1) {
+            const prevCode = val.charCodeAt(ci - 1);
+            const currCode = val.charCodeAt(ci);
+            if (prevCode >= 97 && prevCode <= 122 && currCode >= 65 && currCode <= 90) {
+              recordPrefix(val.slice(0, ci));
             }
           }
         } catch (_e) {
@@ -621,7 +697,7 @@ function serializeDeduplicatedConfigJs(obj) {
     for (const [pfx, count] of prefCounts.entries()) {
       if (count < 2) continue;
       const encLen = serializeSafeInlineJson(pfx).length - 2;
-      const savings = count * (encLen - (pVar.length + 1)) - (encLen + pVar.length + 4);
+      const savings = count * (encLen - (pVar.length + 1)) - (encLen + pVar.length + 5);
       if (savings > bestValPfxSavings) {
         bestValPfxSavings = savings;
         bestValPfx = pfx;
@@ -661,6 +737,7 @@ function serializeDeduplicatedConfigJs(obj) {
   // 5. Hoist high-frequency common string suffixes across remaining non-key string values
   const suffixState = { strBindings, arrBindings, objBindings, expr };
   hoistCommonSuffixes(suffixState, vars);
+  collapseTrivialAliasBindings(suffixState);
   expr = suffixState.expr;
 
   for (let i = 0; i < strBindings.length; i += 1) {
@@ -804,14 +881,13 @@ function buildHostLoaderScriptSource(
   };
 
   const { defs: cfgDefs, expr: cfgExpr } = serializeDeduplicatedConfigJs(hostCfg);
-  const cfgPrefix = cfgDefs.length > 0 ? cfgDefs.join('\n') + '\n' : '';
+  const cfgDecls = cfgDefs.length > 0 ? `${cfgDefs[0].slice(6, -1)},` : '';
   const runtimeLookupExpr = relRuntimeDir
-    ? `path.resolve(__dirname,${serializeSafeInlineJson(relRuntimeDir)})`
+    ? `require('node:path').resolve(__dirname,${serializeSafeInlineJson(relRuntimeDir)})`
     : serializeSafeInlineJson(path.resolve(runtimeEntryDir || path.resolve(__dirname, '..', '..', '..', 'dist', 'runtime')));
-  const pathLine = relRuntimeDir ? "const path=require('node:path');" : '';
 
   const header = `// Auto-generated thin v${hostVersion} entry shim.\n`;
-  const body = `'use strict';${pathLine}${cfgPrefix}const H=${cfgExpr};\nconst RUNTIME_DIR=${runtimeLookupExpr};\nconst R=require(RUNTIME_DIR+'/main/init-main.js');module.exports={HOST_CFG:H,RUNTIME_DIR,initMain:(a,d)=>R.initMain(a,H,d),createHostRuntimeController:d=>R.createHostRuntimeController(H,d),getBuildInfo:()=>({hostVersion:H.hostVersion,buildSha8:H.buildSha8,patchMarker:H.profile.patchMarker})};\n`;
+  const body = `'use strict';const ${cfgDecls}H=${cfgExpr};const RUNTIME_DIR=${runtimeLookupExpr},R=require(RUNTIME_DIR+'/main/init-main.js');module.exports={HOST_CFG:H,RUNTIME_DIR,initMain:(a,d)=>R.initMain(a,H,d),createHostRuntimeController:d=>R.createHostRuntimeController(H,d),getBuildInfo:()=>({hostVersion:H.hostVersion,buildSha8:H.buildSha8,patchMarker:H.profile.patchMarker})};\n`;
   return Buffer.byteLength(header + body, 'utf8') < 4096 ? header + body : body;
 }
 

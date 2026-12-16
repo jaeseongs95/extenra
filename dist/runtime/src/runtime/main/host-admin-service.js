@@ -72,7 +72,7 @@ const {
   sanitizeChildSpawnEnv,
 } = require('./fs-safety');
 const { DEFAULT_TRUSTED_SOURCES_FILENAME } = require('./trusted-asset-verifier');
-const { createUpdateManager } = require('./update-manager');
+const { createUpdateManager, reconcilePluginUpdateRecord } = require('./update-manager');
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 const MAX_REMOTE_PREFS_BYTES = 65536;
@@ -1584,7 +1584,8 @@ function createHostAdminService({
     const manifestGithub = typeof activeManifest.update?.github === 'string' ? activeManifest.update.github : null;
     const hasBoundSlug = typeof boundSource?.owner === 'string' && typeof boundSource?.repo === 'string';
     const updateSource = hasBoundSlug ? `${boundSource.owner}/${boundSource.repo}` : manifestGithub;
-    const cached = getOwnPlainObject(cachedPluginsMap, pluginId);
+    const rawCached = getOwnPlainObject(cachedPluginsMap, pluginId);
+    const cached = rawCached ? reconcilePluginUpdateRecord(rawCached, version).record : null;
     let updateBoundBy = null;
     if (boundSource) updateBoundBy = boundSource.boundBy || UPDATE_BIND_SOURCES.INSTALLED;
     else if (manifestGithub) updateBoundBy = UPDATE_BIND_SOURCES.MANIFEST;
@@ -1883,6 +1884,24 @@ function createHostAdminService({
       .sort((a, b) => (a < b ? -1 : Number(a > b)));
   }
 
+  function reconcileUpdatesSnapshotForAddons(updatesState, addons) {
+    if (!updatesState || typeof updatesState !== 'object' || !updatesState.plugins || typeof updatesState.plugins !== 'object') {
+      return updatesState;
+    }
+    let nextPlugins = null;
+    for (const addon of addons) {
+      if (!addon || typeof addon.pluginId !== 'string' || typeof addon.version !== 'string') continue;
+      const rawCached = getOwnPlainObject(updatesState.plugins, addon.pluginId);
+      if (!rawCached) continue;
+      const res = reconcilePluginUpdateRecord(rawCached, addon.version);
+      if (res.changed && res.record) {
+        if (!nextPlugins) nextPlugins = { ...updatesState.plugins };
+        nextPlugins[addon.pluginId] = res.record;
+      }
+    }
+    return nextPlugins ? { ...updatesState, plugins: nextPlugins } : updatesState;
+  }
+
   function assembleAdminStateSnapshot(
     addons,
     remoteEnabledIds,
@@ -1912,7 +1931,7 @@ function createHostAdminService({
       remoteBridge: remoteBridgeStatus,
       remoteBundle,
       remotePreferences: { ok: remotePrefs.ok, updatedAt: remotePrefs.updatedAt, error: remotePrefs.error },
-      updates: updatesState,
+      updates: reconcileUpdatesSnapshotForAddons(updatesState, addons),
     };
   }
 
@@ -2196,7 +2215,7 @@ function createHostAdminService({
         childProcess.execFile(
           command,
           execArgs,
-          { shell: false, timeout: 60000, windowsHide: true, maxBuffer: 2 * 1024 * 1024, env: sanitizeChildSpawnEnv(process.env) },
+          { shell: false, timeout: 180000, windowsHide: true, maxBuffer: 2 * 1024 * 1024, env: sanitizeChildSpawnEnv(process.env) },
           (err, stdout, stderr) => {
             if (err) {
               const diagDetail = String(stderr || (err && err.message) || err).trim().slice(0, 200);
