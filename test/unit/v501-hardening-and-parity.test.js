@@ -473,7 +473,7 @@ test('TC-V501-02: diagnostic-normalizer enforces closed allowlist, unbounded sec
 //             service-bus/manifest/ui-schema hardening
 // ============================================================================
 test('TC-V501-03: Core policies enforce primordials, sparse-array bounds, reserved namespaces, net/port & manifest invariants', () => {
-  assert.equal(HOST_VERSION, '6.0.3');
+  assert.equal(HOST_VERSION, '6.0.4');
   assert.equal(Object.isFrozen(TRUST_LEVELS), true);
   assert.equal(Object.isFrozen(LOCK_ERROR_CODES), true);
   assert.equal(ASSET_VERIFICATION_TIERS.BRANCH_TARBALL, 'branch-tarball');
@@ -746,7 +746,7 @@ test('TC-V501-05: SDK sink analyzer, ag-addon CLI, test-host, and TypeScript dec
     },
     () => {}
   );
-  assert.equal(ctx.env.hostVersion, '6.0.3');
+  assert.equal(ctx.env.hostVersion, '6.0.4');
   const quotaFail = await ctx.secrets.set('k1', 'x'.repeat(32));
   assert.equal(quotaFail.ok, false);
   assert.equal(quotaFail.reason, 'ERR_SECRETS_QUOTA_EXCEEDED');
@@ -824,7 +824,7 @@ test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadat
   }
 
   // 3. build-hub SRI default, [hidden] CSS rule, light-mode --accent contrast, no 404 npx extenra
-  const hubFiles = buildHub.buildHubFiles({ version: '6.0.3' });
+  const hubFiles = buildHub.buildHubFiles({ version: '6.0.4' });
   assert.match(hubFiles['index.html'], /#sha256=[a-f0-9]{64}/);
   assert.ok(hubFiles['index.html'].includes('display: none !important'));
   assert.ok(hubFiles['index.html'].includes('#0369a1'));
@@ -851,7 +851,7 @@ test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadat
 
   // 6. Supply-chain metadata: zero proper-lockfile, ajv in devDependencies only, @electron/asar >= 4.3.4, no broken sonar script, no private host URL
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '6.0.3');
+  assert.equal(pkg.version, '6.0.4');
   assert.equal(pkg.dependencies['proper-lockfile'], undefined);
   assert.equal(pkg.dependencies.ajv, undefined);
   assert.ok(pkg.devDependencies.ajv);
@@ -1041,9 +1041,9 @@ test('TC-V501-08: packRuntimeRelease emits all 6 Hub-aligned assets with verifie
   try {
     const packed = packRuntimeRelease.packRuntimeRelease({ outDir: tmpOut });
     assert.equal(packed.ok, true);
-    assert.equal(packed.version, '6.0.3');
+    assert.equal(packed.version, '6.0.4');
     const expectedFiles = [
-      'extenra-runtime-v6.0.3.tar.gz',
+      'extenra-runtime-v6.0.4.tar.gz',
       'antigravity-remote-host.lib.js',
       'antigravity-remote-host.user.js',
       'antigravity-remote-host.meta.js',

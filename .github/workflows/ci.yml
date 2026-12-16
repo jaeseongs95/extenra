@@ -71,6 +71,22 @@ jobs:
           node "$TMP_PACK_DIR/package/bin/ag-addon.js" check "$TMP_PACK_DIR/demo"
           node "$TMP_PACK_DIR/package/bin/ag-addon.js" pack "$TMP_PACK_DIR/demo"
 
+      - name: Verify standalone @extenra/host npm pack (prod-only deps & --build-remote)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMP_HOST_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_HOST_DIR"' EXIT
+          HOST_TGZ="$(npm pack . --pack-destination "$TMP_HOST_DIR" | tail -n 1)"
+          mkdir -p "$TMP_HOST_DIR/host" "$TMP_HOST_DIR/host-prod"
+          tar -xzf "$TMP_HOST_DIR/$HOST_TGZ" -C "$TMP_HOST_DIR/host"
+          cp package.json package-lock.json "$TMP_HOST_DIR/host-prod/"
+          (cd "$TMP_HOST_DIR/host-prod" && npm ci --omit=dev --ignore-scripts --offline 2>/dev/null || npm ci --omit=dev --ignore-scripts)
+          NODE_PATH="$TMP_HOST_DIR/host-prod/node_modules" node "$TMP_HOST_DIR/host/package/bin/addon-host.js" --version
+          NODE_PATH="$TMP_HOST_DIR/host-prod/node_modules" node -e "const api = require(process.argv[1]); if (typeof api.validateAddonManifest !== 'function' || typeof api.createElectronHostLifecyclePort !== 'function') process.exit(1);" "$TMP_HOST_DIR/host/package"
+          NODE_PATH="$TMP_HOST_DIR/host-prod/node_modules" node "$TMP_HOST_DIR/host/package/bin/addon-host.js" --build-remote --no-addons --out-dir "$TMP_HOST_DIR/remote-out"
+          node "$TMP_HOST_DIR/host/package/dist/runtime/tools/build-remote-cli.cjs" --no-addons --out-dir "$TMP_HOST_DIR/remote-out-bundled"
+
       - name: Run full v6 verification suite (Linux headless Electron via xvfb-run)
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run test:all
