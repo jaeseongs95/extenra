@@ -4334,12 +4334,13 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
     assert.match(indexDts, new RegExp(`readonly\\s+${errKey}:`), `index.d.ts must declare TEST_HOST_ERROR.${errKey}`);
   }
 
-  // Verify public v6.0.0..v6.0.3 release notes pass public hygiene (no internal audit IDs)
+  // Verify public v6.0.0..v6.0.4 release notes pass public hygiene (no internal audit IDs)
   for (const relFile of [
     'RELEASE_NOTES_v6.0.0.md',
     'RELEASE_NOTES_v6.0.1.md',
     'RELEASE_NOTES_v6.0.2.md',
     'RELEASE_NOTES_v6.0.3.md',
+    'RELEASE_NOTES_v6.0.4.md',
   ]) {
     const relNotes = fs.readFileSync(path.join(repoRoot, 'docs', 'releases', relFile), 'utf8');
     assert.doesNotMatch(relNotes, /\b(?:I-\d{4}|S-\d{4}|T-\d{4}|SEC-\d+|Wave\s+\d+|R1[0-9])\b/);
@@ -4377,6 +4378,8 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
       'package/bin/addon-host.js',
       'package/src/index.js',
       'package/dist/runtime/build-manifest.json',
+      'package/dist/runtime/tools/build-remote-cli.cjs',
+      'package/packages/sdk/dist/acorn.cjs',
       'package/packages/sdk/src/js-sink-analyzer.js',
     ]) {
       assert.ok(tarEntries.includes(expected), `packed host archive missing ${expected}`);
@@ -4406,6 +4409,30 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
       }
     ).trim();
     assert.equal(entryCheck, 'PACK_ENTRY_OK', 'packed @extenra/host package entry must load cleanly');
+    const remoteOutCli = path.join(packDir, 'remote-out-cli');
+    execFileSync(
+      process.execPath,
+      [path.join(extractDir, 'package', 'bin', 'addon-host.js'), '--build-remote', '--no-addons', '--out-dir', remoteOutCli],
+      {
+        cwd: extractDir,
+        env: { ...process.env, NODE_PATH: path.join(repoRoot, 'node_modules') },
+        encoding: 'utf8',
+        timeout: 30000,
+      }
+    );
+    assert.equal(fs.existsSync(path.join(remoteOutCli, 'build-manifest.json')), true, 'packed CLI --build-remote must emit build-manifest.json');
+    const remoteOutBundled = path.join(packDir, 'remote-out-bundled');
+    execFileSync(
+      process.execPath,
+      [path.join(extractDir, 'package', 'dist', 'runtime', 'tools', 'build-remote-cli.cjs'), '--no-addons', '--out-dir', remoteOutBundled],
+      {
+        cwd: extractDir,
+        env: { ...process.env, NODE_PATH: '' },
+        encoding: 'utf8',
+        timeout: 30000,
+      }
+    );
+    assert.equal(fs.existsSync(path.join(remoteOutBundled, 'build-manifest.json')), true, 'packed zero-dep build-remote-cli.cjs must emit build-manifest.json');
   } finally {
     fs.rmSync(packDir, { recursive: true, force: true });
   }
