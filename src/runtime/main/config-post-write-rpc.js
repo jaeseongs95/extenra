@@ -11,6 +11,7 @@
 const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
+const { parseSafeJson } = require('../shared/safe-json');
 
 const DEFAULT_TIMEOUT_MS = 8000;
 const MIN_TIMEOUT_MS = 500;
@@ -160,7 +161,7 @@ function parseJsonResponseChunks(chunks, totalBytes) {
   try {
     const raw = Buffer.concat(chunks, totalBytes).toString('utf8').trim();
     if (!raw) return {};
-    const parsed = JSON.parse(raw);
+    const parsed = parseSafeJson(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
   } catch (_err) {
     return null;

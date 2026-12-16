@@ -6,6 +6,8 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v6.0.1](RELEASE_NOTES_v6.0.1.md) | 2026-12-16 | Security, concurrency, and static-analysis hardening patch for the `6.0.x` line: deeper cross-module static verification and convergence, hardened shared-world renderer and Remote Web isolation, non-blocking async Main runtime & atomic persistence parity, and synchronized `v6.0.1` Hub SRI and release assets |
+| [v6.0.0](RELEASE_NOTES_v6.0.0.md) | 2026-12-15 | Clean-break major release (`AddonManifest.v4` only): multi-file modular CJS renderer bundles, cross-module `@extenra/sdk` static graph analysis and `--from-esm`, non-blocking async Main runtime I/O, single-boundary platform profiles, and `5.x` EOL transition |
 | [v5.0.1](RELEASE_NOTES_v5.0.1.md) | 2026-12-14 | Final `5.x` release (EOL — critical security fixes only): security hardening, pure Node 24 atomic locking, 100× faster sound `@extenra/sdk` static analyzer, `@electron/asar` `^4.3.4`, Hub SRI & release asset parity, and full `AddonManifest.v3` SDK/doc sync |
 | [v5.0.0](RELEASE_NOTES_v5.0.0.md) | 2026-12-08 | Major legacy compatibility cleanup: `AddonManifest.v3`-only runtime, standalone Acorn AST parser in `@extenra/sdk`, default-deny `settingsBridge.rejectSecrets`, null-prototype `sanitizeNetHeaders()`, and removal of v1/v2 adapters, bookmarklets, and V1 ASAR migration shims |
 | [v4.1.0](RELEASE_NOTES_v4.1.0.md) | 2026-12-08 | Structured Fail-Closed host diagnostics (`diagnostic` + `ctx.security.sanitizeError()`), opt-in `settingsBridge.rejectSecrets`, pre-parse URL gate & DNS-pinned updaters, strict SemVer 2.0.0 Node 24 guards, and standalone `@extenra/sdk` packaging |

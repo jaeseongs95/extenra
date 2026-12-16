@@ -19,12 +19,12 @@ test('TC-V320-01: Extenra rebranding preserves Antigravity runtime, CLI alias, a
   const v4Schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v4.schema.json'), 'utf8'));
 
   // 1. Package & CLI rebranding + backward-compatible aliases
-  assert.equal(rootPkg.name, 'extenra');
+  assert.equal(rootPkg.name, '@extenra/host');
   assert.match(rootPkg.version, /^(?:3\.(?:[2-9]|[1-9]\d+)|[4-9]\.\d+|[1-9]\d+\.\d+)\.\d+/);
   assert.equal(rootPkg.bin.extenra, 'bin/addon-host.js');
   assert.equal(rootPkg.bin['addon-host'], 'bin/addon-host.js');
   assert.equal(rootPkg.bin['antigravity-addons'], undefined);
-  assert.equal(rootPkg.repository.url, 'https://github.com/jaeseongs95/extenra.git');
+  assert.equal(rootPkg.repository.url, 'git+https://github.com/jaeseongs95/extenra.git');
   assert.equal(rootPkg.homepage, 'https://github.com/jaeseongs95/extenra#readme');
   assert.equal(rootPkg.bugs.url, 'https://github.com/jaeseongs95/extenra/issues');
 
@@ -32,7 +32,7 @@ test('TC-V320-01: Extenra rebranding preserves Antigravity runtime, CLI alias, a
   assert.equal(sdkPkg.version, rootPkg.version);
   assert.equal(sdkPkg.bin['extenra-addon'], 'bin/ag-addon.js');
   assert.equal(sdkPkg.bin['ag-addon'], 'bin/ag-addon.js');
-  assert.equal(sdkPkg.repository.url, 'https://github.com/jaeseongs95/extenra.git');
+  assert.equal(sdkPkg.repository.url, 'git+https://github.com/jaeseongs95/extenra.git');
 
   assert.equal(v4Schema.$id, 'https://github.com/jaeseongs95/extenra/schemas/addon-manifest.v4.schema.json');
 

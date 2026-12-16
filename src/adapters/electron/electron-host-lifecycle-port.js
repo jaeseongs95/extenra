@@ -20,7 +20,9 @@ const {
 } = require('./electron-host-profile-port');
 const {
   acquireExclusiveLockDetailed,
+  acquireExclusiveLockDetailedAsync,
   releaseExclusiveLock,
+  releaseExclusiveLockAsync,
   writeAtomicSync,
 } = require('../fs-lock-atomic');
 const { createAsarPatchTransport } = require('./asar-patch-transport');
@@ -633,7 +635,7 @@ function createElectronHostLifecyclePort({
       } = {}
     ) {
       const { activeProfile, paths } = ctx;
-      const lockRes = acquireExclusiveLockDetailed(paths.ADDONS_LOCK_PATH, 30000);
+      const lockRes = await acquireExclusiveLockDetailedAsync(paths.ADDONS_LOCK_PATH, 30000);
       if (!lockRes.ok) {
         return { ok: false, reason: lockRes.code, error: lockRes.error };
       }
@@ -661,7 +663,7 @@ function createElectronHostLifecyclePort({
           allowDowngrade: Boolean(allowDowngrade),
         });
       } finally {
-        releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);
+        await releaseExclusiveLockAsync(paths.ADDONS_LOCK_PATH, lockRes.token);
       }
     },
 

@@ -7,10 +7,16 @@ const {
   _MapDelete,
   _MapForEach,
   _ObjectFreeze,
+  _ObjectHasOwn,
   _Error,
   _String,
   pushSafeOwn,
 } = require('./primordials');
+
+function getOwn(obj, key) {
+  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
+  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
 
 /**
  * Fail-Open Settings Tab Coordinator with per-plugin cleanup.
@@ -19,14 +25,20 @@ const {
 function createSettingsTabCoordinator() {
   const tabsByPlugin = new _Map(); // pluginId -> Map<tabId, { tabId, label, onSelect }>
 
-  function registerSettingsTab(pluginId, tabId, { label, onSelect } = {}) {
+  function registerSettingsTab(pluginId, tabId, opts) {
     if (!tabId || typeof tabId !== 'string') throw new _Error('ERR_INVALID_TAB_ID');
+    const rawLabel = getOwn(opts, 'label');
+    const rawOnSelect = getOwn(opts, 'onSelect');
     let map = _MapGet(tabsByPlugin, pluginId);
     if (!map) {
       map = new _Map();
       _MapSet(tabsByPlugin, pluginId, map);
     }
-    _MapSet(map, tabId, { tabId, label: _String(label || tabId), onSelect: typeof onSelect === 'function' ? onSelect : null });
+    _MapSet(map, tabId, {
+      tabId,
+      label: _String(rawLabel || tabId),
+      onSelect: typeof rawOnSelect === 'function' ? rawOnSelect : null,
+    });
     return _ObjectFreeze({
       unregister() {
         _MapDelete(map, tabId);

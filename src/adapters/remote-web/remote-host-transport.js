@@ -270,6 +270,20 @@ function attachTransportDiagnostic(obj, httpStatus = null) {
 }
 
 const PAIRING_CODE_PREFIX = 'ag-bridge-v1:';
+const TRANSPORT_STORAGE_KINDS = _ObjectFreeze({
+  INJECTED: 'injected',
+});
+
+function createOnceListenerOptions() {
+  const opts = _ObjectCreate(null);
+  defineOwnDataProp(opts, 'once', true);
+  defineOwnDataProp(opts, 'signal', undefined);
+  defineOwnDataProp(opts, 'capture', false);
+  defineOwnDataProp(opts, 'passive', false);
+  return _ObjectFreeze(opts);
+}
+
+const ONCE_LISTENER_OPTIONS = createOnceListenerOptions();
 const DANGEROUS_KEYS = new _Set();
 _SetAdd(DANGEROUS_KEYS, '__proto__');
 _SetAdd(DANGEROUS_KEYS, 'constructor');
@@ -478,16 +492,27 @@ function createMemoryStorageFallback() {
   };
 }
 
-/**
- * Creates and returns a configured chrome local storage adapter instance.
- *
- * @param {unknown} storageArea
- * @param {((detail: string) => void) | null} [onStorageError=null]
- * @returns {Record<string, unknown>}
- */
-function createChromeLocalStorageAdapter(storageArea, onStorageError = null) {
+function readOwnOpt(obj, key, defaultVal) {
+  if (!obj || typeof obj !== 'object') return defaultVal;
+  return _ObjectHasOwn(obj, key) && obj[key] !== undefined ? obj[key] : defaultVal;
+}
+
+function createAsyncCachedStorageAdapter(rawOptions = null) {
+  const readKey = readOwnOpt(rawOptions, 'readKey', null);
+  const writeKey = readOwnOpt(rawOptions, 'writeKey', null);
+  const removeKey = readOwnOpt(rawOptions, 'removeKey', null);
+  const onStorageError = readOwnOpt(rawOptions, 'onStorageError', null);
+  const failClosedWrite = readOwnOpt(rawOptions, 'failClosedWrite', true);
   const cache = new _Map();
+  const writeSeqByKey = new _Map();
   let lastStorageError = null;
+
+  const bumpWriteSeq = (key) => {
+    const nextSeq = (_MapGet(writeSeqByKey, key) || 0) + 1;
+    _MapSet(writeSeqByKey, key, nextSeq);
+    return nextSeq;
+  };
+
   const reportErr = (op, err) => {
     lastStorageError = `${op}:${err && err.message ? err.message : _String(err)}`;
     if (typeof onStorageError === 'function') {
@@ -499,12 +524,102 @@ function createChromeLocalStorageAdapter(storageArea, onStorageError = null) {
       }
     }
   };
+
   return {
     getLastError() {
       return lastStorageError;
     },
     hydrateKey(k) {
       const key = _String(k);
+      const startSeq = _MapGet(writeSeqByKey, key) || 0;
+      return safeResolveAndThen(
+        invokePromiseSafe(() => readKey(key), undefined, () => null),
+        (val) => {
+          if ((_MapGet(writeSeqByKey, key) || 0) !== startSeq) {
+            return _MapHas(cache, key) ? _MapGet(cache, key) : null;
+          }
+          if (val === undefined || val === null) {
+            _MapDelete(cache, key);
+            return null;
+          }
+          const s = typeof val === 'string' ? val : _String(val);
+          _MapSet(cache, key, s);
+          return s;
+        },
+        () => (_MapHas(cache, key) ? _MapGet(cache, key) : null)
+      );
+    },
+    getItem(k) {
+      const key = _String(k);
+      return _MapHas(cache, key) ? _MapGet(cache, key) : null;
+    },
+    setItem(k, v) {
+      const key = _String(k);
+      const val = _String(v);
+      const hadPrev = _MapHas(cache, key);
+      const prevVal = hadPrev ? _MapGet(cache, key) : null;
+      const seq = bumpWriteSeq(key);
+      _MapSet(cache, key, val);
+      const rollbackIfCurrent = () => {
+        if (!failClosedWrite || (_MapGet(writeSeqByKey, key) || 0) !== seq) return;
+        if (hadPrev) _MapSet(cache, key, prevVal);
+        else _MapDelete(cache, key);
+      };
+      try {
+        const r = writeKey(key, val);
+        if (r && typeof r.then === 'function') {
+          void safeResolveAndThen(r, undefined, (err) => {
+            rollbackIfCurrent();
+            reportErr('set_reject', err);
+          });
+        }
+        return true;
+      } catch (err) {
+        rollbackIfCurrent();
+        reportErr('set_throw', err);
+        return !failClosedWrite;
+      }
+    },
+    removeItem(k) {
+      const key = _String(k);
+      const hadPrev = _MapHas(cache, key);
+      const prevVal = hadPrev ? _MapGet(cache, key) : null;
+      const seq = bumpWriteSeq(key);
+      _MapDelete(cache, key);
+      const rollbackIfCurrent = () => {
+        if (!failClosedWrite || (_MapGet(writeSeqByKey, key) || 0) !== seq) return;
+        if (hadPrev) _MapSet(cache, key, prevVal);
+        else _MapDelete(cache, key);
+      };
+      try {
+        const r = removeKey(key);
+        if (r && typeof r.then === 'function') {
+          void safeResolveAndThen(r, undefined, (err) => {
+            rollbackIfCurrent();
+            reportErr('remove_reject', err);
+          });
+        }
+        return true;
+      } catch (err) {
+        rollbackIfCurrent();
+        reportErr('remove_throw', err);
+        return !failClosedWrite;
+      }
+    },
+  };
+}
+
+/**
+ * Creates and returns a configured chrome local storage adapter instance.
+ *
+ * @param {unknown} storageArea
+ * @param {((detail: string) => void) | null} [onStorageError=null]
+ * @returns {Record<string, unknown>}
+ */
+function createChromeLocalStorageAdapter(storageArea, onStorageError = null) {
+  return createAsyncCachedStorageAdapter({
+    onStorageError,
+    readKey(key) {
       const readPromise = hardenReturnedPromise(
         new _Promise((resolve) => {
           try {
@@ -525,57 +640,21 @@ function createChromeLocalStorageAdapter(storageArea, onStorageError = null) {
       );
       return safeResolveAndThen(
         readPromise,
-        (res) => {
-          const val = res && _ObjectHasOwn(res, key) ? res[key] : null;
-          if (val === undefined || val === null) {
-            _MapDelete(cache, key);
-            return null;
-          }
-          const s = _String(val);
-          _MapSet(cache, key, s);
-          return s;
-        },
+        (res) => (res && _ObjectHasOwn(res, key) ? res[key] : null),
         () => null
       );
     },
-    getItem(k) {
-      const key = _String(k);
-      return _MapHas(cache, key) ? _MapGet(cache, key) : null;
+    writeKey(key, val) {
+      const payload = _ObjectCreate(null);
+      defineOwnDataProp(payload, key, val);
+      return storageArea.set(payload);
     },
-    setItem(k, v) {
-      const key = _String(k);
-      const val = _String(v);
-      _MapSet(cache, key, val);
-      try {
-        const payload = _ObjectCreate(null);
-        defineOwnDataProp(payload, key, val);
-        const r = storageArea.set(payload);
-        if (r && typeof r.then === 'function') {
-          void safeResolveAndThen(r, undefined, (err) => reportErr('set_reject', err));
-        }
-        return true;
-      } catch (err) {
-        reportErr('set_throw', err);
-        return false;
-      }
+    removeKey(key) {
+      const keyArr = [];
+      defineOwnDataProp(keyArr, 0, key);
+      return storageArea.remove(keyArr);
     },
-    removeItem(k) {
-      const key = _String(k);
-      _MapDelete(cache, key);
-      try {
-        const keyArr = [];
-        defineOwnDataProp(keyArr, 0, key);
-        const r = storageArea.remove(keyArr);
-        if (r && typeof r.then === 'function') {
-          void safeResolveAndThen(r, undefined, (err) => reportErr('remove_reject', err));
-        }
-        return true;
-      } catch (err) {
-        reportErr('remove_throw', err);
-        return false;
-      }
-    },
-  };
+  });
 }
 
 /**
@@ -668,7 +747,10 @@ function detectAsyncGmApi(win, capturedGm = null) {
   return null;
 }
 
-function createGmSyncStorageAdapter({ getFn, setFn, delFn }) {
+function createGmSyncStorageAdapter(rawOptions = null) {
+  const getFn = readOwnOpt(rawOptions, 'getFn', null);
+  const setFn = readOwnOpt(rawOptions, 'setFn', null);
+  const delFn = readOwnOpt(rawOptions, 'delFn', null);
   return {
     getItem(k) {
       const val = getFn(_String(k), null);
@@ -685,51 +767,36 @@ function createGmSyncStorageAdapter({ getFn, setFn, delFn }) {
   };
 }
 
-function createGmAsyncStorageAdapter(gmObj) {
-  const cache = new _Map();
-  return {
-    hydrateKey(k) {
-      const key = _String(k);
-      return invokePromiseSafe(
-        () => gmObj.getValue(key, null),
-        (val) => {
-          if (val === undefined || val === null) {
-            _MapDelete(cache, key);
-            return null;
-          }
-          const strVal = typeof val === 'string' ? val : _String(val);
-          _MapSet(cache, key, strVal);
-          return strVal;
-        },
-        () => null
-      );
+/**
+ * Creates a cached async Userscript `GM.*` storage adapter with per-key write sequencing.
+ *
+ * @param {Record<string, unknown>} gmObj
+ * @param {((context: string, err: unknown) => void) | null} [onStorageError=null]
+ * @returns {Record<string, unknown>}
+ */
+function createGmAsyncStorageAdapter(gmObj, onStorageError = null) {
+  return createAsyncCachedStorageAdapter({
+    onStorageError,
+    failClosedWrite: false,
+    readKey(key) {
+      return gmObj.getValue(key, null);
     },
-    getItem(k) {
-      const key = _String(k);
-      return _MapHas(cache, key) ? _MapGet(cache, key) : null;
+    writeKey(key, val) {
+      return gmObj.setValue(key, val);
     },
-    setItem(k, v) {
-      const key = _String(k);
-      const val = _String(v);
-      _MapSet(cache, key, val);
-      try {
-        const r = gmObj.setValue(key, val);
-        if (r && typeof r.then === 'function') void safeResolveAndThen(r, undefined, () => {});
-      } catch (_e) {
-        // Keep in-memory cache coherent if async write rejects.
-      }
+    removeKey(key) {
+      return typeof gmObj.deleteValue === 'function' ? gmObj.deleteValue(key) : gmObj.setValue(key, null);
     },
-    removeItem(k) {
-      const key = _String(k);
-      _MapDelete(cache, key);
-      try {
-        const r = typeof gmObj.deleteValue === 'function' ? gmObj.deleteValue(key) : gmObj.setValue(key, null);
-        if (r && typeof r.then === 'function') void safeResolveAndThen(r, undefined, () => {});
-      } catch (_e) {
-        // Best-effort async delete.
-      }
-    },
-  };
+  });
+}
+
+function tryProbeStorage(label, probeFn, probeErrors) {
+  try {
+    return probeFn();
+  } catch (err) {
+    defineOwnDataProp(probeErrors, probeErrors.length, `${label}:${err && err.message ? err.message : _String(err)}`);
+    return null;
+  }
 }
 
 /**
@@ -737,47 +804,43 @@ function createGmAsyncStorageAdapter(gmObj) {
  *
  * @param {unknown} storage
  * @param {Record<string, unknown>} win
- * @param {{ allowLocalStorage?: boolean, capturedGm?: unknown | null }} [options]
+ * @param {{ allowLocalStorage?: boolean, capturedGm?: unknown | null } | null} [rawOptions=null]
  * @returns {Record<string, unknown>}
  */
-function resolveBrowserStorage(storage, win, { allowLocalStorage = true, capturedGm = null } = {}) {
+function resolveBrowserStorage(storage, win, rawOptions = null) {
+  const allowLocalStorage = readOwnOpt(rawOptions, 'allowLocalStorage', true);
+  const capturedGm = readOwnOpt(rawOptions, 'capturedGm', null);
   if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
-    return { store: storage, kind: 'injected' };
+    return { store: storage, kind: TRANSPORT_STORAGE_KINDS.INJECTED };
   }
-  try {
-    const syncGm = detectSyncGmApi(win, capturedGm);
-    if (syncGm) {
-      return { store: createGmSyncStorageAdapter(syncGm), kind: REMOTE_STORAGE_BACKENDS.GM_SYNC };
-    }
-  } catch (_err) {
-    // Fall through if GM_* probe fails.
+  const probeErrors = [];
+  const syncGm = tryProbeStorage('gm-sync', () => detectSyncGmApi(win, capturedGm), probeErrors);
+  if (syncGm) {
+    return { store: createGmSyncStorageAdapter(syncGm), kind: REMOTE_STORAGE_BACKENDS.GM_SYNC };
   }
-  try {
-    const asyncGm = detectAsyncGmApi(win, capturedGm);
-    if (asyncGm) {
-      return { store: createGmAsyncStorageAdapter(asyncGm), kind: REMOTE_STORAGE_BACKENDS.GM_ASYNC };
-    }
-  } catch (_err) {
-    // Fall through if GM.* probe fails.
+  const asyncGm = tryProbeStorage('gm-async', () => detectAsyncGmApi(win, capturedGm), probeErrors);
+  if (asyncGm) {
+    return { store: createGmAsyncStorageAdapter(asyncGm), kind: REMOTE_STORAGE_BACKENDS.GM_ASYNC };
   }
-  try {
-    const chromeArea = detectChromeLocalStorage(win);
-    if (chromeArea) {
-      return { store: createChromeLocalStorageAdapter(chromeArea), kind: REMOTE_STORAGE_BACKENDS.CHROME_STORAGE_LOCAL };
-    }
-  } catch (_err) {
-    // Fall through if chrome.storage.local probe fails.
+  const chromeArea = tryProbeStorage('chrome-storage-local', () => detectChromeLocalStorage(win), probeErrors);
+  if (chromeArea) {
+    return { store: createChromeLocalStorageAdapter(chromeArea), kind: REMOTE_STORAGE_BACKENDS.CHROME_STORAGE_LOCAL };
   }
   if (allowLocalStorage) {
-    try {
-      if (win && win.localStorage && typeof win.localStorage.getItem === 'function') {
-        return { store: win.localStorage, kind: REMOTE_STORAGE_BACKENDS.LOCAL_STORAGE };
-      }
-    } catch (_err) {
-      // Storage access may be restricted by browser privacy settings; fall back explicitly.
+    const ls = tryProbeStorage(
+      'localStorage',
+      () => (win && win.localStorage && typeof win.localStorage.getItem === 'function' ? win.localStorage : null),
+      probeErrors
+    );
+    if (ls) {
+      return { store: ls, kind: REMOTE_STORAGE_BACKENDS.LOCAL_STORAGE };
     }
   }
-  return { store: createMemoryStorageFallback(), kind: REMOTE_STORAGE_BACKENDS.MEMORY_EPHEMERAL };
+  return {
+    store: createMemoryStorageFallback(),
+    kind: REMOTE_STORAGE_BACKENDS.MEMORY_EPHEMERAL,
+    ...(probeErrors.length > 0 ? { probeErrors } : {}),
+  };
 }
 
 function resolveTransportStorage(storage, win, capturedGm = null) {
@@ -835,6 +898,7 @@ function createRemoteHostTransport(rawOpts) {
   let activePlugins = [];
   let lastCheckedAt = null;
   let lastError = null;
+  let stateEpoch = 0;
 
   function loadStoredConfig() {
     try {
@@ -859,8 +923,8 @@ function createRemoteHostTransport(rawOpts) {
       defineOwnDataProp(record, 'v', 1);
       defineOwnDataProp(record, 'baseUrl', nextBaseUrl);
       defineOwnDataProp(record, 'token', nextToken);
-      store.setItem(storageKey, _JsonStringify(record));
-      return true;
+      const written = store.setItem(storageKey, _JsonStringify(record));
+      return written !== false;
     } catch (_err) {
       return false;
     }
@@ -868,10 +932,11 @@ function createRemoteHostTransport(rawOpts) {
 
   function clearStoredConfig() {
     try {
-      if (typeof store.removeItem === 'function') {
-        store.removeItem(storageKey);
-      } else {
-        store.setItem(storageKey, '');
+      const cleared =
+        typeof store.removeItem === 'function' ? store.removeItem(storageKey) : store.setItem(storageKey, '');
+      if (cleared === false) {
+        lastError = 'ERR_REMOTE_STORAGE_CLEAR_FAILED';
+        return false;
       }
       return true;
     } catch (_err) {
@@ -881,9 +946,10 @@ function createRemoteHostTransport(rawOpts) {
   }
 
   function getStatus() {
+    const configured = !!(baseUrl && token);
     const snap = {
-      configured: !!(baseUrl && token),
-      connected: !!connected,
+      configured,
+      connected: !!(connected && configured),
       baseUrl: baseUrl || null,
       hostVersion,
       buildSha8,
@@ -947,7 +1013,7 @@ function createRemoteHostTransport(rawOpts) {
       abortSafely();
     };
     if (extSignal && typeof extSignal.addEventListener === 'function') {
-      extSignal.addEventListener('abort', onExtAbort, { once: true });
+      extSignal.addEventListener('abort', onExtAbort, ONCE_LISTENER_OPTIONS);
     }
     const timer =
       controller && controller.signal && typeof safeTimers.setTimeout === 'function'
@@ -1039,7 +1105,9 @@ function createRemoteHostTransport(rawOpts) {
           if (extSignal && onExtAbort && typeof extSignal.removeEventListener === 'function') {
             try {
               extSignal.removeEventListener('abort', onExtAbort);
-            } catch (_e) {}
+            } catch (rmErr) {
+              lastError = `ERR_REMOTE_ABORT_DETACH_FAILED:${rmErr && rmErr.message ? rmErr.message : _String(rmErr)}`;
+            }
           }
           resolve(shadowThenableOnResolvedValue(out));
         };
@@ -1048,13 +1116,15 @@ function createRemoteHostTransport(rawOpts) {
             if (xhrHandle && typeof xhrHandle.abort === 'function') {
               try {
                 xhrHandle.abort();
-              } catch (_e) {}
+              } catch (abortErr) {
+                lastError = `ERR_REMOTE_ABORT_FAILED:${abortErr && abortErr.message ? abortErr.message : _String(abortErr)}`;
+              }
             }
             finish(
               attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null })
             );
           };
-          extSignal.addEventListener('abort', onExtAbort, { once: true });
+          extSignal.addEventListener('abort', onExtAbort, ONCE_LISTENER_OPTIONS);
         }
         try {
           const gmOpts = _ObjectCreate(null);
@@ -1149,7 +1219,16 @@ function createRemoteHostTransport(rawOpts) {
   }
 
   function ping(overrideCreds = null) {
+    if (!overrideCreds && !(baseUrl && token)) {
+      return makeResolvedPromise(
+        attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONFIGURED', data: null })
+      );
+    }
+    const startEpoch = stateEpoch;
     return safeResolveAndThen(requestJson('GET', '/v1/ping', null, overrideCreds), (res) => {
+      if (!overrideCreds && (startEpoch !== stateEpoch || !(baseUrl && token))) {
+        return attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_PING_STALE', data: null });
+      }
       const nowIso = _dateToIso(new _Date());
       if (!overrideCreds) {
         lastCheckedAt = nowIso;
@@ -1176,8 +1255,11 @@ function createRemoteHostTransport(rawOpts) {
   }
 
   function hydrate() {
+    const startEpoch = stateEpoch;
     const finishHydrate = () => {
-      loadStoredConfig();
+      if (startEpoch === stateEpoch) {
+        loadStoredConfig();
+      }
       return getStatus();
     };
     if (store && typeof store.hydrateKey === 'function') {
@@ -1186,7 +1268,9 @@ function createRemoteHostTransport(rawOpts) {
     return makeResolvedPromise(finishHydrate());
   }
 
-  function connect({ baseUrl: rawUrl, token: rawToken } = {}) {
+  function connect(rawOptions = null) {
+    const rawUrl = readOwnOpt(rawOptions, 'baseUrl', undefined);
+    const rawToken = readOwnOpt(rawOptions, 'token', undefined);
     const urlCheck = normalizeBridgeBaseUrl(rawUrl);
     if (!urlCheck.ok) {
       lastError = urlCheck.reason;
@@ -1201,7 +1285,16 @@ function createRemoteHostTransport(rawOpts) {
         attachTransportDiagnostic({ ok: false, reason: 'ERR_REMOTE_BRIDGE_INVALID_TOKEN', status: getStatus() })
       );
     }
+    stateEpoch += 1;
+    const connectEpoch = stateEpoch;
     return safeResolveAndThen(ping({ baseUrl: urlCheck.baseUrl, token: cleanToken }), (checkRes) => {
+      if (connectEpoch !== stateEpoch) {
+        return attachTransportDiagnostic({
+          ok: false,
+          reason: 'ERR_REMOTE_CONNECT_SUPERSEDED',
+          status: getStatus(),
+        });
+      }
       if (!checkRes || !checkRes.ok) {
         lastError = (checkRes && checkRes.reason) || 'ERR_REMOTE_BRIDGE_PING_FAILED';
         notifyListeners();
@@ -1219,10 +1312,16 @@ function createRemoteHostTransport(rawOpts) {
       buildSha8 = typeof checkRes.data.buildSha8 === 'string' ? checkRes.data.buildSha8 : null;
       activePlugins = _ArrayIsArray(checkRes.data.activePlugins) ? copyArrayOwn(checkRes.data.activePlugins) : [];
       lastCheckedAt = _dateToIso(new _Date());
-      lastError = null;
-      persistConfig(baseUrl, token);
+      const persisted = persistConfig(baseUrl, token);
+      lastError = persisted ? null : 'ERR_REMOTE_STORAGE_WRITE_FAILED';
       notifyListeners();
-      return shadowThenableOnResolvedValue({ ok: true, reason: null, status: getStatus() });
+      return shadowThenableOnResolvedValue({
+        ok: true,
+        reason: null,
+        persisted,
+        ...(persisted ? {} : { persistenceError: 'ERR_REMOTE_STORAGE_WRITE_FAILED' }),
+        status: getStatus(),
+      });
     });
   }
 
@@ -1237,6 +1336,7 @@ function createRemoteHostTransport(rawOpts) {
   }
 
   function disconnect() {
+    stateEpoch += 1;
     baseUrl = '';
     token = '';
     connected = false;
@@ -1566,7 +1666,7 @@ function createRemoteHostTransport(rawOpts) {
     secretsDelete,
     secretsList,
     getStatus,
-    isConnected: () => !!connected,
+    isConnected: () => !!(connected && baseUrl && token),
     onStatusChange,
   };
   shadowThenableOnResolvedValue(transportApi);
@@ -1575,6 +1675,8 @@ function createRemoteHostTransport(rawOpts) {
 
 module.exports = {
   PAIRING_CODE_PREFIX,
+  TRANSPORT_STORAGE_KINDS,
+  ONCE_LISTENER_OPTIONS,
   hasDangerousProtoKey,
   copyArrayOwn,
   toNullProtoJsonSafe,
@@ -1585,6 +1687,7 @@ module.exports = {
   createMemoryStorageFallback,
   detectChromeLocalStorage,
   createChromeLocalStorageAdapter,
+  createGmAsyncStorageAdapter,
   resolveBrowserStorage,
   createRemoteHostTransport,
 };

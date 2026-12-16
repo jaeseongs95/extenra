@@ -1,5 +1,6 @@
 'use strict';
 
+const { parseSafeJson } = require('../runtime/shared/safe-json');
 const { CORE_ERROR_CODES, UPDATE_TARGETS, BOUNDED_READ_FAILURE_KINDS } = require('../core/domain-enums');
 const {
   isUnsafePlatformPath,
@@ -179,7 +180,7 @@ function createCliApp({
       return { ok: false, reason: 'ERR_MANIFEST_READ_FAILED' };
     }
     try {
-      return { ok: true, manifest: JSON.parse(readRes.text) };
+      return { ok: true, manifest: parseSafeJson(readRes.text) };
     } catch (_err) {
       return { ok: false, reason: 'ERR_MANIFEST_INVALID_JSON' };
     }

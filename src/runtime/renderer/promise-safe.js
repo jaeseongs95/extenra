@@ -12,24 +12,182 @@
 
 const _Error = Error;
 const _Boolean = Boolean;
+const _String = String;
+const _bootConsole = typeof console === 'object' && console ? console : null;
+const _bootConsoleWarn = _bootConsole && typeof _bootConsole.warn === 'function' ? _bootConsole.warn : null;
+
+function reportPromiseWarn(tag, err) {
+  let detail = '';
+  try {
+    detail = err && typeof err.message === 'string' ? err.message : _String(err);
+  } catch {
+    detail = 'ERR_UNSERIALIZABLE_ERROR';
+  }
+  if (!_bootConsoleWarn) return;
+  try {
+    _ReflectApply(_bootConsoleWarn, _bootConsole, [`[addon-host] ${tag}: ${detail}`]);
+  } catch {
+    detail = '';
+  }
+}
 const _Promise = Promise;
 const _PromisePrototype = Promise.prototype;
+const _PromiseResolve = Promise.resolve;
 const _PromiseProtoThen = Promise.prototype.then;
 const _PromiseThen = Function.prototype.call.bind(_PromiseProtoThen);
+const _FunctionToString = Function.prototype.call.bind(Function.prototype.toString);
+const _Proxy = Proxy;
 const _ReflectApply = Reflect.apply;
+const _ReflectGet = Reflect.get;
+const _Set = Set;
+const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
+const _SetHas = Function.prototype.call.bind(Set.prototype.has);
+const _WeakSet = WeakSet;
+const _WeakSetAdd = Function.prototype.call.bind(WeakSet.prototype.add);
+const _WeakSetHas = Function.prototype.call.bind(WeakSet.prototype.has);
 const _ObjectPrototype = Object.prototype;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const _ObjectGetOwnPropertyNames = Object.getOwnPropertyNames;
 const _ObjectIsExtensible = Object.isExtensible;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectProtoIsPrototypeOf = Function.prototype.call.bind(Object.prototype.isPrototypeOf);
+const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _SymbolSpecies = typeof Symbol === 'function' ? Symbol.species : null;
+const _SymbolIterator = typeof Symbol === 'function' ? Symbol.iterator : null;
 const _OrigPromiseSpeciesGetter =
   _SymbolSpecies ? (_ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) || {}).get : null;
+const _OrigPromiseFnString = _FunctionToString(_Promise);
+const _OrigPromiseSpeciesGetterString =
+  typeof _OrigPromiseSpeciesGetter === 'function' ? _FunctionToString(_OrigPromiseSpeciesGetter) : null;
+const _NOOP = () => undefined;
+const _HARDENED_PROMISES = new _WeakSet();
+
+const _AsyncFunctionProto = _ObjectGetPrototypeOf(async function () {});
+const _GeneratorFunctionProto = _ObjectGetPrototypeOf(function* () {});
+const _AsyncGeneratorFunctionProto = _ObjectGetPrototypeOf(async function* () {});
+const _GeneratorProto = _ObjectGetPrototypeOf((function* () {}).prototype);
+const _AsyncGeneratorProto = _ObjectGetPrototypeOf((async function* () {}).prototype);
+const _IteratorProto = _GeneratorProto ? _ObjectGetPrototypeOf(_GeneratorProto) : null;
+const _AsyncIteratorProto = _AsyncGeneratorProto ? _ObjectGetPrototypeOf(_AsyncGeneratorProto) : null;
 
 const MAX_RESOLVE_DEPTH = 64;
+const _BUILTIN_PROTOTYPES = new _Set();
+
+function addBuiltinProtoChain(proto) {
+  let cur = proto;
+  let hops = 0;
+  while (cur !== null && (typeof cur === 'object' || typeof cur === 'function') && hops < MAX_RESOLVE_DEPTH) {
+    if (_SetHas(_BUILTIN_PROTOTYPES, cur)) break;
+    _SetAdd(_BUILTIN_PROTOTYPES, cur);
+    cur = _ObjectGetPrototypeOf(cur);
+    hops += 1;
+  }
+}
+
+function readPropValueSafe(container, name, desc, isAccessor) {
+  if (!isAccessor) return desc.value;
+  try {
+    return container[name];
+  } catch {
+    return undefined;
+  }
+}
+
+function collectBuiltinProtosFrom(container, allowUpperAccessors) {
+  if (!container || (typeof container !== 'object' && typeof container !== 'function')) return;
+  const names = _ObjectGetOwnPropertyNames(container);
+  for (let i = 0; i < names.length; i += 1) {
+    const name = names[i];
+    const desc = _ObjectGetOwnPropertyDescriptor(container, name);
+    if (!desc) continue;
+    const isAccessor = _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set');
+    const firstCode = name.length > 0 ? _StringCharCodeAt(name, 0) : 0;
+    const isUpper = firstCode >= 65 && firstCode <= 90;
+    if (isAccessor && !(allowUpperAccessors && isUpper)) continue;
+    const val = readPropValueSafe(container, name, desc, isAccessor);
+    if (typeof val === 'function') {
+      const protoDesc = _ObjectGetOwnPropertyDescriptor(val, 'prototype');
+      if (protoDesc && !_ObjectHasOwn(protoDesc, 'get') && !_ObjectHasOwn(protoDesc, 'set')) {
+        addBuiltinProtoChain(protoDesc.value);
+      }
+    } else if (allowUpperAccessors && isUpper && val && typeof val === 'object' && val !== container) {
+      collectBuiltinProtosFrom(val, false);
+    }
+  }
+}
+
+// Seed core, intrinsic, iterator, and all boot-time global/DOM/Node/namespace constructor prototypes
+// before any plugin runs so subclass prototypes (e.g. HTMLDivElement, Buffer, Intl.*) are covered.
+addBuiltinProtoChain(_ObjectPrototype);
+addBuiltinProtoChain(Function.prototype);
+addBuiltinProtoChain(_PromisePrototype);
+addBuiltinProtoChain(_AsyncFunctionProto);
+addBuiltinProtoChain(_GeneratorFunctionProto);
+addBuiltinProtoChain(_AsyncGeneratorFunctionProto);
+addBuiltinProtoChain(_GeneratorProto);
+addBuiltinProtoChain(_AsyncGeneratorProto);
+addBuiltinProtoChain(_IteratorProto);
+addBuiltinProtoChain(_AsyncIteratorProto);
+if (_SymbolIterator) {
+  addBuiltinProtoChain(_ObjectGetPrototypeOf(([])[_SymbolIterator]()));
+  addBuiltinProtoChain(_ObjectGetPrototypeOf((new Map())[_SymbolIterator]()));
+  addBuiltinProtoChain(_ObjectGetPrototypeOf((new _Set())[_SymbolIterator]()));
+  addBuiltinProtoChain(_ObjectGetPrototypeOf(('')[_SymbolIterator]()));
+}
+collectBuiltinProtosFrom(globalThis, true);
+const _bootWindowDesc = _ObjectGetOwnPropertyDescriptor(globalThis, 'window');
+if (
+  _bootWindowDesc &&
+  !_ObjectHasOwn(_bootWindowDesc, 'get') &&
+  _bootWindowDesc.value &&
+  typeof _bootWindowDesc.value === 'object' &&
+  _bootWindowDesc.value !== globalThis
+) {
+  collectBuiltinProtosFrom(_bootWindowDesc.value, true);
+}
+const _bootDocDesc = _ObjectGetOwnPropertyDescriptor(globalThis, 'document');
+if (
+  _bootDocDesc &&
+  !_ObjectHasOwn(_bootDocDesc, 'get') &&
+  _bootDocDesc.value &&
+  typeof _bootDocDesc.value === 'object'
+) {
+  addBuiltinProtoChain(_ObjectGetPrototypeOf(_bootDocDesc.value));
+}
+
+function createThenableGuardHandler(unconditionalThenMask) {
+  const handler = _ObjectCreate(null);
+  handler.get = function getGuard(target, prop, receiver) {
+    const ownDesc = _ObjectGetOwnPropertyDescriptor(target, prop);
+    if (prop === 'then' && (unconditionalThenMask || !ownDesc)) {
+      if (!ownDesc || ownDesc.configurable || ownDesc.writable || _ObjectHasOwn(ownDesc, 'get')) {
+        return undefined;
+      }
+    }
+    if (ownDesc) {
+      if (!ownDesc.configurable && !ownDesc.writable && !_ObjectHasOwn(ownDesc, 'get')) {
+        return ownDesc.value;
+      }
+      if (!ownDesc.configurable && _ObjectHasOwn(ownDesc, 'get') && ownDesc.get === undefined) {
+        return undefined;
+      }
+    }
+    const val = _ReflectGet(target, prop, target);
+    if (typeof val === 'function' && prop !== 'constructor') {
+      return function boundSlotSafeMethod() {
+        const callThis = this === receiver || this === undefined ? target : this;
+        return _ReflectApply(val, callThis, arguments);
+      };
+    }
+    return val;
+  };
+  return handler;
+}
+
+const _FROZEN_THENABLE_GUARD_HANDLER = createThenableGuardHandler(false);
+const _UNCONDITIONAL_THENABLE_MASK_HANDLER = createThenableGuardHandler(true);
 
 function makeDataDesc(value, writable, enumerable, configurable) {
   const desc = _ObjectCreate(null);
@@ -83,30 +241,77 @@ function isPromiseSpeciesUnpoisoned() {
   return _Boolean(speciesGet === _OrigPromiseSpeciesGetter && !speciesSet);
 }
 
+function isNativePromiseCtorSpeciesSafe(ctor, expectedProto) {
+  if (typeof ctor !== 'function') return false;
+  if (ctor === _Promise) return isPromiseSpeciesUnpoisoned();
+  if (!_SymbolSpecies || !_OrigPromiseSpeciesGetterString) return false;
+  if (expectedProto !== undefined) {
+    const ctorProtoDesc = _ObjectGetOwnPropertyDescriptor(ctor, 'prototype');
+    if (
+      !ctorProtoDesc ||
+      _ObjectHasOwn(ctorProtoDesc, 'get') ||
+      _ObjectHasOwn(ctorProtoDesc, 'set') ||
+      ctorProtoDesc.value !== expectedProto
+    ) {
+      return false;
+    }
+  }
+  try {
+    if (_FunctionToString(ctor) !== _OrigPromiseFnString) return false;
+    const speciesDesc = _ObjectGetOwnPropertyDescriptor(ctor, _SymbolSpecies);
+    if (!speciesDesc) return false;
+    const speciesGet = _ObjectHasOwn(speciesDesc, 'get') ? speciesDesc.get : undefined;
+    const speciesSet = _ObjectHasOwn(speciesDesc, 'set') ? speciesDesc.set : undefined;
+    return _Boolean(
+      typeof speciesGet === 'function' &&
+        !speciesSet &&
+        _FunctionToString(speciesGet) === _OrigPromiseSpeciesGetterString
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isNonExtensiblePromiseSpeciesSafe(p) {
   if (_ObjectHasOwn(p, 'constructor')) {
     const ownDesc = _ObjectGetOwnPropertyDescriptor(p, 'constructor');
     if (!ownDesc || _ObjectHasOwn(ownDesc, 'get') || _ObjectHasOwn(ownDesc, 'set')) return false;
     const ownVal = _ObjectHasOwn(ownDesc, 'value') ? ownDesc.value : undefined;
     if (ownVal === undefined) return true;
-    return ownVal === _Promise && isPromiseSpeciesUnpoisoned();
+    return isNativePromiseCtorSpeciesSafe(ownVal, undefined);
   }
   const proto = _ObjectGetPrototypeOf(p);
   if (proto === null) {
     return true;
   }
-  if (proto !== _PromisePrototype) {
+  const protoDesc = _ObjectGetOwnPropertyDescriptor(proto, 'constructor');
+  if (
+    !protoDesc ||
+    _ObjectHasOwn(protoDesc, 'get') ||
+    _ObjectHasOwn(protoDesc, 'set') ||
+    !_ObjectHasOwn(protoDesc, 'value')
+  ) {
     return false;
   }
-  const protoDesc = _ObjectGetOwnPropertyDescriptor(_PromisePrototype, 'constructor');
-  return _Boolean(
-    protoDesc &&
-      !_ObjectHasOwn(protoDesc, 'get') &&
-      !_ObjectHasOwn(protoDesc, 'set') &&
-      _ObjectHasOwn(protoDesc, 'value') &&
-      protoDesc.value === _Promise &&
-      isPromiseSpeciesUnpoisoned()
-  );
+  if (proto === _PromisePrototype) {
+    return protoDesc.value === _Promise && isPromiseSpeciesUnpoisoned();
+  }
+  return isNativePromiseCtorSpeciesSafe(protoDesc.value, proto);
+}
+
+function readStaticDataConstructor(val) {
+  let cur = val;
+  let hops = 0;
+  while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
+    if (_ObjectHasOwn(cur, 'constructor')) {
+      const desc = _ObjectGetOwnPropertyDescriptor(cur, 'constructor');
+      if (!desc || _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set')) return null;
+      return _ObjectHasOwn(desc, 'value') ? desc.value : undefined;
+    }
+    cur = _ObjectGetPrototypeOf(cur);
+    hops += 1;
+  }
+  return cur === null ? undefined : null;
 }
 
 function tryPatchOwnConstructor(target, ctorValue) {
@@ -116,6 +321,9 @@ function tryPatchOwnConstructor(target, ctorValue) {
   try {
     const hadOwn = _ObjectHasOwn(target, 'constructor');
     const prevDesc = hadOwn ? cloneOwnDescriptorSafe(_ObjectGetOwnPropertyDescriptor(target, 'constructor')) : null;
+    if (hadOwn && prevDesc && !prevDesc.configurable) {
+      return null;
+    }
     _ObjectDefineProperty(target, 'constructor', makeDataDesc(ctorValue, true, false, true));
     return { hadOwn, prevDesc };
   } catch {
@@ -131,8 +339,8 @@ function restoreOwnConstructor(target, saved) {
     } else {
       delete target.constructor;
     }
-  } catch {
-    // Best-effort restoration; target may have been frozen mid-flight by a hostile trap.
+  } catch (restoreErr) {
+    reportPromiseWarn('promise-safe:restoreOwnConstructor', restoreErr);
   }
 }
 
@@ -145,11 +353,16 @@ function restoreOwnConstructor(target, saved) {
  */
 function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') {
   if (_ObjectIsExtensible(p)) {
-    try {
-      _ObjectDefineProperty(p, 'constructor', makeDataDesc(undefined, true, false, true));
-      return;
-    } catch {
-      // Non-configurable own constructor on an extensible Promise — fall through to species safety check.
+    const existing = _ObjectGetOwnPropertyDescriptor(p, 'constructor');
+    if (!existing || existing.configurable) {
+      let pinned = false;
+      try {
+        _ObjectDefineProperty(p, 'constructor', makeDataDesc(undefined, true, false, true));
+        pinned = true;
+      } catch (defineErr) {
+        reportPromiseWarn('promise-safe:pinSafePromiseConstructor', defineErr);
+      }
+      if (pinned) return;
     }
   }
   // Non-extensible or non-configurable Promise — fail closed unless species is provably unpoisoned.
@@ -159,6 +372,93 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
   throw new _Error(errorCode);
 }
 
+function inspectBuiltinProtoThen(val) {
+  let cur = _ObjectGetPrototypeOf(val);
+  let hops = 0;
+  while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
+    if (_SetHas(_BUILTIN_PROTOTYPES, cur) && _ObjectHasOwn(cur, 'then')) {
+      const desc = _ObjectGetOwnPropertyDescriptor(cur, 'then') || null;
+      if (
+        cur === _PromisePrototype &&
+        desc &&
+        !_ObjectHasOwn(desc, 'get') &&
+        !_ObjectHasOwn(desc, 'set') &&
+        desc.value === _PromiseProtoThen
+      ) {
+        cur = _ObjectGetPrototypeOf(cur);
+        hops += 1;
+        continue;
+      }
+      return { desc, truncated: false };
+    }
+    cur = _ObjectGetPrototypeOf(cur);
+    hops += 1;
+  }
+  return { desc: null, truncated: cur !== null };
+}
+
+function hasNoStaticSpecies(ctor) {
+  if (!_SymbolSpecies) return true;
+  let cur = ctor;
+  let hops = 0;
+  while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
+    if (_ObjectHasOwn(cur, _SymbolSpecies)) {
+      const desc = _ObjectGetOwnPropertyDescriptor(cur, _SymbolSpecies);
+      if (!desc || _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set')) return false;
+      return desc.value === undefined || desc.value === null;
+    }
+    cur = _ObjectGetPrototypeOf(cur);
+    hops += 1;
+  }
+  return cur === null;
+}
+
+function probePromiseBrandOnTarget(val, patchTarget) {
+  const saved = _SymbolSpecies ? tryPatchOwnConstructor(patchTarget, _PROMISE_BRAND_PROBE_CTOR) : null;
+  if (!saved) return null;
+  try {
+    invokePromiseBrandProbe(val);
+    return false;
+  } catch (probeErr) {
+    return probeErr === _PROMISE_BRAND_SENTINEL;
+  } finally {
+    restoreOwnConstructor(patchTarget, saved);
+  }
+}
+
+function silenceTransientPromise(p) {
+  const saved = tryPatchOwnConstructor(p, undefined);
+  try {
+    invokePromiseNoopThen(p);
+  } catch (err) {
+    reportPromiseWarn('promise-safe:silenceTransientPromise', err);
+  } finally {
+    restoreOwnConstructor(p, saved);
+  }
+}
+
+function hasPoisonedBuiltinProtoThen(val) {
+  const info = inspectBuiltinProtoThen(val);
+  return info.desc !== null || info.truncated;
+}
+
+function isOwnThenShadowVerified(val) {
+  const verifyDesc = _ObjectGetOwnPropertyDescriptor(val, 'then');
+  if (
+    !verifyDesc ||
+    _ObjectHasOwn(verifyDesc, 'get') ||
+    _ObjectHasOwn(verifyDesc, 'set') ||
+    verifyDesc.value !== undefined
+  ) {
+    return false;
+  }
+  try {
+    return _ReflectGet(val, 'then', val) === undefined;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Shadows thenable on resolved value.
  *
@@ -166,38 +466,84 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
  * @returns {Record<string, unknown>}
  */
 function shadowThenableOnResolvedValue(val) {
-  // Shadow non-enumerable own `then: undefined` on extensible objects so promise resolution
-  // stays isolated from inherited Object.prototype.then without failing on frozen values.
-  if (val !== null && typeof val === 'object' && !_ObjectHasOwn(val, 'then') && _ObjectIsExtensible(val)) {
-    _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, true, false, true));
+  // Shadow non-enumerable own `then: undefined` on extensible objects/functions, verify that
+  // Proxy `defineProperty`/`get` traps did not spoof the shadow, and guard non-extensible
+  // (frozen/sealed) values with a method-binding Proxy when any built-in prototype is poisoned.
+  if (val !== null && (typeof val === 'object' || typeof val === 'function') && !_ObjectHasOwn(val, 'then')) {
+    if (_ObjectIsExtensible(val)) {
+      try {
+        _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, true, false, true));
+      } catch {
+        return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
+      }
+      if (isOwnThenShadowVerified(val)) {
+        return val;
+      }
+      return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
+    }
+    if (hasPoisonedBuiltinProtoThen(val)) {
+      return new _Proxy(val, _FROZEN_THENABLE_GUARD_HANDLER);
+    }
+    try {
+      const directThen = _ReflectGet(val, 'then', val);
+      if (typeof directThen === 'function') {
+        return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
+      }
+    } catch {
+      return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
+    }
   }
   return val;
 }
 
-function hasCustomProtoThen(val) {
+function readThenableFn(val) {
+  // Walk the prototype chain before any built-in prototype. Any `then` installed on
+  // built-in prototypes or beyond MAX_RESOLVE_DEPTH in a shared realm must NEVER be
+  // adopted as a custom thenable.
   let cur = val;
   let hops = 0;
-  while (cur !== null && cur !== _ObjectPrototype && hops < MAX_RESOLVE_DEPTH) {
-    if (_ObjectHasOwn(cur, 'then')) return true;
+  let hitBuiltin = false;
+  while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
+    if (_SetHas(_BUILTIN_PROTOTYPES, cur)) {
+      hitBuiltin = true;
+      break;
+    }
+    if (_ObjectHasOwn(cur, 'then')) {
+      const thenFn = _ReflectGet(val, 'then', val);
+      return typeof thenFn === 'function' ? thenFn : null;
+    }
     cur = _ObjectGetPrototypeOf(cur);
     hops += 1;
   }
-  return false;
-}
-
-function readThenableFn(val) {
-  // Ignore thenable properties inherited solely from Object.prototype so plain objects
-  // are never misclassified as custom thenables.
-  if (_ObjectHasOwn(_ObjectPrototype, 'then') && !hasCustomProtoThen(val)) {
+  if (!hitBuiltin && cur !== null) {
     return null;
   }
-  const thenFn = val.then;
-  return typeof thenFn === 'function' ? thenFn : null;
+  // Catch Proxy `get` traps that synthesize `.then` without exposing an own property.
+  const protoInfo = hitBuiltin ? inspectBuiltinProtoThen(val) : { desc: null, truncated: false };
+  if (protoInfo.truncated) {
+    return null;
+  }
+  const builtinThenDesc = protoInfo.desc;
+  if (!builtinThenDesc) {
+    const directThen = _ReflectGet(val, 'then', val);
+    return typeof directThen === 'function' ? directThen : null;
+  }
+  if (!_ObjectHasOwn(builtinThenDesc, 'get')) {
+    const directThen = _ReflectGet(val, 'then', val);
+    if (directThen !== builtinThenDesc.value && typeof directThen === 'function') {
+      return directThen;
+    }
+  }
+  return null;
 }
 
 function invokePromiseBrandProbe(target) {
   // Throws synchronously: TypeError on non-Promise, or _PROMISE_BRAND_SENTINEL before PerformPromiseThen on native Promise.
   void _ReflectApply(_PromiseProtoThen, target, [undefined, undefined]);
+}
+
+function invokePromiseNoopThen(target) {
+  void _ReflectApply(_PromiseProtoThen, target, [_NOOP, _NOOP]);
 }
 
 /**
@@ -208,23 +554,38 @@ function invokePromiseBrandProbe(target) {
  */
 function isNativePromise(val) {
   if (val === null || typeof val !== 'object') return false;
-  const saved = _SymbolSpecies ? tryPatchOwnConstructor(val, _PROMISE_BRAND_PROBE_CTOR) : null;
-  if (saved) {
-    try {
-      invokePromiseBrandProbe(val);
-      return false;
-    } catch (probeErr) {
-      return probeErr === _PROMISE_BRAND_SENTINEL;
-    } finally {
-      restoreOwnConstructor(val, saved);
+  if (_WeakSetHas(_HARDENED_PROMISES, val)) return true;
+  const directProbe = probePromiseBrandOnTarget(val, val);
+  if (directProbe !== null) return directProbe;
+  if (!_ObjectHasOwn(val, 'constructor')) {
+    const proto = _ObjectGetPrototypeOf(val);
+    if (proto !== null && !_SetHas(_BUILTIN_PROTOTYPES, proto)) {
+      const protoProbe = probePromiseBrandOnTarget(val, proto);
+      if (protoProbe !== null) return protoProbe;
     }
   }
-  // Fallback for non-extensible objects or non-configurable own constructor: never trust Symbol.toStringTag.
-  try {
-    return _ObjectProtoIsPrototypeOf(_PromisePrototype, val);
-  } catch {
-    return false;
+  // Non-extensible objects or non-configurable own constructor: verify real [[PromiseState]] slot,
+  // never fall back to prototype-chain guessing or Symbol.toStringTag.
+  const staticCtor = readStaticDataConstructor(val);
+  if (isNonExtensiblePromiseSpeciesSafe(val) || (typeof staticCtor === 'function' && hasNoStaticSpecies(staticCtor))) {
+    try {
+      invokePromiseNoopThen(val);
+      return true;
+    } catch {
+      return false;
+    }
   }
+  if (staticCtor === _Promise && !_ObjectHasOwn(val, 'then') && !hasPoisonedBuiltinProtoThen(val)) {
+    try {
+      const resolved = _ReflectApply(_PromiseResolve, _Promise, [val]);
+      if (resolved === val) return true;
+      silenceTransientPromise(resolved);
+      return false;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function attachNativeRaw(nativePromise, onFulfilled, onRejected) {
@@ -393,6 +754,16 @@ function createHardenedFinally(p, onFinally) {
   return hardenReturnedPromise(settled);
 }
 
+function canDefineHardenedProps(p) {
+  if (!_ObjectIsExtensible(p)) return false;
+  const props = ['then', 'catch', 'finally'];
+  for (let i = 0; i < props.length; i += 1) {
+    const desc = _ObjectGetOwnPropertyDescriptor(p, props[i]);
+    if (desc && !desc.configurable) return false;
+  }
+  return true;
+}
+
 /**
  * Hardens returned promise.
  *
@@ -400,6 +771,9 @@ function createHardenedFinally(p, onFinally) {
  * @returns {Record<string, unknown>}
  */
 function hardenReturnedPromise(p) {
+  if (!canDefineHardenedProps(p)) {
+    return attachNativePromiseHandlers(p, undefined, undefined);
+  }
   pinSafePromiseConstructor(p);
   _ObjectDefineProperty(
     p,
@@ -441,6 +815,7 @@ function hardenReturnedPromise(p) {
     )
   );
 
+  _WeakSetAdd(_HARDENED_PROMISES, p);
   return p;
 }
 
@@ -558,7 +933,14 @@ function invokePromiseSafe(invokeFn, onResolved, onFailed) {
   try {
     callVal = invokeFn();
   } catch (err) {
-    return typeof onFailed === 'function' ? makeResolvedPromise(onFailed(err)) : makeRejectedPromise(err);
+    if (typeof onFailed === 'function') {
+      try {
+        return makeResolvedPromise(onFailed(err));
+      } catch (cbErr) {
+        return makeRejectedPromise(cbErr);
+      }
+    }
+    return makeRejectedPromise(err);
   }
   return safeResolveAndThen(callVal, onResolved, onFailed);
 }

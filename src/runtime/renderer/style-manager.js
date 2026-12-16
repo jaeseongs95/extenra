@@ -16,6 +16,7 @@ const _Boolean = Boolean;
  */
 
 const { TRUST_LEVELS, STYLE_SCOPES, CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { reportSafeWarn } = require('./primordials');
 
 const _FunctionCall = Function.prototype.call;
 const _Error = Error;
@@ -253,7 +254,9 @@ function decodeCssEscapesRaw(s) {
       if (_NumberIsFinite(cp) && cp > 0 && cp <= 0x10ffff) {
         try {
           out += _StringFromCodePoint(cp);
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('style-manager:decodeCodePoint', err);
+        }
       }
       i += hexEsc.consumed;
       continue;
@@ -999,7 +1002,9 @@ function createStyleManager(doc) {
     if (rec && rec.headEl && rec.headEl.parentNode && typeof rec.headEl.parentNode.removeChild === 'function') {
       try {
         rec.headEl.parentNode.removeChild(rec.headEl);
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('style-manager:removeHeadStyle', err);
+      }
     }
     if (rec) rec.headEl = null;
   }
@@ -1059,7 +1064,9 @@ function createStyleManager(doc) {
         if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
           try {
             el.parentNode.removeChild(el);
-          } catch (_e) {}
+          } catch (err) {
+            reportSafeWarn('style-manager:removeShadowStyle', err);
+          }
         }
         _MapDelete(rec.shadowEls, sr);
       });
@@ -1154,13 +1161,17 @@ function createStyleManager(doc) {
     if (rec.headEl && rec.headEl.parentNode && typeof rec.headEl.parentNode.removeChild === 'function') {
       try {
         rec.headEl.parentNode.removeChild(rec.headEl);
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn(`style-manager:removeStyleHead(${key})`, err);
+      }
     }
     _MapForEach(rec.shadowEls, (el) => {
       if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
         try {
           el.parentNode.removeChild(el);
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn(`style-manager:removeStyleShadow(${key})`, err);
+        }
       }
     });
     _MapDelete(recordsByKey, key);

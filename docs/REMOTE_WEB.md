@@ -2,7 +2,7 @@
 
 **English** | [한국어](REMOTE_WEB.ko.md) · [Documentation Index](guide.md)
 
-**Extenra** (`extenra`) delivers a **universal Remote Web Host** (`antigravity-remote-web`) built directly on top of the shared renderer kernel (`src/runtime/renderer/kernel.js`) and `HostBridgePort` contract.
+**Extenra** (`@extenra/host`, CLI `extenra`) delivers a **universal Remote Web Host** (`antigravity-remote-web`) built directly on top of the shared renderer kernel (`src/runtime/renderer/kernel.js`) and `HostBridgePort` contract.
 
 Its primary design goal is **1-click public HTTPS installation and multi-addon coexistence across every device and network (LTE/5G, work/travel devices, zero private IP or home PC required)**. Any compliant `AddonManifest.v4` modular renderer plugin can publish its own standalone HTTPS `@require` Userscript using `addon-host --build-addon-userscript`.
 

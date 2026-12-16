@@ -60,6 +60,18 @@ function hasDangerousProtoKey(value) {
   return false;
 }
 
+const UNSAFE_JSON_PROTO_KEY_CODE = 'ERR_UNSAFE_JSON_PROTO_KEY';
+
+/**
+ * Checks whether an error was raised for a dangerous JSON prototype-pollution key.
+ *
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isUnsafeProtoKeyError(err) {
+  return Boolean(err && typeof err === 'object' && err.code === UNSAFE_JSON_PROTO_KEY_CODE);
+}
+
 /**
  * Parses raw JSON text and throws `ERR_UNSAFE_JSON_PROTO_KEY` if any dangerous prototype key is present.
  *
@@ -69,7 +81,9 @@ function hasDangerousProtoKey(value) {
 function parseSafeJson(rawText) {
   const parsed = JSON.parse(rawText);
   if (hasDangerousProtoKey(parsed)) {
-    throw new Error('ERR_UNSAFE_JSON_PROTO_KEY');
+    const err = new Error(UNSAFE_JSON_PROTO_KEY_CODE);
+    err.code = UNSAFE_JSON_PROTO_KEY_CODE;
+    throw err;
   }
   return parsed;
 }
@@ -90,7 +104,9 @@ function serializeSafeInlineJson(value) {
 
 module.exports = {
   DANGEROUS_KEYS: DANGEROUS_KEY_LIST,
+  UNSAFE_JSON_PROTO_KEY_CODE,
   hasDangerousProtoKey,
+  isUnsafeProtoKeyError,
   parseSafeJson,
   serializeSafeInlineJson,
 };
@@ -152,10 +168,12 @@ const SAFE_MODULE_KEY_RE = /^(?!\/)(?![A-Za-z]:)(?!.*(?:^|\/)\.\.?(?:\/|$))[^\0\
  *
  * @param {string} code
  * @param {string} [detail]
+ * @param {unknown} [cause]
  * @returns {Error}
  */
-function createEmitterError(code, detail) {
-  const err = new Error(detail ? `${code}:${detail}` : code);
+function createEmitterError(code, detail, cause) {
+  const message = detail ? `${code}:${detail}` : code;
+  const err = cause !== undefined ? new Error(message, { cause }) : new Error(message);
   err.code = code;
   return err;
 }
@@ -209,7 +227,7 @@ function validateModuleFunctionBodySyntax(cleanedSource, wrapperParams, filename
     });
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);
-    throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `${filename}:${msg}`);
+    throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `${filename}:${msg}`, err);
   }
 }
 

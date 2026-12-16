@@ -22,23 +22,32 @@ const {
   evaluateReconcileEligibility,
   recordReconcileOutcome,
 } = require('../../core/update-survival-port');
-const { readAsarArchive, verifyAllAsarIntegrity, sha256Hex } = require('./asar-patcher');
+const { readAsarArchive, readAsarArchiveAsync, verifyAllAsarIntegrity, sha256Hex } = require('./asar-patcher');
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
+  hasUnsafeAncestorDirectoryAsync,
   lstatSafeNoFollow,
+  lstatSafeNoFollowAsync,
   readFileBoundedNoFollowSync,
   writeAtomicUtf8FileSafe,
   writeAtomicUtf8FileSafeAsync,
   sanitizeChildSpawnEnv,
   isFilesystemCaseInsensitiveAtPath,
-  unlinkTempNoFollowSafe,
+  unlinkTempNoFollowSafeAsync,
 } = require('../fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
 const { ASAR_STATUSES, RECONCILE_ACTIONS } = require('./asar-enums');
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../profiles/antigravity');
 
 const MAX_RECONCILE_STATE_BYTES = 256 * 1024;
+const ASAR_WAIT_REASONS = Object.freeze({
+  WAITING_FOR_ASAR_CHANGE: 'WAITING_FOR_ASAR_CHANGE',
+  WAITING_FOR_ASAR_INTEGRITY: 'WAITING_FOR_ASAR_INTEGRITY',
+  WAITING_FOR_UNPATCHED_ASAR: 'WAITING_FOR_UNPATCHED_ASAR',
+  WAITING_FOR_ASAR_DIAG: 'WAITING_FOR_ASAR_DIAG',
+  WAITING_FOR_ASAR_READABLE: 'WAITING_FOR_ASAR_READABLE',
+});
 
 function safeRealpath(targetPath) {
   if (isUnsafePlatformPath(targetPath)) {
@@ -372,26 +381,32 @@ function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function probeAsarReady(asarPath, prevAsarSha = null) {
-  if (!asarPath || typeof asarPath !== 'string' || isUnsafePlatformPath(asarPath)) {
-    return { ready: false, reason: 'ASAR_MISSING' };
-  }
-  let st;
-  try {
-    if (hasUnsafeAncestorDirectory(asarPath)) {
-      return { ready: false, reason: 'ASAR_STAT_FAILED' };
-    }
-    st = lstatSafeNoFollow(asarPath);
-  } catch (_err) {
-    return { ready: false, reason: 'ASAR_STAT_FAILED' };
-  }
-  if (!st) {
-    return { ready: false, reason: 'ASAR_MISSING' };
-  }
-  if (st.isSymbolicLink() || !st.isFile() || st.size <= 0) {
-    return { ready: false, reason: 'ASAR_EMPTY' };
-  }
+function evaluateAsarProbeStat(st, prevAsarSha) {
+  if (!st) return { ready: false, reason: 'ASAR_MISSING' };
+  if (st.isSymbolicLink() || !st.isFile() || st.size <= 0) return { ready: false, reason: 'ASAR_EMPTY' };
   return { ready: true, size: st.size, mtimeMs: st.mtimeMs, prevAsarSha };
+}
+
+function evaluateAsarArchiveReady(archive, prevBundleSha, ctx, lifecyclePort) {
+  const sha = sha256Hex(archive.buf);
+  if (prevBundleSha && sha.toLowerCase() === String(prevBundleSha).toLowerCase()) {
+    return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_CHANGE, sha };
+  }
+  if (!verifyAllAsarIntegrity(archive)) {
+    return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_INTEGRITY, sha };
+  }
+  // Never treat an already-patched archive as ready when prevBundleSha is absent/stale.
+  if (lifecyclePort && typeof lifecyclePort.diagnoseHost === 'function' && ctx) {
+    try {
+      const diag = lifecyclePort.diagnoseHost(ctx);
+      if (diag && diag.hostInstalled === true) {
+        return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_UNPATCHED_ASAR, sha };
+      }
+    } catch (_diagErr) {
+      return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_DIAG };
+    }
+  }
+  return { ok: true, sha, appVersion: archive.appVersion };
 }
 
 /**
@@ -404,55 +419,84 @@ function probeAsarReady(asarPath, prevAsarSha = null) {
  */
 function verifyAsarReadyForPatch(asarPath, prevBundleSha = null, { ctx = null, lifecyclePort = null } = {}) {
   try {
-    const archive = readAsarArchive(asarPath);
-    const sha = sha256Hex(archive.buf);
-    if (prevBundleSha && sha.toLowerCase() === String(prevBundleSha).toLowerCase()) {
-      return { ok: false, reason: 'WAITING_FOR_ASAR_CHANGE', sha };
-    }
-    if (!verifyAllAsarIntegrity(archive)) {
-      return { ok: false, reason: 'WAITING_FOR_ASAR_INTEGRITY', sha };
-    }
-    // Never treat an already-patched archive as ready when prevBundleSha is absent/stale.
-    if (lifecyclePort && typeof lifecyclePort.diagnoseHost === 'function' && ctx) {
-      try {
-        const diag = lifecyclePort.diagnoseHost(ctx);
-        if (diag && diag.hostInstalled === true) {
-          return { ok: false, reason: 'WAITING_FOR_UNPATCHED_ASAR', sha };
-        }
-      } catch (_diagErr) {
-        return { ok: false, reason: 'WAITING_FOR_ASAR_DIAG' };
-      }
-    }
-    return { ok: true, sha, appVersion: archive.appVersion };
+    return evaluateAsarArchiveReady(readAsarArchive(asarPath), prevBundleSha, ctx, lifecyclePort);
   } catch (_err) {
-    return { ok: false, reason: 'WAITING_FOR_ASAR_READABLE' };
+    return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_READABLE };
   }
 }
 
-function isHandoffCancelled(ackFilePath) {
-  if (typeof ackFilePath !== 'string' || !ackFilePath.trim()) return false;
-  const cancelPath = `${ackFilePath}.cancel`;
-  if (isUnsafePlatformPath(cancelPath)) return false;
+async function probeAsarReadyAsync(asarPath, prevAsarSha = null) {
+  if (!asarPath || typeof asarPath !== 'string' || isUnsafePlatformPath(asarPath)) {
+    return { ready: false, reason: 'ASAR_MISSING' };
+  }
+  let st = null;
   try {
-    if (hasUnsafeAncestorDirectory(cancelPath)) return false;
-    const st = lstatSafeNoFollow(cancelPath);
-    return Boolean(st && !st.isSymbolicLink() && st.isFile());
+    if (await hasUnsafeAncestorDirectoryAsync(asarPath)) return { ready: false, reason: 'ASAR_STAT_FAILED' };
+    st = await lstatSafeNoFollowAsync(asarPath);
+  } catch (_err) {
+    return { ready: false, reason: 'ASAR_STAT_FAILED' };
+  }
+  return evaluateAsarProbeStat(st, prevAsarSha);
+}
+
+async function verifyAsarReadyForPatchAsync(asarPath, prevBundleSha = null, { ctx = null, lifecyclePort = null } = {}) {
+  try {
+    return evaluateAsarArchiveReady(await readAsarArchiveAsync(asarPath), prevBundleSha, ctx, lifecyclePort);
+  } catch (_err) {
+    return { ok: false, reason: ASAR_WAIT_REASONS.WAITING_FOR_ASAR_READABLE };
+  }
+}
+
+function resolveHandoffCancelPath(ackFilePath) {
+  if (typeof ackFilePath !== 'string' || !ackFilePath.trim()) return null;
+  const cancelPath = `${ackFilePath}.cancel`;
+  return isUnsafePlatformPath(cancelPath) ? null : cancelPath;
+}
+
+function isRegularNonSymlinkStat(st) {
+  return Boolean(st && !st.isSymbolicLink() && st.isFile());
+}
+
+function buildExecNotFoundError(err) {
+  const message = err && err.message ? err.message : String(err);
+  return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FOUND', error: message };
+}
+
+async function isHandoffCancelledAsync(ackFilePath) {
+  const cancelPath = resolveHandoffCancelPath(ackFilePath);
+  if (!cancelPath) return false;
+  try {
+    if (await hasUnsafeAncestorDirectoryAsync(cancelPath)) return false;
+    return isRegularNonSymlinkStat(await lstatSafeNoFollowAsync(cancelPath));
   } catch (_err) {
     return false;
   }
 }
 
-function cleanupHandoffSignals(ackFilePath) {
+async function cleanupHandoffSignalsAsync(ackFilePath) {
   if (typeof ackFilePath !== 'string' || !ackFilePath.trim()) return;
   for (const p of [ackFilePath, `${ackFilePath}.cancel`]) {
     if (isUnsafePlatformPath(p)) continue;
     try {
-      if (hasUnsafeAncestorDirectory(p)) continue;
-      const st = lstatSafeNoFollow(p);
-      if (st && !st.isSymbolicLink() && st.isFile()) unlinkTempNoFollowSafe(p);
+      if (await hasUnsafeAncestorDirectoryAsync(p)) continue;
+      if (isRegularNonSymlinkStat(await lstatSafeNoFollowAsync(p))) await unlinkTempNoFollowSafeAsync(p);
     } catch (_err) {
       continue;
     }
+  }
+}
+
+async function validateExecutableForRealSpawnAsync(appExecutablePath) {
+  if (isUnsafePlatformPath(appExecutablePath)) {
+    return { ok: false, reason: 'ERR_APP_EXECUTABLE_UNSAFE_PATH', error: 'ERR_APP_EXECUTABLE_UNSAFE_PATH' };
+  }
+  try {
+    const st = await fs.promises.stat(appExecutablePath);
+    if (!st.isFile()) return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FILE', error: 'ERR_APP_EXECUTABLE_NOT_FILE' };
+    await fs.promises.access(appExecutablePath, fs.constants.X_OK);
+    return { ok: true };
+  } catch (err) {
+    return buildExecNotFoundError(err);
   }
 }
 
@@ -462,14 +506,11 @@ function validateExecutableForRealSpawn(appExecutablePath) {
   }
   try {
     const st = fs.statSync(appExecutablePath);
-    if (!st.isFile()) {
-      return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FILE', error: 'ERR_APP_EXECUTABLE_NOT_FILE' };
-    }
+    if (!st.isFile()) return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FILE', error: 'ERR_APP_EXECUTABLE_NOT_FILE' };
     fs.accessSync(appExecutablePath, fs.constants.X_OK);
     return { ok: true };
   } catch (err) {
-    const message = err && err.message ? err.message : String(err);
-    return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FOUND', error: message };
+    return buildExecNotFoundError(err);
   }
 }
 
@@ -534,14 +575,14 @@ function spawnAppDetached(appExecutablePath, spawnFn = spawn) {
  * @param {Function} [spawnFn]
  * @returns {Promise<Record<string, unknown>>}
  */
-function spawnAppDetachedAsync(appExecutablePath, spawnFn = spawn) {
+async function spawnAppDetachedAsync(appExecutablePath, spawnFn = spawn) {
   if (!appExecutablePath || typeof appExecutablePath !== 'string') {
-    return Promise.resolve({ launched: false, pid: null, reason: 'ERR_APP_EXECUTABLE_MISSING', error: null });
+    return { launched: false, pid: null, reason: 'ERR_APP_EXECUTABLE_MISSING', error: null };
   }
   if (spawnFn === spawn) {
-    const check = validateExecutableForRealSpawn(appExecutablePath);
+    const check = await validateExecutableForRealSpawnAsync(appExecutablePath);
     if (!check.ok) {
-      return Promise.resolve({ launched: false, pid: null, reason: check.reason, error: check.error });
+      return { launched: false, pid: null, reason: check.reason, error: check.error };
     }
   }
   return new Promise((resolve) => {
@@ -636,8 +677,8 @@ async function runDetachedHandoffReconcile(
   const asarPath = ctx && ctx.paths ? ctx.paths.ASAR_PATH : null;
 
   // If parent already timed out and wrote the cancel sentinel, exit cleanly without reconciling or relaunching.
-  if (isHandoffCancelled(ackFilePath)) {
-    cleanupHandoffSignals(ackFilePath);
+  if (await isHandoffCancelledAsync(ackFilePath)) {
+    await cleanupHandoffSignalsAsync(ackFilePath);
     return {
       ok: false,
       handoff: true,
@@ -666,8 +707,8 @@ async function runDetachedHandoffReconcile(
   }
 
   // Re-check cancel right after emitting ACK in case parent timed out concurrently.
-  if (isHandoffCancelled(ackFilePath)) {
-    cleanupHandoffSignals(ackFilePath);
+  if (await isHandoffCancelledAsync(ackFilePath)) {
+    await cleanupHandoffSignalsAsync(ackFilePath);
     return {
       ok: false,
       handoff: true,
@@ -687,7 +728,7 @@ async function runDetachedHandoffReconcile(
     // 2. Wait cleanly for old parent process to exit (NEVER taskkill).
     if (Number.isInteger(parentPid) && parentPid > 0) {
       while (nowFn() < deadline && isPidAliveFn(parentPid)) {
-        if (isHandoffCancelled(ackFilePath)) {
+        if (await isHandoffCancelledAsync(ackFilePath)) {
           cancelled = true;
           break;
         }
@@ -695,7 +736,7 @@ async function runDetachedHandoffReconcile(
       }
     }
 
-    if (!cancelled && isHandoffCancelled(ackFilePath)) {
+    if (!cancelled && (await isHandoffCancelledAsync(ackFilePath))) {
       cancelled = true;
     }
 
@@ -708,13 +749,13 @@ async function runDetachedHandoffReconcile(
       const runVerify =
         typeof verifyAsarFn === 'function'
           ? verifyAsarFn
-          : (p, prev) => verifyAsarReadyForPatch(p, prev, { ctx, lifecyclePort });
+          : (p, prev) => verifyAsarReadyForPatchAsync(p, prev, { ctx, lifecyclePort });
       while (nowFn() < deadline) {
-        if (isHandoffCancelled(ackFilePath)) {
+        if (await isHandoffCancelledAsync(ackFilePath)) {
           cancelled = true;
           break;
         }
-        const probe = probeAsarReady(asarPath, effectivePrevSha);
+        const probe = await probeAsarReadyAsync(asarPath, effectivePrevSha);
         if (probe.ready) {
           const sig = `${probe.size}:${probe.mtimeMs}`;
           if (sig === lastSig) {
@@ -724,12 +765,16 @@ async function runDetachedHandoffReconcile(
             stableTicks = 1;
           }
           if (stableTicks >= 2 && sig !== lastCheckedSig) {
-            const check = runVerify(asarPath, effectivePrevSha);
+            const check = await runVerify(asarPath, effectivePrevSha);
             if (check && check.ok) {
               lastCheckedSig = sig;
               break;
             }
-            if (check && (check.reason === 'WAITING_FOR_ASAR_CHANGE' || check.reason === 'WAITING_FOR_UNPATCHED_ASAR')) {
+            if (
+              check &&
+              (check.reason === ASAR_WAIT_REASONS.WAITING_FOR_ASAR_CHANGE ||
+                check.reason === ASAR_WAIT_REASONS.WAITING_FOR_UNPATCHED_ASAR)
+            ) {
               lastCheckedSig = sig;
             }
           }
@@ -738,7 +783,7 @@ async function runDetachedHandoffReconcile(
       }
     }
 
-    if (!cancelled && isHandoffCancelled(ackFilePath)) {
+    if (!cancelled && (await isHandoffCancelledAsync(ackFilePath))) {
       cancelled = true;
     }
 
@@ -755,7 +800,7 @@ async function runDetachedHandoffReconcile(
               });
 
       do {
-        if (isHandoffCancelled(ackFilePath)) {
+        if (await isHandoffCancelledAsync(ackFilePath)) {
           cancelled = true;
           break;
         }
@@ -775,9 +820,9 @@ async function runDetachedHandoffReconcile(
       reason: err && err.message ? err.message : String(err),
     };
   } finally {
-    if (cancelled || isHandoffCancelled(ackFilePath)) {
+    if (cancelled || (await isHandoffCancelledAsync(ackFilePath))) {
       cancelled = true;
-      cleanupHandoffSignals(ackFilePath);
+      await cleanupHandoffSignalsAsync(ackFilePath);
     } else if (relaunch && appExecutablePath) {
       // 5. UNCONDITIONAL FAIL-OPEN RELAUNCH: never leave target app unlaunched after an active handoff.
       try {

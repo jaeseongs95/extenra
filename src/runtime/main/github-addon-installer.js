@@ -252,7 +252,7 @@ function validateAllowedGitHubUrl(rawUrl) {
   if (!u) {
     return { ok: false, reason: 'ERR_GITHUB_UNSAFE_URL' };
   }
-  if (u.protocol !== 'https:' || u.username || u.password) {
+  if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443')) {
     return { ok: false, reason: 'ERR_GITHUB_UNSAFE_URL' };
   }
   if (!ALLOWED_GITHUB_DOWNLOAD_HOSTS.has(u.hostname.toLowerCase())) {
@@ -2499,10 +2499,8 @@ async function ensureExtractedPrebuiltEntries(extractDir, preCheck, pluginId, ct
     } catch (snapErr) {
       const code = extractSnapshotErrorReason(snapErr, 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING');
       const isMissing =
-        code === 'ERR_BUNDLE_ROOT_NOT_FOUND' ||
-        code === 'ERR_BUNDLE_MODULE_NOT_FOUND' ||
-        code === 'ERR_BUNDLE_ROOT_MISSING' ||
-        code === 'ERR_BUNDLE_ENTRY_MISSING';
+        code === CORE_ERROR_CODES.BUNDLE_ROOT_NOT_FOUND ||
+        code === CORE_ERROR_CODES.BUNDLE_MODULE_NOT_FOUND;
       const reason = isMissing
         ? 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING'
         : toSafeClosedErrorCode(snapErr, 'ERR_PLUGIN_PREBUILT_BUNDLE_MISSING');
@@ -2819,7 +2817,7 @@ async function buildGitHubInstallSuccessResultAsync({ parsed, fetched, prepared,
 /**
  * Installs addon from git hub.
  *
- * @param {{ repoUrl?: unknown, ref?: unknown | null, addonsDir?: unknown, pluginsRootDir?: unknown, profile?: Record<string, unknown>, hostVersion?: unknown, trustedSourcesPath?: unknown | null, trustedSourcesPolicy?: unknown | null, expectedPluginId?: unknown | null, minVersionExclusive?: unknown | null, allowDowngrade?: boolean, existingPluginSources?: unknown | null, disallowPermissionExpansionFrom?: unknown | null, fsPort?: unknown | null, httpsModule?: unknown | null, lookupFn?: unknown | null, fetchJson?: unknown | null, fetchBuffer?: unknown | null, loadRawManifests?: unknown | null, recordDiag?: unknown }} [options]
+ * @param {{ repoUrl?: unknown, ref?: unknown | null, addonsDir?: unknown, pluginsRootDir?: unknown, profile?: Record<string, unknown>, hostVersion?: unknown, trustedSourcesPath?: unknown | null, trustedSourcesPolicy?: unknown | null, expectedPluginId?: unknown | null, minVersionExclusive?: unknown | null, allowDowngrade?: boolean, existingPluginSources?: unknown | null, disallowPermissionExpansionFrom?: unknown | null, fsPort?: unknown | null, httpsModule?: unknown | null, lookupFn?: unknown | null, fetchJson?: unknown | null, fetchBuffer?: unknown | null, loadRawManifests?: unknown | null, loadRawManifestsAsync?: unknown | null, recordDiag?: unknown }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
 async function installAddonFromGitHub({
@@ -2842,6 +2840,7 @@ async function installAddonFromGitHub({
   fetchJson = null,
   fetchBuffer = null,
   loadRawManifests = null,
+  loadRawManifestsAsync = null,
   recordDiag = () => {},
 } = {}) {
   const parsed = parseGitHubRepoUrl(repoUrl, ref);
@@ -2865,7 +2864,12 @@ async function installAddonFromGitHub({
 
   const tmpRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'extenra-gh-'));
   try {
-    const readManifests = typeof loadRawManifests === 'function' ? loadRawManifests : readManifestsInDirAsync;
+    const readManifests =
+      typeof loadRawManifestsAsync === 'function'
+        ? loadRawManifestsAsync
+        : typeof loadRawManifests === 'function'
+          ? loadRawManifests
+          : readManifestsInDirAsync;
     const prepared = await prepareAndValidateStagedAddon(tmpRoot, fetched, {
       parsed,
       activePolicy: policyRes.policy,

@@ -24,13 +24,19 @@ const {
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { DANGEROUS_KEYS, parseSafeJson: parseSharedSafeJson } = require('../shared/safe-json');
+const { DANGEROUS_KEYS, parseSafeJson: parseSharedSafeJson, isUnsafeProtoKeyError } = require('../shared/safe-json');
 const FORBIDDEN_KEYS = new Set(DANGEROUS_KEYS);
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
+  lstatSafeNoFollowAsync,
   hasUnsafeAncestorDirectory,
+  hasUnsafeAncestorDirectoryAsync,
   readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
+  renameWithTransientRetryAsync,
+  unlinkTempNoFollowSafeAsync,
+  resolveAsyncFsPromises,
   statNlinkExceedsOne,
 } = require('./fs-safety');
 
@@ -64,11 +70,92 @@ function parseSafeJson(rawText) {
   try {
     return parseSharedSafeJson(rawText);
   } catch (err) {
-    if (err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY') {
-      throw new Error('ERR_STORAGE_UNSAFE_PROTO_KEY', { cause: err });
+    if (isUnsafeProtoKeyError(err)) {
+      const protoErr = new Error('ERR_STORAGE_UNSAFE_PROTO_KEY', { cause: err });
+      protoErr.code = 'ERR_STORAGE_UNSAFE_PROTO_KEY';
+      throw protoErr;
     }
     throw err;
   }
+}
+
+function classifyStorageJsonError(err) {
+  return err && (err.code === 'ERR_STORAGE_UNSAFE_PROTO_KEY' || isUnsafeProtoKeyError(err))
+    ? 'ERR_STORAGE_UNSAFE_PROTO_KEY'
+    : 'ERR_STORAGE_INVALID_JSON';
+}
+
+function validateStorageFileStat(st) {
+  if (st.isSymbolicLink() || !st.isFile()) return 'ERR_STORAGE_SYMLINK_FORBIDDEN';
+  if (statNlinkExceedsOne(st)) return 'ERR_STORAGE_HARDLINK_FORBIDDEN';
+  return null;
+}
+
+function validateResolvePluginFileArgs(storageDir, pluginId) {
+  if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, filePath: null, realDir: null };
+  }
+  if (!storageDir || typeof storageDir !== 'string') {
+    return { ok: false, reason: 'ERR_STORAGE_DIR_UNAVAILABLE', filePath: null, realDir: null };
+  }
+  return null;
+}
+
+function mapStorageReadFailureResult(readRes) {
+  if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+    return { ok: true, data: {}, reason: null };
+  }
+  if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK) {
+    return { ok: false, data: null, reason: 'ERR_STORAGE_SYMLINK_FORBIDDEN' };
+  }
+  if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK) {
+    return { ok: false, data: null, reason: 'ERR_STORAGE_HARDLINK_FORBIDDEN' };
+  }
+  if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR) {
+    return { ok: false, data: null, reason: 'ERR_STORAGE_NOT_REGULAR_FILE' };
+  }
+  if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
+    return { ok: false, data: null, reason: 'ERR_STORAGE_QUOTA_EXCEEDED' };
+  }
+  return { ok: false, data: null, reason: 'ERR_STORAGE_READ_FAILED' };
+}
+
+function parseReadBucketResult(readRes) {
+  if (!readRes.ok) return mapStorageReadFailureResult(readRes);
+  try {
+    const parsed = parseSafeJson(readRes.buffer.toString('utf8'));
+    const normalized = normalizeBucketObject(parsed);
+    if (!normalized) {
+      return { ok: false, data: null, reason: 'ERR_STORAGE_INVALID_JSON' };
+    }
+    return { ok: true, data: normalized, reason: null };
+  } catch (err) {
+    return { ok: false, data: null, reason: classifyStorageJsonError(err) };
+  }
+}
+
+function prepareWriteBucketPayload(rawJson, limit) {
+  if (typeof rawJson !== 'string') {
+    return { ok: false, result: { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_INVALID_JSON' } };
+  }
+  if (Buffer.byteLength(rawJson, 'utf8') > limit) {
+    return { ok: false, result: { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_QUOTA_EXCEEDED' } };
+  }
+  let normalized;
+  try {
+    const parsed = parseSafeJson(rawJson);
+    normalized = normalizeBucketObject(parsed);
+    if (!normalized) {
+      return { ok: false, result: { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_INVALID_JSON' } };
+    }
+  } catch (err) {
+    return { ok: false, result: { ok: false, data: null, sha256: null, reason: classifyStorageJsonError(err) } };
+  }
+  const formattedBuf = Buffer.from(JSON.stringify(normalized), 'utf8');
+  if (formattedBuf.length > limit) {
+    return { ok: false, result: { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_QUOTA_EXCEEDED' } };
+  }
+  return { ok: true, normalized, formattedBuf };
 }
 
 function isTransientRenameError(err) {
@@ -99,13 +186,32 @@ function ensureSafeStorageDir(storageDir, fsImpl) {
   return { ok: true, reason: null, realDir };
 }
 
+async function ensureSafeStorageDirAsync(storageDir, fsp) {
+  if (isUnsafePlatformPath(storageDir)) {
+    return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
+  }
+  const resolved = path.resolve(storageDir);
+  if (await hasUnsafeAncestorDirectoryAsync(resolved, { fsPromises: fsp })) {
+    return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
+  }
+  const existing = await lstatSafeNoFollowAsync(resolved, fsp, { bigint: true });
+  if (existing) {
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
+    }
+  } else {
+    await fsp.mkdir(resolved, { recursive: true, mode: 0o700 });
+    if (await hasUnsafeAncestorDirectoryAsync(resolved, { fsPromises: fsp })) {
+      return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
+    }
+  }
+  const realDir = await fsp.realpath(resolved);
+  return { ok: true, reason: null, realDir };
+}
+
 function resolvePluginFile(storageDir, pluginId, fsImpl) {
-  if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
-    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, filePath: null, realDir: null };
-  }
-  if (!storageDir || typeof storageDir !== 'string') {
-    return { ok: false, reason: 'ERR_STORAGE_DIR_UNAVAILABLE', filePath: null, realDir: null };
-  }
+  const argErr = validateResolvePluginFileArgs(storageDir, pluginId);
+  if (argErr) return argErr;
   let dirCheck;
   try {
     dirCheck = ensureSafeStorageDir(storageDir, fsImpl);
@@ -126,14 +232,47 @@ function resolvePluginFile(storageDir, pluginId, fsImpl) {
     return { ok: false, reason: 'ERR_STORAGE_STAT_FAILED', filePath: null, realDir: null };
   }
   if (st) {
-    if (st.isSymbolicLink() || !st.isFile()) {
-      return { ok: false, reason: 'ERR_STORAGE_SYMLINK_FORBIDDEN', filePath: null, realDir: null };
-    }
-    if (statNlinkExceedsOne(st)) {
-      return { ok: false, reason: 'ERR_STORAGE_HARDLINK_FORBIDDEN', filePath: null, realDir: null };
-    }
+    const statReason = validateStorageFileStat(st);
+    if (statReason) return { ok: false, reason: statReason, filePath: null, realDir: null };
     try {
       const realFile = fsImpl.realpathSync(filePath);
+      if (!isInsideDir(dirCheck.realDir, realFile)) {
+        return { ok: false, reason: 'ERR_STORAGE_PATH_ESCAPE', filePath: null, realDir: null };
+      }
+    } catch (_err) {
+      return { ok: false, reason: 'ERR_STORAGE_REALPATH_FAILED', filePath: null, realDir: null };
+    }
+  }
+  return { ok: true, reason: null, filePath, realDir: dirCheck.realDir, exists: Boolean(st) };
+}
+
+async function resolvePluginFileAsync(storageDir, pluginId, fsp) {
+  const argErr = validateResolvePluginFileArgs(storageDir, pluginId);
+  if (argErr) return argErr;
+  let dirCheck;
+  try {
+    dirCheck = await ensureSafeStorageDirAsync(storageDir, fsp);
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_STORAGE_DIR_FAILED', filePath: null, realDir: null };
+  }
+  if (!dirCheck.ok) {
+    return { ok: false, reason: dirCheck.reason, filePath: null, realDir: null };
+  }
+  const filePath = path.join(dirCheck.realDir, `${pluginId}.json`);
+  if (path.dirname(filePath) !== dirCheck.realDir) {
+    return { ok: false, reason: 'ERR_STORAGE_PATH_ESCAPE', filePath: null, realDir: null };
+  }
+  let st;
+  try {
+    st = await lstatSafeNoFollowAsync(filePath, fsp, { bigint: true });
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_STORAGE_STAT_FAILED', filePath: null, realDir: null };
+  }
+  if (st) {
+    const statReason = validateStorageFileStat(st);
+    if (statReason) return { ok: false, reason: statReason, filePath: null, realDir: null };
+    try {
+      const realFile = await fsp.realpath(filePath);
       if (!isInsideDir(dirCheck.realDir, realFile)) {
         return { ok: false, reason: 'ERR_STORAGE_PATH_ESCAPE', filePath: null, realDir: null };
       }
@@ -174,80 +313,27 @@ function createPluginStorageStore({ storageDir = null, fsImpl = fs } = {}) {
   function readBucket(pluginId, { maxBytes = DEFAULT_STORAGE_MAX_BYTES } = {}) {
     const limit = clampMaxBytes(maxBytes);
     const resolved = resolvePluginFile(storageDir, pluginId, fsImpl);
-    if (!resolved.ok) {
-      return { ok: false, data: null, reason: resolved.reason };
-    }
-    if (!resolved.exists) {
-      return { ok: true, data: {}, reason: null };
-    }
-    const readRes = readFileBoundedNoFollowSync(resolved.filePath, {
-      maxBytes: limit,
-      fsImpl,
-    });
-    if (!readRes.ok) {
-      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
-        return { ok: true, data: {}, reason: null };
-      }
-      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK) {
-        return { ok: false, data: null, reason: 'ERR_STORAGE_SYMLINK_FORBIDDEN' };
-      }
-      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK) {
-        return { ok: false, data: null, reason: 'ERR_STORAGE_HARDLINK_FORBIDDEN' };
-      }
-      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR) {
-        return { ok: false, data: null, reason: 'ERR_STORAGE_NOT_REGULAR_FILE' };
-      }
-      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE) {
-        return { ok: false, data: null, reason: 'ERR_STORAGE_QUOTA_EXCEEDED' };
-      }
-      return { ok: false, data: null, reason: 'ERR_STORAGE_READ_FAILED' };
-    }
-    const buf = readRes.buffer;
+    if (!resolved.ok) return { ok: false, data: null, reason: resolved.reason };
+    if (!resolved.exists) return { ok: true, data: {}, reason: null };
+    const readRes = readFileBoundedNoFollowSync(resolved.filePath, { maxBytes: limit, fsImpl });
+    return parseReadBucketResult(readRes);
+  }
 
-    try {
-      const parsed = parseSafeJson(buf.toString('utf8'));
-      const normalized = normalizeBucketObject(parsed);
-      if (!normalized) {
-        return { ok: false, data: null, reason: 'ERR_STORAGE_INVALID_JSON' };
-      }
-      return { ok: true, data: normalized, reason: null };
-    } catch (err) {
-      const reason =
-        err && err.message === 'ERR_STORAGE_UNSAFE_PROTO_KEY'
-          ? 'ERR_STORAGE_UNSAFE_PROTO_KEY'
-          : 'ERR_STORAGE_INVALID_JSON';
-      return { ok: false, data: null, reason };
-    }
+  async function readBucketAsync(pluginId, { maxBytes = DEFAULT_STORAGE_MAX_BYTES } = {}) {
+    const fsp = resolveAsyncFsPromises(fsImpl);
+    if (!fsp) return readBucket(pluginId, { maxBytes });
+    const limit = clampMaxBytes(maxBytes);
+    const resolved = await resolvePluginFileAsync(storageDir, pluginId, fsp);
+    if (!resolved.ok) return { ok: false, data: null, reason: resolved.reason };
+    if (!resolved.exists) return { ok: true, data: {}, reason: null };
+    const readRes = await readFileBoundedNoFollowAsync(resolved.filePath, { maxBytes: limit, fsPromises: fsp });
+    return parseReadBucketResult(readRes);
   }
 
   function writeBucket(pluginId, rawJson, { maxBytes = DEFAULT_STORAGE_MAX_BYTES } = {}) {
-    const limit = clampMaxBytes(maxBytes);
-    if (typeof rawJson !== 'string') {
-      return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_INVALID_JSON' };
-    }
-    if (Buffer.byteLength(rawJson, 'utf8') > limit) {
-      return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_QUOTA_EXCEEDED' };
-    }
-    let normalized;
-    try {
-      const parsed = parseSafeJson(rawJson);
-      normalized = normalizeBucketObject(parsed);
-      if (!normalized) {
-        return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_INVALID_JSON' };
-      }
-    } catch (err) {
-      const reason =
-        err && err.message === 'ERR_STORAGE_UNSAFE_PROTO_KEY'
-          ? 'ERR_STORAGE_UNSAFE_PROTO_KEY'
-          : 'ERR_STORAGE_INVALID_JSON';
-      return { ok: false, data: null, sha256: null, reason };
-    }
-
-    const formatted = JSON.stringify(normalized);
-    const formattedBuf = Buffer.from(formatted, 'utf8');
-    if (formattedBuf.length > limit) {
-      return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_QUOTA_EXCEEDED' };
-    }
+    const prep = prepareWriteBucketPayload(rawJson, clampMaxBytes(maxBytes));
+    if (!prep.ok) return prep.result;
+    const { normalized, formattedBuf } = prep;
 
     const resolved = resolvePluginFile(storageDir, pluginId, fsImpl);
     if (!resolved.ok) {
@@ -283,6 +369,36 @@ function createPluginStorageStore({ storageDir = null, fsImpl = fs } = {}) {
     }
   }
 
+  async function writeBucketAsync(pluginId, rawJson, { maxBytes = DEFAULT_STORAGE_MAX_BYTES } = {}) {
+    const fsp = resolveAsyncFsPromises(fsImpl);
+    if (!fsp) return writeBucket(pluginId, rawJson, { maxBytes });
+    const prep = prepareWriteBucketPayload(rawJson, clampMaxBytes(maxBytes));
+    if (!prep.ok) return prep.result;
+    const { normalized, formattedBuf } = prep;
+
+    const resolved = await resolvePluginFileAsync(storageDir, pluginId, fsp);
+    if (!resolved.ok) {
+      return { ok: false, data: null, sha256: null, reason: resolved.reason };
+    }
+
+    const tmpPath = path.join(
+      resolved.realDir,
+      `.${pluginId}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`
+    );
+    try {
+      await fsp.writeFile(tmpPath, formattedBuf, { mode: 0o600, flag: 'wx' });
+      await renameWithTransientRetryAsync(tmpPath, resolved.filePath, {
+        fsImpl,
+        retryDelaysMs: [20, 40, 80],
+      });
+      const sha256 = crypto.hash('sha256', formattedBuf, 'hex');
+      return { ok: true, data: normalized, sha256, reason: null };
+    } catch (_err) {
+      await unlinkTempNoFollowSafeAsync(tmpPath, fsImpl);
+      return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_WRITE_FAILED' };
+    }
+  }
+
   function getStatus() {
     return Object.freeze({
       storageDir: storageDir ? path.resolve(storageDir) : null,
@@ -292,7 +408,9 @@ function createPluginStorageStore({ storageDir = null, fsImpl = fs } = {}) {
 
   return Object.freeze({
     readBucket,
+    readBucketAsync,
     writeBucket,
+    writeBucketAsync,
     getStatus,
   });
 }

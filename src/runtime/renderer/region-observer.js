@@ -96,7 +96,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     if (sharedRegionObserver && typeof sharedRegionObserver.disconnect === 'function') {
       try {
         sharedRegionObserver.disconnect();
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('region-observer:disconnectPrevShared', err);
+      }
     }
     sharedRegionTarget = root;
     sharedRegionObserver = new MutationObs(() => {
@@ -108,7 +110,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     });
     try {
       sharedRegionObserver.observe(root, { childList: true, subtree: true });
-    } catch (_e) {}
+    } catch (err) {
+      reportSafeWarn('region-observer:observeShared', err);
+    }
   }
 
   function releaseSharedRegionObserverIfIdle() {
@@ -116,7 +120,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       if (typeof sharedRegionObserver.disconnect === 'function') {
         try {
           sharedRegionObserver.disconnect();
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('region-observer:releaseShared', err);
+        }
       }
       sharedRegionObserver = null;
       sharedRegionTarget = null;
@@ -228,7 +234,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     if (typeof targetOrSelector === 'string') {
       try {
         targetEl = doc && typeof doc.querySelector === 'function' ? doc.querySelector(targetOrSelector) : null;
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('region-observer:queryTargetSelector', err);
+      }
     } else if (targetOrSelector && typeof targetOrSelector === 'object') {
       targetEl = targetOrSelector;
     } else if (doc) {
@@ -345,7 +353,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       };
       try {
         mo.observe(targetEl, obsOpts);
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn(`region-observer:observeMutations(${pluginId})`, err);
+      }
     }
 
     const handle = _ObjectFreeze({
@@ -361,7 +371,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
           if (mo && typeof mo.takeRecords === 'function') {
             try {
               mo.takeRecords();
-            } catch (_e) {}
+            } catch (err) {
+              reportSafeWarn(`region-observer:pauseTakeRecords(${pluginId})`, err);
+            }
           }
           clearTimers();
           pending = [];
@@ -383,7 +395,9 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         if (mo && typeof mo.disconnect === 'function') {
           try {
             mo.disconnect();
-          } catch (_e) {}
+          } catch (err) {
+            reportSafeWarn(`region-observer:disconnect(${pluginId})`, err);
+          }
         }
         untrackHandle(pluginId, handle);
       },

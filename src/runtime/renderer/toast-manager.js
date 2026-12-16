@@ -31,6 +31,7 @@ const {
   freezeNullDict,
   pushSafeOwn,
   captureSafeTimers,
+  reportSafeWarn,
   _Number,
 } = require('./primordials');
 
@@ -276,7 +277,9 @@ function createToastAndDialogManager(
           updateToastThemeCss(snap && snap.mode ? snap.mode : null);
         });
       }
-    } catch (_e) {}
+    } catch (err) {
+      reportSafeWarn('toast-manager:subscribeToastTheme', err);
+    }
   }
 
   function ensureToastContainer() {
@@ -399,9 +402,11 @@ function createToastAndDialogManager(
           if (typeof onError === 'function') {
             try {
               onError(pluginMeta.pluginId, `toast_action_failed: ${err && err.message ? err.message : _String(err)}`);
-            } catch (_reportErr) {
-              // Isolate diagnostic callback errors during toast click handling.
+            } catch (reportErr) {
+              reportSafeWarn('toast-manager:onErrorCallback', reportErr);
             }
+          } else {
+            reportSafeWarn(`toast-manager:toastAction:${pluginMeta.pluginId}`, err);
           }
         }
         dismiss();
@@ -464,7 +469,9 @@ function createToastAndDialogManager(
         if (typeof onPortalClaimChange === 'function') {
           try {
             onPortalClaimChange(claimId, active);
-          } catch (_e) {}
+          } catch (err) {
+            reportSafeWarn('toast-manager:onPortalClaimChange', err);
+          }
         }
       };
       const finish = (value) => {
@@ -473,7 +480,9 @@ function createToastAndDialogManager(
         if (typeof unsubDialogTheme === 'function') {
           try {
             unsubDialogTheme();
-          } catch (_e) {}
+          } catch (err) {
+            reportSafeWarn('toast-manager:unsubDialogTheme', err);
+          }
           unsubDialogTheme = null;
         }
         notifyPortalClaim(false);
@@ -481,14 +490,18 @@ function createToastAndDialogManager(
         if (set) _SetDelete(set, tracker);
         try {
           if (typeof dlg.close === 'function' && dlg.open) dlg.close();
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('toast-manager:dialogClose', err);
+        }
         if (dlg.parentNode && typeof dlg.parentNode.removeChild === 'function') {
           dlg.parentNode.removeChild(dlg);
         }
         if (prevFocus && typeof prevFocus.focus === 'function') {
           try {
             prevFocus.focus();
-          } catch (_e) {}
+          } catch (err) {
+            reportSafeWarn('toast-manager:restoreFocus', err);
+          }
         }
         resolve(value);
       };
@@ -515,7 +528,9 @@ function createToastAndDialogManager(
               }
             });
           }
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('toast-manager:subscribeDialogTheme', err);
+        }
       }
 
       if (opts.message) {
@@ -643,14 +658,18 @@ function createToastAndDialogManager(
       if (typeof dlg.showModal === 'function') {
         try {
           dlg.showModal();
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('toast-manager:showModal', err);
+        }
       }
       const focusTarget =
         inputEl || (opts.destructive === true || opts.variant === UI_BUTTON_VARIANTS.DANGER ? cancelBtn : confirmBtn);
       if (focusTarget && typeof focusTarget.focus === 'function') {
         try {
           focusTarget.focus();
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('toast-manager:initialFocus', err);
+        }
       }
     });
   }
@@ -698,13 +717,17 @@ function createToastAndDialogManager(
     if (typeof unsubToastTheme === 'function') {
       try {
         unsubToastTheme();
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('toast-manager:disposeToastTheme', err);
+      }
       unsubToastTheme = null;
     }
     if (toastHostEl && toastHostEl.parentNode) {
       try {
         toastHostEl.parentNode.removeChild(toastHostEl);
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('toast-manager:disposeToastHost', err);
+      }
     }
     toastHostEl = null;
     toastShadowRoot = null;

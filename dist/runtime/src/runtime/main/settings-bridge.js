@@ -15,7 +15,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { parseSafeJson } = require('../shared/safe-json');
+const { parseSafeJson, isUnsafeProtoKeyError } = require('../shared/safe-json');
 const { isReservedSettingsFileName } = require('../../core/manifest-validator');
 const { findPlaintextSecretInObject } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
@@ -59,11 +59,9 @@ const DEFAULT_WATCHER_RECONNECT_MAX_MS = 5000;
 function sleepAsyncMs(delayMs) {
   const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
   if (ms <= 0) return Promise.resolve();
+  // Keep active write/lock retry timer referenced so standalone processes cannot exit 0 mid-retry.
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    if (timer && typeof timer.unref === 'function') {
-      timer.unref();
-    }
+    setTimeout(resolve, ms);
   });
 }
 
@@ -350,8 +348,7 @@ function parseSettingsSnapshotBuffer(buf, spec, updatedAt) {
   try {
     parsed = parseSafeJson(buf.toString('utf8'));
   } catch (err) {
-    const code =
-      err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY' ? CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY : CORE_ERROR_CODES.SETTINGS_INVALID_JSON;
+    const code = isUnsafeProtoKeyError(err) ? CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY : CORE_ERROR_CODES.SETTINGS_INVALID_JSON;
     return makeSettingsReadError(code, updatedAt);
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -449,8 +446,7 @@ function validateAndSerializeSettingsWriteInput(settingsDataDir, spec, rawJson) 
   try {
     parsed = parseSafeJson(rawJson);
   } catch (err) {
-    const code =
-      err && err.message === 'ERR_UNSAFE_JSON_PROTO_KEY' ? CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY : CORE_ERROR_CODES.SETTINGS_INVALID_JSON;
+    const code = isUnsafeProtoKeyError(err) ? CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY : CORE_ERROR_CODES.SETTINGS_INVALID_JSON;
     return makeSettingsWriteFailure(code);
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -709,6 +705,8 @@ function createSettingsBridge({
   let watcherReconnectTimer = null;
   let watcherReconnectAttempt = 0;
   let watcherHadFailure = false;
+  let refreshInFlight = null;
+  let refreshQueued = false;
   let disposed = false;
 
   function clearEntryRetryTimer(entry) {
@@ -744,16 +742,18 @@ function createSettingsBridge({
     entry.retryTimer = setTimeout(() => {
       entry.retryTimer = null;
       if (disposed || bindings.get(pluginId) !== entry) return;
-      evaluateBinding(pluginId, entry, { emitIfChanged: true, isScheduledRetry: true });
+      if (resolveAsyncFsPromises(fsImpl)) {
+        void evaluateBindingAsync(pluginId, entry, { emitIfChanged: true, isScheduledRetry: true }).catch(() => {});
+      } else {
+        evaluateBinding(pluginId, entry, { emitIfChanged: true, isScheduledRetry: true });
+      }
     }, delayMs);
     if (entry.retryTimer && typeof entry.retryTimer.unref === 'function') {
       entry.retryTimer.unref();
     }
   }
 
-  function evaluateBinding(pluginId, entry, { emitIfChanged = true, isScheduledRetry = false } = {}) {
-    const raw = readSettingsFileSnapshot(settingsDataDir, entry, { reservedFilePaths, fsImpl });
-
+  function evaluateBindingWithRaw(pluginId, entry, raw, { emitIfChanged = true, isScheduledRetry = false } = {}) {
     // Gracefully retry transient Windows file locks (EBUSY/EPERM/EACCES) before tripping Fail-Closed
     if (raw.transient) {
       const preErrorIdx = entry.transientRetries || 0;
@@ -777,6 +777,23 @@ function createSettingsBridge({
     }
 
     return commitBindingSnapshot(pluginId, entry, raw, emitIfChanged);
+  }
+
+  function evaluateBinding(pluginId, entry, opts = {}) {
+    const raw = readSettingsFileSnapshot(settingsDataDir, entry, { reservedFilePaths, fsImpl });
+    return evaluateBindingWithRaw(pluginId, entry, raw, opts);
+  }
+
+  async function evaluateBindingAsync(pluginId, entry, opts = {}) {
+    const raw = await readSettingsFileSnapshotAsync(
+      settingsDataDir,
+      { fileName: entry.fileName, maxBytes: entry.maxBytes, rejectSecrets: entry.rejectSecrets },
+      { reservedFilePaths, fsImpl }
+    );
+    if (disposed || bindings.get(pluginId) !== entry) {
+      return { changed: false, snapshot: entry.lastSnapshot };
+    }
+    return evaluateBindingWithRaw(pluginId, entry, raw, opts);
   }
 
   function commitBindingSnapshot(pluginId, entry, raw, emitIfChanged) {
@@ -819,12 +836,55 @@ function createSettingsBridge({
     return changedCount;
   }
 
+  async function refreshNowAsync() {
+    if (disposed) return 0;
+    if (refreshInFlight) {
+      refreshQueued = true;
+      return refreshInFlight;
+    }
+    const runPass = async () => {
+      let totalChanged = 0;
+      do {
+        refreshQueued = false;
+        if (disposed) break;
+        const snapshotEntries = Array.from(bindings.entries());
+        for (let i = 0; i < snapshotEntries.length; i += 1) {
+          const [pluginId, entry] = snapshotEntries[i];
+          if (disposed) break;
+          if (bindings.get(pluginId) !== entry) continue;
+          const res = await evaluateBindingAsync(pluginId, entry, { emitIfChanged: true });
+          if (disposed) break;
+          if (res.changed) totalChanged += 1;
+        }
+      } while (refreshQueued && !disposed);
+      return totalChanged;
+    };
+    refreshInFlight = runPass().finally(() => {
+      refreshInFlight = null;
+    });
+    return refreshInFlight;
+  }
+
+  function recordWatcherDiag(eventCode, fallbackCode, err) {
+    const diag = normalizeHostDiagnostic(err, { fallbackCode });
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, eventCode, diag.code);
+  }
+
+  function triggerWatcherRefresh() {
+    if (disposed || bindings.size === 0) return;
+    if (resolveAsyncFsPromises(fsImpl)) {
+      void refreshNowAsync().catch((err) => recordWatcherDiag('SETTINGS_BRIDGE_REFRESH_ERR', 'ERR_SETTINGS_READ_FAILED', err));
+    } else {
+      refreshNow();
+    }
+  }
+
   function scheduleRefresh() {
     if (disposed || bindings.size === 0) return;
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
-      refreshNow();
+      triggerWatcherRefresh();
     }, effectiveDebounceMs);
     if (debounceTimer && typeof debounceTimer.unref === 'function') {
       debounceTimer.unref();
@@ -841,7 +901,11 @@ function createSettingsBridge({
     watcherHadFailure = true;
     watcherReconnectTimer = setTimeout(() => {
       watcherReconnectTimer = null;
-      ensureWatcher();
+      if (resolveAsyncFsPromises(fsImpl)) {
+        void ensureWatcherAsync().catch((err) => recordWatcherDiag('SETTINGS_BRIDGE_WATCH_START_ERR', 'ERR_SETTINGS_WATCH_FAILED', err));
+      } else {
+        ensureWatcher();
+      }
     }, delayMs);
     if (watcherReconnectTimer && typeof watcherReconnectTimer.unref === 'function') {
       watcherReconnectTimer.unref();
@@ -898,8 +962,7 @@ function createSettingsBridge({
       });
       if (watcher && typeof watcher.on === 'function') {
         watcher.on('error', (err) => {
-          const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_SETTINGS_WATCH_FAILED' });
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_BRIDGE_WATCH_ERR', diag.code);
+          recordWatcherDiag('SETTINGS_BRIDGE_WATCH_ERR', 'ERR_SETTINGS_WATCH_FAILED', err);
           closeWatcher();
           scheduleWatcherReconnect();
         });
@@ -909,7 +972,7 @@ function createSettingsBridge({
       watcherHadFailure = false;
       clearWatcherReconnectTimer();
       if (recovered) {
-        refreshNow();
+        triggerWatcherRefresh();
       }
     } catch (err) {
       const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_SETTINGS_WATCH_FAILED' });
@@ -1057,14 +1120,9 @@ function createSettingsBridge({
       entry = createBindingEntry(fileName, maxBytes, entry ? entry.revision : 0, rejectSecrets);
       bindings.set(pluginId, entry);
     }
-    const raw = await readSettingsFileSnapshotAsync(
-      settingsDataDir,
-      { fileName: entry.fileName, maxBytes: entry.maxBytes, rejectSecrets: entry.rejectSecrets },
-      { reservedFilePaths, fsImpl }
-    );
-    const { snapshot } = commitBindingSnapshot(pluginId, entry, raw, true);
+    const evalRes = await evaluateBindingAsync(pluginId, entry, { emitIfChanged: true });
     await ensureWatcherAsync();
-    return { ok: true, reason: null, snapshot };
+    return { ok: true, reason: null, snapshot: evalRes.snapshot };
   }
 
   async function writeSnapshotForPluginAsync(pluginId, spec, rawJson) {
@@ -1084,9 +1142,9 @@ function createSettingsBridge({
     return finalizePluginWriteAsync(pluginId, fileName, maxBytes, rejectSecrets, writeRes);
   }
 
-  function syncPlugins(activeTrustedBindings = []) {
-    if (disposed) return;
+  function reconcilePluginBindingEntries(activeTrustedBindings) {
     const nextIds = new Set();
+    const toEvaluate = [];
     for (const item of activeTrustedBindings || []) {
       if (!item || typeof item.pluginId !== 'string' || !item.fileName) continue;
       const pluginId = item.pluginId;
@@ -1099,7 +1157,7 @@ function createSettingsBridge({
         if (existing) clearEntryRetryTimer(existing);
         const entry = createBindingEntry(fileName, maxBytes, existing ? existing.revision : 0, rejectSecrets);
         bindings.set(pluginId, entry);
-        evaluateBinding(pluginId, entry, { emitIfChanged: false });
+        toEvaluate.push({ pluginId, entry });
       }
     }
     for (const oldId of Array.from(bindings.keys())) {
@@ -1108,7 +1166,25 @@ function createSettingsBridge({
         bindings.delete(oldId);
       }
     }
+    return toEvaluate;
+  }
+
+  function syncPlugins(activeTrustedBindings = []) {
+    if (disposed) return;
+    const toEvaluate = reconcilePluginBindingEntries(activeTrustedBindings);
+    for (let i = 0; i < toEvaluate.length; i += 1) {
+      evaluateBinding(toEvaluate[i].pluginId, toEvaluate[i].entry, { emitIfChanged: false });
+    }
     ensureWatcher();
+  }
+
+  async function syncPluginsAsync(activeTrustedBindings = []) {
+    if (disposed) return;
+    const toEvaluate = reconcilePluginBindingEntries(activeTrustedBindings);
+    for (let i = 0; i < toEvaluate.length; i += 1) {
+      await evaluateBindingAsync(toEvaluate[i].pluginId, toEvaluate[i].entry, { emitIfChanged: false });
+    }
+    await ensureWatcherAsync();
   }
 
   function getLastSnapshot(pluginId) {
@@ -1136,6 +1212,7 @@ function createSettingsBridge({
 
   function dispose() {
     disposed = true;
+    refreshQueued = false;
     clearWatcherReconnectTimer();
     closeWatcher();
     for (const entry of bindings.values()) {
@@ -1144,13 +1221,46 @@ function createSettingsBridge({
     bindings.clear();
   }
 
+  async function readSnapshotForPluginAsync(pluginId, spec) {
+    if (disposed) {
+      return {
+        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
+        data: null,
+        sha256: null,
+        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
+        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
+        revision: 0,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    const existing = bindings.get(pluginId);
+    const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
+    const maxBytes = clampMaxBytes(spec && spec.maxBytes);
+    const rejectSecrets = !spec || spec.rejectSecrets !== false;
+    let entry = existing;
+    let shouldEmit = false;
+    if (existing && existing.fileName === fileName && existing.maxBytes === maxBytes && existing.rejectSecrets === rejectSecrets) {
+      shouldEmit = existing.lastKey !== null;
+    } else {
+      if (existing) clearEntryRetryTimer(existing);
+      entry = createBindingEntry(fileName, maxBytes, existing ? existing.revision : 0, rejectSecrets);
+      bindings.set(pluginId, entry);
+    }
+    const res = await evaluateBindingAsync(pluginId, entry, { emitIfChanged: shouldEmit });
+    await ensureWatcherAsync();
+    return res.snapshot;
+  }
+
   return Object.freeze({
     readSnapshotForPlugin,
+    readSnapshotForPluginAsync,
     writeSnapshotForPlugin,
     writeSnapshotForPluginAsync,
     getLastSnapshot,
     syncPlugins,
+    syncPluginsAsync,
     refreshNow,
+    refreshNowAsync,
     getStatus,
     dispose,
   });

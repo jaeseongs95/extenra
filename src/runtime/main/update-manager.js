@@ -15,7 +15,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { validatePluginId, compareSemver } = require('../../core/manifest-validator');
-const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { normalizeSafeReasonCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const {
   UPDATE_CHANNELS,
   UPDATE_TARGETS,
@@ -24,6 +24,7 @@ const {
   CORE_ERROR_CODES,
   BOUNDED_READ_FAILURE_KINDS,
   DIAGNOSTIC_LOG_LEVELS,
+  LOCK_ERROR_CODES,
 } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const { parseSafeJson } = require('../shared/safe-json');
@@ -32,6 +33,7 @@ const {
   loadTrustedSourcesPolicy,
   loadTrustedSourcesPolicyAsync,
   updateTrustedSourcesPolicy,
+  updateTrustedSourcesPolicyAsync,
   normalizeTrustedSourcesPolicy,
   evaluateTrustedSource,
   verifyGitHubReleaseMetadata,
@@ -46,6 +48,7 @@ const {
   hasUnsafeAncestorDirectoryAsync,
   writeAtomicUtf8FileSafeAsync,
 } = require('./fs-safety');
+const { withExclusiveFileLockSync, withExclusiveFileLockAsync } = require('../../adapters/fs-lock-atomic');
 const {
   parseGitHubRepoUrl,
   createGitHubFetchers,
@@ -291,6 +294,7 @@ function createUpdateManager({
   profile = {},
   fsPort = null,
   loadRawManifests = null,
+  loadRawManifestsAsync = null,
   onPolicyOrAddonsChanged = null,
   onUpdateAvailable = null,
   trustedSourcesPolicy = null,
@@ -349,17 +353,28 @@ function createUpdateManager({
   }
 
   async function persistUpdateStateAsync() {
-    if (disposed || !effectiveUpdateStatePath) return false;
+    if (disposed || !effectiveUpdateStatePath || isUnsafePlatformPath(effectiveUpdateStatePath)) return false;
     try {
-      await writeAtomicUtf8FileSafeAsync(effectiveUpdateStatePath, JSON.stringify(stateCache, null, 2) + '\n', {
-        maxBytes: 2 * 1024 * 1024,
-        mode: 0o600,
-        dirMode: 0o700,
-        tmpPrefix: 'update-state',
-        errPrefix: 'ERR_UPDATE_STATE',
-        throwOnError: true,
-      });
-      return true;
+      return await withExclusiveFileLockAsync(
+        `${path.resolve(effectiveUpdateStatePath)}.lock`,
+        async () => {
+          await writeAtomicUtf8FileSafeAsync(effectiveUpdateStatePath, JSON.stringify(stateCache, null, 2) + '\n', {
+            maxBytes: 2 * 1024 * 1024,
+            mode: 0o600,
+            dirMode: 0o700,
+            tmpPrefix: 'update-state',
+            errPrefix: 'ERR_UPDATE_STATE',
+            throwOnError: true,
+          });
+          return true;
+        },
+        {
+          onLockError: (lockRes) => {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', (lockRes && lockRes.code) || 'LOCK_FAILED');
+            return false;
+          },
+        }
+      );
     } catch (err) {
       recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', err && err.message ? err.message : String(err));
       return false;
@@ -367,10 +382,21 @@ function createUpdateManager({
   }
 
   function persistUpdateState() {
-    if (disposed || !effectiveUpdateStatePath) return false;
+    if (disposed || !effectiveUpdateStatePath || isUnsafePlatformPath(effectiveUpdateStatePath)) return false;
     try {
-      writeAtomicUtf8File(effectiveUpdateStatePath, JSON.stringify(stateCache, null, 2) + '\n');
-      return true;
+      return withExclusiveFileLockSync(
+        `${path.resolve(effectiveUpdateStatePath)}.lock`,
+        () => {
+          writeAtomicUtf8File(effectiveUpdateStatePath, JSON.stringify(stateCache, null, 2) + '\n');
+          return true;
+        },
+        {
+          onLockError: (lockRes) => {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', (lockRes && lockRes.code) || 'LOCK_FAILED');
+            return false;
+          },
+        }
+      );
     } catch (err) {
       recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', err && err.message ? err.message : String(err));
       return false;
@@ -435,19 +461,38 @@ function createUpdateManager({
     return loaded;
   }
 
-  function updateTrustedSources(patch = {}) {
+  function finishUpdateTrustedSourcesResult(res) {
+    if (res.ok && res.policy) {
+      inMemoryPolicy = null;
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.INFO,
+        'TRUSTED_SOURCES_UPDATED',
+        `owners=${res.policy.trustedOwners.length}, repos=${res.policy.trustedRepos.length}`
+      );
+    }
+    return res;
+  }
+
+  function validateUpdateTrustedSourcesPreconditions() {
     if (disposed) {
       return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', policy: inMemoryPolicy };
     }
     if (inMemoryPolicy && !effectiveTrustedSourcesPath) {
       return { ok: false, reason: 'ERR_TRUSTED_SOURCES_PATH_UNCONFIGURED', policy: inMemoryPolicy };
     }
-    const res = updateTrustedSourcesPolicy(effectiveTrustedSourcesPath, patch);
-    if (res.ok && res.policy) {
-      inMemoryPolicy = null;
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'TRUSTED_SOURCES_UPDATED', `owners=${res.policy.trustedOwners.length}, repos=${res.policy.trustedRepos.length}`);
-    }
-    return res;
+    return null;
+  }
+
+  function updateTrustedSources(patch = {}) {
+    const preErr = validateUpdateTrustedSourcesPreconditions();
+    if (preErr) return preErr;
+    return finishUpdateTrustedSourcesResult(updateTrustedSourcesPolicy(effectiveTrustedSourcesPath, patch));
+  }
+
+  async function updateTrustedSourcesAsync(patch = {}) {
+    const preErr = validateUpdateTrustedSourcesPreconditions();
+    if (preErr) return preErr;
+    return finishUpdateTrustedSourcesResult(await updateTrustedSourcesPolicyAsync(effectiveTrustedSourcesPath, patch));
   }
 
   function getPluginSources() {
@@ -486,9 +531,11 @@ function createUpdateManager({
 
   async function readAllRegisteredManifestsAsync() {
     const raw =
-      typeof loadRawManifests === 'function'
-        ? (await Promise.resolve(loadRawManifests(addonsDir))) || []
-        : await readRegisteredManifestsFallbackAsync(addonsDir);
+      typeof loadRawManifestsAsync === 'function'
+        ? (await Promise.resolve(loadRawManifestsAsync(addonsDir))) || []
+        : typeof loadRawManifests === 'function'
+          ? (await Promise.resolve(loadRawManifests(addonsDir))) || []
+          : await readRegisteredManifestsFallbackAsync(addonsDir);
     const byId = new Map();
     for (let i = 0; i < raw.length; i += 1) {
       const m = raw[i] && raw[i].manifest;
@@ -564,20 +611,61 @@ function createUpdateManager({
     return { ok: true, nextEntry, nextMap: { ...existingPlugins, [pluginId]: nextEntry } };
   }
 
+  function mapPluginSourcesLockError(lockRes) {
+    if (lockRes && lockRes.code === LOCK_ERROR_CODES.SYMLINK_REJECTED) {
+      return { ok: false, reason: 'ERR_PLUGIN_SOURCES_NON_REGULAR_OR_SYMLINK' };
+    }
+    if (lockRes && lockRes.code === LOCK_ERROR_CODES.LOCK_BUSY) {
+      return { ok: false, reason: 'ERR_PLUGIN_SOURCES_LOCK_BUSY' };
+    }
+    return { ok: false, reason: 'ERR_PLUGIN_SOURCES_WRITE_FAILED' };
+  }
+
+  function validatePluginSourcesPreconditions(pluginId, installResult) {
+    if (disposed) return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED' };
+    if (!effectivePluginSourcesPath) return { ok: false, reason: 'ERR_PLUGIN_SOURCES_PATH_UNCONFIGURED' };
+    if (isUnsafePlatformPath(effectivePluginSourcesPath)) {
+      return { ok: false, reason: 'ERR_PLUGIN_SOURCES_NON_REGULAR_OR_SYMLINK' };
+    }
+    const idCheck = validatePluginId(pluginId);
+    if (!idCheck.ok) return { ok: false, reason: idCheck.reason };
+    const src = installResult && installResult.source ? installResult.source : null;
+    if (!src || !src.owner || !src.repo) return { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
+    return null;
+  }
+
   function recordPluginSource(pluginId, installResult = {}) {
-    const loaded = getPluginSources();
-    const built = buildNextPluginSourceEntry(pluginId, installResult, loaded.plugins);
-    if (!built.ok) return built;
-    const saved = savePluginSourcesMap(built.nextMap);
-    return saved.ok ? { ok: true, reason: null, pluginId, entry: built.nextEntry } : saved;
+    const preErr = validatePluginSourcesPreconditions(pluginId, installResult);
+    if (preErr) return preErr;
+    return withExclusiveFileLockSync(
+      `${path.resolve(effectivePluginSourcesPath)}.lock`,
+      () => {
+        const loaded = getPluginSources();
+        if (!loaded.ok) return { ok: false, reason: loaded.reason || 'ERR_PLUGIN_SOURCES_READ_FAILED' };
+        const built = buildNextPluginSourceEntry(pluginId, installResult, loaded.plugins);
+        if (!built.ok) return built;
+        const saved = savePluginSourcesMap(built.nextMap);
+        return saved.ok ? { ok: true, reason: null, pluginId, entry: built.nextEntry } : saved;
+      },
+      { onLockError: mapPluginSourcesLockError }
+    );
   }
 
   async function recordPluginSourceAsync(pluginId, installResult = {}) {
-    const loaded = await getPluginSourcesAsync();
-    const built = buildNextPluginSourceEntry(pluginId, installResult, loaded.plugins);
-    if (!built.ok) return built;
-    const saved = await savePluginSourcesMapAsync(built.nextMap);
-    return saved.ok ? { ok: true, reason: null, pluginId, entry: built.nextEntry } : saved;
+    const preErr = validatePluginSourcesPreconditions(pluginId, installResult);
+    if (preErr) return preErr;
+    return withExclusiveFileLockAsync(
+      `${path.resolve(effectivePluginSourcesPath)}.lock`,
+      async () => {
+        const loaded = await getPluginSourcesAsync();
+        if (!loaded.ok) return { ok: false, reason: loaded.reason || 'ERR_PLUGIN_SOURCES_READ_FAILED' };
+        const built = buildNextPluginSourceEntry(pluginId, installResult, loaded.plugins);
+        if (!built.ok) return built;
+        const saved = await savePluginSourcesMapAsync(built.nextMap);
+        return saved.ok ? { ok: true, reason: null, pluginId, entry: built.nextEntry } : saved;
+      },
+      { onLockError: mapPluginSourcesLockError }
+    );
   }
 
   function resolveEffectivePluginSource(pluginId, manifest = null, pluginSourcesMap = null) {
@@ -620,44 +708,68 @@ function createUpdateManager({
     return null;
   }
 
-  function bindPluginSource(pluginId, repoUrl) {
+  function validateBindPluginSourceArgs(pluginId, repoUrl) {
     const idCheck = validatePluginId(pluginId);
-    if (!idCheck.ok) return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, pluginId };
-
+    if (!idCheck.ok) return { ok: false, result: { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, pluginId } };
     const parsed = parseGitHubRepoUrl(repoUrl);
-    if (!parsed.ok) return { ok: false, reason: parsed.reason, pluginId };
+    if (!parsed.ok) return { ok: false, result: { ok: false, reason: parsed.reason, pluginId } };
+    return { ok: true, parsed };
+  }
 
-    const tsRes = getTrustedSources();
+  function validateBindPluginSourceTrustAndManifest(pluginId, parsed, tsRes, manifestsById) {
     if (!tsRes.ok || !tsRes.policy) {
-      return { ok: false, reason: tsRes.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED', pluginId };
+      return { ok: false, result: { ok: false, reason: tsRes.reason || 'ERR_TRUSTED_SOURCES_READ_FAILED', pluginId } };
     }
     const evalRes = evaluateTrustedSource({ owner: parsed.owner, repo: parsed.repo, pluginId }, tsRes.policy);
     if (!evalRes.ok) {
-      return { ok: false, reason: evalRes.reason, pluginId };
+      return { ok: false, result: { ok: false, reason: evalRes.reason, pluginId } };
     }
-
-    const manifestsById = readAllRegisteredManifests();
     const manifest = manifestsById.get(pluginId);
     if (!manifest) {
-      return { ok: false, reason: 'ERR_MANIFEST_NOT_REGISTERED', pluginId };
+      return { ok: false, result: { ok: false, reason: 'ERR_MANIFEST_NOT_REGISTERED', pluginId } };
     }
-
-    const rec = recordPluginSource(pluginId, {
-      version: manifest.version || null,
-      boundBy: UPDATE_BIND_SOURCES.USER,
-      source: {
-        owner: parsed.owner,
-        repo: parsed.repo,
-        ref: parsed.ref || null,
-      },
-    });
-    if (!rec.ok) return rec;
     return {
       ok: true,
-      reason: null,
-      pluginId,
-      source: rec.entry,
+      installPayload: {
+        version: manifest.version || null,
+        boundBy: UPDATE_BIND_SOURCES.USER,
+        source: {
+          owner: parsed.owner,
+          repo: parsed.repo,
+          ref: parsed.ref || null,
+        },
+      },
     };
+  }
+
+  function formatBindPluginSourceResult(pluginId, rec) {
+    if (!rec.ok) return rec;
+    return { ok: true, reason: null, pluginId, source: rec.entry };
+  }
+
+  function bindPluginSource(pluginId, repoUrl) {
+    const argCheck = validateBindPluginSourceArgs(pluginId, repoUrl);
+    if (!argCheck.ok) return argCheck.result;
+    const pre = validateBindPluginSourceTrustAndManifest(
+      pluginId,
+      argCheck.parsed,
+      getTrustedSources(),
+      readAllRegisteredManifests()
+    );
+    if (!pre.ok) return pre.result;
+    return formatBindPluginSourceResult(pluginId, recordPluginSource(pluginId, pre.installPayload));
+  }
+
+  async function bindPluginSourceAsync(pluginId, repoUrl) {
+    const argCheck = validateBindPluginSourceArgs(pluginId, repoUrl);
+    if (!argCheck.ok) return argCheck.result;
+    const [tsRes, manifestsById] = await Promise.all([
+      getTrustedSourcesAsync(),
+      readAllRegisteredManifestsAsync(),
+    ]);
+    const pre = validateBindPluginSourceTrustAndManifest(pluginId, argCheck.parsed, tsRes, manifestsById);
+    if (!pre.ok) return pre.result;
+    return formatBindPluginSourceResult(pluginId, await recordPluginSourceAsync(pluginId, pre.installPayload));
   }
 
   async function checkSinglePluginUpdate(pluginId, { manifest, policy, pluginSourcesMap }) {
@@ -925,7 +1037,7 @@ function createUpdateManager({
         return await runCheckAllUpdatesInner(target, pluginId);
       } catch (err) {
         const rawMsg = err && typeof err.message === 'string' ? err.message : '';
-        const reason = isStrictDiagnosticCode(rawMsg) ? rawMsg : 'ERR_UPDATE_CHECK_FAILED';
+        const reason = normalizeSafeReasonCode(rawMsg, 'ERR_UPDATE_CHECK_FAILED');
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_CHECK_ERR', reason);
         return makeUpdateFailure({ ok: false, reason, state: await getCachedStateAsync() });
       } finally {
@@ -1057,6 +1169,7 @@ function createUpdateManager({
           fetchJson,
           fetchBuffer,
           loadRawManifests,
+          loadRawManifestsAsync,
           recordDiag,
         });
 
@@ -1348,13 +1461,16 @@ function createUpdateManager({
 
   return Object.freeze({
     getTrustedSources,
+    getTrustedSourcesAsync,
     updateTrustedSources,
+    updateTrustedSourcesAsync,
     getPluginSources,
     getPluginSourcesAsync,
     recordPluginSource,
     recordPluginSourceAsync,
     resolveEffectivePluginSource,
     bindPluginSource,
+    bindPluginSourceAsync,
     getCachedState,
     getCachedStateAsync,
     checkAllUpdates,

@@ -18,6 +18,7 @@ const _strStartsWith = _uncurry(String.prototype.startsWith);
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _Map = Map;
 const _mapGet = _uncurry(Map.prototype.get);
 const _mapSet = _uncurry(Map.prototype.set);
@@ -80,10 +81,11 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
     return _strStartsWith(lower, 'host:');
   }
 
-  function on(pluginId, topic, handler, { once = false } = {}) {
+  function on(pluginId, topic, handler, opts) {
     const cleanTopic = normalizeTopic(topic);
     if (!cleanTopic) throw new _Error('ERR_INVALID_EVENT_TOPIC');
     if (typeof handler !== 'function') throw new _Error('ERR_INVALID_EVENT_HANDLER');
+    const isOnce = !!(opts && typeof opts === 'object' && _ObjectHasOwn(opts, 'once') && opts.once);
     let set = _mapGet(listenersByTopic, cleanTopic);
     if (!set) {
       set = new _Set();
@@ -92,7 +94,7 @@ function createEventBus({ reportPluginError = () => {} } = {}) {
     const entry = _ObjectCreate(null);
     entry.pluginId = pluginId;
     entry.handler = handler;
-    entry.once = _Boolean(once);
+    entry.once = _Boolean(isOnce);
     _setAdd(set, entry);
     return () => {
       _setDelete(set, entry);

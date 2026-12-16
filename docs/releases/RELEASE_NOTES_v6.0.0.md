@@ -6,10 +6,10 @@ Major clean-break release introducing Extenra's multi-file modular renderer addo
 
 ## Highlights
 
-- **Multi-File Modular Renderer Addons (`AddonManifest.v4`)**: Replaces the legacy single-file renderer bundle model with structured multi-file CommonJS renderer bundles (`rendererBundle`) supporting up to 128 files and 8 MiB total size, verified once in memory with deterministic SHA-256 hashing and isolated module execution across Desktop (Electron World 998) and Remote Web surfaces.
+- **Multi-File Modular Renderer Addons (`AddonManifest.v4`)**: Replaces the legacy single-file renderer bundle model with structured multi-file CommonJS renderer bundles (`rendererBundle`) supporting up to 256 files and 8 MiB total size, verified once in memory with deterministic SHA-256 hashing and isolated module execution across Desktop (Electron World 998) and Remote Web surfaces.
 - **Cross-Module Static Analysis & `--from-esm` in `@extenra/sdk`**: Adds whole-graph cross-module sink analysis (`analyzeModuleGraph`), zero-dependency ESM-to-CJS transpilation (`ag-addon build --from-esm`), and `createTestHost().mountPluginDir()` for realistic multi-file bundle testing.
 - **Non-Blocking Async Main Runtime & Single-Boundary Platform Policy**: Migrates Main-process installer, updater, admin service, port allocator, and renderer bundle snapshot pipelines to non-blocking async filesystem I/O while centralizing host OS detection strictly inside host profile contracts.
-- **Hardened Execution, Packaging & Supply Chain**: Upgrades `acorn` to `^8.19.2` and `electron` to `^45.7.0` (0 production audit findings), preserves exact SHA-256 SRI parity between the 1-Click Install Hub and live release assets, and enforces cross-OS path confinement across Windows, macOS, and Linux.
+- **Hardened Execution, Packaging & Supply Chain**: Upgrades `acorn` to `^8.19.2` and `electron` to `^45.7.0` (0 production audit findings), migrates the root npm package to `@extenra/host` with GitHub Actions OIDC Trusted Publishing (`publish-npm.yml`), preserves exact SHA-256 SRI parity between the 1-Click Install Hub and live release assets, and enforces cross-OS path confinement across Windows, macOS, and Linux.
 
 ## Upgrading & Breaking Changes
 
@@ -19,10 +19,10 @@ Major clean-break release introducing Extenra's multi-file modular renderer addo
 
 ## Security
 
-- Enforced single-read in-memory snapshotting (`snapshotRendererBundleInMemory` / `snapshotRendererBundleInMemoryAsync`) with strict symlink, junction, hardlink, case-collision, Windows reserved-name, and `data/`/`mainHook` overlap rejection.
-- Hardened modular bundle execution and emission (`runStagedModuleBundle`, `plugin-module-emitter`, and Remote Web AST verification) with prototype-immune module registries, raw closure-breakout sequence guards, frozen JSON exports, and `GM_*` lexical shadowing.
-- Strengthened `@extenra/sdk` static sink and cross-module graph analysis to fail closed on dynamic prototype chains, stateful/literal string-replace callbacks, non-linear regex unions, and cross-module sink indirection.
-- Hardened atomic `dist/` directory swap cleanup in `ag-addon` against pre-existing symlinks and hardlinks, and enforced strict fail-closed validation in trust-policy storage (`schemaVersion: 2`).
+- Enforced single-read in-memory bundle snapshotting with strict filesystem boundary verification, rejecting symlinks, junctions, hardlinks, case collisions, reserved filenames, and overlapping runtime paths.
+- Hardened modular bundle loading, serialization, and Remote Web static verification to preserve isolated execution boundaries, immutable JSON module exports, and host privilege separation.
+- Strengthened `@extenra/sdk` static and cross-module graph analysis with fail-closed enforcement across indirect and cross-module sink patterns.
+- Hardened atomic build directory replacement in `ag-addon` against unsafe filesystem links and enforced strict fail-closed validation in `schemaVersion: 2` trust-policy storage.
 
 ## Added
 
@@ -52,8 +52,8 @@ Major clean-break release introducing Extenra's multi-file modular renderer addo
 
 - **Minimum Runtime**: Node.js `>= 24.0.0`
 - **Manifest Contract**: `AddonManifest.v4` (`schemaVersion: 4`)
-- **Runtime Build SHA-8**: `540b7657` (`dist/runtime/manifest.json`)
-- **Pinned Modular Host Library SHA-256**: `af629be7b81d37813e9f76405252b85588d0bcdf6c549d67309c8588c427287a`
+- **Runtime Build SHA-8**: `83ba5679` (`dist/runtime/build-manifest.json`)
+- **Pinned Modular Host Library SHA-256**: `946cec8f699736898ecc34ea15cc163ed2a621fa084634214914a22cec474264`
 - **Release Assets & Checksums**: Verified via `SHA256SUMS.txt` attached to this release.
 - **Full Changelog**: https://github.com/jaeseongs95/extenra/compare/v5.0.1...v6.0.0
 
@@ -67,10 +67,10 @@ Major clean-break release introducing Extenra's multi-file modular renderer addo
 
 ## 핵심 변경사항
 
-- **다중 파일 모듈러 렌더러 애드온 (`AddonManifest.v4`)**: 기존 단일 파일 렌더러 번들 구조를 대체하는 다중 파일 CommonJS 렌더러 번들(`rendererBundle`, 최대 128개 파일·총 8 MiB)을 도입했습니다. 번들 전체를 메모리에서 1회 스냅샷 검증하고 결정적 SHA-256 해시와 격리 모듈 실행을 데스크톱(Electron World 998)과 원격 웹 양쪽에 일관 적용합니다.
+- **다중 파일 모듈러 렌더러 애드온 (`AddonManifest.v4`)**: 기존 단일 파일 렌더러 번들 구조를 대체하는 다중 파일 CommonJS 렌더러 번들(`rendererBundle`, 최대 256개 파일·총 8 MiB)을 도입했습니다. 번들 전체를 메모리에서 1회 스냅샷 검증하고 결정적 SHA-256 해시와 격리 모듈 실행을 데스크톱(Electron World 998)과 원격 웹 양쪽에 일관 적용합니다.
 - **`@extenra/sdk` 교차 모듈 정적 분석 및 `--from-esm` 지원**: 전체 모듈 그래프 대상 정적 싱크 분석(`analyzeModuleGraph`), 외부 번들러 의존성 없는 ESM-to-CJS 변환(`ag-addon build --from-esm`), 다중 파일 번들 테스트를 위한 `createTestHost().mountPluginDir()`를 추가했습니다.
 - **비차단 비동기 메인 런타임 및 단일 경계 플랫폼 정책**: 메인 프로세스의 애드온 설치기·업데이트 관리자·호스트 관리 서비스·루프백 포트 할당기·렌더러 번들 스냅샷 경로를 비동기 파일시스템 I/O로 전환하고, OS 판별 경계를 호스트 프로필 계약 내부로 일원화했습니다.
-- **실행·패키징·공급망 강화**: `acorn` `^8.19.2` 및 `electron` `^45.7.0`으로 업그레이드(운영 의존성 취약점 0건)하고, 1-Click 설치 허브와 실제 릴리즈 자산 간 SHA-256 SRI 일치를 유지하며 Windows·macOS·Linux 전 플랫폼 경로 격리 검증을 강화했습니다.
+- **실행·패키징·공급망 강화**: `acorn` `^8.19.2` 및 `electron` `^45.7.0`으로 업그레이드(운영 의존성 취약점 0건)하고, 루트 npm 패키지를 `@extenra/host` 스코프로 전환 및 GitHub Actions OIDC Trusted Publishing(`publish-npm.yml`)을 도입했으며, 1-Click 설치 허브와 실제 릴리즈 자산 간 SHA-256 SRI 일치를 유지하고 Windows·macOS·Linux 전 플랫폼 경로 격리 검증을 강화했습니다.
 
 ## 업그레이드 안내 및 호환성 변경
 
@@ -80,10 +80,10 @@ Major clean-break release introducing Extenra's multi-file modular renderer addo
 
 ## 보안 강화
 
-- 단일 읽기 메모리 스냅샷(`snapshotRendererBundleInMemory` / `snapshotRendererBundleInMemoryAsync`)에서 심볼릭 링크·정션·하드링크·대소문자 충돌·Windows 예약 파일명 및 `data/`·`mainHook` 경로 겹침을 엄격히 차단했습니다.
-- 모듈러 번들 실행·직렬화(`runStagedModuleBundle`, `plugin-module-emitter`, 원격 웹 AST 검증)에 프로토타입 오염 내성 레지스트리, 클로저 탈출 시퀀스 차단, 불변 JSON 내보내기, `GM_*` 렉시컬 섀도잉을 적용했습니다.
-- `@extenra/sdk` 정적 싱크 및 교차 모듈 그래프 분석기가 동적 프로토타입 체인, 상태 변경·리터럴 문자열 치환 콜백, 비선형 정규식 분기 조합, 교차 모듈 간접 싱크 경로를 fail-closed 차단하도록 강화했습니다.
-- `ag-addon`의 원자적 `dist/` 교체 정리 단계에서 기존 심볼릭 링크·하드링크를 거부하도록 보강하고, 신뢰 정책 저장소(`schemaVersion: 2`)의 fail-closed 검증을 강화했습니다.
+- 단일 읽기 메모리 번들 스냅샷에 엄격한 파일시스템 경계 검증을 적용해 심볼릭 링크·정션·하드링크·대소문자 충돌·예약 파일명 및 런타임 경로 겹침을 차단했습니다.
+- 모듈러 번들 로딩·직렬화 및 원격 웹 정적 검증을 강화해 격리 실행 경계, 불변 JSON 모듈 내보내기 및 호스트 권한 분리를 일관 유지했습니다.
+- `@extenra/sdk` 정적 분석 및 교차 모듈 그래프 분석에서 간접·교차 모듈 싱크 패턴을 fail-closed로 차단하도록 강화했습니다.
+- `ag-addon`의 원자적 빌드 디렉터리 교체 단계에서 안전하지 않은 링크를 거부하고 `schemaVersion: 2` 신뢰 정책 저장소의 fail-closed 검증을 강화했습니다.
 
 ## 신규 기능
 
@@ -113,7 +113,7 @@ Major clean-break release introducing Extenra's multi-file modular renderer addo
 
 - **최소 런타임**: Node.js `>= 24.0.0`
 - **매니페스트 계약**: `AddonManifest.v4` (`schemaVersion: 4`)
-- **런타임 빌드 SHA-8**: `540b7657` (`dist/runtime/manifest.json`)
-- **모듈형 호스트 라이브러리 고정 SHA-256**: `af629be7b81d37813e9f76405252b85588d0bcdf6c549d67309c8588c427287a`
+- **런타임 빌드 SHA-8**: `83ba5679` (`dist/runtime/build-manifest.json`)
+- **모듈형 호스트 라이브러리 고정 SHA-256**: `946cec8f699736898ecc34ea15cc163ed2a621fa084634214914a22cec474264`
 - **릴리즈 자산 및 체크섬**: 본 릴리즈에 첨부된 `SHA256SUMS.txt`로 무결성을 검증할 수 있습니다.
 - **전체 변경 비교**: https://github.com/jaeseongs95/extenra/compare/v5.0.1...v6.0.0

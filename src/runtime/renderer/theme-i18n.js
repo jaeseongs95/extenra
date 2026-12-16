@@ -119,7 +119,9 @@ function detectModeFromComputedBackground(doc, win) {
         const luminance = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
         return luminance < 128 ? THEME_MODES.DARK : THEME_MODES.LIGHT;
       }
-    } catch (_e) {}
+    } catch (err) {
+      reportSafeWarn('theme-i18n:detectBgMode', err);
+    }
   }
   return null;
 }
@@ -250,7 +252,9 @@ function createThemeAndI18n(doc, win, opts = {}) {
   } else if (storedLocalLocale && onPersistLocale) {
     try {
       onPersistLocale(storedLocalLocale);
-    } catch (_e) {}
+    } catch (err) {
+      reportSafeWarn('theme-i18n:persistInitialLocale', err);
+    }
   }
 
   function detectMode() {
@@ -280,7 +284,9 @@ function createThemeAndI18n(doc, win, opts = {}) {
         const mq = win.matchMedia('(prefers-color-scheme: light)');
         if (mq && mq.matches) return THEME_MODES.LIGHT;
       }
-    } catch (_e) {}
+    } catch (err) {
+      reportSafeWarn('theme-i18n:detectMode', err);
+    }
     return THEME_MODES.DARK;
   }
 
@@ -309,7 +315,9 @@ function createThemeAndI18n(doc, win, opts = {}) {
         mediaQuery.addEventListener('change', handleMediaChange);
       }
     }
-  } catch (_e) {}
+  } catch (err) {
+    reportSafeWarn('theme-i18n:matchMediaListen', err);
+  }
 
   try {
     const MutationObs =
@@ -325,15 +333,21 @@ function createThemeAndI18n(doc, win, opts = {}) {
       if (doc.documentElement) {
         try {
           themeObserver.observe(doc.documentElement, obsOpts);
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('theme-i18n:observeDocumentElement', err);
+        }
       }
       if (doc.body && doc.body !== doc.documentElement) {
         try {
           themeObserver.observe(doc.body, obsOpts);
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('theme-i18n:observeBody', err);
+        }
       }
     }
-  } catch (_e) {}
+  } catch (err) {
+    reportSafeWarn('theme-i18n:setupThemeObserver', err);
+  }
 
   function getSnapshot() {
     const mode = detectMode();
@@ -354,7 +368,9 @@ function createThemeAndI18n(doc, win, opts = {}) {
           ? _StringTrim(win.navigator.language)
           : '';
       if (navLang) return navLang;
-    } catch (_e) {}
+    } catch (err) {
+      reportSafeWarn('theme-i18n:getLocale', err);
+    }
     return 'en';
   }
 
@@ -378,7 +394,9 @@ function createThemeAndI18n(doc, win, opts = {}) {
       if (onPersistLocale) {
         try {
           onPersistLocale(normalized);
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('theme-i18n:persistLocale', err);
+        }
       }
     }
     if (normalized !== prev) {
@@ -408,7 +426,9 @@ function createThemeAndI18n(doc, win, opts = {}) {
     if (win && typeof win.addEventListener === 'function') {
       win.addEventListener('storage', handleStorageLocaleSync);
     }
-  } catch (_e) {}
+  } catch (err) {
+    reportSafeWarn('theme-i18n:storageListen', err);
+  }
 
   function translate(key, dictOrParams = null, params = null) {
     const locale = _StringToLowerCase(_String(getLocale()));
@@ -501,19 +521,25 @@ function createThemeAndI18n(doc, win, opts = {}) {
     if (themeObserver && typeof themeObserver.disconnect === 'function') {
       try {
         themeObserver.disconnect();
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('theme-i18n:disposeObserver', err);
+      }
       themeObserver = null;
     }
     try {
       if (mediaQuery && typeof mediaQuery.removeEventListener === 'function') {
         mediaQuery.removeEventListener('change', handleMediaChange);
       }
-    } catch (_e) {}
+    } catch (err) {
+      reportSafeWarn('theme-i18n:disposeMediaQuery', err);
+    }
     try {
       if (win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('storage', handleStorageLocaleSync);
       }
-    } catch (_e) {}
+    } catch (err) {
+      reportSafeWarn('theme-i18n:disposeStorageListener', err);
+    }
   }
 
   return _ObjectFreeze({

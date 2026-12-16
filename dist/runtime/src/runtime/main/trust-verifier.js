@@ -25,7 +25,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const vm = require('node:vm');
 const { evaluateTrustDecision, SHA256_HEX_RE } = require('../../core/trust-policy-port');
-const { TRUST_LEVELS, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS, freezeEnum } = require('../../core/domain-enums');
+const { TRUST_LEVELS, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS, CORE_ERROR_CODES, freezeEnum } = require('../../core/domain-enums');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { parseSafeJson } = require('../shared/safe-json');
 const {
@@ -34,6 +34,7 @@ const {
   snapshotRendererBundleInMemory,
   snapshotRendererBundleInMemoryAsync,
   computeBundleStatVector,
+  computeBundleStatVectorAsync,
 } = require('../shared/renderer-bundle-snapshot');
 const {
   isUnsafePlatformPath,
@@ -118,13 +119,7 @@ function createEmptyTrustPolicy() {
   return { schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} };
 }
 
-/**
- * Loads and validates the host's SHA-256 trust policy JSON file with no-follow and size checks.
- *
- * @param {string | null} trustPolicyPath
- * @returns {{ ok: boolean, policy?: Record<string, unknown>, missing?: boolean, reason?: string, error?: string }}
- */
-function loadTrustPolicyFile(trustPolicyPath) {
+function precheckTrustPolicyPath(trustPolicyPath) {
   if (!trustPolicyPath || typeof trustPolicyPath !== 'string') {
     return { ok: true, policy: createEmptyTrustPolicy(), missing: true };
   }
@@ -136,6 +131,27 @@ function loadTrustPolicyFile(trustPolicyPath) {
       policy: createEmptyTrustPolicy(),
     };
   }
+  return null;
+}
+
+function buildTrustPolicyReadFailure() {
+  return {
+    ok: false,
+    reason: 'ERR_TRUST_POLICY_READ_FAILED',
+    error: 'ERR_TRUST_POLICY_READ_FAILED',
+    policy: createEmptyTrustPolicy(),
+  };
+}
+
+/**
+ * Loads and validates the host's SHA-256 trust policy JSON file with no-follow and size checks.
+ *
+ * @param {string | null} trustPolicyPath
+ * @returns {{ ok: boolean, policy?: Record<string, unknown>, missing?: boolean, reason?: string, error?: string }}
+ */
+function loadTrustPolicyFile(trustPolicyPath) {
+  const pre = precheckTrustPolicyPath(trustPolicyPath);
+  if (pre) return pre;
   try {
     const readRes = readFileBoundedNoFollowSync(trustPolicyPath, {
       maxBytes: MAX_TRUST_POLICY_BYTES,
@@ -143,12 +159,7 @@ function loadTrustPolicyFile(trustPolicyPath) {
     });
     return parseTrustPolicyReadRes(readRes);
   } catch (_err) {
-    return {
-      ok: false,
-      reason: 'ERR_TRUST_POLICY_READ_FAILED',
-      error: 'ERR_TRUST_POLICY_READ_FAILED',
-      policy: createEmptyTrustPolicy(),
-    };
+    return buildTrustPolicyReadFailure();
   }
 }
 
@@ -159,17 +170,8 @@ function loadTrustPolicyFile(trustPolicyPath) {
  * @returns {Promise<{ ok: boolean, policy?: Record<string, unknown>, missing?: boolean, reason?: string, error?: string }>}
  */
 async function loadTrustPolicyFileAsync(trustPolicyPath) {
-  if (!trustPolicyPath || typeof trustPolicyPath !== 'string') {
-    return { ok: true, policy: createEmptyTrustPolicy(), missing: true };
-  }
-  if (isUnsafePlatformPath(trustPolicyPath)) {
-    return {
-      ok: false,
-      reason: 'ERR_TRUST_POLICY_READ_FAILED',
-      error: 'ERR_UNSAFE_PLATFORM_PATH',
-      policy: createEmptyTrustPolicy(),
-    };
-  }
+  const pre = precheckTrustPolicyPath(trustPolicyPath);
+  if (pre) return pre;
   try {
     const readRes = await readFileBoundedNoFollowAsync(trustPolicyPath, {
       maxBytes: MAX_TRUST_POLICY_BYTES,
@@ -177,12 +179,7 @@ async function loadTrustPolicyFileAsync(trustPolicyPath) {
     });
     return parseTrustPolicyReadRes(readRes);
   } catch (_err) {
-    return {
-      ok: false,
-      reason: 'ERR_TRUST_POLICY_READ_FAILED',
-      error: 'ERR_TRUST_POLICY_READ_FAILED',
-      policy: createEmptyTrustPolicy(),
-    };
+    return buildTrustPolicyReadFailure();
   }
 }
 
@@ -225,6 +222,46 @@ function recordBundleReadResult(files, entName, relFromRoot, realFull, readRes, 
   return nextTotal;
 }
 
+function assertPluginBundleRootPath(pluginRootDir) {
+  if (typeof pluginRootDir !== 'string' || !pluginRootDir.trim() || isUnsafePlatformPath(pluginRootDir)) {
+    throw new Error('ERR_BUNDLE_UNSAFE_PATH');
+  }
+}
+
+function assertPluginBundleRootStat(rootStat) {
+  if (!rootStat) throw new Error(CORE_ERROR_CODES.BUNDLE_ROOT_NOT_FOUND);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE:root');
+  }
+}
+
+function preparePluginBundleEntry(dirPath, ent) {
+  if (ent.name === 'node_modules' || ent.name === '.git') return null;
+  const full = path.join(dirPath, ent.name);
+  if (isUnsafePlatformPath(full)) throw new Error(`ERR_BUNDLE_UNSAFE_PATH:${ent.name}`);
+  if (typeof ent.isSymbolicLink === 'function' && ent.isSymbolicLink()) {
+    throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
+  }
+  return full;
+}
+
+function registerPluginBundleDir(visitedDirs, realFull, entName) {
+  if (visitedDirs.has(realFull)) throw new Error(`ERR_BUNDLE_SYMLINK_CYCLE:${entName}`);
+  if (visitedDirs.size >= MAX_BUNDLE_DIRS) throw new Error('ERR_BUNDLE_DIR_LIMIT_EXCEEDED');
+  visitedDirs.add(realFull);
+}
+
+function computeBundleFileReadBudget(st, realFull, entName, files, totalBytes) {
+  if (statNlinkExceedsOne(st)) throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${entName}`);
+  if (!ALLOWED_BUNDLE_EXTS.has(path.extname(realFull).toLowerCase())) return null;
+  if (files.size >= MAX_BUNDLE_FILES) throw new Error('ERR_BUNDLE_FILE_LIMIT_EXCEEDED');
+  const remainingBudget = MAX_BUNDLE_TOTAL_BYTES - totalBytes;
+  if (statSizeExceedsLimit(st, MAX_BUNDLE_TOTAL_BYTES) || statSizeExceedsLimit(st, remainingBudget)) {
+    throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
+  }
+  return remainingBudget;
+}
+
 /**
  * Single-pass realpath-confined snapshot of plugin JS/CJS/JSON tree for mainHook bundle hashing.
  * Tracks `visitedDirs` to prevent symlink/junction directory cycle DoS.
@@ -233,52 +270,32 @@ function recordBundleReadResult(files, entName, relFromRoot, realFull, readRes, 
  * @returns {Record<string, unknown>}
  */
 function snapshotPluginBundleInMemory(pluginRootDir) {
-  if (typeof pluginRootDir !== 'string' || !pluginRootDir.trim() || isUnsafePlatformPath(pluginRootDir)) {
-    throw new Error('ERR_BUNDLE_UNSAFE_PATH');
-  }
+  assertPluginBundleRootPath(pluginRootDir);
   if (hasUnsafeAncestorDirectory(pluginRootDir)) {
     throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE:ancestor');
   }
-  const rootStat = lstatSafeNoFollow(pluginRootDir);
-  if (!rootStat) {
-    throw new Error('ERR_BUNDLE_ROOT_NOT_FOUND');
-  }
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE:root');
-  }
+  assertPluginBundleRootStat(lstatSafeNoFollow(pluginRootDir));
   const realRoot = fs.realpathSync(pluginRootDir);
   const files = new Map(); // posixRel -> { buf, sha256, realPath }
   const visitedDirs = new Set([realRoot]);
   let totalBytes = 0;
 
   function walk(dirPath) {
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-    entries.sort((a, b) => (a.name < b.name ? -1 : Number(a.name > b.name)));
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : Number(a.name > b.name)));
     for (const ent of entries) {
-      if (ent.name === 'node_modules' || ent.name === '.git') continue;
-      const full = path.join(dirPath, ent.name);
-      if (isUnsafePlatformPath(full)) throw new Error(`ERR_BUNDLE_UNSAFE_PATH:${ent.name}`);
-      const isSymEnt = typeof ent.isSymbolicLink === 'function' && ent.isSymbolicLink();
-      const entryStat = isSymEnt ? null : lstatSafeNoFollow(full, fs, { bigint: true });
-      if (isSymEnt || !entryStat || entryStat.isSymbolicLink()) {
-        throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
-      }
+      const full = preparePluginBundleEntry(dirPath, ent);
+      if (!full) continue;
+      const entryStat = lstatSafeNoFollow(full, fs, { bigint: true });
+      if (!entryStat || entryStat.isSymbolicLink()) throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
       const realFull = fs.realpathSync(full);
       const st = lstatSafeNoFollow(realFull, fs, { bigint: true });
       const relFromRoot = assertBundleEntryConfined(realRoot, ent.name, entryStat, realFull, st);
       if (st.isDirectory()) {
-        if (visitedDirs.has(realFull)) throw new Error(`ERR_BUNDLE_SYMLINK_CYCLE:${ent.name}`);
-        if (visitedDirs.size >= MAX_BUNDLE_DIRS) throw new Error('ERR_BUNDLE_DIR_LIMIT_EXCEEDED');
-        visitedDirs.add(realFull);
+        registerPluginBundleDir(visitedDirs, realFull, ent.name);
         walk(realFull);
       } else if (st.isFile()) {
-        if (statNlinkExceedsOne(st)) throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
-        if (!ALLOWED_BUNDLE_EXTS.has(path.extname(realFull).toLowerCase())) continue;
-        if (files.size >= MAX_BUNDLE_FILES) throw new Error('ERR_BUNDLE_FILE_LIMIT_EXCEEDED');
-        const remainingBudget = MAX_BUNDLE_TOTAL_BYTES - totalBytes;
-        if (statSizeExceedsLimit(st, MAX_BUNDLE_TOTAL_BYTES) || statSizeExceedsLimit(st, remainingBudget)) {
-          throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
-        }
+        const remainingBudget = computeBundleFileReadBudget(st, realFull, ent.name, files, totalBytes);
+        if (remainingBudget === null) continue;
         const readRes = readFileBoundedNoFollowSync(realFull, { maxBytes: remainingBudget });
         totalBytes = recordBundleReadResult(files, ent.name, relFromRoot, realFull, readRes, totalBytes);
       }
@@ -296,50 +313,32 @@ function snapshotPluginBundleInMemory(pluginRootDir) {
  * @returns {Promise<{ realRoot: string, files: Map<string, unknown>, bundleSha256: string }>}
  */
 async function snapshotPluginBundleInMemoryAsync(pluginRootDir) {
-  if (typeof pluginRootDir !== 'string' || !pluginRootDir.trim() || isUnsafePlatformPath(pluginRootDir)) {
-    throw new Error('ERR_BUNDLE_UNSAFE_PATH');
-  }
+  assertPluginBundleRootPath(pluginRootDir);
   if (await hasUnsafeAncestorDirectoryAsync(pluginRootDir)) {
     throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE:ancestor');
   }
-  const rootStat = await lstatSafeNoFollowAsync(pluginRootDir);
-  if (!rootStat) throw new Error('ERR_BUNDLE_ROOT_NOT_FOUND');
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE:root');
-  }
+  assertPluginBundleRootStat(await lstatSafeNoFollowAsync(pluginRootDir));
   const realRoot = await fs.promises.realpath(pluginRootDir);
   const files = new Map();
   const visitedDirs = new Set([realRoot]);
   let totalBytes = 0;
 
   async function walk(dirPath) {
-    const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
-    entries.sort((a, b) => (a.name < b.name ? -1 : Number(a.name > b.name)));
+    const entries = (await fs.promises.readdir(dirPath, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : Number(a.name > b.name)));
     for (const ent of entries) {
-      if (ent.name === 'node_modules' || ent.name === '.git') continue;
-      const full = path.join(dirPath, ent.name);
-      if (isUnsafePlatformPath(full)) throw new Error(`ERR_BUNDLE_UNSAFE_PATH:${ent.name}`);
-      const isSymEnt = typeof ent.isSymbolicLink === 'function' && ent.isSymbolicLink();
-      const entryStat = isSymEnt ? null : await lstatSafeNoFollowAsync(full, fs.promises, { bigint: true });
-      if (isSymEnt || !entryStat || entryStat.isSymbolicLink()) {
-        throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
-      }
+      const full = preparePluginBundleEntry(dirPath, ent);
+      if (!full) continue;
+      const entryStat = await lstatSafeNoFollowAsync(full, fs.promises, { bigint: true });
+      if (!entryStat || entryStat.isSymbolicLink()) throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
       const realFull = await fs.promises.realpath(full);
       const st = await lstatSafeNoFollowAsync(realFull, fs.promises, { bigint: true });
       const relFromRoot = assertBundleEntryConfined(realRoot, ent.name, entryStat, realFull, st);
       if (st.isDirectory()) {
-        if (visitedDirs.has(realFull)) throw new Error(`ERR_BUNDLE_SYMLINK_CYCLE:${ent.name}`);
-        if (visitedDirs.size >= MAX_BUNDLE_DIRS) throw new Error('ERR_BUNDLE_DIR_LIMIT_EXCEEDED');
-        visitedDirs.add(realFull);
+        registerPluginBundleDir(visitedDirs, realFull, ent.name);
         await walk(realFull);
       } else if (st.isFile()) {
-        if (statNlinkExceedsOne(st)) throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${ent.name}`);
-        if (!ALLOWED_BUNDLE_EXTS.has(path.extname(realFull).toLowerCase())) continue;
-        if (files.size >= MAX_BUNDLE_FILES) throw new Error('ERR_BUNDLE_FILE_LIMIT_EXCEEDED');
-        const remainingBudget = MAX_BUNDLE_TOTAL_BYTES - totalBytes;
-        if (statSizeExceedsLimit(st, MAX_BUNDLE_TOTAL_BYTES) || statSizeExceedsLimit(st, remainingBudget)) {
-          throw new Error('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED');
-        }
+        const remainingBudget = computeBundleFileReadBudget(st, realFull, ent.name, files, totalBytes);
+        if (remainingBudget === null) continue;
         const readRes = await readFileBoundedNoFollowAsync(realFull, { maxBytes: remainingBudget });
         totalBytes = recordBundleReadResult(files, ent.name, relFromRoot, realFull, readRes, totalBytes);
       }
@@ -374,7 +373,7 @@ function resolveInMemorySpec(fromPosixKey, spec, filesMap) {
   for (const cand of candidates) {
     if (filesMap.has(cand)) return cand;
   }
-  throw new Error(`ERR_BUNDLE_MODULE_NOT_FOUND:${spec}`);
+  throw new Error(`${CORE_ERROR_CODES.BUNDLE_MODULE_NOT_FOUND}:${spec}`);
 }
 
 /**
@@ -396,7 +395,7 @@ function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
     }
     const rec = snapshot.files.get(posixKey);
     if (!rec) {
-      throw new Error(`ERR_BUNDLE_MODULE_NOT_FOUND:${posixKey}`);
+      throw new Error(`${CORE_ERROR_CODES.BUNDLE_MODULE_NOT_FOUND}:${posixKey}`);
     }
     const mod = { exports: {}, id: posixKey, filename: rec.realPath, loaded: false };
     // Pre-register before execution for circular CJS require compatibility
@@ -542,95 +541,56 @@ async function readVerifiedRendererBundleAsync(pluginRootDir, manifest, policy, 
   return finalizeVerifiedRendererBundle(snapshot, manifest, policy, strictTrustPolicy);
 }
 
-/**
- * Loads a trusted `mainHook` bundle purely from SHA-256-verified in-memory snapshots using a restricted built-in allowlist.
- *
- * @param {string} entryPath
- * @param {string} pluginRootDir
- * @param {Record<string, unknown>} manifest
- * @param {Record<string, unknown> | null} policy
- * @param {{ strictTrustPolicy?: boolean }} [options]
- * @returns {{ ok: boolean, exports?: unknown, bundleSha256?: string, effectiveTrustLevel?: string, reason?: string, error?: string, expectedSha256?: string, actualSha256?: string, decision?: Record<string, unknown>, diagnostic?: Record<string, unknown> }}
- */
-function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
-  // Fail-fast default-deny BEFORE walking/reading disk for unapproved mainHook plugins
-  if (strictTrustPolicy) {
-    const approvedMap =
-      policy && policy.approved && typeof policy.approved === 'object' && !Array.isArray(policy.approved)
-        ? policy.approved
-        : null;
-    const pluginId = manifest && manifest.pluginId;
-    const record =
-      approvedMap && pluginId && Object.hasOwn(approvedMap, pluginId)
-        ? approvedMap[pluginId]
-        : null;
-    if (!record || typeof record !== 'object') {
-      return {
-        ok: false,
-        reason: 'ERR_TRUST_POLICY_NOT_APPROVED',
-        decision: { ok: false, reason: 'ERR_TRUST_POLICY_NOT_APPROVED', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED },
-      };
-    }
-    if (!record.mainHookBundleSha256 || !SHA256_HEX_RE.test(record.mainHookBundleSha256)) {
-      return {
+function precheckMainHookStrictPolicy(manifest, policy, strictTrustPolicy) {
+  if (!strictTrustPolicy) return null;
+  const approvedMap =
+    policy && policy.approved && typeof policy.approved === 'object' && !Array.isArray(policy.approved)
+      ? policy.approved
+      : null;
+  const pluginId = manifest && manifest.pluginId;
+  const record =
+    approvedMap && typeof pluginId === 'string' && Object.hasOwn(approvedMap, pluginId) ? approvedMap[pluginId] : null;
+  if (!record || typeof record !== 'object') {
+    return {
+      ok: false,
+      reason: 'ERR_TRUST_POLICY_NOT_APPROVED',
+      decision: { ok: false, reason: 'ERR_TRUST_POLICY_NOT_APPROVED', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED },
+    };
+  }
+  if (typeof record.mainHookBundleSha256 !== 'string' || !SHA256_HEX_RE.test(record.mainHookBundleSha256)) {
+    return {
+      ok: false,
+      reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN',
+      decision: {
         ok: false,
         reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN',
-        decision: {
-          ok: false,
-          reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN',
-          effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
-        },
-      };
-    }
-  }
-
-  let snapshot;
-  try {
-    snapshot = snapshotPluginBundleInMemory(pluginRootDir);
-  } catch (err) {
-    const reason = extractSnapshotErrorReason(err);
-    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
-  }
-
-  if (typeof entryPath !== 'string' || !entryPath.trim() || isUnsafePlatformPath(entryPath)) {
-    return { ok: false, reason: 'ERR_MAIN_HOOK_UNSAFE_PATH' };
-  }
-  try {
-    if (hasUnsafeAncestorDirectory(entryPath)) {
-      return { ok: false, reason: 'ERR_MAIN_HOOK_SYMLINK_FORBIDDEN' };
-    }
-    const entryStat = lstatSafeNoFollow(entryPath);
-    if (!entryStat) {
-      return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_MISSING' };
-    }
-    if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
-      return { ok: false, reason: 'ERR_MAIN_HOOK_SYMLINK_FORBIDDEN' };
-    }
-  } catch (err) {
-    return {
-      ok: false,
-      reason: 'ERR_MAIN_HOOK_ENTRY_STAT_FAILED',
-      error: err && err.message ? err.message : String(err),
+        effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
+      },
     };
   }
+  return null;
+}
 
-  let realEntry;
-  try {
-    realEntry = fs.realpathSync(entryPath);
-  } catch (err) {
-    return {
-      ok: false,
-      reason: 'ERR_MAIN_HOOK_ENTRY_MISSING',
-      error: err && err.message ? err.message : String(err),
-    };
+function validateMainHookEntryStat(entryStat) {
+  if (!entryStat) return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_MISSING' };
+  if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
+    return { ok: false, reason: 'ERR_MAIN_HOOK_SYMLINK_FORBIDDEN' };
   }
+  return null;
+}
+
+function finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, strictTrustPolicy) {
   const relEntry = path.relative(snapshot.realRoot, realEntry);
   if (!relEntry || relEntry.startsWith('..') || path.isAbsolute(relEntry)) {
     return { ok: false, reason: 'ERR_MAIN_HOOK_ESCAPES_PLUGIN_ROOT' };
   }
   const entryPosix = toPosixPath(relEntry);
 
-  if (manifest.integrity && manifest.integrity.mainHookBundleSha256 && manifest.integrity.mainHookBundleSha256 !== snapshot.bundleSha256) {
+  if (
+    manifest.integrity &&
+    manifest.integrity.mainHookBundleSha256 &&
+    manifest.integrity.mainHookBundleSha256 !== snapshot.bundleSha256
+  ) {
     return {
       ok: false,
       reason: 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH',
@@ -672,6 +632,91 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
   }
 }
 
+/**
+ * Loads a trusted `mainHook` bundle purely from SHA-256-verified in-memory snapshots using a restricted built-in allowlist.
+ *
+ * @param {string} entryPath
+ * @param {string} pluginRootDir
+ * @param {Record<string, unknown>} manifest
+ * @param {Record<string, unknown> | null} policy
+ * @param {{ strictTrustPolicy?: boolean }} [options]
+ * @returns {{ ok: boolean, exports?: unknown, bundleSha256?: string, effectiveTrustLevel?: string, reason?: string, error?: string, expectedSha256?: string, actualSha256?: string, decision?: Record<string, unknown>, diagnostic?: Record<string, unknown> }}
+ */
+function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
+  const preErr = precheckMainHookStrictPolicy(manifest, policy, strictTrustPolicy);
+  if (preErr) return preErr;
+
+  let snapshot;
+  try {
+    snapshot = snapshotPluginBundleInMemory(pluginRootDir);
+  } catch (err) {
+    const reason = extractSnapshotErrorReason(err);
+    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
+  }
+
+  if (typeof entryPath !== 'string' || !entryPath.trim() || isUnsafePlatformPath(entryPath)) {
+    return { ok: false, reason: 'ERR_MAIN_HOOK_UNSAFE_PATH' };
+  }
+  try {
+    if (hasUnsafeAncestorDirectory(entryPath)) return { ok: false, reason: 'ERR_MAIN_HOOK_SYMLINK_FORBIDDEN' };
+    const statErr = validateMainHookEntryStat(lstatSafeNoFollow(entryPath));
+    if (statErr) return statErr;
+  } catch (err) {
+    return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_STAT_FAILED', error: err && err.message ? err.message : String(err) };
+  }
+
+  let realEntry;
+  try {
+    realEntry = fs.realpathSync(entryPath);
+  } catch (err) {
+    return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_MISSING', error: err && err.message ? err.message : String(err) };
+  }
+  return finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, strictTrustPolicy);
+}
+
+/**
+ * Asynchronously snapshots, verifies, and loads a trusted `mainHookScript` module in memory
+ * using non-blocking `fs.promises` I/O (zero sync FS calls on the event loop).
+ *
+ * @param {string} entryPath
+ * @param {string} pluginRootDir
+ * @param {Record<string, unknown>} manifest
+ * @param {Record<string, unknown> | null} policy
+ * @param {{ strictTrustPolicy?: boolean }} [options]
+ * @returns {Promise<Record<string, unknown>>}
+ */
+async function loadVerifiedMainHookModuleAsync(entryPath, pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
+  const preErr = precheckMainHookStrictPolicy(manifest, policy, strictTrustPolicy);
+  if (preErr) return preErr;
+
+  let snapshot;
+  try {
+    snapshot = await snapshotPluginBundleInMemoryAsync(pluginRootDir);
+  } catch (err) {
+    const reason = extractSnapshotErrorReason(err);
+    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
+  }
+
+  if (typeof entryPath !== 'string' || !entryPath.trim() || isUnsafePlatformPath(entryPath)) {
+    return { ok: false, reason: 'ERR_MAIN_HOOK_UNSAFE_PATH' };
+  }
+  try {
+    if (await hasUnsafeAncestorDirectoryAsync(entryPath)) return { ok: false, reason: 'ERR_MAIN_HOOK_SYMLINK_FORBIDDEN' };
+    const statErr = validateMainHookEntryStat(await lstatSafeNoFollowAsync(entryPath));
+    if (statErr) return statErr;
+  } catch (err) {
+    return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_STAT_FAILED', error: err && err.message ? err.message : String(err) };
+  }
+
+  let realEntry;
+  try {
+    realEntry = await fs.promises.realpath(entryPath);
+  } catch (err) {
+    return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_MISSING', error: err && err.message ? err.message : String(err) };
+  }
+  return finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, strictTrustPolicy);
+}
+
 module.exports = {
   TRUST_POLICY_SCHEMA_VERSION,
   SAFE_MAIN_HOOK_BUILTINS,
@@ -684,8 +729,10 @@ module.exports = {
   snapshotRendererBundleInMemory,
   snapshotRendererBundleInMemoryAsync,
   computeBundleStatVector,
+  computeBundleStatVectorAsync,
   executeInMemoryMainHookBundle,
   readVerifiedRendererBundle,
   readVerifiedRendererBundleAsync,
   loadVerifiedMainHookModule,
+  loadVerifiedMainHookModuleAsync,
 };

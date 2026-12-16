@@ -37,6 +37,7 @@ const {
   _NumberIsFinite,
   captureSafeTimers,
   createSafeAbortController,
+  reportSafeWarn,
   _Number,
   _Boolean,
 } = require('./primordials');
@@ -89,6 +90,10 @@ function defineSafeDataProp(target, key, value) {
   desc.configurable = true;
   _ObjectDefineProperty(target, key, desc);
 }
+
+const ONCE_LISTENER_OPTIONS = _ObjectCreate(null);
+defineSafeDataProp(ONCE_LISTENER_OPTIONS, 'once', true);
+_ObjectFreeze(ONCE_LISTENER_OPTIONS);
 
 function pushSafe(arr, value) {
   defineSafeDataProp(arr, arr.length, value);
@@ -261,7 +266,7 @@ function freezePortResult(res) {
           defineSafeDataProp(clonedPorts, clonedPorts.length, item);
         }
       }
-      defineSafeDataProp(out, 'ports', _ObjectFreeze(clonedPorts));
+      defineSafeDataProp(out, 'ports', _ObjectFreeze(shadowThenableOnResolvedValue(clonedPorts)));
     } else {
       defineSafeDataProp(out, k, v);
     }
@@ -309,6 +314,10 @@ dialog[data-addon-host-modal-dialog="1"]::backdrop {
 `;
 const modalBackdropDocs = typeof _WeakSet === 'function' ? new _WeakSet() : null;
 
+function warnContextNonFatal(contextLabel, err) {
+  reportSafeWarn(`context-v3:${contextLabel}`, err);
+}
+
 function ensureModalBackdropStyle(doc) {
   if (!doc || typeof doc.createElement !== 'function') return;
   try {
@@ -329,7 +338,9 @@ function ensureModalBackdropStyle(doc) {
     styleEl.textContent = MODAL_BACKDROP_CSS;
     targetParent.appendChild(styleEl);
     if (modalBackdropDocs) _WeakSetAdd(modalBackdropDocs, doc);
-  } catch (_e) {}
+  } catch (err) {
+    warnContextNonFatal('modal_backdrop_style_failed', err);
+  }
 }
 
 function removeFromEscapeStack(fn) {
@@ -443,7 +454,7 @@ function createAddonContextV3({
     if (!supportsRemoteHostBridge) return false;
     try {
       const st = hostBridge.getRemoteBridgeStatus();
-      return !!(st && st.connected === true);
+      return !!(st && getOwn(st, 'connected') === true);
     } catch (_err) {
       return false;
     }
@@ -493,12 +504,26 @@ function createAddonContextV3({
       (_ArrayIsArray(uiSlots) && uiSlots.length > 0)
   );
 
+  function reportNonFatal(label, err, isPluginCallback = false) {
+    if (isPluginCallback && typeof onPluginError === 'function') {
+      try {
+        onPluginError(`${label}: ${err && err.message ? err.message : _String(err)}`);
+        return;
+      } catch (cbErr) {
+        warnContextNonFatal(`${pluginId}:${label}:onPluginError`, cbErr);
+      }
+    }
+    warnContextNonFatal(`${pluginId}:${label}`, err);
+  }
+
   // Lifecycle AbortController (backed by boot-captured primordials)
   const abortController = createSafeAbortController();
   addDisposer(() => {
     try {
       abortController.abort();
-    } catch (_e) {}
+    } catch (err) {
+      reportNonFatal('lifecycle_abort_failed', err);
+    }
   });
 
   const timers = safeTimers || captureSafeTimers(win);
@@ -509,13 +534,17 @@ function createAddonContextV3({
     _SetForEach(activeTimeouts, (tid) => {
       try {
         if (timers.clearTimeout) timers.clearTimeout(tid);
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('dispose_clear_timeout_failed', err);
+      }
     });
     _SetClear(activeTimeouts);
     _SetForEach(activeIntervals, (iid) => {
       try {
         if (timers.clearInterval) timers.clearInterval(iid);
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('dispose_clear_interval_failed', err);
+      }
     });
     _SetClear(activeIntervals);
   });
@@ -530,13 +559,16 @@ function createAddonContextV3({
     for (let i = 0; i < closers.length; i += 1) {
       try {
         closers[i]();
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('dispose_overlay_close_failed', err);
+      }
     }
     _SetClear(activeOverlays);
   });
 
-  function openPositionedOverlay(kind, opts = {}) {
+  function openPositionedOverlay(kind, rawOpts) {
     assertActive();
+    const opts = rawOpts && typeof rawOpts === 'object' ? rawOpts : null;
     const isModal = kind === OVERLAY_KINDS.MODAL;
     const prevFocus = doc && doc.activeElement ? doc.activeElement : null;
     const el = doc.createElement(isModal ? 'dialog' : 'div');
@@ -597,7 +629,9 @@ function createAddonContextV3({
       if (hostBridge && typeof hostBridge.setPortalClaim === 'function') {
         try {
           hostBridge.setPortalClaim(claimId, active);
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('portal_claim_notify_failed', err);
+        }
       }
     };
 
@@ -615,7 +649,9 @@ function createAddonContextV3({
         for (let i = childClosers.length - 1; i >= 0; i -= 1) {
           try {
             childClosers[i]();
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('modal_child_close_failed', err);
+          }
         }
         modalEntry = null;
       }
@@ -629,58 +665,94 @@ function createAddonContextV3({
       if (titleLocaleCleanup) {
         try {
           titleLocaleCleanup();
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('overlay_title_locale_cleanup_failed', err);
+        }
         titleLocaleCleanup = null;
       }
       if (chromeCleanup) {
         try {
           chromeCleanup();
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('overlay_chrome_cleanup_failed', err);
+        }
         chromeCleanup = null;
       }
       if (tracker) {
-        tracker.dispose();
+        const activeTracker = tracker;
         tracker = null;
+        try {
+          const disposeRet = activeTracker.dispose();
+          observeAsyncValue(disposeRet, undefined, (asyncErr) => {
+            reportNonFatal('overlay_tracker_dispose_rejected', asyncErr);
+            return undefined;
+          });
+        } catch (err) {
+          reportNonFatal('overlay_tracker_dispose_failed', err);
+        }
       }
       if (outsideCleanup) {
-        outsideCleanup();
+        const fn = outsideCleanup;
         outsideCleanup = null;
+        try {
+          fn();
+        } catch (err) {
+          reportNonFatal('overlay_outside_cleanup_failed', err);
+        }
       }
       if (escCleanup) {
-        escCleanup();
+        const fn = escCleanup;
         escCleanup = null;
+        try {
+          fn();
+        } catch (err) {
+          reportNonFatal('overlay_esc_cleanup_failed', err);
+        }
       }
       try {
         if (isModal && typeof el.close === 'function' && el.open) el.close();
         else if (!isModal && typeof el.hidePopover === 'function') el.hidePopover();
-      } catch (_e) {}
-      if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
-        el.parentNode.removeChild(el);
+      } catch (err) {
+        reportNonFatal('overlay_dom_close_failed', err);
+      }
+      try {
+        if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
+          el.parentNode.removeChild(el);
+        }
+      } catch (err) {
+        reportNonFatal('overlay_dom_remove_failed', err);
       }
       if (prevFocus && typeof prevFocus.focus === 'function') {
         try {
           prevFocus.focus();
-        } catch (_e) {}
+        } catch (err) {
+          reportNonFatal('overlay_focus_restore_failed', err);
+        }
       }
-      if (typeof opts.onClose === 'function') {
+      const optOnClose = getOwn(opts, 'onClose');
+      if (typeof optOnClose === 'function') {
         try {
-          opts.onClose();
-        } catch (_e) {}
+          _ReflectApply(optOnClose, opts, []);
+        } catch (err) {
+          reportNonFatal('overlay_on_close_failed', err, true);
+        }
       }
       return true;
     };
 
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
+    const optGetTitle = getOwn(opts, 'getTitle');
+    const optTitle = getOwn(opts, 'title');
     const resolvedTitle =
-      typeof opts.getTitle === 'function' ? _String(opts.getTitle() || opts.title || '') : opts.title || '';
+      typeof optGetTitle === 'function' ? _String(_ReflectApply(optGetTitle, opts, []) || optTitle || '') : optTitle || '';
     el.setAttribute('aria-label', _String(resolvedTitle || displayName || pluginId));
     const { body, badge, setTitle, disposeChrome } = buildOverlayChrome(doc, sr, {
       title: resolvedTitle,
       displayName,
       tokenCss,
-      closable: opts.closable !== false,
+      closable: getOwn(opts, 'closable') !== false,
       onClose: close,
-      showLocaleSwitch: opts.showLocaleSwitch === true,
+      showLocaleSwitch: getOwn(opts, 'showLocaleSwitch') === true,
       themeAndI18n,
     });
     chromeCleanup = disposeChrome;
@@ -703,28 +775,39 @@ function createAddonContextV3({
         }
       });
     }
-    if (typeof opts.getTitle === 'function' && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
+    if (typeof optGetTitle === 'function' && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
       try {
         titleLocaleCleanup = themeAndI18n.onLocaleDidChange(() => {
           if (closed) return;
           try {
-            const nextTitle = _String(opts.getTitle() || opts.title || '');
+            const liveGetTitle = getOwn(opts, 'getTitle');
+            const liveTitle = getOwn(opts, 'title');
+            if (typeof liveGetTitle !== 'function') return;
+            const nextTitle = _String(_ReflectApply(liveGetTitle, opts, []) || liveTitle || '');
             setTitle(nextTitle);
             el.setAttribute('aria-label', nextTitle || displayName || pluginId);
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('overlay_get_title_failed', err, true);
+          }
         });
-      } catch (_e) {
+      } catch (err) {
         titleLocaleCleanup = null;
+        reportNonFatal('overlay_locale_subscribe_failed', err);
       }
     }
 
     let schemaController = null;
-    if (opts.tree && typeof opts.tree === 'object') {
+    const optTree = getOwn(opts, 'tree');
+    const hasSchemaTree = _Boolean(optTree && typeof optTree === 'object');
+    if (hasSchemaTree) {
+      const optState = getOwn(opts, 'state');
+      const optOnChange = getOwn(opts, 'onChange');
+      const optOnAction = getOwn(opts, 'onAction');
       schemaController = createSchemaUiController(doc, body, {
-        tree: opts.tree,
-        state: opts.state || {},
-        onChange: opts.onChange || null,
-        onAction: opts.onAction || null,
+        tree: optTree,
+        state: optState || {},
+        onChange: typeof optOnChange === 'function' ? optOnChange : null,
+        onAction: typeof optOnAction === 'function' ? optOnAction : null,
         onError:
           typeof onPluginError === 'function'
             ? (err, kind) => onPluginError(`overlay_${kind || 'callback'}_failed: ${err && err.message ? err.message : _String(err)}`)
@@ -755,11 +838,15 @@ function createAddonContextV3({
     if (isModal && typeof el.showModal === 'function') {
       try {
         el.showModal();
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('overlay_show_modal_failed', err);
+      }
     } else if (!isModal && typeof el.showPopover === 'function') {
       try {
         el.showPopover();
-      } catch (_e) {}
+      } catch (err) {
+        reportNonFatal('overlay_show_popover_failed', err);
+      }
     }
 
     let defaultZone = PLACEMENT_ZONES.ANCHOR;
@@ -768,10 +855,16 @@ function createAddonContextV3({
     } else if (kind === OVERLAY_KINDS.MODAL) {
       defaultZone = PLACEMENT_ZONES.SURFACE_CENTER;
     }
-    const placementSpec = {
-      zone: defaultZone,
-      ...(opts.placement && typeof opts.placement === 'object' ? opts.placement : {}),
-    };
+    const placementSpec = _ObjectCreate(null);
+    defineSafeDataProp(placementSpec, 'zone', defaultZone);
+    const optPlacement = getOwn(opts, 'placement');
+    if (optPlacement && typeof optPlacement === 'object') {
+      const placementKeys = _ObjectKeys(optPlacement);
+      for (let i = 0; i < placementKeys.length; i += 1) {
+        const pk = placementKeys[i];
+        defineSafeDataProp(placementSpec, pk, getOwn(optPlacement, pk));
+      }
+    }
     tracker = placementEngine.trackElementPlacement(el, placementSpec);
 
     if (isModal && typeof el.addEventListener === 'function') {
@@ -781,12 +874,12 @@ function createAddonContextV3({
       });
     }
 
-    if (!isModal && opts.closeOnOutsideClick !== false && doc && typeof doc.addEventListener === 'function') {
+    if (!isModal && getOwn(opts, 'closeOnOutsideClick') !== false && doc && typeof doc.addEventListener === 'function') {
       const onPointerDown = (ev) => {
         if (closed) return;
         const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
         if (arrayIncludesSafe(path, el)) return;
-        const anchor = placementSpec.anchorEl;
+        const anchor = getOwn(placementSpec, 'anchorEl');
         if (anchor && (arrayIncludesSafe(path, anchor) || (typeof anchor.contains === 'function' && anchor.contains(ev.target)))) {
           return;
         }
@@ -809,7 +902,8 @@ function createAddonContextV3({
           if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
           try {
             if (topHandler() !== false) return;
-          } catch (_e) {
+          } catch (err) {
+            reportNonFatal('overlay_escape_handler_failed', err, true);
             return;
           }
         }
@@ -829,7 +923,7 @@ function createAddonContextV3({
       kind,
       surfaceMode: kind,
       element: el,
-      bodyEl: opts.tree ? null : body, // Tier-2 schema overlays keep DOM host-owned; Tier-3 canvas overlays expose bodyEl
+      bodyEl: hasSchemaTree ? null : body, // Tier-2 schema overlays keep DOM host-owned; Tier-3 canvas overlays expose bodyEl
       attributionBadge: badge,
       pushEscapeHandler(fn) {
         if (closed || typeof fn !== 'function') return () => {};
@@ -878,9 +972,17 @@ function createAddonContextV3({
 
   const canvasTokenStyles = new _WeakMap();
 
-  function mountCanvas(slotId, opts = {}) {
+  function mountCanvas(slotId, opts) {
     assertActive();
-    const canvasOpts = { ...opts, shadow: true };
+    const canvasOpts = _ObjectCreate(null);
+    if (opts && typeof opts === 'object') {
+      const optKeys = _ObjectKeys(opts);
+      for (let i = 0; i < optKeys.length; i += 1) {
+        const k = optKeys[i];
+        defineSafeDataProp(canvasOpts, k, getOwn(opts, k));
+      }
+    }
+    defineSafeDataProp(canvasOpts, 'shadow', true);
     const slotHandle = slotManager.mountSlot(pluginMeta, slotId, canvasOpts);
     const targetRoot =
       (slotHandle && slotHandle.shadowRoot) ||
@@ -913,10 +1015,14 @@ function createAddonContextV3({
               th.onDidChange((snap) => {
                 try {
                   tokenStyle.textContent = themeAndI18n.buildTokenCss(snap && snap.mode);
-                } catch (_e) {}
+                } catch (err) {
+                  reportNonFatal('canvas_theme_sync_failed', err);
+                }
               });
             }
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('canvas_theme_subscribe_failed', err);
+          }
         }
       }
     }
@@ -937,10 +1043,11 @@ function createAddonContextV3({
     }
     try {
       const st = hostBridge.getRemoteBridgeStatus();
+      const rawBaseUrl = getOwn(st, 'baseUrl');
       return _ObjectFreeze({
         available: true,
-        connected: !!(st && st.connected === true),
-        baseUrl: st && typeof st.baseUrl === 'string' ? st.baseUrl : null,
+        connected: !!(st && getOwn(st, 'connected') === true),
+        baseUrl: typeof rawBaseUrl === 'string' ? rawBaseUrl : null,
       });
     } catch (_err) {
       return _ObjectFreeze({ available: true, connected: false, baseUrl: null });
@@ -985,11 +1092,12 @@ function createAddonContextV3({
       assertActive();
       if (typeof cb !== 'function') throw new _Error('ERR_INVALID_REMOTE_BRIDGE_LISTENER');
       const unsub = eventBus.on(pluginId, 'host:remote-bridge-changed', (payload) => {
+        const rawBaseUrl = getOwn(payload, 'baseUrl');
         cb(
           _ObjectFreeze({
             available: supportsRemoteHostBridge,
-            connected: !!(payload && payload.connected === true),
-            baseUrl: payload && typeof payload.baseUrl === 'string' ? payload.baseUrl : null,
+            connected: !!(payload && getOwn(payload, 'connected') === true),
+            baseUrl: typeof rawBaseUrl === 'string' ? rawBaseUrl : null,
           })
         );
       });
@@ -1209,7 +1317,9 @@ function createAddonContextV3({
         for (let i = 0; i < cleanups.length; i += 1) {
           try {
             cleanups[i]();
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('visibility_cleanup_failed', err);
+          }
         }
       };
     },
@@ -1229,13 +1339,17 @@ function createAddonContextV3({
             if (removeReady) {
               try {
                 removeReady();
-              } catch (_e) {}
+              } catch (err) {
+                reportNonFatal('dom_ready_cleanup_failed', err);
+              }
               removeReady = null;
             }
             if (abortController && abortController.signal && onAbort && typeof abortController.signal.removeEventListener === 'function') {
               try {
                 abortController.signal.removeEventListener('abort', onAbort);
-              } catch (_e) {}
+              } catch (err) {
+                reportNonFatal('dom_ready_abort_cleanup_failed', err);
+              }
             }
             resolve(!!ready);
           };
@@ -1295,7 +1409,9 @@ function createAddonContextV3({
             if (typeof d === 'function') d();
             else if (d && typeof d.dispose === 'function') d.dispose();
             else if (d && typeof d.unregister === 'function') d.unregister();
-          } catch (_e) {}
+          } catch (err) {
+            reportNonFatal('disposable_store_dispose_failed', err, true);
+          }
         }
         entries.length = 0;
       };
@@ -1310,7 +1426,9 @@ function createAddonContextV3({
               if (typeof disposable === 'function') disposable();
               else if (disposable && typeof disposable.dispose === 'function') disposable.dispose();
               else if (disposable && typeof disposable.unregister === 'function') disposable.unregister();
-            } catch (_e) {}
+            } catch (err) {
+              reportNonFatal('disposable_store_late_dispose_failed', err, true);
+            }
             return disposable;
           }
           if (disposable && (typeof disposable === 'function' || typeof disposable.dispose === 'function' || typeof disposable.unregister === 'function')) {
@@ -1589,7 +1707,9 @@ function createAddonContextV3({
                 if (typeof reqSignal.removeEventListener === 'function') {
                   try {
                     reqSignal.removeEventListener('abort', onAbort);
-                  } catch (_e) {}
+                  } catch (err) {
+                    reportNonFatal('net_abort_listener_cleanup_failed', err);
+                  }
                 }
               };
               const finish = (val) => {
@@ -1601,24 +1721,40 @@ function createAddonContextV3({
               const onAbort = () => {
                 if (hostBridge && typeof hostBridge.abortNetFetch === 'function') {
                   try {
-                    observeAsyncValue(hostBridge.abortNetFetch(requestId, pluginId), undefined, () => undefined);
-                  } catch (_e) {}
+                    observeAsyncValue(hostBridge.abortNetFetch(requestId, pluginId), undefined, (abortErr) => {
+                      reportNonFatal('net_abort_bridge_call_rejected', abortErr);
+                      return undefined;
+                    });
+                  } catch (err) {
+                    reportNonFatal('net_abort_bridge_call_failed', err);
+                  }
                 }
                 finish({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, diagnostic: makeLocalDiag(CORE_ERROR_CODES.NET_ABORTED) });
               };
+              const fail = (err) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(err);
+              };
               if (typeof reqSignal.addEventListener === 'function') {
-                reqSignal.addEventListener('abort', onAbort, { once: true });
+                reqSignal.addEventListener('abort', onAbort, ONCE_LISTENER_OPTIONS);
               }
-              observeAsyncValue(
-                hostBridge.netFetch(pluginId, url, cleanInit),
-                (val) => finish(val),
-                (err) => {
-                  if (settled) return;
-                  settled = true;
-                  cleanup();
-                  reject(err);
-                }
-              );
+              if (reqSignal.aborted) {
+                onAbort();
+                return;
+              }
+              let rawNetRes;
+              try {
+                rawNetRes = hostBridge.netFetch(pluginId, url, cleanInit);
+              } catch (syncErr) {
+                fail(syncErr);
+                return;
+              }
+              const obs = observeAsyncValue(rawNetRes, (val) => finish(val), fail);
+              if (!obs.isAsync) {
+                finish(obs.value);
+              }
             })
           );
         },
@@ -1761,7 +1897,7 @@ function createAddonContextV3({
             return makeResolvedPromise(
               freezePortResult({
                 ok: false,
-                ports: _ObjectFreeze([]),
+                ports: _ObjectFreeze(shadowThenableOnResolvedValue([])),
                 reason: 'ERR_PORT_ALLOC_NOT_DECLARED',
                 diagnostic: makeLocalDiag('ERR_PORT_ALLOC_NOT_DECLARED'),
               })
@@ -1771,7 +1907,7 @@ function createAddonContextV3({
             return makeResolvedPromise(
               freezePortResult({
                 ok: false,
-                ports: _ObjectFreeze([]),
+                ports: _ObjectFreeze(shadowThenableOnResolvedValue([])),
                 reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE',
                 diagnostic: makeLocalDiag('ERR_PORT_ALLOCATOR_UNAVAILABLE'),
               })
@@ -1896,7 +2032,9 @@ function createAddonContextV3({
             try {
               const el = doc.querySelector(sels[i]);
               if (el) return el;
-            } catch (_e) {}
+            } catch (err) {
+              reportNonFatal(`query_anchor_selector_failed:${anchorKey}`, err);
+            }
           }
           return null;
         },

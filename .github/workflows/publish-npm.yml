@@ -1,0 +1,243 @@
+name: Publish npm (OIDC Trusted Publishing)
+
+permissions: {}
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run npm publish --dry-run without publishing to registry.npmjs.org'
+        type: boolean
+        required: true
+        default: true
+      package_target:
+        description: 'Which package(s) to publish'
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - sdk
+          - host
+
+concurrency:
+  group: publish-npm-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  pack-and-verify:
+    name: Pack & Verify npm Tarballs
+    timeout-minutes: 15
+    if: github.event_name != 'release' || (!github.event.release.draft && !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      host_tgz: ${{ steps.pack.outputs.host_tgz }}
+      sdk_tgz: ${{ steps.pack.outputs.sdk_tgz }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Verify version parity and release tag alignment
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          ROOT_VER="$(node -p "require('./package.json').version")"
+          SDK_VER="$(node -p "require('./packages/sdk/package.json').version")"
+          if [ -z "$ROOT_VER" ] || [ "$ROOT_VER" != "$SDK_VER" ]; then
+            echo "Version mismatch: root=${ROOT_VER} sdk=${SDK_VER}" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "release" ] && [ "v${ROOT_VER}" != "$RELEASE_TAG" ]; then
+            echo "Release tag mismatch: tag=${RELEASE_TAG} package=${ROOT_VER}" >&2
+            exit 1
+          fi
+          echo "version=${ROOT_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=moderate --registry=https://registry.npmjs.org
+
+      - name: Run static, SDK, runtime, remote, and Hub integrity gates
+        run: npm run check:solid && npm run check:sdk && npm run check:runtime && npm run check:remote && npm run check:hub
+
+      - name: Pack and smoke-test both tarballs in isolation
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/npm-pack-out"
+          SMOKE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DIR"' EXIT
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+
+          SDK_TGZ="$(npm pack ./packages/sdk --pack-destination "$OUT_DIR" | tail -n 1)"
+          HOST_TGZ="$(npm pack . --pack-destination "$OUT_DIR" | tail -n 1)"
+
+          # Smoke-test @extenra/sdk with zero node_modules
+          mkdir -p "$SMOKE_DIR/sdk" "$SMOKE_DIR/host"
+          tar -xzf "$OUT_DIR/$SDK_TGZ" -C "$SMOKE_DIR/sdk"
+          tar -xzf "$OUT_DIR/$HOST_TGZ" -C "$SMOKE_DIR/host"
+          node -e "const sdk = require(process.argv[1]); const host = sdk.createTestHost(); if (!host || host.surface !== 'desktop') process.exit(1);" "$SMOKE_DIR/sdk/package"
+          node "$SMOKE_DIR/sdk/package/bin/ag-addon.js" init "$SMOKE_DIR/demo" demo-addon
+          node "$SMOKE_DIR/sdk/package/bin/ag-addon.js" check "$SMOKE_DIR/demo"
+          node "$SMOKE_DIR/sdk/package/bin/ag-addon.js" pack "$SMOKE_DIR/demo"
+
+          # Verify LF shebangs inside both packed tarballs
+          node -e "const fs=require('node:fs'); for (const p of process.argv.slice(1)) { const buf=fs.readFileSync(p); const firstNl=buf.indexOf(0x0a); if (firstNl<=0 || buf[firstNl-1]===0x0d || buf.subarray(0,firstNl).toString('utf8')!=='#!/usr/bin/env node') { console.error('Invalid or CRLF shebang in', p); process.exit(1); } }" "$SMOKE_DIR/sdk/package/bin/ag-addon.js" "$SMOKE_DIR/host/package/bin/addon-host.js"
+
+          # Smoke-test @extenra/host CLI, index API, and --build-remote using prod-only (--omit=dev) dependencies
+          mkdir -p "$SMOKE_DIR/host-prod"
+          cp package.json package-lock.json "$SMOKE_DIR/host-prod/"
+          (cd "$SMOKE_DIR/host-prod" && npm ci --omit=dev --ignore-scripts --offline 2>/dev/null || npm ci --omit=dev --ignore-scripts)
+          NODE_PATH="$SMOKE_DIR/host-prod/node_modules" node "$SMOKE_DIR/host/package/bin/addon-host.js" --version
+          NODE_PATH="$SMOKE_DIR/host-prod/node_modules" node -e "const api = require(process.argv[1]); if (typeof api.validateAddonManifest !== 'function' || typeof api.createElectronHostLifecyclePort !== 'function') process.exit(1);" "$SMOKE_DIR/host/package"
+          NODE_PATH="$SMOKE_DIR/host-prod/node_modules" node "$SMOKE_DIR/host/package/bin/addon-host.js" --build-remote --no-addons --out-dir "$SMOKE_DIR/remote-out"
+
+          (
+            cd "$OUT_DIR"
+            sha256sum "$SDK_TGZ" "$HOST_TGZ" > SHA256SUMS-npm.txt
+            cat SHA256SUMS-npm.txt
+          )
+
+          echo "sdk_tgz=${SDK_TGZ}" >> "$GITHUB_OUTPUT"
+          echo "host_tgz=${HOST_TGZ}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified npm tarballs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-tarballs
+          path: ${{ runner.temp }}/npm-pack-out
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-sdk:
+    name: Publish @extenra/sdk (OIDC)
+    needs: pack-and-verify
+    timeout-minutes: 10
+    if: github.event_name == 'release' || ((inputs.package_target == 'all' || inputs.package_target == 'sdk') && (inputs.dry_run == true || github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Setup Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Download verified npm tarballs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-tarballs
+          path: ${{ runner.temp }}/npm-pack-in
+
+      - name: Verify checksums and npm OIDC CLI version
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/npm-pack-in"
+          sha256sum -c SHA256SUMS-npm.txt
+          NPM_VER="$(npm --version)"
+          echo "Using npm ${NPM_VER}"
+          node -e "const [maj,min,pat]=process.argv[1].split('.').map(Number); if (maj<11 || (maj===11 && (min<5 || (min===5 && pat<1)))) { console.error('npm >= 11.5.1 required for OIDC Trusted Publishing'); process.exit(1); }" "$NPM_VER"
+
+      - name: Publish @extenra/sdk with provenance
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          PKG_VERSION: ${{ needs.pack-and-verify.outputs.version }}
+          TGZ_NAME: ${{ needs.pack-and-verify.outputs.sdk_tgz }}
+        run: |
+          set -euo pipefail
+          TGZ_PATH="$RUNNER_TEMP/npm-pack-in/$TGZ_NAME"
+          if [ ! -f "$TGZ_PATH" ]; then
+            echo "Missing tarball: $TGZ_PATH" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DRY_RUN" = "true" ]; then
+            npm publish "$TGZ_PATH" --dry-run --access public --registry=https://registry.npmjs.org
+            exit 0
+          fi
+          if npm view "@extenra/sdk@${PKG_VERSION}" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "@extenra/sdk@${PKG_VERSION} is already published on registry.npmjs.org; skipping."
+            exit 0
+          fi
+          npm publish "$TGZ_PATH" --provenance --access public --registry=https://registry.npmjs.org
+
+  publish-host:
+    name: Publish @extenra/host (OIDC)
+    needs: pack-and-verify
+    timeout-minutes: 10
+    if: github.event_name == 'release' || ((inputs.package_target == 'all' || inputs.package_target == 'host') && (inputs.dry_run == true || github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Setup Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Download verified npm tarballs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-tarballs
+          path: ${{ runner.temp }}/npm-pack-in
+
+      - name: Verify checksums and npm OIDC CLI version
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/npm-pack-in"
+          sha256sum -c SHA256SUMS-npm.txt
+          NPM_VER="$(npm --version)"
+          echo "Using npm ${NPM_VER}"
+          node -e "const [maj,min,pat]=process.argv[1].split('.').map(Number); if (maj<11 || (maj===11 && (min<5 || (min===5 && pat<1)))) { console.error('npm >= 11.5.1 required for OIDC Trusted Publishing'); process.exit(1); }" "$NPM_VER"
+
+      - name: Publish @extenra/host with provenance
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          PKG_VERSION: ${{ needs.pack-and-verify.outputs.version }}
+          TGZ_NAME: ${{ needs.pack-and-verify.outputs.host_tgz }}
+        run: |
+          set -euo pipefail
+          TGZ_PATH="$RUNNER_TEMP/npm-pack-in/$TGZ_NAME"
+          if [ ! -f "$TGZ_PATH" ]; then
+            echo "Missing tarball: $TGZ_PATH" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DRY_RUN" = "true" ]; then
+            npm publish "$TGZ_PATH" --dry-run --access public --registry=https://registry.npmjs.org
+            exit 0
+          fi
+          if npm view "@extenra/host@${PKG_VERSION}" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "@extenra/host@${PKG_VERSION} is already published on registry.npmjs.org; skipping."
+            exit 0
+          fi
+          npm publish "$TGZ_PATH" --provenance --access public --registry=https://registry.npmjs.org

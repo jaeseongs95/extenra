@@ -1,8 +1,19 @@
 {
   "name": "@extenra/sdk",
-  "version": "6.0.0",
+  "version": "6.0.1",
   "description": "Extenra Developer SDK, TypeScript types, declarative UI builder h(), Desktop/Remote test host harness, and extenra-addon / ag-addon CLI for AddonManifest.v4 modular plugins.",
   "license": "MIT",
+  "keywords": [
+    "extenra",
+    "sdk",
+    "addon",
+    "plugin",
+    "shadow-dom",
+    "typescript"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "src/index.js",
   "types": "index.d.ts",
   "exports": {
@@ -46,7 +57,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/jaeseongs95/extenra.git",
+    "url": "git+https://github.com/jaeseongs95/extenra.git",
     "directory": "packages/sdk"
   }
 }

@@ -15,11 +15,16 @@ const {
   sanitizeBusPayload,
 } = require('../../core/service-bus-policy');
 const { TRUST_LEVELS } = require('../../core/domain-enums');
-const { _bootSetTimeout, _bootClearTimeout } = require('./primordials');
+const { _bootSetTimeout, _bootClearTimeout, freezeNullDict, reportSafeWarn } = require('./primordials');
+
+const SERVICE_BUS_ACTIONS = freezeNullDict({
+  PROVIDE: 'provide',
+  DISPOSE: 'dispose',
+});
 const {
   _Promise,
-  _PromisePrototype,
   _PromiseThen,
+  isNativePromise,
   pinSafePromiseConstructor,
   shadowThenableOnResolvedValue,
   hardenReturnedPromise,
@@ -35,7 +40,6 @@ const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ArrayIsArray = Array.isArray;
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
@@ -52,6 +56,10 @@ const _SetSize = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(Se
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
 const _ReflectApply = Reflect.apply;
 
+const ONCE_LISTENER_OPTIONS = _ObjectCreate(null);
+defineSafeDataProp(ONCE_LISTENER_OPTIONS, 'once', true);
+_ObjectFreeze(ONCE_LISTENER_OPTIONS);
+
 function shadowThenableDeep(val) {
   // Recursively shadow non-enumerable own `then: undefined` across the entire freshly
   // sanitized payload tree (objects, Arrays, Dates) so nested `.then(r => r.nested)`, awaited sync
@@ -59,14 +67,14 @@ function shadowThenableDeep(val) {
   if (val === null || typeof val !== 'object') {
     return val;
   }
-  shadowThenableOnResolvedValue(val);
+  const guarded = shadowThenableOnResolvedValue(val);
   if (_ArrayIsArray(val)) {
     for (let i = 0; i < val.length; i += 1) {
       if (_ObjectHasOwn(val, i)) {
         shadowThenableDeep(val[i]);
       }
     }
-    return val;
+    return guarded;
   }
   const keys = _ObjectKeys(val);
   for (let i = 0; i < keys.length; i += 1) {
@@ -75,7 +83,7 @@ function shadowThenableDeep(val) {
       shadowThenableDeep(val[k]);
     }
   }
-  return val;
+  return guarded;
 }
 
 function defineSafeDataProp(target, key, value) {
@@ -110,18 +118,34 @@ function copyArrayPlain(src) {
 /**
  * Creates and returns a configured service bus instance.
  *
- * @param {{ onServiceRegistryChange?: unknown | null }} [options]
+ * @param {{ onServiceRegistryChange?: unknown | null, onBusError?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createServiceBus({ onServiceRegistryChange = null } = {}) {
+function createServiceBus(options) {
+  const onServiceRegistryChange = getOwn(options, 'onServiceRegistryChange') || null;
+  const onBusError = getOwn(options, 'onBusError') || null;
   const services = new _Map(); // serviceName -> null-proto { providerPluginId, name, allowedCallers, impl }
   const serviceListeners = new _Map(); // serviceName -> Set<{ callerPluginId, cb }>
+
+  function reportBusError(contextLabel, err) {
+    if (typeof onBusError === 'function') {
+      try {
+        onBusError(contextLabel, err);
+        return;
+      } catch (cbErr) {
+        reportSafeWarn(`service-bus:${contextLabel}:onBusError`, cbErr);
+      }
+    }
+    reportSafeWarn(`service-bus:${contextLabel}`, err);
+  }
 
   function notifyChange(serviceName, action) {
     if (typeof onServiceRegistryChange === 'function') {
       try {
         onServiceRegistryChange(serviceName, action);
-      } catch (_e) {}
+      } catch (err) {
+        reportBusError(`registryChange:${serviceName}`, err);
+      }
     }
     const set = _MapGet(serviceListeners, serviceName);
     if (!set) return;
@@ -133,7 +157,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     for (let i = 0; i < listeners.length; i += 1) {
       const entry = listeners[i];
       const available = !!(rec && isCallerAllowed(rec.providerPluginId, entry.callerPluginId, rec.allowedCallers));
-      if (!available && action === 'provide') continue;
+      if (!available && action === SERVICE_BUS_ACTIONS.PROVIDE) continue;
       try {
         entry.cb(
           _ObjectFreeze(
@@ -144,7 +168,9 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
             })
           )
         );
-      } catch (_e) {}
+      } catch (err) {
+        reportBusError(`listener:${entry.callerPluginId}:${serviceName}`, err);
+      }
     }
   }
 
@@ -225,7 +251,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     record.allowedCallers = _ObjectFreeze(allowedCallers);
     record.impl = impl;
     _MapSet(services, serviceName, _ObjectFreeze(record));
-    notifyChange(serviceName, 'provide');
+    notifyChange(serviceName, SERVICE_BUS_ACTIONS.PROVIDE);
 
     return _ObjectFreeze({
       name: serviceName,
@@ -233,7 +259,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
         const cur = _MapGet(services, serviceName);
         if (cur && cur.providerPluginId === pluginId) {
           _MapDelete(services, serviceName);
-          notifyChange(serviceName, 'dispose');
+          notifyChange(serviceName, SERVICE_BUS_ACTIONS.DISPOSE);
         }
       },
     });
@@ -295,7 +321,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     // Only treat genuine native Promises as async, pin own constructor=undefined
     // before invoking _PromiseThen (defeating Promise[Symbol.species] & Promise.prototype.constructor),
     // and return a fresh hardened Promise immune to Promise.prototype.then / species tampering.
-    if (ret !== null && typeof ret === 'object' && _ObjectGetPrototypeOf(ret) === _PromisePrototype) {
+    if (isNativePromise(ret)) {
       pinSafePromiseConstructor(ret);
       const safePromise = new _Promise((resolve, reject) => {
         _PromiseThen(
@@ -368,13 +394,17 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
         if (typeof unsub === 'function') {
           try {
             unsub();
-          } catch (_e) {}
+          } catch (err) {
+            reportBusError(`whenReady:unsub:${serviceName}`, err);
+          }
           unsub = null;
         }
         if (rawSignal && typeof rawSignal.removeEventListener === 'function') {
           try {
             rawSignal.removeEventListener('abort', onAbort);
-          } catch (_e) {}
+          } catch (err) {
+            reportBusError(`whenReady:removeAbort:${serviceName}`, err);
+          }
         }
       };
       const finish = (ready) => {
@@ -388,7 +418,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
         if (ev && ev.available) finish(true);
       });
       if (rawSignal && typeof rawSignal.addEventListener === 'function') {
-        rawSignal.addEventListener('abort', onAbort, { once: true });
+        rawSignal.addEventListener('abort', onAbort, ONCE_LISTENER_OPTIONS);
       }
       timer = _bootSetTimeout ? _bootSetTimeout(() => finish(false), timeoutMs) : null;
     });
@@ -408,7 +438,7 @@ function createServiceBus({ onServiceRegistryChange = null } = {}) {
     });
     for (let i = 0; i < toRemove.length; i += 1) {
       _MapDelete(services, toRemove[i]);
-      notifyChange(toRemove[i], 'dispose');
+      notifyChange(toRemove[i], SERVICE_BUS_ACTIONS.DISPOSE);
     }
     const listenerTopics = [];
     _MapForEach(serviceListeners, (set, svcName) => {

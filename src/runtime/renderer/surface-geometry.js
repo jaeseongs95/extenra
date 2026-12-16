@@ -35,9 +35,18 @@ const {
   _MathMin,
   _MathRound,
   pushSafeOwn,
+  freezeNullDict,
+  reportSafeWarn,
   _Boolean,
 } = require('./primordials');
 const _Number = Number;
+
+const SURFACE_MEASURE_SOURCES = freezeNullDict({
+  SELECTOR: 'selector',
+  CHROME_SUBTRACTED: 'chrome-subtracted',
+  ANCHOR_CONTAINER: 'anchor-container',
+  VIEWPORT: RESERVED_SURFACE_IDS.VIEWPORT,
+});
 
 const EDGE_TOUCH_TOLERANCE_PX = 12;
 
@@ -167,7 +176,9 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
         if (el.closest('[data-addon-host-modal-dialog]') || el.closest('[data-addon-host-popover]')) {
           return true;
         }
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('surface-geometry:portalClosest', err);
+      }
     }
     let cur = el;
     let guard = 0;
@@ -178,7 +189,9 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
           if (cur.getAttribute('data-addon-host-modal-dialog') || cur.getAttribute('data-addon-host-popover')) {
             return true;
           }
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('surface-geometry:portalAttr', err);
+        }
       }
       cur = cur.parentNode;
     }
@@ -196,7 +209,9 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
             return null;
           }
         }
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('surface-geometry:computedStyle', err);
+      }
     }
     if (typeof el.getBoundingClientRect !== 'function') return null;
     let rect;
@@ -440,9 +455,9 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
       if (matchedRect) {
         return buildBoundsDto({
           surfaceId: id,
-          requestedSurfaceId: 'auto',
+          requestedSurfaceId: RESERVED_SURFACE_IDS.AUTO,
           matched: true,
-          source: 'selector',
+          source: SURFACE_MEASURE_SOURCES.SELECTOR,
           left: matchedRect.left,
           top: matchedRect.top,
           right: matchedRect.right,
@@ -462,9 +477,9 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
       if (chromeRect) {
         return buildBoundsDto({
           surfaceId: id,
-          requestedSurfaceId: 'auto',
+          requestedSurfaceId: RESERVED_SURFACE_IDS.AUTO,
           matched: true,
-          source: 'chrome-subtracted',
+          source: SURFACE_MEASURE_SOURCES.CHROME_SUBTRACTED,
           left: chromeRect.left,
           top: chromeRect.top,
           right: chromeRect.right,
@@ -481,10 +496,10 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
       const anchorRect = measureByAnchorContainer(anchorEl, fallbackSafeRect, vw, vh);
       if (anchorRect) {
         return buildBoundsDto({
-          surfaceId: 'viewport',
-          requestedSurfaceId: 'auto',
+          surfaceId: RESERVED_SURFACE_IDS.VIEWPORT,
+          requestedSurfaceId: RESERVED_SURFACE_IDS.AUTO,
           matched: true,
-          source: 'anchor-container',
+          source: SURFACE_MEASURE_SOURCES.ANCHOR_CONTAINER,
           left: anchorRect.left,
           top: anchorRect.top,
           right: anchorRect.right,
@@ -497,10 +512,10 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
 
     const fallbackRect = computeSafeViewportRect(defaultSafeInsets, vw, vh);
     return buildBoundsDto({
-      surfaceId: 'viewport',
-      requestedSurfaceId: 'auto',
+      surfaceId: RESERVED_SURFACE_IDS.VIEWPORT,
+      requestedSurfaceId: RESERVED_SURFACE_IDS.AUTO,
       matched: false,
-      source: 'viewport',
+      source: SURFACE_MEASURE_SOURCES.VIEWPORT,
       left: fallbackRect.left,
       top: fallbackRect.top,
       right: fallbackRect.right,
@@ -511,7 +526,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
   }
 
   function getSurfaceBounds(surfaceIdOrOpts) {
-    let requested = 'auto';
+    let requested = RESERVED_SURFACE_IDS.AUTO;
     let anchorEl = null;
     if (typeof surfaceIdOrOpts === 'string' && _StringTrim(surfaceIdOrOpts)) {
       requested = _StringTrim(surfaceIdOrOpts);
@@ -555,7 +570,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
           surfaceId: requested,
           requestedSurfaceId: requested,
           matched: true,
-          source: 'selector',
+          source: SURFACE_MEASURE_SOURCES.SELECTOR,
           left: matchedRect.left,
           top: matchedRect.top,
           right: matchedRect.right,
@@ -570,7 +585,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
           surfaceId: requested,
           requestedSurfaceId: requested,
           matched: true,
-          source: 'chrome-subtracted',
+          source: SURFACE_MEASURE_SOURCES.CHROME_SUBTRACTED,
           left: chromeRect.left,
           top: chromeRect.top,
           right: chromeRect.right,
@@ -585,7 +600,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
           surfaceId: requested,
           requestedSurfaceId: requested,
           matched: true,
-          source: 'anchor-container',
+          source: SURFACE_MEASURE_SOURCES.ANCHOR_CONTAINER,
           left: anchorRect.left,
           top: anchorRect.top,
           right: anchorRect.right,
@@ -598,7 +613,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
         surfaceId: requested,
         requestedSurfaceId: requested,
         matched: false,
-        source: 'viewport',
+        source: SURFACE_MEASURE_SOURCES.VIEWPORT,
         left: safeRect.left,
         top: safeRect.top,
         right: safeRect.right,
@@ -623,7 +638,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
             surfaceId: requested,
             requestedSurfaceId: requested,
             matched: true,
-            source: 'selector',
+            source: SURFACE_MEASURE_SOURCES.SELECTOR,
             left,
             top,
             right,
@@ -637,10 +652,10 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
 
     const fallbackRect = computeSafeViewportRect(defaultSafeInsets, vw, vh);
     return buildBoundsDto({
-      surfaceId: 'viewport',
+      surfaceId: RESERVED_SURFACE_IDS.VIEWPORT,
       requestedSurfaceId: requested,
       matched: false,
-      source: 'viewport',
+      source: SURFACE_MEASURE_SOURCES.VIEWPORT,
       left: fallbackRect.left,
       top: fallbackRect.top,
       right: fallbackRect.right,
@@ -653,7 +668,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
   function listSurfaces() {
     const out = [];
     for (let i = 0; i < orderedIds.length; i += 1) pushSafeOwn(out, orderedIds[i]);
-    pushSafeOwn(out, 'viewport');
+    pushSafeOwn(out, RESERVED_SURFACE_IDS.VIEWPORT);
     return _ObjectFreeze(out);
   }
 

@@ -1029,7 +1029,10 @@ test('init-main decomposed IPC handlers enforce payload, origin, binding, clipbo
     };
     app.emit('web-contents-created', {}, wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 30));
+    for (let i = 0; i < 300 && !nonce; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(nonce, 'nonce must be issued after dom-ready');
 
     const ev = { sender: wc, senderFrame: wc.mainFrame, returnValue: null };
     ipcOn.get(IPC_CHANNELS.CLAIM_NONCE)(ev, nonce);
@@ -1170,7 +1173,10 @@ test('init-main decomposed IPC handlers enforce payload, origin, binding, clipbo
     };
     app2.emit('web-contents-created', {}, wc2);
     wc2.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 30));
+    for (let i = 0; i < 300 && !nonce2; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(nonce2, 'nonce2 must be issued after dom-ready');
     const ev2 = { sender: wc2, senderFrame: wc2.mainFrame, returnValue: null };
     ipcOn2.get(IPC_CHANNELS.CLAIM_NONCE)(ev2, nonce2);
     const gen2 = ev2.returnValue.docGenId;
@@ -1792,7 +1798,7 @@ test('async security and error boundaries: OS-neutral alias check, atomic write,
     // 2. writeAtomicUtf8FileSafeAsync boundaries
     const atomicBadPath = await writeAtomicUtf8FileSafeAsync('\\\\evil\\share\\x.json', '{}', { maxBytes: 1024, errPrefix: 'ERR_TEST' });
     assert.equal(atomicBadPath.ok, false);
-    assert.equal(atomicBadPath.reason, 'ERR_TEST_SYMLINK_REJECTED');
+    assert.equal(atomicBadPath.reason, 'ERR_TEST_NON_REGULAR_OR_SYMLINK');
 
     const atomicTooLarge = await writeAtomicUtf8FileSafeAsync(path.join(tmpDir, 'big.json'), 'x'.repeat(2048), { maxBytes: 1024, errPrefix: 'ERR_TEST' });
     assert.equal(atomicTooLarge.ok, false);
@@ -1802,7 +1808,7 @@ test('async security and error boundaries: OS-neutral alias check, atomic write,
     fs.mkdirSync(atomicDirTarget, { recursive: true });
     const atomicOnDir = await writeAtomicUtf8FileSafeAsync(atomicDirTarget, '{}', { maxBytes: 1024, errPrefix: 'ERR_TEST' });
     assert.equal(atomicOnDir.ok, false);
-    assert.equal(atomicOnDir.reason, 'ERR_TEST_SYMLINK_REJECTED');
+    assert.equal(atomicOnDir.reason, 'ERR_TEST_NON_REGULAR_OR_SYMLINK');
 
     const atomicReal = path.join(tmpDir, 'atomic-real.json');
     const atomicLink = path.join(tmpDir, 'atomic-link.json');
@@ -1810,7 +1816,7 @@ test('async security and error boundaries: OS-neutral alias check, atomic write,
     fs.linkSync(atomicReal, atomicLink);
     const atomicOnHl = await writeAtomicUtf8FileSafeAsync(atomicLink, '{"v":2}\n', { maxBytes: 1024, errPrefix: 'ERR_TEST' });
     assert.equal(atomicOnHl.ok, false);
-    assert.equal(atomicOnHl.reason, 'ERR_TEST_SYMLINK_REJECTED');
+    assert.equal(atomicOnHl.reason, 'ERR_TEST_NON_REGULAR_OR_SYMLINK');
     fs.unlinkSync(atomicLink);
 
     const atomicOk = await writeAtomicUtf8FileSafeAsync(atomicReal, '{"v":2}\n', { maxBytes: 1024, errPrefix: 'ERR_TEST' });
@@ -2882,7 +2888,7 @@ test('Async Main services enforce trust approval/revocation, backup rotation/res
     );
     assert.equal(
       (await writeAtomicUtf8FileSafeAsync('\\\\evil\\share\\a.txt', 'x')).reason,
-      'ERR_ATOMIC_FILE_SYMLINK_REJECTED'
+      'ERR_ATOMIC_FILE_NON_REGULAR_OR_SYMLINK'
     );
     assert.equal(
       (await writeAtomicUtf8FileSafeAsync(atomicFile, 'ok-chmod', { chmodAfterRename: true, fsImpl: chmodFailFs })).ok,
@@ -2892,7 +2898,7 @@ test('Async Main services enforce trust approval/revocation, backup rotation/res
     fs.linkSync(atomicFile, atomicHl);
     assert.equal(
       (await writeAtomicUtf8FileSafeAsync(atomicHl, 'blocked')).reason,
-      'ERR_ATOMIC_FILE_SYMLINK_REJECTED'
+      'ERR_ATOMIC_FILE_NON_REGULAR_OR_SYMLINK'
     );
     fs.unlinkSync(atomicHl);
     await assert.rejects(
@@ -3262,7 +3268,7 @@ test('Async advisory lock write/close/unlink faults, settings bounded-read/watch
     assert.equal((await writeAtomicUtf8FileSafeAsync(atomicFallback, 'fb', { fsImpl: syncOnlyFs })).ok, true);
     assert.equal(
       (await writeAtomicUtf8FileSafeAsync(path.join(sbDir, 'a.txt'), 'blocked', { fsImpl: sbAncestorSymFs })).reason,
-      'ERR_ATOMIC_FILE_SYMLINK_REJECTED'
+      'ERR_ATOMIC_FILE_NON_REGULAR_OR_SYMLINK'
     );
     const brokenAliasSyncFs = {
       lstatSync(p) {
@@ -6908,7 +6914,7 @@ test('github-addon-installer: async install refuses hardlinked data/lock, reclai
       allowDowngrade: true,
     });
     assert.equal(hlDataRes.ok, false);
-    assert.equal(hlDataRes.reason, 'ERR_PLUGIN_INSTALL_COPY_FAILED');
+    assert.equal(hlDataRes.reason, 'ERR_HARDLINK_NOT_ALLOWED');
     assert.equal(fs.readFileSync(extSecret, 'utf8'), 'EXTERNAL_INTACT');
     fs.unlinkSync(linkedDataFile);
   } finally {

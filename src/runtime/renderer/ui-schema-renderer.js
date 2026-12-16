@@ -34,6 +34,7 @@ const {
   _SetHas,
   _ArrayIsArray,
   _ArrayJoin,
+  _ObjectCreate,
   _ObjectFreeze,
   _ObjectHasOwn,
   _Error,
@@ -47,8 +48,14 @@ const {
   _NumberIsInteger,
   defineSafeDataProp,
   pushSafeOwn,
+  reportSafeWarn,
   _Boolean,
 } = require('./primordials');
+
+function getOwn(obj, key) {
+  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
+  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
 
 function safeSignature(val) {
   try {
@@ -674,37 +681,41 @@ function setStateField(state, fieldPath, nextVal) {
  * @param {{ tree?: unknown, state?: Record<string, unknown>, onChange?: unknown | null, onAction?: unknown | null, onError?: unknown | null, themeAndI18n?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createSchemaUiController(doc, containerEl, {
-  tree,
-  state = {},
-  onChange = null,
-  onAction = null,
-  onError = null,
-  themeAndI18n = null,
-} = {}) {
+function createSchemaUiController(doc, containerEl, options) {
+  const tree = getOwn(options, 'tree');
+  const rawState = getOwn(options, 'state');
+  const onChange = getOwn(options, 'onChange') || null;
+  const onAction = getOwn(options, 'onAction') || null;
+  const onError = getOwn(options, 'onError') || null;
+  const themeAndI18n = getOwn(options, 'themeAndI18n') || null;
   const validation = validateUiTree(tree);
   if (!validation.ok) {
     throw new _Error(`${validation.reason}: ${_ArrayJoin(validation.errors || [], '; ')}`);
   }
 
   let currentTree = tree;
-  let currentState = state && typeof state === 'object' ? { ...state } : {};
+  let currentState = rawState && typeof rawState === 'object' ? { ...rawState } : {};
+  let lastUpdateSignature = null;
   const elementsById = new _Map(); // nodeId -> { nodeType, wrapperEl, controlEl, labelEl }
   const refsByNode = new _WeakMap(); // nodeObj -> ref (supports state sync even without node.id)
 
   function reportCallbackError(kind, err) {
-    if (typeof onError !== 'function') return;
-    try {
-      onError(err, kind);
-    } catch (_reportErr) {
-      // Never allow host diagnostic callback error to break schema UI controller.
+    if (typeof onError === 'function') {
+      try {
+        onError(err, kind);
+        return;
+      } catch (reportErr) {
+        reportSafeWarn(`ui-schema-renderer:${kind}:onError`, reportErr);
+      }
     }
+    reportSafeWarn(`ui-schema-renderer:${kind}`, err);
   }
 
   function emitChange(field, value) {
     if (field) {
       setStateField(currentState, field, value);
     }
+    lastUpdateSignature = null;
     if (typeof onChange === 'function') {
       try {
         onChange({ field, value, state: { ...currentState } });
@@ -727,8 +738,11 @@ function createSchemaUiController(doc, containerEl, {
   }
 
   function applyCommonFlags(wrapperEl, controlEl, node) {
-    const visible = node.visibleWhen ? evaluateUiCondition(node.visibleWhen, currentState) : true;
-    const disabled = _Boolean(node.disabled) || (node.disabledWhen ? evaluateUiCondition(node.disabledWhen, currentState) : false);
+    const visibleWhen = getOwn(node, 'visibleWhen');
+    const disabledWhen = getOwn(node, 'disabledWhen');
+    const tooltip = getOwn(node, 'tooltip');
+    const visible = visibleWhen ? evaluateUiCondition(visibleWhen, currentState) : true;
+    const disabled = _Boolean(getOwn(node, 'disabled')) || (disabledWhen ? evaluateUiCondition(disabledWhen, currentState) : false);
     if (visible) {
       if (typeof wrapperEl.removeAttribute === 'function') wrapperEl.removeAttribute('hidden');
       wrapperEl.hidden = false;
@@ -736,8 +750,8 @@ function createSchemaUiController(doc, containerEl, {
       if (typeof wrapperEl.setAttribute === 'function') wrapperEl.setAttribute('hidden', 'true');
       wrapperEl.hidden = true;
     }
-    if (typeof node.tooltip === 'string' && node.tooltip) {
-      if (typeof wrapperEl.setAttribute === 'function') wrapperEl.setAttribute('title', node.tooltip);
+    if (typeof tooltip === 'string' && tooltip) {
+      if (typeof wrapperEl.setAttribute === 'function') wrapperEl.setAttribute('title', tooltip);
     } else if (typeof wrapperEl.removeAttribute === 'function') {
       wrapperEl.removeAttribute('title');
     }
@@ -766,8 +780,8 @@ function createSchemaUiController(doc, containerEl, {
     if (!el || typeof el.focus !== 'function') return;
     try {
       el.focus();
-    } catch (_) {
-      // Ignore focus errors on detached elements
+    } catch (err) {
+      reportSafeWarn('ui-schema-renderer:focusElementSafe', err);
     }
   }
 
@@ -800,11 +814,12 @@ function createSchemaUiController(doc, containerEl, {
     return enabled[(curIdx + step + enabled.length) % enabled.length];
   }
 
-  function renderOptionButtons(targetEl, optionsList, activeValue, fieldName, cfg) {
+  function renderOptionButtons(targetEl, optionsList, activeValue, fieldNameOrGetter, cfg) {
     while (targetEl.firstChild) targetEl.removeChild(targetEl.firstChild);
     const activeStr = activeValue !== undefined && activeValue !== null ? _String(activeValue) : '';
     const opts = _ArrayIsArray(optionsList) ? optionsList : [];
     const btnEntries = [];
+    const resolveFieldName = () => (typeof fieldNameOrGetter === 'function' ? fieldNameOrGetter() : fieldNameOrGetter);
     const syncTabRovingTabindex = (selectedBtn) => {
       if (cfg.role !== 'tab') return;
       const kids = targetEl.childNodes || [];
@@ -840,12 +855,16 @@ function createSchemaUiController(doc, containerEl, {
         }
       }
       syncTabRovingTabindex(entry.btn);
-      emitChange(fieldName, entry.optVal);
+      emitChange(resolveFieldName(), entry.optVal);
     };
     for (let i = 0; i < opts.length; i += 1) {
+      if (!_ObjectHasOwn(opts, i)) continue;
       const o = opts[i];
-      const optVal = _String(o && typeof o === 'object' ? o.value : o);
-      const optLabel = _String(o && typeof o === 'object' ? o.label || o.value : o);
+      const isObjOpt = _Boolean(o && typeof o === 'object');
+      const rawOptVal = isObjOpt ? getOwn(o, 'value') : o;
+      const rawOptLabel = isObjOpt ? getOwn(o, 'label') || rawOptVal : o;
+      const optVal = _String(rawOptVal);
+      const optLabel = _String(rawOptLabel);
       const btn = doc.createElement('button');
       btn.type = 'button';
       btn.className = cfg.btnClass;
@@ -879,8 +898,11 @@ function createSchemaUiController(doc, containerEl, {
     const badgeEl = doc.createElement('span');
     badgeEl.className = 'ag-badge';
     if (typeof b === 'object') {
-      if (b.variant) badgeEl.setAttribute('data-variant', _String(b.variant));
-      badgeEl.textContent = _String(b.label !== undefined ? b.label : b.text || '');
+      const bVariant = getOwn(b, 'variant');
+      const bLabel = getOwn(b, 'label');
+      const bText = getOwn(b, 'text');
+      if (bVariant) badgeEl.setAttribute('data-variant', _String(bVariant));
+      badgeEl.textContent = _String(bLabel !== undefined ? bLabel : bText || '');
     } else {
       badgeEl.textContent = _String(b);
     }
@@ -888,16 +910,19 @@ function createSchemaUiController(doc, containerEl, {
   }
 
   function appendListActionButton(parentEl, act, defaultPayload) {
-    if (!act || !act.actionId) return;
+    const actId = getOwn(act, 'actionId');
+    if (!act || !actId) return;
     const btn = doc.createElement('button');
     btn.type = 'button';
     btn.className = 'ag-btn';
-    if (act.variant) btn.setAttribute('data-variant', _String(act.variant));
-    if (act.disabled) btn.disabled = true;
-    btn.textContent = _String(act.label || act.actionLabel || 'Open');
+    const actVariant = getOwn(act, 'variant');
+    if (actVariant) btn.setAttribute('data-variant', _String(actVariant));
+    if (getOwn(act, 'disabled')) btn.disabled = true;
+    btn.textContent = _String(getOwn(act, 'label') || getOwn(act, 'actionLabel') || 'Open');
+    const actPayload = getOwn(act, 'payload');
     btn.addEventListener('click', (ev) => {
       if (ev && ev.isTrusted === false) return;
-      emitAction(act.actionId, act.payload !== undefined ? act.payload : defaultPayload);
+      emitAction(actId, actPayload !== undefined ? actPayload : defaultPayload);
     });
     parentEl.appendChild(btn);
   }
@@ -906,11 +931,16 @@ function createSchemaUiController(doc, containerEl, {
     while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
     const items = _ArrayIsArray(rawItems) ? rawItems : [];
     for (let i = 0; i < items.length; i += 1) {
+      if (!_ObjectHasOwn(items, i)) continue;
       const item = items[i];
       const li = doc.createElement('li');
       li.className = 'ag-list-item';
       const isObj = _Boolean(item && typeof item === 'object');
-      const hasRichFields = _Boolean(isObj && (item.subtitle || (_ArrayIsArray(item.badges) && item.badges.length > 0)));
+      const itemSubtitle = isObj ? getOwn(item, 'subtitle') : undefined;
+      const itemBadges = isObj ? getOwn(item, 'badges') : undefined;
+      const itemLabel = isObj ? getOwn(item, 'label') : undefined;
+      const itemText = isObj ? getOwn(item, 'text') : undefined;
+      const hasRichFields = _Boolean(isObj && (itemSubtitle || (_ArrayIsArray(itemBadges) && itemBadges.length > 0)));
       if (hasRichFields) {
         const bodyEl = doc.createElement('div');
         bodyEl.className = 'ag-list-body';
@@ -918,37 +948,44 @@ function createSchemaUiController(doc, containerEl, {
         headEl.className = 'ag-list-head';
         const titleSpan = doc.createElement('span');
         titleSpan.className = 'ag-list-title';
-        titleSpan.textContent = _String(item.label || item.text || '');
+        titleSpan.textContent = _String(itemLabel || itemText || '');
         headEl.appendChild(titleSpan);
-        if (_ArrayIsArray(item.badges)) {
-          for (let b = 0; b < item.badges.length; b += 1) {
-            appendListBadge(headEl, item.badges[b]);
+        if (_ArrayIsArray(itemBadges)) {
+          for (let b = 0; b < itemBadges.length; b += 1) {
+            if (_ObjectHasOwn(itemBadges, b)) appendListBadge(headEl, itemBadges[b]);
           }
         }
         bodyEl.appendChild(headEl);
-        if (item.subtitle) {
+        if (itemSubtitle) {
           const subEl = doc.createElement('span');
           subEl.className = 'ag-list-subtitle';
-          subEl.textContent = _String(item.subtitle);
+          subEl.textContent = _String(itemSubtitle);
           bodyEl.appendChild(subEl);
         }
         li.appendChild(bodyEl);
       } else {
         const textSpan = doc.createElement('span');
-        textSpan.textContent = _String(isObj ? item.label || item.text || '' : item);
+        textSpan.textContent = _String(isObj ? itemLabel || itemText || '' : item);
         li.appendChild(textSpan);
       }
 
-      const actions = isObj && _ArrayIsArray(item.actions) ? item.actions : null;
+      const rawActions = isObj ? getOwn(item, 'actions') : undefined;
+      const actions = _ArrayIsArray(rawActions) ? rawActions : null;
+      const itemId = isObj ? getOwn(item, 'id') : undefined;
+      const itemActionId = isObj ? getOwn(item, 'actionId') : undefined;
       if (actions && actions.length > 0) {
         const actionsWrap = doc.createElement('div');
         actionsWrap.className = 'ag-list-actions';
         for (let a = 0; a < actions.length; a += 1) {
-          appendListActionButton(actionsWrap, actions[a], item.id);
+          if (_ObjectHasOwn(actions, a)) appendListActionButton(actionsWrap, actions[a], itemId);
         }
         li.appendChild(actionsWrap);
-      } else if (isObj && item.actionId) {
-        appendListActionButton(li, { actionId: item.actionId, label: item.actionLabel || 'Open', payload: item.payload }, item.id);
+      } else if (isObj && itemActionId) {
+        appendListActionButton(
+          li,
+          { actionId: itemActionId, label: getOwn(item, 'actionLabel') || 'Open', payload: getOwn(item, 'payload') },
+          itemId
+        );
       }
       listEl.appendChild(li);
     }
@@ -985,43 +1022,63 @@ function createSchemaUiController(doc, containerEl, {
 
   function syncVisibilityAndDisabled(node) {
     if (!node || typeof node !== 'object') return;
-    const ref = (node.id && _MapGet(elementsById, node.id)) || _WeakMapGet(refsByNode, node) || null;
+    const nodeId = getOwn(node, 'id');
+    const ref = (nodeId && _MapGet(elementsById, nodeId)) || _WeakMapGet(refsByNode, node) || null;
     if (ref) {
       patchExistingNode(ref, node);
     }
-    if (_ArrayIsArray(node.children)) {
-      for (let i = 0; i < node.children.length; i += 1) {
-        syncVisibilityAndDisabled(node.children[i]);
+    const children = getOwn(node, 'children');
+    if (_ArrayIsArray(children)) {
+      for (let i = 0; i < children.length; i += 1) {
+        if (_ObjectHasOwn(children, i)) syncVisibilityAndDisabled(children[i]);
       }
     }
   }
 
   function patchExistingNode(ref, node) {
-    if (!ref || ref.nodeType !== node.type) return false;
+    const nodeType = getOwn(node, 'type');
+    if (!ref || ref.nodeType !== nodeType) return false;
+    if (ref.liveSpec) {
+      ref.liveSpec.current = node;
+    }
     applyCommonFlags(ref.wrapperEl, ref.controlEl, node);
-    const val = node.field ? readStateField(currentState, node.field) : node.value;
+    const nodeField = getOwn(node, 'field');
+    const nodeValue = getOwn(node, 'value');
+    const nodeLabel = getOwn(node, 'label');
+    const nodeText = getOwn(node, 'text');
+    const nodeVariant = getOwn(node, 'variant');
+    const val = nodeField ? readStateField(currentState, nodeField) : nodeValue;
 
-    switch (node.type) {
+    switch (nodeType) {
       case UI_NODE_TYPE.HEADING:
       case UI_NODE_TYPE.TEXT:
       case UI_NODE_TYPE.BADGE:
-      case UI_NODE_TYPE.ALERT:
-        ref.wrapperEl.textContent = _String(node.text !== undefined ? node.text : node.label || '');
-        if (node.variant) ref.wrapperEl.setAttribute('data-variant', _String(node.variant));
-        if (node.tone) ref.wrapperEl.setAttribute('data-tone', _String(node.tone));
+      case UI_NODE_TYPE.ALERT: {
+        const nodeTone = getOwn(node, 'tone');
+        ref.wrapperEl.textContent = _String(nodeText !== undefined ? nodeText : nodeLabel || '');
+        if (nodeVariant) ref.wrapperEl.setAttribute('data-variant', _String(nodeVariant));
+        else if (typeof ref.wrapperEl.removeAttribute === 'function') ref.wrapperEl.removeAttribute('data-variant');
+        if (nodeTone) ref.wrapperEl.setAttribute('data-tone', _String(nodeTone));
+        else if (typeof ref.wrapperEl.removeAttribute === 'function') ref.wrapperEl.removeAttribute('data-tone');
         return true;
+      }
       case UI_NODE_TYPE.BUTTON:
-        ref.controlEl.textContent = _String(node.label || node.text || 'Action');
-        if (node.variant) ref.controlEl.setAttribute('data-variant', _String(node.variant));
+        ref.controlEl.textContent = _String(nodeLabel || nodeText || 'Action');
+        if (nodeVariant) ref.controlEl.setAttribute('data-variant', _String(nodeVariant));
         else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
         return true;
       case UI_NODE_TYPE.TOGGLE:
-        if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
+        if (ref.labelEl) ref.labelEl.textContent = _String(nodeLabel || '');
         if (ref.controlEl) ref.controlEl.checked = _Boolean(val);
         return true;
       case UI_NODE_TYPE.INPUT:
       case UI_NODE_TYPE.TEXTAREA: {
-        if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
+        const nodePlaceholder = getOwn(node, 'placeholder');
+        const nodeInputType = getOwn(node, 'inputType');
+        const nodeInputMode = getOwn(node, 'inputMode');
+        const nodeRows = getOwn(node, 'rows');
+        const nodeError = getOwn(node, 'error');
+        if (ref.labelEl) ref.labelEl.textContent = _String(nodeLabel || '');
         const activeEl =
           ref.controlEl &&
           typeof ref.controlEl.getRootNode === 'function' &&
@@ -1032,29 +1089,48 @@ function createSchemaUiController(doc, containerEl, {
         if (ref.controlEl && activeEl !== ref.controlEl) {
           ref.controlEl.value = val !== undefined && val !== null ? _String(val) : '';
         }
-        if (node.placeholder !== undefined && ref.controlEl) {
-          ref.controlEl.setAttribute('placeholder', _String(node.placeholder));
+        if (ref.controlEl) {
+          if (nodePlaceholder !== undefined && nodePlaceholder !== null && _String(nodePlaceholder) !== '') {
+            ref.controlEl.setAttribute('placeholder', _String(nodePlaceholder));
+          } else if (typeof ref.controlEl.removeAttribute === 'function') {
+            ref.controlEl.removeAttribute('placeholder');
+          }
         }
-        if (ref.controlEl && node.type === UI_NODE_TYPE.INPUT) {
-          if (node.inputMode) ref.controlEl.setAttribute('inputmode', _String(node.inputMode));
+        if (ref.controlEl && nodeType === UI_NODE_TYPE.INPUT) {
+          ref.controlEl.type =
+            nodeInputType === 'password' || nodeInputType === 'number' || nodeInputType === 'url'
+              ? nodeInputType
+              : 'text';
+          if (nodeInputMode) ref.controlEl.setAttribute('inputmode', _String(nodeInputMode));
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('inputmode');
         }
-        syncFieldErrorEl(ref.wrapperEl, ref, node.error);
+        if (ref.controlEl && nodeType === UI_NODE_TYPE.TEXTAREA) {
+          if (_NumberIsInteger(nodeRows) && nodeRows > 0) {
+            ref.controlEl.setAttribute('rows', _String(nodeRows));
+          } else if (typeof ref.controlEl.removeAttribute === 'function') {
+            ref.controlEl.removeAttribute('rows');
+          }
+        }
+        syncFieldErrorEl(ref.wrapperEl, ref, nodeError);
         return true;
       }
       case UI_NODE_TYPE.SELECT:
-        if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
+        if (ref.labelEl) ref.labelEl.textContent = _String(nodeLabel || '');
         if (ref.controlEl) {
           // Rebuild options only when changed
-          const optSig = safeSignature(node.options || []);
+          const rawOptions = getOwn(node, 'options');
+          const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
+          const optSig = safeSignature(opts);
           if (optSig === null || ref.optSig !== optSig) {
             while (ref.controlEl.firstChild) ref.controlEl.removeChild(ref.controlEl.firstChild);
-            const opts = _ArrayIsArray(node.options) ? node.options : [];
             for (let i = 0; i < opts.length; i += 1) {
+              if (!_ObjectHasOwn(opts, i)) continue;
               const o = opts[i];
+              const isObjOpt = _Boolean(o && typeof o === 'object');
+              const rawOptVal = isObjOpt ? getOwn(o, 'value') : o;
               const optEl = doc.createElement('option');
-              optEl.value = _String(o && typeof o === 'object' ? o.value : o);
-              optEl.textContent = _String(o && typeof o === 'object' ? o.label || o.value : o);
+              optEl.value = _String(rawOptVal);
+              optEl.textContent = _String(isObjOpt ? getOwn(o, 'label') || rawOptVal : o);
               ref.controlEl.appendChild(optEl);
             }
             ref.optSig = optSig;
@@ -1064,16 +1140,23 @@ function createSchemaUiController(doc, containerEl, {
         return true;
       case UI_NODE_TYPE.SEGMENTED:
       case UI_NODE_TYPE.TABS: {
-        if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
+        if (ref.labelEl) ref.labelEl.textContent = _String(nodeLabel || '');
         if (ref.controlEl) {
-          const isTabs = node.type === UI_NODE_TYPE.TABS;
+          if (nodeLabel) ref.controlEl.setAttribute('aria-label', _String(nodeLabel));
+          else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('aria-label');
+          const isTabs = nodeType === UI_NODE_TYPE.TABS;
           const btnCfg = isTabs
             ? { btnClass: 'ag-tab-btn', valueAttr: 'data-ag-tab-value', activeAttr: 'aria-selected', role: 'tab' }
             : { btnClass: 'ag-segmented-btn', valueAttr: 'data-ag-segment-value', activeAttr: 'aria-pressed', role: null };
-          const opts = _ArrayIsArray(node.options) ? node.options : [];
+          const rawOptions = getOwn(node, 'options');
+          const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
           const optSig = safeSignature(opts);
           if (optSig === null || ref.optSig !== optSig) {
-            renderOptionButtons(ref.controlEl, opts, val, node.field || node.id, btnCfg);
+            const getLiveField = () => {
+              const cur = (ref.liveSpec && ref.liveSpec.current) || node;
+              return getOwn(cur, 'field') || getOwn(cur, 'id');
+            };
+            renderOptionButtons(ref.controlEl, opts, val, getLiveField, btnCfg);
             ref.optSig = optSig;
           } else {
             const activeStr = val !== undefined && val !== null ? _String(val) : '';
@@ -1101,31 +1184,50 @@ function createSchemaUiController(doc, containerEl, {
         }
         return true;
       }
-      case UI_NODE_TYPE.SLIDER:
-        if (ref.labelEl) ref.labelEl.textContent = _String(node.label || '');
-        if (ref.controlEl && val !== undefined && val !== null) {
-          ref.controlEl.value = _String(val);
+      case UI_NODE_TYPE.SLIDER: {
+        const nodeMin = getOwn(node, 'min');
+        const nodeMax = getOwn(node, 'max');
+        const nodeStep = getOwn(node, 'step');
+        if (ref.labelEl) ref.labelEl.textContent = _String(nodeLabel || '');
+        if (ref.controlEl) {
+          if (nodeMin !== undefined) ref.controlEl.setAttribute('min', _String(nodeMin));
+          else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('min');
+          if (nodeMax !== undefined) ref.controlEl.setAttribute('max', _String(nodeMax));
+          else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('max');
+          if (nodeStep !== undefined) ref.controlEl.setAttribute('step', _String(nodeStep));
+          else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('step');
+          if (val !== undefined && val !== null) {
+            ref.controlEl.value = _String(val);
+          }
         }
         return true;
-      case UI_NODE_TYPE.PROGRESS:
+      }
+      case UI_NODE_TYPE.PROGRESS: {
+        const nodeMax = getOwn(node, 'max');
+        const nodeId = getOwn(node, 'id');
+        if (ref.labelEl) ref.labelEl.textContent = _String(nodeLabel || '');
         if (ref.controlEl) {
-          const progVal = node.field ? val : node.value;
+          const progVal = nodeField ? val : nodeValue;
           ref.controlEl.value = _NumberIsFinite(_Number(progVal)) ? _Number(progVal) : 0;
-          ref.controlEl.max = _NumberIsFinite(_Number(node.max)) ? _Number(node.max) : 100;
-          ref.controlEl.setAttribute('aria-label', _String(node.label || node.id || resolveDefaultProgressLabel(themeAndI18n)));
-          if (node.variant) ref.controlEl.setAttribute('data-variant', _String(node.variant));
+          ref.controlEl.max = _NumberIsFinite(_Number(nodeMax)) ? _Number(nodeMax) : 100;
+          ref.controlEl.setAttribute('aria-label', _String(nodeLabel || nodeId || resolveDefaultProgressLabel(themeAndI18n)));
+          if (nodeVariant) ref.controlEl.setAttribute('data-variant', _String(nodeVariant));
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
         }
         return true;
-      case UI_NODE_TYPE.SECTION:
-        if (ref.labelEl && node.title !== undefined) {
-          ref.labelEl.textContent = _String(node.title);
+      }
+      case UI_NODE_TYPE.SECTION: {
+        const nodeTitle = getOwn(node, 'title');
+        if (ref.labelEl && nodeTitle !== undefined) {
+          ref.labelEl.textContent = _String(nodeTitle);
         }
         return true;
+      }
       case UI_NODE_TYPE.LIST: {
-        const listSig = safeSignature(node.items || []);
+        const nodeItems = getOwn(node, 'items');
+        const listSig = safeSignature(nodeItems || []);
         if ((listSig === null || ref.optSig !== listSig) && ref.wrapperEl) {
-          populateListItems(ref.wrapperEl, node.items);
+          populateListItems(ref.wrapperEl, nodeItems);
           ref.optSig = listSig;
         }
         return true;
@@ -1136,15 +1238,24 @@ function createSchemaUiController(doc, containerEl, {
   }
 
   function buildNodeElement(node) {
+    const liveSpec = _ObjectCreate(null);
+    liveSpec.current = node;
     let wrapperEl = null;
     let controlEl = null;
     let labelEl = null;
     let errorEl = null;
     let childrenMountEl = null;
     let optSig = null;
-    const stateVal = node.field ? readStateField(currentState, node.field) : node.value;
+    const nodeType = getOwn(node, 'type');
+    const nodeId = getOwn(node, 'id');
+    const nodeField = getOwn(node, 'field');
+    const nodeValue = getOwn(node, 'value');
+    const nodeLabel = getOwn(node, 'label');
+    const nodeText = getOwn(node, 'text');
+    const nodeVariant = getOwn(node, 'variant');
+    const stateVal = nodeField ? readStateField(currentState, nodeField) : nodeValue;
 
-    switch (node.type) {
+    switch (nodeType) {
       case UI_NODE_TYPE.STACK: {
         wrapperEl = doc.createElement('div');
         wrapperEl.className = 'ag-stack';
@@ -1160,34 +1271,37 @@ function createSchemaUiController(doc, containerEl, {
       case UI_NODE_TYPE.SECTION: {
         wrapperEl = doc.createElement('section');
         wrapperEl.className = 'ag-section';
-        if (node.title) {
+        const nodeTitle = getOwn(node, 'title');
+        if (nodeTitle) {
           labelEl = doc.createElement('div');
           labelEl.className = 'ag-section-title';
-          labelEl.textContent = _String(node.title);
+          labelEl.textContent = _String(nodeTitle);
           wrapperEl.appendChild(labelEl);
         }
         childrenMountEl = wrapperEl;
         break;
       }
       case UI_NODE_TYPE.HEADING: {
-        const level = _NumberIsInteger(node.level) && node.level >= 1 && node.level <= 6 ? node.level : 3;
+        const rawLevel = getOwn(node, 'level');
+        const level = _NumberIsInteger(rawLevel) && rawLevel >= 1 && rawLevel <= 6 ? rawLevel : 3;
         wrapperEl = doc.createElement(`h${level}`);
         wrapperEl.className = 'ag-heading';
-        wrapperEl.textContent = _String(node.text || '');
+        wrapperEl.textContent = _String(nodeText || '');
         break;
       }
       case UI_NODE_TYPE.TEXT: {
         wrapperEl = doc.createElement('p');
         wrapperEl.className = 'ag-text';
-        if (node.tone) wrapperEl.setAttribute('data-tone', _String(node.tone));
-        wrapperEl.textContent = _String(node.text || '');
+        const nodeTone = getOwn(node, 'tone');
+        if (nodeTone) wrapperEl.setAttribute('data-tone', _String(nodeTone));
+        wrapperEl.textContent = _String(nodeText || '');
         break;
       }
       case UI_NODE_TYPE.BADGE: {
         wrapperEl = doc.createElement('span');
         wrapperEl.className = 'ag-badge';
-        if (node.variant) wrapperEl.setAttribute('data-variant', _String(node.variant));
-        wrapperEl.textContent = _String(node.text || '');
+        if (nodeVariant) wrapperEl.setAttribute('data-variant', _String(nodeVariant));
+        wrapperEl.textContent = _String(nodeText || '');
         break;
       }
       case UI_NODE_TYPE.DIVIDER: {
@@ -1199,19 +1313,20 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl = doc.createElement('div');
         wrapperEl.className = 'ag-alert';
         wrapperEl.setAttribute('role', 'status');
-        if (node.variant) wrapperEl.setAttribute('data-variant', _String(node.variant));
-        wrapperEl.textContent = _String(node.text || '');
+        if (nodeVariant) wrapperEl.setAttribute('data-variant', _String(nodeVariant));
+        wrapperEl.textContent = _String(nodeText || '');
         break;
       }
       case UI_NODE_TYPE.BUTTON: {
         controlEl = doc.createElement('button');
         controlEl.type = 'button';
         controlEl.className = 'ag-btn';
-        if (node.variant) controlEl.setAttribute('data-variant', _String(node.variant));
-        controlEl.textContent = _String(node.label || node.text || 'Action');
+        if (nodeVariant) controlEl.setAttribute('data-variant', _String(nodeVariant));
+        controlEl.textContent = _String(nodeLabel || nodeText || 'Action');
         controlEl.addEventListener('click', (ev) => {
           if (ev && ev.isTrusted === false) return;
-          emitAction(node.actionId || node.id || 'action', node.payload);
+          const cur = liveSpec.current || node;
+          emitAction(getOwn(cur, 'actionId') || getOwn(cur, 'id') || 'action', getOwn(cur, 'payload'));
         });
         wrapperEl = controlEl;
         break;
@@ -1221,100 +1336,122 @@ function createSchemaUiController(doc, containerEl, {
         wrapperEl.className = 'ag-toggle-row';
         labelEl = doc.createElement('span');
         labelEl.className = 'ag-field-label';
-        labelEl.textContent = _String(node.label || '');
+        labelEl.textContent = _String(nodeLabel || '');
         controlEl = doc.createElement('input');
         controlEl.type = 'checkbox';
         controlEl.checked = _Boolean(stateVal);
         controlEl.addEventListener('change', (ev) => {
           if (ev && ev.isTrusted === false) return;
-          emitChange(node.field || node.id, _Boolean(controlEl.checked));
+          const cur = liveSpec.current || node;
+          emitChange(getOwn(cur, 'field') || getOwn(cur, 'id'), _Boolean(controlEl.checked));
         });
         wrapperEl.appendChild(labelEl);
         wrapperEl.appendChild(controlEl);
         break;
       }
       case UI_NODE_TYPE.INPUT: {
-        ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
+        ({ wrapperEl, labelEl } = createFieldContainer('label', nodeLabel));
         controlEl = doc.createElement('input');
-        controlEl.type = node.inputType === 'password' || node.inputType === 'number' || node.inputType === 'url' ? node.inputType : 'text';
+        const nodeInputType = getOwn(node, 'inputType');
+        const nodeInputMode = getOwn(node, 'inputMode');
+        const nodePlaceholder = getOwn(node, 'placeholder');
+        const nodeError = getOwn(node, 'error');
+        controlEl.type = nodeInputType === 'password' || nodeInputType === 'number' || nodeInputType === 'url' ? nodeInputType : 'text';
         controlEl.className = 'ag-input';
-        if (node.inputMode) controlEl.setAttribute('inputmode', _String(node.inputMode));
-        if (node.placeholder) controlEl.setAttribute('placeholder', _String(node.placeholder));
+        if (nodeInputMode) controlEl.setAttribute('inputmode', _String(nodeInputMode));
+        if (nodePlaceholder) controlEl.setAttribute('placeholder', _String(nodePlaceholder));
         controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : '';
         controlEl.addEventListener('input', () => {
+          const cur = liveSpec.current || node;
           const v = controlEl.type === 'number' && controlEl.value !== '' ? _Number(controlEl.value) : controlEl.value;
-          emitChange(node.field || node.id, v);
+          emitChange(getOwn(cur, 'field') || getOwn(cur, 'id'), v);
         });
         controlEl.addEventListener('keydown', (ev) => {
           if (!ev || ev.key !== 'Enter') return;
           if (ev.isComposing || ev.keyCode === 229 || ev.isTrusted === false) return;
-          if (node.submitActionId) {
-            emitAction(node.submitActionId, { value: controlEl.value });
+          const cur = liveSpec.current || node;
+          const submitActionId = getOwn(cur, 'submitActionId');
+          if (submitActionId) {
+            emitAction(submitActionId, { value: controlEl.value });
           }
         });
         wrapperEl.appendChild(controlEl);
-        if (typeof node.error === 'string' && _StringTrim(node.error)) {
+        if (typeof nodeError === 'string' && _StringTrim(nodeError)) {
           errorEl = doc.createElement('span');
           errorEl.className = 'ag-field-error';
           errorEl.setAttribute('role', 'alert');
-          errorEl.textContent = _StringTrim(node.error);
+          errorEl.textContent = _StringTrim(nodeError);
           wrapperEl.appendChild(errorEl);
         }
         break;
       }
       case UI_NODE_TYPE.TEXTAREA: {
-        ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
+        ({ wrapperEl, labelEl } = createFieldContainer('label', nodeLabel));
         controlEl = doc.createElement('textarea');
         controlEl.className = 'ag-textarea';
-        if (_NumberIsInteger(node.rows) && node.rows > 0) controlEl.setAttribute('rows', _String(node.rows));
-        if (node.placeholder) controlEl.setAttribute('placeholder', _String(node.placeholder));
+        const nodeRows = getOwn(node, 'rows');
+        const nodePlaceholder = getOwn(node, 'placeholder');
+        const nodeError = getOwn(node, 'error');
+        if (_NumberIsInteger(nodeRows) && nodeRows > 0) controlEl.setAttribute('rows', _String(nodeRows));
+        if (nodePlaceholder) controlEl.setAttribute('placeholder', _String(nodePlaceholder));
         controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : '';
         controlEl.addEventListener('input', () => {
-          emitChange(node.field || node.id, controlEl.value);
+          const cur = liveSpec.current || node;
+          emitChange(getOwn(cur, 'field') || getOwn(cur, 'id'), controlEl.value);
         });
         wrapperEl.appendChild(controlEl);
-        if (typeof node.error === 'string' && _StringTrim(node.error)) {
+        if (typeof nodeError === 'string' && _StringTrim(nodeError)) {
           errorEl = doc.createElement('span');
           errorEl.className = 'ag-field-error';
           errorEl.setAttribute('role', 'alert');
-          errorEl.textContent = _StringTrim(node.error);
+          errorEl.textContent = _StringTrim(nodeError);
           wrapperEl.appendChild(errorEl);
         }
         break;
       }
       case UI_NODE_TYPE.SELECT: {
-        ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
+        ({ wrapperEl, labelEl } = createFieldContainer('label', nodeLabel));
         controlEl = doc.createElement('select');
         controlEl.className = 'ag-select';
-        const opts = _ArrayIsArray(node.options) ? node.options : [];
+        const rawOptions = getOwn(node, 'options');
+        const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
         optSig = safeSignature(opts);
         for (let i = 0; i < opts.length; i += 1) {
+          if (!_ObjectHasOwn(opts, i)) continue;
           const o = opts[i];
+          const isObjOpt = _Boolean(o && typeof o === 'object');
+          const rawOptVal = isObjOpt ? getOwn(o, 'value') : o;
           const optEl = doc.createElement('option');
-          optEl.value = _String(o && typeof o === 'object' ? o.value : o);
-          optEl.textContent = _String(o && typeof o === 'object' ? o.label || o.value : o);
+          optEl.value = _String(rawOptVal);
+          optEl.textContent = _String(isObjOpt ? getOwn(o, 'label') || rawOptVal : o);
           controlEl.appendChild(optEl);
         }
         if (stateVal !== undefined && stateVal !== null) controlEl.value = _String(stateVal);
         controlEl.addEventListener('change', (ev) => {
           if (ev && ev.isTrusted === false) return;
-          emitChange(node.field || node.id, controlEl.value);
+          const cur = liveSpec.current || node;
+          emitChange(getOwn(cur, 'field') || getOwn(cur, 'id'), controlEl.value);
         });
         wrapperEl.appendChild(controlEl);
         break;
       }
       case UI_NODE_TYPE.SEGMENTED:
       case UI_NODE_TYPE.TABS: {
-        const isTabs = node.type === UI_NODE_TYPE.TABS;
-        ({ wrapperEl, labelEl } = createFieldContainer('div', node.label));
+        const isTabs = nodeType === UI_NODE_TYPE.TABS;
+        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel));
         controlEl = doc.createElement('div');
         controlEl.className = isTabs ? 'ag-tabs' : 'ag-segmented';
         controlEl.setAttribute('role', isTabs ? 'tablist' : 'group');
         controlEl.setAttribute(isTabs ? 'data-ag-tabs' : 'data-ag-segmented', '1');
-        if (node.label) controlEl.setAttribute('aria-label', _String(node.label));
-        const opts = _ArrayIsArray(node.options) ? node.options : [];
+        if (nodeLabel) controlEl.setAttribute('aria-label', _String(nodeLabel));
+        const rawOptions = getOwn(node, 'options');
+        const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
         optSig = safeSignature(opts);
-        renderOptionButtons(controlEl, opts, stateVal, node.field || node.id, {
+        const getLiveField = () => {
+          const cur = liveSpec.current || node;
+          return getOwn(cur, 'field') || getOwn(cur, 'id');
+        };
+        renderOptionButtons(controlEl, opts, stateVal, getLiveField, {
           btnClass: isTabs ? 'ag-tab-btn' : 'ag-segmented-btn',
           valueAttr: isTabs ? 'data-ag-tab-value' : 'data-ag-segment-value',
           activeAttr: isTabs ? 'aria-selected' : 'aria-pressed',
@@ -1324,35 +1461,42 @@ function createSchemaUiController(doc, containerEl, {
         break;
       }
       case UI_NODE_TYPE.SLIDER: {
-        ({ wrapperEl, labelEl } = createFieldContainer('label', node.label));
+        ({ wrapperEl, labelEl } = createFieldContainer('label', nodeLabel));
         controlEl = doc.createElement('input');
         controlEl.type = 'range';
-        if (node.min !== undefined) controlEl.setAttribute('min', _String(node.min));
-        if (node.max !== undefined) controlEl.setAttribute('max', _String(node.max));
-        if (node.step !== undefined) controlEl.setAttribute('step', _String(node.step));
-        controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : _String(node.min || 0);
+        const nodeMin = getOwn(node, 'min');
+        const nodeMax = getOwn(node, 'max');
+        const nodeStep = getOwn(node, 'step');
+        if (nodeMin !== undefined) controlEl.setAttribute('min', _String(nodeMin));
+        if (nodeMax !== undefined) controlEl.setAttribute('max', _String(nodeMax));
+        if (nodeStep !== undefined) controlEl.setAttribute('step', _String(nodeStep));
+        controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : _String(nodeMin || 0);
         controlEl.addEventListener('input', () => {
-          emitChange(node.field || node.id, _Number(controlEl.value));
+          const cur = liveSpec.current || node;
+          emitChange(getOwn(cur, 'field') || getOwn(cur, 'id'), _Number(controlEl.value));
         });
         wrapperEl.appendChild(controlEl);
         break;
       }
       case UI_NODE_TYPE.PROGRESS: {
-        ({ wrapperEl, labelEl } = createFieldContainer('div', node.label));
+        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel));
         controlEl = doc.createElement('progress');
         controlEl.className = 'ag-progress';
-        controlEl.setAttribute('aria-label', _String(node.label || node.id || resolveDefaultProgressLabel(themeAndI18n)));
-        if (node.variant) controlEl.setAttribute('data-variant', _String(node.variant));
-        const progVal = node.field ? stateVal : node.value;
+        controlEl.setAttribute('aria-label', _String(nodeLabel || nodeId || resolveDefaultProgressLabel(themeAndI18n)));
+        if (nodeVariant) controlEl.setAttribute('data-variant', _String(nodeVariant));
+        const progVal = nodeField ? stateVal : nodeValue;
+        const nodeMax = getOwn(node, 'max');
         controlEl.value = _NumberIsFinite(_Number(progVal)) ? _Number(progVal) : 0;
-        controlEl.max = _NumberIsFinite(_Number(node.max)) ? _Number(node.max) : 100;
+        controlEl.max = _NumberIsFinite(_Number(nodeMax)) ? _Number(nodeMax) : 100;
         wrapperEl.appendChild(controlEl);
         break;
       }
       case UI_NODE_TYPE.LIST: {
         wrapperEl = doc.createElement('ul');
         wrapperEl.className = 'ag-list';
-        populateListItems(wrapperEl, node.items);
+        const nodeItems = getOwn(node, 'items');
+        populateListItems(wrapperEl, nodeItems);
+        optSig = safeSignature(nodeItems || []);
         break;
       }
       default:
@@ -1360,24 +1504,28 @@ function createSchemaUiController(doc, containerEl, {
     }
 
     const nodeRef = {
-      nodeType: node.type,
+      nodeType,
       wrapperEl,
       controlEl,
       labelEl,
       errorEl,
       childrenMountEl,
       optSig,
+      liveSpec,
     };
     _WeakMapSet(refsByNode, node, nodeRef);
-    if (node.id) {
-      wrapperEl.setAttribute('data-ag-node-id', node.id);
-      _MapSet(elementsById, node.id, nodeRef);
+    if (nodeId) {
+      wrapperEl.setAttribute('data-ag-node-id', nodeId);
+      _MapSet(elementsById, nodeId, nodeRef);
     }
     applyCommonFlags(wrapperEl, controlEl, node);
 
-    if (childrenMountEl && _ArrayIsArray(node.children)) {
-      for (let i = 0; i < node.children.length; i += 1) {
-        childrenMountEl.appendChild(buildNodeElement(node.children[i]));
+    const nodeChildren = getOwn(node, 'children');
+    if (childrenMountEl && _ArrayIsArray(nodeChildren)) {
+      for (let i = 0; i < nodeChildren.length; i += 1) {
+        if (_ObjectHasOwn(nodeChildren, i)) {
+          childrenMountEl.appendChild(buildNodeElement(nodeChildren[i]));
+        }
       }
     }
     return wrapperEl;
@@ -1388,10 +1536,13 @@ function createSchemaUiController(doc, containerEl, {
   function patchAndReconcileChildren(ref, node, nextSeenIds) {
     _WeakMapSet(refsByNode, node, ref);
     patchExistingNode(ref, node);
-    if (ref.childrenMountEl && _ArrayIsArray(node.children)) {
+    const nodeChildren = getOwn(node, 'children');
+    if (ref.childrenMountEl && _ArrayIsArray(nodeChildren)) {
       const desiredChildren = [];
-      for (let i = 0; i < node.children.length; i += 1) {
-        pushSafeOwn(desiredChildren, reconcileNode(node.children[i], nextSeenIds, false));
+      for (let i = 0; i < nodeChildren.length; i += 1) {
+        if (_ObjectHasOwn(nodeChildren, i)) {
+          pushSafeOwn(desiredChildren, reconcileNode(nodeChildren[i], nextSeenIds, false));
+        }
       }
       syncChildOrder(ref.childrenMountEl, desiredChildren, ref.labelEl);
     }
@@ -1399,21 +1550,24 @@ function createSchemaUiController(doc, containerEl, {
   }
 
   function reconcileNode(node, nextSeenIds, isRoot = false) {
-    if (node.id && _MapHas(elementsById, node.id)) {
-      const ref = _MapGet(elementsById, node.id);
-      if (ref.nodeType === node.type) {
-        _SetAdd(nextSeenIds, node.id);
+    const nodeId = getOwn(node, 'id');
+    const nodeType = getOwn(node, 'type');
+    if (nodeId && _MapHas(elementsById, nodeId)) {
+      const ref = _MapGet(elementsById, nodeId);
+      if (ref.nodeType === nodeType) {
+        _SetAdd(nextSeenIds, nodeId);
         return patchAndReconcileChildren(ref, node, nextSeenIds);
       }
-    } else if (isRoot && !node.id && currentRootRef && currentRootRef.nodeType === node.type) {
+    } else if (isRoot && !nodeId && currentRootRef && currentRootRef.nodeType === nodeType) {
       return patchAndReconcileChildren(currentRootRef, node, nextSeenIds);
     }
     const freshEl = buildNodeElement(node);
     if (isRoot) {
       currentRootRef = _WeakMapGet(refsByNode, node) || null;
     }
-    if (node.id) _SetAdd(nextSeenIds, node.id);
-    if (_ArrayIsArray(node.children)) {
+    if (nodeId) _SetAdd(nextSeenIds, nodeId);
+    const nodeChildren = getOwn(node, 'children');
+    if (_ArrayIsArray(nodeChildren)) {
       collectIds(node, nextSeenIds);
     }
     return freshEl;
@@ -1421,9 +1575,13 @@ function createSchemaUiController(doc, containerEl, {
 
   function collectIds(node, outSet) {
     if (!node || typeof node !== 'object') return;
-    if (node.id) _SetAdd(outSet, node.id);
-    if (_ArrayIsArray(node.children)) {
-      for (let i = 0; i < node.children.length; i += 1) collectIds(node.children[i], outSet);
+    const nodeId = getOwn(node, 'id');
+    if (nodeId) _SetAdd(outSet, nodeId);
+    const nodeChildren = getOwn(node, 'children');
+    if (_ArrayIsArray(nodeChildren)) {
+      for (let i = 0; i < nodeChildren.length; i += 1) {
+        if (_ObjectHasOwn(nodeChildren, i)) collectIds(nodeChildren[i], outSet);
+      }
     }
   }
 
@@ -1459,9 +1617,15 @@ function createSchemaUiController(doc, containerEl, {
   currentRootRef = _WeakMapGet(refsByNode, currentTree) || null;
   containerEl.appendChild(rootEl);
 
-  let lastUpdateSignature = safeSignature({ tree: currentTree, state: currentState });
+  lastUpdateSignature = safeSignature({ tree: currentTree, state: currentState });
 
   function update(nextTree, nextState) {
+    if (nextTree) {
+      const check = validateUiTree(nextTree);
+      if (!check.ok) {
+        throw new _Error(`${check.reason}: ${_ArrayJoin(check.errors || [], '; ')}`);
+      }
+    }
     const resolvedState = nextState && typeof nextState === 'object' ? { ...nextState } : currentState;
     const resolvedTree = nextTree || currentTree;
     const nextSignature = safeSignature({ tree: resolvedTree, state: resolvedState });
@@ -1472,10 +1636,6 @@ function createSchemaUiController(doc, containerEl, {
       currentState = resolvedState;
     }
     if (nextTree) {
-      const check = validateUiTree(nextTree);
-      if (!check.ok) {
-        throw new _Error(`${check.reason}: ${_ArrayJoin(check.errors || [], '; ')}`);
-      }
       const nextSeenIds = new _Set();
       const nextRootEl = reconcileNode(nextTree, nextSeenIds, true);
       if (nextRootEl !== containerEl.firstChild) {
@@ -1584,7 +1744,9 @@ function createHeaderLocaleSwitch(doc, themeAndI18n) {
       if (typeof unsub === 'function') {
         try {
           unsub();
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('ui-schema-renderer:localeSwitchDispose', err);
+        }
         unsub = null;
       }
     },
@@ -1599,16 +1761,15 @@ function createHeaderLocaleSwitch(doc, themeAndI18n) {
  * @param {{ title?: unknown, displayName?: unknown, tokenCss?: unknown, closable?: boolean, closeLabel?: string, onClose?: unknown, showLocaleSwitch?: boolean, themeAndI18n?: unknown | null }} options
  * @returns {Record<string, unknown>}
  */
-function buildOverlayChrome(doc, shadowRoot, {
-  title,
-  displayName,
-  tokenCss,
-  closable = true,
-  closeLabel = null,
-  onClose,
-  showLocaleSwitch = false,
-  themeAndI18n = null,
-}) {
+function buildOverlayChrome(doc, shadowRoot, options) {
+  const title = getOwn(options, 'title');
+  const displayName = getOwn(options, 'displayName');
+  const tokenCss = getOwn(options, 'tokenCss');
+  const closable = getOwn(options, 'closable') !== false;
+  const closeLabel = getOwn(options, 'closeLabel') || null;
+  const onClose = getOwn(options, 'onClose');
+  const showLocaleSwitch = getOwn(options, 'showLocaleSwitch') === true;
+  const themeAndI18n = getOwn(options, 'themeAndI18n') || null;
   const styleEl = doc.createElement('style');
   const updateTokenCss = (nextTokenCss) => {
     styleEl.textContent = `${nextTokenCss || ''}\n${SCHEMA_UI_CSS}`;
@@ -1622,11 +1783,14 @@ function buildOverlayChrome(doc, shadowRoot, {
       const th = themeAndI18n.createThemeHandle();
       if (th && typeof th.onDidChange === 'function') {
         unsubTheme = th.onDidChange((snap) => {
-          const nextMode = snap && snap.mode ? snap.mode : themeAndI18n.getSnapshot().mode;
+          const snapMode = getOwn(snap, 'mode');
+          const nextMode = snapMode || themeAndI18n.getSnapshot().mode;
           updateTokenCss(themeAndI18n.buildTokenCss(nextMode));
         });
       }
-    } catch (_e) {}
+    } catch (err) {
+      reportSafeWarn('ui-schema-renderer:chromeThemeSubscribe', err);
+    }
   }
 
   const shell = doc.createElement('div');
@@ -1677,7 +1841,9 @@ function buildOverlayChrome(doc, shadowRoot, {
         unsubCloseLocale = themeAndI18n.onLocaleDidChange(() => {
           syncCloseLabel();
         });
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('ui-schema-renderer:closeLocaleSubscribe', err);
+      }
     }
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', (ev) => {
@@ -1718,13 +1884,17 @@ function buildOverlayChrome(doc, shadowRoot, {
     if (typeof unsubTheme === 'function') {
       try {
         unsubTheme();
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('ui-schema-renderer:disposeChromeTheme', err);
+      }
       unsubTheme = null;
     }
     if (typeof unsubCloseLocale === 'function') {
       try {
         unsubCloseLocale();
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('ui-schema-renderer:disposeChromeLocale', err);
+      }
       unsubCloseLocale = null;
     }
     if (localeSwitch && typeof localeSwitch.dispose === 'function') {

@@ -25,6 +25,7 @@ const { PORTAL_ARBITER_MODES, DIAGNOSTIC_LOG_LEVELS } = require('../../core/doma
 function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => {} } = {}) {
   const channel = portalBridge && typeof portalBridge.channel === 'string' ? portalBridge.channel.trim() : '';
   const stateByWcId = new Map();
+  const lifecycleCleanupsByWcId = new Map();
 
   let mode = channel ? PORTAL_ARBITER_MODES.ARMED : PORTAL_ARBITER_MODES.DISABLED;
   let capturedNativeHandler = null;
@@ -155,20 +156,48 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
     return { ok: true, mode, effective };
   }
 
+  function detachWebContentsLifecycle(wcId) {
+    const cleanup = lifecycleCleanupsByWcId.get(wcId);
+    if (cleanup) {
+      lifecycleCleanupsByWcId.delete(wcId);
+      cleanup();
+    }
+  }
+
   function attachWebContentsLifecycle(contents) {
     if (!contents || typeof contents.on !== 'function') return;
     const wcId = contents.id;
+    if (typeof wcId === 'number' && lifecycleCleanupsByWcId.has(wcId)) {
+      return;
+    }
     // R-1: Revoke on committed main-frame navigation (NOT pre-commit did-start-navigation)
-    contents.on('did-navigate', () => {
+    const onNavigate = () => {
       revokeAllPluginClaims(contents, { resetNative: true });
-    });
-    contents.on('render-process-gone', () => {
+    };
+    const onGone = () => {
       revokeAllPluginClaims(contents, { resetNative: true });
-    });
-    contents.once('destroyed', () => {
+    };
+    const onDestroyed = () => {
+      detachWebContentsLifecycle(wcId);
       revokeAllPluginClaims(wcId, { resetNative: true });
       stateByWcId.delete(wcId);
-    });
+    };
+    contents.on('did-navigate', onNavigate);
+    contents.on('render-process-gone', onGone);
+    if (typeof contents.once === 'function') {
+      contents.once('destroyed', onDestroyed);
+    } else {
+      contents.on('destroyed', onDestroyed);
+    }
+    if (typeof wcId === 'number') {
+      lifecycleCleanupsByWcId.set(wcId, () => {
+        if (typeof contents.removeListener === 'function') {
+          contents.removeListener('did-navigate', onNavigate);
+          contents.removeListener('render-process-gone', onGone);
+          contents.removeListener('destroyed', onDestroyed);
+        }
+      });
+    }
   }
 
   function getStatus() {
@@ -181,6 +210,9 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
   }
 
   function dispose() {
+    for (const wcId of Array.from(lifecycleCleanupsByWcId.keys())) {
+      detachWebContentsLifecycle(wcId);
+    }
     for (const wcId of Array.from(stateByWcId.keys())) {
       revokeAllPluginClaims(wcId);
     }

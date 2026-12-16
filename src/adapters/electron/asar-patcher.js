@@ -31,6 +31,7 @@ const {
   statNlinkExceedsOne,
   hasUnsafeAncestorDirectory,
   readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
   unlinkTempNoFollowSafe,
 } = require('../fs-safety');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
@@ -133,7 +134,7 @@ function readBackupIndex(backupsDir) {
   try {
     const readRes = readFileBoundedNoFollowSync(idxPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
     if (!readRes.ok || typeof readRes.text !== 'string') throw new Error(`ERR_BACKUP_INDEX_${readRes.kind || BOUNDED_READ_FAILURE_KINDS.READ_FAILED}`);
-    const parsed = JSON.parse(readRes.text);
+    const parsed = parseSafeJson(readRes.text);
     return {
       schemaVersion: 1,
       activeOrigSha256: parsed.activeOrigSha256 || null,
@@ -227,7 +228,7 @@ function inspectBackupEntryForPrune(backupsDir, name, protectedShas, activeBacku
       if (!metaRead.ok || typeof metaRead.text !== 'string') {
         metaUnreadable = true;
       } else {
-        const meta = JSON.parse(metaRead.text);
+        const meta = parseSafeJson(metaRead.text);
         if (meta && typeof meta.sha256 === 'string' && meta.sha256) {
           sha = meta.sha256;
         } else {
@@ -295,14 +296,7 @@ function computeIntegrity(buf) {
   };
 }
 
-/**
- * Reads asar archive.
- *
- * @param {string} asarPath
- * @returns {Record<string, unknown>}
- */
-function readAsarArchive(asarPath) {
-  const readRes = readFileBoundedNoFollowSync(asarPath, { maxBytes: MAX_ASAR_ARCHIVE_BYTES });
+function parseAsarArchiveFromReadResult(readRes) {
   if (!readRes.ok || !readRes.buffer) {
     const kind = readRes.kind || ASAR_STATUSES.FAILED;
     const err = new Error(`ERR_ASAR_READ_${kind}`);
@@ -336,12 +330,34 @@ function readAsarArchive(asarPath) {
   const pkgBuf = fileMap.get('package.json');
   if (pkgBuf) {
     try {
-      const pkg = JSON.parse(pkgBuf.toString('utf8'));
+      const pkg = parseSafeJson(pkgBuf.toString('utf8'));
       if (pkg && typeof pkg.version === 'string') appVersion = sanitizeVersionForFilename(pkg.version);
     } catch (_err) {}
   }
 
   return { buf, u0, u4, u8, header, dataStart, fileMap, integrityMap, appVersion };
+}
+
+/**
+ * Reads asar archive.
+ *
+ * @param {string} asarPath
+ * @returns {Record<string, unknown>}
+ */
+function readAsarArchive(asarPath) {
+  const readRes = readFileBoundedNoFollowSync(asarPath, { maxBytes: MAX_ASAR_ARCHIVE_BYTES });
+  return parseAsarArchiveFromReadResult(readRes);
+}
+
+/**
+ * Asynchronously reads an ASAR archive using non-blocking `fs.promises` I/O.
+ *
+ * @param {string} asarPath
+ * @returns {Promise<Record<string, unknown>>}
+ */
+async function readAsarArchiveAsync(asarPath) {
+  const readRes = await readFileBoundedNoFollowAsync(asarPath, { maxBytes: MAX_ASAR_ARCHIVE_BYTES });
+  return parseAsarArchiveFromReadResult(readRes);
 }
 
 /**
@@ -613,7 +629,7 @@ function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile) 
     if (!metaRead.ok || typeof metaRead.text !== 'string') {
       return { ok: false, status: ASAR_STATUSES.ERR_ORIG_META_CORRUPTED };
     }
-    const meta = JSON.parse(metaRead.text);
+    const meta = parseSafeJson(metaRead.text);
     const expectedBytes = typeof meta.bytes === 'number' ? meta.bytes : meta.size;
     if (!meta || meta.sha256 !== actualHash || expectedBytes !== archive.buf.length) {
       return { ok: false, status: ASAR_STATUSES.ERR_ORIG_META_MISMATCH };
@@ -683,7 +699,7 @@ function findCandidateBackup(paths, safeVer, currentSha256, { preferPatchedMatch
     try {
       const metaRead = readFileBoundedNoFollowSync(c.metaPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
       if (!metaRead.ok || typeof metaRead.text !== 'string') continue;
-      const m = JSON.parse(metaRead.text);
+      const m = parseSafeJson(metaRead.text);
       if (preferPatchedMatch && m.patchedSha256 && m.patchedSha256 === currentSha256) return c;
       if (!preferPatchedMatch && m.sha256 && m.sha256 === currentSha256) return c;
     } catch (_e) {}
@@ -1234,6 +1250,7 @@ module.exports = {
   releaseExclusiveLock,
   writeAtomicSync,
   readAsarArchive,
+  readAsarArchiveAsync,
   verifyAllAsarIntegrity,
   detectArchiveMarkers,
   isPureUnpatchedArchive,

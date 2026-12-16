@@ -24,7 +24,8 @@ const {
   snapshotPluginBundleInMemory,
   snapshotRendererBundleInMemory,
 } = require('../../runtime/main/trust-verifier');
-const { isStrictDiagnosticCode } = require('../../core/diagnostic-normalizer');
+const { normalizeSafeReasonCode } = require('../../core/diagnostic-normalizer');
+const { validateMainHookScriptRelPath } = require('../../runtime/shared/renderer-bundle-snapshot');
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
@@ -35,6 +36,12 @@ const {
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
 
 const MAX_MANIFEST_BYTES = 512 * 1024;
+const ENTRY_PROBE_CODES = Object.freeze({
+  UNSAFE: 'UNSAFE',
+  MISSING: 'MISSING',
+  NOT_DIR: 'NOT_DIR',
+  NOT_FILE: 'NOT_FILE',
+});
 
 function resolveSafeNoFollowEntry(targetPath, expectedKind) {
   if (
@@ -43,24 +50,24 @@ function resolveSafeNoFollowEntry(targetPath, expectedKind) {
     isUnsafePlatformPath(targetPath) ||
     hasUnsafeAncestorDirectory(targetPath)
   ) {
-    return { ok: false, code: 'UNSAFE' };
+    return { ok: false, code: ENTRY_PROBE_CODES.UNSAFE };
   }
   let stat;
   try {
     stat = lstatSafeNoFollow(targetPath, fs, { bigint: true });
   } catch (_err) {
-    return { ok: false, code: 'UNSAFE' };
+    return { ok: false, code: ENTRY_PROBE_CODES.UNSAFE };
   }
-  if (!stat) return { ok: false, code: 'MISSING' };
+  if (!stat) return { ok: false, code: ENTRY_PROBE_CODES.MISSING };
   if (stat.isSymbolicLink()) return { ok: false, code: BOUNDED_READ_FAILURE_KINDS.SYMLINK };
-  if (expectedKind === 'dir' && !stat.isDirectory()) return { ok: false, code: 'NOT_DIR' };
+  if (expectedKind === 'dir' && !stat.isDirectory()) return { ok: false, code: ENTRY_PROBE_CODES.NOT_DIR };
   if (expectedKind === 'file' && (!stat.isFile() || statNlinkExceedsOne(stat))) {
-    return { ok: false, code: stat.isFile() ? BOUNDED_READ_FAILURE_KINDS.HARDLINK : 'NOT_FILE' };
+    return { ok: false, code: stat.isFile() ? BOUNDED_READ_FAILURE_KINDS.HARDLINK : ENTRY_PROBE_CODES.NOT_FILE };
   }
   try {
     return { ok: true, stat, realPath: fs.realpathSync(targetPath) };
   } catch (_err) {
-    return { ok: false, code: 'MISSING' };
+    return { ok: false, code: ENTRY_PROBE_CODES.MISSING };
   }
 }
 
@@ -119,7 +126,8 @@ function createElectronTrustPolicyPort() {
         if (!addonsDirEntry.ok) {
           return {
             ok: false,
-            reason: addonsDirEntry.code === 'MISSING' ? 'ERR_MANIFEST_NOT_REGISTERED' : 'ERR_MANIFEST_UNSAFE_PATH',
+            reason:
+              addonsDirEntry.code === ENTRY_PROBE_CODES.MISSING ? 'ERR_MANIFEST_NOT_REGISTERED' : 'ERR_MANIFEST_UNSAFE_PATH',
             pluginId,
           };
         }
@@ -127,7 +135,8 @@ function createElectronTrustPolicyPort() {
         if (!manifestEntry.ok) {
           return {
             ok: false,
-            reason: manifestEntry.code === 'MISSING' ? 'ERR_MANIFEST_NOT_REGISTERED' : 'ERR_MANIFEST_UNSAFE_PATH',
+            reason:
+              manifestEntry.code === ENTRY_PROBE_CODES.MISSING ? 'ERR_MANIFEST_NOT_REGISTERED' : 'ERR_MANIFEST_UNSAFE_PATH',
             pluginId,
           };
         }
@@ -163,9 +172,12 @@ function createElectronTrustPolicyPort() {
       const pluginRootEntry = resolveSafeNoFollowEntry(pluginRoot, 'dir');
       if (!pluginRootEntry.ok) {
         let reason = 'ERR_PLUGIN_DIR_UNSAFE_PATH';
-        if (pluginRootEntry.code === 'MISSING') {
+        if (pluginRootEntry.code === ENTRY_PROBE_CODES.MISSING) {
           reason = 'ERR_PLUGIN_DIR_NOT_FOUND';
-        } else if (pluginRootEntry.code === BOUNDED_READ_FAILURE_KINDS.SYMLINK || pluginRootEntry.code === 'NOT_DIR') {
+        } else if (
+          pluginRootEntry.code === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+          pluginRootEntry.code === ENTRY_PROBE_CODES.NOT_DIR
+        ) {
           reason = 'ERR_PLUGIN_DIR_SYMLINK_FORBIDDEN';
         }
         return { ok: false, reason, pluginId };
@@ -175,6 +187,14 @@ function createElectronTrustPolicyPort() {
       }
 
       const entry = activeManifest.entry || {};
+      if (entry.mainHookScript !== undefined && entry.mainHookScript !== null) {
+        try {
+          validateMainHookScriptRelPath(pluginRootEntry.realPath, entry.mainHookScript);
+        } catch (mhErr) {
+          const reason = normalizeSafeReasonCode(mhErr && mhErr.message, 'ERR_BUNDLE_UNSAFE_PATH');
+          return { ok: false, reason, pluginId };
+        }
+      }
       let rendererBundleSha256 = null;
       let mainHookBundleSha256 = null;
       const rendererMode =
@@ -189,10 +209,7 @@ function createElectronTrustPolicyPort() {
           });
           rendererBundleSha256 = snap.bundleSha256;
         } catch (err) {
-          const rawMsg = err && typeof err.message === 'string' ? err.message.trim() : '';
-          const colonIdx = rawMsg.indexOf(':');
-          const cand = colonIdx > 0 ? rawMsg.slice(0, colonIdx) : rawMsg;
-          const reason = isStrictDiagnosticCode(cand) ? cand : 'ERR_BUNDLE_SNAPSHOT_FAILED';
+          const reason = normalizeSafeReasonCode(err && err.message, 'ERR_BUNDLE_SNAPSHOT_FAILED');
           return { ok: false, reason, pluginId };
         }
       }

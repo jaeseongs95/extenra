@@ -53,10 +53,12 @@ const SAFE_MODULE_KEY_RE = /^(?!\/)(?![A-Za-z]:)(?!.*(?:^|\/)\.\.?(?:\/|$))[^\0\
  *
  * @param {string} code
  * @param {string} [detail]
+ * @param {unknown} [cause]
  * @returns {Error}
  */
-function createEmitterError(code, detail) {
-  const err = new Error(detail ? `${code}:${detail}` : code);
+function createEmitterError(code, detail, cause) {
+  const message = detail ? `${code}:${detail}` : code;
+  const err = cause !== undefined ? new Error(message, { cause }) : new Error(message);
   err.code = code;
   return err;
 }
@@ -110,7 +112,7 @@ function validateModuleFunctionBodySyntax(cleanedSource, wrapperParams, filename
     });
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);
-    throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `${filename}:${msg}`);
+    throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `${filename}:${msg}`, err);
   }
 }
 

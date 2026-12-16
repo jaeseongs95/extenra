@@ -1321,7 +1321,12 @@ test('TC-024 (CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Ti
         globalThis.__TC024_ACTIVATIONS__ = (globalThis.__TC024_ACTIVATIONS__ || 0) + 1;
         globalThis.__TC024_HOOK__ = { activations: globalThis.__TC024_ACTIVATIONS__, broker };
       };
-      exports.dispose = () => new Promise((r) => setTimeout(r, 50));
+      exports.dispose = () => {
+        if (typeof globalThis.__TC024_ON_DISPOSE_START__ === 'function') {
+          globalThis.__TC024_ON_DISPOSE_START__();
+        }
+        return new Promise((r) => setTimeout(r, 50));
+      };
       `,
       'utf8'
     );
@@ -1441,8 +1446,16 @@ test('TC-024 (CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Ti
 
     // Disposed mainHook broker guard & serialized re-activation
     const oldBroker = globalThis.__TC024_HOOK__.broker;
+    let resolveDisposeStart = null;
+    const disposeStartedP = new Promise((resolve) => {
+      resolveDisposeStart = resolve;
+    });
+    globalThis.__TC024_ON_DISPOSE_START__ = () => {
+      if (resolveDisposeStart) resolveDisposeStart();
+    };
     fs.writeFileSync(configPath, JSON.stringify({ plugins: { 'slow-dispose-hook': { enabled: false } } }), 'utf8');
     const disposeP = controller.reconcileMainHooks();
+    await disposeStartedP;
     fs.writeFileSync(configPath, JSON.stringify({ plugins: {} }), 'utf8');
     const reactivateP = controller.reconcileMainHooks();
     await disposeP;
@@ -1456,6 +1469,7 @@ test('TC-024 (CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Ti
     process.removeListener('unhandledRejection', onUnhandled);
     delete globalThis.__TC024_HOOK__;
     delete globalThis.__TC024_ACTIVATIONS__;
+    delete globalThis.__TC024_ON_DISPOSE_START__;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

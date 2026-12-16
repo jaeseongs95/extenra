@@ -12,7 +12,7 @@
  * - Live `resize` + `scroll` repositioning with deterministic disposer cleanup.
  */
 
-const { PLACEMENT_ZONES, PLACEMENT_SIDES, PLACEMENT_ALIGNS } = require('../../core/domain-enums');
+const { PLACEMENT_ZONES, PLACEMENT_SIDES, PLACEMENT_ALIGNS, RESERVED_SURFACE_IDS } = require('../../core/domain-enums');
 const {
   _Set,
   _SetAdd,
@@ -32,6 +32,7 @@ const {
   _MathCeil,
   _MathAbs,
   _Number,
+  reportSafeWarn,
 } = require('./primordials');
 const _NativeResizeObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.ResizeObserver === 'function'
@@ -166,7 +167,9 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         try {
           const el = doc && typeof doc.querySelector === 'function' ? doc.querySelector(sels[i]) : null;
           if (el && typeof el.getBoundingClientRect === 'function') return el;
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('placement-engine:resolveAnchorSelector', err);
+        }
       }
     }
     return null;
@@ -174,7 +177,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
 
   function getSurfaceRect(spec, anchorEl) {
     if (surfaceGeometry && typeof surfaceGeometry.getSurfaceBounds === 'function') {
-      const surfaceArg = spec && typeof spec.surface === 'string' && spec.surface ? spec.surface : 'auto';
+      const surfaceArg = spec && typeof spec.surface === 'string' && spec.surface ? spec.surface : RESERVED_SURFACE_IDS.AUTO;
       const b = surfaceGeometry.getSurfaceBounds(anchorEl ? { surface: surfaceArg, anchorEl } : surfaceArg);
       if (b && b.viewport && b.viewport.width > 0 && b.viewport.height > 0) {
         return b;
@@ -183,7 +186,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     const vw = toFiniteNumber(win && win.innerWidth, 1280) || 1280;
     const vh = toFiniteNumber(win && win.innerHeight, 800) || 800;
     return {
-      surfaceId: 'viewport',
+      surfaceId: RESERVED_SURFACE_IDS.VIEWPORT,
       left: 0,
       top: 0,
       right: vw,
@@ -299,7 +302,9 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       if (anchorEl) {
         try {
           rect = anchorEl.getBoundingClientRect();
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('placement-engine:anchorRect', err);
+        }
       } else if (spec.anchorRect && typeof spec.anchorRect === 'object') {
         rect = spec.anchorRect;
       }
@@ -417,7 +422,9 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
               measured = { width: r.width, height: r.height };
             }
           }
-        } catch (_e) {}
+        } catch (err) {
+          reportSafeWarn('placement-engine:measureOverlay', err);
+        }
         let placement = computePlacement(spec, measured);
         applyPlacementStyles(el, placement);
         if (placement.zone === PLACEMENT_ZONES.SURFACE_CENTER && el && typeof el.getBoundingClientRect === 'function') {
@@ -430,12 +437,16 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
               placement = computePlacement(spec, { width: postRect.width, height: postRect.height });
               applyPlacementStyles(el, placement);
             }
-          } catch (_e) {}
+          } catch (err) {
+            reportSafeWarn('placement-engine:recheckCenterRect', err);
+          }
         }
         if (typeof onUpdate === 'function') {
           try {
             onUpdate(placement);
-          } catch (_e) {}
+          } catch (err) {
+            reportSafeWarn('placement-engine:onUpdate', err);
+          }
         }
         return placement;
       } finally {
@@ -471,7 +482,9 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     if (win && win.visualViewport && typeof win.visualViewport.addEventListener === 'function') {
       try {
         win.visualViewport.addEventListener('resize', scheduleSync, resizeListenerOpts);
-      } catch (_e) {}
+      } catch (err) {
+        reportSafeWarn('placement-engine:visualViewportListen', err);
+      }
     }
 
     const RO = resolveResizeObserver(win);
@@ -503,25 +516,33 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         if (rafId !== null && win && typeof win.cancelAnimationFrame === 'function') {
           try {
             win.cancelAnimationFrame(rafId);
-          } catch (_e) {}
+          } catch (err) {
+            reportSafeWarn('placement-engine:cancelAnimationFrame', err);
+          }
           rafId = null;
         }
         if (resizeObserver && typeof resizeObserver.disconnect === 'function') {
           try {
             resizeObserver.disconnect();
-          } catch (_e) {}
+          } catch (err) {
+            reportSafeWarn('placement-engine:disconnectResizeObserver', err);
+          }
           resizeObserver = null;
         }
         if (win && typeof win.removeEventListener === 'function') {
           try {
             win.removeEventListener('resize', scheduleSync, resizeListenerOpts);
             win.removeEventListener('scroll', scheduleSync, scrollListenerOpts);
-          } catch (_e) {}
+          } catch (err) {
+            reportSafeWarn('placement-engine:removeWindowListeners', err);
+          }
         }
         if (win && win.visualViewport && typeof win.visualViewport.removeEventListener === 'function') {
           try {
             win.visualViewport.removeEventListener('resize', scheduleSync, resizeListenerOpts);
-          } catch (_e) {}
+          } catch (err) {
+            reportSafeWarn('placement-engine:removeVisualViewportListener', err);
+          }
         }
       },
     });

@@ -33,6 +33,10 @@ const {
 } = require('../../runtime/main/host-admin-service');
 const { HOST_VERSION } = require('../../runtime/shared/constants');
 
+const PACKED_SETTINGS_PERSISTENCE = Object.freeze({
+  PACKED_INITIAL: 'packed-initial',
+});
+
 /**
  * Builds packed plugin meta.
  *
@@ -299,7 +303,7 @@ function collectRemoteWebAddons({
           reason: null,
           revision: 1,
           updatedAt: null,
-          persistence: 'packed-initial',
+          persistence: PACKED_SETTINGS_PERSISTENCE.PACKED_INITIAL,
         };
       }
     }

@@ -136,7 +136,9 @@ else delete process.env.NODE_OPTIONS;
 try {
   const electron = require('electron');
   const loaderPath = ${JSON.stringify(absLoader)};
-  if (electron && electron.app && fs.existsSync(loaderPath)) {
+  let loaderStat = null;
+  try { loaderStat = fs.lstatSync(loaderPath); } catch (_stErr) {}
+  if (electron && electron.app && loaderStat && !loaderStat.isSymbolicLink() && loaderStat.isFile()) {
     require(loaderPath).initMain(electron.app);
   }
 } catch (_err) {

@@ -252,14 +252,16 @@ async function runServeRemoteCommand(rawArgs) {
   }
 
   return new Promise((resolve) => {
+    let poll = null;
     const onSig = () => {
+      if (poll) clearInterval(poll);
       process.removeListener('SIGINT', onSig);
       process.removeListener('SIGTERM', onSig);
       handle.close('signal').then(resolve);
     };
     process.once('SIGINT', onSig);
     process.once('SIGTERM', onSig);
-    const poll = setInterval(() => {
+    poll = setInterval(() => {
       if (handle.isClosed()) {
         clearInterval(poll);
         process.removeListener('SIGINT', onSig);

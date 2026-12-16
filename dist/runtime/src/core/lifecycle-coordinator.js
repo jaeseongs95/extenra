@@ -10,7 +10,7 @@
  * - Isolates invalid manifests and slot/namespace/IPC conflicts without blocking healthy peers.
  */
 
-const { validateAddonManifest } = require('./manifest-validator');
+const { validateAddonManifest, validateAddonManifestAsync } = require('./manifest-validator');
 const { createSlotRegistry } = require('./slot-registry');
 const { ADDON_DISABLE_REASONS } = require('./domain-enums');
 
@@ -40,6 +40,79 @@ const { ADDON_DISABLE_REASONS } = require('./domain-enums');
  * @property {import('./slot-registry').SlotRegistrySnapshot} slots - Final slot/namespace/IPC ownership snapshot.
  */
 
+// Internal helpers shared by sync and async execution planners.
+function buildValidateOptions(opts) {
+  return {
+    pluginsRootDir: opts.pluginsRootDir ?? null,
+    checkFilesExist: opts.checkFilesExist ?? false,
+    hostProfileId: opts.hostProfileId ?? null,
+    hostSurface: opts.hostSurface ?? null,
+    compatibleHostProfiles: opts.compatibleHostProfiles ?? null,
+    supportedCapabilities: opts.supportedCapabilities ?? null,
+    hostVersion: opts.hostVersion,
+    forbiddenNetHosts: opts.forbiddenNetHosts ?? null,
+    fsPort: opts.fsPort ?? null,
+  };
+}
+
+function recordManifestCheckResult(source, raw, check, validItems, rejected) {
+  if (!check.ok) {
+    rejected.push({
+      source,
+      pluginId: raw && typeof raw.pluginId === 'string' ? raw.pluginId : null,
+      reason: check.reason,
+      errors: check.errors || [],
+    });
+    return;
+  }
+  validItems.push({ source, ...check });
+}
+
+function sortValidManifestItems(validItems) {
+  validItems.sort((a, b) => {
+    if (a.loadOrder !== b.loadOrder) return a.loadOrder - b.loadOrder;
+    if (a.pluginId < b.pluginId) return -1;
+    if (a.pluginId > b.pluginId) return 1;
+    return a.source < b.source ? -1 : Number(a.source > b.source);
+  });
+}
+
+function recordDuplicateOrSlotCheck(item, enabled, slotRegistry, active, disabled, rejected) {
+  if (!enabled) {
+    disabled.push({ source: item.source, pluginId: item.pluginId, reason: ADDON_DISABLE_REASONS.SKIPPED_DISABLED });
+    return;
+  }
+  const slotCheck = slotRegistry.registerManifestSlots(item.manifest);
+  if (!slotCheck.ok) {
+    rejected.push({
+      source: item.source,
+      pluginId: item.pluginId,
+      reason: slotCheck.reason,
+      conflicts: slotCheck.conflicts,
+    });
+    return;
+  }
+  active.push(item);
+}
+
+function rejectDuplicatePlugin(item, rejected) {
+  rejected.push({
+    source: item.source,
+    pluginId: item.pluginId,
+    reason: 'ERR_DUPLICATE_PLUGIN_ID',
+    errors: [`Duplicate manifest for pluginId "${item.pluginId}"`],
+  });
+}
+
+function rejectEnableCheckError(item, err, rejected) {
+  rejected.push({
+    source: item.source,
+    pluginId: item.pluginId,
+    reason: 'ERR_LIFECYCLE_ENABLE_CHECK_FAILED',
+    errors: [err && err.message ? err.message : String(err)],
+  });
+}
+
 /**
  * Validates, normalizes, orders, filters, and resolves conflicts across raw addon manifest entries.
  *
@@ -47,56 +120,19 @@ const { ADDON_DISABLE_REASONS } = require('./domain-enums');
  * @param {AddonExecutionPlanOptions} [options]
  * @returns {AddonExecutionPlan}
  */
-function planAddonExecution(
-  rawManifestEntries,
-  {
-    pluginsRootDir = null,
-    checkFilesExist = false,
-    hostProfileId = null,
-    hostSurface = null,
-    compatibleHostProfiles = null,
-    supportedCapabilities = null,
-    hostVersion = undefined,
-    forbiddenNetHosts = null,
-    fsPort = null,
-    isEnabled = () => true,
-  } = {}
-) {
+function planAddonExecution(rawManifestEntries, options = {}) {
+  const isEnabled = typeof options.isEnabled === 'function' ? options.isEnabled : () => true;
+  const validateOpts = buildValidateOptions(options);
   const validItems = [];
   const rejected = [];
 
   for (const item of rawManifestEntries || []) {
     const source = item && item.source ? item.source : 'unknown';
     const raw = item && item.manifest !== undefined ? item.manifest : item;
-    const check = validateAddonManifest(raw, {
-      pluginsRootDir,
-      checkFilesExist,
-      hostProfileId,
-      hostSurface,
-      compatibleHostProfiles,
-      supportedCapabilities,
-      hostVersion,
-      forbiddenNetHosts,
-      fsPort,
-    });
-    if (!check.ok) {
-      rejected.push({
-        source,
-        pluginId: raw && typeof raw.pluginId === 'string' ? raw.pluginId : null,
-        reason: check.reason,
-        errors: check.errors || [],
-      });
-      continue;
-    }
-    validItems.push({ source, ...check });
+    recordManifestCheckResult(source, raw, validateAddonManifest(raw, validateOpts), validItems, rejected);
   }
 
-  validItems.sort((a, b) => {
-    if (a.loadOrder !== b.loadOrder) return a.loadOrder - b.loadOrder;
-    if (a.pluginId < b.pluginId) return -1;
-    if (a.pluginId > b.pluginId) return 1;
-    return a.source < b.source ? -1 : Number(a.source > b.source);
-  });
+  sortValidManifestItems(validItems);
 
   const slotRegistry = createSlotRegistry();
   const seenPluginIds = new Set();
@@ -105,12 +141,7 @@ function planAddonExecution(
 
   for (const item of validItems) {
     if (seenPluginIds.has(item.pluginId)) {
-      rejected.push({
-        source: item.source,
-        pluginId: item.pluginId,
-        reason: 'ERR_DUPLICATE_PLUGIN_ID',
-        errors: [`Duplicate manifest for pluginId "${item.pluginId}"`],
-      });
+      rejectDuplicatePlugin(item, rejected);
       continue;
     }
     seenPluginIds.add(item.pluginId);
@@ -118,45 +149,62 @@ function planAddonExecution(
     try {
       enabled = Boolean(isEnabled(item.pluginId));
     } catch (err) {
-      rejected.push({
-        source: item.source,
-        pluginId: item.pluginId,
-        reason: 'ERR_LIFECYCLE_ENABLE_CHECK_FAILED',
-        errors: [err && err.message ? err.message : String(err)],
-      });
+      rejectEnableCheckError(item, err, rejected);
       continue;
     }
-    if (!enabled) {
-      disabled.push({
-        source: item.source,
-        pluginId: item.pluginId,
-        reason: ADDON_DISABLE_REASONS.SKIPPED_DISABLED,
-      });
-      continue;
-    }
-
-    const slotCheck = slotRegistry.registerManifestSlots(item.manifest);
-    if (!slotCheck.ok) {
-      rejected.push({
-        source: item.source,
-        pluginId: item.pluginId,
-        reason: slotCheck.reason,
-        conflicts: slotCheck.conflicts,
-      });
-      continue;
-    }
-
-    active.push(item);
+    recordDuplicateOrSlotCheck(item, enabled, slotRegistry, active, disabled, rejected);
   }
 
-  return {
-    active,
-    disabled,
-    rejected,
-    slots: slotRegistry.snapshot(),
-  };
+  return { active, disabled, rejected, slots: slotRegistry.snapshot() };
+}
+
+/**
+ * Asynchronously validates, normalizes, orders, filters, and resolves conflicts across raw addon
+ * manifest entries using non-blocking `FileSystemPort` async methods and optional async `isEnabled`.
+ *
+ * @param {Array<{ source?: string, manifest?: Record<string, unknown> } | Record<string, unknown>>} rawManifestEntries
+ * @param {AddonExecutionPlanOptions} [options]
+ * @returns {Promise<AddonExecutionPlan>}
+ */
+async function planAddonExecutionAsync(rawManifestEntries, options = {}) {
+  const isEnabled = typeof options.isEnabled === 'function' ? options.isEnabled : () => true;
+  const validateOpts = buildValidateOptions(options);
+  const validItems = [];
+  const rejected = [];
+
+  for (const item of rawManifestEntries || []) {
+    const source = item && item.source ? item.source : 'unknown';
+    const raw = item && item.manifest !== undefined ? item.manifest : item;
+    recordManifestCheckResult(source, raw, await validateAddonManifestAsync(raw, validateOpts), validItems, rejected);
+  }
+
+  sortValidManifestItems(validItems);
+
+  const slotRegistry = createSlotRegistry();
+  const seenPluginIds = new Set();
+  const active = [];
+  const disabled = [];
+
+  for (const item of validItems) {
+    if (seenPluginIds.has(item.pluginId)) {
+      rejectDuplicatePlugin(item, rejected);
+      continue;
+    }
+    seenPluginIds.add(item.pluginId);
+    let enabled = false;
+    try {
+      enabled = Boolean(await isEnabled(item.pluginId));
+    } catch (err) {
+      rejectEnableCheckError(item, err, rejected);
+      continue;
+    }
+    recordDuplicateOrSlotCheck(item, enabled, slotRegistry, active, disabled, rejected);
+  }
+
+  return { active, disabled, rejected, slots: slotRegistry.snapshot() };
 }
 
 module.exports = {
   planAddonExecution,
+  planAddonExecutionAsync,
 };

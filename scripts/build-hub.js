@@ -16,7 +16,6 @@
  */
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { SHADOW_MODES, BUILD_MODES } = require('../src/core/domain-enums');
@@ -455,20 +454,11 @@ function main() {
     process.stdout.write(JSON.stringify({ ok: true, mode: BUILD_MODES.CHECK, fileCount: Object.keys(files).length }) + '\n');
     return;
   }
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hub-'));
-  try {
-    buildHubToDir(tmpDir);
-    buildHubToDir(DEFAULT_HUB_DIR);
-    process.stdout.write(JSON.stringify({ ok: true, mode: BUILD_MODES.BUILD, fileCount: Object.keys(files).length }) + '\n');
-  } finally {
-    try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch (rmErr) {
-      if (rmErr && rmErr.code !== 'ENOENT') {
-        process.stderr.write(`[build-hub] cleanup rmSync warning: ${rmErr.message || String(rmErr)}\n`);
-      }
-    }
+  fs.mkdirSync(DEFAULT_HUB_DIR, { recursive: true });
+  for (const [rel, content] of Object.entries(files)) {
+    fs.writeFileSync(path.join(DEFAULT_HUB_DIR, rel), content, 'utf8');
   }
+  process.stdout.write(JSON.stringify({ ok: true, mode: BUILD_MODES.BUILD, fileCount: Object.keys(files).length }) + '\n');
 }
 
 if (require.main === module) {

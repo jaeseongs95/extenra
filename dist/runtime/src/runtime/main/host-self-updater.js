@@ -21,7 +21,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSemver, compareSemver } = require('../../core/manifest-validator');
-const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
+const { normalizeSafeReasonCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { ASSET_VERIFICATION_TIERS, BOUNDED_READ_FAILURE_KINDS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 const { HOST_VERSION } = require('../shared/constants');
 const { parseSafeJson } = require('../shared/safe-json');
@@ -109,7 +109,7 @@ function summarizeReleaseAssets(assets) {
 
 function toClosedUpdateReason(err, fallbackCode) {
   const msg = err && typeof err.message === 'string' ? err.message.trim() : '';
-  return isStrictDiagnosticCode(msg) ? msg : fallbackCode;
+  return normalizeSafeReasonCode(msg, fallbackCode);
 }
 
 async function loadActiveTrustedPolicyAsync(trustedSourcesPath, trustedSourcesPolicy) {
@@ -454,7 +454,7 @@ async function copyTreeNoSymlinkAsync(srcDir, dstDir, fsPromises = fs.promises) 
         await fsPromises.writeFile(tmpPath, readRes.buffer, { mode: 0o600, flag: 'wx' });
         await fsPromises.rename(tmpPath, d);
       } finally {
-        await unlinkTempNoFollowSafeAsync(tmpPath);
+        await unlinkTempNoFollowSafeAsync(tmpPath, fsPromises === fs.promises ? fs : { promises: fsPromises });
       }
     }
   }
@@ -581,13 +581,16 @@ async function inspectSelfUpdateExistingTargetsAsync(effectiveLoaderPath, effect
     ) {
       return { ok: false, reason: 'ERR_SYMLINK_NOT_ALLOWED' };
     }
-    const preBaseStat = await lstatSafeNoFollowAsync(effectiveRuntimeBase, fsPromises);
+    const preBaseStat = await lstatSafeNoFollowAsync(effectiveRuntimeBase, fsPromises, { bigint: true });
     if (preBaseStat && (preBaseStat.isSymbolicLink() || !preBaseStat.isDirectory())) {
       return { ok: false, reason: 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK' };
     }
-    const loaderStat = await lstatSafeNoFollowAsync(effectiveLoaderPath, fsPromises);
+    const loaderStat = await lstatSafeNoFollowAsync(effectiveLoaderPath, fsPromises, { bigint: true });
     if (!loaderStat || loaderStat.isSymbolicLink() || !loaderStat.isFile()) {
       return { ok: false, reason: 'ERR_HOST_NOT_INSTALLED' };
+    }
+    if (statNlinkExceedsOne(loaderStat)) {
+      return { ok: false, reason: 'ERR_LOADER_SCRIPT_UNREADABLE' };
     }
     return { ok: true };
   } catch (_preErr) {
@@ -814,6 +817,7 @@ async function patchAndSwapLoaderShim(effectiveLoaderPath, targetVersion, buildS
     fsPromises,
   });
   if (!loaderRead.ok || typeof loaderRead.text !== 'string') {
+    await rollbackStagedRuntimeSwap(txState, fsPromises);
     const reason = loaderRead.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ? 'ERR_SYMLINK_NOT_ALLOWED' : 'ERR_LOADER_SCRIPT_UNREADABLE';
     return { ok: false, reason };
   }
@@ -828,16 +832,19 @@ async function patchAndSwapLoaderShim(effectiveLoaderPath, targetVersion, buildS
   }
   const backupLoaderPath = path.join(path.dirname(effectiveLoaderPath), 'addon-host-loader.prev.js');
   await writeAtomicUtf8FileSafeAsync(backupLoaderPath, txState.prevLoaderContent, {
+    fsPromises,
     tmpPrefix: 'self-upd-loader',
     errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
     throwOnError: true,
   });
   await writeAtomicUtf8FileSafeAsync(effectiveLoaderPath, patchRes.source, {
+    fsPromises,
     tmpPrefix: 'self-upd-loader',
     errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
     throwOnError: true,
   });
   txState.loaderSwapped = true;
+  txState.committed = true;
   if (txState.runtimeBackupDir) {
     try { await removePathWithRetries(txState.runtimeBackupDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 }); } catch (_bakRmErr) {}
     txState.runtimeBackupDir = null;
@@ -881,11 +888,15 @@ async function executeSelfUpdateSwap({ relInfo, effectiveLoaderPath, effectiveRu
   );
   if (!loaderRes.ok) return loaderRes;
 
-  recordDiag(
-    DIAGNOSTIC_LOG_LEVELS.INFO,
-    'HOST_SELF_UPDATED',
-    `${currentHostVersion || 'unknown'} -> ${relInfo.targetVersion} (buildSha8=${extracted.treeCheck.buildSha8}, ${relInfo.verifiedTier})`
-  );
+  try {
+    recordDiag(
+      DIAGNOSTIC_LOG_LEVELS.INFO,
+      'HOST_SELF_UPDATED',
+      `${currentHostVersion || 'unknown'} -> ${relInfo.targetVersion} (buildSha8=${extracted.treeCheck.buildSha8}, ${relInfo.verifiedTier})`
+    );
+  } catch (_diagErr) {
+    // Post-commit diagnostic logging must not roll back or fail a committed swap.
+  }
   return {
     ok: true,
     applied: true,
@@ -969,6 +980,7 @@ async function applyHostUpdate({
     replacedExistingRuntime: false,
     prevLoaderContent: null,
     loaderSwapped: false,
+    committed: false,
   };
   try {
     return await executeSelfUpdateSwap({
@@ -982,18 +994,21 @@ async function applyHostUpdate({
       recordDiag,
     });
   } catch (err) {
-    if (txState.loaderSwapped && txState.prevLoaderContent !== null) {
-      try {
-        await writeAtomicUtf8FileSafeAsync(effectiveLoaderPath, txState.prevLoaderContent, {
-          tmpPrefix: 'self-upd-rollback',
-          errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
-          throwOnError: true,
-        });
-      } catch (_rbErr) {
-        // Best-effort loader rollback after failed swap.
+    if (!txState.committed) {
+      if (txState.loaderSwapped && txState.prevLoaderContent !== null) {
+        try {
+          await writeAtomicUtf8FileSafeAsync(effectiveLoaderPath, txState.prevLoaderContent, {
+            fsPromises,
+            tmpPrefix: 'self-upd-rollback',
+            errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
+            throwOnError: true,
+          });
+        } catch (_rbErr) {
+          // Best-effort loader rollback after failed swap.
+        }
       }
+      await rollbackStagedRuntimeSwap(txState, fsPromises);
     }
-    await rollbackStagedRuntimeSwap(txState, fsPromises);
     const reason = toClosedUpdateReason(err, 'ERR_HOST_SELF_UPDATE_FAILED');
     return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
   } finally {
