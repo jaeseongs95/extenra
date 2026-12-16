@@ -24,6 +24,17 @@ const { createRemoteBridgeServer } = require('../../src/runtime/main/remote-brid
 const { createPluginStorageStore } = require('../../src/runtime/main/plugin-storage-store');
 const { createSecretsVault } = require('../../src/runtime/main/secrets-vault');
 const { createUpdateManager } = require('../../src/runtime/main/update-manager');
+const { createSettingsBridge } = require('../../src/runtime/main/settings-bridge');
+const { createElectronAddonStorePort } = require('../../src/adapters/electron/electron-addon-store-port');
+const { verifyOrigBackupStrict } = require('../../src/adapters/electron/asar-patcher');
+const {
+  readFileBoundedNoFollowSync,
+  readFileBoundedNoFollowAsync,
+  writeAtomicUtf8FileSafe,
+  writeAtomicUtf8FileSafeAsync,
+  unlinkTempNoFollowSafe,
+} = require('../../src/adapters/fs-safety');
+const { EventEmitter } = require('node:events');
 const {
   snapshotRendererBundleInMemory,
   snapshotRendererBundleInMemoryAsync,
@@ -703,6 +714,7 @@ test('host-admin-service: getPluginNetApprovalsAsync and setPluginNetApprovals s
     });
     assert.deepEqual(bigAsync, { ok: false, reason: 'ERR_HOST_PREFS_TOO_LARGE', approvals: null });
     assert.equal(fs.readFileSync(bigPath, 'utf8'), bigContent);
+    assert.ok(diags.some((d) => d && d.event === 'HOST_PREFS_WRITE_ERR'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1760,7 +1772,8 @@ test('update-manager: plugin-sources unsafe path and lock error mappings fail cl
     // 1. Unsafe platform pluginSourcesPath
     const unsafeMgr = createUpdateManager({
       pluginSourcesPath: '\\\\server\\share\\plugin-sources.json',
-      statePath: path.join(tmpDir, 'update-state.json'),
+      updateStatePath: path.join(tmpDir, 'update-state.json'),
+      disableScheduler: true,
     });
     const unsafeSync = unsafeMgr.recordPluginSource('com.example.upd', validSrc);
     assert.equal(unsafeSync.ok, false);
@@ -1781,6 +1794,7 @@ test('update-manager: plugin-sources unsafe path and lock error mappings fail cl
       updateStatePath: statePath,
       fetchJson: async () => ({ ok: false, status: 404 }),
       recordDiag: (level, event, detail) => diags.push({ level, event, detail }),
+      disableScheduler: true,
     });
 
     const held = acquireExclusiveLockDetailed(lockPath, { ownerMeta: { pid: process.pid, host: 'test' } });
@@ -1811,7 +1825,8 @@ test('update-manager: plugin-sources unsafe path and lock error mappings fail cl
     fs.writeFileSync(fileAsDir, 'x', 'utf8');
     const fsErrMgr = createUpdateManager({
       pluginSourcesPath: path.join(fileAsDir, 'plugin-sources.json'),
-      statePath,
+      updateStatePath: statePath,
+      disableScheduler: true,
     });
     const fsErrRes = fsErrMgr.recordPluginSource('com.example.upd', validSrc);
     assert.equal(fsErrRes.ok, false);
@@ -1885,6 +1900,535 @@ test('renderer-bundle-snapshot: rejects real hardlinked mainHookScript, escaping
     assert.equal(Boolean(svAsyncOk && svAsyncOk.anomaly), false);
     assert.equal(computeBundleStatVector(path.join(tmpDir, 'missing'), spec), null);
     assert.equal(await computeBundleStatVectorAsync(path.join(tmpDir, 'missing'), spec), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('config-bridge: backup write failures unlink partial .bak files so restoreBackupForPlugin remains healthy across sync and async', async () => {
+  const tmpDir = makeTempDir('extenra-cfg-bak-cleanup-');
+  try {
+    const scopeFile = path.join(tmpDir, 'mcp.json');
+    const backupDir = path.join(tmpDir, 'backups');
+    fs.writeFileSync(scopeFile, '{"v":1}\n', 'utf8');
+
+    const binding = { scopes: [{ scopeId: 'mcp', access: ACCESS_MODES.READ_WRITE, maxBytes: 4096 }] };
+    const scopes = {
+      mcp: {
+        kind: CONFIG_SCOPE_KINDS.FILE,
+        access: ACCESS_MODES.READ_WRITE,
+        path: scopeFile,
+        backupDir,
+        maxBackups: 5,
+        maxBytes: 4096,
+      },
+    };
+
+    // 1. Seed one valid backup ({"v":1}) while updating scope to {"v":2}
+    const baseBridge = createConfigBridge({ configScopes: scopes });
+    const seedRes = await baseBridge.writeScopeForPluginAsync('p1', binding, 'mcp', '{"v":2}\n');
+    assert.equal(seedRes.ok, true);
+    const seedList = await baseBridge.listBackupsForPluginAsync('p1', binding, 'mcp');
+    assert.equal(seedList.ok, true);
+    assert.equal(seedList.backups.length, 1);
+    assert.ok(seedList.backups[0].sizeBytes > 0);
+    const originalBackupName = seedList.backups[0].fileName;
+
+    // 2. Async backup write ENOSPC after 'wx' creation must unlink the 0-byte .bak file
+    const asyncFailFs = createRealFsWrapper({
+      promises: {
+        async open(p, flags, mode) {
+          const fh = await fs.promises.open(p, flags, mode);
+          if (String(p).endsWith('.bak')) {
+            return {
+              writeFile: async () => {
+                throw makeFsError('ENOSPC', 'disk full');
+              },
+              sync: async () => {},
+              close: () => fh.close(),
+            };
+          }
+          return fh;
+        },
+      },
+    });
+    const asyncFailBridge = createConfigBridge({ configScopes: scopes, fsImpl: asyncFailFs });
+    const asyncFailRes = await asyncFailBridge.writeScopeForPluginAsync('p1', binding, 'mcp', '{"v":3}\n');
+    assert.equal(asyncFailRes.ok, false);
+    assert.equal(asyncFailRes.reason, 'ERR_CONFIG_BACKUP_FAILED');
+
+    // 3. Sync backup write ENOSPC after 'wx' creation must also unlink the 0-byte .bak file
+    let openedBakFd = null;
+    const syncFailFs = createRealFsWrapper({
+      sync: {
+        openSync(p, flags, mode) {
+          const fd = fs.openSync(p, flags, mode);
+          if (String(p).endsWith('.bak')) openedBakFd = fd;
+          return fd;
+        },
+        writeSync(fd, buf, offset, length, position) {
+          if (openedBakFd !== null && fd === openedBakFd) {
+            throw makeFsError('ENOSPC', 'disk full');
+          }
+          return fs.writeSync(fd, buf, offset, length, position);
+        },
+        closeSync(fd) {
+          if (fd === openedBakFd) openedBakFd = null;
+          return fs.closeSync(fd);
+        },
+      },
+    });
+    const syncFailBridge = createConfigBridge({ configScopes: scopes, fsImpl: syncFailFs });
+    const syncFailRes = syncFailBridge.writeScopeForPlugin('p1', binding, 'mcp', '{"v":4}\n');
+    assert.equal(syncFailRes.ok, false);
+    assert.equal(syncFailRes.reason, 'ERR_CONFIG_BACKUP_FAILED');
+
+    // 4. Sync backup short-write (0 bytes written) fails closed and unlinks the partial .bak file
+    let shortBakFd = null;
+    const shortWriteFs = createRealFsWrapper({
+      sync: {
+        openSync(p, flags, mode) {
+          const fd = fs.openSync(p, flags, mode);
+          if (String(p).endsWith('.bak')) shortBakFd = fd;
+          return fd;
+        },
+        writeSync(fd, buf, offset, length, position) {
+          if (shortBakFd !== null && fd === shortBakFd) return 0;
+          return fs.writeSync(fd, buf, offset, length, position);
+        },
+        closeSync(fd) {
+          if (fd === shortBakFd) shortBakFd = null;
+          return fs.closeSync(fd);
+        },
+      },
+    });
+    const shortWriteBridge = createConfigBridge({ configScopes: scopes, fsImpl: shortWriteFs });
+    const shortWriteRes = shortWriteBridge.writeScopeForPlugin('p1', binding, 'mcp', '{"v":5}\n');
+    assert.equal(shortWriteRes.ok, false);
+    assert.equal(shortWriteRes.reason, 'ERR_CONFIG_BACKUP_FAILED');
+
+    // 5. Zero 0-byte .bak files remain; default restoreBackupForPlugin succeeds cleanly
+    const afterList = await baseBridge.listBackupsForPluginAsync('p1', binding, 'mcp');
+    assert.equal(afterList.ok, true);
+    assert.equal(afterList.backups.length, 1);
+    assert.equal(afterList.backups[0].fileName, originalBackupName);
+    assert.ok(afterList.backups[0].sizeBytes > 0);
+
+    const restoreRes = await baseBridge.restoreBackupForPlugin('p1', binding, 'mcp');
+    assert.equal(restoreRes.ok, true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(scopeFile, 'utf8')), { v: 1 });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('fs-safety: writeAtomicUtf8FileSafe and writeAtomicUtf8FileSafeAsync enforce identical retryCount parity and cleanup helpers', async () => {
+  const tmpDir = makeTempDir('extenra-fs-retry-parity-');
+  try {
+    async function runParityCase(retryCount, busyFailures) {
+      let syncCalls = 0;
+      const syncTarget = path.join(tmpDir, `sync-r${retryCount}-b${busyFailures}.json`);
+      const syncFs = createRealFsWrapper({
+        sync: {
+          renameSync(src, dst) {
+            syncCalls += 1;
+            if (syncCalls <= busyFailures) throw makeFsError('EBUSY', 'busy');
+            return fs.renameSync(src, dst);
+          },
+        },
+      });
+      const syncRes = writeAtomicUtf8FileSafe(syncTarget, '{"mode":"sync"}\n', {
+        fsImpl: syncFs,
+        retryCount,
+      });
+
+      let asyncCalls = 0;
+      const asyncTarget = path.join(tmpDir, `async-r${retryCount}-b${busyFailures}.json`);
+      const asyncFs = createRealFsWrapper({
+        promises: {
+          async rename(src, dst) {
+            asyncCalls += 1;
+            if (asyncCalls <= busyFailures) throw makeFsError('EBUSY', 'busy');
+            return fs.promises.rename(src, dst);
+          },
+        },
+      });
+      const asyncRes = await writeAtomicUtf8FileSafeAsync(asyncTarget, '{"mode":"async"}\n', {
+        fsImpl: asyncFs,
+        retryCount,
+      });
+
+      assert.deepEqual(syncRes, asyncRes);
+      assert.equal(syncCalls, asyncCalls);
+      return { res: syncRes, calls: syncCalls, syncTarget, asyncTarget };
+    }
+
+    // retryCount: 0 -> 1 total attempt (0 retries)
+    const r0b1 = await runParityCase(0, 1);
+    assert.equal(r0b1.res.ok, false);
+    assert.equal(r0b1.res.reason, 'ERR_ATOMIC_FILE_WRITE_FAILED');
+    assert.equal(r0b1.calls, 1);
+
+    // retryCount: 1 -> 2 total attempts (1 initial + 1 retry)
+    const r1b1 = await runParityCase(1, 1);
+    assert.equal(r1b1.res.ok, true);
+    assert.equal(r1b1.calls, 2);
+    assert.equal(fs.readFileSync(r1b1.syncTarget, 'utf8'), '{"mode":"sync"}\n');
+    assert.equal(fs.readFileSync(r1b1.asyncTarget, 'utf8'), '{"mode":"async"}\n');
+
+    const r1b2 = await runParityCase(1, 2);
+    assert.equal(r1b2.res.ok, false);
+    assert.equal(r1b2.res.reason, 'ERR_ATOMIC_FILE_WRITE_FAILED');
+    assert.equal(r1b2.calls, 2);
+
+    // retryCount: 4 (default) -> 5 total attempts (1 initial + 4 retries)
+    const r4b4 = await runParityCase(4, 4);
+    assert.equal(r4b4.res.ok, true);
+    assert.equal(r4b4.calls, 5);
+
+    // Verify no leftover .tmp files after failed retries
+    const leftovers = fs.readdirSync(tmpDir).filter((name) => name.endsWith('.tmp'));
+    assert.deepEqual(leftovers, []);
+
+    // Verify best-effort close, chmod, and unlinkTempNoFollowSafe error paths do not mask outcomes
+    const sampleFile = path.join(tmpDir, 'sample.txt');
+    fs.writeFileSync(sampleFile, 'hello', 'utf8');
+    const noisyCloseSyncFs = createRealFsWrapper({
+      sync: {
+        closeSync(fd) {
+          fs.closeSync(fd);
+          throw makeFsError('EIO', 'close noise');
+        },
+      },
+    });
+    const readSyncOk = readFileBoundedNoFollowSync(sampleFile, { maxBytes: 1024, encoding: 'utf8', fsImpl: noisyCloseSyncFs });
+    assert.equal(readSyncOk.ok, true);
+    assert.equal(readSyncOk.text, 'hello');
+
+    const noisyCloseAsyncFs = createRealFsWrapper({
+      promises: {
+        async open(p, flags) {
+          const fh = await fs.promises.open(p, flags);
+          return {
+            stat: (opts) => fh.stat(opts),
+            read: (...args) => fh.read(...args),
+            close: async () => {
+              await fh.close();
+              throw makeFsError('EIO', 'async close noise');
+            },
+          };
+        },
+      },
+    });
+    const readAsyncOk = await readFileBoundedNoFollowAsync(sampleFile, {
+      maxBytes: 1024,
+      encoding: 'utf8',
+      fsPromises: noisyCloseAsyncFs.promises,
+    });
+    assert.equal(readAsyncOk.ok, true);
+    assert.equal(readAsyncOk.text, 'hello');
+
+    const noisyChmodTarget = path.join(tmpDir, 'chmod-noisy.txt');
+    const noisyChmodFs = createRealFsWrapper({
+      sync: {
+        chmodSync() {
+          throw makeFsError('EPERM', 'chmod unsupported');
+        },
+      },
+    });
+    assert.equal(
+      writeAtomicUtf8FileSafe(noisyChmodTarget, 'ok', { fsImpl: noisyChmodFs, chmodAfterRename: true }).ok,
+      true
+    );
+
+    const unlinkTarget = path.join(tmpDir, 'unlink-me.tmp');
+    fs.writeFileSync(unlinkTarget, 'x', 'utf8');
+    assert.equal(unlinkTempNoFollowSafe('', fs), false);
+    assert.equal(
+      unlinkTempNoFollowSafe(
+        unlinkTarget,
+        createRealFsWrapper({
+          sync: {
+            unlinkSync() {
+              throw makeFsError('EACCES', 'locked');
+            },
+          },
+        })
+      ),
+      false
+    );
+    assert.equal(unlinkTempNoFollowSafe(unlinkTarget, fs), true);
+    assert.equal(unlinkTempNoFollowSafe(unlinkTarget, fs), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('host-admin-service & electron-addon-store-port: async GitHub install passes loadRawManifestsAsync without invoking sync loader', async () => {
+  const tmpDir = makeTempDir('extenra-async-manifest-wire-');
+  try {
+    const addonsDir = path.join(tmpDir, 'addons');
+    const pluginsRootDir = path.join(tmpDir, 'plugins');
+    fs.mkdirSync(addonsDir, { recursive: true });
+    fs.mkdirSync(pluginsRootDir, { recursive: true });
+
+    let syncLoaderCalls = 0;
+    let asyncLoaderCalls = 0;
+    const syncLoader = () => {
+      syncLoaderCalls += 1;
+      return [];
+    };
+    const asyncLoader = async () => {
+      asyncLoaderCalls += 1;
+      return [];
+    };
+
+    let capturedInstallerArgs = null;
+    const svcWithAsync = createHostAdminService({
+      addonsDir,
+      pluginsRootDir,
+      loadRawManifests: syncLoader,
+      loadRawManifestsAsync: asyncLoader,
+      githubInstaller: async (args) => {
+        capturedInstallerArgs = args;
+        if (typeof args.loadRawManifestsAsync === 'function') {
+          await args.loadRawManifestsAsync(args.addonsDir);
+        }
+        return { ok: true, pluginId: 'demo.async', trustLevel: TRUST_LEVELS.RESTRICTED };
+      },
+    });
+    const resAsync = await svcWithAsync.installAddonFromGitHub('https://github.com/acme/demo');
+    assert.equal(resAsync.ok, true);
+    assert.ok(capturedInstallerArgs);
+    const hasSync = typeof capturedInstallerArgs.loadRawManifests === 'function';
+    const hasAsync = typeof capturedInstallerArgs.loadRawManifestsAsync === 'function';
+    assert.equal(hasSync, false);
+    assert.equal(hasAsync, true);
+    assert.equal(capturedInstallerArgs.loadRawManifestsAsync, asyncLoader);
+    assert.equal(syncLoaderCalls, 0);
+    assert.ok(asyncLoaderCalls >= 1);
+
+    // Sync-only legacy caller fallback still forwards loadRawManifests when loadRawManifestsAsync is omitted
+    let legacyCapturedArgs = null;
+    const svcLegacy = createHostAdminService({
+      addonsDir,
+      pluginsRootDir,
+      loadRawManifests: syncLoader,
+      githubInstaller: async (args) => {
+        legacyCapturedArgs = args;
+        return { ok: true, pluginId: 'demo.legacy', trustLevel: TRUST_LEVELS.RESTRICTED };
+      },
+    });
+    const resLegacy = await svcLegacy.installAddonFromGitHub('https://github.com/acme/legacy');
+    assert.equal(resLegacy.ok, true);
+    assert.equal(legacyCapturedArgs.loadRawManifests, syncLoader);
+    assert.equal(legacyCapturedArgs.loadRawManifestsAsync, null);
+
+    // electron-addon-store-port checkUpdates wires loadRawManifestsAsync without sync readdirSync on addonsDir
+    const port = createElectronAddonStorePort();
+    const ctx = {
+      activeProfile: { id: 'antigravity-desktop', surface: 'desktop' },
+      paths: {
+        HOST_DATA_DIR: tmpDir,
+        ADDONS_DIR: addonsDir,
+        PLUGINS_ROOT_DIR: pluginsRootDir,
+        ADDONS_LOCK_PATH: path.join(tmpDir, 'addons.lock'),
+      },
+    };
+    const origReaddirSync = fs.readdirSync;
+    const syncAddonsDirHits = [];
+    fs.readdirSync = function spyReaddirSync(target, ...rest) {
+      if (typeof target === 'string' && path.resolve(target) === path.resolve(addonsDir)) {
+        syncAddonsDirHits.push(target);
+      }
+      return origReaddirSync.call(fs, target, ...rest);
+    };
+    try {
+      const updRes = await port.checkUpdates(ctx, {
+        fetchJson: async () => ({ ok: false, status: 404 }),
+      });
+      assert.equal(typeof updRes, 'object');
+      assert.deepEqual(syncAddonsDirHits, []);
+    } finally {
+      fs.readdirSync = origReaddirSync;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('settings-bridge: watcher refresh runs asynchronously with coalesced re-entrancy and disposal safety', async () => {
+  const tmpDir = makeTempDir('extenra-settings-async-watch-');
+  let bridge = null;
+  try {
+    const filePath = path.join(tmpDir, 'prefs.json');
+    fs.writeFileSync(filePath, JSON.stringify({ step: 1 }), 'utf8');
+
+    let watchListener = null;
+    let activeWatcher = null;
+    let syncOpenCalls = 0;
+    let asyncOpenCalls = 0;
+    let maxConcurrentAsyncOpens = 0;
+    let currentAsyncOpens = 0;
+    let gateRelease = null;
+    let gateArmed = false;
+
+    const asyncWatchFs = createRealFsWrapper({
+      sync: {
+        watch(_dir, _opts, listener) {
+          watchListener = listener;
+          const emitter = new EventEmitter();
+          emitter.close = () => {};
+          activeWatcher = emitter;
+          return emitter;
+        },
+        openSync(...args) {
+          syncOpenCalls += 1;
+          return fs.openSync(...args);
+        },
+      },
+      promises: {
+        async open(p, flags, mode) {
+          asyncOpenCalls += 1;
+          currentAsyncOpens += 1;
+          if (currentAsyncOpens > maxConcurrentAsyncOpens) {
+            maxConcurrentAsyncOpens = currentAsyncOpens;
+          }
+          try {
+            if (gateArmed && path.resolve(String(p)) === path.resolve(filePath)) {
+              gateArmed = false;
+              await new Promise((resolve) => {
+                gateRelease = resolve;
+              });
+            }
+            return await fs.promises.open(p, flags, mode);
+          } finally {
+            currentAsyncOpens -= 1;
+          }
+        },
+      },
+    });
+
+    const snapshots = [];
+    const diags = [];
+    bridge = createSettingsBridge({
+      settingsDataDir: tmpDir,
+      debounceMs: 15,
+      watcherReconnectBaseMs: 15,
+      watcherReconnectMaxMs: 30,
+      fsImpl: asyncWatchFs,
+      onSnapshotChange: (pluginId, snap) => snapshots.push({ pluginId, step: snap.data?.step, revision: snap.revision }),
+      recordDiag: (level, code, detail) => diags.push({ level, code, detail }),
+    });
+
+    const initSnap = await bridge.readSnapshotForPluginAsync('p1', { fileName: 'prefs.json', maxBytes: 4096 });
+    assert.equal(initSnap.status, 'ok');
+    assert.equal(initSnap.data.step, 1);
+    assert.equal(syncOpenCalls, 0);
+    assert.ok(watchListener);
+
+    // 1. Overlapping async refreshes coalesce without concurrent re-entrancy
+    gateArmed = true;
+    fs.writeFileSync(filePath, JSON.stringify({ step: 2 }), 'utf8');
+    const firstRefresh = bridge.refreshNowAsync();
+    const deadline = Date.now() + 2000;
+    while (!gateRelease && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.equal(typeof gateRelease, 'function');
+
+    // Queue a second refresh while first is in-flight and update file to step 3
+    fs.writeFileSync(filePath, JSON.stringify({ step: 3 }), 'utf8');
+    const secondRefresh = bridge.refreshNowAsync();
+    gateRelease();
+    gateRelease = null;
+
+    const [changedFirst, changedSecond] = await Promise.all([firstRefresh, secondRefresh]);
+    assert.ok(changedFirst >= 1);
+    assert.equal(changedSecond, changedFirst);
+    assert.equal(maxConcurrentAsyncOpens, 1);
+    assert.equal(syncOpenCalls, 0);
+    assert.equal(bridge.getLastSnapshot('p1').data.step, 3);
+
+    // 2. Debounced watch event executes async refresh without sync openSync
+    fs.writeFileSync(filePath, JSON.stringify({ step: 4 }), 'utf8');
+    const asyncOpensBeforeWatch = asyncOpenCalls;
+    watchListener('change', 'prefs.json');
+    const watchDeadline = Date.now() + 2000;
+    while (bridge.getLastSnapshot('p1').data.step !== 4 && Date.now() < watchDeadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(bridge.getLastSnapshot('p1').data.step, 4);
+    assert.equal(syncOpenCalls, 0);
+    assert.ok(asyncOpenCalls > asyncOpensBeforeWatch);
+
+    // 3. Watcher error + async reconnect recovery refreshes asynchronously
+    fs.writeFileSync(filePath, JSON.stringify({ step: 5 }), 'utf8');
+    activeWatcher.emit('error', makeFsError('EIO', 'watch error'));
+    const recDeadline = Date.now() + 2000;
+    while (bridge.getLastSnapshot('p1').data.step !== 5 && Date.now() < recDeadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(bridge.getLastSnapshot('p1').data.step, 5);
+    assert.equal(syncOpenCalls, 0);
+    assert.ok(diags.some((d) => d.code === 'SETTINGS_BRIDGE_WATCH_ERR'));
+
+    // 4. Disposing while an async refresh is in-flight suppresses post-dispose emissions
+    gateArmed = true;
+    fs.writeFileSync(filePath, JSON.stringify({ step: 6 }), 'utf8');
+    const countBeforeDispose = snapshots.length;
+    const inflightBeforeDispose = bridge.refreshNowAsync();
+    const dispDeadline = Date.now() + 2000;
+    while (!gateRelease && Date.now() < dispDeadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    bridge.dispose();
+    if (gateRelease) gateRelease();
+    await inflightBeforeDispose;
+    assert.equal(snapshots.length, countBeforeDispose);
+    assert.equal(await bridge.refreshNowAsync(), 0);
+  } finally {
+    if (bridge) bridge.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('asar-patcher: verifyOrigBackupStrict rejects prototype-polluting metadata JSON via parseSafeJson', async () => {
+  const tmpDir = makeTempDir('extenra-asar-safe-meta-');
+  try {
+    const asar = require('@electron/asar');
+    const crypto = require('node:crypto');
+    const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
+    const srcDir = path.join(tmpDir, 'src');
+    const mainRel = ANTIGRAVITY_HOST_PROFILE.asarEntryPath || 'dist/main.js';
+    const mainFull = path.join(srcDir, mainRel);
+    fs.mkdirSync(path.dirname(mainFull), { recursive: true });
+    fs.writeFileSync(path.join(srcDir, 'package.json'), JSON.stringify({ name: 'desktop-host', version: '1.0.0' }), 'utf8');
+    fs.writeFileSync(
+      mainFull,
+      ["'use strict';", "const electron_1 = require('electron');", ANTIGRAVITY_HOST_PROFILE.mainAnchorTarget, '  void contents;', '});', ''].join('\n'),
+      'utf8'
+    );
+    const origAsar = path.join(tmpDir, 'app.1.0.0.orig');
+    await asar.createPackage(srcDir, origAsar);
+    const stat = fs.statSync(origAsar);
+    const sha = crypto.createHash('sha256').update(fs.readFileSync(origAsar)).digest('hex');
+
+    // Control: valid metadata succeeds
+    const validMeta = `${origAsar}.valid.json`;
+    fs.writeFileSync(validMeta, JSON.stringify({ sha256: sha, bytes: stat.size }), 'utf8');
+    assert.equal(verifyOrigBackupStrict(origAsar, validMeta, '1.0.0', ANTIGRAVITY_HOST_PROFILE).ok, true);
+
+    // Prototype-polluting metadata fails closed via parseSafeJson
+    const protoMeta = `${origAsar}.proto.json`;
+    fs.writeFileSync(
+      protoMeta,
+      `{"__proto__":{"polluted":true},"sha256":"${sha}","bytes":${stat.size}}`,
+      'utf8'
+    );
+    const res = verifyOrigBackupStrict(origAsar, protoMeta, '1.0.0', ANTIGRAVITY_HOST_PROFILE);
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 'ERR_ORIG_META_CORRUPTED');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -629,7 +629,7 @@ function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile) 
     if (!metaRead.ok || typeof metaRead.text !== 'string') {
       return { ok: false, status: ASAR_STATUSES.ERR_ORIG_META_CORRUPTED };
     }
-    const meta = JSON.parse(metaRead.text);
+    const meta = parseSafeJson(metaRead.text);
     const expectedBytes = typeof meta.bytes === 'number' ? meta.bytes : meta.size;
     if (!meta || meta.sha256 !== actualHash || expectedBytes !== archive.buf.length) {
       return { ok: false, status: ASAR_STATUSES.ERR_ORIG_META_MISMATCH };

@@ -17,6 +17,12 @@ const _ObjectCreate = Object.create;
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ObjectIsPrototypeOf = Function.prototype.call.bind(Object.prototype.isPrototypeOf);
+const _ArrayIsArray = Array.isArray;
+const _ReflectApply = Reflect.apply;
+const _ElementProto = typeof Element !== 'undefined' && Element && Element.prototype ? Element.prototype : null;
+const _ElementAttachShadow =
+  _ElementProto && typeof _ElementProto.attachShadow === 'function' ? _ElementProto.attachShadow : null;
 const _WeakMap = WeakMap;
 const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
 const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
@@ -188,22 +194,36 @@ function createStyleElementSafe(doc, cssText) {
   return styleEl;
 }
 
+function readOwnOpt(obj, key, defaultVal) {
+  if (!obj || typeof obj !== 'object') return defaultVal;
+  return _ObjectHasOwn(obj, key) && obj[key] !== undefined ? obj[key] : defaultVal;
+}
+
+function detachOrphanHostEl(hostEl) {
+  if (hostEl && hostEl.parentNode && typeof hostEl.parentNode.removeChild === 'function') {
+    hostEl.parentNode.removeChild(hostEl);
+  }
+}
+
 /**
  * Mounts or reuses an isolated Shadow DOM host container with optional stylesheet and anti-translation attributes.
  *
  * @param {Document} doc
  * @param {string} hostId
- * @param {{ mode?: 'open' | 'closed', noTranslateAttrs?: string[], cssText?: string, parent?: Element | null }} [options]
+ * @param {{ mode?: 'open' | 'closed', noTranslateAttrs?: string[], cssText?: string, parent?: Element | null } | null} [rawOptions=null]
  * @returns {{ hostEl: HTMLElement, shadowRoot: ShadowRoot | HTMLElement, reused: boolean }}
  */
-function createShadowContainer(
-  doc,
-  hostId,
-  { mode = SHADOW_MODES.OPEN, noTranslateAttrs = [], cssText = '', parent = null } = {}
-) {
+function createShadowContainer(doc, hostId, rawOptions = null) {
   if (!doc || typeof doc.createElement !== 'function') {
     throw new SecurityPolicyError('ERR_INVALID_DOCUMENT', 'Document with createElement is required');
   }
+  const mode = readOwnOpt(rawOptions, 'mode', SHADOW_MODES.OPEN);
+  const rawNoTranslate = readOwnOpt(rawOptions, 'noTranslateAttrs', []);
+  const noTranslateAttrs = _ArrayIsArray(rawNoTranslate) ? rawNoTranslate : [];
+  const rawCssText = readOwnOpt(rawOptions, 'cssText', '');
+  const cssText = rawCssText === null ? '' : _String(rawCssText);
+  const parent = readOwnOpt(rawOptions, 'parent', null);
+
   const containerParent = parent || doc.body || doc.documentElement;
   if (!containerParent || typeof containerParent.appendChild !== 'function') {
     throw new SecurityPolicyError('ERR_NO_DOM_MOUNT_PARENT', 'No valid DOM mount parent available');
@@ -246,21 +266,62 @@ function createShadowContainer(
 
   containerParent.appendChild(hostEl);
 
+  const isRealElement = !!(_ElementProto && _ObjectIsPrototypeOf(_ElementProto, hostEl));
+  const attachShadowFn =
+    isRealElement && _ElementAttachShadow
+      ? _ElementAttachShadow
+      : typeof hostEl.attachShadow === 'function'
+        ? hostEl.attachShadow
+        : null;
+
   let shadowRoot = null;
-  if (typeof hostEl.attachShadow === 'function') {
+  if (attachShadowFn) {
     const shadowInit = _ObjectCreate(null);
     shadowInit.mode = effectiveMode;
-    shadowRoot = hostEl.attachShadow(shadowInit);
+    try {
+      shadowRoot = _ReflectApply(attachShadowFn, hostEl, [shadowInit]);
+    } catch (err) {
+      if (effectiveMode === SHADOW_MODES.CLOSED) {
+        detachOrphanHostEl(hostEl);
+        throw new SecurityPolicyError(
+          'ERR_CLOSED_SHADOW_REQUIRED',
+          `Closed ShadowRoot creation failed: ${err && err.message ? err.message : _String(err)}`
+        );
+      }
+      throw err;
+    }
     if (shadowRoot) {
       if (effectiveMode === SHADOW_MODES.CLOSED) {
+        if (
+          shadowRoot === hostEl ||
+          (shadowRoot.mode && shadowRoot.mode !== SHADOW_MODES.CLOSED) ||
+          (isRealElement && hostEl.shadowRoot != null)
+        ) {
+          detachOrphanHostEl(hostEl);
+          throw new SecurityPolicyError(
+            'ERR_CLOSED_SHADOW_REQUIRED',
+            'Closed ShadowRoot isolation invariant violated'
+          );
+        }
         _WeakMapSet(closedShadowRootsByHost, hostEl, shadowRoot);
       } else {
         _WeakMapSet(openShadowRootsByHost, hostEl, shadowRoot);
       }
+      if (cssText) {
+        shadowRoot.appendChild(createStyleElementSafe(doc, cssText));
+      }
+    } else if (effectiveMode === SHADOW_MODES.CLOSED) {
+      detachOrphanHostEl(hostEl);
+      throw new SecurityPolicyError('ERR_CLOSED_SHADOW_REQUIRED', 'Closed ShadowRoot creation returned null');
+    } else if (cssText) {
+      hostEl.appendChild(createStyleElementSafe(doc, cssText));
     }
-    if (cssText) {
-      shadowRoot.appendChild(createStyleElementSafe(doc, cssText));
-    }
+  } else if (effectiveMode === SHADOW_MODES.CLOSED) {
+    detachOrphanHostEl(hostEl);
+    throw new SecurityPolicyError(
+      'ERR_CLOSED_SHADOW_REQUIRED',
+      'Element.prototype.attachShadow is unavailable for closed shadow container'
+    );
   } else if (cssText) {
     hostEl.appendChild(createStyleElementSafe(doc, cssText));
   }

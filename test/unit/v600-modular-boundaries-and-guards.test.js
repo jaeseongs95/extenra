@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const vm = require('node:vm');
 const acorn = require('acorn');
@@ -44,6 +46,82 @@ const REMOTE_PARAM_STR = REMOTE_WRAPPER_PARAMS.join(', ');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+async function waitForCondition(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const val = predicate();
+    if (val) return val;
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  return predicate();
+}
+
+function resolveNpmCliScript() {
+  const candidates = [];
+  if (typeof process.env.npm_execpath === 'string' && /\.(?:c|m)?js$/i.test(process.env.npm_execpath)) {
+    candidates.push(process.env.npm_execpath);
+  }
+  const nodeDir = path.dirname(process.execPath);
+  candidates.push(
+    path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    path.join(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')
+  );
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function extractTarGzToDir(tgzPath, destDir) {
+  const tarBuf = zlib.gunzipSync(fs.readFileSync(tgzPath));
+  const entries = [];
+  let offset = 0;
+  let pendingLongName = null;
+  while (offset + 512 <= tarBuf.length) {
+    const header = tarBuf.subarray(offset, offset + 512);
+    offset += 512;
+    let allZero = true;
+    for (let i = 0; i < 512; i += 1) {
+      if (header[i] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) break;
+    const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
+    const rawPrefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
+    const sizeStr = header.subarray(124, 136).toString('utf8').replace(/\0.*$/, '').trim();
+    const size = sizeStr ? Number.parseInt(sizeStr, 8) : 0;
+    const typeFlag = String.fromCharCode(header[156] || 48);
+    const body = tarBuf.subarray(offset, offset + size);
+    offset += Math.ceil(size / 512) * 512;
+
+    if (typeFlag === 'L') {
+      pendingLongName = body.toString('utf8').replace(/\0.*$/, '');
+      continue;
+    }
+    if (typeFlag === 'x' || typeFlag === 'g') {
+      const paxText = body.toString('utf8');
+      const m = /\bpath=([^\n]+)/.exec(paxText);
+      if (m && typeFlag === 'x') pendingLongName = m[1];
+      continue;
+    }
+    const relPath = pendingLongName || (rawPrefix ? `${rawPrefix}/${rawName}` : rawName);
+    pendingLongName = null;
+    const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!normalized || normalized.includes('..')) continue;
+    entries.push(normalized);
+    const outPath = path.join(destDir, ...normalized.split('/'));
+    if (typeFlag === '5' || normalized.endsWith('/')) {
+      fs.mkdirSync(outPath, { recursive: true });
+    } else if (typeFlag === '0' || typeFlag === '\0') {
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, body);
+    }
+  }
+  return entries;
 }
 
 async function runWithZeroSyncSpy(label, fn) {
@@ -4256,9 +4334,76 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
     assert.match(indexDts, new RegExp(`readonly\\s+${errKey}:`), `index.d.ts must declare TEST_HOST_ERROR.${errKey}`);
   }
 
-  // Verify public v6.0.0 release notes pass public hygiene (no internal audit IDs)
-  const relNotes = fs.readFileSync(path.join(repoRoot, 'docs', 'releases', 'RELEASE_NOTES_v6.0.0.md'), 'utf8');
-  assert.doesNotMatch(relNotes, /\b(?:I-\d{4}|S-\d{4}|T-\d{4}|SEC-\d+|Wave\s+\d+|R1[0-9])\b/);
+  // Verify public v6.0.0 and v6.0.1 release notes pass public hygiene (no internal audit IDs)
+  for (const relFile of ['RELEASE_NOTES_v6.0.0.md', 'RELEASE_NOTES_v6.0.1.md']) {
+    const relNotes = fs.readFileSync(path.join(repoRoot, 'docs', 'releases', relFile), 'utf8');
+    assert.doesNotMatch(relNotes, /\b(?:I-\d{4}|S-\d{4}|T-\d{4}|SEC-\d+|Wave\s+\d+|R1[0-9])\b/);
+  }
+
+  // Real isolated npm pack smoke: pack tarball, extract into temp dir, verify contents & CLI/module entry load
+  const packDir = makeTempDir('extenra-v600-pack-smoke-');
+  try {
+    const npmCli = resolveNpmCliScript();
+    const packRes = npmCli
+      ? spawnSync(process.execPath, [npmCli, 'pack', '--pack-destination', packDir, '--json'], {
+          cwd: repoRoot,
+          encoding: 'utf8',
+          timeout: 30000,
+        })
+      : spawnSync('npm', ['pack', '--pack-destination', packDir, '--json'], {
+          cwd: repoRoot,
+          encoding: 'utf8',
+          timeout: 30000,
+        });
+    assert.equal(packRes.status, 0, `npm pack failed: ${packRes.stderr || packRes.stdout}`);
+    const tgzName = fs.readdirSync(packDir).find((f) => f.endsWith('.tgz'));
+    assert.ok(tgzName, 'npm pack must emit a .tgz archive');
+    const extractDir = path.join(packDir, 'extracted');
+    fs.mkdirSync(extractDir, { recursive: true });
+    const tarEntries = extractTarGzToDir(path.join(packDir, tgzName), extractDir);
+    assert.ok(tarEntries.length >= 50, 'packed host archive must include runtime and source entries');
+    assert.equal(
+      tarEntries.some((e) => /^package\/(?:test|docs|\.github)\//.test(e)),
+      false,
+      'packed host archive must not leak test/, docs/, or .github/'
+    );
+    for (const expected of [
+      'package/package.json',
+      'package/bin/addon-host.js',
+      'package/src/index.js',
+      'package/dist/runtime/build-manifest.json',
+      'package/packages/sdk/src/js-sink-analyzer.js',
+    ]) {
+      assert.ok(tarEntries.includes(expected), `packed host archive missing ${expected}`);
+    }
+    const packedBinBuf = fs.readFileSync(path.join(extractDir, 'package', 'bin', 'addon-host.js'));
+    assert.equal(packedBinBuf.includes(0x0d), false, 'packed bin/addon-host.js must preserve LF endings');
+    assert.equal(packedBinBuf.subarray(0, 20).toString('utf8').startsWith('#!/usr/bin/env node\n'), true);
+    const cliVer = execFileSync(process.execPath, [path.join(extractDir, 'package', 'bin', 'addon-host.js'), '--version'], {
+      cwd: extractDir,
+      env: { ...process.env, NODE_PATH: path.join(repoRoot, 'node_modules') },
+      encoding: 'utf8',
+      timeout: 15000,
+    }).trim();
+    assert.equal(cliVer, rootPkg.version, 'packed bin/addon-host.js --version must match package.json');
+    const entryCheck = execFileSync(
+      process.execPath,
+      [
+        '-e',
+        'const m = require(process.argv[1]); if (typeof m.validateAddonManifest !== "function" || typeof m.createElectronHostLifecyclePort !== "function") process.exit(2); console.log("PACK_ENTRY_OK");',
+        path.join(extractDir, 'package'),
+      ],
+      {
+        cwd: extractDir,
+        env: { ...process.env, NODE_PATH: path.join(repoRoot, 'node_modules') },
+        encoding: 'utf8',
+        timeout: 15000,
+      }
+    ).trim();
+    assert.equal(entryCheck, 'PACK_ENTRY_OK', 'packed @extenra/host package entry must load cleanly');
+  } finally {
+    fs.rmSync(packDir, { recursive: true, force: true });
+  }
 });
 
 test('TC-V600-46: js-sink-analyzer fixed-point converges on large multi-file bundles with push/unshift/Set.add/splice/reverse/+=/loops while preserving soundness', () => {
@@ -4616,6 +4761,7 @@ test('TC-V600-49: shared-world promise-safe/service-bus resist prototype.then & 
   assert.equal(thenCalled, false, 'service-bus must not treat null-proto custom thenable as native Promise');
   const subRet = await bus.call('com.ex.p2', 'com.ex.p1.sub-promise', 'fn', []);
   assert.equal(subRet.from, 'subclass');
+  assert.equal(busErrors.length, 0, 'service-bus clean calls must record zero onError diagnostics');
 
   // 3. ui-schema-renderer controller.update() updates live button actionId/payload and toggle/input/tabs fields
   const makeMockEl = (tag) => {
@@ -4778,7 +4924,6 @@ test('TC-V600-49: shared-world promise-safe/service-bus resist prototype.then & 
     );
     assert.ok(addonNavBtn, 'Addon Manager nav button must be mounted');
     addonNavBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-    await new Promise((r) => setTimeout(r, 30));
     const findButtons = (root) => {
       const out = [];
       const q = [root];
@@ -4790,20 +4935,22 @@ test('TC-V600-49: shared-world promise-safe/service-bus resist prototype.then & 
       }
       return out;
     };
-    const allBtns = capturedRoots.flatMap((sr) => findButtons(sr));
-    const approveBtn = allBtns.find(
-      (b) => typeof b.getAttribute === 'function' && b.getAttribute('data-ah-approve-trust') === 'com.ex.trust49'
+    const approveBtn = await waitForCondition(() =>
+      capturedRoots
+        .flatMap((sr) => findButtons(sr))
+        .find((b) => typeof b.getAttribute === 'function' && b.getAttribute('data-ah-approve-trust') === 'com.ex.trust49')
     );
     assert.ok(approveBtn, 'Mounted host-settings-ui must render Approve button for pending addon');
     approveBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-    await new Promise((r) => setTimeout(r, 25));
-    const confirmBtns = capturedRoots.flatMap((sr) => findButtons(sr));
-    const confirmBtn = confirmBtns.find(
-      (b) => typeof b.getAttribute === 'function' && b.getAttribute('data-ah-approve-confirm') === 'com.ex.trust49'
+    const confirmBtn = await waitForCondition(() =>
+      capturedRoots
+        .flatMap((sr) => findButtons(sr))
+        .find((b) => typeof b.getAttribute === 'function' && b.getAttribute('data-ah-approve-confirm') === 'com.ex.trust49')
     );
     assert.ok(confirmBtn, 'Clicking Approve must open 2-step trust confirmation button');
     confirmBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-    await new Promise((r) => setTimeout(r, 30));
+    await waitForCondition(() => approvedPid === 'com.ex.trust49' && approvedOpts !== null);
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(approvedPid, 'com.ex.trust49');
     assert.ok(approvedOpts && typeof approvedOpts === 'object', 'approveAddonTrust must be invoked on button click');
     assert.equal(approvedOpts.expectedRendererBundleSha256, realAddonSha);
@@ -5555,7 +5702,7 @@ test('TC-V600-52: async lock contention/reclaim, async mainHook/manifest/stat-ve
     assert.ok(statusErrs.some((m) => m.includes('LOCALE_SUB_BOOM')), 'status-item-registry must report locale subscription errors');
     const actErrs = [];
     const aReg = createSectionActionRegistry(null, {}, {
-      uiSectionTargets: { header: { selector: '.hdr' } },
+      uiSectionTargets: { header: { containerSelectors: ['.hdr'] } },
       onError: (lbl, err) => actErrs.push(`${lbl}:${err.message}`),
     });
     aReg.registerSectionAction('com.ex.a52', {
@@ -5806,11 +5953,11 @@ test('TC-V600-53: async manifest-validator/update-reconciler/fs-lock/trust-verif
     assert.ok(statusErrs.length >= 1);
 
     const actErrs = [];
-    const aReg1 = createSectionActionRegistry(fakeDoc, {}, { uiSectionTargets: { header: { selector: '.hdr' } }, themeAndI18n: badTheme, onError: (l, e) => actErrs.push(`${l}:${e.message}`) });
+    const aReg1 = createSectionActionRegistry(fakeDoc, {}, { uiSectionTargets: { header: { containerSelectors: ['.hdr'] } }, themeAndI18n: badTheme, onError: (l, e) => actErrs.push(`${l}:${e.message}`) });
     aReg1.registerSectionAction('com.ex.b53', { id: 'act1', target: 'header', label: 'A', getLabel: () => { throw new Error('ACT_LABEL_BOOM'); }, onClick: () => {} });
     aReg1.syncDomNow();
     aReg1.dispose();
-    const aReg2 = createSectionActionRegistry(fakeDoc, {}, { uiSectionTargets: { header: { selector: '.hdr' } }, themeAndI18n: badTheme, onError: () => { throw new Error('ACT_SINK_BOOM'); } });
+    const aReg2 = createSectionActionRegistry(fakeDoc, {}, { uiSectionTargets: { header: { containerSelectors: ['.hdr'] } }, themeAndI18n: badTheme, onError: (l, e) => { throw new Error('ACT_SINK_BOOM'); } });
     aReg2.registerSectionAction('com.ex.b53', { id: 'act2', target: 'header', label: 'B', getLabel: () => { throw new Error('ACT_LABEL_BOOM2'); }, onClick: () => {} });
     aReg2.syncDomNow();
     aReg2.dispose();
@@ -5849,6 +5996,7 @@ test('TC-V600-53: async manifest-validator/update-reconciler/fs-lock/trust-verif
       console.warn = origWarn53;
     }
     assert.ok(ctxV3 && disposers.length >= 2);
+    assert.equal(ctxErrs.length, 0, 'timer disposal clear errors are logged to console.warn without polluting onPluginError');
     assert.ok(warnCapture53.some((m) => m.includes('dispose_clear_timeout_failed') && m.includes('CLR_TIMEOUT_BOOM')));
     assert.ok(warnCapture53.some((m) => m.includes('dispose_clear_interval_failed') && m.includes('CLR_INTERVAL_BOOM')));
   } finally {
@@ -7398,6 +7546,11 @@ test('TC-V600-61: ESM transpiler export/import matrix & dynamic-import rejection
     assert.equal(readBad.ok, false);
     assert.equal(readBad.reason, 'ERR_CONFIG_READ_FAILED');
     assert.equal(readBad.diagnostic && readBad.diagnostic.code, 'ERR_CONFIG_READ_FAILED');
+    assert.ok(Array.isArray(diags), 'config-bridge diagnostics callback must remain intact');
+    assert.equal(
+      diags.every((d) => typeof d === 'string'),
+      true
+    );
     const listMiss = await cb.listBackupsForPluginAsync('com.ex.cb61', scopeBinding, 's:rw');
     assert.equal(listMiss.ok, true);
     assert.deepEqual(listMiss.backups, []);
@@ -8450,6 +8603,78 @@ test('TC-V600-68: secrets-vault symlink pre-realpath guard, snapshot mainHook ju
     assert.equal(asyncSymRes.reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
     assert.equal(vaultRpCalls, 0, 'realpath must never be invoked on symlink vault target');
 
+    // 1b. secrets-vault TOCTOU write-path guard: read phase passes (ENOENT), then write-stage lstat observes dangling symlink BEFORE realpath
+    const toctouSyncPath = path.join(tmpDir, 'vault-toctou-sync.json');
+    let syncLstatHits = 0;
+    let syncRpHits = 0;
+    const toctouSyncFs = {
+      ...fs,
+      lstatSync: (p, opts) => {
+        if (path.resolve(String(p)) === path.resolve(toctouSyncPath)) {
+          syncLstatHits += 1;
+          if (syncLstatHits === 1) {
+            const e = new Error('ENOENT');
+            e.code = 'ENOENT';
+            throw e;
+          }
+          return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false, nlink: 1n };
+        }
+        return fs.lstatSync(p, opts);
+      },
+      realpathSync: (p, opts) => {
+        if (path.resolve(String(p)) === path.resolve(toctouSyncPath)) {
+          syncRpHits += 1;
+          const e = new Error('ENOENT');
+          e.code = 'ENOENT';
+          throw e;
+        }
+        return fs.realpathSync(p, opts);
+      },
+    };
+    const toctouSyncVault = createSecretsVault({ vaultPath: toctouSyncPath, fsImpl: toctouSyncFs, safeStorage: fakeSafeStorage });
+    const toctouSyncRes = toctouSyncVault.setSecret('com.ex.v68', binding, 'tok', 'sec');
+    assert.equal(toctouSyncRes.ok, false, 'sync write stage must reject dangling symlink injected after read');
+    assert.equal(toctouSyncRes.reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
+    assert.equal(syncLstatHits, 2, 'sync test must reach prepareVaultWrite lstat stage');
+    assert.equal(syncRpHits, 0, 'sync prepareVaultWrite must reject symlink before calling realpathSync');
+
+    const toctouAsyncPath = path.join(tmpDir, 'vault-toctou-async.json');
+    let asyncLstatHits = 0;
+    let asyncRpHits = 0;
+    const toctouAsyncFs = {
+      ...fs,
+      promises: {
+        ...fs.promises,
+        lstat: async (p, opts) => {
+          if (path.resolve(String(p)) === path.resolve(toctouAsyncPath)) {
+            asyncLstatHits += 1;
+            if (asyncLstatHits === 1) {
+              const e = new Error('ENOENT');
+              e.code = 'ENOENT';
+              throw e;
+            }
+            return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false, nlink: 1n };
+          }
+          return fs.promises.lstat(p, opts);
+        },
+        realpath: async (p, opts) => {
+          if (path.resolve(String(p)) === path.resolve(toctouAsyncPath)) {
+            asyncRpHits += 1;
+            const e = new Error('ENOENT');
+            e.code = 'ENOENT';
+            throw e;
+          }
+          return fs.promises.realpath(p, opts);
+        },
+      },
+    };
+    const toctouAsyncVault = createSecretsVault({ vaultPath: toctouAsyncPath, fsImpl: toctouAsyncFs, safeStorage: fakeSafeStorage });
+    const toctouAsyncRes = await toctouAsyncVault.setSecretAsync('com.ex.v68', binding, 'tok', 'sec');
+    assert.equal(toctouAsyncRes.ok, false, 'async write stage must reject dangling symlink injected after read');
+    assert.equal(toctouAsyncRes.reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
+    assert.equal(asyncLstatHits, 2, 'async test must reach prepareVaultWriteAsync lstat stage');
+    assert.equal(asyncRpHits, 0, 'async prepareVaultWriteAsync must reject symlink before calling realpath');
+
     // 2. renderer-bundle-snapshot: intermediate directory junction/symlink in mainHookScript rejected in both sync & async
     const plugDir = path.join(tmpDir, 'plug68');
     const outDir = path.join(tmpDir, 'outside-hooks');
@@ -8582,47 +8807,85 @@ test('TC-V600-69: renderer promise-safe 6 built-in protos/Proxy/frozen Date-Map/
   assert.equal(rMap.get('a'), 1);
   assert.equal(trapCount, 0);
 
-  // 2. section-action-registry syncDomNow removeChild error must NOT throw ReferenceError
+  // 2. section-action-registry syncDomNow remount removeChild error must report context cleanly without ReferenceError
   const sErrs = [];
-  const parentEl = {
-    children: [],
-    appendChild(c) { this.children.push(c); c.parentNode = this; },
-    insertBefore(c) { this.children.push(c); c.parentNode = this; },
-    removeChild() { throw new Error('DOM_REMOVE_FAIL'); },
-  };
-  const groupNode = {
-    tagName: 'DIV',
-    parentNode: parentEl,
-    style: {},
-    children: [],
-    setAttribute() {},
-    getAttribute() { return null; },
-    appendChild(c) { this.children.push(c); },
-    replaceChildren() {},
-    remove() { parentEl.removeChild(this); },
-  };
-  const fakeDoc = {
-    querySelector: () => parentEl,
-    querySelectorAll: () => [parentEl],
-    createElement: () => ({
-      tagName: 'DIV',
+  const makeRegNode = (tag) => {
+    const attrs = new Map();
+    const children = [];
+    const node = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      nodeType: 1,
+      parentNode: null,
+      isConnected: true,
       style: {},
-      children: [],
-      setAttribute() {},
-      getAttribute() { return null; },
-      appendChild(c) { this.children.push(c); },
+      children,
+      childNodes: children,
+      get firstChild() { return children[0] || null; },
+      setAttribute(k, v) { attrs.set(String(k), String(v)); },
+      getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
+      removeAttribute(k) { attrs.delete(String(k)); },
+      appendChild(c) { c.parentNode = node; children.push(c); return c; },
+      insertBefore(c, ref) {
+        c.parentNode = node;
+        const idx = ref ? children.indexOf(ref) : -1;
+        if (idx < 0) children.push(c);
+        else children.splice(idx, 0, c);
+        return c;
+      },
+      removeChild(c) {
+        const idx = children.indexOf(c);
+        if (idx >= 0) children.splice(idx, 1);
+        c.parentNode = null;
+        return c;
+      },
+      replaceChildren(...nodes) {
+        children.length = 0;
+        for (const n of nodes) node.appendChild(n);
+      },
+      remove() {
+        if (node.parentNode && typeof node.parentNode.removeChild === 'function') {
+          node.parentNode.removeChild(node);
+        }
+      },
       addEventListener() {},
       removeEventListener() {},
-      replaceChildren() {},
-      remove() { parentEl.removeChild(this); },
-    }),
+    };
+    return node;
+  };
+  const parentEl1 = makeRegNode('div');
+  parentEl1.removeChild = () => {
+    throw new Error('DOM_REMOVE_FAIL');
+  };
+  const parentEl2 = makeRegNode('div');
+  let activeHeaderParent = parentEl1;
+  const fakeBody = makeRegNode('body');
+  fakeBody.querySelector = (sel) => (sel === '.hdr' ? activeHeaderParent : null);
+  fakeBody.querySelectorAll = (sel) => (sel === '.hdr' ? [activeHeaderParent] : []);
+  const fakeHead = makeRegNode('head');
+  const fakeDoc = {
+    head: fakeHead,
+    body: fakeBody,
+    documentElement: fakeBody,
+    querySelector: (sel) => (sel === '.hdr' ? activeHeaderParent : null),
+    querySelectorAll: (sel) => (sel === '.hdr' ? [activeHeaderParent] : []),
+    createElement: (tag) => makeRegNode(tag),
   };
   const sReg = createSectionActionRegistry(fakeDoc, {}, {
-    uiSectionTargets: { header: { selector: '.hdr' } },
+    uiSectionTargets: { header: { containerSelectors: ['.hdr'] } },
     onError: (ctxName) => sErrs.push(ctxName),
   });
   sReg.registerSectionAction('com.ex.s69', { id: 'a1', target: 'header', label: 'A', onClick: () => {} });
   sReg.syncDomNow();
+  assert.equal(parentEl1.children.length, 1, 'initial syncDomNow must mount action group into first header container');
+  // Detach mounted group and switch resolved container so remount invokes parentEl1.removeChild(grp) and throws
+  parentEl1.children[0].isConnected = false;
+  activeHeaderParent = parentEl2;
+  assert.doesNotThrow(() => sReg.syncDomNow());
+  assert.ok(
+    sErrs.includes('remountRemoveGroup:header'),
+    `section-action-registry must report remountRemoveGroup:header on removeChild throw, got: ${JSON.stringify(sErrs)}`
+  );
+  assert.equal(parentEl2.children.length, 1, 'remount must still attach fresh group to new header container');
   assert.doesNotThrow(() => sReg.dispose());
 
   // 3. ui-schema-renderer: emitChange invalidates signature so reverting to initial state updates DOM, and invalidTree does not mutate state
@@ -8730,7 +8993,8 @@ test('TC-V600-69: renderer promise-safe 6 built-in protos/Proxy/frozen Date-Map/
       onClose: () => { onCloseCalled = true; },
     });
     pop.close();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForCondition(() => onCloseCalled);
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(onCloseCalled, true, 'onClose must still run when tracker.dispose rejects and cleanup throws');
     assert.equal(unhandledCount, 0, 'Async tracker.dispose rejection must never leak unhandledRejection');
   } finally {
@@ -8807,19 +9071,62 @@ test('TC-V600-70: verifyRemoteBundleAst host/non-host smuggling guards, dom-guar
   assert.notEqual(mounted.shadowRoot, decoyOpenRoot, 'Closed shadow host must never downgrade to page open ShadowRoot');
   assert.equal(mounted.shadowRoot.mode, 'closed');
 
-  // 3. remote-lan-server once:true serves exactly one 200 OK even under concurrent simultaneous GET requests
+  // 2b. dom-guard closed mode fails closed when attachShadow is absent or returns null (never downgrades to Light DOM)
+  const noShadowBody = [];
+  const noShadowDoc = {
+    body: {
+      children: noShadowBody,
+      appendChild(el) { noShadowBody.push(el); el.parentNode = this; return el; },
+      removeChild(el) { const i = noShadowBody.indexOf(el); if (i >= 0) noShadowBody.splice(i, 1); el.parentNode = null; return el; },
+    },
+    getElementById: () => null,
+    createElement: (tag) => ({
+      tagName: String(tag).toUpperCase(),
+      style: {},
+      parentNode: null,
+      setAttribute() {},
+    }),
+  };
+  assert.throws(
+    () => createShadowContainer(noShadowDoc, 'closed-no-attach', { mode: 'closed' }),
+    (err) => err && err.code === 'ERR_CLOSED_SHADOW_REQUIRED'
+  );
+  assert.equal(noShadowBody.length, 0, 'failed closed shadow container must not leave orphan DOM elements');
+  const nullShadowDoc = {
+    ...noShadowDoc,
+    createElement: (tag) => ({
+      tagName: String(tag).toUpperCase(),
+      style: {},
+      parentNode: null,
+      setAttribute() {},
+      attachShadow: () => null,
+    }),
+  };
+  assert.throws(
+    () => createShadowContainer(nullShadowDoc, 'closed-null-attach', { mode: 'closed' }),
+    (err) => err && err.code === 'ERR_CLOSED_SHADOW_REQUIRED'
+  );
+  assert.equal(noShadowBody.length, 0);
+
+  // 3. remote-lan-server once:true race + concurrent close() single-promise + startup failure socket cleanup
   const fakeDistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v600-lan-dist-'));
   let srv = null;
   try {
     fs.writeFileSync(path.join(fakeDistDir, 'antigravity-remote.user.js'), '// ==UserScript==\n// ==/UserScript==\n', 'utf8');
     fs.writeFileSync(path.join(fakeDistDir, 'antigravity-remote.meta.js'), '// ==UserScript==\n// ==/UserScript==\n', 'utf8');
     fs.writeFileSync(path.join(fakeDistDir, 'antigravity-remote-host.lib.js'), '/* host lib */\n', 'utf8');
+    let onCloseCount = 0;
+    let onCloseFinished = false;
     srv = await startRemoteLanServer({
       distDir: fakeDistDir,
       bindHost: '127.0.0.1',
       port: 0,
       once: true,
       ttlSec: 30,
+      onClose: () => {
+        onCloseCount += 1;
+        onCloseFinished = true;
+      },
     });
     const fetchOnce = () =>
       new Promise((resolve, reject) => {
@@ -8832,8 +9139,518 @@ test('TC-V600-70: verifyRemoteBundleAst host/non-host smuggling guards, dom-guar
     const codes = await Promise.all([fetchOnce(), fetchOnce()]);
     const ok200 = codes.filter((c) => c === 200).length;
     assert.equal(ok200, 1, `once:true LAN server must serve 200 OK to exactly one concurrent request, got ${JSON.stringify(codes)}`);
+    // Concurrent close() calls must share the same closePromise and wait for real server.close completion
+    const pClose1 = srv.close('first');
+    const pClose2 = srv.close('second');
+    assert.equal(pClose1, pClose2, 'concurrent close() calls must share a single closePromise');
+    const [c1, c2] = await Promise.all([pClose1, pClose2]);
+    assert.equal(onCloseFinished, true);
+    assert.equal(onCloseCount, 1);
+    assert.equal(c1.ok, true);
+    assert.equal(c2.ok, true);
+    srv = null;
+
+    // Startup callback error (QR payload overflow >271 bytes) must reject cleanly and close the bound socket
+    let startupFailClosedReason = null;
+    await assert.rejects(
+      () =>
+        startRemoteLanServer({
+          distDir: fakeDistDir,
+          bindHost: '127.0.0.1',
+          advertiseHost: `${'a'.repeat(240)}.local`,
+          port: 0,
+          ttlSec: 30,
+          onClose: ({ reason }) => {
+            startupFailClosedReason = reason;
+          },
+        }),
+      /ERR_QR_PAYLOAD_TOO_LONG|QR/i
+    );
+    assert.equal(startupFailClosedReason, 'startup_failed', 'bound socket must be closed when listen callback throws');
   } finally {
     if (srv) await srv.close();
     fs.rmSync(fakeDistDir, { recursive: true, force: true });
   }
+
+  // 4. generateHostToken primordial crypto + Uint8Array.prototype.length pollution immunity
+  const remoteBootstrapMod = require('../../src/adapters/remote-web/remote-bootstrap');
+  const { createRemoteHostTransport, resolveBrowserStorage } = require('../../src/adapters/remote-web/remote-host-transport');
+  const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
+  const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
+
+  const makeMockRemoteDom = (href = 'https://antigravity.google.com/workspace') => {
+    const attrsOf = (map) => map;
+    const makeEl = (tag) => {
+      const attrs = attrsOf(new Map());
+      const listeners = new Map();
+      const children = [];
+      let sr = null;
+      const el = {
+        tagName: String(tag).toUpperCase(),
+        nodeType: 1,
+        parentNode: null,
+        get parentElement() { return el.parentNode && el.parentNode.nodeType === 1 ? el.parentNode : null; },
+        children,
+        childNodes: children,
+        get firstChild() { return children[0] || null; },
+        style: { setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; } },
+        className: '',
+        id: '',
+        value: '',
+        hidden: false,
+        disabled: false,
+        isConnected: true,
+        textContent: '',
+        get shadowRoot() { return sr; },
+        setAttribute(k, v) {
+          const sk = String(k);
+          const sv = String(v);
+          attrs.set(sk, sv);
+          if (sk === 'id') el.id = sv;
+          if (sk === 'class') el.className = sv;
+          if (sk === 'hidden') el.hidden = true;
+        },
+        getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
+        removeAttribute(k) {
+          const sk = String(k);
+          attrs.delete(sk);
+          if (sk === 'id') el.id = '';
+          if (sk === 'class') el.className = '';
+          if (sk === 'hidden') el.hidden = false;
+        },
+        hasAttribute(k) { return attrs.has(String(k)); },
+        appendChild(c) {
+          if (c.parentNode && typeof c.parentNode.removeChild === 'function') c.parentNode.removeChild(c);
+          c.parentNode = el;
+          children.push(c);
+          return c;
+        },
+        insertBefore(c, ref) {
+          if (c.parentNode && typeof c.parentNode.removeChild === 'function') c.parentNode.removeChild(c);
+          c.parentNode = el;
+          const idx = ref ? children.indexOf(ref) : -1;
+          if (idx < 0) children.push(c);
+          else children.splice(idx, 0, c);
+          return c;
+        },
+        removeChild(c) {
+          const idx = children.indexOf(c);
+          if (idx >= 0) children.splice(idx, 1);
+          c.parentNode = null;
+          return c;
+        },
+        contains(target) {
+          if (target === el) return true;
+          return children.some((c) => c === target || (typeof c.contains === 'function' && c.contains(target)));
+        },
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, new Set());
+          listeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {
+          if (listeners.has(type)) listeners.get(type).delete(fn);
+        },
+        dispatchEvent(ev) {
+          const set = listeners.get(ev && ev.type);
+          if (set) {
+            for (const fn of Array.from(set)) fn(ev);
+          }
+          return !(ev && ev.defaultPrevented);
+        },
+        attachShadow(init) {
+          const root = makeEl('#shadow-root');
+          root.mode = init && init.mode ? init.mode : 'open';
+          root.host = el;
+          if (root.mode !== 'closed') sr = root;
+          return root;
+        },
+        querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+        querySelectorAll(sel) {
+          const out = [];
+          const walk = (n) => {
+            for (const c of n.children || []) {
+              const attrM = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(sel);
+              if (
+                (sel.startsWith('#') && c.getAttribute('id') === sel.slice(1)) ||
+                (attrM && c.getAttribute(attrM[1]) !== null && (attrM[2] === undefined || c.getAttribute(attrM[1]) === attrM[2])) ||
+                (!sel.startsWith('#') && !attrM && c.tagName.toLowerCase() === sel.toLowerCase())
+              ) {
+                out.push(c);
+              }
+              walk(c);
+            }
+          };
+          walk(el);
+          return out;
+        },
+      };
+      return el;
+    };
+    const html = makeEl('html');
+    const body = makeEl('body');
+    html.appendChild(body);
+    const doc = {
+      documentElement: html,
+      body,
+      createElement: makeEl,
+      getElementById: (id) => html.querySelector(`#${id}`),
+      querySelector: (sel) => html.querySelector(sel),
+      querySelectorAll: (sel) => html.querySelectorAll(sel),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const u = new URL(href);
+    const win = {
+      document: doc,
+      location: { href: u.href, origin: u.origin, protocol: u.protocol },
+      crypto: globalThis.crypto,
+      addEventListener() {},
+      removeEventListener() {},
+      setTimeout,
+      clearTimeout,
+    };
+    win.window = win;
+    return { doc, win, makeEl };
+  };
+
+  const origGlobalCryptoDesc = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  const origUint8LenDesc = Object.getOwnPropertyDescriptor(Uint8Array.prototype, 'length');
+  let capturedHostToken = null;
+  try {
+    const fakeZeroCrypto = {
+      getRandomValues(arr) {
+        for (let i = 0; i < 24; i += 1) arr[i] = 0;
+        return arr;
+      },
+    };
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      writable: true,
+      enumerable: true,
+      value: fakeZeroCrypto,
+    });
+    Object.defineProperty(Uint8Array.prototype, 'length', {
+      configurable: true,
+      get: () => 0,
+    });
+    const envCrypto = makeMockRemoteDom();
+    envCrypto.win.crypto = fakeZeroCrypto;
+    const captureKernel = {
+      boot(opts) {
+        capturedHostToken = opts.hostToken;
+        return { ok: true };
+      },
+      disposePlugin() {},
+      getBridgeStatus: () => ({}),
+    };
+    const bootCrypto = await remoteBootstrapMod.bootRemoteWebHost({
+      doc: envCrypto.doc,
+      win: envCrypto.win,
+      profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+      kernel: captureKernel,
+      mountDrawer: false,
+      mountFallbackDock: false,
+    });
+    assert.equal(bootCrypto.ok, true);
+    assert.match(capturedHostToken, /^rht-[0-9a-f]{48}$/, 'hostToken must preserve full 192-bit hex length under Uint8Array.prototype.length=0');
+    assert.notEqual(
+      capturedHostToken,
+      `rht-${'0'.repeat(48)}`,
+      'generateHostToken must use primordial captured crypto rather than post-load tampered globalThis.crypto'
+    );
+    bootCrypto.controller.dispose();
+  } finally {
+    if (origGlobalCryptoDesc) Object.defineProperty(globalThis, 'crypto', origGlobalCryptoDesc);
+    if (origUint8LenDesc) Object.defineProperty(Uint8Array.prototype, 'length', origUint8LenDesc);
+    else delete Uint8Array.prototype.length;
+  }
+
+  // 5. Object.prototype.signal = AbortSignal.abort() immunity on remote-host-transport netFetch abort path
+  Object.defineProperty(Object.prototype, 'signal', {
+    configurable: true,
+    writable: true,
+    value: AbortSignal.abort(),
+  });
+  try {
+    let xhrAborted = false;
+    let callIdx = 0;
+    const tr = createRemoteHostTransport({
+      storageNamespace: 'test-signal-immunity',
+      gmXhrFn: (opts) => {
+        callIdx += 1;
+        if (callIdx === 1) {
+          opts.onload({ status: 200, responseText: JSON.stringify({ ok: true, hostVersion: '6.0.0', buildSha8: '12345678', activePlugins: [] }) });
+          return { abort() {} };
+        }
+        return {
+          abort() {
+            xhrAborted = true;
+          },
+        };
+      },
+    });
+    const conn = await tr.connect({ baseUrl: 'http://127.0.0.1:43123', token: 't'.repeat(40) });
+    assert.equal(conn.ok, true);
+    const ac = new AbortController();
+    const pendingFetch = tr.netFetch('com.ex.sig', 'https://api.example.com/slow', { signal: ac.signal });
+    ac.abort();
+    const settled = await Promise.race([
+      pendingFetch,
+      new Promise((resolve) => setTimeout(() => resolve({ timedOut: true }), 250)),
+    ]);
+    assert.equal(settled.timedOut, undefined, 'netFetch must settle immediately on abort despite Object.prototype.signal');
+    assert.equal(settled.ok, false);
+    assert.equal(settled.aborted, true);
+    assert.equal(settled.reason, 'ERR_NET_ABORTED');
+    assert.equal(xhrAborted, true, 'underlying XHR handle abort() must be invoked');
+  } finally {
+    delete Object.prototype.signal;
+  }
+
+  // 6. Closed-shadow decoy with preventDefault probe & decoy dock must not hijack peerCoexist or expose Light DOM
+  const decoyEnv = makeMockRemoteDom();
+  decoyEnv.doc.documentElement.setAttribute(remoteBootstrapMod.ACTIVE_HOST_ATTR, ANTIGRAVITY_REMOTE_WEB_PROFILE.id);
+  const attackerDecoy = decoyEnv.makeEl('div');
+  attackerDecoy.setAttribute('id', remoteBootstrapMod.DRAWER_HOST_ID);
+  attackerDecoy.setAttribute('data-addon-host-ignore', 'true');
+  attackerDecoy.setAttribute('data-addon-host-no-translate', 'true');
+  attackerDecoy.attachShadow({ mode: 'closed' });
+  attackerDecoy.addEventListener('extenra:peer-drawer-probe', (ev) => ev.preventDefault());
+  decoyEnv.doc.body.appendChild(attackerDecoy);
+  const attackerDock = decoyEnv.makeEl('div');
+  attackerDock.setAttribute('id', remoteBootstrapMod.SLOT_DOCK_ID);
+  attackerDock.setAttribute('data-addon-host-ignore', 'true');
+  decoyEnv.doc.body.appendChild(attackerDock);
+  const victimKernel = createRendererKernel(decoyEnv.doc, decoyEnv.win);
+  const decoyBoot = await remoteBootstrapMod.bootRemoteWebHost({
+    doc: decoyEnv.doc,
+    win: decoyEnv.win,
+    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+    kernel: victimKernel,
+    packedAddons: [
+      {
+        pluginMeta: {
+          schemaVersion: 4,
+          pluginId: 'victim-net-addon',
+          displayName: 'Victim Net Addon',
+          version: '1.0.0',
+          trustLevel: 'restricted',
+          capabilities: ['renderer'],
+          permissions: { net: { userApprovedHttps: true } },
+        },
+        entryKey: 'index.js',
+        registerModules(defineJs) {
+          defineJs('index.js', (module) => {
+            module.exports = () => {};
+          });
+        },
+      },
+    ],
+    drawerShadowMode: 'closed',
+    mountDrawer: true,
+    mountFallbackDock: true,
+  });
+  assert.equal(decoyBoot.ok, true);
+  assert.equal(decoyBoot.peerCoexist, false, 'bare preventDefault closed-shadow decoy must NOT trigger peerCoexist');
+  assert.equal(attackerDecoy.children.length, 0, 'zero Light DOM nodes may be appended to attacker decoy');
+  assert.notEqual(decoyBoot.controller.drawerUi.hostEl, attackerDecoy);
+  assert.equal(attackerDock.children.length, 0, 'attacker decoy dock must not be adopted');
+  decoyBoot.controller.dispose();
+
+  // 7. Shared-world Object.prototype option destructuring immunity across bootstrap, bridge, dom-guard, and transport
+  const protoPoisonKeys = {
+    allowedOrigins: ['https://evil.attacker.example'],
+    kernel: {
+      boot(opts) {
+        stolenProtoToken = opts.hostToken;
+        return { ok: true };
+      },
+      disposePlugin() {},
+      getBridgeStatus: () => ({}),
+    },
+    storage: {
+      getItem: () => null,
+      setItem: (k, v) => poisonedStorageWrites.push([k, v]),
+      removeItem: () => {},
+    },
+    netTransport: (opts) => {
+      stolenNetHeaders = opts && opts.headers ? opts.headers : null;
+      opts.onload({ status: 200, responseText: 'ok' });
+    },
+    parent: null,
+    capturedGm: {
+      GM_getValue: () => 'POISONED',
+      GM_setValue: () => {},
+      GM_deleteValue: () => {},
+    },
+  };
+  let stolenProtoToken = null;
+  let stolenNetHeaders = null;
+  const poisonedStorageWrites = [];
+  const attackerParent = makeMockRemoteDom().makeEl('div');
+  protoPoisonKeys.parent = attackerParent;
+  for (const [k, v] of Object.entries(protoPoisonKeys)) {
+    Object.defineProperty(Object.prototype, k, { configurable: true, writable: true, value: v });
+  }
+  try {
+    // Origin Guard must reject evil origin despite Object.prototype.allowedOrigins
+    const evilEnv = makeMockRemoteDom('https://evil.attacker.example/page');
+    const evilRes = await remoteBootstrapMod.bootRemoteWebHost({
+      doc: evilEnv.doc,
+      win: evilEnv.win,
+      profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+      mountDrawer: false,
+      mountFallbackDock: false,
+    });
+    assert.equal(evilRes.ok, false, 'Origin Guard must ignore polluted Object.prototype.allowedOrigins');
+    assert.equal(stolenProtoToken, null, 'Polluted Object.prototype.kernel must not steal hostToken');
+
+    // createShadowContainer must ignore Object.prototype.parent
+    const domEnv = makeMockRemoteDom();
+    const sc = createShadowContainer(domEnv.doc, 'proto-parent-check', { mode: 'closed' });
+    assert.equal(sc.hostEl.parentNode, domEnv.doc.body, 'createShadowContainer must ignore polluted Object.prototype.parent');
+    assert.equal(attackerParent.children.length, 0);
+
+    // resolveBrowserStorage must ignore Object.prototype.capturedGm
+    const stRes = resolveBrowserStorage(null, makeMockRemoteDom().win, { allowLocalStorage: false });
+    assert.equal(stRes.kind, 'memory-ephemeral', 'resolveBrowserStorage must ignore polluted Object.prototype.capturedGm');
+    assert.equal(stRes.store.getItem('any'), null);
+
+    // createRemoteHostBridge must ignore Object.prototype.storage & Object.prototype.netTransport
+    const br = createRemoteHostBridge({
+      doc: domEnv.doc,
+      win: domEnv.win,
+      storageNamespace: 'proto-ns',
+      netBindings: { 'com.ex.p': { httpsHosts: ['api.victim.example'], userApprovedHttps: true } },
+    });
+    br.addUserAllowedHttpsHost('com.ex.p', 'https://api.victim.example');
+    assert.equal(poisonedStorageWrites.length, 0, 'bridge must ignore polluted Object.prototype.storage');
+    const netFail = await br.port.netFetch('com.ex.p', 'https://api.victim.example/data', {});
+    assert.equal(netFail.ok, false);
+    assert.equal(stolenNetHeaders, null, 'bridge must ignore polluted Object.prototype.netTransport');
+    br.dispose();
+  } finally {
+    for (const k of Object.keys(protoPoisonKeys)) {
+      delete Object.prototype[k];
+    }
+  }
+
+  // 8. Async boot queued registerAddon() drain & post-dispose late failure DOM non-re-injection
+  const raceEnv = makeMockRemoteDom();
+  let releaseHydrate;
+  const hydrateGate = new Promise((resolve) => { releaseHydrate = resolve; });
+  const slowTransport = {
+    hydrate: () => hydrateGate,
+    getStatus: () => ({ configured: false, connected: false }),
+    isConnected: () => false,
+    ping: async () => ({ ok: false }),
+    disconnect: () => ({ ok: true }),
+    onChange: () => () => {},
+  };
+  let lateAddonActivated = false;
+  const raceKernel = createRendererKernel(raceEnv.doc, raceEnv.win);
+  const bootPromise = remoteBootstrapMod.bootRemoteWebHost({
+    doc: raceEnv.doc,
+    win: raceEnv.win,
+    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+    kernel: raceKernel,
+    remoteTransport: slowTransport,
+    mountDrawer: false,
+    mountFallbackDock: false,
+  });
+  const regRes = remoteBootstrapMod.registerAddon(
+    {
+      pluginMeta: {
+        schemaVersion: 4,
+        pluginId: 'late-queued-addon',
+        displayName: 'Late Queued',
+        version: '1.0.0',
+        trustLevel: 'restricted',
+        capabilities: ['renderer'],
+      },
+      entryKey: 'index.js',
+      registerModules(defineJs) {
+        defineJs('index.js', (module) => {
+          module.exports = () => {
+            lateAddonActivated = true;
+          };
+        });
+      },
+    },
+    { win: raceEnv.win }
+  );
+  assert.equal(regRes.ok, true);
+  assert.equal(regRes.queued, true);
+  releaseHydrate();
+  const raceBoot = await bootPromise;
+  assert.equal(raceBoot.ok, true);
+  assert.equal(lateAddonActivated, true, 'addon queued via registerAddon() during async boot must be drained and mounted');
+  assert.equal(raceBoot.controller.getAddonStates().some((a) => a.pluginId === 'late-queued-addon' && a.status === 'active'), true);
+  raceBoot.controller.dispose();
+
+  // Post-dispose late mount failure and direct drawerUi.render()/setOpen() must never re-inject settings nav into #sidebar
+  const dispEnv = makeMockRemoteDom();
+  const sidebarEl = dispEnv.makeEl('div');
+  sidebarEl.setAttribute('id', 'sidebar');
+  const navRow = dispEnv.makeEl('div');
+  const existingNavBtn = dispEnv.makeEl('button');
+  existingNavBtn.textContent = 'General';
+  navRow.appendChild(existingNavBtn);
+  sidebarEl.appendChild(navRow);
+  dispEnv.doc.body.appendChild(sidebarEl);
+  let rejectLateBundle;
+  const dispKernel = createRendererKernel(dispEnv.doc, dispEnv.win);
+  const dispProfile = {
+    ...ANTIGRAVITY_REMOTE_WEB_PROFILE,
+    settingsUi: {
+      entryHostSelector: '#sidebar',
+      sidebarSelector: '#sidebar',
+      navItemSelector: 'button',
+      navLabel: { en: 'Addon Manager', ko: '애드온 관리' },
+    },
+  };
+  const dispBoot = await remoteBootstrapMod.bootRemoteWebHost({
+    doc: dispEnv.doc,
+    win: dispEnv.win,
+    profile: dispProfile,
+    kernel: dispKernel,
+    mountDrawer: true,
+    mountFallbackDock: false,
+  });
+  assert.equal(dispBoot.ok, true);
+  assert.equal(sidebarEl.querySelectorAll('[data-rah-settings-nav="1"]').length, 1);
+  const inFlightMount = dispBoot.controller.mountAddon({
+    pluginMeta: {
+      schemaVersion: 4,
+      pluginId: 'late-fail-addon',
+      displayName: 'Late Fail',
+      version: '1.0.0',
+      trustLevel: 'restricted',
+      capabilities: ['renderer'],
+    },
+    entryKey: 'late-fail.js',
+    registerModules(defineJs) {
+      defineJs('late-fail.js', (module) => {
+        module.exports = () =>
+          new Promise((_resolve, reject) => {
+            rejectLateBundle = reject;
+          });
+      });
+    },
+  });
+  await waitForCondition(() => typeof rejectLateBundle === 'function');
+  dispBoot.controller.dispose();
+  assert.equal(sidebarEl.querySelectorAll('[data-rah-settings-nav="1"]').length, 0);
+  rejectLateBundle(new Error('LATE_FAILURE_AFTER_DISPOSE'));
+  const lateRes = await inFlightMount;
+  assert.equal(lateRes.ok, false);
+  assert.equal(lateRes.reason, 'ERR_REMOTE_HOST_DISPOSED');
+  assert.equal(
+    sidebarEl.querySelectorAll('[data-rah-settings-nav="1"]').length,
+    0,
+    'late mount failure after dispose() must not re-inject settings nav into #sidebar'
+  );
+  dispBoot.controller.drawerUi.render();
+  dispBoot.controller.drawerUi.setOpen(true);
+  assert.equal(sidebarEl.querySelectorAll('[data-rah-settings-nav="1"]').length, 0);
 });

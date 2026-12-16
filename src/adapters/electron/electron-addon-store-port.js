@@ -29,6 +29,7 @@ const {
   loadRawManifestsFromDir,
   collectExecutableAddons,
 } = require('./host-loader-builder');
+const { loadRawManifestsFromDirAsync } = require('../manifest-loader');
 const { installAddonFromGitHub } = require('../../runtime/main/github-addon-installer');
 const { DEFAULT_TRUSTED_SOURCES_FILENAME } = require('../../runtime/main/trusted-asset-verifier');
 const { createUpdateManager } = require('../../runtime/main/update-manager');
@@ -88,8 +89,9 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
       addonsDir: paths.ADDONS_DIR,
       pluginsRootDir: paths.PLUGINS_ROOT_DIR,
       profile: activeProfile || {},
-        fsPort: activeFsPort,
+      fsPort: activeFsPort,
       loadRawManifests: loadRawManifestsFromDir,
+      loadRawManifestsAsync: loadRawManifestsFromDirAsync,
       trustedSourcesPolicy: opts.trustedSourcesPolicy || null,
       httpsModule: opts.httpsModule || null,
       fetchJson: opts.fetchJson || null,
@@ -286,7 +288,7 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           httpsModule,
           fetchJson,
           fetchBuffer,
-          loadRawManifests: loadRawManifestsFromDir,
+          loadRawManifestsAsync: loadRawManifestsFromDirAsync,
         });
         if (res && res.ok && res.pluginId) {
           await cliUpdMgr.recordPluginSourceAsync(res.pluginId, res);

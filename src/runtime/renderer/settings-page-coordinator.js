@@ -13,15 +13,23 @@ const {
   _SetForEach,
   _ArraySort,
   _ObjectFreeze,
+  _ObjectHasOwn,
+  _ReflectApply,
   _Error,
   _String,
   _StringTrim,
   _NumberIsFinite,
+  defineSafeDataProp,
   pushSafeOwn,
   reportSafeWarn,
   _Boolean,
   _Number,
 } = require('./primordials');
+
+function getOwn(obj, key) {
+  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
+  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
 
 /**
  * Vendor-neutral Unified Settings Page Coordinator for Tier-1 `ui.registerSettingsPage` (v3.0.3 — SOLID #0).
@@ -41,7 +49,10 @@ const {
  * @param {{ settingsTabs?: unknown | null, openTier2Modal?: unknown | null, openTier3Modal?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = null, openTier3Modal = null } = {}) {
+function createSettingsPageCoordinator(options) {
+  const settingsTabs = getOwn(options, 'settingsTabs') || null;
+  const openTier2Modal = getOwn(options, 'openTier2Modal') || null;
+  const openTier3Modal = getOwn(options, 'openTier3Modal') || null;
   const pagesByKey = new _Map(); // `${pluginId}:${pageId}` -> record
   const changeListeners = new _Set();
   let inlineHost = null;
@@ -84,26 +95,31 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
     return () => {};
   }
 
-  function registerSettingsPage(pluginMeta, spec = {}) {
-    if (!spec || typeof spec !== 'object' || typeof spec.id !== 'string' || !_StringTrim(spec.id)) {
+  function registerSettingsPage(pluginMeta, spec) {
+    const rawId = getOwn(spec, 'id');
+    if (!spec || typeof spec !== 'object' || typeof rawId !== 'string' || !_StringTrim(rawId)) {
       throw new _Error('ERR_INVALID_SETTINGS_PAGE_ID');
     }
-    const pageId = _StringTrim(spec.id);
-    const key = `${pluginMeta.pluginId}:${pageId}`;
+    const pageId = _StringTrim(rawId);
+    const pluginId = getOwn(pluginMeta, 'pluginId');
+    const key = `${pluginId}:${pageId}`;
     const resolveTitle = () => {
-      if (typeof spec.getTitle === 'function') {
+      const getTitleFn = getOwn(spec, 'getTitle');
+      if (typeof getTitleFn === 'function') {
         try {
-          const dynamic = spec.getTitle();
+          const dynamic = _ReflectApply(getTitleFn, spec, []);
           if (typeof dynamic === 'string' && _StringTrim(dynamic)) return _StringTrim(dynamic);
         } catch (err) {
           reportSafeWarn(`settings-page-coordinator:getTitle(${key})`, err);
         }
       }
-      return _String(spec.title || spec.label || pageId);
+      return _String(getOwn(spec, 'title') || getOwn(spec, 'label') || pageId);
     };
-    const showLocaleSwitch = spec.showLocaleSwitch !== false;
-    const hasSchema = _Boolean((spec.schema && typeof spec.schema === 'object') || typeof spec.getSchema === 'function');
-    const hasRender = typeof spec.render === 'function';
+    const showLocaleSwitch = getOwn(spec, 'showLocaleSwitch') !== false;
+    const initialSchema = getOwn(spec, 'schema');
+    const initialGetSchema = getOwn(spec, 'getSchema');
+    const hasSchema = _Boolean((initialSchema && typeof initialSchema === 'object') || typeof initialGetSchema === 'function');
+    const hasRender = typeof getOwn(spec, 'render') === 'function';
     if (!hasSchema && !hasRender) {
       throw new _Error('ERR_SETTINGS_PAGE_REQUIRES_SCHEMA_OR_RENDER');
     }
@@ -139,18 +155,27 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
       }
 
       if (hasSchema && typeof openTier2Modal === 'function') {
+        const curGetTitle = getOwn(spec, 'getTitle');
+        const curGetSchema = getOwn(spec, 'getSchema');
+        const curSchema = getOwn(spec, 'schema');
+        const curGetState = getOwn(spec, 'getState');
+        const curState = getOwn(spec, 'state');
+        const curOnChange = getOwn(spec, 'onChange');
+        const curOnAction = getOwn(spec, 'onAction');
+        const curWidth = getOwn(spec, 'width');
         openedHandle = openTier2Modal(pluginMeta, {
           title: liveTitle,
-          getTitle: typeof spec.getTitle === 'function' ? resolveTitle : null,
+          getTitle: typeof curGetTitle === 'function' ? resolveTitle : null,
           showLocaleSwitch,
-          placement: { zone: PLACEMENT_ZONES.SURFACE_CENTER, width: spec.width || 560 },
-          tree: typeof spec.getSchema === 'function' ? spec.getSchema() : spec.schema,
-          state: typeof spec.getState === 'function' ? spec.getState() : spec.state || {},
-          onChange: spec.onChange || null,
-          onAction: spec.onAction || null,
+          placement: { zone: PLACEMENT_ZONES.SURFACE_CENTER, width: curWidth || 560 },
+          tree: typeof curGetSchema === 'function' ? _ReflectApply(curGetSchema, spec, []) : curSchema,
+          state: typeof curGetState === 'function' ? _ReflectApply(curGetState, spec, []) : curState || {},
+          onChange: typeof curOnChange === 'function' ? curOnChange : null,
+          onAction: typeof curOnAction === 'function' ? curOnAction : null,
           onClose: () => {
             onClosed();
-            if (typeof spec.onClose === 'function') spec.onClose();
+            const curOnClose = getOwn(spec, 'onClose');
+            if (typeof curOnClose === 'function') _ReflectApply(curOnClose, spec, []);
           },
         });
         if (openedHandle) {
@@ -160,21 +185,25 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
         return openedHandle;
       }
       if (hasRender && typeof openTier3Modal === 'function') {
+        const curGetTitle = getOwn(spec, 'getTitle');
+        const curWidth = getOwn(spec, 'width');
         openedHandle = openTier3Modal(pluginMeta, {
           title: liveTitle,
-          getTitle: typeof spec.getTitle === 'function' ? resolveTitle : null,
+          getTitle: typeof curGetTitle === 'function' ? resolveTitle : null,
           showLocaleSwitch,
-          placement: { zone: PLACEMENT_ZONES.SURFACE_CENTER, width: spec.width || 560 },
+          placement: { zone: PLACEMENT_ZONES.SURFACE_CENTER, width: curWidth || 560 },
           onClose: () => {
             onClosed();
-            if (typeof spec.onClose === 'function') spec.onClose();
+            const curOnClose = getOwn(spec, 'onClose');
+            if (typeof curOnClose === 'function') _ReflectApply(curOnClose, spec, []);
           },
         });
         if (openedHandle) {
           activePageHandle = openedHandle;
           activePageKey = key;
-          if (openedHandle.bodyEl) {
-            spec.render(openedHandle.bodyEl, openedHandle);
+          const curRender = getOwn(spec, 'render');
+          if (openedHandle.bodyEl && typeof curRender === 'function') {
+            _ReflectApply(curRender, spec, [openedHandle.bodyEl, openedHandle]);
           }
         }
         return openedHandle;
@@ -184,19 +213,20 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
 
     let tabHandle = null;
     if (settingsTabs && typeof settingsTabs.registerSettingsTab === 'function') {
-      tabHandle = settingsTabs.registerSettingsTab(pluginMeta.pluginId, pageId, {
+      tabHandle = settingsTabs.registerSettingsTab(pluginId, pageId, {
         label: resolveTitle(),
         onSelect: () => openPage(),
       });
     }
 
+    const rawOrder = getOwn(spec, 'order');
     const record = {
       key,
-      pluginId: pluginMeta.pluginId,
+      pluginId,
       id: pageId,
       resolveTitle,
       showLocaleSwitch,
-      order: _NumberIsFinite(_Number(spec.order)) ? _Number(spec.order) : 100,
+      order: _NumberIsFinite(_Number(rawOrder)) ? _Number(rawOrder) : 100,
       kind: hasSchema ? SETTINGS_PAGE_KINDS.SCHEMA : SETTINGS_PAGE_KINDS.CANVAS,
       openPage,
       tabHandle,
@@ -208,10 +238,10 @@ function createSettingsPageCoordinator({ settingsTabs = null, openTier2Modal = n
       id: pageId,
       open: openPage,
       update(nextSchema, nextState) {
-        if (nextSchema && typeof nextSchema === 'object') spec.schema = nextSchema;
-        if (nextState && typeof nextState === 'object') spec.state = nextState;
+        if (nextSchema && typeof nextSchema === 'object') defineSafeDataProp(spec, 'schema', nextSchema);
+        if (nextState && typeof nextState === 'object') defineSafeDataProp(spec, 'state', nextState);
         if (activePageKey === key && activePageHandle && typeof activePageHandle.update === 'function') {
-          activePageHandle.update(nextSchema || spec.schema, nextState);
+          activePageHandle.update(nextSchema || getOwn(spec, 'schema'), nextState);
         }
       },
       dispose() {

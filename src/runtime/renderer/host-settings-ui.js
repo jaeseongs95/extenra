@@ -32,6 +32,7 @@ const {
   _ObjectFreeze,
   _ObjectKeys,
   _ObjectHasOwn,
+  _ReflectApply,
   _ObjectGetOwnPropertyDescriptor: _getOwnPropDesc,
   _ArrayIsArray,
   _ArrayIncludes,
@@ -1824,7 +1825,7 @@ function removeStyleProp(el, prop, restoreValue) {
  * @param {Record<string, unknown>} [opts={}]
  * @returns {Record<string, Function>}
  */
-function createHostSettingsUi(doc, win, opts = {}) {
+function createHostSettingsUi(doc, win, opts) {
   const domPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(win);
   const timers = captureSafeTimers(win);
   const capturedClipboard = win && win.navigator && win.navigator.clipboard ? win.navigator.clipboard : null;
@@ -1832,18 +1833,20 @@ function createHostSettingsUi(doc, win, opts = {}) {
     capturedClipboard && typeof capturedClipboard.writeText === 'function'
       ? capturedClipboard.writeText
       : null;
-  const hostBridge = opts.hostBridge || null;
-  const settingsPageCoordinator = opts.settingsPageCoordinator || null;
-  const themeAndI18n = opts.themeAndI18n || null;
-  const settingsUiCfg = opts.settingsUi && typeof opts.settingsUi === 'object' ? opts.settingsUi : DEFAULT_SETTINGS_UI_CONFIG;
-  const extraNoTranslateAttributes = _ArrayIsArray(opts.extraNoTranslateAttributes) ? opts.extraNoTranslateAttributes : [];
+  const hostBridge = getOwn(opts, 'hostBridge') || null;
+  const settingsPageCoordinator = getOwn(opts, 'settingsPageCoordinator') || null;
+  const themeAndI18n = getOwn(opts, 'themeAndI18n') || null;
+  const rawSettingsUi = getOwn(opts, 'settingsUi');
+  const settingsUiCfg = rawSettingsUi && typeof rawSettingsUi === 'object' ? rawSettingsUi : DEFAULT_SETTINGS_UI_CONFIG;
+  const rawExtraNoTranslate = getOwn(opts, 'extraNoTranslateAttributes');
+  const extraNoTranslateAttributes = _ArrayIsArray(rawExtraNoTranslate) ? rawExtraNoTranslate : [];
   const excludeSelectorSet = new _Set();
-  const excludeLists = [opts.excludeAncestorSelectors, settingsUiCfg.excludeAncestorSelectors];
+  const excludeLists = [getOwn(opts, 'excludeAncestorSelectors'), getOwn(settingsUiCfg, 'excludeAncestorSelectors')];
   for (let li = 0; li < excludeLists.length; li += 1) {
     const list = excludeLists[li];
     if (!_ArrayIsArray(list)) continue;
     for (let i = 0; i < list.length; i += 1) {
-      if (typeof list[i] === 'string' && _StringTrim(list[i])) {
+      if (_ObjectHasOwn(list, i) && typeof list[i] === 'string' && _StringTrim(list[i])) {
         _SetAdd(excludeSelectorSet, _StringTrim(list[i]));
       }
     }
@@ -1852,9 +1855,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
   _SetForEach(excludeSelectorSet, (sel) => { pushSafeOwn(excludeSelectors, sel); });
   const isInsideExcludedAncestor = (node) =>
     isInsideSelectorList(node, excludeSelectors, { getAttr: safeGetAttribute });
+  const rawAnchorGroups = getOwn(settingsUiCfg, 'anchorGroups');
   const anchorGroups =
-    _ArrayIsArray(settingsUiCfg.anchorGroups) && settingsUiCfg.anchorGroups.length > 0
-      ? settingsUiCfg.anchorGroups
+    _ArrayIsArray(rawAnchorGroups) && rawAnchorGroups.length > 0
+      ? rawAnchorGroups
       : DEFAULT_SETTINGS_UI_CONFIG.anchorGroups;
 
   let disposed = false;
@@ -2987,7 +2991,9 @@ function createHostSettingsUi(doc, win, opts = {}) {
     );
   }
 
-  function handleUpdateTrustedSources(patch, t, { clearOwner = false, clearRepo = false } = {}) {
+  function handleUpdateTrustedSources(patch, t, opts) {
+    const clearOwner = getOwn(opts, 'clearOwner') === true;
+    const clearRepo = getOwn(opts, 'clearRepo') === true;
     if (typeof hostBridge?.updateTrustedSources !== 'function' || trustedSourcesBusy) {
       return makeResolvedPromise(undefined);
     }
@@ -4075,7 +4081,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
 
   function buildBridgeConfigPayload(enabled) {
     const nextPort = _Number(bridgeDraft.port);
-    const out = {};
+    const out = _ObjectCreate(null);
     defineSafeDataProp(out, 'enabled', _Boolean(enabled));
     defineSafeDataProp(out, 'bindHost', bridgeDraft.bindHost);
     if (_NumberIsInteger(nextPort)) {
@@ -4460,7 +4466,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     );
   }
 
-  function closePluginPane({ restoreNative = true } = {}) {
+  function closePluginPane(opts) {
+    const restoreNative = getOwn(opts, 'restoreNative') !== false;
     if (!activePluginPageKey && !activePluginCloseFn && !pluginPaneHostElement) return false;
     const closer = activePluginCloseFn;
     activePluginCloseFn = null;
@@ -4492,8 +4499,17 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return _Boolean(!disposed && mountedContentPane && mountedContentPane.isConnected);
   }
 
-  function mountInlinePage({ pluginMeta, key, title, kind, spec, showLocaleSwitch = true, onClosed }) {
+  function mountInlinePage(pageCfg) {
     if (!canMountInline()) return null;
+    const pluginMeta = getOwn(pageCfg, 'pluginMeta');
+    const key = getOwn(pageCfg, 'key');
+    const title = getOwn(pageCfg, 'title');
+    const kind = getOwn(pageCfg, 'kind');
+    const spec = getOwn(pageCfg, 'spec');
+    const showLocaleSwitch = getOwn(pageCfg, 'showLocaleSwitch') !== false;
+    const onClosed = getOwn(pageCfg, 'onClosed');
+    const ownerPluginId = getOwn(pluginMeta, 'pluginId');
+    const ownerDisplayName = getOwn(pluginMeta, 'displayName') || ownerPluginId;
 
     closePanel({ restoreNative: false });
     closePluginPane({ restoreNative: false });
@@ -4514,7 +4530,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
           : pluginPaneHostElement;
       safeAppendChild(mountedContentPane, pluginPaneHostElement);
     }
-    safeSetAttribute(pluginPaneHostElement, 'data-addon-host-owner', pluginMeta.pluginId);
+    safeSetAttribute(pluginPaneHostElement, 'data-addon-host-owner', ownerPluginId);
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-settings-page', key);
     safeSetAttribute(pluginPaneHostElement, 'data-ag-surface-mode', INLINE_SURFACE_MODES.INLINE_SETTINGS);
     syncHostThemeAttribute();
@@ -4538,7 +4554,7 @@ function createHostSettingsUi(doc, win, opts = {}) {
       safeAppendChild(header, titleEl);
     }
     const headerActions = createEl('div', 'ag-inline-header-actions');
-    const badge = createEl('span', 'ag-ui-attribution', `Addon: ${_String(pluginMeta.displayName || pluginMeta.pluginId)}`);
+    const badge = createEl('span', 'ag-ui-attribution', `Addon: ${_String(ownerDisplayName)}`);
     safeSetAttribute(badge, 'data-addon-host-attribution', '1');
     safeAppendChild(headerActions, badge);
 
@@ -4557,12 +4573,15 @@ function createHostSettingsUi(doc, win, opts = {}) {
     let closed = false;
     let schemaController = null;
     let unsubTitleLocale = null;
-    if (titleEl && spec && typeof spec.getTitle === 'function' && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
+    const initialGetTitle = getOwn(spec, 'getTitle');
+    if (titleEl && typeof initialGetTitle === 'function' && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
       try {
         unsubTitleLocale = themeAndI18n.onLocaleDidChange(() => {
           if (closed || !titleEl) return;
           try {
-            const nextTitle = spec.getTitle();
+            const liveGetTitle = getOwn(spec, 'getTitle');
+            if (typeof liveGetTitle !== 'function') return;
+            const nextTitle = _ReflectApply(liveGetTitle, spec, []);
             if (typeof nextTitle === 'string' && _StringTrim(nextTitle)) {
               titleEl.textContent = _StringTrim(nextTitle);
             }
@@ -4601,9 +4620,10 @@ function createHostSettingsUi(doc, win, opts = {}) {
           reportSafeWarn('host-settings-ui:inlinePage:onClosed', err);
         }
       }
-      if (spec && typeof spec.onClose === 'function') {
+      const specOnClose = getOwn(spec, 'onClose');
+      if (typeof specOnClose === 'function') {
         try {
-          spec.onClose();
+          _ReflectApply(specOnClose, spec, []);
         } catch (err) {
           reportSafeWarn('host-settings-ui:inlinePage:specOnClose', err);
         }
@@ -4647,17 +4667,26 @@ function createHostSettingsUi(doc, win, opts = {}) {
     updatePluginNavVisualState(key, activeTheme);
 
     if (!isCanvas) {
-      const tree = typeof spec.getSchema === 'function' ? spec.getSchema() : spec.schema;
-      const state = typeof spec.getState === 'function' ? spec.getState() : spec.state || {};
+      const specGetSchema = getOwn(spec, 'getSchema');
+      const specSchema = getOwn(spec, 'schema');
+      const specGetState = getOwn(spec, 'getState');
+      const specState = getOwn(spec, 'state');
+      const specOnChange = getOwn(spec, 'onChange');
+      const specOnAction = getOwn(spec, 'onAction');
+      const tree = typeof specGetSchema === 'function' ? _ReflectApply(specGetSchema, spec, []) : specSchema;
+      const state = typeof specGetState === 'function' ? _ReflectApply(specGetState, spec, []) : specState || {};
       schemaController = createSchemaUiController(doc, bodyEl, {
         tree,
         state,
-        onChange: spec.onChange || null,
-        onAction: spec.onAction || null,
+        onChange: typeof specOnChange === 'function' ? specOnChange : null,
+        onAction: typeof specOnAction === 'function' ? specOnAction : null,
         themeAndI18n,
       });
-    } else if (typeof spec.render === 'function') {
-      spec.render(bodyEl, handle);
+    } else {
+      const specRender = getOwn(spec, 'render');
+      if (typeof specRender === 'function') {
+        _ReflectApply(specRender, spec, [bodyEl, handle]);
+      }
     }
 
     return handle;
@@ -4689,7 +4718,8 @@ function createHostSettingsUi(doc, win, opts = {}) {
     return true;
   }
 
-  function closePanel({ restoreNative = true } = {}) {
+  function closePanel(opts) {
+    const restoreNative = getOwn(opts, 'restoreNative') !== false;
     if (!isOpen && !paneHostElement) return false;
     isOpen = false;
     updateNavVisualState(false);

@@ -91,6 +91,10 @@ function defineSafeDataProp(target, key, value) {
   _ObjectDefineProperty(target, key, desc);
 }
 
+const ONCE_LISTENER_OPTIONS = _ObjectCreate(null);
+defineSafeDataProp(ONCE_LISTENER_OPTIONS, 'once', true);
+_ObjectFreeze(ONCE_LISTENER_OPTIONS);
+
 function pushSafe(arr, value) {
   defineSafeDataProp(arr, arr.length, value);
 }
@@ -262,7 +266,7 @@ function freezePortResult(res) {
           defineSafeDataProp(clonedPorts, clonedPorts.length, item);
         }
       }
-      defineSafeDataProp(out, 'ports', _ObjectFreeze(clonedPorts));
+      defineSafeDataProp(out, 'ports', _ObjectFreeze(shadowThenableOnResolvedValue(clonedPorts)));
     } else {
       defineSafeDataProp(out, k, v);
     }
@@ -562,8 +566,9 @@ function createAddonContextV3({
     _SetClear(activeOverlays);
   });
 
-  function openPositionedOverlay(kind, opts = {}) {
+  function openPositionedOverlay(kind, rawOpts) {
     assertActive();
+    const opts = rawOpts && typeof rawOpts === 'object' ? rawOpts : null;
     const isModal = kind === OVERLAY_KINDS.MODAL;
     const prevFocus = doc && doc.activeElement ? doc.activeElement : null;
     const el = doc.createElement(isModal ? 'dialog' : 'div');
@@ -724,9 +729,10 @@ function createAddonContextV3({
           reportNonFatal('overlay_focus_restore_failed', err);
         }
       }
-      if (typeof opts.onClose === 'function') {
+      const optOnClose = getOwn(opts, 'onClose');
+      if (typeof optOnClose === 'function') {
         try {
-          opts.onClose();
+          _ReflectApply(optOnClose, opts, []);
         } catch (err) {
           reportNonFatal('overlay_on_close_failed', err, true);
         }
@@ -735,16 +741,18 @@ function createAddonContextV3({
     };
 
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
+    const optGetTitle = getOwn(opts, 'getTitle');
+    const optTitle = getOwn(opts, 'title');
     const resolvedTitle =
-      typeof opts.getTitle === 'function' ? _String(opts.getTitle() || opts.title || '') : opts.title || '';
+      typeof optGetTitle === 'function' ? _String(_ReflectApply(optGetTitle, opts, []) || optTitle || '') : optTitle || '';
     el.setAttribute('aria-label', _String(resolvedTitle || displayName || pluginId));
     const { body, badge, setTitle, disposeChrome } = buildOverlayChrome(doc, sr, {
       title: resolvedTitle,
       displayName,
       tokenCss,
-      closable: opts.closable !== false,
+      closable: getOwn(opts, 'closable') !== false,
       onClose: close,
-      showLocaleSwitch: opts.showLocaleSwitch === true,
+      showLocaleSwitch: getOwn(opts, 'showLocaleSwitch') === true,
       themeAndI18n,
     });
     chromeCleanup = disposeChrome;
@@ -767,12 +775,15 @@ function createAddonContextV3({
         }
       });
     }
-    if (typeof opts.getTitle === 'function' && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
+    if (typeof optGetTitle === 'function' && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
       try {
         titleLocaleCleanup = themeAndI18n.onLocaleDidChange(() => {
           if (closed) return;
           try {
-            const nextTitle = _String(opts.getTitle() || opts.title || '');
+            const liveGetTitle = getOwn(opts, 'getTitle');
+            const liveTitle = getOwn(opts, 'title');
+            if (typeof liveGetTitle !== 'function') return;
+            const nextTitle = _String(_ReflectApply(liveGetTitle, opts, []) || liveTitle || '');
             setTitle(nextTitle);
             el.setAttribute('aria-label', nextTitle || displayName || pluginId);
           } catch (err) {
@@ -786,12 +797,17 @@ function createAddonContextV3({
     }
 
     let schemaController = null;
-    if (opts.tree && typeof opts.tree === 'object') {
+    const optTree = getOwn(opts, 'tree');
+    const hasSchemaTree = _Boolean(optTree && typeof optTree === 'object');
+    if (hasSchemaTree) {
+      const optState = getOwn(opts, 'state');
+      const optOnChange = getOwn(opts, 'onChange');
+      const optOnAction = getOwn(opts, 'onAction');
       schemaController = createSchemaUiController(doc, body, {
-        tree: opts.tree,
-        state: opts.state || {},
-        onChange: opts.onChange || null,
-        onAction: opts.onAction || null,
+        tree: optTree,
+        state: optState || {},
+        onChange: typeof optOnChange === 'function' ? optOnChange : null,
+        onAction: typeof optOnAction === 'function' ? optOnAction : null,
         onError:
           typeof onPluginError === 'function'
             ? (err, kind) => onPluginError(`overlay_${kind || 'callback'}_failed: ${err && err.message ? err.message : _String(err)}`)
@@ -839,10 +855,16 @@ function createAddonContextV3({
     } else if (kind === OVERLAY_KINDS.MODAL) {
       defaultZone = PLACEMENT_ZONES.SURFACE_CENTER;
     }
-    const placementSpec = {
-      zone: defaultZone,
-      ...(opts.placement && typeof opts.placement === 'object' ? opts.placement : {}),
-    };
+    const placementSpec = _ObjectCreate(null);
+    defineSafeDataProp(placementSpec, 'zone', defaultZone);
+    const optPlacement = getOwn(opts, 'placement');
+    if (optPlacement && typeof optPlacement === 'object') {
+      const placementKeys = _ObjectKeys(optPlacement);
+      for (let i = 0; i < placementKeys.length; i += 1) {
+        const pk = placementKeys[i];
+        defineSafeDataProp(placementSpec, pk, getOwn(optPlacement, pk));
+      }
+    }
     tracker = placementEngine.trackElementPlacement(el, placementSpec);
 
     if (isModal && typeof el.addEventListener === 'function') {
@@ -852,12 +874,12 @@ function createAddonContextV3({
       });
     }
 
-    if (!isModal && opts.closeOnOutsideClick !== false && doc && typeof doc.addEventListener === 'function') {
+    if (!isModal && getOwn(opts, 'closeOnOutsideClick') !== false && doc && typeof doc.addEventListener === 'function') {
       const onPointerDown = (ev) => {
         if (closed) return;
         const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
         if (arrayIncludesSafe(path, el)) return;
-        const anchor = placementSpec.anchorEl;
+        const anchor = getOwn(placementSpec, 'anchorEl');
         if (anchor && (arrayIncludesSafe(path, anchor) || (typeof anchor.contains === 'function' && anchor.contains(ev.target)))) {
           return;
         }
@@ -901,7 +923,7 @@ function createAddonContextV3({
       kind,
       surfaceMode: kind,
       element: el,
-      bodyEl: opts.tree ? null : body, // Tier-2 schema overlays keep DOM host-owned; Tier-3 canvas overlays expose bodyEl
+      bodyEl: hasSchemaTree ? null : body, // Tier-2 schema overlays keep DOM host-owned; Tier-3 canvas overlays expose bodyEl
       attributionBadge: badge,
       pushEscapeHandler(fn) {
         if (closed || typeof fn !== 'function') return () => {};
@@ -950,9 +972,17 @@ function createAddonContextV3({
 
   const canvasTokenStyles = new _WeakMap();
 
-  function mountCanvas(slotId, opts = {}) {
+  function mountCanvas(slotId, opts) {
     assertActive();
-    const canvasOpts = { ...opts, shadow: true };
+    const canvasOpts = _ObjectCreate(null);
+    if (opts && typeof opts === 'object') {
+      const optKeys = _ObjectKeys(opts);
+      for (let i = 0; i < optKeys.length; i += 1) {
+        const k = optKeys[i];
+        defineSafeDataProp(canvasOpts, k, getOwn(opts, k));
+      }
+    }
+    defineSafeDataProp(canvasOpts, 'shadow', true);
     const slotHandle = slotManager.mountSlot(pluginMeta, slotId, canvasOpts);
     const targetRoot =
       (slotHandle && slotHandle.shadowRoot) ||
@@ -1708,7 +1738,11 @@ function createAddonContextV3({
                 reject(err);
               };
               if (typeof reqSignal.addEventListener === 'function') {
-                reqSignal.addEventListener('abort', onAbort, { once: true });
+                reqSignal.addEventListener('abort', onAbort, ONCE_LISTENER_OPTIONS);
+              }
+              if (reqSignal.aborted) {
+                onAbort();
+                return;
               }
               let rawNetRes;
               try {
@@ -1863,7 +1897,7 @@ function createAddonContextV3({
             return makeResolvedPromise(
               freezePortResult({
                 ok: false,
-                ports: _ObjectFreeze([]),
+                ports: _ObjectFreeze(shadowThenableOnResolvedValue([])),
                 reason: 'ERR_PORT_ALLOC_NOT_DECLARED',
                 diagnostic: makeLocalDiag('ERR_PORT_ALLOC_NOT_DECLARED'),
               })
@@ -1873,7 +1907,7 @@ function createAddonContextV3({
             return makeResolvedPromise(
               freezePortResult({
                 ok: false,
-                ports: _ObjectFreeze([]),
+                ports: _ObjectFreeze(shadowThenableOnResolvedValue([])),
                 reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE',
                 diagnostic: makeLocalDiag('ERR_PORT_ALLOCATOR_UNAVAILABLE'),
               })

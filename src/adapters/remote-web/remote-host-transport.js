@@ -492,13 +492,17 @@ function createMemoryStorageFallback() {
   };
 }
 
-function createAsyncCachedStorageAdapter({
-  readKey,
-  writeKey,
-  removeKey,
-  onStorageError = null,
-  failClosedWrite = true,
-}) {
+function readOwnOpt(obj, key, defaultVal) {
+  if (!obj || typeof obj !== 'object') return defaultVal;
+  return _ObjectHasOwn(obj, key) && obj[key] !== undefined ? obj[key] : defaultVal;
+}
+
+function createAsyncCachedStorageAdapter(rawOptions = null) {
+  const readKey = readOwnOpt(rawOptions, 'readKey', null);
+  const writeKey = readOwnOpt(rawOptions, 'writeKey', null);
+  const removeKey = readOwnOpt(rawOptions, 'removeKey', null);
+  const onStorageError = readOwnOpt(rawOptions, 'onStorageError', null);
+  const failClosedWrite = readOwnOpt(rawOptions, 'failClosedWrite', true);
   const cache = new _Map();
   const writeSeqByKey = new _Map();
   let lastStorageError = null;
@@ -743,7 +747,10 @@ function detectAsyncGmApi(win, capturedGm = null) {
   return null;
 }
 
-function createGmSyncStorageAdapter({ getFn, setFn, delFn }) {
+function createGmSyncStorageAdapter(rawOptions = null) {
+  const getFn = readOwnOpt(rawOptions, 'getFn', null);
+  const setFn = readOwnOpt(rawOptions, 'setFn', null);
+  const delFn = readOwnOpt(rawOptions, 'delFn', null);
   return {
     getItem(k) {
       const val = getFn(_String(k), null);
@@ -797,10 +804,12 @@ function tryProbeStorage(label, probeFn, probeErrors) {
  *
  * @param {unknown} storage
  * @param {Record<string, unknown>} win
- * @param {{ allowLocalStorage?: boolean, capturedGm?: unknown | null }} [options]
+ * @param {{ allowLocalStorage?: boolean, capturedGm?: unknown | null } | null} [rawOptions=null]
  * @returns {Record<string, unknown>}
  */
-function resolveBrowserStorage(storage, win, { allowLocalStorage = true, capturedGm = null } = {}) {
+function resolveBrowserStorage(storage, win, rawOptions = null) {
+  const allowLocalStorage = readOwnOpt(rawOptions, 'allowLocalStorage', true);
+  const capturedGm = readOwnOpt(rawOptions, 'capturedGm', null);
   if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
     return { store: storage, kind: TRANSPORT_STORAGE_KINDS.INJECTED };
   }
@@ -1259,7 +1268,9 @@ function createRemoteHostTransport(rawOpts) {
     return makeResolvedPromise(finishHydrate());
   }
 
-  function connect({ baseUrl: rawUrl, token: rawToken } = {}) {
+  function connect(rawOptions = null) {
+    const rawUrl = readOwnOpt(rawOptions, 'baseUrl', undefined);
+    const rawToken = readOwnOpt(rawOptions, 'token', undefined);
     const urlCheck = normalizeBridgeBaseUrl(rawUrl);
     if (!urlCheck.ok) {
       lastError = urlCheck.reason;

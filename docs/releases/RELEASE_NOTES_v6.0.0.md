@@ -6,7 +6,7 @@ Major clean-break release introducing Extenra's multi-file modular renderer addo
 
 ## Highlights
 
-- **Multi-File Modular Renderer Addons (`AddonManifest.v4`)**: Replaces the legacy single-file renderer bundle model with structured multi-file CommonJS renderer bundles (`rendererBundle`) supporting up to 128 files and 8 MiB total size, verified once in memory with deterministic SHA-256 hashing and isolated module execution across Desktop (Electron World 998) and Remote Web surfaces.
+- **Multi-File Modular Renderer Addons (`AddonManifest.v4`)**: Replaces the legacy single-file renderer bundle model with structured multi-file CommonJS renderer bundles (`rendererBundle`) supporting up to 256 files and 8 MiB total size, verified once in memory with deterministic SHA-256 hashing and isolated module execution across Desktop (Electron World 998) and Remote Web surfaces.
 - **Cross-Module Static Analysis & `--from-esm` in `@extenra/sdk`**: Adds whole-graph cross-module sink analysis (`analyzeModuleGraph`), zero-dependency ESM-to-CJS transpilation (`ag-addon build --from-esm`), and `createTestHost().mountPluginDir()` for realistic multi-file bundle testing.
 - **Non-Blocking Async Main Runtime & Single-Boundary Platform Policy**: Migrates Main-process installer, updater, admin service, port allocator, and renderer bundle snapshot pipelines to non-blocking async filesystem I/O while centralizing host OS detection strictly inside host profile contracts.
 - **Hardened Execution, Packaging & Supply Chain**: Upgrades `acorn` to `^8.19.2` and `electron` to `^45.7.0` (0 production audit findings), migrates the root npm package to `@extenra/host` with GitHub Actions OIDC Trusted Publishing (`publish-npm.yml`), preserves exact SHA-256 SRI parity between the 1-Click Install Hub and live release assets, and enforces cross-OS path confinement across Windows, macOS, and Linux.
@@ -67,7 +67,7 @@ Major clean-break release introducing Extenra's multi-file modular renderer addo
 
 ## 핵심 변경사항
 
-- **다중 파일 모듈러 렌더러 애드온 (`AddonManifest.v4`)**: 기존 단일 파일 렌더러 번들 구조를 대체하는 다중 파일 CommonJS 렌더러 번들(`rendererBundle`, 최대 128개 파일·총 8 MiB)을 도입했습니다. 번들 전체를 메모리에서 1회 스냅샷 검증하고 결정적 SHA-256 해시와 격리 모듈 실행을 데스크톱(Electron World 998)과 원격 웹 양쪽에 일관 적용합니다.
+- **다중 파일 모듈러 렌더러 애드온 (`AddonManifest.v4`)**: 기존 단일 파일 렌더러 번들 구조를 대체하는 다중 파일 CommonJS 렌더러 번들(`rendererBundle`, 최대 256개 파일·총 8 MiB)을 도입했습니다. 번들 전체를 메모리에서 1회 스냅샷 검증하고 결정적 SHA-256 해시와 격리 모듈 실행을 데스크톱(Electron World 998)과 원격 웹 양쪽에 일관 적용합니다.
 - **`@extenra/sdk` 교차 모듈 정적 분석 및 `--from-esm` 지원**: 전체 모듈 그래프 대상 정적 싱크 분석(`analyzeModuleGraph`), 외부 번들러 의존성 없는 ESM-to-CJS 변환(`ag-addon build --from-esm`), 다중 파일 번들 테스트를 위한 `createTestHost().mountPluginDir()`를 추가했습니다.
 - **비차단 비동기 메인 런타임 및 단일 경계 플랫폼 정책**: 메인 프로세스의 애드온 설치기·업데이트 관리자·호스트 관리 서비스·루프백 포트 할당기·렌더러 번들 스냅샷 경로를 비동기 파일시스템 I/O로 전환하고, OS 판별 경계를 호스트 프로필 계약 내부로 일원화했습니다.
 - **실행·패키징·공급망 강화**: `acorn` `^8.19.2` 및 `electron` `^45.7.0`으로 업그레이드(운영 의존성 취약점 0건)하고, 루트 npm 패키지를 `@extenra/host` 스코프로 전환 및 GitHub Actions OIDC Trusted Publishing(`publish-npm.yml`)을 도입했으며, 1-Click 설치 허브와 실제 릴리즈 자산 간 SHA-256 SRI 일치를 유지하고 Windows·macOS·Linux 전 플랫폼 경로 격리 검증을 강화했습니다.

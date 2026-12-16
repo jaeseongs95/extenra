@@ -1296,10 +1296,10 @@ function createHostAdminService({
     typeof readCurrentPolicy === 'function'
       ? readCurrentPolicy
       : () => ({ schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} });
-  const effectiveLoadRawManifestsAsync = async () => {
-    if (typeof loadRawManifestsAsync === 'function') return await loadRawManifestsAsync(addonsDir);
-    if (typeof loadRawManifests === 'function') return await loadRawManifests(addonsDir);
-    if (addonsDir) return await loadRawManifestsFromDirAsync(addonsDir);
+  const effectiveLoadRawManifestsAsync = async (targetDir = addonsDir) => {
+    if (typeof loadRawManifestsAsync === 'function') return await loadRawManifestsAsync(targetDir);
+    if (typeof loadRawManifests === 'function') return await loadRawManifests(targetDir);
+    if (targetDir) return await loadRawManifestsFromDirAsync(targetDir);
     return [];
   };
   const effectiveReadCurrentPolicyAsync = async () => {
@@ -1562,10 +1562,10 @@ function createHostAdminService({
   function deriveRemoteAddonEligibility(pluginId, activeManifest, trustLevel, trustApproved, trustRejectReason, remoteMaps) {
     if (!effectiveRemoteProfileId) return { remoteEligible: false, remoteBlockedReason: 'ERR_REMOTE_PROFILE_UNCONFIGURED' };
     if (remoteMaps.disabledById.has(pluginId)) {
-      return { remoteEligible: false, remoteBlockedReason: remoteMaps.disabledById.get(pluginId).reason || 'DISABLED_IN_CONFIG' };
+      return { remoteEligible: false, remoteBlockedReason: remoteMaps.disabledById.get(pluginId).reason || ADDON_DISABLE_REASONS.DISABLED_IN_CONFIG };
     }
     if (remoteMaps.rejectedById.has(pluginId)) {
-      return { remoteEligible: false, remoteBlockedReason: remoteMaps.rejectedById.get(pluginId).reason || 'ERR_INCOMPATIBLE_HOST_PROFILE' };
+      return { remoteEligible: false, remoteBlockedReason: remoteMaps.rejectedById.get(pluginId).reason || CORE_ERROR_CODES.INCOMPATIBLE_HOST_PROFILE };
     }
     if (!remoteMaps.activeById.has(pluginId)) {
       return { remoteEligible: false, remoteBlockedReason: 'ERR_UNSUPPORTED_HOST_CAPABILITY' };
@@ -2751,7 +2751,7 @@ function createHostAdminService({
     }
     const lockRes = await acquireExclusiveLockDetailedAsync(effectiveAddonsLockPath, 30000);
     if (!lockRes.ok) {
-      return { ok: false, reason: lockRes.code || 'ERR_LOCK_FAILED' };
+      return { ok: false, reason: lockRes.code || LOCK_ERROR_CODES.LOCK_FAILED };
     }
     try {
       return await task();
@@ -2984,7 +2984,8 @@ function createHostAdminService({
           fsPort,
           httpsModule,
           lookupFn,
-          loadRawManifests,
+          loadRawManifests: typeof loadRawManifestsAsync === 'function' ? undefined : loadRawManifests,
+          loadRawManifestsAsync,
           recordDiag,
         });
         if (res && res.ok) {

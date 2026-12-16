@@ -454,8 +454,10 @@ function startRemoteLanServer({
       });
   });
 
+  let closePromise = null;
+
   function close(reason = 'manual') {
-    if (closed) return Promise.resolve({ ok: true, reason });
+    if (closePromise) return closePromise;
     closed = true;
     if (ttlTimer) {
       clearTimeout(ttlTimer);
@@ -465,7 +467,7 @@ function startRemoteLanServer({
       clearTimeout(onceTimer);
       onceTimer = null;
     }
-    return new Promise((resolve) => {
+    closePromise = new Promise((resolve) => {
       try {
         server.close((closeErr) => {
           if (typeof onClose === 'function') {
@@ -495,48 +497,56 @@ function startRemoteLanServer({
         });
       }
     });
+    return closePromise;
   }
 
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, bindHost, () => {
       server.removeListener('error', reject);
-      const addr = server.address();
-      const actualPort = addr && typeof addr === 'object' ? addr.port : port;
-      const baseOrigin = `http://${formatHostForUrl(displayHost)}:${actualPort}`;
-      const installUrl = `${baseOrigin}${rootRoute}`;
-      const userscriptUrl = `${baseOrigin}${userscriptRoute}`;
-      const metaUrl = metaRoute ? `${baseOrigin}${metaRoute}` : null;
-      const hostLibUrl = hostLibRoute ? `${baseOrigin}${hostLibRoute}` : null;
-      const qrAscii = renderQrAscii(userscriptUrl, { quietZone: 2 });
+      try {
+        const addr = server.address();
+        const actualPort = addr && typeof addr === 'object' ? addr.port : port;
+        const baseOrigin = `http://${formatHostForUrl(displayHost)}:${actualPort}`;
+        const installUrl = `${baseOrigin}${rootRoute}`;
+        const userscriptUrl = `${baseOrigin}${userscriptRoute}`;
+        const metaUrl = metaRoute ? `${baseOrigin}${metaRoute}` : null;
+        const hostLibUrl = hostLibRoute ? `${baseOrigin}${hostLibRoute}` : null;
+        const qrAscii = renderQrAscii(userscriptUrl, { quietZone: 2 });
 
-      ttlTimer = setTimeout(() => {
-        void close('ttl_expired');
-      }, effectiveTtlSec * 1000);
+        ttlTimer = setTimeout(() => {
+          void close('ttl_expired');
+        }, effectiveTtlSec * 1000);
 
-      resolve(
-        Object.freeze({
-          ok: true,
-          bindHost,
-          advertiseHost: displayHost,
-          port: actualPort,
-          token: effectiveToken,
-          ttlSec: effectiveTtlSec,
-          once: Boolean(once),
-          installUrl,
-          userscriptUrl,
-          metaUrl,
-          hostLibUrl,
-          userscriptFileName: assets.userscript.fileName,
-          buildSha8: assets.buildSha8,
-          addonCount: assets.addonCount,
-          qrAscii,
-          getDownloadCount: () => downloadCount,
-          getLastCallbackError: () => lastCallbackError,
-          isClosed: () => closed,
-          close,
-        })
-      );
+        resolve(
+          Object.freeze({
+            ok: true,
+            bindHost,
+            advertiseHost: displayHost,
+            port: actualPort,
+            token: effectiveToken,
+            ttlSec: effectiveTtlSec,
+            once: Boolean(once),
+            installUrl,
+            userscriptUrl,
+            metaUrl,
+            hostLibUrl,
+            userscriptFileName: assets.userscript.fileName,
+            buildSha8: assets.buildSha8,
+            addonCount: assets.addonCount,
+            qrAscii,
+            getDownloadCount: () => downloadCount,
+            getLastCallbackError: () => lastCallbackError,
+            isClosed: () => closed,
+            close,
+          })
+        );
+      } catch (setupErr) {
+        void close('startup_failed').then(
+          () => reject(setupErr),
+          () => reject(setupErr)
+        );
+      }
     });
   });
 }

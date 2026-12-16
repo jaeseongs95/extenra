@@ -281,30 +281,34 @@ function clampMaxBytes(raw) {
   return raw;
 }
 
+function readOwnOpt(obj, key, defaultVal) {
+  if (!obj || typeof obj !== 'object') return defaultVal;
+  return _ObjectHasOwn(obj, key) && obj[key] !== undefined ? obj[key] : defaultVal;
+}
+
 /**
  * Creates and returns a configured remote host bridge instance.
  *
- * @param {{ doc?: unknown | null, win?: unknown | null, docGenId?: number, profileId?: string, storageNamespace?: string, storage?: unknown | null, remoteTransport?: unknown | null, capturedGm?: unknown | null, netTransport?: unknown | null, forbiddenNetHosts?: unknown[], settingsBindings?: unknown | null, netBindings?: unknown | null, configScopeSnapshots?: unknown | null, onSettingsSaved?: unknown | null, onError?: unknown | null, onPortalClaimsChanged?: unknown | null }} [options]
+ * @param {{ doc?: unknown | null, win?: unknown | null, docGenId?: number, profileId?: string, storageNamespace?: string, storage?: unknown | null, remoteTransport?: unknown | null, capturedGm?: unknown | null, netTransport?: unknown | null, forbiddenNetHosts?: unknown[], settingsBindings?: unknown | null, netBindings?: unknown | null, configScopeSnapshots?: unknown | null, onSettingsSaved?: unknown | null, onError?: unknown | null, onPortalClaimsChanged?: unknown | null } | null} [rawOptions=null]
  * @returns {Record<string, unknown>}
  */
-function createRemoteHostBridge({
-  doc = null,
-  win = null,
-  docGenId = 1,
-  profileId = HOST_SURFACES.REMOTE_WEB,
-  storageNamespace = 'remote-addon-host:v2',
-  storage = null,
-  remoteTransport = null,
-  capturedGm = null,
-  netTransport = null,
-  forbiddenNetHosts = [],
-  settingsBindings = null,
-  netBindings = null,
-  configScopeSnapshots = null,
-  onSettingsSaved = null,
-  onError = null,
-  onPortalClaimsChanged = null,
-} = {}) {
+function createRemoteHostBridge(rawOptions = null) {
+  const doc = readOwnOpt(rawOptions, 'doc', null);
+  const win = readOwnOpt(rawOptions, 'win', null);
+  const docGenId = readOwnOpt(rawOptions, 'docGenId', 1);
+  const profileId = readOwnOpt(rawOptions, 'profileId', HOST_SURFACES.REMOTE_WEB);
+  const storageNamespace = readOwnOpt(rawOptions, 'storageNamespace', 'remote-addon-host:v2');
+  const storage = readOwnOpt(rawOptions, 'storage', null);
+  const remoteTransport = readOwnOpt(rawOptions, 'remoteTransport', null);
+  const capturedGm = readOwnOpt(rawOptions, 'capturedGm', null);
+  const netTransport = readOwnOpt(rawOptions, 'netTransport', null);
+  const forbiddenNetHosts = readOwnOpt(rawOptions, 'forbiddenNetHosts', []);
+  const settingsBindings = readOwnOpt(rawOptions, 'settingsBindings', null);
+  const netBindings = readOwnOpt(rawOptions, 'netBindings', null);
+  const configScopeSnapshots = readOwnOpt(rawOptions, 'configScopeSnapshots', null);
+  const onSettingsSaved = readOwnOpt(rawOptions, 'onSettingsSaved', null);
+  const onError = readOwnOpt(rawOptions, 'onError', null);
+  const onPortalClaimsChanged = readOwnOpt(rawOptions, 'onPortalClaimsChanged', null);
   const resolved = resolveBrowserStorage(storage, win, { allowLocalStorage: true, capturedGm });
   const store = resolved.store;
   const storageKind = resolved.kind;

@@ -68,6 +68,11 @@ const _ObjectCreate = Object.create;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ObjectDefineProperty = Object.defineProperty;
+
+function getOwn(obj, key) {
+  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
+  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ArrayIsArray = Array.isArray;
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
@@ -954,7 +959,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       return a ? a.label : '';
     };
 
-    const registerCommand = (actionId, spec = {}) => {
+    const registerCommand = (actionId, spec) => {
       assertActive();
       if (!actionId || typeof actionId !== 'string') throw new _Error('ERR_INVALID_ACTION_ID');
       let map = _MapGet(pluginActions, pluginId);
@@ -962,16 +967,19 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         map = new _Map();
         _MapSet(pluginActions, pluginId, map);
       }
+      const rawLabel = getOwn(spec, 'label');
+      const rawGetLabel = getOwn(spec, 'getLabel');
+      const rawRun = getOwn(spec, 'run');
       const entry = {
         pluginId,
         actionId,
-        label: _String(spec.label || actionId),
-        getLabel: typeof spec.getLabel === 'function' ? spec.getLabel : null,
-        run: typeof spec.run === 'function' ? spec.run : null,
+        label: _String(rawLabel || actionId),
+        getLabel: typeof rawGetLabel === 'function' ? rawGetLabel : null,
+        run: typeof rawRun === 'function' ? rawRun : null,
       };
       _MapSet(map, actionId, entry);
       let unbindShortcut = null;
-      const combo = parseCommandShortcut(spec.shortcut);
+      const combo = parseCommandShortcut(getOwn(spec, 'shortcut'));
       if (combo && win && typeof win.addEventListener === 'function') {
         const onKey = (ev) => {
           if (disposed || !ev || ev.isTrusted === false || ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) {
@@ -1831,27 +1839,30 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   function pushUpdateStatus(payload, token) {
     assertHostToken(token);
     if (!booted) return 0;
-    const rawState = payload && typeof payload === 'object' && payload.state && typeof payload.state === 'object'
-      ? payload.state
-      : {};
-    const hostInfo = rawState.host && typeof rawState.host === 'object' ? rawState.host : null;
-    const pluginsMap = rawState.plugins && typeof rawState.plugins === 'object' ? rawState.plugins : {};
+    const rawPayloadState = getOwn(payload, 'state');
+    const rawState = rawPayloadState && typeof rawPayloadState === 'object' ? rawPayloadState : null;
+    const rawHost = getOwn(rawState, 'host');
+    const hostInfo = rawHost && typeof rawHost === 'object' ? rawHost : null;
+    const rawPlugins = getOwn(rawState, 'plugins');
+    const pluginsMap = rawPlugins && typeof rawPlugins === 'object' ? rawPlugins : null;
+    const rawKind = getOwn(payload, 'kind');
+    const eventKind = typeof rawKind === 'string' ? rawKind : 'updates-checked';
     let delivered = 0;
 
     _MapForEach(pluginUpdateListeners, (subs, pid) => {
       if (!subs || _SetSize(subs) === 0) return;
-      const selfPluginInfo = _ObjectHasOwn(pluginsMap, pid) ? pluginsMap[pid] : null;
+      const selfPluginInfo = pluginsMap && _ObjectHasOwn(pluginsMap, pid) ? pluginsMap[pid] : null;
       const ev = deepFreezeClone({
-        kind: payload && typeof payload.kind === 'string' ? payload.kind : 'updates-checked',
+        kind: eventKind,
         pluginId: pid,
         plugin: selfPluginInfo || null,
         host: hostInfo
           ? {
-              currentVersion: hostInfo.currentVersion || hostVersion,
-              latestVersion: hostInfo.latestVersion || hostVersion,
-              updateAvailable: _Boolean(hostInfo.updateAvailable),
-              restartRequired: _Boolean(hostInfo.restartRequired),
-              stagedVersion: hostInfo.stagedVersion || null,
+              currentVersion: getOwn(hostInfo, 'currentVersion') || hostVersion,
+              latestVersion: getOwn(hostInfo, 'latestVersion') || hostVersion,
+              updateAvailable: _Boolean(getOwn(hostInfo, 'updateAvailable')),
+              restartRequired: _Boolean(getOwn(hostInfo, 'restartRequired')),
+              stagedVersion: getOwn(hostInfo, 'stagedVersion') || null,
             }
           : null,
       });

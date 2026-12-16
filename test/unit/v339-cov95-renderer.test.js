@@ -2509,7 +2509,8 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
     saveBridgeBtn.dispatchEvent({ type: 'click', isTrusted: true }); // fail
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.configure.length, 1);
-    assert.deepEqual(bridgeCalls.configure[0], {
+    assert.equal(Object.getPrototypeOf(bridgeCalls.configure[0]), null);
+    assert.deepEqual({ ...bridgeCalls.configure[0] }, {
       enabled: true,
       bindHost: '0.0.0.0',
       port: 19999,

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "hostVersion": "6.0.0",
+  "hostVersion": "6.0.1",
   "releaseBaseUrl": "https://github.com/jaeseongs95/extenra/releases/latest/download",
   "safariRequiresCuratedBundle": true,
   "channels": {
@@ -16,8 +16,8 @@
     "modularHostLib": {
       "id": "modular-host-lib",
       "title": "Modular @require Host Library (SRI-Pinned)",
-      "url": "https://github.com/jaeseongs95/extenra/releases/latest/download/antigravity-remote-host.lib.js#sha256=946cec8f699736898ecc34ea15cc163ed2a621fa084634214914a22cec474264",
-      "hostLibSha256": "946cec8f699736898ecc34ea15cc163ed2a621fa084634214914a22cec474264",
+      "url": "https://github.com/jaeseongs95/extenra/releases/latest/download/antigravity-remote-host.lib.js#sha256=2e8297ef8281167b5b547691e64012f21283233fc827d9207ebf64db4aa32359",
+      "hostLibSha256": "2e8297ef8281167b5b547691e64012f21283233fc827d9207ebf64db4aa32359",
       "requiresExternalSri": true,
       "safariSupported": false
     },

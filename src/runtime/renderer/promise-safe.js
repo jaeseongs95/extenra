@@ -40,6 +40,7 @@ const _Proxy = Proxy;
 const _ReflectApply = Reflect.apply;
 const _ReflectGet = Reflect.get;
 const _Set = Set;
+const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _WeakSet = WeakSet;
 const _WeakSetAdd = Function.prototype.call.bind(WeakSet.prototype.add);
@@ -49,9 +50,12 @@ const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const _ObjectGetOwnPropertyNames = Object.getOwnPropertyNames;
 const _ObjectIsExtensible = Object.isExtensible;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _SymbolSpecies = typeof Symbol === 'function' ? Symbol.species : null;
+const _SymbolIterator = typeof Symbol === 'function' ? Symbol.iterator : null;
 const _OrigPromiseSpeciesGetter =
   _SymbolSpecies ? (_ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) || {}).get : null;
 const _OrigPromiseFnString = _FunctionToString(_Promise);
@@ -68,97 +72,90 @@ const _AsyncGeneratorProto = _ObjectGetPrototypeOf((async function* () {}).proto
 const _IteratorProto = _GeneratorProto ? _ObjectGetPrototypeOf(_GeneratorProto) : null;
 const _AsyncIteratorProto = _AsyncGeneratorProto ? _ObjectGetPrototypeOf(_AsyncGeneratorProto) : null;
 
-function readGlobalProto(name) {
-  const ctor = globalThis && typeof globalThis[name] === 'function' ? globalThis[name] : null;
-  return ctor && ctor.prototype && typeof ctor.prototype === 'object' ? ctor.prototype : null;
+const MAX_RESOLVE_DEPTH = 64;
+const _BUILTIN_PROTOTYPES = new _Set();
+
+function addBuiltinProtoChain(proto) {
+  let cur = proto;
+  let hops = 0;
+  while (cur !== null && (typeof cur === 'object' || typeof cur === 'function') && hops < MAX_RESOLVE_DEPTH) {
+    if (_SetHas(_BUILTIN_PROTOTYPES, cur)) break;
+    _SetAdd(_BUILTIN_PROTOTYPES, cur);
+    cur = _ObjectGetPrototypeOf(cur);
+    hops += 1;
+  }
 }
 
-const _BUILTIN_PROTOTYPES = new _Set(
-  [
-    _ObjectPrototype,
-    Array.prototype,
-    Function.prototype,
-    _AsyncFunctionProto,
-    _GeneratorFunctionProto,
-    _AsyncGeneratorFunctionProto,
-    _GeneratorProto,
-    _AsyncGeneratorProto,
-    _IteratorProto,
-    _AsyncIteratorProto,
-    Date.prototype,
-    RegExp.prototype,
-    Error.prototype,
-    TypeError.prototype,
-    RangeError.prototype,
-    SyntaxError.prototype,
-    ReferenceError.prototype,
-    URIError.prototype,
-    EvalError.prototype,
-    readGlobalProto('AggregateError'),
-    readGlobalProto('SuppressedError'),
-    Map.prototype,
-    Set.prototype,
-    WeakMap.prototype,
-    WeakSet.prototype,
-    readGlobalProto('WeakRef'),
-    readGlobalProto('FinalizationRegistry'),
-    ArrayBuffer.prototype,
-    readGlobalProto('SharedArrayBuffer'),
-    DataView.prototype,
-    typeof Uint8Array === 'function' ? _ObjectGetPrototypeOf(Uint8Array.prototype) : null,
-    readGlobalProto('Uint8Array'),
-    readGlobalProto('Int8Array'),
-    readGlobalProto('Uint8ClampedArray'),
-    readGlobalProto('Uint16Array'),
-    readGlobalProto('Int16Array'),
-    readGlobalProto('Uint32Array'),
-    readGlobalProto('Int32Array'),
-    readGlobalProto('Float16Array'),
-    readGlobalProto('Float32Array'),
-    readGlobalProto('Float64Array'),
-    readGlobalProto('BigInt64Array'),
-    readGlobalProto('BigUint64Array'),
-    String.prototype,
-    Number.prototype,
-    Boolean.prototype,
-    typeof Symbol === 'function' ? Symbol.prototype : null,
-    typeof BigInt === 'function' ? BigInt.prototype : null,
-    _PromisePrototype,
-    readGlobalProto('URL'),
-    readGlobalProto('URLSearchParams'),
-    readGlobalProto('EventTarget'),
-    readGlobalProto('Event'),
-    readGlobalProto('CustomEvent'),
-    readGlobalProto('AbortController'),
-    readGlobalProto('AbortSignal'),
-    readGlobalProto('Headers'),
-    readGlobalProto('Request'),
-    readGlobalProto('Response'),
-    readGlobalProto('Blob'),
-    readGlobalProto('File'),
-    readGlobalProto('FormData'),
-    readGlobalProto('TextEncoder'),
-    readGlobalProto('TextDecoder'),
-    readGlobalProto('ReadableStream'),
-    readGlobalProto('WritableStream'),
-    readGlobalProto('TransformStream'),
-    readGlobalProto('MessageChannel'),
-    readGlobalProto('MessagePort'),
-    readGlobalProto('DOMException'),
-    readGlobalProto('Node'),
-    readGlobalProto('Element'),
-    readGlobalProto('HTMLElement'),
-    readGlobalProto('Document'),
-    readGlobalProto('Window'),
-    readGlobalProto('ShadowRoot'),
-    readGlobalProto('MutationObserver'),
-    readGlobalProto('ResizeObserver'),
-    readGlobalProto('IntersectionObserver'),
-    readGlobalProto('DOMRect'),
-    readGlobalProto('DOMRectReadOnly'),
-    readGlobalProto('CSSStyleDeclaration'),
-  ].filter(Boolean)
-);
+function readPropValueSafe(container, name, desc, isAccessor) {
+  if (!isAccessor) return desc.value;
+  try {
+    return container[name];
+  } catch {
+    return undefined;
+  }
+}
+
+function collectBuiltinProtosFrom(container, allowUpperAccessors) {
+  if (!container || (typeof container !== 'object' && typeof container !== 'function')) return;
+  const names = _ObjectGetOwnPropertyNames(container);
+  for (let i = 0; i < names.length; i += 1) {
+    const name = names[i];
+    const desc = _ObjectGetOwnPropertyDescriptor(container, name);
+    if (!desc) continue;
+    const isAccessor = _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set');
+    const firstCode = name.length > 0 ? _StringCharCodeAt(name, 0) : 0;
+    const isUpper = firstCode >= 65 && firstCode <= 90;
+    if (isAccessor && !(allowUpperAccessors && isUpper)) continue;
+    const val = readPropValueSafe(container, name, desc, isAccessor);
+    if (typeof val === 'function') {
+      const protoDesc = _ObjectGetOwnPropertyDescriptor(val, 'prototype');
+      if (protoDesc && !_ObjectHasOwn(protoDesc, 'get') && !_ObjectHasOwn(protoDesc, 'set')) {
+        addBuiltinProtoChain(protoDesc.value);
+      }
+    } else if (allowUpperAccessors && isUpper && val && typeof val === 'object' && val !== container) {
+      collectBuiltinProtosFrom(val, false);
+    }
+  }
+}
+
+// Seed core, intrinsic, iterator, and all boot-time global/DOM/Node/namespace constructor prototypes
+// before any plugin runs so subclass prototypes (e.g. HTMLDivElement, Buffer, Intl.*) are covered.
+addBuiltinProtoChain(_ObjectPrototype);
+addBuiltinProtoChain(Function.prototype);
+addBuiltinProtoChain(_PromisePrototype);
+addBuiltinProtoChain(_AsyncFunctionProto);
+addBuiltinProtoChain(_GeneratorFunctionProto);
+addBuiltinProtoChain(_AsyncGeneratorFunctionProto);
+addBuiltinProtoChain(_GeneratorProto);
+addBuiltinProtoChain(_AsyncGeneratorProto);
+addBuiltinProtoChain(_IteratorProto);
+addBuiltinProtoChain(_AsyncIteratorProto);
+if (_SymbolIterator) {
+  addBuiltinProtoChain(_ObjectGetPrototypeOf(([])[_SymbolIterator]()));
+  addBuiltinProtoChain(_ObjectGetPrototypeOf((new Map())[_SymbolIterator]()));
+  addBuiltinProtoChain(_ObjectGetPrototypeOf((new _Set())[_SymbolIterator]()));
+  addBuiltinProtoChain(_ObjectGetPrototypeOf(('')[_SymbolIterator]()));
+}
+collectBuiltinProtosFrom(globalThis, true);
+const _bootWindowDesc = _ObjectGetOwnPropertyDescriptor(globalThis, 'window');
+if (
+  _bootWindowDesc &&
+  !_ObjectHasOwn(_bootWindowDesc, 'get') &&
+  _bootWindowDesc.value &&
+  typeof _bootWindowDesc.value === 'object' &&
+  _bootWindowDesc.value !== globalThis
+) {
+  collectBuiltinProtosFrom(_bootWindowDesc.value, true);
+}
+const _bootDocDesc = _ObjectGetOwnPropertyDescriptor(globalThis, 'document');
+if (
+  _bootDocDesc &&
+  !_ObjectHasOwn(_bootDocDesc, 'get') &&
+  _bootDocDesc.value &&
+  typeof _bootDocDesc.value === 'object'
+) {
+  addBuiltinProtoChain(_ObjectGetPrototypeOf(_bootDocDesc.value));
+}
 
 function createThenableGuardHandler(unconditionalThenMask) {
   const handler = _ObjectCreate(null);
@@ -191,8 +188,6 @@ function createThenableGuardHandler(unconditionalThenMask) {
 
 const _FROZEN_THENABLE_GUARD_HANDLER = createThenableGuardHandler(false);
 const _UNCONDITIONAL_THENABLE_MASK_HANDLER = createThenableGuardHandler(true);
-
-const MAX_RESOLVE_DEPTH = 64;
 
 function makeDataDesc(value, writable, enumerable, configurable) {
   const desc = _ObjectCreate(null);
@@ -316,7 +311,7 @@ function readStaticDataConstructor(val) {
     cur = _ObjectGetPrototypeOf(cur);
     hops += 1;
   }
-  return undefined;
+  return cur === null ? undefined : null;
 }
 
 function tryPatchOwnConstructor(target, ctorValue) {
@@ -377,7 +372,7 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
   throw new _Error(errorCode);
 }
 
-function getPoisonedBuiltinProtoThenDesc(val) {
+function inspectBuiltinProtoThen(val) {
   let cur = _ObjectGetPrototypeOf(val);
   let hops = 0;
   while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
@@ -394,12 +389,12 @@ function getPoisonedBuiltinProtoThenDesc(val) {
         hops += 1;
         continue;
       }
-      return desc;
+      return { desc, truncated: false };
     }
     cur = _ObjectGetPrototypeOf(cur);
     hops += 1;
   }
-  return null;
+  return { desc: null, truncated: cur !== null };
 }
 
 function hasNoStaticSpecies(ctor) {
@@ -415,7 +410,7 @@ function hasNoStaticSpecies(ctor) {
     cur = _ObjectGetPrototypeOf(cur);
     hops += 1;
   }
-  return true;
+  return cur === null;
 }
 
 function probePromiseBrandOnTarget(val, patchTarget) {
@@ -443,7 +438,8 @@ function silenceTransientPromise(p) {
 }
 
 function hasPoisonedBuiltinProtoThen(val) {
-  return getPoisonedBuiltinProtoThenDesc(val) !== null;
+  const info = inspectBuiltinProtoThen(val);
+  return info.desc !== null || info.truncated;
 }
 
 function isOwnThenShadowVerified(val) {
@@ -502,8 +498,8 @@ function shadowThenableOnResolvedValue(val) {
 
 function readThenableFn(val) {
   // Walk the prototype chain before any built-in prototype. Any `then` installed on
-  // Object.prototype, Array.prototype, Function.prototype, or other built-in prototypes
-  // in a shared realm must NEVER be adopted as a custom thenable.
+  // built-in prototypes or beyond MAX_RESOLVE_DEPTH in a shared realm must NEVER be
+  // adopted as a custom thenable.
   let cur = val;
   let hops = 0;
   let hitBuiltin = false;
@@ -519,8 +515,15 @@ function readThenableFn(val) {
     cur = _ObjectGetPrototypeOf(cur);
     hops += 1;
   }
+  if (!hitBuiltin && cur !== null) {
+    return null;
+  }
   // Catch Proxy `get` traps that synthesize `.then` without exposing an own property.
-  const builtinThenDesc = hitBuiltin ? getPoisonedBuiltinProtoThenDesc(val) : null;
+  const protoInfo = hitBuiltin ? inspectBuiltinProtoThen(val) : { desc: null, truncated: false };
+  if (protoInfo.truncated) {
+    return null;
+  }
+  const builtinThenDesc = protoInfo.desc;
   if (!builtinThenDesc) {
     const directThen = _ReflectGet(val, 'then', val);
     return typeof directThen === 'function' ? directThen : null;

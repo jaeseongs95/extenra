@@ -454,7 +454,7 @@ async function copyTreeNoSymlinkAsync(srcDir, dstDir, fsPromises = fs.promises) 
         await fsPromises.writeFile(tmpPath, readRes.buffer, { mode: 0o600, flag: 'wx' });
         await fsPromises.rename(tmpPath, d);
       } finally {
-        await unlinkTempNoFollowSafeAsync(tmpPath);
+        await unlinkTempNoFollowSafeAsync(tmpPath, fsPromises === fs.promises ? fs : { promises: fsPromises });
       }
     }
   }

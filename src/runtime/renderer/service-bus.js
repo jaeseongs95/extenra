@@ -56,6 +56,10 @@ const _SetSize = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(Se
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
 const _ReflectApply = Reflect.apply;
 
+const ONCE_LISTENER_OPTIONS = _ObjectCreate(null);
+defineSafeDataProp(ONCE_LISTENER_OPTIONS, 'once', true);
+_ObjectFreeze(ONCE_LISTENER_OPTIONS);
+
 function shadowThenableDeep(val) {
   // Recursively shadow non-enumerable own `then: undefined` across the entire freshly
   // sanitized payload tree (objects, Arrays, Dates) so nested `.then(r => r.nested)`, awaited sync
@@ -63,14 +67,14 @@ function shadowThenableDeep(val) {
   if (val === null || typeof val !== 'object') {
     return val;
   }
-  shadowThenableOnResolvedValue(val);
+  const guarded = shadowThenableOnResolvedValue(val);
   if (_ArrayIsArray(val)) {
     for (let i = 0; i < val.length; i += 1) {
       if (_ObjectHasOwn(val, i)) {
         shadowThenableDeep(val[i]);
       }
     }
-    return val;
+    return guarded;
   }
   const keys = _ObjectKeys(val);
   for (let i = 0; i < keys.length; i += 1) {
@@ -79,7 +83,7 @@ function shadowThenableDeep(val) {
       shadowThenableDeep(val[k]);
     }
   }
-  return val;
+  return guarded;
 }
 
 function defineSafeDataProp(target, key, value) {
@@ -117,7 +121,9 @@ function copyArrayPlain(src) {
  * @param {{ onServiceRegistryChange?: unknown | null, onBusError?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createServiceBus({ onServiceRegistryChange = null, onBusError = null } = {}) {
+function createServiceBus(options) {
+  const onServiceRegistryChange = getOwn(options, 'onServiceRegistryChange') || null;
+  const onBusError = getOwn(options, 'onBusError') || null;
   const services = new _Map(); // serviceName -> null-proto { providerPluginId, name, allowedCallers, impl }
   const serviceListeners = new _Map(); // serviceName -> Set<{ callerPluginId, cb }>
 
@@ -412,7 +418,7 @@ function createServiceBus({ onServiceRegistryChange = null, onBusError = null } 
         if (ev && ev.available) finish(true);
       });
       if (rawSignal && typeof rawSignal.addEventListener === 'function') {
-        rawSignal.addEventListener('abort', onAbort, { once: true });
+        rawSignal.addEventListener('abort', onAbort, ONCE_LISTENER_OPTIONS);
       }
       timer = _bootSetTimeout ? _bootSetTimeout(() => finish(false), timeoutMs) : null;
     });

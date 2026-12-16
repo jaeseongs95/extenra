@@ -1250,16 +1250,25 @@ function writePrivateBackup(
   const backupFileName = makeBackupFileName(baseName);
   const backupFullPath = path.join(realBackupDir, backupFileName);
   let fd = null;
+  let writeFailed = false;
   try {
     fd = fsImpl.openSync(backupFullPath, 'wx', 0o600);
-    fsImpl.writeSync(fd, existingRead.buf, 0, existingRead.buf.length, 0);
+    let offset = 0;
+    while (offset < existingRead.buf.length) {
+      const written = fsImpl.writeSync(fd, existingRead.buf, offset, existingRead.buf.length - offset, offset);
+      if (typeof written !== 'number') break;
+      if (written <= 0) {
+        throw new Error('ERR_CONFIG_BACKUP_SHORT_WRITE');
+      }
+      offset += written;
+    }
     try {
       fsImpl.fsyncSync(fd);
     } catch (_fsyncErr) {
       // Best-effort backup fsync.
     }
   } catch (_wErr) {
-    return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
+    writeFailed = true;
   } finally {
     if (fd !== null) {
       try {
@@ -1268,6 +1277,12 @@ function writePrivateBackup(
         // Ignore close errors after backup write completes or fails.
       }
     }
+  }
+  if (writeFailed) {
+    if (fd !== null) {
+      unlinkTempNoFollowSafe(backupFullPath, fsImpl);
+    }
+    return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
   }
 
   // Rotate older backups beyond maxBackups
@@ -1406,6 +1421,7 @@ async function writePrivateBackupAsync(
   const backupFileName = makeBackupFileName(baseName);
   const backupFullPath = path.join(realBackupDir, backupFileName);
   let fh = null;
+  let writeFailed = false;
   try {
     fh = await fsp.open(backupFullPath, 'wx', 0o600);
     await fh.writeFile(existingRead.buf);
@@ -1417,7 +1433,7 @@ async function writePrivateBackupAsync(
       }
     }
   } catch (_wErr) {
-    return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
+    writeFailed = true;
   } finally {
     if (fh !== null) {
       try {
@@ -1426,6 +1442,12 @@ async function writePrivateBackupAsync(
         // Ignore close errors after backup write completes or fails.
       }
     }
+  }
+  if (writeFailed) {
+    if (fh !== null) {
+      await unlinkTempNoFollowSafeAsync(backupFullPath, fsImpl);
+    }
+    return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
   }
   try {
     const staleBaks = selectStaleBackupFiles(await fsp.readdir(realBackupDir), baseName, maxBackups);

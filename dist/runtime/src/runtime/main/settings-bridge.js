@@ -705,6 +705,8 @@ function createSettingsBridge({
   let watcherReconnectTimer = null;
   let watcherReconnectAttempt = 0;
   let watcherHadFailure = false;
+  let refreshInFlight = null;
+  let refreshQueued = false;
   let disposed = false;
 
   function clearEntryRetryTimer(entry) {
@@ -788,6 +790,9 @@ function createSettingsBridge({
       { fileName: entry.fileName, maxBytes: entry.maxBytes, rejectSecrets: entry.rejectSecrets },
       { reservedFilePaths, fsImpl }
     );
+    if (disposed || bindings.get(pluginId) !== entry) {
+      return { changed: false, snapshot: entry.lastSnapshot };
+    }
     return evaluateBindingWithRaw(pluginId, entry, raw, opts);
   }
 
@@ -831,12 +836,55 @@ function createSettingsBridge({
     return changedCount;
   }
 
+  async function refreshNowAsync() {
+    if (disposed) return 0;
+    if (refreshInFlight) {
+      refreshQueued = true;
+      return refreshInFlight;
+    }
+    const runPass = async () => {
+      let totalChanged = 0;
+      do {
+        refreshQueued = false;
+        if (disposed) break;
+        const snapshotEntries = Array.from(bindings.entries());
+        for (let i = 0; i < snapshotEntries.length; i += 1) {
+          const [pluginId, entry] = snapshotEntries[i];
+          if (disposed) break;
+          if (bindings.get(pluginId) !== entry) continue;
+          const res = await evaluateBindingAsync(pluginId, entry, { emitIfChanged: true });
+          if (disposed) break;
+          if (res.changed) totalChanged += 1;
+        }
+      } while (refreshQueued && !disposed);
+      return totalChanged;
+    };
+    refreshInFlight = runPass().finally(() => {
+      refreshInFlight = null;
+    });
+    return refreshInFlight;
+  }
+
+  function recordWatcherDiag(eventCode, fallbackCode, err) {
+    const diag = normalizeHostDiagnostic(err, { fallbackCode });
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, eventCode, diag.code);
+  }
+
+  function triggerWatcherRefresh() {
+    if (disposed || bindings.size === 0) return;
+    if (resolveAsyncFsPromises(fsImpl)) {
+      void refreshNowAsync().catch((err) => recordWatcherDiag('SETTINGS_BRIDGE_REFRESH_ERR', 'ERR_SETTINGS_READ_FAILED', err));
+    } else {
+      refreshNow();
+    }
+  }
+
   function scheduleRefresh() {
     if (disposed || bindings.size === 0) return;
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
-      refreshNow();
+      triggerWatcherRefresh();
     }, effectiveDebounceMs);
     if (debounceTimer && typeof debounceTimer.unref === 'function') {
       debounceTimer.unref();
@@ -853,7 +901,11 @@ function createSettingsBridge({
     watcherHadFailure = true;
     watcherReconnectTimer = setTimeout(() => {
       watcherReconnectTimer = null;
-      ensureWatcher();
+      if (resolveAsyncFsPromises(fsImpl)) {
+        void ensureWatcherAsync().catch((err) => recordWatcherDiag('SETTINGS_BRIDGE_WATCH_START_ERR', 'ERR_SETTINGS_WATCH_FAILED', err));
+      } else {
+        ensureWatcher();
+      }
     }, delayMs);
     if (watcherReconnectTimer && typeof watcherReconnectTimer.unref === 'function') {
       watcherReconnectTimer.unref();
@@ -910,8 +962,7 @@ function createSettingsBridge({
       });
       if (watcher && typeof watcher.on === 'function') {
         watcher.on('error', (err) => {
-          const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_SETTINGS_WATCH_FAILED' });
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_BRIDGE_WATCH_ERR', diag.code);
+          recordWatcherDiag('SETTINGS_BRIDGE_WATCH_ERR', 'ERR_SETTINGS_WATCH_FAILED', err);
           closeWatcher();
           scheduleWatcherReconnect();
         });
@@ -921,7 +972,7 @@ function createSettingsBridge({
       watcherHadFailure = false;
       clearWatcherReconnectTimer();
       if (recovered) {
-        refreshNow();
+        triggerWatcherRefresh();
       }
     } catch (err) {
       const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_SETTINGS_WATCH_FAILED' });
@@ -1161,6 +1212,7 @@ function createSettingsBridge({
 
   function dispose() {
     disposed = true;
+    refreshQueued = false;
     clearWatcherReconnectTimer();
     closeWatcher();
     for (const entry of bindings.values()) {
@@ -1208,6 +1260,7 @@ function createSettingsBridge({
     syncPlugins,
     syncPluginsAsync,
     refreshNow,
+    refreshNowAsync,
     getStatus,
     dispose,
   });

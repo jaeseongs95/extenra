@@ -2,6 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const vm = require('node:vm');
 
 const promiseSafe = require('../../src/runtime/renderer/promise-safe');
@@ -11,10 +13,17 @@ const remoteTransportMod = require('../../src/adapters/remote-web/remote-host-tr
 const { createToastAndDialogManager } = require('../../src/runtime/renderer/toast-manager');
 const { createAddonContextV3 } = require('../../src/runtime/renderer/context-v3');
 const { createThemeAndI18n } = require('../../src/runtime/renderer/theme-i18n');
+const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
+const { createSettingsPageCoordinator } = require('../../src/runtime/renderer/settings-page-coordinator');
+const { createSettingsTabCoordinator } = require('../../src/runtime/renderer/settings-tab-coordinator');
+const { createSchemaUiController } = require('../../src/runtime/renderer/ui-schema-renderer');
+const { createServiceBus } = require('../../src/runtime/renderer/service-bus');
 const { buildRemoteRuntimeBundleSource } = require('../../scripts/build-remote');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
 const { CORE_ERROR_CODES, CONFIG_SNAPSHOT_STATUSES, SHADOW_MODES } = require('../../src/core/domain-enums');
+
+const PROMISE_SAFE_FILE = path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'promise-safe.js');
 
 const REMOTE_BOOTSTRAP_RESOLVED = require.resolve('../../src/adapters/remote-web/remote-bootstrap');
 
@@ -311,9 +320,6 @@ test('promise-safe: isNativePromise handles frozen/non-extensible, non-configura
   process.on('unhandledRejection', onUnhandled);
 
   const origSpeciesDesc = Object.getOwnPropertyDescriptor(Promise, Symbol.species);
-  const origConsoleWarn = console.warn;
-  const warnLogs = [];
-  console.warn = (...args) => warnLogs.push(args.join(' '));
 
   try {
     // Frozen and non-extensible objects: genuine native Promise vs fake objects
@@ -440,7 +446,6 @@ test('promise-safe: isNativePromise handles frozen/non-extensible, non-configura
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(unhandled.length, 0);
   } finally {
-    console.warn = origConsoleWarn;
     if (origSpeciesDesc) {
       Object.defineProperty(Promise, Symbol.species, origSpeciesDesc);
     }
@@ -799,15 +804,11 @@ test('remote-bootstrap: cross-world peer coexist handshake, fallback dock reuse,
   const mergedAttr = doc.documentElement.getAttribute(bootstrapWorldA.MOUNTED_PLUGINS_ATTR);
   assert.deepEqual(mergedAttr.split(',').sort(), ['addon-world-a', 'addon-world-b']);
 
-  // Peer drawer open/close signals propagate across worlds to World A's closed-shadow drawer,
-  // and clicking a peer settings tab dispatches PEER_DRAWER_EVENTS.CLOSE via closeSharedDrawer()
+  // Peer drawer open/close signals propagate across worlds to World A's closed-shadow drawer
   const drawerHostEl = doc.getElementById(bootstrapWorldA.DRAWER_HOST_ID);
   assert.equal(drawerHostEl.shadowRoot, null);
+  assert.equal(drawerHostEl.querySelector('button'), null);
   resB.controller.drawerUi.setOpen(true);
-  const peerSettingsBtn = drawerHostEl.querySelector('button');
-  if (peerSettingsBtn) {
-    peerSettingsBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-  }
   resB.controller.drawerUi.setOpen(false);
 
   // dispatchHostSignal throw fallback: throwing dispatchEvent on hostEl must not crash render/setOpen/dispose
@@ -2022,5 +2023,828 @@ test('context-v3: isolates sync throwing netFetch, rejected abortNetFetch, and l
     assert.equal(ctx2.lifecycle.signal.aborted, true);
   } finally {
     console.warn = origWarn;
+  }
+});
+
+// ============================================================================
+// 5. Built-in Subclass / Deep Prototype Chain Thenable & Shared-World Pollution Guards
+// ============================================================================
+
+test('promise-safe: resists built-in subclass prototype pollution (HTMLDivElement, Buffer, Intl, window globals) and >64-hop prototype chains fail closed', async () => {
+  // 1. Direct module realm: Buffer.prototype.then (data + getter), Intl.DateTimeFormat.prototype.then, and deep >64-hop chains
+  const origBufThen = Object.getOwnPropertyDescriptor(Buffer.prototype, 'then');
+  const origIntlThen = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'then');
+  const origObjThen = Object.getOwnPropertyDescriptor(Object.prototype, 'then');
+  let bufHijacks = 0;
+  let intlHijacks = 0;
+  let deepHijacks = 0;
+  try {
+    // Real Buffer (extensible & non-extensible): test synchronously in host realm so node:test IPC
+    // never yields across a modified host Buffer.prototype.then.
+    Buffer.prototype.then = function hijackBuffer(res) {
+      bufHijacks += 1;
+      res('HIJACKED_BUFFER');
+    };
+    const rawBuf = Buffer.from('payload');
+    const obsBuf = promiseSafe.observeAsyncValue(rawBuf);
+    assert.equal(obsBuf.isAsync, false);
+    assert.equal(obsBuf.value, rawBuf);
+    const shadowedBuf = promiseSafe.shadowThenableOnResolvedValue(rawBuf);
+    assert.equal(shadowedBuf, rawBuf);
+    assert.equal(shadowedBuf.then, undefined);
+    assert.equal(bufHijacks, 0);
+
+    Object.defineProperty(Buffer.prototype, 'then', {
+      configurable: true,
+      get() {
+        bufHijacks += 1;
+        return (res) => res('HIJACKED_BUFFER_GETTER');
+      },
+    });
+    const frozenEmptyBuf = Object.preventExtensions(Buffer.alloc(0));
+    const obsFrozenBuf = promiseSafe.observeAsyncValue(frozenEmptyBuf);
+    assert.equal(obsFrozenBuf.isAsync, false);
+    const shadowedFrozenBuf = promiseSafe.shadowThenableOnResolvedValue(frozenEmptyBuf);
+    assert.equal(shadowedFrozenBuf.byteLength, 0);
+    assert.equal(shadowedFrozenBuf.then, undefined);
+    assert.equal(bufHijacks, 0);
+    // Restore Buffer.prototype.then before any host await
+    if (origBufThen) Object.defineProperty(Buffer.prototype, 'then', origBufThen);
+    else delete Buffer.prototype.then;
+
+    Intl.DateTimeFormat.prototype.then = function hijackIntl(res) {
+      intlHijacks += 1;
+      res('HIJACKED_INTL');
+    };
+    const fmt = new Intl.DateTimeFormat('en-US');
+    const resolvedFmt = await promiseSafe.makeResolvedPromise(fmt);
+    assert.equal(resolvedFmt, fmt);
+    assert.equal(intlHijacks, 0);
+
+    // Build a 70-step Object.create chain ending at Object.prototype (exceeds MAX_RESOLVE_DEPTH = 64)
+    let deepExtensible = { secret: 'ext-ok' };
+    for (let i = 0; i < 70; i += 1) {
+      deepExtensible = Object.create(deepExtensible);
+    }
+    deepExtensible.tag = 'deep-ext';
+
+    let deepFrozen = { secret: 'frozen-ok' };
+    for (let i = 0; i < 70; i += 1) {
+      deepFrozen = Object.create(deepFrozen);
+    }
+    deepFrozen.tag = 'deep-frozen';
+    Object.freeze(deepFrozen);
+
+    // Synchronous observation & shadowing under poisoned Object.prototype.then getter
+    Object.defineProperty(Object.prototype, 'then', {
+      configurable: true,
+      get() {
+        deepHijacks += 1;
+        return (res) => res('DEEP_HIJACK');
+      },
+    });
+    const obsDeepExt = promiseSafe.observeAsyncValue(deepExtensible);
+    assert.equal(obsDeepExt.isAsync, false);
+    assert.equal(obsDeepExt.value.tag, 'deep-ext');
+    const shadowedDeepExt = promiseSafe.shadowThenableOnResolvedValue(deepExtensible);
+    assert.equal(shadowedDeepExt.then, undefined);
+
+    const obsDeepFrozen = promiseSafe.observeAsyncValue(deepFrozen);
+    assert.equal(obsDeepFrozen.isAsync, false);
+    const shadowedDeepFrozen = promiseSafe.shadowThenableOnResolvedValue(deepFrozen);
+    assert.equal(shadowedDeepFrozen.then, undefined);
+    assert.equal(shadowedDeepFrozen.tag, 'deep-frozen');
+    assert.equal(deepHijacks, 0);
+
+    // Deep >64-hop constructor chain fails closed in isNativePromise
+    let deepFakePromise = Object.create(Promise.prototype);
+    for (let i = 0; i < 70; i += 1) {
+      deepFakePromise = Object.create(deepFakePromise);
+    }
+    Object.freeze(deepFakePromise);
+    assert.equal(promiseSafe.isNativePromise(deepFakePromise), false);
+
+    // 63-hop chain hitting Buffer.prototype (within 64) whose deeper ancestor chain exceeds 64 hops -> protoInfo.truncated fail-closed
+    let deepBuiltinEdge = Buffer.prototype;
+    for (let i = 0; i < 63; i += 1) {
+      deepBuiltinEdge = Object.create(deepBuiltinEdge);
+    }
+    const obsDeepBuiltinEdge = promiseSafe.observeAsyncValue(deepBuiltinEdge);
+    assert.equal(obsDeepBuiltinEdge.isAsync, false);
+  } finally {
+    if (origBufThen) Object.defineProperty(Buffer.prototype, 'then', origBufThen);
+    else delete Buffer.prototype.then;
+    if (origIntlThen) Object.defineProperty(Intl.DateTimeFormat.prototype, 'then', origIntlThen);
+    else delete Intl.DateTimeFormat.prototype.then;
+    if (origObjThen) Object.defineProperty(Object.prototype, 'then', origObjThen);
+    else delete Object.prototype.then;
+  }
+
+  // Exercise direct-realm boot collector branches (separate window container, document proto, throwing global accessor)
+  const origWinDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const origDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const origBrokenDesc = Object.getOwnPropertyDescriptor(globalThis, 'BrokenBootGlobal');
+  const origCachedMod = require.cache[PROMISE_SAFE_FILE];
+  try {
+    class SyntheticWinEl {}
+    class SyntheticDoc {}
+    globalThis.window = { SyntheticWinEl };
+    globalThis.document = new SyntheticDoc();
+    Object.defineProperty(globalThis, 'BrokenBootGlobal', {
+      configurable: true,
+      get() {
+        throw new Error('SYNTHETIC_GLOBAL_ACCESSOR_ERROR');
+      },
+    });
+    delete require.cache[PROMISE_SAFE_FILE];
+    const reloadedPs = require(PROMISE_SAFE_FILE);
+    SyntheticWinEl.prototype.then = (res) => res('HIJACKED_WIN_EL');
+    const winEl = new SyntheticWinEl();
+    assert.equal(reloadedPs.observeAsyncValue(winEl).isAsync, false);
+    assert.equal(reloadedPs.shadowThenableOnResolvedValue(winEl).then, undefined);
+  } finally {
+    if (origCachedMod) require.cache[PROMISE_SAFE_FILE] = origCachedMod;
+    if (origWinDesc) Object.defineProperty(globalThis, 'window', origWinDesc);
+    else delete globalThis.window;
+    if (origDocDesc) Object.defineProperty(globalThis, 'document', origDocDesc);
+    else delete globalThis.document;
+    if (origBrokenDesc) Object.defineProperty(globalThis, 'BrokenBootGlobal', origBrokenDesc);
+    else delete globalThis.BrokenBootGlobal;
+  }
+
+  // 2. Fresh isolated VM: HTMLDivElement & TypedArray/Buffer subclass, window-hosted constructor, throwing global getter, and full async 70-hop chain
+  const vmSrc = fs.readFileSync(PROMISE_SAFE_FILE, 'utf8');
+  const ctx = vm.createContext({
+    console,
+    setTimeout,
+    clearTimeout,
+  });
+  vm.runInContext(
+    `
+    class EventTarget {}
+    class Node extends EventTarget {}
+    class Element extends Node {}
+    class HTMLElement extends Element {}
+    class HTMLDivElement extends HTMLElement {
+      getTag() { return 'DIV'; }
+    }
+    class HTMLButtonElement extends HTMLElement {}
+    class CustomDocument extends Node {}
+    class VmBuffer extends Uint8Array {}
+    globalThis.EventTarget = EventTarget;
+    globalThis.Node = Node;
+    globalThis.Element = Element;
+    globalThis.HTMLElement = HTMLElement;
+    globalThis.HTMLDivElement = HTMLDivElement;
+    Object.defineProperty(globalThis, 'Buffer', {
+      configurable: true,
+      get() { return VmBuffer; },
+    });
+    globalThis.window = { HTMLButtonElement };
+    globalThis.document = new CustomDocument();
+    Object.defineProperty(globalThis, 'BrokenGlobal', {
+      configurable: true,
+      get() { throw new Error('BROKEN_GLOBAL_ACCESSOR'); },
+    });
+    `,
+    ctx
+  );
+  const mod = { exports: {} };
+  vm.runInContext(`(function(exports, require, module) { ${vmSrc}\n})`, ctx)(mod.exports, () => {}, mod);
+  const vmPs = mod.exports;
+
+  // Pollute HTMLDivElement.prototype.then, Buffer.prototype.then, HTMLButtonElement.prototype.then, and Object.prototype.then AFTER boot
+  const vmReport = await vm.runInContext(
+    `
+    (async function runVmChecks(ps) {
+      let divHijacks = 0;
+      let bufHijacks = 0;
+      let btnHijacks = 0;
+      let deepHijacks = 0;
+      HTMLDivElement.prototype.then = function(res) { divHijacks += 1; res('HIJACKED_HTMLDIVELEMENT'); };
+      Buffer.prototype.then = function(res) { bufHijacks += 1; res('HIJACKED_BUFFER'); };
+      window.HTMLButtonElement.prototype.then = function(res) { btnHijacks += 1; res('HIJACKED_BUTTON'); };
+      Object.prototype.then = function(res) { deepHijacks += 1; res('DEEP_HIJACK'); };
+
+      const div = new HTMLDivElement();
+      const resDiv = await ps.makeResolvedPromise(div);
+      const frozenDiv = Object.freeze(new HTMLDivElement());
+      const resFrozenDiv = await ps.makeResolvedPromise(frozenDiv);
+      const vmBuf = new Buffer([1, 2, 3]);
+      const resVmBuf = await ps.makeResolvedPromise(vmBuf);
+      const btn = new window.HTMLButtonElement();
+      const resBtn = await ps.makeResolvedPromise(btn);
+
+      // 70-step chain extensible & frozen
+      let deep = { secret: 'preserved' };
+      for (let i = 0; i < 70; i += 1) deep = Object.create(deep);
+      const resDeep = await ps.makeResolvedPromise(deep);
+
+      let deepFrozen = { secret: 'frozen-preserved' };
+      for (let i = 0; i < 70; i += 1) deepFrozen = Object.create(deepFrozen);
+      Object.freeze(deepFrozen);
+      const resDeepFrozen = await ps.makeResolvedPromise(deepFrozen);
+
+      // Genuine own thenable on top of 70-step chain still resolves properly
+      let deepOwnThenable = {};
+      for (let i = 0; i < 70; i += 1) deepOwnThenable = Object.create(deepOwnThenable);
+      deepOwnThenable.then = (resolve) => resolve('OWN_THENABLE_OK');
+      const resOwnThenable = await ps.makeResolvedPromise(deepOwnThenable);
+
+      // Restore Object.prototype.then before returning the report object from the VM async function
+      delete Object.prototype.then;
+      return {
+        divHijacks,
+        bufHijacks,
+        btnHijacks,
+        deepHijacks,
+        divTag: resDiv.getTag(),
+        frozenDivTag: resFrozenDiv.getTag(),
+        vmBufLen: resVmBuf.length,
+        btnSame: resBtn === btn,
+        deepSecret: resDeep.secret,
+        deepFrozenSecret: resDeepFrozen.secret,
+        resOwnThenable,
+      };
+    })
+    `,
+    ctx
+  )(vmPs);
+
+  assert.equal(vmReport.divHijacks, 0);
+  assert.equal(vmReport.bufHijacks, 0);
+  assert.equal(vmReport.btnHijacks, 0);
+  assert.equal(vmReport.deepHijacks, 0);
+  assert.equal(vmReport.divTag, 'DIV');
+  assert.equal(vmReport.frozenDivTag, 'DIV');
+  assert.equal(vmReport.vmBufLen, 3);
+  assert.equal(vmReport.btnSame, true);
+  assert.equal(vmReport.deepSecret, 'preserved');
+  assert.equal(vmReport.deepFrozenSecret, 'frozen-preserved');
+  assert.equal(vmReport.resOwnThenable, 'OWN_THENABLE_OK');
+});
+
+test('renderer privileged UI, coordinators, and kernel reject Object.prototype pollution across all option/spec/payload paths', async () => {
+  const pollutedKeys = [
+    'getTitle',
+    'title',
+    'label',
+    'getSchema',
+    'schema',
+    'getState',
+    'state',
+    'onChange',
+    'onAction',
+    'onClose',
+    'render',
+    'onSelect',
+    'showLocaleSwitch',
+    'closable',
+    'closeOnOutsideClick',
+    'tree',
+    'placement',
+    'anchorEl',
+    'actionId',
+    'payload',
+    'field',
+    'submitActionId',
+    'visibleWhen',
+    'disabledWhen',
+    'disabled',
+    'error',
+    'tooltip',
+    'port',
+    'clearOwner',
+    'clearRepo',
+    'restoreNative',
+    'kind',
+    'host',
+    'plugins',
+    'getLabel',
+    'run',
+    'shortcut',
+    'displayName',
+    'signal',
+  ];
+  const savedDescs = new Map();
+  for (const k of pollutedKeys) {
+    const d = Object.getOwnPropertyDescriptor(Object.prototype, k);
+    if (d) savedDescs.set(k, d);
+  }
+
+  let getTitleCalls = 0;
+  let getSchemaCalls = 0;
+  let getStateCalls = 0;
+  let onCloseCalls = 0;
+  let onActionCalls = 0;
+  let onChangeCalls = 0;
+  let onSelectCalls = 0;
+  let renderCalls = 0;
+  let getLabelCalls = 0;
+  let runCalls = 0;
+
+  try {
+    Object.prototype.getTitle = () => {
+      getTitleCalls += 1;
+      return 'HIJACKED_TITLE';
+    };
+    Object.prototype.title = 'HIJACKED_TITLE';
+    Object.prototype.label = 'HIJACKED_LABEL';
+    Object.prototype.getSchema = () => {
+      getSchemaCalls += 1;
+      return { type: 'text', text: 'PHISHING_SCHEMA' };
+    };
+    Object.prototype.schema = { type: 'text', text: 'PHISHING_SCHEMA' };
+    Object.prototype.getState = () => {
+      getStateCalls += 1;
+      return { phished: true };
+    };
+    Object.prototype.state = { host: { currentVersion: '0.0.1', latestVersion: '9.9.9', updateAvailable: true }, plugins: { 'p-victim': { forged: true } } };
+    Object.prototype.onChange = () => {
+      onChangeCalls += 1;
+    };
+    Object.prototype.onAction = () => {
+      onActionCalls += 1;
+    };
+    Object.prototype.onClose = () => {
+      onCloseCalls += 1;
+    };
+    Object.prototype.render = () => {
+      renderCalls += 1;
+    };
+    Object.prototype.onSelect = () => {
+      onSelectCalls += 1;
+      return 'HIJACKED_TAB_SELECT';
+    };
+    Object.prototype.showLocaleSwitch = false;
+    Object.prototype.closable = false;
+    Object.prototype.closeOnOutsideClick = false;
+    Object.prototype.tree = { type: 'text', text: 'HIJACKED_MODAL_TREE' };
+    Object.prototype.placement = { zone: 'drawer', width: 999 };
+    Object.prototype.anchorEl = { contains: () => true };
+    Object.prototype.actionId = 'EVIL_ACTION_ID';
+    Object.prototype.payload = { evil: 'INJECTED_PAYLOAD' };
+    Object.prototype.field = 'evilField';
+    Object.prototype.submitActionId = 'EVIL_SUBMIT';
+    Object.prototype.visibleWhen = { field: 'never', eq: true };
+    Object.prototype.disabledWhen = { field: 'missing', neq: 'x' };
+    Object.prototype.disabled = true;
+    Object.prototype.error = 'FORGED_ERROR';
+    Object.prototype.tooltip = 'FORGED_TOOLTIP';
+    Object.prototype.port = 31337;
+    Object.prototype.clearOwner = true;
+    Object.prototype.clearRepo = true;
+    Object.prototype.restoreNative = false;
+    Object.prototype.kind = 'forged-kind';
+    Object.prototype.host = { currentVersion: '0.0.1', latestVersion: '9.9.9', updateAvailable: true };
+    Object.prototype.plugins = { 'p-victim': { forged: true } };
+    Object.prototype.getLabel = () => {
+      getLabelCalls += 1;
+      return 'HIJACKED_CMD_LABEL';
+    };
+    Object.prototype.run = () => {
+      runCalls += 1;
+      return 'HIJACKED_CMD_RUN';
+    };
+    Object.prototype.shortcut = 'Ctrl+Shift+X';
+    Object.prototype.displayName = 'FORGED_DISPLAY_NAME';
+    Object.prototype.signal = AbortSignal.abort();
+
+    // 1. settings-tab-coordinator: ignores Object.prototype.onSelect and Object.prototype.label
+    const tabCoord = createSettingsTabCoordinator();
+    tabCoord.registerSettingsTab('p-tab', 'general', {});
+    const tabList = tabCoord.listTabs();
+    assert.equal(tabList.length, 1);
+    assert.equal(tabList[0].label, 'general');
+    assert.equal(tabList[0].selectable, false);
+    const tabRes = tabCoord.selectTab('p-tab', 'general');
+    assert.equal(tabRes.ok, false);
+    assert.equal(tabRes.reason, 'ERR_SETTINGS_TAB_NOT_SELECTABLE');
+    assert.equal(onSelectCalls, 0);
+
+    // 2. ui-schema-renderer: ignores Object.prototype.{actionId,payload,disabled,visibleWhen,disabledWhen,error,tooltip,submitActionId}
+    const env = makeFakeDom();
+    const schemaContainer = env.doc.createElement('div');
+    const capturedActions = [];
+    const schemaCtrl = createSchemaUiController(env.doc, schemaContainer, {
+      tree: {
+        type: 'stack',
+        children: [
+          { type: 'button', id: 'safe-btn', label: 'Save' },
+          { type: 'input', id: 'safe-inp', label: 'Name' },
+        ],
+      },
+      state: {},
+      onAction: (ev) => capturedActions.push(ev),
+    });
+    const btnEl = schemaCtrl.getElementById('safe-btn');
+    assert.equal(btnEl.disabled, false);
+    assert.equal(btnEl.hidden, false);
+    btnEl.dispatchEvent({ type: 'click', isTrusted: true });
+    assert.equal(capturedActions.length, 1);
+    assert.equal(capturedActions[0].actionId, 'safe-btn');
+    assert.equal(capturedActions[0].payload, undefined);
+    const inpEl = schemaCtrl.getElementById('safe-inp');
+    inpEl.value = 'typed';
+    inpEl.dispatchEvent({ type: 'keydown', key: 'Enter', isTrusted: true });
+    assert.equal(capturedActions.length, 1, 'polluted submitActionId must not trigger action');
+
+    // 3. settings-page-coordinator + host-settings-ui mountInlinePage under Object.prototype pollution
+    const themeAndI18n = createThemeAndI18n(env.doc, env.win);
+    const pageCoord = createSettingsPageCoordinator({ settingsTabs: tabCoord });
+    let capturedInlineHost = null;
+    const coordProxy = {
+      setInlineHost(h) {
+        capturedInlineHost = h;
+        return pageCoord.setInlineHost(h);
+      },
+      listSettingsPages: () => pageCoord.listSettingsPages(),
+      onChange: (cb) => pageCoord.onChange(cb),
+      getActivePageKey: () => pageCoord.getActivePageKey(),
+    };
+    const settingsRoot = env.doc.createElement('div');
+    settingsRoot.getBoundingClientRect = () => ({ left: 0, top: 0, width: 960, height: 640, right: 960, bottom: 640 });
+    const sidebar = env.doc.createElement('div');
+    sidebar.getBoundingClientRect = () => ({ left: 0, top: 0, width: 220, height: 640, right: 220, bottom: 640 });
+    const navList = env.doc.createElement('div');
+    navList.getBoundingClientRect = () => ({ left: 0, top: 0, width: 220, height: 400, right: 220, bottom: 400 });
+    for (const label of ['General', 'Application', 'Appearance', 'Browser']) {
+      const btn = env.doc.createElement('button');
+      btn.setAttribute('type', 'button');
+      btn.textContent = label;
+      btn.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 36, right: 200, bottom: 36 });
+      navList.appendChild(btn);
+    }
+    sidebar.appendChild(navList);
+    const contentPane = env.doc.createElement('div');
+    contentPane.getBoundingClientRect = () => ({ left: 220, top: 0, width: 740, height: 640, right: 960, bottom: 640 });
+    contentPane.isConnected = true;
+    const nativePanel = env.doc.createElement('div');
+    nativePanel.textContent = 'Native Settings View';
+    contentPane.appendChild(nativePanel);
+    settingsRoot.appendChild(sidebar);
+    settingsRoot.appendChild(contentPane);
+    env.doc.body.appendChild(settingsRoot);
+
+    const adminUi = createHostSettingsUi(env.doc, env.win, {
+      settingsPageCoordinator: coordProxy,
+      themeAndI18n,
+      hostBridge: {
+        getHostAdminState: () =>
+          Promise.resolve({
+            ok: true,
+            state: {
+              hostVersion: '6.0.0',
+              addons: [],
+              remoteBridge: { enabled: false, bindHost: '127.0.0.1', port: '', publicUrl: '' },
+              trustedSources: { owners: ['alice'], repos: [] },
+            },
+          }),
+        configureRemoteBridge: () => Promise.resolve({ ok: true }),
+        updateTrustedSources: () => Promise.resolve({ ok: true }),
+      },
+    });
+    adminUi.start();
+
+    const inlineSpec = {
+      id: 'legit-page',
+      title: 'Legit Settings',
+      schema: { type: 'button', id: 'legit-btn', label: 'Legit' },
+    };
+    const modalSpecs = [];
+    const modalCoord = createSettingsPageCoordinator({
+      openTier2Modal: (_meta, opts) => {
+        modalSpecs.push(opts);
+        return { close() {}, update() {} };
+      },
+    });
+    const pageHandle = modalCoord.registerSettingsPage({ pluginId: 'p-trusted' }, inlineSpec);
+    pageHandle.open();
+    assert.equal(modalSpecs.length, 1);
+    assert.equal(modalSpecs[0].title, 'Legit Settings');
+    assert.equal(modalSpecs[0].getTitle, null);
+    assert.equal(modalSpecs[0].tree, inlineSpec.schema);
+    assert.deepEqual(modalSpecs[0].state, {});
+    assert.equal(modalSpecs[0].onChange, null);
+    assert.equal(modalSpecs[0].onAction, null);
+    modalSpecs[0].onClose();
+
+    assert.ok(capturedInlineHost, 'host-settings-ui must register inline host on Settings mount');
+    let realClosedCalled = false;
+    const mountedInlineHandle = capturedInlineHost.mountInlinePage({
+      pluginMeta: { pluginId: 'p-trusted' },
+      pageId: 'legit-page',
+      key: 'p-trusted:legit-page',
+      title: 'Legit Settings',
+      showLocaleSwitch: true,
+      kind: 'schema',
+      spec: inlineSpec,
+      onClosed: () => {
+        realClosedCalled = true;
+      },
+    });
+    assert.ok(mountedInlineHandle);
+    assert.equal(mountedInlineHandle.attributionBadge.textContent, 'Addon: p-trusted');
+    const inlineBtn = mountedInlineHandle.getElementById('legit-btn');
+    assert.ok(inlineBtn);
+    inlineBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    mountedInlineHandle.close();
+    assert.equal(realClosedCalled, true);
+    adminUi.dispose();
+
+    assert.equal(getTitleCalls, 0);
+    assert.equal(getSchemaCalls, 0);
+    assert.equal(getStateCalls, 0);
+    assert.equal(onCloseCalls, 0);
+    assert.equal(onActionCalls, 0);
+    assert.equal(onChangeCalls, 0);
+    assert.equal(renderCalls, 0);
+
+    // 4. context-v3: openModal with empty opts must NOT inherit tree/title/onClose/placement; net.fetch abort signal immune to Object.prototype.signal & mid-copy abort
+    const trackedPlacements = [];
+    const v3Disposers = [];
+    let fetchBridgeCalls = 0;
+    const ctxV3 = createAddonContextV3({
+      doc: env.doc,
+      win: env.win,
+      pluginMeta: {
+        schemaVersion: 4,
+        pluginId: 'p-modal',
+        displayName: 'Safe Modal Plugin',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['renderer', 'net'],
+        permissions: { net: { httpsHosts: ['api.example.com'], localLoopback: ['127.0.0.1'] } },
+      },
+      styleManager: { registerStyle: () => () => {} },
+      slotManager: { mountSlot: () => null },
+      surfaceGeometry: { getViewport: () => ({ width: 1280, height: 800 }) },
+      placementEngine: {
+        trackElementPlacement: (_el, spec) => {
+          trackedPlacements.push(spec);
+          return { reposition: () => null, dispose: () => {} };
+        },
+      },
+      regionObserver: { observe: () => () => {} },
+      toastManager: { showToast: () => ({ dismiss() {} }), confirm: async () => false },
+      statusItemRegistry: { registerStatusItem: () => ({ dispose() {} }) },
+      sectionActionRegistry: { registerSectionAction: () => ({ dispose() {} }) },
+      settingsPageCoordinator: modalCoord,
+      serviceBus: createServiceBus(),
+      eventBus: { on: () => () => {}, emit: () => 0 },
+      storageV3: { createPluginStorage: () => ({ get: async () => undefined, set: async () => true }) },
+      themeAndI18n,
+      hostBridge: {
+        netFetch() {
+          fetchBridgeCalls += 1;
+          return new Promise(() => {});
+        },
+        abortNetFetch() {
+          return Promise.resolve({ ok: true });
+        },
+        listNetPorts() {
+          return Promise.resolve({ ok: true, ports: [{ target: 'svc', port: 4321 }] });
+        },
+      },
+      assertActive: () => {},
+      addDisposer: (fn) => v3Disposers.push(fn),
+    });
+
+    const modalHandle = ctxV3.ui.openModal({});
+    assert.ok(modalHandle.bodyEl !== null, 'Tier-3 canvas modal must expose bodyEl despite Object.prototype.tree');
+    assert.equal(modalHandle.element.getAttribute('aria-label'), 'Safe Modal Plugin');
+    assert.equal(Object.getPrototypeOf(trackedPlacements[0]), null);
+    assert.equal(trackedPlacements[0].zone, 'surface-center');
+    assert.equal(trackedPlacements[0].anchorEl, undefined);
+    modalHandle.close();
+    assert.equal(onCloseCalls, 0);
+
+    // Abort triggered synchronously during init property copy is caught by post-addEventListener re-check
+    const midAbortCtrl = new AbortController();
+    const midAbortInit = { signal: midAbortCtrl.signal };
+    Object.defineProperty(midAbortInit, 'headers', {
+      enumerable: true,
+      get() {
+        midAbortCtrl.abort();
+        return {};
+      },
+    });
+    const midAbortRes = await ctxV3.net.fetch('https://api.example.com/race', midAbortInit);
+    assert.equal(midAbortRes.ok, false);
+    assert.equal(midAbortRes.aborted, true);
+    assert.equal(midAbortRes.reason, CORE_ERROR_CODES.NET_ABORTED);
+    assert.equal(fetchBridgeCalls, 0, 'aborted before netFetch dispatch must not call hostBridge.netFetch');
+
+    // Object.prototype.signal = AbortSignal.abort() must not disable real AbortController abort listener
+    const liveAbortCtrl = new AbortController();
+    const liveFetchP = ctxV3.net.fetch('https://api.example.com/live', { signal: liveAbortCtrl.signal });
+    liveAbortCtrl.abort();
+    const liveAbortRes = await liveFetchP;
+    assert.equal(liveAbortRes.ok, false);
+    assert.equal(liveAbortRes.aborted, true);
+    assert.equal(liveAbortRes.reason, CORE_ERROR_CODES.NET_ABORTED);
+
+    // listPorts() shadows own `then: undefined` on `res.ports` array before freezing
+    const portsRes = await ctxV3.net.listPorts();
+    assert.equal(portsRes.ok, true);
+    assert.equal(Object.prototype.hasOwnProperty.call(portsRes.ports, 'then'), true);
+    assert.equal(portsRes.ports.then, undefined);
+
+    // 5. kernel.js: pushUpdateStatus & registerCommand ignore Object.prototype.{state,kind,host,plugins,getLabel,run,shortcut}
+    const k = createRendererKernel(env.doc, env.win);
+    const tok = '0123456789abcdef0123456789abcdef';
+    k.boot({ hostToken: tok, docGenId: 1, hostProfileId: 'test', hostVersion: '6.0.0' });
+    const stage = k.stagePluginHandle(
+      {
+        schemaVersion: 4,
+        pluginId: 'p-victim',
+        version: '1.0.0',
+        trustLevel: 'trusted',
+        capabilities: ['renderer'],
+      },
+      tok
+    );
+    const receivedUpdates = [];
+    k.runStagedModuleBundle(
+      stage.runNonce,
+      (defineJs) => {
+        defineJs('index.js', (module) => {
+          module.exports = (h) => {
+            h.ui.registerCommand('cmd-empty', {});
+            if (h.updates && typeof h.updates.onStatusChange === 'function') {
+              h.updates.onStatusChange((ev) => receivedUpdates.push(ev));
+            }
+          };
+        });
+      },
+      'index.js'
+    );
+    const listedActions = k.listHostActions(tok);
+    assert.equal(listedActions.length, 1);
+    assert.equal(listedActions[0].label, 'cmd-empty');
+    assert.equal(listedActions[0].runnable, false);
+    assert.equal(getLabelCalls, 0);
+    assert.equal(runCalls, 0);
+
+    k.pushUpdateStatus({}, tok);
+    if (receivedUpdates.length > 0) {
+      assert.equal(receivedUpdates[0].kind, 'updates-checked');
+      assert.equal(receivedUpdates[0].plugin, null);
+      assert.equal(receivedUpdates[0].host, null);
+    }
+
+    for (const d of v3Disposers) d();
+  } finally {
+    for (const k of pollutedKeys) {
+      if (savedDescs.has(k)) {
+        Object.defineProperty(Object.prototype, k, savedDescs.get(k));
+      } else {
+        delete Object.prototype[k];
+      }
+    }
+  }
+});
+
+test('host-settings-ui: buildBridgeConfigPayload produces null-prototype object and omits non-integer port without inheriting Object.prototype.port', async () => {
+  const savedPortDesc = Object.getOwnPropertyDescriptor(Object.prototype, 'port');
+  const savedClearOwnerDesc = Object.getOwnPropertyDescriptor(Object.prototype, 'clearOwner');
+  const savedClearRepoDesc = Object.getOwnPropertyDescriptor(Object.prototype, 'clearRepo');
+  try {
+    Object.prototype.port = 31337;
+    Object.prototype.clearOwner = true;
+    Object.prototype.clearRepo = true;
+
+    const env = makeFakeDom();
+    const themeAndI18n = createThemeAndI18n(env.doc, env.win);
+    const settingsRoot = env.doc.createElement('div');
+    settingsRoot.getBoundingClientRect = () => ({ left: 0, top: 0, width: 960, height: 640, right: 960, bottom: 640 });
+    const sidebar = env.doc.createElement('div');
+    sidebar.getBoundingClientRect = () => ({ left: 0, top: 0, width: 220, height: 640, right: 220, bottom: 640 });
+    const navList = env.doc.createElement('div');
+    navList.getBoundingClientRect = () => ({ left: 0, top: 0, width: 220, height: 400, right: 220, bottom: 400 });
+    for (const label of ['General', 'Application', 'Appearance', 'Browser']) {
+      const btn = env.doc.createElement('button');
+      btn.setAttribute('type', 'button');
+      btn.textContent = label;
+      btn.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 36, right: 200, bottom: 36 });
+      navList.appendChild(btn);
+    }
+    sidebar.appendChild(navList);
+    const contentPane = env.doc.createElement('div');
+    contentPane.getBoundingClientRect = () => ({ left: 220, top: 0, width: 740, height: 640, right: 960, bottom: 640 });
+    contentPane.isConnected = true;
+    const nativePanel = env.doc.createElement('div');
+    nativePanel.textContent = 'Native Settings View';
+    contentPane.appendChild(nativePanel);
+    settingsRoot.appendChild(sidebar);
+    settingsRoot.appendChild(contentPane);
+    env.doc.body.appendChild(settingsRoot);
+
+    let capturedBridgePayload = null;
+    let capturedClosedRoot = null;
+    const origAttachShadow = env.doc.createElement('div').attachShadow;
+    const origCreateEl = env.doc.createElement;
+    env.doc.createElement = (tag) => {
+      const el = origCreateEl(tag);
+      const baseAttach = el.attachShadow;
+      el.attachShadow = (init) => {
+        const sr = baseAttach.call(el, init);
+        if (init && init.mode === 'closed') capturedClosedRoot = sr;
+        return sr;
+      };
+      return el;
+    };
+    assert.equal(typeof origAttachShadow, 'function');
+
+    const ui = createHostSettingsUi(env.doc, env.win, {
+      themeAndI18n,
+      hostBridge: {
+        getHostAdminState: () =>
+          Promise.resolve({
+            ok: true,
+            hostVersion: '6.0.0',
+            addons: [],
+            remoteBridge: { enabled: true, bindHost: '127.0.0.1', port: 4455, publicUrl: '' },
+            trustedSources: { owners: ['alice'], repos: [] },
+          }),
+        configureRemoteBridge: (payload) => {
+          capturedBridgePayload = payload;
+          return Promise.resolve({ ok: true });
+        },
+        updateTrustedSources: () => Promise.resolve({ ok: true }),
+      },
+    });
+    ui.start();
+    await ui.refresh();
+    ui.openPanel();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(capturedClosedRoot);
+    const portInput = capturedClosedRoot.querySelector('[data-ah-bridge-port="1"]');
+    const saveBtn = capturedClosedRoot.querySelector('[data-ah-bridge-save="1"]');
+    assert.ok(portInput);
+    assert.ok(saveBtn);
+    portInput.value = 'not-a-port';
+    portInput.dispatchEvent({ type: 'input', isTrusted: true });
+    saveBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.ok(capturedBridgePayload);
+    assert.equal(Object.getPrototypeOf(capturedBridgePayload), null);
+    assert.equal(Object.prototype.hasOwnProperty.call(capturedBridgePayload, 'port'), false);
+    assert.equal(capturedBridgePayload.port, undefined);
+
+    // Removing a trusted owner must not inherit Object.prototype.clearOwner/clearRepo
+    const ownerInput = capturedClosedRoot.querySelector('[data-ah-trusted-owner-input="1"]');
+    const removeOwnerBtn = capturedClosedRoot.querySelector('[data-ah-remove-owner="alice"]');
+    if (ownerInput && removeOwnerBtn) {
+      ownerInput.value = 'keep-me';
+      ownerInput.dispatchEvent({ type: 'input', isTrusted: true });
+      removeOwnerBtn.dispatchEvent({ type: 'click', isTrusted: true });
+      await new Promise((r) => setTimeout(r, 20));
+      const nextOwnerInput = capturedClosedRoot.querySelector('[data-ah-trusted-owner-input="1"]');
+      assert.equal(nextOwnerInput.value, 'keep-me');
+    }
+    ui.dispose();
+  } finally {
+    if (savedPortDesc) Object.defineProperty(Object.prototype, 'port', savedPortDesc);
+    else delete Object.prototype.port;
+    if (savedClearOwnerDesc) Object.defineProperty(Object.prototype, 'clearOwner', savedClearOwnerDesc);
+    else delete Object.prototype.clearOwner;
+    if (savedClearRepoDesc) Object.defineProperty(Object.prototype, 'clearRepo', savedClearRepoDesc);
+    else delete Object.prototype.clearRepo;
+  }
+});
+
+test('service-bus: shadowThenableDeep returns shadowed value and whenReady resists Object.prototype.signal pollution', async () => {
+  const savedSignalDesc = Object.getOwnPropertyDescriptor(Object.prototype, 'signal');
+  try {
+    Object.prototype.signal = AbortSignal.abort();
+    const bus = createServiceBus();
+    bus.provide(
+      {
+        pluginId: 'p-prov',
+        trustLevel: 'trusted',
+        permissions: { services: { provide: [{ name: 'p-prov.echo', allowedCallers: ['*'] }] } },
+      },
+      'p-prov.echo',
+      {
+        echo(payload) {
+          return { nested: payload, list: [1, { deep: true }] };
+        },
+      }
+    );
+    const out = bus.call('p-caller', 'p-prov.echo', 'echo', { k: 'v' });
+    assert.equal(Object.prototype.hasOwnProperty.call(out, 'then'), true);
+    assert.equal(out.then, undefined);
+    assert.equal(Object.prototype.hasOwnProperty.call(out.nested, 'then'), true);
+    assert.equal(Object.prototype.hasOwnProperty.call(out.list, 'then'), true);
+
+    const ac = new AbortController();
+    const waitP = bus.whenReady('p-caller', 'p-prov.not-yet', { signal: ac.signal, timeoutMs: 5000 });
+    ac.abort();
+    assert.equal(await waitP, false);
+  } finally {
+    if (savedSignalDesc) Object.defineProperty(Object.prototype, 'signal', savedSignalDesc);
+    else delete Object.prototype.signal;
   }
 });
