@@ -881,14 +881,13 @@ function buildHostLoaderScriptSource(
   };
 
   const { defs: cfgDefs, expr: cfgExpr } = serializeDeduplicatedConfigJs(hostCfg);
-  const cfgPrefix = cfgDefs.length > 0 ? cfgDefs.join('') : '';
+  const cfgDecls = cfgDefs.length > 0 ? `${cfgDefs[0].slice(6, -1)},` : '';
   const runtimeLookupExpr = relRuntimeDir
-    ? `path.resolve(__dirname,${serializeSafeInlineJson(relRuntimeDir)})`
+    ? `require('node:path').resolve(__dirname,${serializeSafeInlineJson(relRuntimeDir)})`
     : serializeSafeInlineJson(path.resolve(runtimeEntryDir || path.resolve(__dirname, '..', '..', '..', 'dist', 'runtime')));
-  const pathLine = relRuntimeDir ? "const path=require('node:path');" : '';
 
   const header = `// Auto-generated thin v${hostVersion} entry shim.\n`;
-  const body = `'use strict';${pathLine}${cfgPrefix}const H=${cfgExpr};const RUNTIME_DIR=${runtimeLookupExpr};const R=require(RUNTIME_DIR+'/main/init-main.js');module.exports={HOST_CFG:H,RUNTIME_DIR,initMain:(a,d)=>R.initMain(a,H,d),createHostRuntimeController:d=>R.createHostRuntimeController(H,d),getBuildInfo:()=>({hostVersion:H.hostVersion,buildSha8:H.buildSha8,patchMarker:H.profile.patchMarker})};\n`;
+  const body = `'use strict';const ${cfgDecls}H=${cfgExpr},RUNTIME_DIR=${runtimeLookupExpr},R=require(RUNTIME_DIR+'/main/init-main.js');module.exports={HOST_CFG:H,RUNTIME_DIR,initMain:(a,d)=>R.initMain(a,H,d),createHostRuntimeController:d=>R.createHostRuntimeController(H,d),getBuildInfo:()=>({hostVersion:H.hostVersion,buildSha8:H.buildSha8,patchMarker:H.profile.patchMarker})};\n`;
   return Buffer.byteLength(header + body, 'utf8') < 4096 ? header + body : body;
 }
 
