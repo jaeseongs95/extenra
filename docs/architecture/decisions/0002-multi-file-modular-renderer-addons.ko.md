@@ -20,7 +20,7 @@ Extenra `v6.0.0`은 런타임 API 표면(`apiVersion: 3`, `AddonContextV3`)은 �
 2. **무의존성 인메모리 번들 스냅샷 및 봉인 모듈 로더**:
    - 호스트 로더는 단일 원자적 no-follow 순회(`renderer-bundle-snapshot.js`)로 `rootDir` 아래의 허용된 `.js`·`.json` 파일 전체를 메모리에 스냅샷하며, 심볼릭 링크·정션·하드링크(`nlink > 1`)·경로 탈출·대소문자 충돌·크기/개수 상한 초과를 거부합니다.
    - `plugin-module-emitter.js`는 무의존성 구문 검증(`node:vm`)과 표면별 섀도잉 매개변수(원격 웹의 `GM_*` 섀도잉 포함)를 적용한 `registerModules(defineJs, defineJson)` 팩토리를 생성합니다.
-   - 공유 렌더러 커널(`kernel.js`)은 `runStagedModuleBundle(runNonce, registerModulesFn, entryKey)`로 팩토리를 1회 실행한 뒤 모듈 레지스트리를 영구 봉인하고, 프로토타입 오염에 안전한 상대 경로 `require()` 해석과 JSON 모듈 동결을 거쳐 진입점 모듈에 `AddonContextV3`를 전달합니다.
+   - 공유 렌더러 커널(`kernel.js`)은 스테이징 모듈 번들 실행기로 팩토리를 1회 실행한 뒤 모듈 레지스트리를 영구 봉인하고, 프로토타입 오염에 안전한 상대 경로 `require()` 해석과 JSON 모듈 동결을 거쳐 진입점 모듈에 `AddonContextV3`를 전달합니다.
 3. **교차 모듈 정적 분석 및 선택적 무의존성 `--from-esm`**:
    - `@extenra/sdk`는 `require()` / `exports` 경계를 가로지르는 전체 모듈 그래프(`analyzeModuleGraph`)를 정적으로 분석하여 위험 싱크와 래퍼 경계 이탈을 차단합니다.
    - ES 모듈 문법으로 작성하려는 개발자는 `extenra-addon build --from-esm <dir>`(또는 `pack --from-esm <dir>`) 옵션을 통해 비순환 정적 ESM 그래프를 무의존성으로 표준 CommonJS 번들로 변환할 수 있습니다.
