@@ -1,8 +1,7 @@
 'use strict';
-// Auto-generated @extenra/sdk standalone plugin-module-emitter bundle (Node node:vm builtin only).
+// Auto-generated @extenra/sdk standalone plugin-module-emitter bundle (Acorn parser via sibling ./acorn.cjs, zero Node builtins).
 (function() {
   const __hostReq = require;
-  const __allowedBuiltins = new Set(["node:vm"]);
   const __mods = {
   "./safe-json.js": function(module, exports, require) {
 'use strict';
@@ -112,18 +111,33 @@ module.exports = {
 };
 
   },
+  "../../../packages/sdk/dist/acorn.cjs": function(module) {
+    module.exports = __hostReq('./acorn.cjs');
+  },
   "./plugin-module-emitter.js": function(module, exports, require) {
 'use strict';
 
 /**
- * Zero-dependency modular CJS bundle serializer and native `vm.compileFunction` syntax validator.
+ * Zero-dependency modular CJS bundle serializer and Acorn AST strict-mode syntax validator.
  *
  * Emits a deterministic `function(__defineJs, __defineJson) { ... }` registration source for both
  * Desktop Isolated World 998 (`desktop`) and Remote Web (`remote`) execution surfaces.
  */
 
-const vm = require('node:vm');
 const { parseSafeJson, serializeSafeInlineJson } = require('./safe-json');
+
+const IDENT_PARAM_RE = /^[$_\p{ID_Start}][$\u200C\u200D\p{ID_Continue}]*$/u;
+let cachedAcornParser = null;
+
+function resolveDefaultParseFn() {
+  if (cachedAcornParser) return cachedAcornParser;
+  const acorn = require('../../../packages/sdk/dist/acorn.cjs');
+  if (!acorn || typeof acorn.parse !== 'function') {
+    throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', 'acorn-parser-unavailable');
+  }
+  cachedAcornParser = acorn.parse.bind(acorn);
+  return cachedAcornParser;
+}
 
 const GM_SHADOW_PARAMS = Object.freeze([
   'GM',
@@ -209,25 +223,60 @@ function preprocessModuleSource(bufOrStr, filename = 'module.js') {
 }
 
 /**
- * Validates that a preprocessed module body parses strictly as a single V8 `FunctionBody`
- * for the given wrapper parameter list, without executing any code.
+ * Validates that a preprocessed module body parses strictly as a single strict-mode `FunctionBody`
+ * for the given wrapper parameter list using Acorn AST parsing, without executing or compiling code.
  *
  * @param {string} cleanedSource
  * @param {readonly string[]} wrapperParams
  * @param {string} [filename]
+ * @param {((source: string, options: Record<string, unknown>) => unknown) | null} [parseFn=null]
  * @returns {void}
  */
-function validateModuleFunctionBodySyntax(cleanedSource, wrapperParams, filename = 'module.js') {
+function validateModuleFunctionBodySyntax(cleanedSource, wrapperParams, filename = 'module.js', parseFn = null) {
   if (typeof cleanedSource !== 'string' || !Array.isArray(wrapperParams)) {
     throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `${filename}:invalid-args`);
   }
+  const activeParse = typeof parseFn === 'function' ? parseFn : resolveDefaultParseFn();
+  for (let i = 0; i < wrapperParams.length; i += 1) {
+    const param = wrapperParams[i];
+    if (typeof param !== 'string' || !IDENT_PARAM_RE.test(param)) {
+      throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `${filename}:invalid-wrapper-param`);
+    }
+  }
+  const wrappedSource = `(function(${wrapperParams.join(', ')}) {'use strict';\n${cleanedSource}\n});`;
+  let ast;
   try {
-    vm.compileFunction(`'use strict';\n${cleanedSource}\n`, wrapperParams, {
-      filename: String(filename || 'module.js'),
+    ast = activeParse(wrappedSource, {
+      ecmaVersion: 'latest',
+      sourceType: 'script',
+      allowReturnOutsideFunction: false,
+      allowAwaitOutsideFunction: false,
+      allowSuperOutsideMethod: false,
+      allowHashBang: false,
     });
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);
     throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `${filename}:${msg}`, err);
+  }
+  if (
+    !ast ||
+    ast.type !== 'Program' ||
+    !Array.isArray(ast.body) ||
+    ast.body.length !== 1 ||
+    ast.body[0].type !== 'ExpressionStatement' ||
+    !ast.body[0].expression ||
+    ast.body[0].expression.type !== 'FunctionExpression'
+  ) {
+    throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `${filename}:unexpected-wrapper-ast`);
+  }
+  const fnParams = ast.body[0].expression.params;
+  if (!Array.isArray(fnParams) || fnParams.length !== wrapperParams.length) {
+    throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `${filename}:wrapper-param-mismatch`);
+  }
+  for (let i = 0; i < wrapperParams.length; i += 1) {
+    if (!fnParams[i] || fnParams[i].type !== 'Identifier' || fnParams[i].name !== wrapperParams[i]) {
+      throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `${filename}:wrapper-param-mismatch`);
+    }
   }
 }
 
@@ -319,12 +368,12 @@ function extractSortedFileEntries(snapshot) {
  * from an in-memory renderer bundle snapshot.
  *
  * @param {{ files: Map<string, { buf: Buffer } | Buffer | string> } | Map<string, Buffer | string> | Record<string, Buffer | string>} snapshot
- * @param {{ surface?: 'desktop' | 'remote', maxTotalBytes?: number }} [options]
+ * @param {{ surface?: 'desktop' | 'remote', maxTotalBytes?: number, parseFn?: ((source: string, options: Record<string, unknown>) => unknown) | null }} [options]
  * @returns {string}
  */
 function emitRegisterModulesFunctionSource(
   snapshot,
-  { surface = EMITTER_SURFACES.DESKTOP, maxTotalBytes = MAX_BUNDLE_TOTAL_BYTES } = {}
+  { surface = EMITTER_SURFACES.DESKTOP, maxTotalBytes = MAX_BUNDLE_TOTAL_BYTES, parseFn = null } = {}
 ) {
   const wrapperParams = getWrapperParamsForSurface(surface);
   const paramList = wrapperParams.join(', ');
@@ -363,7 +412,7 @@ function emitRegisterModulesFunctionSource(
       throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `unsupported-ext:${posixKey}`);
     }
     const cleaned = preprocessModuleSource(rawSource, posixKey);
-    validateModuleFunctionBodySyntax(cleaned, wrapperParams, posixKey);
+    validateModuleFunctionBodySyntax(cleaned, wrapperParams, posixKey, parseFn);
     lines.push(`__defineJs(${keyLiteral}, function(${paramList}) {`);
     lines.push("'use strict';");
     lines.push(cleaned);
@@ -397,8 +446,7 @@ module.exports = {
   };
   const __cache = Object.create(null);
   function __req(id) {
-    if (__allowedBuiltins.has(id)) return __hostReq(id);
-    const key = id.endsWith('.js') || id.endsWith('.json') ? id : id + '.js';
+    const key = id.endsWith('.js') || id.endsWith('.json') || id.endsWith('.cjs') ? id : id + '.js';
     if (__cache[key]) return __cache[key].exports;
     const fn = __mods[key];
     if (!fn) throw new Error('ERR_SDK_DIST_MISSING_MOD:' + key);

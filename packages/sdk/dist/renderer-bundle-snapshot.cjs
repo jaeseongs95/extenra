@@ -1810,19 +1810,28 @@ async function unlinkTempNoFollowSafeAsync(tmpPath, fsImpl = fs) {
 }
 
 const DANGEROUS_SPAWN_ENV_KEYS = new Set([
-  'electron_run_as_node',
-  'node_options',
-  'node_extra_ca_certs',
-  'node_redirect_warnings',
-  'node_repl_external_module',
-  'node_debug',
-  'node_debug_native',
-  'node_tls_reject_unauthorized',
-  'ld_preload',
-  'ld_library_path',
-  'dyld_insert_libraries',
-  'dyld_library_path',
-  'dyld_framework_path',
+  'ELECTRON_RUN_AS_NODE',
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'NODE_EXTRA_CA_CERTS',
+  'NODE_REDIRECT_WARNINGS',
+  'NODE_REPL_EXTERNAL_MODULE',
+  'NODE_DEBUG',
+  'NODE_DEBUG_NATIVE',
+  'NODE_TLS_REJECT_UNAUTHORIZED',
+  'SSL_CERT_FILE',
+  'COMSPEC',
+  'PATHEXT',
+  'GIT_SSH_COMMAND',
+  'BASH_ENV',
+  'JAVA_TOOL_OPTIONS',
+  'PYTHONSTARTUP',
+  'PERL5OPT',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'DYLD_FRAMEWORK_PATH',
 ]);
 
 /**
@@ -1837,7 +1846,7 @@ function sanitizeChildSpawnEnv(baseEnv = process.env) {
   for (const key of Object.keys(baseEnv)) {
     const val = baseEnv[key];
     if (val === undefined) continue;
-    if (DANGEROUS_SPAWN_ENV_KEYS.has(key.toLowerCase())) continue;
+    if (DANGEROUS_SPAWN_ENV_KEYS.has(key.toUpperCase())) continue;
     clean[key] = String(val);
   }
   return clean;
@@ -2967,7 +2976,7 @@ module.exports = {
   const __cache = Object.create(null);
   function __req(id) {
     if (__allowedBuiltins.has(id)) return __hostReq(id);
-    const key = id.endsWith('.js') || id.endsWith('.json') ? id : id + '.js';
+    const key = id.endsWith('.js') || id.endsWith('.json') || id.endsWith('.cjs') ? id : id + '.js';
     if (__cache[key]) return __cache[key].exports;
     const fn = __mods[key];
     if (!fn) throw new Error('ERR_SDK_DIST_MISSING_MOD:' + key);

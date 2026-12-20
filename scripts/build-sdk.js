@@ -40,16 +40,19 @@ function writeFileLf(filePath, content) {
 
 function buildSelfContainedCjsBundle(entryId, moduleDefs, banner, { allowedNodeBuiltins = [] } = {}) {
   const entries = moduleDefs.map((def) => {
+    if (typeof def.inlineSource === 'string') {
+      return `  ${JSON.stringify(def.id)}: function(module) {\n${def.inlineSource}\n  }`;
+    }
     if (def.json) {
       const parsed = JSON.parse(readLf(def.abs));
       return `  ${JSON.stringify(def.id)}: function(module) {\n    module.exports = ${JSON.stringify(parsed)};\n  }`;
     }
     return `  ${JSON.stringify(def.id)}: function(module, exports, require) {\n${readLf(def.abs)}\n  }`;
   });
-  const builtinWhitelistLine =
-    allowedNodeBuiltins.length > 0
-      ? `  const __hostReq = require;\n  const __allowedBuiltins = new Set(${JSON.stringify(allowedNodeBuiltins)});\n`
-      : '';
+  const needsHostReq = allowedNodeBuiltins.length > 0 || moduleDefs.some((def) => typeof def.inlineSource === 'string');
+  const builtinWhitelistLine = needsHostReq
+    ? `  const __hostReq = require;\n${allowedNodeBuiltins.length > 0 ? `  const __allowedBuiltins = new Set(${JSON.stringify(allowedNodeBuiltins)});\n` : ''}`
+    : '';
   const builtinBranchLine =
     allowedNodeBuiltins.length > 0
       ? `    if (__allowedBuiltins.has(id)) return __hostReq(id);\n`
@@ -62,7 +65,7 @@ ${entries.join(',\n')}
   };
   const __cache = Object.create(null);
   function __req(id) {
-${builtinBranchLine}    const key = id.endsWith('.js') || id.endsWith('.json') ? id : id + '.js';
+${builtinBranchLine}    const key = id.endsWith('.js') || id.endsWith('.json') || id.endsWith('.cjs') ? id : id + '.js';
     if (__cache[key]) return __cache[key].exports;
     const fn = __mods[key];
     if (!fn) throw new Error('ERR_SDK_DIST_MISSING_MOD:' + key);
@@ -156,10 +159,10 @@ function buildSdkDistFileMap() {
     './plugin-module-emitter.js',
     [
       { id: './safe-json.js', abs: path.join(sharedDir, 'safe-json.js') },
+      { id: '../../../packages/sdk/dist/acorn.cjs', inlineSource: "    module.exports = __hostReq('./acorn.cjs');" },
       { id: './plugin-module-emitter.js', abs: path.join(sharedDir, 'plugin-module-emitter.js') },
     ],
-    'Auto-generated @extenra/sdk standalone plugin-module-emitter bundle (Node node:vm builtin only).',
-    { allowedNodeBuiltins: ['node:vm'] }
+    'Auto-generated @extenra/sdk standalone plugin-module-emitter bundle (Acorn parser via sibling ./acorn.cjs, zero Node builtins).'
   );
 
   const acornDistPath = require.resolve('acorn');

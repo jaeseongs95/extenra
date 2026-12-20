@@ -1,8 +1,9 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
+const { isUnsafeSdkPath, resolveContainedRelativePath } = require('../bin/ag-addon');
 
 function loadMonorepoOrDist(monorepoParts, distFileName) {
   const monoPath = path.resolve(__dirname, ...monorepoParts);
@@ -64,6 +65,49 @@ const { EMITTER_SURFACES, emitRegisterModulesFunctionSource } = loadMonorepoOrDi
 
 const FORBIDDEN_SERVER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const DANGEROUS_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_MANIFEST_JSON_BYTES = 512 * 1024;
+const AUTO_MANIFEST_CANDIDATES = Object.freeze(['addon-manifest.v4.json', 'addon-manifest.json']);
+
+function lstatOrNullBigInt(filePath) {
+  try {
+    return fs.lstatSync(filePath, { bigint: true });
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return null;
+    throw err;
+  }
+}
+
+function readContainedManifestJson(resolvedPath, label) {
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(resolvedPath, openFlags);
+  try {
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`ERR_INVALID_MANIFEST_PATH:non-regular:${label}`);
+    }
+    if (st.nlink !== 1n) {
+      throw new Error(`ERR_INVALID_MANIFEST_PATH:hardlink:${label}`);
+    }
+    if (st.size > BigInt(MAX_MANIFEST_JSON_BYTES)) {
+      throw new Error(`ERR_INVALID_MANIFEST_PATH:manifest-too-large:${label}`);
+    }
+    const chunks = [];
+    let totalBytes = 0;
+    const scratch = Buffer.allocUnsafe(16384);
+    while (true) {
+      const bytesRead = fs.readSync(fd, scratch, 0, scratch.length, null);
+      if (bytesRead === 0) break;
+      totalBytes += bytesRead;
+      if (totalBytes > MAX_MANIFEST_JSON_BYTES) {
+        throw new Error(`ERR_INVALID_MANIFEST_PATH:manifest-too-large:${label}`);
+      }
+      chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+    }
+    return JSON.parse(Buffer.concat(chunks, totalBytes).toString('utf8'));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 function hasDangerousProtoKeyInValue(value) {
   const stack = [value];
@@ -334,7 +378,7 @@ function createMockElement(tagName, ownerDocument) {
         .map((s) => s.trim())
         .filter(Boolean);
       const matchSingle = (c, sel) => {
-        const attrMatch = sel.match(/^([a-zA-Z0-9_-]+)?\[([^=\]]+)(?:="([^"]*)")?\]$/);
+        const attrMatch = sel.match(/^([a-zA-Z0-9_-]+)?\[([^=\]]+)(?:="([^"]*)")?]$/);
         if (attrMatch) {
           if (attrMatch[1] && String(c.tagName || '').toLowerCase() !== attrMatch[1].toLowerCase()) return false;
           const val = typeof c.getAttribute === 'function' ? c.getAttribute(attrMatch[2]) : null;
@@ -1097,10 +1141,30 @@ function createTestHost({
     const emitterSurface =
       effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB ? EMITTER_SURFACES.REMOTE : EMITTER_SURFACES.DESKTOP;
     const registerModulesSource = emitRegisterModulesFunctionSource(bundleInput, { surface: emitterSurface });
-    const registerFactory = vm.compileFunction(`return (${registerModulesSource});`, [], {
-      filename: `${pluginId}.register-modules.js`,
-    });
-    const registerFn = registerFactory();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-test-host-'));
+    const safeFileId = String(pluginId || 'plugin').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'plugin';
+    const tmpFile = path.join(tmpDir, `${safeFileId}.register-modules.cjs`);
+    let resolvedTmpFile = null;
+    let registerFn;
+    try {
+      fs.chmodSync(tmpDir, 0o700);
+      const fd = fs.openSync(tmpFile, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, `'use strict';\nmodule.exports = (${registerModulesSource});\n`, 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      resolvedTmpFile = require.resolve(tmpFile);
+      registerFn = require(resolvedTmpFile);
+    } finally {
+      if (resolvedTmpFile && Object.hasOwn(require.cache, resolvedTmpFile)) {
+        delete require.cache[resolvedTmpFile];
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+    if (typeof registerFn !== 'function') {
+      throw new Error(TEST_HOST_ERROR.PLUGIN_EXEC);
+    }
     const stageRes = kernel.stagePluginHandle(pluginMeta, hostToken, initialSnap);
     if (!stageRes || stageRes.ok !== true || typeof stageRes.runNonce !== 'string') {
       throw new Error((stageRes && stageRes.reason) || TEST_HOST_ERROR.STAGE_HANDLE_FAILED);
@@ -1131,26 +1195,38 @@ function createTestHost({
   }
 
   function resolvePluginDirManifest(pluginDir, explicitManifest) {
-    const absDir = path.resolve(String(pluginDir || ''));
-    if (typeof explicitManifest === 'string' && explicitManifest.trim()) {
-      const absManifest = path.resolve(absDir, explicitManifest.trim());
-      return JSON.parse(fs.readFileSync(absManifest, 'utf8'));
+    const rawDir = typeof pluginDir === 'string' ? pluginDir : '';
+    if (isUnsafeSdkPath(rawDir)) {
+      throw new Error('ERR_INVALID_MANIFEST_PATH:unsafe-plugin-dir');
     }
-    const candidates = ['addon-manifest.v4.json', 'addon-manifest.json'];
-    const found = candidates
-      .map((name) => path.join(absDir, name))
-      .filter((p) => {
-        try {
-          const st = fs.lstatSync(p, { bigint: true });
-          return !st.isSymbolicLink() && st.isFile();
-        } catch (err) {
-          if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return false;
-          throw err;
-        }
-      });
+    if (explicitManifest !== null && explicitManifest !== undefined) {
+      const cleanRel = typeof explicitManifest === 'string' ? explicitManifest.trim() : '';
+      if (!cleanRel || !cleanRel.toLowerCase().endsWith('.json') || isUnsafeSdkPath(cleanRel)) {
+        throw new Error(`ERR_INVALID_MANIFEST_PATH:${String(explicitManifest)}`);
+      }
+      const check = resolveContainedRelativePath(rawDir, cleanRel, { mustExist: true, label: cleanRel });
+      if (!check.ok) {
+        throw new Error(`ERR_INVALID_MANIFEST_PATH:${check.error}`);
+      }
+      return readContainedManifestJson(check.resolvedPath, check.normalizedRel || cleanRel);
+    }
+    const found = [];
+    for (let i = 0; i < AUTO_MANIFEST_CANDIDATES.length; i += 1) {
+      const name = AUTO_MANIFEST_CANDIDATES[i];
+      const probe = resolveContainedRelativePath(rawDir, name, { mustExist: false, label: name });
+      if (!probe.ok) {
+        throw new Error(`ERR_INVALID_MANIFEST_PATH:${probe.error}`);
+      }
+      const st = lstatOrNullBigInt(probe.resolvedPath);
+      if (!st) continue;
+      if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n) {
+        throw new Error(`ERR_INVALID_MANIFEST_PATH:invalid-manifest-entry:${name}`);
+      }
+      found.push({ resolvedPath: fs.realpathSync(probe.resolvedPath), label: probe.normalizedRel || name });
+    }
     if (found.length > 1) throw new Error(TEST_HOST_ERROR.AMBIGUOUS_MANIFEST);
     if (found.length === 0) throw new Error(TEST_HOST_ERROR.MANIFEST_FILE_NOT_FOUND);
-    return JSON.parse(fs.readFileSync(found[0], 'utf8'));
+    return readContainedManifestJson(found[0].resolvedPath, found[0].label);
   }
 
   async function mountPluginDir(pluginDir, opts = {}) {

@@ -13,7 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const FORBIDDEN_TOP_LEVEL_DECLS = new Set(['module', 'exports', 'require', '__filename', '__dirname']);
-const DANGEROUS_EXPORT_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+const DANGEROUS_BINDING_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const WIN_RESERVED_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[1-9]|LPT[1-9])$/i;
 const ALLOWED_ESM_EXTS = new Set(['.mjs', '.js', '.json']);
 const MAX_ESM_FILES = 256;
@@ -132,8 +132,8 @@ function assertValidModuleBindingName(node, role) {
   if (!node || node.type !== 'Identifier') {
     throw createEsmError(`non-identifier-${role}-name`);
   }
-  if (role === 'export' && DANGEROUS_EXPORT_NAMES.has(node.name)) {
-    throw createEsmError(`dangerous-export-name:${node.name}`);
+  if (DANGEROUS_BINDING_NAMES.has(node.name)) {
+    throw createEsmError(`dangerous-${role}-name:${node.name}`);
   }
   return node.name;
 }
@@ -142,9 +142,13 @@ function analyzeTopLevelDeclsAndMutations(ast) {
   const topDecls = new Map();
   const topScope = new Set();
 
-  function registerTopDecl(name, kind) {
+  function registerTopDecl(name, kind, isExported = false) {
     if (FORBIDDEN_TOP_LEVEL_DECLS.has(name)) {
       throw createEsmError(`forbidden-top-level-binding:${name}`);
+    }
+    if (DANGEROUS_BINDING_NAMES.has(name)) {
+      const role = kind === 'import' ? 'import' : (isExported ? 'export' : 'local');
+      throw createEsmError(`dangerous-${role}-name:${name}`);
     }
     topDecls.set(name, kind);
     topScope.add(name);
@@ -167,15 +171,15 @@ function analyzeTopLevelDeclsAndMutations(ast) {
       const decl = stmt.declaration;
       if (decl.type === 'VariableDeclaration') {
         for (const d of decl.declarations || []) {
-          for (const n of collectPatternNames(d.id)) registerTopDecl(n, decl.kind);
+          for (const n of collectPatternNames(d.id)) registerTopDecl(n, decl.kind, true);
         }
       } else if ((decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') && decl.id?.type === 'Identifier') {
-        registerTopDecl(decl.id.name, decl.type === 'FunctionDeclaration' ? 'function' : 'class');
+        registerTopDecl(decl.id.name, decl.type === 'FunctionDeclaration' ? 'function' : 'class', true);
       }
     } else if (stmt.type === 'ExportDefaultDeclaration' && stmt.declaration) {
       const decl = stmt.declaration;
       if ((decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') && decl.id?.type === 'Identifier') {
-        registerTopDecl(decl.id.name, decl.type === 'FunctionDeclaration' ? 'function' : 'class');
+        registerTopDecl(decl.id.name, decl.type === 'FunctionDeclaration' ? 'function' : 'class', true);
       }
     }
   }
@@ -411,7 +415,7 @@ function transpileSingleEsmModule(sourceText, fromRelPosix, allInputFiles, acorn
           const names = [];
           for (const d of decl.declarations || []) {
             for (const n of collectPatternNames(d.id)) {
-              if (DANGEROUS_EXPORT_NAMES.has(n)) throw createEsmError(`dangerous-export-name:${n}`);
+              if (DANGEROUS_BINDING_NAMES.has(n)) throw createEsmError(`dangerous-export-name:${n}`);
               names.push(n);
             }
           }
@@ -447,7 +451,7 @@ function transpileSingleEsmModule(sourceText, fromRelPosix, allInputFiles, acorn
     if (stmt.type === 'ExportDefaultDeclaration') {
       const decl = stmt.declaration;
       if ((decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') && decl.id?.type === 'Identifier') {
-        const name = decl.id.name;
+        const name = assertValidModuleBindingName(decl.id, 'export');
         if (mutatedTopNames.has(name)) throw createEsmError(`mutated-default-export:${name}`);
         bodyChunks.push(cleaned.slice(decl.start, decl.end));
         bottomExportLines.push(`exports.default = ${name};`);

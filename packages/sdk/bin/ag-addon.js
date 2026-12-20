@@ -64,6 +64,7 @@ const DIGITS_ONLY_RE = /^\d+$/;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const FORBIDDEN_PLUGIN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'host']);
 const DARWIN_SYSTEM_SYMLINK_DIRS = new Set(['/var', '/tmp', '/etc']);
+const EXPECTED_FS_PROBE_ERR_CODES = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM']);
 const AUTO_MANIFEST_CANDIDATES = Object.freeze(['addon-manifest.v4.json', 'addon-manifest.json']);
 const SDK_COMMAND = freezeEnum({
   INIT: 'init',
@@ -154,7 +155,8 @@ function isFilesystemCaseInsensitiveAtPath(probePath) {
     let stOrig = null;
     try {
       stOrig = fs.lstatSync(cur, { bigint: true });
-    } catch (_err) {
+    } catch (err) {
+      if (!err || !EXPECTED_FS_PROBE_ERR_CODES.has(err.code)) throw err;
       const parent = path.dirname(cur);
       if (!parent || parent === cur) return false;
       cur = parent;
@@ -166,7 +168,8 @@ function isFilesystemCaseInsensitiveAtPath(probePath) {
     try {
       const stFlip = fs.lstatSync(flipped, { bigint: true });
       return stOrig.dev === stFlip.dev && stOrig.ino === stFlip.ino;
-    } catch (_flipErr) {
+    } catch (flipErr) {
+      if (!flipErr || !EXPECTED_FS_PROBE_ERR_CODES.has(flipErr.code)) throw flipErr;
       return false;
     }
   }
@@ -287,7 +290,8 @@ function isCanonicalPrivateSystemSymlink(cur) {
     const rawTarget = fs.readlinkSync(cur);
     const resolvedTarget = path.resolve(path.dirname(cur), rawTarget);
     return resolvedTarget === `/private${cur}`;
-  } catch (_readlinkErr) {
+  } catch (readlinkErr) {
+    if (!readlinkErr || !EXPECTED_FS_PROBE_ERR_CODES.has(readlinkErr.code)) throw readlinkErr;
     return false;
   }
 }
