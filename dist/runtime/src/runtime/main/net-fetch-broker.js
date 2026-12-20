@@ -116,7 +116,9 @@ function createNetFetchBroker({
       if (onDnsAbort && typeof abortSignal.removeEventListener === 'function') {
         try {
           abortSignal.removeEventListener('abort', onDnsAbort);
-        } catch (_e) {}
+        } catch (e) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_ABORT_DETACH_ERR', e && e.code ? String(e.code) : 'ERR_DETACH_FAILED');
+        }
       }
     }
   }
@@ -233,7 +235,9 @@ function createNetFetchBroker({
       const activeReq = getReq();
       try {
         if (activeReq && typeof activeReq.destroy === 'function') activeReq.destroy();
-      } catch (_e) {}
+      } catch (e) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_ABORT_DESTROY_ERR', e && e.code ? String(e.code) : 'ERR_DESTROY_FAILED');
+      }
       done(failOnSignal());
     };
     abortSignal.addEventListener('abort', onAbort, { once: true });
@@ -243,7 +247,9 @@ function createNetFetchBroker({
         if (typeof abortSignal.removeEventListener !== 'function') return;
         try {
           abortSignal.removeEventListener('abort', onAbort);
-        } catch (_e) {}
+        } catch (e) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_ABORT_DETACH_ERR', e && e.code ? String(e.code) : 'ERR_DETACH_FAILED');
+        }
       },
     };
   }
@@ -477,7 +483,9 @@ function createNetFetchBroker({
       if (typeof externalSignal.removeEventListener !== 'function') return;
       try {
         externalSignal.removeEventListener('abort', onExternalAbort);
-      } catch (_e) {}
+      } catch (e) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_ABORT_DETACH_ERR', e && e.code ? String(e.code) : 'ERR_DETACH_FAILED');
+      }
     };
   }
 

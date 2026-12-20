@@ -176,12 +176,20 @@ function writeCancelFileSafe(cancelFilePath) {
   });
 }
 
-function unlinkRegularFileSafe(filePath) {
+function unlinkRegularFileSafe(filePath, recordDiag = null) {
   try {
     if (isSafeRegularFile(filePath)) {
       fs.unlinkSync(filePath);
     }
-  } catch (_rmErr) {}
+  } catch (rmErr) {
+    if ((!rmErr || rmErr.code !== 'ENOENT') && typeof recordDiag === 'function') {
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'UPDATE_SURVIVAL_CLEANUP_ERR',
+        rmErr && rmErr.code ? String(rmErr.code) : 'ERR_UNLINK_FAILED'
+      );
+    }
+  }
 }
 
 /**
@@ -195,6 +203,7 @@ function unlinkRegularFileSafe(filePath) {
  */
 function waitForAckFileSync(ackFilePath, timeoutMs, sleepFn = sleepSyncBounded, isAbortedFn = null) {
   const deadline = Date.now() + timeoutMs;
+  let lastPollErrCode = null;
   while (Date.now() <= deadline) {
     if (typeof isAbortedFn === 'function' && isAbortedFn()) {
       return false;
@@ -204,11 +213,16 @@ function waitForAckFileSync(ackFilePath, timeoutMs, sleepFn = sleepSyncBounded, 
       if (ackRead.ok && typeof ackRead.text === 'string' && ackRead.text.startsWith('READY:')) {
         return true;
       }
-    } catch (_err) {}
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        lastPollErrCode = err.code ? String(err.code) : 'ERR_ACK_READ_FAILED';
+      }
+    }
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
     sleepFn(Math.min(10, remaining));
   }
+  if (lastPollErrCode) return false;
   return false;
 }
 
@@ -360,7 +374,7 @@ function createUpdateSurvivalHook({
 
       if (spawnErr) {
         writeCancelFileSafe(cancelFilePath);
-        unlinkRegularFileSafe(ackFilePath);
+        unlinkRegularFileSafe(ackFilePath, recordDiag);
         const reason = spawnErr && spawnErr.message ? spawnErr.message : String(spawnErr);
         lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${reason}` };
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);
@@ -374,14 +388,22 @@ function createUpdateSurvivalHook({
           if (child && typeof child.kill === 'function') {
             child.kill();
           }
-        } catch (_killErr) {}
-        unlinkRegularFileSafe(ackFilePath);
+        } catch (killErr) {
+          if (!killErr || killErr.code !== 'ESRCH') {
+            recordDiag(
+              DIAGNOSTIC_LOG_LEVELS.WARN,
+              'UPDATE_SURVIVAL_KILL_ERR',
+              killErr && killErr.code ? String(killErr.code) : 'ERR_KILL_FAILED'
+            );
+          }
+        }
+        unlinkRegularFileSafe(ackFilePath, recordDiag);
         lastHandoff = { ok: false, failOpen: true, reason: 'ERR_RECONCILE_ACK_TIMEOUT' };
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_ACK_TIMEOUT_FAIL_OPEN', `timeoutMs=${config.ackTimeoutMs}`);
         return false;
       }
 
-      unlinkRegularFileSafe(ackFilePath);
+      unlinkRegularFileSafe(ackFilePath, recordDiag);
 
       lastHandoff = {
         ok: true,
@@ -392,7 +414,7 @@ function createUpdateSurvivalHook({
       recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'UPDATE_SURVIVAL_HANDOFF_ARMED', `helperPid=${lastHandoff.helperPid || 'unknown'}`);
       return true;
     } catch (err) {
-      unlinkRegularFileSafe(ackFilePath);
+      unlinkRegularFileSafe(ackFilePath, recordDiag);
       const reason = err && err.message ? err.message : String(err);
       lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${reason}` };
       recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);
@@ -457,7 +479,13 @@ function createUpdateSurvivalHook({
       if (request === config.updaterModule) {
         try {
           wrapUpdaterExport(res);
-        } catch (_wrapErr) {}
+        } catch (wrapErr) {
+          recordDiag(
+            DIAGNOSTIC_LOG_LEVELS.WARN,
+            'UPDATE_SURVIVAL_WRAP_FAILED',
+            wrapErr && wrapErr.code ? String(wrapErr.code) : 'ERR_WRAP_FAILED'
+          );
+        }
       }
       return res;
     };
@@ -474,7 +502,13 @@ function createUpdateSurvivalHook({
           if (cachedMod && cachedMod.exports) {
             wrapUpdaterExport(cachedMod.exports);
           }
-        } catch (_cacheWrapErr) {}
+        } catch (cacheWrapErr) {
+          recordDiag(
+            DIAGNOSTIC_LOG_LEVELS.WARN,
+            'UPDATE_SURVIVAL_WRAP_FAILED',
+            cacheWrapErr && cacheWrapErr.code ? String(cacheWrapErr.code) : 'ERR_CACHE_WRAP_FAILED'
+          );
+        }
       }
     }
 
@@ -493,7 +527,13 @@ function createUpdateSurvivalHook({
         if (entry.targetObj[entry.methodName] === entry.wrapped) {
           entry.targetObj[entry.methodName] = entry.origFn;
         }
-      } catch (_err) {}
+      } catch (err) {
+        recordDiag(
+          DIAGNOSTIC_LOG_LEVELS.WARN,
+          'UPDATE_SURVIVAL_DISPOSE_ERR',
+          err && err.code ? String(err.code) : 'ERR_RESTORE_FAILED'
+        );
+      }
     }
     wrappedTargets = [];
     origLoad = null;

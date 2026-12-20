@@ -416,9 +416,10 @@ function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
     };
 
     const source = rec.buf.toString('utf8').replace(/^#![^\r\n]*/, '');
-    // Trust boundary: executes explicitly SHA-256-approved trusted Node code in Main
-    // strictly from the verified in-memory bundle (eliminating post-hash TOCTOU & casual external requires,
-    // shadowing `process` as defense-in-depth).
+    // Trust boundary (see ADR-0003): executes explicitly SHA-256-approved trusted Node code
+    // in Main strictly from the verified in-memory bundle (preventing post-hash TOCTOU and
+    // restricting requires to SAFE_MAIN_HOOK_BUILTINS). Shadowing `process` as a parameter
+    // in the same V8 realm is hygiene only, NOT a security sandbox.
     const fn = vm.compileFunction(
       source,
       ['exports', 'require', 'module', '__filename', '__dirname', 'process'],

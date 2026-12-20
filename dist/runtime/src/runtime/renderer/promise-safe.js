@@ -17,17 +17,17 @@ const _bootConsole = typeof console === 'object' && console ? console : null;
 const _bootConsoleWarn = _bootConsole && typeof _bootConsole.warn === 'function' ? _bootConsole.warn : null;
 
 function reportPromiseWarn(tag, err) {
-  let detail = '';
+  if (!_bootConsoleWarn) return;
+  let detail;
   try {
     detail = err && typeof err.message === 'string' ? err.message : _String(err);
   } catch {
     detail = 'ERR_UNSERIALIZABLE_ERROR';
   }
-  if (!_bootConsoleWarn) return;
   try {
     _ReflectApply(_bootConsoleWarn, _bootConsole, [`[addon-host] ${tag}: ${detail}`]);
   } catch {
-    detail = '';
+    // Ignore warning sink failures.
   }
 }
 const _Promise = Promise;
@@ -53,12 +53,18 @@ const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ObjectGetOwnPropertyNames = Object.getOwnPropertyNames;
 const _ObjectIsExtensible = Object.isExtensible;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ArrayIsArray = Array.isArray;
+const _Map = Map;
+const _MapGet = Function.prototype.call.bind(Map.prototype.get);
+const _MapSet = Function.prototype.call.bind(Map.prototype.set);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
 const _SymbolSpecies = typeof Symbol === 'function' ? Symbol.species : null;
 const _SymbolIterator = typeof Symbol === 'function' ? Symbol.iterator : null;
 const _OrigPromiseSpeciesGetter =
   _SymbolSpecies ? (_ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) || {}).get : null;
 const _OrigPromiseFnString = _FunctionToString(_Promise);
+const _OrigFunctionProtoString = _FunctionToString(Function.prototype);
 const _OrigPromiseSpeciesGetterString =
   typeof _OrigPromiseSpeciesGetter === 'function' ? _FunctionToString(_OrigPromiseSpeciesGetter) : null;
 const _NOOP = () => undefined;
@@ -74,6 +80,103 @@ const _AsyncIteratorProto = _AsyncGeneratorProto ? _ObjectGetPrototypeOf(_AsyncG
 
 const MAX_RESOLVE_DEPTH = 64;
 const _BUILTIN_PROTOTYPES = new _Set();
+const _BUILTIN_CTOR_STRINGS = new _Set();
+const _BUILTIN_PROTO_METHOD_STRINGS = new _Map();
+const _BUILTIN_PROTO_CHECK_METHODS = [
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  'toLocaleString',
+  'apply',
+  'bind',
+  'call',
+  'getTime',
+  'exec',
+  'get',
+  'set',
+  'has',
+  'delete',
+  'clear',
+  'subarray',
+  'slice',
+  'getUint8',
+  'next',
+  'charCodeAt',
+  'toFixed',
+  'valueOf',
+  'toString',
+];
+
+function getNativeCodeString(fn) {
+  if (typeof fn !== 'function') return null;
+  try {
+    const str = _FunctionToString(fn);
+    return _StringEndsWith(str, '{ [native code] }') ? str : null;
+  } catch {
+    return null;
+  }
+}
+
+function recordBuiltinProtoSignatures(proto) {
+  const ctorDesc = _ObjectGetOwnPropertyDescriptor(proto, 'constructor');
+  if (ctorDesc && !_ObjectHasOwn(ctorDesc, 'get') && !_ObjectHasOwn(ctorDesc, 'set')) {
+    const ctorStr = getNativeCodeString(ctorDesc.value);
+    if (ctorStr) {
+      _SetAdd(_BUILTIN_CTOR_STRINGS, ctorStr);
+    }
+  }
+  for (let i = 0; i < _BUILTIN_PROTO_CHECK_METHODS.length; i += 1) {
+    const methodName = _BUILTIN_PROTO_CHECK_METHODS[i];
+    const desc = _ObjectGetOwnPropertyDescriptor(proto, methodName);
+    if (!desc || _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set')) continue;
+    const fnStr = getNativeCodeString(desc.value);
+    if (!fnStr) continue;
+    let sigSet = _MapGet(_BUILTIN_PROTO_METHOD_STRINGS, methodName);
+    if (!sigSet) {
+      sigSet = new _Set();
+      _MapSet(_BUILTIN_PROTO_METHOD_STRINGS, methodName, sigSet);
+    }
+    _SetAdd(sigSet, fnStr);
+  }
+}
+
+function hasNativeBuiltinProtoSignature(obj) {
+  const ctorDesc = _ObjectGetOwnPropertyDescriptor(obj, 'constructor');
+  if (ctorDesc && !_ObjectHasOwn(ctorDesc, 'get') && !_ObjectHasOwn(ctorDesc, 'set')) {
+    const ctorStr = getNativeCodeString(ctorDesc.value);
+    if (ctorStr && _SetHas(_BUILTIN_CTOR_STRINGS, ctorStr)) {
+      return true;
+    }
+  }
+  for (let i = 0; i < _BUILTIN_PROTO_CHECK_METHODS.length; i += 1) {
+    const methodName = _BUILTIN_PROTO_CHECK_METHODS[i];
+    const sigSet = _MapGet(_BUILTIN_PROTO_METHOD_STRINGS, methodName);
+    if (!sigSet) continue;
+    const desc = _ObjectGetOwnPropertyDescriptor(obj, methodName);
+    if (!desc || _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set')) continue;
+    const fnStr = getNativeCodeString(desc.value);
+    if (fnStr && _SetHas(sigSet, fnStr)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isBuiltinPrototype(cur, isStrictProto) {
+  if (cur === null || (typeof cur !== 'object' && typeof cur !== 'function')) {
+    return false;
+  }
+  if (_SetHas(_BUILTIN_PROTOTYPES, cur)) {
+    return true;
+  }
+  if (isStrictProto) {
+    if (_ArrayIsArray(cur)) return true;
+    if (_ObjectGetPrototypeOf(cur) === null) return true;
+    if (typeof cur === 'function' && getNativeCodeString(cur) === _OrigFunctionProtoString) return true;
+    return hasNativeBuiltinProtoSignature(cur);
+  }
+  return _ObjectGetPrototypeOf(cur) === null && hasNativeBuiltinProtoSignature(cur);
+}
 
 function addBuiltinProtoChain(proto) {
   let cur = proto;
@@ -81,6 +184,7 @@ function addBuiltinProtoChain(proto) {
   while (cur !== null && (typeof cur === 'object' || typeof cur === 'function') && hops < MAX_RESOLVE_DEPTH) {
     if (_SetHas(_BUILTIN_PROTOTYPES, cur)) break;
     _SetAdd(_BUILTIN_PROTOTYPES, cur);
+    recordBuiltinProtoSignatures(cur);
     cur = _ObjectGetPrototypeOf(cur);
     hops += 1;
   }
@@ -376,7 +480,7 @@ function inspectBuiltinProtoThen(val) {
   let cur = _ObjectGetPrototypeOf(val);
   let hops = 0;
   while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
-    if (_SetHas(_BUILTIN_PROTOTYPES, cur) && _ObjectHasOwn(cur, 'then')) {
+    if (isBuiltinPrototype(cur, true) && _ObjectHasOwn(cur, 'then')) {
       const desc = _ObjectGetOwnPropertyDescriptor(cur, 'then') || null;
       if (
         cur === _PromisePrototype &&
@@ -504,7 +608,7 @@ function readThenableFn(val) {
   let hops = 0;
   let hitBuiltin = false;
   while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
-    if (_SetHas(_BUILTIN_PROTOTYPES, cur)) {
+    if (isBuiltinPrototype(cur, hops > 0)) {
       hitBuiltin = true;
       break;
     }
@@ -559,7 +663,7 @@ function isNativePromise(val) {
   if (directProbe !== null) return directProbe;
   if (!_ObjectHasOwn(val, 'constructor')) {
     const proto = _ObjectGetPrototypeOf(val);
-    if (proto !== null && !_SetHas(_BUILTIN_PROTOTYPES, proto)) {
+    if (proto !== null && !isBuiltinPrototype(proto, true)) {
       const protoProbe = probePromiseBrandOnTarget(val, proto);
       if (protoProbe !== null) return protoProbe;
     }
@@ -894,8 +998,8 @@ function observeAsyncValue(val, onFulfilled, onRejected) {
  * Safely executes resolve and then.
  *
  * @param {unknown} val
- * @param {unknown} onFulfilled
- * @param {unknown} onRejected
+ * @param {unknown} [onFulfilled]
+ * @param {unknown} [onRejected]
  * @returns {Promise<Record<string, unknown>>}
  */
 function safeResolveAndThen(val, onFulfilled, onRejected) {
@@ -924,8 +1028,8 @@ function safeResolveAndThen(val, onFulfilled, onRejected) {
  * Invokes promise safe.
  *
  * @param {Function} invokeFn
- * @param {unknown} onResolved
- * @param {unknown} onFailed
+ * @param {unknown} [onResolved]
+ * @param {unknown} [onFailed]
  * @returns {Promise<Record<string, unknown>>}
  */
 function invokePromiseSafe(invokeFn, onResolved, onFailed) {

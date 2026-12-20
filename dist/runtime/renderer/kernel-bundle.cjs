@@ -5678,17 +5678,17 @@ const _bootConsole = typeof console === 'object' && console ? console : null;
 const _bootConsoleWarn = _bootConsole && typeof _bootConsole.warn === 'function' ? _bootConsole.warn : null;
 
 function reportPromiseWarn(tag, err) {
-  let detail = '';
+  if (!_bootConsoleWarn) return;
+  let detail;
   try {
     detail = err && typeof err.message === 'string' ? err.message : _String(err);
   } catch {
     detail = 'ERR_UNSERIALIZABLE_ERROR';
   }
-  if (!_bootConsoleWarn) return;
   try {
     _ReflectApply(_bootConsoleWarn, _bootConsole, [`[addon-host] ${tag}: ${detail}`]);
   } catch {
-    detail = '';
+    // Ignore warning sink failures.
   }
 }
 const _Promise = Promise;
@@ -5714,12 +5714,18 @@ const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ObjectGetOwnPropertyNames = Object.getOwnPropertyNames;
 const _ObjectIsExtensible = Object.isExtensible;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ArrayIsArray = Array.isArray;
+const _Map = Map;
+const _MapGet = Function.prototype.call.bind(Map.prototype.get);
+const _MapSet = Function.prototype.call.bind(Map.prototype.set);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
 const _SymbolSpecies = typeof Symbol === 'function' ? Symbol.species : null;
 const _SymbolIterator = typeof Symbol === 'function' ? Symbol.iterator : null;
 const _OrigPromiseSpeciesGetter =
   _SymbolSpecies ? (_ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) || {}).get : null;
 const _OrigPromiseFnString = _FunctionToString(_Promise);
+const _OrigFunctionProtoString = _FunctionToString(Function.prototype);
 const _OrigPromiseSpeciesGetterString =
   typeof _OrigPromiseSpeciesGetter === 'function' ? _FunctionToString(_OrigPromiseSpeciesGetter) : null;
 const _NOOP = () => undefined;
@@ -5735,6 +5741,103 @@ const _AsyncIteratorProto = _AsyncGeneratorProto ? _ObjectGetPrototypeOf(_AsyncG
 
 const MAX_RESOLVE_DEPTH = 64;
 const _BUILTIN_PROTOTYPES = new _Set();
+const _BUILTIN_CTOR_STRINGS = new _Set();
+const _BUILTIN_PROTO_METHOD_STRINGS = new _Map();
+const _BUILTIN_PROTO_CHECK_METHODS = [
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  'toLocaleString',
+  'apply',
+  'bind',
+  'call',
+  'getTime',
+  'exec',
+  'get',
+  'set',
+  'has',
+  'delete',
+  'clear',
+  'subarray',
+  'slice',
+  'getUint8',
+  'next',
+  'charCodeAt',
+  'toFixed',
+  'valueOf',
+  'toString',
+];
+
+function getNativeCodeString(fn) {
+  if (typeof fn !== 'function') return null;
+  try {
+    const str = _FunctionToString(fn);
+    return _StringEndsWith(str, '{ [native code] }') ? str : null;
+  } catch {
+    return null;
+  }
+}
+
+function recordBuiltinProtoSignatures(proto) {
+  const ctorDesc = _ObjectGetOwnPropertyDescriptor(proto, 'constructor');
+  if (ctorDesc && !_ObjectHasOwn(ctorDesc, 'get') && !_ObjectHasOwn(ctorDesc, 'set')) {
+    const ctorStr = getNativeCodeString(ctorDesc.value);
+    if (ctorStr) {
+      _SetAdd(_BUILTIN_CTOR_STRINGS, ctorStr);
+    }
+  }
+  for (let i = 0; i < _BUILTIN_PROTO_CHECK_METHODS.length; i += 1) {
+    const methodName = _BUILTIN_PROTO_CHECK_METHODS[i];
+    const desc = _ObjectGetOwnPropertyDescriptor(proto, methodName);
+    if (!desc || _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set')) continue;
+    const fnStr = getNativeCodeString(desc.value);
+    if (!fnStr) continue;
+    let sigSet = _MapGet(_BUILTIN_PROTO_METHOD_STRINGS, methodName);
+    if (!sigSet) {
+      sigSet = new _Set();
+      _MapSet(_BUILTIN_PROTO_METHOD_STRINGS, methodName, sigSet);
+    }
+    _SetAdd(sigSet, fnStr);
+  }
+}
+
+function hasNativeBuiltinProtoSignature(obj) {
+  const ctorDesc = _ObjectGetOwnPropertyDescriptor(obj, 'constructor');
+  if (ctorDesc && !_ObjectHasOwn(ctorDesc, 'get') && !_ObjectHasOwn(ctorDesc, 'set')) {
+    const ctorStr = getNativeCodeString(ctorDesc.value);
+    if (ctorStr && _SetHas(_BUILTIN_CTOR_STRINGS, ctorStr)) {
+      return true;
+    }
+  }
+  for (let i = 0; i < _BUILTIN_PROTO_CHECK_METHODS.length; i += 1) {
+    const methodName = _BUILTIN_PROTO_CHECK_METHODS[i];
+    const sigSet = _MapGet(_BUILTIN_PROTO_METHOD_STRINGS, methodName);
+    if (!sigSet) continue;
+    const desc = _ObjectGetOwnPropertyDescriptor(obj, methodName);
+    if (!desc || _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set')) continue;
+    const fnStr = getNativeCodeString(desc.value);
+    if (fnStr && _SetHas(sigSet, fnStr)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isBuiltinPrototype(cur, isStrictProto) {
+  if (cur === null || (typeof cur !== 'object' && typeof cur !== 'function')) {
+    return false;
+  }
+  if (_SetHas(_BUILTIN_PROTOTYPES, cur)) {
+    return true;
+  }
+  if (isStrictProto) {
+    if (_ArrayIsArray(cur)) return true;
+    if (_ObjectGetPrototypeOf(cur) === null) return true;
+    if (typeof cur === 'function' && getNativeCodeString(cur) === _OrigFunctionProtoString) return true;
+    return hasNativeBuiltinProtoSignature(cur);
+  }
+  return _ObjectGetPrototypeOf(cur) === null && hasNativeBuiltinProtoSignature(cur);
+}
 
 function addBuiltinProtoChain(proto) {
   let cur = proto;
@@ -5742,6 +5845,7 @@ function addBuiltinProtoChain(proto) {
   while (cur !== null && (typeof cur === 'object' || typeof cur === 'function') && hops < MAX_RESOLVE_DEPTH) {
     if (_SetHas(_BUILTIN_PROTOTYPES, cur)) break;
     _SetAdd(_BUILTIN_PROTOTYPES, cur);
+    recordBuiltinProtoSignatures(cur);
     cur = _ObjectGetPrototypeOf(cur);
     hops += 1;
   }
@@ -6037,7 +6141,7 @@ function inspectBuiltinProtoThen(val) {
   let cur = _ObjectGetPrototypeOf(val);
   let hops = 0;
   while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
-    if (_SetHas(_BUILTIN_PROTOTYPES, cur) && _ObjectHasOwn(cur, 'then')) {
+    if (isBuiltinPrototype(cur, true) && _ObjectHasOwn(cur, 'then')) {
       const desc = _ObjectGetOwnPropertyDescriptor(cur, 'then') || null;
       if (
         cur === _PromisePrototype &&
@@ -6165,7 +6269,7 @@ function readThenableFn(val) {
   let hops = 0;
   let hitBuiltin = false;
   while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
-    if (_SetHas(_BUILTIN_PROTOTYPES, cur)) {
+    if (isBuiltinPrototype(cur, hops > 0)) {
       hitBuiltin = true;
       break;
     }
@@ -6220,7 +6324,7 @@ function isNativePromise(val) {
   if (directProbe !== null) return directProbe;
   if (!_ObjectHasOwn(val, 'constructor')) {
     const proto = _ObjectGetPrototypeOf(val);
-    if (proto !== null && !_SetHas(_BUILTIN_PROTOTYPES, proto)) {
+    if (proto !== null && !isBuiltinPrototype(proto, true)) {
       const protoProbe = probePromiseBrandOnTarget(val, proto);
       if (protoProbe !== null) return protoProbe;
     }
@@ -6555,8 +6659,8 @@ function observeAsyncValue(val, onFulfilled, onRejected) {
  * Safely executes resolve and then.
  *
  * @param {unknown} val
- * @param {unknown} onFulfilled
- * @param {unknown} onRejected
+ * @param {unknown} [onFulfilled]
+ * @param {unknown} [onRejected]
  * @returns {Promise<Record<string, unknown>>}
  */
 function safeResolveAndThen(val, onFulfilled, onRejected) {
@@ -6585,8 +6689,8 @@ function safeResolveAndThen(val, onFulfilled, onRejected) {
  * Invokes promise safe.
  *
  * @param {Function} invokeFn
- * @param {unknown} onResolved
- * @param {unknown} onFailed
+ * @param {unknown} [onResolved]
+ * @param {unknown} [onFailed]
  * @returns {Promise<Record<string, unknown>>}
  */
 function invokePromiseSafe(invokeFn, onResolved, onFailed) {
@@ -11116,7 +11220,7 @@ const SCHEMA_UI_CSS = `
 .ag-input:focus,
 .ag-textarea:focus,
 .ag-select:focus {
-  outline: none;
+  outline: 2px solid transparent;
   border-color: var(--ag-primary-hover, #3b82f6);
   box-shadow: 0 0 0 3px var(--ag-focus-ring, rgba(59, 130, 246, 0.32));
 }
@@ -13363,6 +13467,7 @@ const _NumberIsFinite = Number.isFinite;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
+const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
@@ -13392,23 +13497,34 @@ function shadowThenableDeep(val) {
   if (val === null || typeof val !== 'object') {
     return val;
   }
-  const guarded = shadowThenableOnResolvedValue(val);
   if (_ArrayIsArray(val)) {
     for (let i = 0; i < val.length; i += 1) {
       if (_ObjectHasOwn(val, i)) {
-        shadowThenableDeep(val[i]);
+        const nextItem = shadowThenableDeep(val[i]);
+        if (nextItem !== val[i]) {
+          const desc = _ObjectGetOwnPropertyDescriptor(val, i);
+          if (desc && !_ObjectHasOwn(desc, 'get') && !_ObjectHasOwn(desc, 'set') && desc.configurable) {
+            defineSafeDataProp(val, i, nextItem);
+          }
+        }
       }
     }
-    return guarded;
+    return shadowThenableOnResolvedValue(val);
   }
   const keys = _ObjectKeys(val);
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
     if (_ObjectHasOwn(val, k)) {
-      shadowThenableDeep(val[k]);
+      const nextVal = shadowThenableDeep(val[k]);
+      if (nextVal !== val[k]) {
+        const desc = _ObjectGetOwnPropertyDescriptor(val, k);
+        if (desc && !_ObjectHasOwn(desc, 'get') && !_ObjectHasOwn(desc, 'set') && desc.configurable) {
+          defineSafeDataProp(val, k, nextVal);
+        }
+      }
     }
   }
-  return guarded;
+  return shadowThenableOnResolvedValue(val);
 }
 
 function defineSafeDataProp(target, key, value) {
@@ -13744,6 +13860,10 @@ function createServiceBus(options) {
       });
       if (rawSignal && typeof rawSignal.addEventListener === 'function') {
         rawSignal.addEventListener('abort', onAbort, ONCE_LISTENER_OPTIONS);
+        if (rawSignal.aborted) {
+          finish(false);
+          return;
+        }
       }
       timer = _bootSetTimeout ? _bootSetTimeout(() => finish(false), timeoutMs) : null;
     });
@@ -14429,14 +14549,14 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
               defineSafeDataProp(out, k, sanitizeBusPayload(rec.v));
             }
           });
-          shadowThenableOnResolvedValue(out);
+          const guardedOut = shadowThenableOnResolvedValue(out);
           if (expired.length > 0) {
             for (let i = 0; i < expired.length; i += 1) {
               _MapDelete(bucket.map, expired[i]);
             }
-            return persistExpiryCleanup(out);
+            return persistExpiryCleanup(guardedOut);
           }
-          return out;
+          return guardedOut;
         });
       },
 
@@ -14495,9 +14615,9 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
       keys() {
         return runStorageOp(() => {
           const { keys, pruned } = collectLiveStorageKeys(bucket.map, _DateNow());
-          shadowThenableOnResolvedValue(keys);
-          if (pruned) return persistExpiryCleanup(keys);
-          return keys;
+          const guardedKeys = shadowThenableOnResolvedValue(keys);
+          if (pruned) return persistExpiryCleanup(guardedKeys);
+          return guardedKeys;
         });
       },
 
@@ -14552,14 +14672,14 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
           defineSafeDataProp(summary, 'maxBytes', maxBytes);
           defineSafeDataProp(summary, 'remainingBytes', remainingBytes);
           defineSafeDataProp(summary, 'keyCount', keyCount);
-          shadowThenableOnResolvedValue(summary);
+          const guardedSummary = shadowThenableOnResolvedValue(summary);
           if (expired.length > 0) {
             for (let i = 0; i < expired.length; i += 1) {
               _MapDelete(bucket.map, expired[i]);
             }
-            return persistExpiryCleanup(summary);
+            return persistExpiryCleanup(guardedSummary);
           }
-          return summary;
+          return guardedSummary;
         });
       },
 
@@ -17680,8 +17800,7 @@ function cloneAndFreezeNestedValue(val, depth = 0) {
         defineSafeDataProp(arr, arr.length, cloneAndFreezeNestedValue(val[i], depth + 1));
       }
     }
-    shadowThenableOnResolvedValue(arr);
-    return _ObjectFreeze(arr);
+    return _ObjectFreeze(shadowThenableOnResolvedValue(arr));
   }
   const copy = {};
   const keys = _ObjectKeys(val);
@@ -17695,8 +17814,7 @@ function cloneAndFreezeNestedValue(val, depth = 0) {
       defineSafeDataProp(copy, k, cloneAndFreezeNestedValue(raw, depth + 1));
     }
   }
-  shadowThenableOnResolvedValue(copy);
-  return _ObjectFreeze(copy);
+  return _ObjectFreeze(shadowThenableOnResolvedValue(copy));
 }
 
 function cloneAndFreezeSecretsResult(res) {
@@ -17716,8 +17834,7 @@ function cloneAndFreezeSecretsResult(res) {
     defineSafeDataProp(out, 'ok', false);
     defineSafeDataProp(out, 'diagnostic', deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_SECRETS_OPERATION_FAILED' })));
   }
-  shadowThenableOnResolvedValue(out);
-  return _ObjectFreeze(out);
+  return _ObjectFreeze(shadowThenableOnResolvedValue(out));
 }
 
 // Module-scoped LIFO stack for v3 overlays with prototype-safe mutations.
@@ -17777,7 +17894,6 @@ function decorateNetResponse(res) {
       defineSafeDataProp(out, k, v);
     }
   }
-  shadowThenableOnResolvedValue(out);
   attachNonEnumerableMethod(out, 'text', () => makeResolvedPromise(_String(out.bodyText !== undefined && out.bodyText !== null ? out.bodyText : '')));
   attachNonEnumerableMethod(out, 'json', () => {
     try {
@@ -17787,7 +17903,7 @@ function decorateNetResponse(res) {
       return makeRejectedPromise(err);
     }
   });
-  return out;
+  return shadowThenableOnResolvedValue(out);
 }
 
 function freezePortResult(res) {
@@ -17797,8 +17913,7 @@ function freezePortResult(res) {
       reason: 'ERR_PORT_LEASE_UNAVAILABLE',
       diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_PORT_LEASE_UNAVAILABLE' })),
     };
-    shadowThenableOnResolvedValue(fallback);
-    return _ObjectFreeze(fallback);
+    return _ObjectFreeze(shadowThenableOnResolvedValue(fallback));
   }
   const out = {};
   const keys = _ObjectKeys(res);
@@ -17817,8 +17932,7 @@ function freezePortResult(res) {
           for (let m = 0; m < itemKeys.length; m += 1) {
             defineSafeDataProp(itemCopy, itemKeys[m], item[itemKeys[m]]);
           }
-          shadowThenableOnResolvedValue(itemCopy);
-          defineSafeDataProp(clonedPorts, clonedPorts.length, _ObjectFreeze(itemCopy));
+          defineSafeDataProp(clonedPorts, clonedPorts.length, _ObjectFreeze(shadowThenableOnResolvedValue(itemCopy)));
         } else {
           defineSafeDataProp(clonedPorts, clonedPorts.length, item);
         }
@@ -17828,8 +17942,7 @@ function freezePortResult(res) {
       defineSafeDataProp(out, k, v);
     }
   }
-  shadowThenableOnResolvedValue(out);
-  return _ObjectFreeze(out);
+  return _ObjectFreeze(shadowThenableOnResolvedValue(out));
 }
 
 function freezeUpdateResult(res, fallbackReason) {
@@ -17839,8 +17952,7 @@ function freezeUpdateResult(res, fallbackReason) {
       reason: fallbackReason,
       diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: fallbackReason })),
     };
-    shadowThenableOnResolvedValue(fallback);
-    return _ObjectFreeze(fallback);
+    return _ObjectFreeze(shadowThenableOnResolvedValue(fallback));
   }
   const out = {};
   const keys = _ObjectKeys(res);
@@ -17856,8 +17968,7 @@ function freezeUpdateResult(res, fallbackReason) {
       defineSafeDataProp(out, k, v);
     }
   }
-  shadowThenableOnResolvedValue(out);
-  return _ObjectFreeze(out);
+  return _ObjectFreeze(shadowThenableOnResolvedValue(out));
 }
 
 const MODAL_BACKDROP_STYLE_ATTR = 'data-addon-host-v3-backdrop';
@@ -19517,8 +19628,7 @@ function createAddonContextV3({
             }
           }
         }
-        shadowThenableOnResolvedValue(out);
-        return _ObjectFreeze(out);
+        return _ObjectFreeze(shadowThenableOnResolvedValue(out));
       });
     });
     defineSafeReadOnlyProp(secretsApi, 'getPersistenceMode', function getPersistenceMode() {
@@ -19586,6 +19696,7 @@ function createAddonContextV3({
           const sels = getOwn(uiAnchors, anchorKey);
           if (!_ArrayIsArray(sels)) return null;
           for (let i = 0; i < sels.length; i += 1) {
+            if (!_ObjectHasOwn(sels, i)) continue;
             try {
               const el = doc.querySelector(sels[i]);
               if (el) return el;
@@ -20605,6 +20716,8 @@ const PANEL_CSS = `
   color: var(--text-primary);
   overflow-y: auto;
   height: 100%;
+  word-break: keep-all;
+  overflow-wrap: break-word;
   scrollbar-width: thin;
   scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
 }
@@ -23275,6 +23388,7 @@ function createHostSettingsUi(doc, win, opts) {
     safeSetAttribute(urlInput, 'placeholder', t.githubInstallPlaceholder);
     safeSetAttribute(urlInput, 'aria-label', t.githubInstallTitle);
     safeSetAttribute(urlInput, 'data-ah-github-url', '1');
+    safeSetAttribute(urlInput, 'spellcheck', 'false');
     onTrusted(urlInput, 'input', () => {
       githubRepoInput = urlInput.value;
     });
@@ -27009,10 +27123,14 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' });
     }
     const res = settingsTabs.selectTab(pluginId, tabId);
-    if (res && res.ok === false && res.reason === 'ERR_SETTINGS_TAB_SELECT_FAILED') {
-      reportPluginError(pluginId, res.error || res.reason);
-    } else if (res && res.ok === true && res.result !== undefined) {
-      observeAsyncValue(res.result, undefined, (err) => {
+    const resOk = res && typeof res === 'object' ? getOwn(res, 'ok') : undefined;
+    const resReason = res && typeof res === 'object' ? getOwn(res, 'reason') : undefined;
+    const resError = res && typeof res === 'object' ? getOwn(res, 'error') : undefined;
+    const resResult = res && typeof res === 'object' ? getOwn(res, 'result') : undefined;
+    if (resOk === false && resReason === 'ERR_SETTINGS_TAB_SELECT_FAILED') {
+      reportPluginError(pluginId, resError || resReason);
+    } else if (resOk === true && resResult !== undefined) {
+      observeAsyncValue(resResult, undefined, (err) => {
         reportPluginError(pluginId, err && err.message ? err.message : _String(err));
         return undefined;
       });

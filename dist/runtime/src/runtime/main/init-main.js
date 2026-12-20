@@ -332,7 +332,9 @@ function createHostRuntimeController(cfg, deps = {}) {
     onPolicyOrAddonsChanged: triggerPolicyOrAddonsChanged,
     onUpdateAvailable: (payload) => {
       if (rendererInjectorRef && typeof rendererInjectorRef.pushUpdateStatus === 'function') {
-        Promise.resolve(rendererInjectorRef.pushUpdateStatus(payload)).catch(() => {});
+        Promise.resolve(rendererInjectorRef.pushUpdateStatus(payload)).catch((err) => {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATUS_PUSH_ERR', err && err.code ? String(err.code) : 'ERR_UPDATE_STATUS_PUSH_FAILED');
+        });
       }
     },
     trustedSourcesPolicy: deps.trustedSourcesPolicy || null,
@@ -773,7 +775,9 @@ function createHostRuntimeController(cfg, deps = {}) {
           const senderWcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
           void Promise.resolve(
             rendererInjector.pushHostLocaleUpdate(res.hostLocale, { excludeWcId: senderWcId })
-          ).catch(() => {});
+          ).catch((err) => {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_LOCALE_PUSH_ERR', err && err.code ? String(err.code) : 'ERR_HOST_LOCALE_PUSH_FAILED');
+          });
         }
         return res;
       },
@@ -1143,7 +1147,9 @@ function createHostRuntimeController(cfg, deps = {}) {
       }
       return mainHookRunner.reconcile(active, policy);
     });
-    mainHookReconcileQueue = run.catch(() => {});
+    mainHookReconcileQueue = run.catch((err) => {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_QUEUE_ERR', err && err.code ? String(err.code) : 'ERR_MAIN_HOOK_QUEUE_FAILED');
+    });
     return run;
   }
 

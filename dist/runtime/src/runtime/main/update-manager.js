@@ -194,7 +194,10 @@ function readRegisteredManifestsFallback(addonsDir) {
       if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
         out.push({ source: full, manifest });
       }
-    } catch (_err) {}
+    } catch (err) {
+      // Skip malformed addon manifest JSON during discovery without aborting valid addons.
+      void err;
+    }
   }
   return out;
 }
@@ -1530,14 +1533,18 @@ function createUpdateManager({
     const intervalMs = Math.max(60 * 1000, Math.round(au.checkIntervalHours * 3600 * 1000));
     startupTimer = setTimeout(() => {
       startupTimer = null;
-      void runScheduledTick().catch(() => {});
+      void runScheduledTick().catch((err) => {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SCHEDULER_TICK_ERR', err && err.code ? String(err.code) : 'ERR_UPDATE_TICK_FAILED');
+      });
     }, Math.max(0, initialDelayMs));
     if (startupTimer && typeof startupTimer.unref === 'function') {
       startupTimer.unref();
     }
 
     intervalTimer = setInterval(() => {
-      void runScheduledTick().catch(() => {});
+      void runScheduledTick().catch((err) => {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SCHEDULER_TICK_ERR', err && err.code ? String(err.code) : 'ERR_UPDATE_TICK_FAILED');
+      });
     }, intervalMs);
     if (intervalTimer && typeof intervalTimer.unref === 'function') {
       intervalTimer.unref();

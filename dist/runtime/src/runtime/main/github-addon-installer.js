@@ -91,7 +91,10 @@ async function readManifestsInDirAsync(addonsDir) {
       if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
         out.push({ source: full, manifest });
       }
-    } catch (_err) {}
+    } catch (err) {
+      // Skip malformed addon manifest JSON during discovery without aborting valid addons.
+      void err;
+    }
   }
   return out;
 }
@@ -1041,7 +1044,9 @@ function readBigIntInoSafe(fsSync, lockPath) {
       const bst = fsSync.lstatSync(lockPath, { bigint: true });
       if (bst && typeof bst.ino === 'bigint' && bst.ino !== 0n) return bst.ino;
     }
-  } catch (_err) {}
+  } catch (_err) {
+    return null;
+  }
   return null;
 }
 
@@ -1090,7 +1095,11 @@ function releasePluginSyncLock(handle) {
     if (loaded && matchesLockOwnership(handle, loaded.text, loaded.stat, loaded.exactIno)) {
       fsSync.unlinkSync(handle.lockPath);
     }
-  } catch (_err) {}
+  } catch (err) {
+    if ((!err || err.code !== 'ENOENT') && typeof handle.onReleaseError === 'function') {
+      handle.onReleaseError(err);
+    }
+  }
 }
 
 async function acquirePluginSyncLockAsync(
@@ -1229,7 +1238,12 @@ async function unlinkEntryWithRetries(fsPromises, targetPath, stat, retryDelaysM
   if (stat && stat.isFile() && !stat.isSymbolicLink() && typeof fsPromises.chmod === 'function') {
     try {
       await fsPromises.chmod(targetPath, 0o600);
-    } catch (_chmodErr) {}
+    } catch (chmodErr) {
+      if (chmodErr && chmodErr.code !== 'ENOENT' && chmodErr.code !== 'EPERM' && chmodErr.code !== 'ENOTSUP') {
+        // Best-effort read-only reset before unlink; unlink below surfaces hard failures.
+        void chmodErr;
+      }
+    }
   }
   for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
     try {
@@ -1500,7 +1514,7 @@ async function syncInPlacePreservingData(stagedDir, targetPluginDir, { fsPromise
   });
 }
 
-async function neutralizeBackupManifests(backupDir, fsPromises = fs.promises) {
+async function neutralizeBackupManifests(backupDir, fsPromises = fs.promises, onError = null) {
   const manifestCandidates = [...MANIFEST_DISCOVERY_ORDER, 'plugin.json'];
   for (let i = 0; i < manifestCandidates.length; i += 1) {
     const full = path.join(backupDir, manifestCandidates[i]);
@@ -1509,7 +1523,11 @@ async function neutralizeBackupManifests(backupDir, fsPromises = fs.promises) {
       if (st && st.isFile() && !st.isSymbolicLink()) {
         await unlinkEntryWithRetries(fsPromises, full, st, [25, 50]);
       }
-    } catch (_neutralizeErr) {}
+    } catch (neutralizeErr) {
+      if ((!neutralizeErr || neutralizeErr.code !== 'ENOENT') && typeof onError === 'function') {
+        onError(neutralizeErr);
+      }
+    }
   }
 }
 
@@ -1528,6 +1546,7 @@ async function sweepStalePluginTempDirs(parentDir, baseName, options = {}) {
   const staleAgeMs = Number.isFinite(Number(opts.staleAgeMs)) ? Number(opts.staleAgeMs) : DEFAULT_TEMP_DIR_STALE_AGE_MS;
   const isPidAliveFn = typeof opts.isPidAliveFn === 'function' ? opts.isPidAliveFn : isPidAlive;
   const nowFn = typeof opts.nowFn === 'function' ? opts.nowFn : Date.now;
+  const onError = typeof opts.recordDiag === 'function' ? opts.recordDiag : null;
 
   const resolvedParent = path.resolve(parentDir);
   const stagePrefix = `.${baseName}${STAGE_TEMP_MARKER}`;
@@ -1565,7 +1584,11 @@ async function sweepStalePluginTempDirs(parentDir, baseName, options = {}) {
         retryDelayMs: 30,
         bottomUpDelaysMs: [25, 50],
       });
-    } catch (_sweepErr) {}
+    } catch (sweepErr) {
+      if ((!sweepErr || sweepErr.code !== 'ENOENT') && onError) {
+        onError('WARN', 'PLUGIN_TEMP_SWEEP_ERR', sweepErr && sweepErr.code ? String(sweepErr.code) : 'ERR_TEMP_SWEEP_FAILED');
+      }
+    }
   }
 }
 
@@ -1660,7 +1683,12 @@ function resolvePluginSyncTempRoot(parentDir, { fsSync = fs, tempRootDir = null 
     if (typeof fsSync.rmdirSync === 'function') {
       try {
         fsSync.rmdirSync(candidateRoot);
-      } catch (_rmErr) {}
+      } catch (rmErr) {
+        if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
+          // Best-effort cleanup of empty work root created on a different device.
+          void rmErr;
+        }
+      }
     }
     return resolvedParent;
   }
@@ -1671,7 +1699,12 @@ function cleanupEmptySyncTempRoot(tempRootDir, parentDir, fsSync) {
   if (!tempRootDir || tempRootDir === parentDir || typeof fsSync.rmdirSync !== 'function') return;
   try {
     fsSync.rmdirSync(tempRootDir);
-  } catch (_rmErr) {}
+  } catch (rmErr) {
+    if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
+      // Best-effort cleanup of empty staging root directory.
+      void rmErr;
+    }
+  }
 }
 
 async function normalizeComparableDirPathAsync(dirPath, fsSync = fs) {
@@ -1789,16 +1822,24 @@ async function assertValidSyncPluginTargetAsync(stagedDir, targetPluginDir, { fs
   return existingTargetStat;
 }
 
-async function tryRemovePathQuietly(targetPath, fsPromises) {
+async function tryRemovePathQuietly(targetPath, fsPromises, onError = null) {
   try {
     await removePathWithRetries(targetPath, { fsPromises });
-  } catch (_cleanupErr) {}
+  } catch (cleanupErr) {
+    if ((!cleanupErr || cleanupErr.code !== 'ENOENT') && typeof onError === 'function') {
+      onError(cleanupErr);
+    }
+  }
 }
 
-async function tryRenamePathQuietly(srcPath, dstPath, fsPromises) {
+async function tryRenamePathQuietly(srcPath, dstPath, fsPromises, onError = null) {
   try {
     await renamePathWithRetries(srcPath, dstPath, { fsPromises });
-  } catch (_rollbackErr) {}
+  } catch (rollbackErr) {
+    if (typeof onError === 'function') {
+      onError(rollbackErr);
+    }
+  }
 }
 
 function assertValidSyncPluginTarget(stagedDir, targetPluginDir, fsSync) {

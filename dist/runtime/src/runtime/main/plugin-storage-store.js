@@ -364,7 +364,12 @@ function createPluginStorageStore({ storageDir = null, fsImpl = fs } = {}) {
     } catch (_err) {
       try {
         fsImpl.rmSync(tmpPath, { force: true });
-      } catch (_rmErr) {}
+      } catch (rmErr) {
+        if (rmErr && rmErr.code !== 'ENOENT') {
+          // Best-effort temp cleanup after failed atomic storage write.
+          void rmErr;
+        }
+      }
       return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_WRITE_FAILED' };
     }
   }

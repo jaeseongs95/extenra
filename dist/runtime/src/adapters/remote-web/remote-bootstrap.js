@@ -21,7 +21,6 @@ const {
   setTextSafe,
   createStyleElementSafe,
   createShadowContainer,
-  getTrustedClosedShadowRoot,
 } = require('./dom-guard');
 const { createRemoteHostBridge } = require('./remote-host-bridge');
 const { createRemoteHostTransport } = require('./remote-host-transport');
@@ -46,8 +45,6 @@ const {
   shadowThenableOnResolvedValue,
 } = require('../../runtime/renderer/promise-safe');
 const {
-  _ObjectCreate,
-  _ObjectDefineProperty,
   _ObjectFreeze,
   _ObjectKeys,
   _ObjectHasOwn,
@@ -66,15 +63,12 @@ const {
   _StringSplit,
   _StringStartsWith,
   _StringEndsWith,
-  _StringIncludes,
   _StringIndexOf,
   _StringPadStart,
   _Number,
   _NumberToString,
   _NumberIsFinite,
   _Boolean,
-  _CustomEvent,
-  _Event,
   _MathMax,
   _MathMin,
   _MathRound,
@@ -119,21 +113,10 @@ const HOST_LOCALES = freezeNullDict({
 
 const PEER_DRAWER_EVENTS = freezeNullDict({
   SYNC: 'extenra:peer-drawer-sync',
-  CLOSE: 'extenra:peer-drawer-close',
-  OPEN: 'extenra:peer-drawer-open',
-  PROBE: 'extenra:peer-drawer-probe',
-  INVOKE: 'extenra:peer-drawer-invoke',
 });
 
-const PEER_PROTOCOL_VERSION = 2;
-const PEER_REQ_ATTR = 'data-rah-peer-req';
-const PEER_RES_ATTR = 'data-rah-peer-res';
-const PEER_INVOKE_ATTR = 'data-rah-peer-invoke';
 const HOST_TOKEN_BYTE_LEN = 24;
-const PEER_NONCE_BYTE_LEN = 16;
 const HOST_TOKEN_RE = /^rht-[0-9a-f]{48}$/;
-const MAX_CROSS_WORLD_PEERS = 16;
-const MAX_CROSS_WORLD_ITEMS = 64;
 
 const FLOATING_PILL_PREFS = freezeNullDict({
   SHOW: '1',
@@ -142,8 +125,6 @@ const FLOATING_PILL_PREFS = freezeNullDict({
 
 const _Uint8Array = Uint8Array;
 const _ReflectApply = Reflect.apply;
-const _JsonParse = JSON.parse;
-const _JsonStringify = JSON.stringify;
 const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
@@ -176,16 +157,6 @@ const _NativeMutationObserver =
 function readOwnOpt(obj, key, defaultVal) {
   if (!obj || typeof obj !== 'object') return defaultVal;
   return _ObjectHasOwn(obj, key) && obj[key] !== undefined ? obj[key] : defaultVal;
-}
-
-function parsePeerPayloadJson(raw) {
-  if (typeof raw !== 'string' || !raw || raw.length > 65536) return null;
-  try {
-    const parsed = _JsonParse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
 }
 
 function normalizeHostLocale(raw) {
@@ -1145,7 +1116,7 @@ const DRAWER_CSS = `
   pointer-events: auto;
   appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(18, 22, 30, 0.80);
+  background: rgba(18, 22, 30, 0.94);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   color: #e6edf3;
@@ -1209,8 +1180,8 @@ const DRAWER_CSS = `
   font-size: 11px;
 }
 .rah-badge.err {
-  background: rgba(248, 81, 73, 0.2);
-  color: #ffa198;
+  background: rgba(185, 28, 28, 0.35);
+  color: #ffd8d4;
 }
 .rah-drawer {
   pointer-events: auto;
@@ -1223,6 +1194,8 @@ const DRAWER_CSS = `
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 .rah-drawer[hidden] {
   display: none;
@@ -1560,9 +1533,10 @@ const DRAWER_CSS = `
 `;
 
 function generateRandomHex(win, byteLen) {
+  const hasCapturedCrypto = _Boolean(_CapturedGlobalCrypto && _CapturedCryptoGetRandomValues);
   const winCrypto = win && typeof win === 'object' ? readOwnOpt(win, 'crypto', null) : null;
   const currentGlobalCrypto = typeof globalThis !== 'undefined' ? globalThis.crypto : null;
-  if (!winCrypto && !currentGlobalCrypto) {
+  if (!hasCapturedCrypto && !winCrypto && !currentGlobalCrypto) {
     throw new _Error('ERR_WEBCRYPTO_UNAVAILABLE');
   }
   const bytes = new _Uint8Array(byteLen);
@@ -1680,23 +1654,6 @@ function findFirstInSubtree(root, predicate) {
     }
   }
   return null;
-}
-
-function findAllInSubtree(root, predicate) {
-  const out = [];
-  if (!root || !root.children) return out;
-  const queue = snapshotArrayLike(root.children);
-  let head = 0;
-  while (head < queue.length) {
-    const cur = queue[head];
-    head += 1;
-    if (!cur) continue;
-    if (predicate(cur)) pushOwnSafe(out, cur);
-    if (cur.children && cur.children.length > 0) {
-      for (let i = 0; i < cur.children.length; i += 1) pushOwnSafe(queue, cur.children[i]);
-    }
-  }
-  return out;
 }
 
 function collectPeerSummaryFromContainer(container, acc) {
@@ -1887,6 +1844,7 @@ function buildAddonNetConsentBox(doc, item, ctx) {
     placeholder: 'https://sidecar.example.com',
     'aria-label': `${netCopy.hostInputAriaPrefix || 'HTTPS host for'} ${item.displayName}`,
     'data-rah-net-input': item.pluginId,
+    spellcheck: 'false',
   });
   const addBtn = createElementSafe(
     doc,
@@ -2114,6 +2072,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated,
       placeholder: 'ag-bridge-v1:...',
       'aria-label': bCopy.pairingAria || 'Native Host Pairing Code',
       'data-rah-bridge-pairing-input': '1',
+      spellcheck: 'false',
     });
     const connectBtn = createElementSafe(
       doc,
@@ -2148,6 +2107,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated,
       'aria-label': bCopy.urlAria || 'Native Host Bridge URL',
       'data-rah-bridge-url-input': '1',
       value: st.baseUrl || '',
+      spellcheck: 'false',
     });
     const tokInput = createElementSafe(doc, 'input', {
       type: 'password',
@@ -2155,6 +2115,7 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated,
       placeholder: bCopy.tokenPlaceholder,
       'aria-label': bCopy.tokenAria || 'Native Host Bridge Token',
       'data-rah-bridge-token-input': '1',
+      spellcheck: 'false',
     });
     const manualBtn = createElementSafe(
       doc,
@@ -2214,93 +2175,6 @@ function renderHostBridgePane(doc, container, bridgeStatus, controls, onUpdated,
   container.appendChild(card);
 }
 
-function sanitizeCrossWorldPeerSnapshot(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const rawAddons = readOwnOpt(raw, 'addons', []);
-  const rawActions = readOwnOpt(raw, 'hostActions', []);
-  const rawTabs = readOwnOpt(raw, 'settingsTabs', []);
-  const rawErrors = readOwnOpt(raw, 'errors', []);
-  const addons = [];
-  if (_ArrayIsArray(rawAddons)) {
-    const limit = _MathMin(rawAddons.length, MAX_CROSS_WORLD_ITEMS);
-    for (let i = 0; i < limit; i += 1) {
-      const a = _ObjectHasOwn(rawAddons, i) ? rawAddons[i] : null;
-      if (!a || typeof a !== 'object') continue;
-      const pid = typeof readOwnOpt(a, 'pluginId', null) === 'string' ? _StringTrim(a.pluginId) : '';
-      if (!pid) continue;
-      const rawSkipped = readOwnOpt(a, 'skippedCapabilities', []);
-      const skipped = [];
-      if (_ArrayIsArray(rawSkipped)) {
-        const sLim = _MathMin(rawSkipped.length, 16);
-        for (let j = 0; j < sLim; j += 1) {
-          if (_ObjectHasOwn(rawSkipped, j) && typeof rawSkipped[j] === 'string') {
-            pushOwnSafe(skipped, _StringSlice(rawSkipped[j], 0, 64));
-          }
-        }
-      }
-      pushOwnSafe(addons, {
-        pluginId: _StringSlice(pid, 0, 128),
-        displayName: _StringSlice(_String(readOwnOpt(a, 'displayName', pid) || pid), 0, 128),
-        version: _StringSlice(_String(readOwnOpt(a, 'version', '0.0.0') || '0.0.0'), 0, 64),
-        trustLevel: _StringSlice(_String(readOwnOpt(a, 'trustLevel', TRUST_LEVELS.RESTRICTED) || TRUST_LEVELS.RESTRICTED), 0, 32),
-        skippedCapabilities: skipped,
-        userApprovedHttps: false,
-        status: _StringSlice(_String(readOwnOpt(a, 'status', REMOTE_ADDON_STATUSES.PENDING) || REMOTE_ADDON_STATUSES.PENDING), 0, 32),
-        error: typeof readOwnOpt(a, 'error', null) === 'string' ? _StringSlice(a.error, 0, 256) : null,
-      });
-    }
-  }
-  const hostActions = [];
-  if (_ArrayIsArray(rawActions)) {
-    const limit = _MathMin(rawActions.length, MAX_CROSS_WORLD_ITEMS);
-    for (let i = 0; i < limit; i += 1) {
-      const act = _ObjectHasOwn(rawActions, i) ? rawActions[i] : null;
-      if (!act || typeof act !== 'object') continue;
-      const pid = typeof readOwnOpt(act, 'pluginId', null) === 'string' ? _StringTrim(act.pluginId) : '';
-      const aid = typeof readOwnOpt(act, 'actionId', null) === 'string' ? _StringTrim(act.actionId) : '';
-      if (!pid || !aid) continue;
-      pushOwnSafe(hostActions, {
-        pluginId: _StringSlice(pid, 0, 128),
-        actionId: _StringSlice(aid, 0, 128),
-        label: _StringSlice(_String(readOwnOpt(act, 'label', aid) || aid), 0, 128),
-        runnable: readOwnOpt(act, 'runnable', true) !== false,
-      });
-    }
-  }
-  const settingsTabs = [];
-  if (_ArrayIsArray(rawTabs)) {
-    const limit = _MathMin(rawTabs.length, MAX_CROSS_WORLD_ITEMS);
-    for (let i = 0; i < limit; i += 1) {
-      const tab = _ObjectHasOwn(rawTabs, i) ? rawTabs[i] : null;
-      if (!tab || typeof tab !== 'object') continue;
-      const pid = typeof readOwnOpt(tab, 'pluginId', null) === 'string' ? _StringTrim(tab.pluginId) : '';
-      const tid = typeof readOwnOpt(tab, 'tabId', null) === 'string' ? _StringTrim(tab.tabId) : '';
-      if (!pid || !tid) continue;
-      pushOwnSafe(settingsTabs, {
-        pluginId: _StringSlice(pid, 0, 128),
-        tabId: _StringSlice(tid, 0, 128),
-        label: _StringSlice(_String(readOwnOpt(tab, 'label', tid) || tid), 0, 128),
-        selectable: readOwnOpt(tab, 'selectable', true) !== false,
-      });
-    }
-  }
-  const errors = [];
-  if (_ArrayIsArray(rawErrors)) {
-    const limit = _MathMin(rawErrors.length, MAX_CROSS_WORLD_ITEMS);
-    for (let i = 0; i < limit; i += 1) {
-      const err = _ObjectHasOwn(rawErrors, i) ? rawErrors[i] : null;
-      if (!err || typeof err !== 'object') continue;
-      const pid = typeof readOwnOpt(err, 'pluginId', null) === 'string' ? _StringTrim(err.pluginId) : '';
-      if (!pid) continue;
-      pushOwnSafe(errors, {
-        pluginId: _StringSlice(pid, 0, 128),
-        detail: _StringSlice(_String(readOwnOpt(err, 'detail', '') || ''), 0, 256),
-      });
-    }
-  }
-  return { addons, hostActions, settingsTabs, errors };
-}
-
 function createHostDrawerUi(rawOptions = null) {
   const doc = readOwnOpt(rawOptions, 'doc', null);
   const win = readOwnOpt(rawOptions, 'win', null);
@@ -2316,12 +2190,6 @@ function createHostDrawerUi(rawOptions = null) {
   const storageNamespace = readOwnOpt(rawOptions, 'storageNamespace', null);
   const shadowMode = readOwnOpt(rawOptions, 'shadowMode', SHADOW_MODES.OPEN);
   let drawerDisposed = false;
-  let peerHandshakeId = '';
-  try {
-    peerHandshakeId = generateRandomHex(win, PEER_NONCE_BYTE_LEN);
-  } catch {
-    peerHandshakeId = '';
-  }
   const safeTimers = captureSafeTimers(win);
   const uiDiagnostics = [];
   const recordUiDiag = (kind, err) => {
@@ -2334,7 +2202,11 @@ function createHostDrawerUi(rawOptions = null) {
     }
     pushOwnSafe(uiDiagnostics, detail);
   };
-  const noTranslateAttrs = _ArrayIsArray(profile.extraNoTranslateAttributes) ? profile.extraNoTranslateAttributes : [];
+  const profileExtraNoTranslate = readOwnOpt(profile, 'extraNoTranslateAttributes', null);
+  const noTranslateAttrs = _ArrayIsArray(profileExtraNoTranslate) ? profileExtraNoTranslate : [];
+  const profileDisplayName = readOwnOpt(profile, 'displayName', null) || readOwnOpt(profile, 'id', '');
+  const profileStorageNamespace = readOwnOpt(profile, 'storageNamespace', null);
+  const profileUiAnchors = readOwnOpt(profile, 'uiAnchors', null);
   const { hostEl, shadowRoot } = createShadowContainer(doc, DRAWER_HOST_ID, {
     mode: shadowMode === SHADOW_MODES.CLOSED ? SHADOW_MODES.CLOSED : SHADOW_MODES.OPEN,
     noTranslateAttrs,
@@ -2344,14 +2216,12 @@ function createHostDrawerUi(rawOptions = null) {
   clearChildrenSafe(shadowRoot);
   shadowRoot.appendChild(createStyleElementSafe(doc, DRAWER_CSS));
 
-  const prefBase = storageNamespace || (profile && profile.storageNamespace) || `remote-addon-host:${profile.id}`;
+  const prefBase = storageNamespace || profileStorageNamespace || `remote-addon-host:${profile.id}`;
   const dockModeKey = `${prefBase}:dock-mode`;
   const pillBottomKey = `${prefBase}:pill-bottom`;
 
-  const composerSelectors =
-    profile && profile.uiAnchors && _ArrayIsArray(profile.uiAnchors['active-composer'])
-      ? profile.uiAnchors['active-composer']
-      : [];
+  const rawComposerSelectors = readOwnOpt(profileUiAnchors, 'active-composer', null);
+  const composerSelectors = _ArrayIsArray(rawComposerSelectors) ? rawComposerSelectors : [];
 
   const savedDockMode = readUiPref(win, dockModeKey);
   let dockMode = savedDockMode === REMOTE_DOCK_MODES.PINNED ? REMOTE_DOCK_MODES.PINNED : REMOTE_DOCK_MODES.DRAWER;
@@ -2382,7 +2252,7 @@ function createHostDrawerUi(rawOptions = null) {
     class: 'rah-drawer',
     role: 'dialog',
     'aria-modal': 'true',
-    'aria-label': `${profile.displayName || profile.id} ${DRAWER_COPY.en.panelAriaSuffix}`,
+    'aria-label': `${profileDisplayName} ${DRAWER_COPY.en.panelAriaSuffix}`,
     hidden: 'true',
   });
 
@@ -2394,7 +2264,7 @@ function createHostDrawerUi(rawOptions = null) {
 
   const header = createElementSafe(doc, 'div', { class: 'rah-header' });
   const titleWrap = createElementSafe(doc, 'div');
-  const titleEl = createElementSafe(doc, 'div', { class: 'rah-title' }, profile.displayName || profile.id);
+  const titleEl = createElementSafe(doc, 'div', { class: 'rah-title' }, profileDisplayName);
   const metaEl = createElementSafe(doc, 'div', { class: 'rah-meta' }, `profile: ${profile.id}`);
   titleWrap.appendChild(titleEl);
   titleWrap.appendChild(metaEl);
@@ -2551,15 +2421,12 @@ function createHostDrawerUi(rawOptions = null) {
   shadowRoot.appendChild(backdropEl);
   shadowRoot.appendChild(shell);
 
-  const settingsUi =
-    profile && profile.settingsUi && typeof profile.settingsUi === 'object' ? profile.settingsUi : null;
-  const delegatedIframeSelectors = _ArrayIsArray(profile && profile.delegatedIframeSelectors)
-    ? profile.delegatedIframeSelectors
-    : [];
-  const rawConvExcludes =
-    profile && profile.uiAnchors && _ArrayIsArray(profile.uiAnchors['conversation-view'])
-      ? profile.uiAnchors['conversation-view']
-      : [];
+  const rawSettingsUi = readOwnOpt(profile, 'settingsUi', null);
+  const settingsUi = rawSettingsUi && typeof rawSettingsUi === 'object' ? rawSettingsUi : null;
+  const rawDelegatedIframeSelectors = readOwnOpt(profile, 'delegatedIframeSelectors', null);
+  const delegatedIframeSelectors = _ArrayIsArray(rawDelegatedIframeSelectors) ? rawDelegatedIframeSelectors : [];
+  const rawConvExcludesRaw = readOwnOpt(profileUiAnchors, 'conversation-view', null);
+  const rawConvExcludes = _ArrayIsArray(rawConvExcludesRaw) ? rawConvExcludesRaw : [];
   const conversationExcludeSelectors = _ArrayMap(
     _ArrayFilter(rawConvExcludes, (s) => typeof s === 'string' && _StringTrim(s)),
     (s) => _StringTrim(s)
@@ -3040,6 +2907,53 @@ function createHostDrawerUi(rawOptions = null) {
   const DRAWER_FOCUSABLE_SELECTOR =
     'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), summary, a[href], [tabindex]:not([tabindex="-1"])';
 
+  function isDrawerFocusableVisible(el, boundary) {
+    if (!el || el.disabled === true) return false;
+    if (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled')) return false;
+    if (typeof el.closest === 'function') {
+      try {
+        if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+      } catch (closestErr) {
+        recordUiDiag('focus_closest', closestErr);
+      }
+    }
+    let cur = el;
+    let prev = null;
+    let hops = 0;
+    while (cur && cur !== boundary && hops < 64) {
+      if (cur.hidden === true) return false;
+      if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('hidden')) return false;
+      if (typeof cur.getAttribute === 'function' && cur.getAttribute('aria-hidden') === 'true') return false;
+      const curTag = cur.tagName ? _StringToUpperCase(_String(cur.tagName)) : '';
+      if (curTag === 'DETAILS' && prev) {
+        const isOpenDetails = cur.open === true || (typeof cur.hasAttribute === 'function' && cur.hasAttribute('open'));
+        const prevTag = prev.tagName ? _StringToUpperCase(_String(prev.tagName)) : '';
+        if (!isOpenDetails && prevTag !== 'SUMMARY') return false;
+      }
+      if (cur.style && (cur.style.display === 'none' || cur.style.visibility === 'hidden')) return false;
+      prev = cur;
+      cur = cur.parentElement || cur.parentNode;
+      hops += 1;
+    }
+    if (win && typeof win.getComputedStyle === 'function') {
+      try {
+        const cs = win.getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+      } catch (styleErr) {
+        recordUiDiag('focus_computed_style', styleErr);
+      }
+    }
+    if (typeof el.getClientRects === 'function') {
+      try {
+        const rects = el.getClientRects();
+        if (rects && rects.length === 0) return false;
+      } catch (rectErr) {
+        recordUiDiag('focus_client_rects', rectErr);
+      }
+    }
+    return true;
+  }
+
   const onKeyDown = (ev) => {
     if (drawerDisposed || !isOpen || !ev || ev.isTrusted === false) return;
     if (ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229) {
@@ -3048,15 +2962,23 @@ function createHostDrawerUi(rawOptions = null) {
       return;
     }
     if (ev.key === 'Tab' && typeof drawer.querySelectorAll === 'function') {
-      const focusables = drawer.querySelectorAll(DRAWER_FOCUSABLE_SELECTOR);
-      if (!focusables || focusables.length === 0) return;
+      const rawFocusables = snapshotArrayLike(drawer.querySelectorAll(DRAWER_FOCUSABLE_SELECTOR));
+      const focusables = _ArrayFilter(rawFocusables, (el) => isDrawerFocusableVisible(el, drawer));
+      if (focusables.length === 0) return;
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       const active = (shadowRoot && shadowRoot.activeElement) || (doc && doc.activeElement);
-      if (ev.shiftKey && active === first) {
+      let activeIdx = -1;
+      for (let i = 0; i < focusables.length; i += 1) {
+        if (focusables[i] === active) {
+          activeIdx = i;
+          break;
+        }
+      }
+      if (ev.shiftKey && (active === first || activeIdx === -1)) {
         if (typeof ev.preventDefault === 'function') ev.preventDefault();
         if (typeof last.focus === 'function') last.focus();
-      } else if (!ev.shiftKey && active === last) {
+      } else if (!ev.shiftKey && (active === last || activeIdx === -1)) {
         if (typeof ev.preventDefault === 'function') ev.preventDefault();
         if (typeof first.focus === 'function') first.focus();
       }
@@ -3074,189 +2996,16 @@ function createHostDrawerUi(rawOptions = null) {
     win.addEventListener('resize', onResize);
   }
 
-  const crossWorldPeers = new _Map();
-  const crossWorldPeerGroups = new _Map();
-
-  function dispatchPeerInvoke(sandboxId, kind, pluginId, itemId) {
-    if (drawerDisposed || !hostEl || typeof hostEl.dispatchEvent !== 'function') {
-      return { ok: false };
-    }
-    const EvCtor = _Event || _CustomEvent || null;
-    if (!EvCtor || typeof hostEl.setAttribute !== 'function' || typeof hostEl.removeAttribute !== 'function') {
-      return { ok: false };
-    }
-    const opts = _ObjectCreate(null);
-    opts.bubbles = false;
-    opts.cancelable = true;
-    opts.composed = false;
-    try {
-      hostEl.setAttribute(
-        PEER_INVOKE_ATTR,
-        _JsonStringify({ sandboxId, kind, pluginId, itemId })
-      );
-      const ev = new EvCtor(PEER_DRAWER_EVENTS.INVOKE, opts);
-      hostEl.dispatchEvent(ev);
-      return { ok: ev.defaultPrevented === true };
-    } catch {
-      return { ok: false };
-    } finally {
-      try {
-        hostEl.removeAttribute(PEER_INVOKE_ATTR);
-      } catch {
-        // Ignore cleanup errors on detached host elements.
-      }
-    }
-  }
-
-  function removeCrossWorldPeerDom(sandboxId) {
-    const grpSet = _MapGet(crossWorldPeerGroups, sandboxId);
-    if (!grpSet) return;
-    const nodes = [grpSet.addonsGroup, grpSet.settingsGroup, grpSet.errorsGroup];
-    for (let i = 0; i < nodes.length; i += 1) {
-      const g = nodes[i];
-      if (g && g.parentNode && typeof g.parentNode.removeChild === 'function') {
-        g.parentNode.removeChild(g);
-      }
-    }
-    _MapDelete(crossWorldPeerGroups, sandboxId);
-  }
-
-  function renderCrossWorldPeer(sandboxId, snap, copy) {
-    const addonsPane = _MapGet(paneRefs, DRAWER_TABS.ADDONS);
-    const settingsPane = _MapGet(paneRefs, DRAWER_TABS.SETTINGS);
-    const errorsPane = _MapGet(paneRefs, DRAWER_TABS.ERRORS);
-    if (!addonsPane || !settingsPane || !errorsPane) return;
-
-    let grpSet = _MapGet(crossWorldPeerGroups, sandboxId);
-    if (!grpSet) {
-      const addonsGroup = createElementSafe(doc, 'div', {
-        class: 'rah-peer-group',
-        'data-rah-peer-sandbox': sandboxId,
-        'data-rah-active': '0',
-        'data-rah-total': '0',
-        'data-rah-errors': '0',
-      });
-      const settingsGroup = createElementSafe(doc, 'div', {
-        class: 'rah-peer-group',
-        'data-rah-peer-sandbox': sandboxId,
-      });
-      const errorsGroup = createElementSafe(doc, 'div', {
-        class: 'rah-peer-group',
-        'data-rah-peer-sandbox': sandboxId,
-      });
-      addonsPane.peerItems.appendChild(addonsGroup);
-      settingsPane.peerItems.appendChild(settingsGroup);
-      errorsPane.peerItems.appendChild(errorsGroup);
-      grpSet = { addonsGroup, settingsGroup, errorsGroup };
-      _MapSet(crossWorldPeerGroups, sandboxId, grpSet);
-    }
-
-    const activeCount = countAddonsByStatus(snap.addons, REMOTE_ADDON_STATUSES.ACTIVE);
-    const failedCount = countAddonsByStatus(snap.addons, REMOTE_ADDON_STATUSES.FAILED);
-    const errorCount = _MathMax(snap.errors.length, failedCount);
-    grpSet.addonsGroup.setAttribute('data-rah-active', _String(activeCount));
-    grpSet.addonsGroup.setAttribute('data-rah-total', _String(snap.addons.length));
-    grpSet.addonsGroup.setAttribute('data-rah-errors', _String(errorCount));
-
-    renderAddonCardList(
-      doc,
-      grpSet.addonsGroup,
-      snap.addons,
-      snap.hostActions,
-      (pluginId, actionId) => dispatchPeerInvoke(sandboxId, 'action', pluginId, actionId),
-      null,
-      { netConsent: null, copy }
-    );
-    renderSettingsTabCardList(
-      doc,
-      grpSet.settingsGroup,
-      snap.settingsTabs,
-      (pluginId, tabId) => dispatchPeerInvoke(sandboxId, 'settings', pluginId, tabId),
-      () => setOpen(false),
-      null,
-      copy
-    );
-    renderErrorCardList(doc, grpSet.errorsGroup, snap.errors);
-  }
-
+  // Never ingest unauthenticated Light-DOM peer payloads, answer spoofable DOM probe echoes,
+  // or accept cross-world open/close signals from page-observable DOM events.
   const onPeerSync = () => {
     if (drawerDisposed) return;
-    const rawReq = typeof hostEl.getAttribute === 'function' ? hostEl.getAttribute(PEER_REQ_ATTR) : null;
-    const req = parsePeerPayloadJson(rawReq);
-    if (req) {
-      const op = readOwnOpt(req, 'op', null);
-      const sandboxId = readOwnOpt(req, 'sandboxId', null);
-      if (typeof sandboxId === 'string' && sandboxId.length >= 8 && sandboxId.length <= 128) {
-        if (op === 'dispose') {
-          _MapDelete(crossWorldPeers, sandboxId);
-          removeCrossWorldPeerDom(sandboxId);
-        } else if (op === 'sync' && (_MapHas(crossWorldPeers, sandboxId) || _MapSize(crossWorldPeers) < MAX_CROSS_WORLD_PEERS)) {
-          const snap = sanitizeCrossWorldPeerSnapshot(readOwnOpt(req, 'state', null));
-          if (snap) {
-            _MapSet(crossWorldPeers, sandboxId, snap);
-            const activeLoc = normalizeHostLocale(typeof getHostLocale === 'function' ? getHostLocale() : HOST_LOCALES.EN);
-            const copy = DRAWER_COPY[activeLoc] || DRAWER_COPY.en;
-            renderCrossWorldPeer(sandboxId, snap, copy);
-          }
-        }
-      }
-    }
     syncDockTrayVisibility();
     syncDrawerShellSummary(shadowRoot);
     if (!isOpen) refreshAutoClearance();
   };
-  const onPeerClose = () => {
-    if (drawerDisposed) return;
-    setOpen(false);
-  };
-  const onPeerOpen = () => {
-    if (drawerDisposed) return;
-    setOpen(true);
-  };
-  const onPeerProbe = (ev) => {
-    if (drawerDisposed || !ev || typeof ev.preventDefault !== 'function') return;
-    if (!peerHandshakeId) return;
-    if (shadowMode === SHADOW_MODES.CLOSED && (hostEl.shadowRoot != null || !getTrustedClosedShadowRoot(hostEl))) {
-      return;
-    }
-    const curDocEl = doc && doc.documentElement ? doc.documentElement : null;
-    if (!curDocEl || typeof curDocEl.getAttribute !== 'function') return;
-    if (curDocEl.getAttribute(ACTIVE_HOST_ATTR) !== (profile && profile.id)) return;
-    const rawReq = typeof hostEl.getAttribute === 'function' ? hostEl.getAttribute(PEER_REQ_ATTR) : null;
-    const req = parsePeerPayloadJson(rawReq);
-    const reqOp = readOwnOpt(req, 'op', null);
-    const reqProfileId = readOwnOpt(req, 'profileId', null);
-    const reqNonce = readOwnOpt(req, 'nonce', null);
-    if (
-      reqOp !== 'probe' ||
-      reqProfileId !== (profile && profile.id) ||
-      typeof reqNonce !== 'string' ||
-      reqNonce.length < 16 ||
-      reqNonce.length > 128
-    ) {
-      return;
-    }
-    if (typeof hostEl.setAttribute !== 'function') return;
-    hostEl.setAttribute(
-      PEER_RES_ATTR,
-      _JsonStringify({
-        ok: true,
-        protocol: PEER_PROTOCOL_VERSION,
-        profileId: profile.id,
-        nonce: reqNonce,
-        hostId: peerHandshakeId,
-      })
-    );
-    ev.preventDefault();
-    if (typeof ev.stopImmediatePropagation === 'function') {
-      ev.stopImmediatePropagation();
-    }
-  };
   if (typeof hostEl.addEventListener === 'function') {
     hostEl.addEventListener(PEER_DRAWER_EVENTS.SYNC, onPeerSync);
-    hostEl.addEventListener(PEER_DRAWER_EVENTS.CLOSE, onPeerClose);
-    hostEl.addEventListener(PEER_DRAWER_EVENTS.OPEN, onPeerOpen);
-    hostEl.addEventListener(PEER_DRAWER_EVENTS.PROBE, onPeerProbe);
   }
 
   const PRESERVED_INPUT_ATTRS = [
@@ -3357,7 +3106,7 @@ function createHostDrawerUi(rawOptions = null) {
     const activeLoc = normalizeHostLocale(typeof getHostLocale === 'function' ? getHostLocale() : HOST_LOCALES.EN);
     const copy = DRAWER_COPY[activeLoc] || DRAWER_COPY.en;
 
-    drawer.setAttribute('aria-label', `${profile.displayName || profile.id} ${copy.panelAriaSuffix || 'Control Panel'}`);
+    drawer.setAttribute('aria-label', `${profileDisplayName} ${copy.panelAriaSuffix || 'Control Panel'}`);
     if (langGroupEl) langGroupEl.setAttribute('aria-label', copy.langSwitchAria || 'Host language');
     closeBtn.setAttribute('aria-label', copy.closePanelAria || 'Close remote addon host panel');
     setTextSafe(labelEl, copy.pillLabel);
@@ -3417,9 +3166,6 @@ function createHostDrawerUi(rawOptions = null) {
       renderHostBridgePane(doc, bridgePane.primaryItems, state.remoteBridge, remoteBridgeControls, render, copy);
       if (bridgePane.emptyEl) bridgePane.emptyEl.setAttribute('hidden', 'true');
     }
-    _MapForEach(crossWorldPeers, (snap, sid) => {
-      renderCrossWorldPeer(sid, snap, copy);
-    });
     restoreDrawerInputSnapshot(inputSnap);
     syncDrawerShellSummary(shadowRoot);
     syncSettingsNavEntry(activeLoc, activeCount, state.addons.length);
@@ -3567,142 +3313,12 @@ function createHostDrawerUi(rawOptions = null) {
       }
       if (typeof hostEl.removeEventListener === 'function') {
         hostEl.removeEventListener(PEER_DRAWER_EVENTS.SYNC, onPeerSync);
-        hostEl.removeEventListener(PEER_DRAWER_EVENTS.CLOSE, onPeerClose);
-        hostEl.removeEventListener(PEER_DRAWER_EVENTS.OPEN, onPeerOpen);
-        hostEl.removeEventListener(PEER_DRAWER_EVENTS.PROBE, onPeerProbe);
       }
       if (hostEl && hostEl.parentNode && typeof hostEl.parentNode.removeChild === 'function') {
         hostEl.parentNode.removeChild(hostEl);
       }
     },
   });
-}
-
-function probeCrossWorldDrawerHost(doc, profileId, win = null) {
-  if (!doc || typeof doc.getElementById !== 'function' || !profileId) return null;
-  const docEl = doc.documentElement || null;
-  if (!docEl || typeof docEl.getAttribute !== 'function') return null;
-  if (docEl.getAttribute(ACTIVE_HOST_ATTR) !== profileId) return null;
-  const existingDrawerEl = doc.getElementById(DRAWER_HOST_ID);
-  if (!existingDrawerEl || existingDrawerEl.isConnected === false) return null;
-  // Never adopt a page-planted open ShadowRoot decoy.
-  if (existingDrawerEl.shadowRoot != null) return null;
-  if (
-    typeof existingDrawerEl.getAttribute !== 'function' ||
-    typeof existingDrawerEl.setAttribute !== 'function' ||
-    typeof existingDrawerEl.removeAttribute !== 'function' ||
-    existingDrawerEl.getAttribute('data-addon-host-ignore') !== 'true' ||
-    existingDrawerEl.getAttribute('data-addon-host-no-translate') !== 'true' ||
-    typeof existingDrawerEl.dispatchEvent !== 'function'
-  ) {
-    return null;
-  }
-  const EvCtor = _Event || _CustomEvent || null;
-  if (!EvCtor) return null;
-  let probeNonce = '';
-  try {
-    probeNonce = generateRandomHex(win, PEER_NONCE_BYTE_LEN);
-  } catch {
-    return null;
-  }
-  try {
-    const opts = _ObjectCreate(null);
-    opts.bubbles = false;
-    opts.cancelable = true;
-    opts.composed = false;
-    existingDrawerEl.removeAttribute(PEER_RES_ATTR);
-    existingDrawerEl.setAttribute(
-      PEER_REQ_ATTR,
-      _JsonStringify({ op: 'probe', profileId, nonce: probeNonce })
-    );
-    const probeEv = new EvCtor(PEER_DRAWER_EVENTS.PROBE, opts);
-    existingDrawerEl.dispatchEvent(probeEv);
-    if (probeEv.defaultPrevented !== true) return null;
-    const rawRes = existingDrawerEl.getAttribute(PEER_RES_ATTR);
-    const res = parsePeerPayloadJson(rawRes);
-    if (!res) return null;
-    const resHostId = readOwnOpt(res, 'hostId', null);
-    if (
-      readOwnOpt(res, 'ok', false) === true &&
-      readOwnOpt(res, 'protocol', 0) === PEER_PROTOCOL_VERSION &&
-      readOwnOpt(res, 'profileId', null) === profileId &&
-      readOwnOpt(res, 'nonce', null) === probeNonce &&
-      typeof resHostId === 'string' &&
-      resHostId.length >= 16 &&
-      resHostId.length <= 128
-    ) {
-      return existingDrawerEl;
-    }
-    return null;
-  } catch {
-    return null;
-  } finally {
-    try {
-      existingDrawerEl.removeAttribute(PEER_REQ_ATTR);
-      existingDrawerEl.removeAttribute(PEER_RES_ATTR);
-    } catch {
-      // Ignore cleanup errors on hostile/detached DOM nodes.
-    }
-  }
-}
-
-function hasPrivilegedCrossWorldAddon(candidateAddons) {
-  if (!_ArrayIsArray(candidateAddons)) return false;
-  for (let i = 0; i < candidateAddons.length; i += 1) {
-    if (!_ObjectHasOwn(candidateAddons, i)) continue;
-    const cand = candidateAddons[i];
-    const meta = cand && typeof cand === 'object' && _ObjectHasOwn(cand, 'pluginMeta') ? cand.pluginMeta : null;
-    if (!meta || typeof meta !== 'object') continue;
-    if (readOwnOpt(meta, 'hasSettingsBridge', false) === true) return true;
-    const perms = readOwnOpt(meta, 'permissions', null);
-    if (perms && typeof perms === 'object') {
-      if (readOwnOpt(perms, 'secrets', null)) return true;
-      if (readOwnOpt(perms, 'configBridge', null)) return true;
-      const netPerm = readOwnOpt(perms, 'net', null);
-      if (netPerm && typeof netPerm === 'object') {
-        if (readOwnOpt(netPerm, 'userApprovedHttps', false) === true) return true;
-        const loopback = readOwnOpt(netPerm, 'localLoopback', null);
-        if (_ArrayIsArray(loopback) && loopback.length > 0) return true;
-      }
-    }
-  }
-  return false;
-}
-
-function dispatchHostSignal(hostEl, eventName) {
-  if (!hostEl || typeof hostEl.dispatchEvent !== 'function') return false;
-  try {
-    const EvCtor = _CustomEvent || _Event || null;
-    hostEl.dispatchEvent(EvCtor ? new EvCtor(eventName) : { type: eventName });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function dispatchHostPeerPayload(hostEl, eventName, payloadObj) {
-  if (
-    !hostEl ||
-    typeof hostEl.dispatchEvent !== 'function' ||
-    typeof hostEl.setAttribute !== 'function' ||
-    typeof hostEl.removeAttribute !== 'function'
-  ) {
-    return false;
-  }
-  try {
-    hostEl.setAttribute(PEER_REQ_ATTR, _JsonStringify(payloadObj));
-    const EvCtor = _Event || _CustomEvent || null;
-    hostEl.dispatchEvent(EvCtor ? new EvCtor(eventName) : { type: eventName });
-    return true;
-  } catch {
-    return false;
-  } finally {
-    try {
-      hostEl.removeAttribute(PEER_REQ_ATTR);
-    } catch {
-      // Ignore cleanup errors on hostile/detached DOM nodes.
-    }
-  }
 }
 
 function attachPeerDrawerContributor(rawOptions = null) {
@@ -3734,129 +3350,10 @@ function attachPeerDrawerContributor(rawOptions = null) {
       (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-rah-peer-items') === DRAWER_TABS.ERRORS
     );
   }
-  const hasTrustedShadowContainers = _Boolean(addonsPeerHost && settingsPeerHost && errorsPeerHost);
-  if (!hasTrustedShadowContainers && !effectiveHost) return null;
+  // Fail closed: never attach to an unauthenticated Light-DOM hostEl or broadcast peer state/invoke over page-observable DOM events.
+  if (!addonsPeerHost || !settingsPeerHost || !errorsPeerHost) return null;
 
   let peerDisposed = false;
-
-  if (!hasTrustedShadowContainers) {
-    // Cross-world coexist: NEVER mount any DOM elements into hostEl Light DOM and NEVER expose netConsent.
-    const onPeerInvoke = (ev) => {
-      if (peerDisposed || !ev) return;
-      const rawInv = typeof effectiveHost.getAttribute === 'function' ? effectiveHost.getAttribute(PEER_INVOKE_ATTR) : null;
-      const inv = parsePeerPayloadJson(rawInv);
-      if (!inv || readOwnOpt(inv, 'sandboxId', null) !== sandboxId) return;
-      const kind = readOwnOpt(inv, 'kind', null);
-      const pluginId = readOwnOpt(inv, 'pluginId', null);
-      const itemId = readOwnOpt(inv, 'itemId', null);
-      if (typeof pluginId !== 'string' || typeof itemId !== 'string') return;
-      let ok = false;
-      if (kind === 'action' && typeof onInvokeHostAction === 'function') {
-        const res = onInvokeHostAction(pluginId, itemId);
-        ok = !res || res.ok !== false;
-        renderCrossWorld();
-      } else if (kind === 'settings' && typeof onSelectSettingsTab === 'function') {
-        const res = onSelectSettingsTab(pluginId, itemId);
-        ok = !res || res.ok !== false;
-        if (!ok) renderCrossWorld();
-      }
-      if (ok && typeof ev.preventDefault === 'function') {
-        ev.preventDefault();
-      }
-    };
-    if (typeof effectiveHost.addEventListener === 'function') {
-      effectiveHost.addEventListener(PEER_DRAWER_EVENTS.INVOKE, onPeerInvoke);
-    }
-
-    function renderCrossWorld() {
-      if (peerDisposed || typeof getState !== 'function') return;
-      const state = getState();
-      const rawAddons = _ArrayIsArray(state && state.addons) ? state.addons : [];
-      const safeAddons = [];
-      for (let i = 0; i < rawAddons.length; i += 1) {
-        const a = rawAddons[i];
-        if (!a || typeof a !== 'object') continue;
-        pushOwnSafe(safeAddons, {
-          pluginId: a.pluginId,
-          displayName: a.displayName,
-          version: a.version,
-          trustLevel: a.trustLevel,
-          skippedCapabilities: _ArrayIsArray(a.skippedCapabilities) ? copyOwnArray(a.skippedCapabilities) : [],
-          userApprovedHttps: false,
-          status: a.status,
-          error: a.error || null,
-        });
-      }
-      const rawActions = _ArrayIsArray(state && state.hostActions) ? state.hostActions : [];
-      const safeActions = [];
-      for (let i = 0; i < rawActions.length; i += 1) {
-        const act = rawActions[i];
-        if (!act || typeof act !== 'object') continue;
-        pushOwnSafe(safeActions, {
-          pluginId: act.pluginId,
-          actionId: act.actionId,
-          label: act.label || act.actionId,
-          runnable: act.runnable !== false,
-        });
-      }
-      const rawTabs = _ArrayIsArray(state && state.settingsTabs) ? state.settingsTabs : [];
-      const safeTabs = [];
-      for (let i = 0; i < rawTabs.length; i += 1) {
-        const tab = rawTabs[i];
-        if (!tab || typeof tab !== 'object') continue;
-        pushOwnSafe(safeTabs, {
-          pluginId: tab.pluginId,
-          tabId: tab.tabId,
-          label: tab.label || tab.tabId,
-          selectable: tab.selectable !== false,
-        });
-      }
-      const rawErrors = _ArrayIsArray(state && state.errors) ? state.errors : [];
-      const safeErrors = [];
-      for (let i = 0; i < rawErrors.length; i += 1) {
-        const err = rawErrors[i];
-        if (!err || typeof err !== 'object') continue;
-        pushOwnSafe(safeErrors, {
-          pluginId: err.pluginId,
-          detail: err.detail || '',
-        });
-      }
-      dispatchHostPeerPayload(effectiveHost, PEER_DRAWER_EVENTS.SYNC, {
-        op: 'sync',
-        sandboxId,
-        state: {
-          addons: safeAddons,
-          hostActions: safeActions,
-          settingsTabs: safeTabs,
-          errors: safeErrors,
-        },
-      });
-    }
-
-    renderCrossWorld();
-
-    return _ObjectFreeze({
-      hostEl: effectiveHost,
-      shadowRoot: null,
-      setOpen(nextOpen) {
-        if (peerDisposed) return;
-        const openFlag = _Boolean(nextOpen);
-        dispatchHostSignal(effectiveHost, openFlag ? PEER_DRAWER_EVENTS.OPEN : PEER_DRAWER_EVENTS.CLOSE);
-      },
-      render: renderCrossWorld,
-      dispose() {
-        if (peerDisposed) return;
-        peerDisposed = true;
-        if (typeof effectiveHost.removeEventListener === 'function') {
-          effectiveHost.removeEventListener(PEER_DRAWER_EVENTS.INVOKE, onPeerInvoke);
-        }
-        dispatchHostPeerPayload(effectiveHost, PEER_DRAWER_EVENTS.SYNC, {
-          op: 'dispose',
-          sandboxId,
-        });
-      },
-    });
-  }
 
   const addonsGroup = createElementSafe(doc, 'div', {
     class: 'rah-peer-group',
@@ -4064,8 +3561,9 @@ function bootRemoteWebHost(rawOptions = null) {
     );
   }
 
-  const delegatedIframeSelectors = _ArrayIsArray(profile.delegatedIframeSelectors)
-    ? profile.delegatedIframeSelectors
+  const profileDelegatedIframeSelectors = readOwnOpt(profile, 'delegatedIframeSelectors', null);
+  const delegatedIframeSelectors = _ArrayIsArray(profileDelegatedIframeSelectors)
+    ? profileDelegatedIframeSelectors
     : [];
   if (hasDelegatedWorkspaceIframe(doc, delegatedIframeSelectors)) {
     return makeResolvedPromise(
@@ -4088,16 +3586,11 @@ function bootRemoteWebHost(rawOptions = null) {
   }
 
   const docEl = doc.documentElement || null;
-  // Never trust unverified DOM attributes or page-created #remote-addon-host-drawer-root decoys.
-  // Same-world peer coexist requires a host-verified Document registry record; cross-world peer
-  // coexist requires candidate addons plus a synchronous closed-shadow probe handshake.
+  // Never trust unverified DOM attributes or page-echoable DOM event handshakes.
+  // Peer coexist strictly requires a host-verified WeakMap Document registry record.
   const verifiedDocReg = getDocumentHostRecord(doc, profile.id);
   const isSameWorldPeer = _Boolean(verifiedDocReg && verifiedDocReg.active === true);
-  const crossWorldDrawerHostEl =
-    !isSameWorldPeer && candidateAddons.length > 0 && !hasPrivilegedCrossWorldAddon(candidateAddons)
-      ? probeCrossWorldDrawerHost(doc, profile.id, win)
-      : null;
-  const isPeerCoexist = isSameWorldPeer || _Boolean(crossWorldDrawerHostEl);
+  const isPeerCoexist = isSameWorldPeer;
 
   let initialAddons = candidateAddons;
   if (isPeerCoexist) {
@@ -4117,7 +3610,7 @@ function bootRemoteWebHost(rawOptions = null) {
   }
 
   const ttGuard = createScopedTrustedTypesGuard(win, {
-    policyName: profile.trustedTypesPolicyName || 'remote-web-addon-host',
+    policyName: readOwnOpt(profile, 'trustedTypesPolicyName', null) || 'remote-web-addon-host',
     allowedOrigin: verifiedOrigin,
     allowLoopbackHttp,
   });
@@ -4129,7 +3622,7 @@ function bootRemoteWebHost(rawOptions = null) {
   } catch (err) {
     return makeRejectedPromise(err);
   }
-  const storageNamespace = profile.storageNamespace || `remote-addon-host:${profile.id}`;
+  const storageNamespace = readOwnOpt(profile, 'storageNamespace', null) || `remote-addon-host:${profile.id}`;
 
   const transportPromise = remoteTransport
     ? makeResolvedPromise(remoteTransport)
@@ -4156,7 +3649,10 @@ function bootRemoteWebHost(rawOptions = null) {
       storage,
       remoteTransport: activeRemoteTransport,
       capturedGm,
-      forbiddenNetHosts: _ArrayIsArray(profile.forbiddenNetHosts) ? profile.forbiddenNetHosts : [],
+      forbiddenNetHosts: (() => {
+        const raw = readOwnOpt(profile, 'forbiddenNetHosts', null);
+        return _ArrayIsArray(raw) ? raw : [];
+      })(),
       configScopeSnapshots,
       onSettingsSaved(pluginId, snapshot) {
         if (disposed) return;
@@ -4182,24 +3678,27 @@ function bootRemoteWebHost(rawOptions = null) {
     kernelState.docGenId = docGenId;
     kernelState.profileId = profile.id;
 
-    const rawExtraNoTranslate = _ArrayIsArray(profile.extraNoTranslateAttributes)
-      ? profile.extraNoTranslateAttributes
-      : [];
+    const profileExtraNoTranslate = readOwnOpt(profile, 'extraNoTranslateAttributes', null);
+    const rawExtraNoTranslate = _ArrayIsArray(profileExtraNoTranslate) ? profileExtraNoTranslate : [];
     const safeExtraNoTranslateAttributes = _ArrayFilter(
       _ArrayMap(rawExtraNoTranslate, (attr) => (typeof attr === 'string' ? _StringTrim(attr) : '')),
       (attr) => isSafeExtraAttrName(attr)
     );
 
+    const profileUiAnchors = readOwnOpt(profile, 'uiAnchors', null);
+    const profileUiSurfaces = readOwnOpt(profile, 'uiSurfaces', null);
+    const profileUiGridMerges = readOwnOpt(profile, 'uiGridMerges', null);
+    const profileUiSectionTargets = readOwnOpt(profile, 'uiSectionTargets', null);
     const bootRes = activeKernel.boot({
       docGenId,
       hostToken,
       hostProfileId: profile.id,
       surface: HOST_SURFACES.REMOTE_WEB,
       hostBridge: existingKernelState ? undefined : createSwappableBridgePort(kernelState),
-      uiAnchors: profile.uiAnchors || {},
-      uiSurfaces: profile.uiSurfaces || {},
-      uiGridMerges: _ArrayIsArray(profile.uiGridMerges) ? profile.uiGridMerges : [],
-      uiSectionTargets: profile.uiSectionTargets || {},
+      uiAnchors: profileUiAnchors || {},
+      uiSurfaces: profileUiSurfaces || {},
+      uiGridMerges: _ArrayIsArray(profileUiGridMerges) ? profileUiGridMerges : [],
+      uiSectionTargets: profileUiSectionTargets || {},
       extraNoTranslateAttributes: safeExtraNoTranslateAttributes,
     });
     if (!bootRes || bootRes.ok !== true) {
@@ -4217,9 +3716,9 @@ function bootRemoteWebHost(rawOptions = null) {
       ? verifiedDocReg
       : {
           active: true,
-          crossWorld: _Boolean(crossWorldDrawerHostEl),
+          crossWorld: false,
           profileId: profile.id,
-          drawerHostEl: crossWorldDrawerHostEl || null,
+          drawerHostEl: null,
           drawerShadowRoot: null,
           drawerUi: null,
           mountedPlugins: new _Set(),
@@ -4236,7 +3735,7 @@ function bootRemoteWebHost(rawOptions = null) {
     if (mountFallbackDock !== false) {
       const preExistingDock = typeof doc.getElementById === 'function' ? doc.getElementById(SLOT_DOCK_ID) : null;
       const hadTrustedDock = _Boolean(preExistingDock && _WeakSetHas(TRUSTED_SLOT_DOCKS, preExistingDock));
-      fallbackDockEl = mountFallbackSlotDock(doc, safeExtraNoTranslateAttributes, profile && profile.uiAnchors);
+      fallbackDockEl = mountFallbackSlotDock(doc, safeExtraNoTranslateAttributes, profileUiAnchors);
       ownsFallbackDock = !hadTrustedDock && _Boolean(fallbackDockEl);
     }
 

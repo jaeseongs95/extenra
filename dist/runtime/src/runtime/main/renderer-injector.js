@@ -468,7 +468,13 @@ function createRendererInjector({
         `globalThis.__addonHostKernel && (globalThis.__addonHostKernel.clearStagedHandle(${JSON.stringify(runNonce)}, ${JSON.stringify(hostToken)}), globalThis.__addonHostKernel.disposePlugin(${JSON.stringify(pluginId)}, ${JSON.stringify(hostToken)}))`,
         `${tag}:${pluginId}`
       );
-    } catch (_disposeErr) {}
+    } catch (disposeErr) {
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'RENDERER_FAIL_DISPOSE_ERR',
+        `${pluginId}: ${disposeErr && disposeErr.code ? String(disposeErr.code) : 'ERR_DISPOSE_FAILED'}`
+      );
+    }
   }
 
   function bindPreExecCapabilities(maps, pluginId, spec) {
@@ -539,7 +545,13 @@ function createRendererInjector({
         `globalThis.__addonHostKernel && globalThis.__addonHostKernel.clearStagedHandle(${JSON.stringify(stageRes.runNonce)}, ${JSON.stringify(hostToken)})`,
         `clear-staged-abort:${pluginId}`
       );
-    } catch (_c) {}
+    } catch (cErr) {
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'RENDERER_CLEAR_STAGED_ERR',
+        `${pluginId}: ${cErr && cErr.code ? String(cErr.code) : 'ERR_CLEAR_STAGED_FAILED'}`
+      );
+    }
   }
 
   function markAddonStageFailed(wcId, pluginId, injectedSet, reason) {

@@ -109,10 +109,10 @@ function defaultProbeLoopbackPort(port = 0) {
 /**
  * Acquires free port.
  *
- * @param {{ preferredPort?: unknown | null, deniedPorts?: Set<unknown>, probePortFn?: unknown }} [options]
+ * @param {{ preferredPort?: unknown | null, deniedPorts?: Set<unknown>, probePortFn?: unknown, recordDiag?: unknown }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function acquireFreePort({ preferredPort = null, deniedPorts = new Set(), probePortFn = defaultProbeLoopbackPort } = {}) {
+async function acquireFreePort({ preferredPort = null, deniedPorts = new Set(), probePortFn = defaultProbeLoopbackPort, recordDiag = null } = {}) {
   if (isValidPortNumber(preferredPort) && !isPortDenied(preferredPort, deniedPorts)) {
     try {
       const prefRes = await probePortFn(preferredPort);
@@ -124,7 +124,11 @@ async function acquireFreePort({ preferredPort = null, deniedPorts = new Set(), 
           fallbackUsed: false,
         };
       }
-    } catch (_err) {}
+    } catch (err) {
+      if (typeof recordDiag === 'function') {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_PROBE_PREFERRED_ERR', err && err.code ? String(err.code) : 'ERR_PORT_PROBE_FAILED');
+      }
+    }
   }
 
   for (let attempt = 0; attempt < MAX_EPHEMERAL_PROBE_ATTEMPTS; attempt += 1) {
@@ -138,7 +142,11 @@ async function acquireFreePort({ preferredPort = null, deniedPorts = new Set(), 
           fallbackUsed: isValidPortNumber(preferredPort),
         };
       }
-    } catch (_err) {}
+    } catch (err) {
+      if (typeof recordDiag === 'function') {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_PROBE_EPHEMERAL_ERR', err && err.code ? String(err.code) : 'ERR_PORT_PROBE_FAILED');
+      }
+    }
   }
 
   return { ok: false, reason: 'ERR_PORT_ALLOCATION_EXHAUSTED' };
@@ -198,7 +206,9 @@ function createLoopbackPortAllocator({
     const run = opChain.then(fn, fn).finally(() => {
       inFlightOps -= 1;
     });
-    opChain = run.catch(() => {});
+    opChain = run.catch((err) => {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_ALLOC_TASK_ERR', err && err.code ? String(err.code) : 'ERR_PORT_ALLOC_TASK_FAILED');
+    });
     return run;
   }
 
@@ -300,7 +310,13 @@ function createLoopbackPortAllocator({
           await fs.promises.unlink(filePath);
         }
       }
-    } catch (_rollbackErr) {}
+    } catch (rollbackErr) {
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'PORT_ALLOC_ROLLBACK_ERR',
+        rollbackErr && rollbackErr.code ? String(rollbackErr.code) : 'ERR_PORT_ALLOC_ROLLBACK_FAILED'
+      );
+    }
   }
 
   async function restoreRemovedLeaseSnapshotsAsync(removedSnapshots, atomicOpts) {
@@ -431,7 +447,11 @@ function createLoopbackPortAllocator({
       if (st && !st.isSymbolicLink() && st.isFile()) {
         try {
           fs.unlinkSync(full);
-        } catch (_rmErr) {}
+        } catch (rmErr) {
+          if (!rmErr || rmErr.code !== 'ENOENT') {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_ALLOC_CLEANUP_ERR', rmErr && rmErr.code ? String(rmErr.code) : 'ERR_PORT_ALLOC_UNLINK_FAILED');
+          }
+        }
       }
     }
   }
@@ -946,7 +966,9 @@ function createLoopbackPortAllocator({
     lastRotateAtByKey.clear();
     try {
       clearPersistedStateSync();
-    } catch (_err) {}
+    } catch (err) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_ALLOC_DISPOSE_ERR', err && err.code ? String(err.code) : 'ERR_PORT_ALLOC_DISPOSE_FAILED');
+    }
   }
 
   function dispose() {

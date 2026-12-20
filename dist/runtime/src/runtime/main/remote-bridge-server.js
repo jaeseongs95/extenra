@@ -1661,7 +1661,9 @@ function createRemoteBridgeServer({
             } else {
               res.end();
             }
-          } catch (_endErr) {}
+          } catch (endErr) {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_RES_END_ERR', endErr && endErr.code ? String(endErr.code) : 'ERR_RES_END_FAILED');
+          }
         });
       });
 
@@ -1675,7 +1677,9 @@ function createRemoteBridgeServer({
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_LISTEN_ERR', rawMsg);
         try {
           nextServer.close();
-        } catch (_closeErr) {}
+        } catch (closeErr) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_CLOSE_ERR', closeErr && closeErr.code ? String(closeErr.code) : 'ERR_CLOSE_FAILED');
+        }
         resolve({
           ok: false,
           reason: safeReason,
