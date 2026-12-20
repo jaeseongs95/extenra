@@ -564,13 +564,16 @@ test(
           const port = server.address().port;
 
           const win = new BrowserWindow({
-            width: 1024,
-            height: 768,
+            width: 1280,
+            height: 800,
+            useContentSize: true,
+            enableLargerThanScreen: true,
             show: false,
             webPreferences: {
               sandbox: true,
               contextIsolation: true,
               nodeIntegration: false,
+              zoomFactor: 1,
             },
           });
 
@@ -609,19 +612,26 @@ test(
 
           try {
             await win.loadURL('http://127.0.0.1:' + port + '/customizations');
+            win.webContents.setZoomFactor(1);
+            win.setContentSize(1280, 800);
             await waitFor(async () => {
               const booted = await win.webContents.executeJavaScriptInIsolatedWorld(998, [
                 { code: 'Boolean(globalThis.__addonHostKernel && globalThis.__addonHostKernel.getBridgeStatus().booted)' },
               ]);
               return booted ? true : null;
             });
-            // Allow one animation frame for Chromium style recalc
-            await new Promise((r) => setTimeout(r, 80));
+            await waitFor(async () => {
+              return win.webContents.executeJavaScript(
+                'Boolean(document.querySelector(\\'style[data-addon-host-ui-grid-merge="1"]\\') && window.innerWidth >= 1024)'
+              );
+            });
+            await win.webContents.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
             const desktop = await win.webContents.executeJavaScript(measureScript);
 
             // Narrow viewport (< 640px) must keep 1-column mobile stack
             win.setContentSize(520, 768);
-            await new Promise((r) => setTimeout(r, 120));
+            await waitFor(async () => win.webContents.executeJavaScript('window.innerWidth < 640'));
+            await win.webContents.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
             const mobile = await win.webContents.executeJavaScript(measureScript);
 
             process.stdout.write('GM_E2E_RESULT:' + JSON.stringify({ desktop, mobile }) + '\\n');
@@ -654,6 +664,7 @@ test(
       const m = res.mobile;
 
       assert.equal(d.styleCount, 1, `Expected 1 ui-grid-merge style element; desktop=${JSON.stringify(d)}`);
+      assert.ok(d.viewportWidth >= 1024, `Expected desktop viewportWidth >= 1024; desktop=${JSON.stringify(d)}`);
       assert.equal(d.domParentIntact, true, `React DOM parent must stay cloud-app-cards; desktop=${JSON.stringify(d)}`);
       assert.equal(d.sameRowAsSwarm, true, `GitHub must be on same row as Swarm; desktop=${JSON.stringify(d)}`);
       assert.equal(d.rightOfSwarm, true, `GitHub must be to the right of Swarm; desktop=${JSON.stringify(d)}`);

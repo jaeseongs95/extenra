@@ -1573,8 +1573,20 @@ test('TC-COV95-IM-01: init-main IPC guards, dynamic net extractors, lifecycle ev
 
     // Trigger kernel boot & plugin inject using a controller with kernelBundleSource
     // First test missing kernel source on ctrl (covers line 103!)
+    const waitForCondition = async (predicate, { timeoutMs = 5000, intervalMs = 5, label = 'condition' } = {}) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return;
+        await new Promise((r) => setTimeout(r, intervalMs));
+      }
+      const detail = typeof label === 'function' ? label() : label;
+      assert.fail(`Timed out after ${timeoutMs}ms waiting for ${detail}`);
+    };
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 25));
+    await waitForCondition(
+      () => ctrl.getDiagnostics().some((d) => d.code === 'KERNEL_BOOT_SKIPPED'),
+      { label: 'ctrl KERNEL_BOOT_SKIPPED diagnostic' }
+    );
 
     // Unclaimed IPC checks across all channels
     ipcOnHandlers.get(IPC_CHANNELS.REPORT_ERROR)(frameEv, null);
@@ -1643,8 +1655,21 @@ test('TC-COV95-IM-01: init-main IPC guards, dynamic net extractors, lifecycle ev
     capturedNonce = null;
     ctrl2.attachWebContents(wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 30));
-    assert.ok(capturedNonce);
+    await waitForCondition(
+      () => {
+        const states = ctrl2.getAddonLifecycleStates();
+        if (states['p-net'] === 'FAILED') {
+          assert.fail(`p-net entered FAILED state unexpectedly; diagnostics=${JSON.stringify(ctrl2.getDiagnostics())}`);
+        }
+        return Boolean(capturedNonce) && states['p-net'] === 'ACTIVE';
+      },
+      {
+        label: () =>
+          `ctrl2 nonce & p-net ACTIVE binding (capturedNonce=${Boolean(capturedNonce)}, states=${JSON.stringify(
+            ctrl2.getAddonLifecycleStates()
+          )}, diagnostics=${JSON.stringify(ctrl2.getDiagnostics())})`,
+      }
+    );
 
     const claimEv = { sender: wc, senderFrame: wc.mainFrame, returnValue: null };
     ipcOn2.get(IPC_CHANNELS.CLAIM_NONCE)(claimEv, capturedNonce);

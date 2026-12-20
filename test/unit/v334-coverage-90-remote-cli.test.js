@@ -383,7 +383,7 @@ test('TC-COV90-RC04: remote-bootstrap drawer bridge connect/manual-connect/disco
       addEventListener(t, fn) { if (!listeners.has(t)) listeners.set(t, new Set()); listeners.get(t).add(fn); },
       removeEventListener(t, fn) { if (listeners.has(t)) listeners.get(t).delete(fn); },
       dispatchEvent(ev) { const s = listeners.get(ev && ev.type); if (s) for (const fn of Array.from(s)) fn(ev); },
-      attachShadow() { el.shadowRoot = makeMockEl('shadow-root'); return el.shadowRoot; },
+      attachShadow(init) { const mode = init && init.mode === 'closed' ? 'closed' : 'open'; const sr = makeMockEl('shadow-root'); sr.mode = mode; el.shadowRoot = mode === 'open' ? sr : null; return sr; },
       querySelectorAll(sel) {
         const out = [];
         const attrM = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(sel);
@@ -490,8 +490,9 @@ test('TC-COV90-RC04: remote-bootstrap drawer bridge connect/manual-connect/disco
   // Open drawer by clicking the real launcher pill in #remote-addon-host-drawer-root shadowRoot
   const drawerHost = doc.getElementById('remote-addon-host-drawer-root');
   assert.ok(drawerHost);
-  assert.ok(drawerHost.shadowRoot);
-  const sr = drawerHost.shadowRoot;
+  assert.equal(drawerHost.shadowRoot, null);
+  const sr = boot.controller.drawerUi.shadowRoot;
+  assert.ok(sr);
 
   const drawerPanel = sr.querySelector('#rah-drawer-panel');
   const pillBtn = sr.querySelector('.rah-pill');

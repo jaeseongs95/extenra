@@ -2005,9 +2005,20 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
   externalOpener.focus();
   ctrl.drawerUi.setOpen(true);
   const drawerEl = sr.querySelector('#rah-drawer-panel');
-  const focusables = drawerEl.querySelectorAll(
-    'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), summary, a[href], [tabindex]:not([tabindex="-1"])'
-  );
+  const focusables = drawerEl
+    .querySelectorAll(
+      'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), summary, a[href], [tabindex]:not([tabindex="-1"])'
+    )
+    .filter((el) => {
+      let cur = el;
+      while (cur && cur !== drawerEl) {
+        if (cur.getAttribute && (cur.getAttribute('hidden') !== null || cur.getAttribute('aria-hidden') === 'true')) {
+          return false;
+        }
+        cur = cur.parentNode;
+      }
+      return true;
+    });
   assert.ok(focusables.length >= 2);
   let tabPrevented = 0;
   sr.activeElement = focusables[0];
@@ -2872,16 +2883,23 @@ test('GAP-PASS: bootstrap disallowed origin, webcrypto unavailable, active contr
   const { doc: dCry, win: wCry } = makeFakeDom();
   try {
     Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true, writable: true });
-    await assert.rejects(
-      () =>
-        remoteBootstrapMod.bootRemoteWebHost({
-          doc: dCry,
-          win: wCry,
-          profile: makeValidProfile(),
-          kernel: createRendererKernel(dCry, wCry),
-        }),
-      /ERR_WEBCRYPTO_UNAVAILABLE/
-    );
+    const bootPath = require.resolve('../../src/adapters/remote-web/remote-bootstrap');
+    delete require.cache[bootPath];
+    const { bootRemoteWebHost: bootRemoteNoCrypto } = require(bootPath);
+    try {
+      await assert.rejects(
+        () =>
+          bootRemoteNoCrypto({
+            doc: dCry,
+            win: wCry,
+            profile: makeValidProfile(),
+            kernel: createRendererKernel(dCry, wCry),
+          }),
+        /ERR_WEBCRYPTO_UNAVAILABLE/
+      );
+    } finally {
+      delete require.cache[bootPath];
+    }
   } finally {
     if (origCryptoDesc) Object.defineProperty(globalThis, 'crypto', origCryptoDesc);
   }

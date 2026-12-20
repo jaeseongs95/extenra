@@ -1063,6 +1063,7 @@ test('TC-V25-008: buildCommand resolves PATH -> host-cli.json -> fallback cleanl
       pathEnv: winBinDir,
       pathExtEnv: '.EXE;.CMD',
       platform: 'win32',
+      bundledBuildRemoteCliPath: null,
     });
     assert.equal(tier1Win.source, 'path');
     assert.equal(tier1Win.runnable, true);
@@ -1077,6 +1078,7 @@ test('TC-V25-008: buildCommand resolves PATH -> host-cli.json -> fallback cleanl
       pathEnv: bareWinBinDir,
       pathExtEnv: '.EXE;.CMD',
       platform: 'win32',
+      bundledBuildRemoteCliPath: null,
     });
     assert.equal(bareWin.source, 'path');
     assert.equal(bareWin.runnable, false);
@@ -1112,6 +1114,7 @@ test('TC-V25-008: buildCommand resolves PATH -> host-cli.json -> fallback cleanl
       hostCliMetaPath: metaPath,
       pathEnv: '',
       platform: 'win32',
+      bundledBuildRemoteCliPath: null,
     });
     assert.equal(tier2.source, 'cli-entry');
     assert.equal(tier2.runnable, true);

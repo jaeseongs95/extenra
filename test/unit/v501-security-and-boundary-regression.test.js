@@ -259,10 +259,12 @@ function makeMinimalDom() {
       remove() {
         if (node.parentNode) node.parentNode.removeChild(node);
       },
-      attachShadow() {
+      attachShadow(init) {
+        const mode = init && init.mode === 'closed' ? 'closed' : 'open';
         const sr = makeNode('#shadow-root');
+        sr.mode = mode;
         sr.host = node;
-        node.shadowRoot = sr;
+        node.shadowRoot = mode === 'open' ? sr : null;
         return sr;
       },
       addEventListener(type, fn) {

@@ -187,10 +187,12 @@ function createMinimalSettingsDom() {
       }
       return copy;
     }
-    attachShadow() {
+    attachShadow(init) {
+      const mode = init && init.mode === 'closed' ? 'closed' : 'open';
       const sr = new FakeNode('shadow-root', this.ownerDocument);
+      sr.mode = mode;
       sr.nodeType = 11;
-      this.shadowRoot = sr;
+      this.shadowRoot = mode === 'open' ? sr : null;
       return sr;
     }
     contains(target) {

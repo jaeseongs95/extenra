@@ -2,6 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const Module = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -281,17 +283,27 @@ test('TC-V30-04: SOLID #0 zero-vendor-literal CI gate passes & thin shim stays s
     runtimeEntryDir: path.join(winPaths.RUNTIME_DIR, '12345678'),
   });
   assert.doesNotThrow(() => acorn.parse(collisionShim, { ecmaVersion: 'latest' }), 'Deduped shim must parse cleanly');
-  const sandboxMod = { exports: {} };
-  const fn = new Function('require', 'module', 'exports', '__dirname', collisionShim);
-  fn(
-    (id) => (id === 'node:path' ? path : { initMain() {}, createHostRuntimeController() {} }),
-    sandboxMod,
-    sandboxMod.exports,
-    path.dirname(winPaths.LOADER_SCRIPT_PATH)
-  );
-  assert.equal(sandboxMod.exports.HOST_CFG.profile.namedLoopbackTargets['antigravity-sidecar'], 18910);
-  assert.equal(sandboxMod.exports.HOST_CFG.profile.namedLoopbackTargets['antigravity.google.com'], 18911);
-  assert.equal(sandboxMod.exports.HOST_CFG.profile.namedLoopbackTargets['[data-testid="sidebar"]'], 18912);
+  const tmpShimDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-shim-')));
+  const shimFile = path.join(tmpShimDir, 'addon-host-loader.cjs');
+  const origModuleLoad = Module._load;
+  let shimExports;
+  try {
+    fs.writeFileSync(shimFile, collisionShim, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    Module._load = function stubbedLoad(request, parent, isMain) {
+      if (parent && parent.filename === shimFile && request !== 'node:path') {
+        return { initMain() {}, createHostRuntimeController() {} };
+      }
+      return origModuleLoad.call(this, request, parent, isMain);
+    };
+    shimExports = require(shimFile);
+  } finally {
+    Module._load = origModuleLoad;
+    delete require.cache[shimFile];
+    fs.rmSync(tmpShimDir, { recursive: true, force: true });
+  }
+  assert.equal(shimExports.HOST_CFG.profile.namedLoopbackTargets['antigravity-sidecar'], 18910);
+  assert.equal(shimExports.HOST_CFG.profile.namedLoopbackTargets['antigravity.google.com'], 18911);
+  assert.equal(shimExports.HOST_CFG.profile.namedLoopbackTargets['[data-testid="sidebar"]'], 18912);
 
   // REG: Restricted plugin cannot declare well-known host.statusbar service in manifest
   const badHostSvc = validateAddonManifest({

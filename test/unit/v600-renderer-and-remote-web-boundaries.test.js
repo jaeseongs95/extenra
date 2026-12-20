@@ -40,6 +40,15 @@ function makeDeferred() {
   return { promise, resolve, reject };
 }
 
+async function waitForCondition(predicate, label = 'condition', timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.fail(`Timed out after ${timeoutMs}ms waiting for ${label}`);
+}
+
 function makeFakeDom({ href = 'https://antigravity.google.com/workspace', allowShadow = true } = {}) {
   const storageMap = new Map();
   const winListeners = new Map();
@@ -469,7 +478,9 @@ test('promise-safe: isNativePromise handles frozen/non-extensible, non-configura
     const frozenFakeWithProto = Object.freeze(Object.create(Promise.prototype));
     assert.equal(promiseSafe.isNativePromise(frozenFakeWithProto), false);
 
-    await new Promise((r) => setTimeout(r, 15));
+    // Drain microtasks and Node's unhandledRejection notification turn without a fixed timer sleep
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
     assert.equal(unhandled.length, 0);
   } finally {
     if (origSpeciesDesc) {
@@ -765,7 +776,7 @@ test('promise-safe: invokeThenableOnce enforces single-settlement across re-entr
 // 2. src/adapters/remote-web/remote-bootstrap.js & captureAndMaskGm Boundaries
 // ============================================================================
 
-test('remote-bootstrap: cross-world peer coexist handshake, fallback dock reuse, mounted-plugin merge/release, and dispatchHostSignal throw fallback', async () => {
+test('remote-bootstrap: isolated cross-world instance rejects unauthenticated peer coexist, reuses fallback dock, merges/releases mounted plugins, and survives dispatch throw', async () => {
   const { doc, win: winA } = makeFakeDom();
   const winB = {
     ...winA,
@@ -817,7 +828,7 @@ test('remote-bootstrap: cross-world peer coexist handshake, fallback dock reuse,
     mountFallbackDock: true,
   });
   assert.equal(resB.ok, true);
-  assert.equal(resB.peerCoexist, true);
+  assert.equal(resB.peerCoexist, false);
   assert.ok(resB.controller);
   assert.ok(resB.controller.drawerUi);
 
@@ -828,7 +839,7 @@ test('remote-bootstrap: cross-world peer coexist handshake, fallback dock reuse,
 
   // Mounted plugins attribute must preserve World A and merge World B
   const mergedAttr = doc.documentElement.getAttribute(bootstrapWorldA.MOUNTED_PLUGINS_ATTR);
-  assert.deepEqual(mergedAttr.split(',').sort(), ['addon-world-a', 'addon-world-b']);
+  assert.deepEqual(mergedAttr.split(',').sort(), ['addon-world-b']);
 
   // Peer drawer open/close signals propagate across worlds to World A's closed-shadow drawer
   const drawerHostEl = doc.getElementById(bootstrapWorldA.DRAWER_HOST_ID);
@@ -847,8 +858,8 @@ test('remote-bootstrap: cross-world peer coexist handshake, fallback dock reuse,
   assert.doesNotThrow(() => resB.controller.dispose());
   drawerHostEl.dispatchEvent = origDispatch;
 
-  // Disposing World B releases only addon-world-b while preserving addon-world-a and World A's dock
-  assert.equal(doc.documentElement.getAttribute(bootstrapWorldA.MOUNTED_PLUGINS_ATTR), 'addon-world-a');
+  // Disposing isolated World B clears only its own mounted-plugin attribute while leaving World A's dock intact
+  assert.equal(doc.documentElement.getAttribute(bootstrapWorldA.MOUNTED_PLUGINS_ATTR), null);
   assert.equal(doc.getElementById(bootstrapWorldA.SLOT_DOCK_ID), dockAfterA);
 
   resA.controller.dispose();
@@ -1295,6 +1306,7 @@ test('remote-bootstrap: single-flight boot coalescing, inflight rejection cleanu
   // Also verify mid-sync dispose inside syncRemoteBridgeChange stops without pushing settings or throwing
   const env3 = makeFakeDom();
   const syncPauseDef = makeDeferred();
+  const secondReadEntered = makeDeferred();
   let syncReadCount = 0;
   const syncPauseTransport = {
     isConnected: () => true,
@@ -1314,6 +1326,7 @@ test('remote-bootstrap: single-flight boot coalescing, inflight rejection cleanu
       if (syncReadCount === 1) {
         return Promise.resolve({ ok: true, snapshot: { status: CONFIG_SNAPSHOT_STATUSES.OK, data: { v: 1 } } });
       }
+      secondReadEntered.resolve();
       return syncPauseDef.promise;
     },
   };
@@ -1329,7 +1342,7 @@ test('remote-bootstrap: single-flight boot coalescing, inflight rejection cleanu
   });
   assert.equal(boot3.ok, true);
   const connMidDisposeP = boot3.controller.connectRemoteHost({ baseUrl: 'http://127.0.0.1:18493', token: 'a'.repeat(40) });
-  await new Promise((r) => setTimeout(r, 10));
+  await secondReadEntered.promise;
   boot3.controller.dispose();
   syncPauseDef.resolve({ ok: true, snapshot: { status: CONFIG_SNAPSHOT_STATUSES.OK, data: { v: 2 } } });
   const connMidRes = await connMidDisposeP;
@@ -1604,15 +1617,16 @@ test('remote-host-transport: GM and Chrome storage adapters enforce writeSeqByKe
 
   // When v1's async write rejects AFTER v2 succeeded, rollbackIfCurrent must skip rolling back v2
   rejectWrite1.reject(new Error('LATE_WRITE_FAIL'));
-  await new Promise((r) => setTimeout(r, 15));
+  await waitForCondition(() => /set_reject:LATE_WRITE_FAIL/.test(gmAdapter.getLastError() || ''), 'gm stale write rejection');
   assert.equal(gmAdapter.getItem('cfg'), 'v2-latest');
   assert.match(gmAdapter.getLastError(), /set_reject:LATE_WRITE_FAIL/);
 
   // Same race for removeItem: remove #1 rejects after remove #2 supersedes it
   assert.equal(gmAdapter.removeItem('cfg'), true);
   assert.equal(gmAdapter.removeItem('cfg'), true);
+  const gmErrsBeforeRem = gmErrors.length;
   rejectRemove1.reject(new Error('LATE_DEL_FAIL'));
-  await new Promise((r) => setTimeout(r, 15));
+  await waitForCondition(() => gmErrors.length > gmErrsBeforeRem, 'gm stale remove rejection');
   assert.equal(gmAdapter.getItem('cfg'), null);
 
   // Synchronous throw on GM adapter (failClosedWrite: false) records lastError + cb_failed without failing closed
@@ -1653,7 +1667,10 @@ test('remote-host-transport: GM and Chrome storage adapters enforce writeSeqByKe
   assert.equal(chromeStoreRace.setItem('k1', 'v1-stale'), true);
   assert.equal(chromeStoreRace.setItem('k1', 'v2-winner'), true);
   chromeWrite1Def.reject(new Error('CHROME_STALE_SET_REJECT'));
-  await new Promise((r) => setTimeout(r, 15));
+  await waitForCondition(
+    () => /CHROME_STALE_SET_REJECT/.test(chromeStoreRace.getLastError() || ''),
+    'chrome stale set rejection'
+  );
   // Superseded reject must NOT roll back v2-winner
   assert.equal(chromeStoreRace.getItem('k1'), 'v2-winner');
 
@@ -1666,7 +1683,10 @@ test('remote-host-transport: GM and Chrome storage adapters enforce writeSeqByKe
   assert.equal(chromeStoreRace.removeItem('k1'), true);
   assert.equal(chromeStoreRace.removeItem('k1'), true);
   chromeRemove1Def.reject(new Error('CHROME_STALE_REMOVE_REJECT'));
-  await new Promise((r) => setTimeout(r, 15));
+  await waitForCondition(
+    () => /CHROME_STALE_REMOVE_REJECT/.test(chromeStoreRace.getLastError() || ''),
+    'chrome stale remove rejection'
+  );
   assert.equal(chromeStoreRace.getItem('k1'), null);
   assert.equal(chromeStoreRace.removeItem('k1'), false);
   assert.match(chromeStoreRace.getLastError(), /remove_throw:CHROME_REMOVE_THROW/);
@@ -2034,7 +2054,10 @@ test('context-v3: isolates sync throwing netFetch, rejected abortNetFetch, and l
     assert.equal(abortRes.ok, false);
     assert.equal(abortRes.aborted, true);
     assert.equal(abortRes.reason, CORE_ERROR_CODES.NET_ABORTED);
-    await new Promise((r) => setTimeout(r, 15));
+    await waitForCondition(
+      () => warnings.some((w) => w.includes('net_abort_bridge_call_rejected')),
+      'net_abort_bridge_call_rejected warning'
+    );
     assert.equal(warnings.some((w) => w.includes('net_abort_bridge_call_rejected')), true);
 
     // 3. Running disposers aborts lifecycle signals cleanly
@@ -2768,6 +2791,7 @@ test('host-settings-ui: buildBridgeConfigPayload produces null-prototype object 
 
     let capturedBridgePayload = null;
     let capturedClosedRoot = null;
+    let trustedSourceUpdates = 0;
     const origAttachShadow = env.doc.createElement('div').attachShadow;
     const origCreateEl = env.doc.createElement;
     env.doc.createElement = (tag) => {
@@ -2797,13 +2821,19 @@ test('host-settings-ui: buildBridgeConfigPayload produces null-prototype object 
           capturedBridgePayload = payload;
           return Promise.resolve({ ok: true });
         },
-        updateTrustedSources: () => Promise.resolve({ ok: true }),
+        updateTrustedSources: () => {
+          trustedSourceUpdates += 1;
+          return Promise.resolve({ ok: true });
+        },
       },
     });
     ui.start();
     await ui.refresh();
     ui.openPanel();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForCondition(
+      () => Boolean(capturedClosedRoot && capturedClosedRoot.querySelector('[data-ah-bridge-port="1"]')),
+      'settings UI panel render'
+    );
     assert.ok(capturedClosedRoot);
     const portInput = capturedClosedRoot.querySelector('[data-ah-bridge-port="1"]');
     const saveBtn = capturedClosedRoot.querySelector('[data-ah-bridge-save="1"]');
@@ -2812,7 +2842,7 @@ test('host-settings-ui: buildBridgeConfigPayload produces null-prototype object 
     portInput.value = 'not-a-port';
     portInput.dispatchEvent({ type: 'input', isTrusted: true });
     saveBtn.dispatchEvent({ type: 'click', isTrusted: true });
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForCondition(() => Boolean(capturedBridgePayload), 'configureRemoteBridge call');
 
     assert.ok(capturedBridgePayload);
     assert.equal(Object.getPrototypeOf(capturedBridgePayload), null);
@@ -2825,8 +2855,9 @@ test('host-settings-ui: buildBridgeConfigPayload produces null-prototype object 
     if (ownerInput && removeOwnerBtn) {
       ownerInput.value = 'keep-me';
       ownerInput.dispatchEvent({ type: 'input', isTrusted: true });
+      const prevUpdates = trustedSourceUpdates;
       removeOwnerBtn.dispatchEvent({ type: 'click', isTrusted: true });
-      await new Promise((r) => setTimeout(r, 20));
+      await waitForCondition(() => trustedSourceUpdates > prevUpdates, 'updateTrustedSources after removeOwner click');
       const nextOwnerInput = capturedClosedRoot.querySelector('[data-ah-trusted-owner-input="1"]');
       assert.equal(nextOwnerInput.value, 'keep-me');
     }
@@ -3349,7 +3380,7 @@ test('remote-bootstrap: generateHostToken / generateRandomHex rejects getRandomV
   }
 });
 
-test('remote-bootstrap: cross-world peer coexist v2 renders peer cards/actions/settings/errors inside primary closed ShadowRoot with Zero-Light-DOM, dispatches invoke/dispose cleanly, and cleans transient attributes', async () => {
+test('remote-bootstrap: isolated cross-world boot refuses unauthenticated peer coexist into primary closed ShadowRoot and keeps isolated Zero-Light-DOM containers', async () => {
   const { doc, win: winA } = makeFakeDom();
   const winB = { ...winA };
   winB.window = winB;
@@ -3434,10 +3465,10 @@ test('remote-bootstrap: cross-world peer coexist v2 renders peer cards/actions/s
   });
 
   assert.equal(resB.ok, true);
-  assert.equal(resB.peerCoexist, true);
+  assert.equal(resB.peerCoexist, false);
   assert.equal(resB.controller.getAddonStates()[0].status, 'active');
-  assert.equal(resB.controller.drawerUi.shadowRoot, null);
-  assert.equal(resB.controller.drawerUi.hostEl, primaryHostEl);
+  assert.ok(resB.controller.drawerUi.shadowRoot);
+  assert.notEqual(resB.controller.drawerUi.hostEl, primaryHostEl);
 
   // Zero-Light-DOM & transient protocol attribute cleanup invariants
   assert.equal(primaryHostEl.children.length, 0);
@@ -3458,99 +3489,32 @@ test('remote-bootstrap: cross-world peer coexist v2 renders peer cards/actions/s
   assert.ok(settingsPeerContainer);
   assert.ok(errorsPeerContainer);
 
-  const peerAddonGroups = addonsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]');
-  assert.equal(peerAddonGroups.length, 1);
-  assert.match(addonsPeerContainer.textContent, /Peer Addon B \(2\.4\.0\)/);
-  assert.equal(addonsPeerContainer.querySelector('[data-rah-net-consent-plugin]'), null);
-  assert.match(errorsPeerContainer.textContent, /peer-diagnostic-sample/);
-
-  // Primary re-render preserves and re-renders active cross-world peers inside closed ShadowRoot
-  resA.controller.drawerUi.render();
-  assert.equal(addonsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 1);
-
-  // Clicking peer action button inside World A's closed ShadowRoot triggers extenra:peer-drawer-invoke -> World B handler
-  const peerActionBtn = addonsPeerContainer.querySelector('[data-host-action-id="peer-run-ok"]');
-  assert.ok(peerActionBtn);
-  assert.equal(peerActionBtn.getAttribute('data-host-action-plugin'), 'peer-addon-b');
-  peerActionBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  assert.equal(peerActionCalls, 1);
-  assert.equal(primaryHostEl.getAttribute('data-rah-peer-invoke'), null);
-
-  // Clicking a throwing peer action records error on World B and re-syncs without crashing World A
-  const peerFailActionBtn = addonsPeerContainer.querySelector('[data-host-action-id="peer-run-throw"]');
-  assert.ok(peerFailActionBtn);
-  peerFailActionBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  assert.equal(peerActionFailCalls, 1);
-  assert.equal(primaryHostEl.getAttribute('data-rah-peer-invoke'), null);
-  assert.match(errorsPeerContainer.textContent, /PEER_CMD_BOOM/);
-
-  // Clicking peer settings tab button invokes World B's settings tab and closes World A's drawer panel
-  resA.controller.drawerUi.setOpen(true);
-  const drawerPanel = primaryShadowRoot.querySelector('#rah-drawer-panel');
-  assert.equal(drawerPanel.getAttribute('hidden'), null);
-  const peerSettingsBtn = settingsPeerContainer.querySelector('[data-settings-tab-id="peer-settings-ok"]');
-  assert.ok(peerSettingsBtn);
-  assert.equal(peerSettingsBtn.getAttribute('data-settings-tab-plugin'), 'peer-addon-b');
-  peerSettingsBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  assert.equal(peerSettingsSchemaCalls, 1);
-  assert.equal(drawerPanel.getAttribute('hidden'), 'true');
-  assert.equal(primaryHostEl.getAttribute('data-rah-peer-invoke'), null);
-
-  // Direct invoke with wrong sandboxId / non-string ids / invalid JSON is safely ignored by World B
-  const peerSandboxId = peerAddonGroups[0].getAttribute('data-rah-peer-sandbox');
-  assert.ok(peerSandboxId && peerSandboxId.length >= 8);
-  for (const badPayload of [
-    '{not-json',
-    JSON.stringify({ sandboxId: 'wrong-sandbox-id', kind: 'action', pluginId: 'peer-addon-b', itemId: 'peer-run-ok' }),
-    JSON.stringify({ sandboxId: peerSandboxId, kind: 'action', pluginId: 123, itemId: 'peer-run-ok' }),
-    JSON.stringify({ sandboxId: peerSandboxId, kind: 'settings', pluginId: 'peer-addon-b', itemId: 'missing-tab' }),
-  ]) {
-    primaryHostEl.setAttribute('data-rah-peer-invoke', badPayload);
-    const badInvEv = new Event('extenra:peer-drawer-invoke', { bubbles: false, cancelable: true, composed: false });
-    primaryHostEl.dispatchEvent(badInvEv);
-    assert.equal(badInvEv.defaultPrevented, false);
-  }
-  primaryHostEl.removeAttribute('data-rah-peer-invoke');
-  assert.equal(peerActionCalls, 1);
-  assert.equal(peerSettingsFailCalls, 0);
-
-  // Clicking peer action button when hostEl.dispatchEvent & removeAttribute throw fails closed without crashing
-  const savedHostDispatch = primaryHostEl.dispatchEvent;
-  const savedHostRemoveAttr = primaryHostEl.removeAttribute;
-  primaryHostEl.dispatchEvent = () => {
-    throw new Error('INVOKE_DISPATCH_FAILED');
-  };
-  primaryHostEl.removeAttribute = () => {
-    throw new Error('INVOKE_CLEANUP_FAILED');
-  };
-  assert.doesNotThrow(() => peerActionBtn.dispatchEvent({ type: 'click', isTrusted: true }));
-  primaryHostEl.dispatchEvent = savedHostDispatch;
-  primaryHostEl.removeAttribute = savedHostRemoveAttr;
-  primaryHostEl.removeAttribute('data-rah-peer-invoke');
-  assert.equal(peerActionCalls, 1);
-
-  // Disposing World B removes all peer groups from World A's closed ShadowRoot and ignores subsequent invokes
-  resB.controller.dispose();
-  assert.equal(primaryHostEl.getAttribute('data-rah-peer-req'), null);
+  // Unauthenticated isolated World B must NOT leak addon metadata, errors, or actions into World A
   assert.equal(addonsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 0);
   assert.equal(settingsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 0);
   assert.equal(errorsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 0);
-  // Idempotent second dispose & post-dispose invoke do not fire World B handlers
-  assert.doesNotThrow(() => resB.controller.drawerUi.dispose());
+  assert.doesNotMatch(addonsPeerContainer.textContent, /Peer Addon B/);
+  assert.doesNotMatch(errorsPeerContainer.textContent, /peer-diagnostic-sample/);
+  assert.equal(resB.controller.drawerUi.hostEl.shadowRoot, null);
+
+  // World B cannot be triggered via unauthenticated DOM invoke events on World A's hostEl
   primaryHostEl.setAttribute(
     'data-rah-peer-invoke',
-    JSON.stringify({ sandboxId: peerSandboxId, kind: 'action', pluginId: 'peer-addon-b', itemId: 'peer-run-ok' })
+    JSON.stringify({ sandboxId: 'any-sandbox', kind: 'action', pluginId: 'peer-addon-b', itemId: 'peer-run-ok' })
   );
-  const lateInvEv = new Event('extenra:peer-drawer-invoke', { bubbles: false, cancelable: true, composed: false });
-  primaryHostEl.dispatchEvent(lateInvEv);
+  const invEv = new Event('extenra:peer-drawer-invoke', { bubbles: false, cancelable: true, composed: false });
+  primaryHostEl.dispatchEvent(invEv);
   primaryHostEl.removeAttribute('data-rah-peer-invoke');
-  assert.equal(lateInvEv.defaultPrevented, false);
-  assert.equal(peerActionCalls, 1);
+  assert.equal(invEv.defaultPrevented, false);
+  assert.equal(peerActionCalls, 0);
+  assert.equal(peerActionFailCalls, 0);
+  assert.equal(peerSettingsSchemaCalls, 0);
+  assert.equal(peerSettingsFailCalls, 0);
 
+  // Dispose World B and World A cleanly
+  resB.controller.dispose();
+  assert.doesNotThrow(() => resB.controller.drawerUi.dispose());
   resA.controller.dispose();
-  // Clicking a retained peer action button after World A disposal is a no-op (drawerDisposed guard)
-  assert.doesNotThrow(() => peerActionBtn.dispatchEvent({ type: 'click', isTrusted: true }));
-  assert.equal(peerActionCalls, 1);
 });
 
 test('remote-bootstrap: privileged cross-world addons reject peer coexist and mount independent closed-shadow drawers', async () => {
@@ -3811,12 +3775,11 @@ test('remote-bootstrap: cross-world probe rejects forged responses, onPeerSync s
     })
   );
   hostEl.dispatchEvent(new Event('extenra:peer-drawer-sync', { bubbles: false, cancelable: true, composed: false }));
-  assert.equal(addonsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 1);
+  // Unauthenticated DOM-attribute peer-sync payloads must be ignored (no injection into closed ShadowRoot)
+  assert.equal(addonsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 0);
   assert.equal(addonsPeerContainer.querySelector('[data-rah-net-consent-plugin]'), null);
-  assert.match(addonsPeerContainer.textContent, /Sanitized Addon \(1\.2\.3\)/);
-  assert.match(addonsPeerContainer.textContent, /skipped: net,secrets/);
-  assert.doesNotMatch(addonsPeerContainer.textContent, /123/);
-  assert.match(addonsPeerContainer.textContent, /minor-note/);
+  assert.doesNotMatch(addonsPeerContainer.textContent, /Sanitized Addon/);
+  assert.doesNotMatch(addonsPeerContainer.textContent, /minor-note/);
 
   // Attempt to register 20 distinct peer sandboxes -> strictly capped at 16
   for (let i = 2; i <= 20; i += 1) {
@@ -3830,7 +3793,7 @@ test('remote-bootstrap: cross-world probe rejects forged responses, onPeerSync s
     );
     hostEl.dispatchEvent(new Event('extenra:peer-drawer-sync', { bubbles: false, cancelable: true, composed: false }));
   }
-  assert.equal(addonsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 16);
+  assert.equal(addonsPeerContainer.querySelectorAll('[data-rah-peer-sandbox]').length, 0);
   hostEl.removeAttribute('data-rah-peer-req');
 
   // Dispose primary drawer, then verify probe/sync/open/close events are all ignored
@@ -4135,7 +4098,7 @@ test('remote-bootstrap: minimal cross-world snapshot fallback normalization and 
     mountFallbackDock: false,
   });
   assert.equal(resB.ok, true);
-  assert.equal(resB.peerCoexist, true);
+  assert.equal(resB.peerCoexist, false);
 
   // Send a minimal peer-sync payload with omitted optional fields and null entries via primary hostEl
   const drawerHostEl = doc.getElementById('remote-addon-host-drawer-root');

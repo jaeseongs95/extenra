@@ -6952,6 +6952,7 @@ test('host-admin-service: PATH cmd shim resolution, CLI metadata validation, and
       cliCommandName: 'demo-cli',
       pathEnv: binDir,
       pathExtEnv: '.CMD',
+      bundledBuildRemoteCliPath: null,
     });
     assert.equal(resolvedGood.runnable, true);
     assert.equal(resolvedGood.cliEntryPath, path.resolve(realJs));

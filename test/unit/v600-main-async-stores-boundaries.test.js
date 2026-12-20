@@ -1678,22 +1678,33 @@ test('fs-lock-atomic: withExclusiveFileLockSync and withExclusiveFileLockAsync d
     const serialLockPath = path.join(tmpDir, 'serial.lock');
     let active = 0;
     let maxActive = 0;
-    const [r1, r2] = await Promise.all([
-      withExclusiveFileLockAsync(serialLockPath, async () => {
-        active += 1;
-        maxActive = Math.max(maxActive, active);
-        await new Promise((r) => setTimeout(r, 15));
-        active -= 1;
-        return 'first';
-      }),
-      withExclusiveFileLockAsync(serialLockPath, async () => {
-        active += 1;
-        maxActive = Math.max(maxActive, active);
-        await new Promise((r) => setTimeout(r, 10));
-        active -= 1;
-        return 'second';
-      }),
-    ]);
+    let resolveFirstEntered;
+    const firstEntered = new Promise((r) => {
+      resolveFirstEntered = r;
+    });
+    let releaseFirst;
+    const firstHold = new Promise((r) => {
+      releaseFirst = r;
+    });
+    const p1 = withExclusiveFileLockAsync(serialLockPath, async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      resolveFirstEntered();
+      await firstHold;
+      active -= 1;
+      return 'first';
+    });
+    await firstEntered;
+    const p2 = withExclusiveFileLockAsync(serialLockPath, async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      active -= 1;
+      return 'second';
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(active, 1, 'second task must wait until first lock holder releases');
+    releaseFirst();
+    const [r1, r2] = await Promise.all([p1, p2]);
     assert.equal(r1, 'first');
     assert.equal(r2, 'second');
     assert.equal(maxActive, 1);
@@ -2272,6 +2283,21 @@ test('settings-bridge: watcher refresh runs asynchronously with coalesced re-ent
     let currentAsyncOpens = 0;
     let gateRelease = null;
     let gateArmed = false;
+    let gateEnteredResolve = null;
+    const armGate = () => {
+      gateArmed = true;
+      return new Promise((resolve) => {
+        gateEnteredResolve = resolve;
+      });
+    };
+    const waitForStep = async (expectedStep, label) => {
+      // Bounded poll for real timer-driven debounce/reconnect refresh (debounceMs/watcherReconnectBaseMs = 15ms)
+      const deadline = Date.now() + 2000;
+      while (bridge.getLastSnapshot('p1').data.step !== expectedStep && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      assert.equal(bridge.getLastSnapshot('p1').data.step, expectedStep, label);
+    };
 
     const asyncWatchFs = createRealFsWrapper({
       sync: {
@@ -2299,6 +2325,11 @@ test('settings-bridge: watcher refresh runs asynchronously with coalesced re-ent
               gateArmed = false;
               await new Promise((resolve) => {
                 gateRelease = resolve;
+                if (gateEnteredResolve) {
+                  const notify = gateEnteredResolve;
+                  gateEnteredResolve = null;
+                  notify();
+                }
               });
             }
             return await fs.promises.open(p, flags, mode);
@@ -2328,13 +2359,10 @@ test('settings-bridge: watcher refresh runs asynchronously with coalesced re-ent
     assert.ok(watchListener);
 
     // 1. Overlapping async refreshes coalesce without concurrent re-entrancy
-    gateArmed = true;
+    const firstGateEntered = armGate();
     fs.writeFileSync(filePath, JSON.stringify({ step: 2 }), 'utf8');
     const firstRefresh = bridge.refreshNowAsync();
-    const deadline = Date.now() + 2000;
-    while (!gateRelease && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 5));
-    }
+    await firstGateEntered;
     assert.equal(typeof gateRelease, 'function');
 
     // Queue a second refresh while first is in-flight and update file to step 3
@@ -2354,34 +2382,23 @@ test('settings-bridge: watcher refresh runs asynchronously with coalesced re-ent
     fs.writeFileSync(filePath, JSON.stringify({ step: 4 }), 'utf8');
     const asyncOpensBeforeWatch = asyncOpenCalls;
     watchListener('change', 'prefs.json');
-    const watchDeadline = Date.now() + 2000;
-    while (bridge.getLastSnapshot('p1').data.step !== 4 && Date.now() < watchDeadline) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    assert.equal(bridge.getLastSnapshot('p1').data.step, 4);
+    await waitForStep(4, 'debounced watch refresh step 4');
     assert.equal(syncOpenCalls, 0);
     assert.ok(asyncOpenCalls > asyncOpensBeforeWatch);
 
     // 3. Watcher error + async reconnect recovery refreshes asynchronously
     fs.writeFileSync(filePath, JSON.stringify({ step: 5 }), 'utf8');
     activeWatcher.emit('error', makeFsError('EIO', 'watch error'));
-    const recDeadline = Date.now() + 2000;
-    while (bridge.getLastSnapshot('p1').data.step !== 5 && Date.now() < recDeadline) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    assert.equal(bridge.getLastSnapshot('p1').data.step, 5);
+    await waitForStep(5, 'watcher reconnect refresh step 5');
     assert.equal(syncOpenCalls, 0);
     assert.ok(diags.some((d) => d.code === 'SETTINGS_BRIDGE_WATCH_ERR'));
 
     // 4. Disposing while an async refresh is in-flight suppresses post-dispose emissions
-    gateArmed = true;
+    const disposeGateEntered = armGate();
     fs.writeFileSync(filePath, JSON.stringify({ step: 6 }), 'utf8');
     const countBeforeDispose = snapshots.length;
     const inflightBeforeDispose = bridge.refreshNowAsync();
-    const dispDeadline = Date.now() + 2000;
-    while (!gateRelease && Date.now() < dispDeadline) {
-      await new Promise((r) => setTimeout(r, 5));
-    }
+    await disposeGateEntered;
     bridge.dispose();
     if (gateRelease) gateRelease();
     await inflightBeforeDispose;

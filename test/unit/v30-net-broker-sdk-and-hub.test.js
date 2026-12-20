@@ -606,10 +606,16 @@ test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Sh
   assert.equal(/<script>/.test(hubFiles['index.html']), false, 'Hub HTML must have zero inline scripts');
 
   // Verify hub.js Safari routing guard
-  const mod = { exports: {} };
-  const fn = new Function('module', 'exports', hubFiles['hub.js']);
-  fn(mod, mod.exports);
-  const { detectBrowserEnv } = mod.exports;
+  const tmpHubDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-hub-')));
+  const hubFile = path.join(tmpHubDir, 'hub.cjs');
+  let detectBrowserEnv;
+  try {
+    fs.writeFileSync(hubFile, hubFiles['hub.js'], { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    ({ detectBrowserEnv } = require(hubFile));
+  } finally {
+    delete require.cache[hubFile];
+    fs.rmSync(tmpHubDir, { recursive: true, force: true });
+  }
   assert.equal(
     detectBrowserEnv('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15').isSafari,
     true

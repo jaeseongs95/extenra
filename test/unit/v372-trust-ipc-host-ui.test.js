@@ -42,6 +42,15 @@ function makeTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+async function waitForCondition(predicate, label = 'condition', timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.fail(`Timed out after ${timeoutMs}ms waiting for ${label}`);
+}
+
 function rmSafe(targetPath) {
   try {
     fs.rmSync(targetPath, { recursive: true, force: true });
@@ -1180,7 +1189,7 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
     };
     app.emit('web-contents-created', {}, wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 40));
+    await waitForCondition(() => Boolean(capturedNonce), 'claimNonce on dom-ready');
     assert.ok(capturedNonce, 'Renderer injector must issue a claimNonce on dom-ready');
 
     const ev = { sender: wc, senderFrame: wc.mainFrame, returnValue: null };
@@ -1564,7 +1573,7 @@ test('TC-V372-INIT-02: init-main.js clipboard/openExternal unavailable & throw p
     };
     app.emit('web-contents-created', {}, wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 30));
+    await waitForCondition(() => Boolean(capturedNonce), 'claimNonce (ctrl1)');
     const ev = { sender: wc, senderFrame: wc.mainFrame, returnValue: null };
     ipcOn.get(IPC_CHANNELS.CLAIM_NONCE)(ev, capturedNonce);
     const docGenId = ev.returnValue.docGenId;
@@ -1606,7 +1615,7 @@ test('TC-V372-INIT-02: init-main.js clipboard/openExternal unavailable & throw p
     capturedNonce = null;
     app2.emit('web-contents-created', {}, wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 30));
+    await waitForCondition(() => Boolean(capturedNonce), 'claimNonce (ctrl2)');
     const ev2 = { sender: wc, senderFrame: wc.mainFrame, returnValue: null };
     ipcOn2.get(IPC_CHANNELS.CLAIM_NONCE)(ev2, capturedNonce);
     const docGenId2 = ev2.returnValue.docGenId;

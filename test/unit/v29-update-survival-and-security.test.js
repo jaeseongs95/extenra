@@ -865,7 +865,7 @@ test('TC-V29-06: Remote Web drawer click handlers ignore synthetic untrusted cli
       removeEventListener(t, fn) { if (listeners.has(t)) listeners.get(t).delete(fn); },
       dispatchEvent(ev) { const s = listeners.get(ev.type); if (s) for (const fn of s) fn(ev); return true; },
       focus() {},
-      attachShadow() { const sr = makeNode('#shadow-root'); sr.host = this; this.shadowRoot = sr; return sr; },
+      attachShadow(init) { const mode = init && init.mode === 'closed' ? 'closed' : 'open'; const sr = makeNode('#shadow-root'); sr.mode = mode; sr.host = this; this.shadowRoot = mode === 'open' ? sr : null; return sr; },
       querySelectorAll(sel) {
         const out = [];
         const walk = (n) => {

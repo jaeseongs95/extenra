@@ -82,10 +82,12 @@ function createSimpleDom() {
           this.parentNode.removeChild(this);
         }
       },
-      attachShadow() {
+      attachShadow(init) {
+        const mode = init && init.mode === 'closed' ? 'closed' : 'open';
         const sr = makeNode('#shadow-root');
+        sr.mode = mode;
         sr.host = this;
-        this.shadowRoot = sr;
+        this.shadowRoot = mode === 'open' ? sr : null;
         return sr;
       },
       showModal() {
@@ -264,18 +266,25 @@ test('TC-BR-02: direct kernel.js, remote-bootstrap WebCrypto/ping failure paths,
       addEventListener() {},
       removeEventListener() {},
     };
-    await assert.rejects(
-      () =>
-        bootRemoteWebHost({
-          doc: bareDom.doc,
-          win: bareWin,
-          profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
-          kernel: createKernelNoGlobalCrypto(bareDom.doc, bareWin),
-          allowedOrigins: ['https://antigravity.google.com'],
-          packedAddons: [],
-        }),
-      /ERR_WEBCRYPTO_UNAVAILABLE/
-    );
+    const bootPath = require.resolve('../../src/adapters/remote-web/remote-bootstrap');
+    delete require.cache[bootPath];
+    const { bootRemoteWebHost: bootRemoteNoGlobalCrypto } = require(bootPath);
+    try {
+      await assert.rejects(
+        () =>
+          bootRemoteNoGlobalCrypto({
+            doc: bareDom.doc,
+            win: bareWin,
+            profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+            kernel: createKernelNoGlobalCrypto(bareDom.doc, bareWin),
+            allowedOrigins: ['https://antigravity.google.com'],
+            packedAddons: [],
+          }),
+        /ERR_WEBCRYPTO_UNAVAILABLE/
+      );
+    } finally {
+      delete require.cache[bootPath];
+    }
   } finally {
     Object.defineProperty(globalThis, 'crypto', { value: origCrypto, configurable: true, writable: true });
     delete require.cache[kernelPath];
@@ -351,14 +360,17 @@ test('TC-BR-02: direct kernel.js, remote-bootstrap WebCrypto/ping failure paths,
   });
   assert.equal(boot.ok, true);
   // Open drawer via pill button, switch to Host Bridge tab, click Test Connection (rejecting + resolving ping)
-  const pillBtn = rDom.doc.querySelector('[aria-controls="rah-drawer-panel"]');
+  const drawerSr = boot.controller.drawerUi.shadowRoot;
+  assert.ok(drawerSr, 'Closed drawer ShadowRoot handle must be available on controller');
+  assert.equal(boot.controller.drawerUi.hostEl.shadowRoot, null, 'Closed drawer hostEl must not expose shadowRoot');
+  const pillBtn = drawerSr.querySelector('[aria-controls="rah-drawer-panel"]');
   assert.ok(pillBtn, 'Drawer pill button must be mounted');
   pillBtn.dispatch('click', { isTrusted: true });
-  const tabs = rDom.doc.querySelectorAll('[role="tab"]');
+  const tabs = drawerSr.querySelectorAll('[role="tab"]');
   const bridgeTab = tabs.find((t) => t.textContent === 'Host Bridge');
   assert.ok(bridgeTab, 'Host Bridge tab must exist');
   bridgeTab.dispatch('click', { isTrusted: true });
-  const testBtn = rDom.doc.querySelector('[data-rah-bridge-test="1"]');
+  const testBtn = drawerSr.querySelector('[data-rah-bridge-test="1"]');
   assert.ok(testBtn, 'Test Connection button must be rendered when bridge is configured');
   testBtn.dispatch('click', { isTrusted: true });
   await new Promise((r) => setTimeout(r, 40));
@@ -367,8 +379,8 @@ test('TC-BR-02: direct kernel.js, remote-bootstrap WebCrypto/ping failure paths,
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(pingCount, 2);
   // Language switcher buttons
-  const koBtn = rDom.doc.querySelector('[data-rah-lang="ko"]');
-  const enBtn = rDom.doc.querySelector('[data-rah-lang="en"]');
+  const koBtn = drawerSr.querySelector('[data-rah-lang="ko"]');
+  const enBtn = drawerSr.querySelector('[data-rah-lang="en"]');
   if (koBtn) koBtn.dispatch('click', { isTrusted: true });
   if (enBtn) enBtn.dispatch('click', { isTrusted: true });
   boot.controller.dispose();

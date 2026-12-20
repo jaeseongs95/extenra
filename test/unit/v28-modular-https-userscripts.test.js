@@ -119,10 +119,12 @@ function makeMockDom(urlStr) {
         this.dispatchEvent({ type: 'click', target: this, preventDefault() {}, stopPropagation() {} });
       },
       focus() {},
-      attachShadow() {
+      attachShadow(init) {
+        const mode = init && init.mode === 'closed' ? 'closed' : 'open';
         const sr = makeNode('#shadow-root');
+        sr.mode = mode;
         sr.host = this;
-        this.shadowRoot = sr;
+        this.shadowRoot = mode === 'open' ? sr : null;
         return sr;
       },
       matches(sel) {

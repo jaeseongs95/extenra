@@ -860,7 +860,7 @@ app.whenReady().then(async () => {
 );
 
 test(
-  'TC-U8 (Real Chromium — v2.8.0): two independent @require modular addon Userscripts in separate Isolated Worlds (997 & 998) coexist cleanly in one unified mobile drawer under live 3-policy CSP',
+  'TC-U8 (Real Chromium): two independent @require modular addon Userscripts in separate Isolated Worlds (997 & 998) stay strictly isolated in separate closed Shadow DOM drawers under live 3-policy CSP',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
   () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v28-u8-e2e-'));
@@ -1030,31 +1030,104 @@ app.whenReady().then(async () => {
       \`function() {
         const pill = this.querySelector('.rah-pill');
         const badgeBefore = this.querySelector('[data-rah-count-badge]').textContent;
+        const alphaHasSelf = Boolean(this.querySelector('[data-host-action-plugin="alpha-mod"][data-host-action-id="act"]'));
+        const alphaHasBetaLeak = Boolean(this.querySelector('[data-host-action-plugin="beta-mod"]'));
         pill.click();
         const blockedSyntheticOpen = this.querySelector('#rah-drawer-panel').hasAttribute('hidden');
-        return { ok: true, badgeBefore, blockedSyntheticOpen };
+        return { ok: true, badgeBefore, alphaHasSelf, alphaHasBetaLeak, blockedSyntheticOpen };
       }\`
     );
 
-    let outcome = { ...(preClick || { ok: false }), drawerShadowClosed };
-    if (outcome.ok) {
-      await clickShadowTrusted(win, 997, '.rah-pill', 0);
-      await clickShadowTrusted(win, 997, '[data-host-action-plugin="alpha-mod"][data-host-action-id="act"]', 0);
-      await clickShadowTrusted(win, 997, '[data-host-action-plugin="beta-mod"][data-host-action-id="act"]', 0);
-      await clickShadowTrusted(win, 997, '.rah-tab', 1);
-      await clickShadowTrusted(win, 997, '[data-settings-tab-plugin="alpha-mod"][data-settings-tab-id="prefs"]', 0);
-      const closedAfterA = await evalInClosedDrawerShadow(
-        win,
+    await ensureCdp(win);
+    const findAllClosedDrawerRoots = (node, acc = []) => {
+      if (!node) return acc;
+      const attrs = Array.isArray(node.attributes) ? node.attributes : [];
+      let isHost = false;
+      for (let i = 0; i < attrs.length; i += 2) {
+        if (attrs[i] === 'data-addon-host-no-translate' && attrs[i + 1] === 'true') {
+          isHost = true;
+          break;
+        }
+      }
+      if (isHost && Array.isArray(node.shadowRoots) && node.shadowRoots.length > 0) {
+        for (const sr of node.shadowRoots) {
+          if (sr.shadowRootType === 'closed') acc.push({ hostNode: node, srNode: sr });
+        }
+      }
+      for (const ch of node.children || []) findAllClosedDrawerRoots(ch, acc);
+      for (const sr of node.shadowRoots || []) findAllClosedDrawerRoots(sr, acc);
+      return acc;
+    };
+    const evalInShadowNode = async (srNode, fnSource, argValues = []) => {
+      const { object } = await win.webContents.debugger.sendCommand('DOM.resolveNode', { backendNodeId: srNode.backendNodeId });
+      const { result, exceptionDetails } = await win.webContents.debugger.sendCommand('Runtime.callFunctionOn', {
+        objectId: object.objectId,
+        functionDeclaration: fnSource,
+        arguments: argValues.map((v) => ({ value: v })),
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      if (exceptionDetails) {
+        throw new Error('evalInShadowNode failed: ' + JSON.stringify(exceptionDetails));
+      }
+      return result ? result.value : null;
+    };
+    const clickShadowNodeTrusted = async (srNode, selector, index = 0) => {
+      let rect = null;
+      const deadline = Date.now() + 1500;
+      while (Date.now() < deadline) {
+        rect = await evalInShadowNode(
+          srNode,
+          \`function(sel, idx) {
+            const els = Array.from(this.querySelectorAll(sel));
+            const el = els[idx];
+            if (!el) return null;
+            if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', inline: 'center' });
+            const r = el.getBoundingClientRect();
+            return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), width: r.width, height: r.height };
+          }\`,
+          [selector, Number(index)]
+        );
+        if (rect && rect.width > 0 && rect.height > 0) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      if (!rect || rect.width <= 0 || rect.height <= 0) {
+        throw new Error('clickShadowNodeTrusted target not visible: ' + selector + '[' + index + '] -> ' + JSON.stringify(rect));
+      }
+      win.webContents.sendInputEvent({ type: 'mouseMove', x: rect.x, y: rect.y });
+      win.webContents.sendInputEvent({ type: 'mouseDown', x: rect.x, y: rect.y, button: 'left', clickCount: 1 });
+      win.webContents.sendInputEvent({ type: 'mouseUp', x: rect.x, y: rect.y, button: 'left', clickCount: 1 });
+      await new Promise((r) => setTimeout(r, 60));
+    };
+
+    const { root: cdpRoot } = await win.webContents.debugger.sendCommand('DOM.getDocument', { depth: -1, pierce: true });
+    const allClosedRoots = findAllClosedDrawerRoots(cdpRoot);
+    const drawerRoots = [];
+    for (const entry of allClosedRoots) {
+      const isDrawer = await evalInShadowNode(entry.srNode, 'function() { return Boolean(this.querySelector("#rah-drawer-panel")); }');
+      if (isDrawer) drawerRoots.push(entry.srNode);
+    }
+    const totalClosedDrawerRoots = drawerRoots.length;
+    const secondarySr = drawerRoots[drawerRoots.length - 1];
+
+    let outcome = { ...(preClick || { ok: false }), drawerShadowClosed, totalClosedDrawerRoots };
+    if (outcome.ok && totalClosedDrawerRoots === 2 && secondarySr) {
+      const betaInfo = await evalInShadowNode(
+        secondarySr,
         \`function() {
-          return this.querySelector('#rah-drawer-panel').hasAttribute('hidden');
+          return {
+            betaBadge: this.querySelector('[data-rah-count-badge]').textContent,
+            betaHasSelf: Boolean(this.querySelector('[data-host-action-plugin="beta-mod"][data-host-action-id="act"]')),
+            betaHasAlphaLeak: Boolean(this.querySelector('[data-host-action-plugin="alpha-mod"]')),
+          };
         }\`
       );
-
-      await clickShadowTrusted(win, 997, '.rah-pill', 0);
-      await clickShadowTrusted(win, 997, '.rah-tab', 1);
-      await clickShadowTrusted(win, 997, '[data-settings-tab-plugin="beta-mod"][data-settings-tab-id="prefs"]', 0);
-      const closedAfterB = await evalInClosedDrawerShadow(
-        win,
+      await clickShadowNodeTrusted(secondarySr, '.rah-pill', 0);
+      await clickShadowNodeTrusted(secondarySr, '[data-host-action-plugin="beta-mod"][data-host-action-id="act"]', 0);
+      await clickShadowNodeTrusted(secondarySr, '.rah-tab', 1);
+      await clickShadowNodeTrusted(secondarySr, '[data-settings-tab-plugin="beta-mod"][data-settings-tab-id="prefs"]', 0);
+      const closedAfterB = await evalInShadowNode(
+        secondarySr,
         \`function() {
           return this.querySelector('#rah-drawer-panel').hasAttribute('hidden');
         }\`
@@ -1074,7 +1147,7 @@ app.whenReady().then(async () => {
           }))()\`,
         },
       ]);
-      outcome = { ...outcome, closedAfterA, closedAfterB, ...postClick };
+      outcome = { ...outcome, ...betaInfo, closedAfterB, ...postClick };
     }
 
     process.stdout.write(JSON.stringify({ outcome, pageWorldSeesGlobals, consoleErrors }) + '\\n');
@@ -1108,16 +1181,21 @@ app.whenReady().then(async () => {
       assert.equal(result.outcome.ok, true);
       assert.equal(result.outcome.blockedSyntheticOpen, true, 'Synthetic pill.click() must be blocked by isTrusted guard');
       assert.equal(result.outcome.drawerCount, 1);
+      assert.equal(result.outcome.totalClosedDrawerRoots, 2, 'Separate isolated worlds must mount independent closed Shadow DOM drawers');
       assert.equal(result.outcome.dockCount, 1);
-      assert.equal(result.outcome.mountedAttr, 'alpha-mod,beta-mod');
-      assert.equal(result.outcome.badgeBefore, '2/2');
+      assert.equal(result.outcome.mountedAttr, 'beta-mod', 'Isolated World 998 must not merge unauthenticated peer state from World 997');
+      assert.equal(result.outcome.badgeBefore, '1/1');
+      assert.equal(result.outcome.alphaHasSelf, true);
+      assert.equal(result.outcome.alphaHasBetaLeak, false);
+      assert.equal(result.outcome.betaBadge, '1/1');
+      assert.equal(result.outcome.betaHasSelf, true);
+      assert.equal(result.outcome.betaHasAlphaLeak, false);
       assert.equal(result.outcome.alphaMounted, 'yes');
       assert.equal(result.outcome.betaMounted, 'yes');
-      assert.equal(result.outcome.alphaAct, '1');
+      assert.equal(result.outcome.alphaAct, null);
       assert.equal(result.outcome.betaAct, '1');
-      assert.equal(result.outcome.alphaModal, 'true');
+      assert.equal(result.outcome.alphaModal, null);
       assert.equal(result.outcome.betaModal, 'true');
-      assert.equal(result.outcome.closedAfterA, true);
       assert.equal(result.outcome.closedAfterB, true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
