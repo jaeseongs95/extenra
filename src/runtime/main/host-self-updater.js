@@ -36,22 +36,18 @@ const {
 } = require('./trusted-asset-verifier');
 const {
   isUnsafePlatformPath,
-  hasUnsafeAncestorDirectory,
   hasUnsafeAncestorDirectoryAsync,
   lstatSafeNoFollowAsync,
   statNlinkExceedsOne,
   readFileBoundedNoFollowSync,
   readFileBoundedNoFollowAsync,
   writeAtomicUtf8FileSafeAsync,
-  unlinkTempNoFollowSafe,
   unlinkTempNoFollowSafeAsync,
 } = require('./fs-safety');
 const {
   createGitHubFetchers,
-  extractTarGzSafe,
   extractTarGzSafeAsync,
   lstatSafeNoFollow,
-  writeAtomicUtf8File,
   removePathWithRetries,
   renamePathWithRetries,
 } = require('./github-addon-installer');
@@ -461,18 +457,56 @@ async function copyTreeNoSymlinkAsync(srcDir, dstDir, fsPromises = fs.promises) 
 }
 
 function replaceJsKeyValue(line, keyName, nextValue) {
-  for (const keyToken of [`${keyName}:`, `"${keyName}":`, `'${keyName}':`]) {
-    const idx = line.indexOf(keyToken);
-    if (idx === -1) continue;
-    const afterColon = idx + keyToken.length;
-    const quote = line[afterColon];
-    if (quote !== '"' && quote !== "'") continue;
-    const end = line.indexOf(quote, afterColon + 1);
-    if (end !== -1) {
-      return `${line.slice(0, afterColon + 1)}${nextValue}${line.slice(end)}`;
+  const trimmedStart = line.trimStart();
+  if (trimmedStart.startsWith('//')) return { line, replaced: false };
+  const keyTokens = [`"${keyName}"`, `'${keyName}'`, keyName];
+  let i = 0;
+  const len = line.length;
+  while (i < len) {
+    const prev = i > 0 ? line[i - 1] : '';
+    const atBoundary = i === 0 || prev === '{' || prev === ',' || prev === ' ' || prev === '\t';
+    if (atBoundary) {
+      for (const tok of keyTokens) {
+        if (!line.startsWith(tok, i)) continue;
+        let cursor = i + tok.length;
+        while (cursor < len && (line[cursor] === ' ' || line[cursor] === '\t')) cursor += 1;
+        if (line[cursor] !== ':') continue;
+        cursor += 1;
+        while (cursor < len && (line[cursor] === ' ' || line[cursor] === '\t')) cursor += 1;
+        const quote = line[cursor];
+        if (quote !== '"' && quote !== "'") continue;
+        let end = cursor + 1;
+        while (end < len) {
+          if (line[end] === '\\') {
+            end += 2;
+            continue;
+          }
+          if (line[end] === quote) break;
+          end += 1;
+        }
+        if (end < len && line[end] === quote) {
+          return {
+            line: `${line.slice(0, cursor + 1)}${nextValue}${line.slice(end)}`,
+            replaced: true,
+          };
+        }
+      }
     }
+    if (line[i] === '"' || line[i] === "'") {
+      const q = line[i];
+      i += 1;
+      while (i < len) {
+        if (line[i] === '\\') i += 2;
+        else if (line[i] === q) {
+          i += 1;
+          break;
+        } else i += 1;
+      }
+      continue;
+    }
+    i += 1;
   }
-  return line;
+  return { line, replaced: false };
 }
 
 function replaceRuntimeDirSegment(line, nextBuildSha8) {
@@ -521,13 +555,25 @@ function patchLoaderShimVersionAndRuntime(shimSource, { nextVersion, nextBuildSh
   const lines = shimSource.split(/\r?\n/);
   let runtimeDirLineFound = false;
   let runtimeDirUpdated = false;
+  let hostVersionUpdated = false;
+  let buildSha8Updated = false;
   for (let i = 0; i < lines.length; i += 1) {
     let line = lines[i];
     if (line.startsWith('// Auto-generated thin v') && line.endsWith('entry shim.')) {
       line = `// Auto-generated thin v${nextVersion} entry shim.`;
+      lines[i] = line;
+      continue;
     }
-    line = replaceJsKeyValue(line, 'hostVersion', nextVersion);
-    line = replaceJsKeyValue(line, 'buildSha8', nextBuildSha8);
+    if (line.trimStart().startsWith('//')) {
+      lines[i] = line;
+      continue;
+    }
+    const hvRep = replaceJsKeyValue(line, 'hostVersion', nextVersion);
+    line = hvRep.line;
+    if (hvRep.replaced) hostVersionUpdated = true;
+    const shaRep = replaceJsKeyValue(line, 'buildSha8', nextBuildSha8);
+    line = shaRep.line;
+    if (shaRep.replaced) buildSha8Updated = true;
     if (line.includes('const RUNTIME_DIR')) {
       runtimeDirLineFound = true;
       const rep = replaceRuntimeDirSegment(line, nextBuildSha8);
@@ -543,10 +589,10 @@ function patchLoaderShimVersionAndRuntime(shimSource, { nextVersion, nextBuildSh
 
   const updated = lines.join('\n');
   if (
+    !hostVersionUpdated ||
+    !buildSha8Updated ||
     !runtimeDirLineFound ||
     !runtimeDirUpdated ||
-    !updated.includes(nextVersion) ||
-    !updated.includes(nextBuildSha8) ||
     !updated.includes('module.exports=')
   ) {
     return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
@@ -750,25 +796,58 @@ async function ensureSafeRuntimeBaseDirectoryAsync(effectiveRuntimeBase, fsPromi
   return true;
 }
 
-async function rollbackStagedRuntimeSwap(txState, fsPromises) {
+function formatRollbackErrorCode(err, fallbackCode) {
+  const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : '';
+  return code || toClosedUpdateReason(err, fallbackCode);
+}
+
+/**
+ * Rolls back a staged runtime directory swap and records structured diagnostics for any failure.
+ *
+ * @param {Record<string, unknown>} txState
+ * @param {Record<string, Function>} fsPromises
+ * @param {(level: string, code: string, detail?: string) => void} [recordDiag]
+ * @returns {Promise<{ ok: boolean, failures: Array<{ step: string, code: string }> }>}
+ */
+async function rollbackStagedRuntimeSwap(txState, fsPromises, recordDiag = () => {}) {
+  const failures = [];
   if (txState.replacedExistingRuntime && txState.runtimeBackupDir && txState.targetRuntimeDir) {
     try {
       await removePathWithRetries(txState.targetRuntimeDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
-    } catch (_rmErr) {}
+    } catch (rmErr) {
+      if (!rmErr || rmErr.code !== 'ENOENT') {
+        const code = formatRollbackErrorCode(rmErr, 'ERR_ROLLBACK_REMOVE_TARGET_FAILED');
+        failures.push({ step: 'remove_target', code });
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_SELF_UPDATE_ROLLBACK_ERR', `remove_target:${code}`);
+      }
+    }
     try {
       await renamePathWithRetries(txState.runtimeBackupDir, txState.targetRuntimeDir, { fsPromises });
       txState.runtimeBackupDir = null;
-    } catch (_rbErr) {}
-    return;
+    } catch (rbErr) {
+      const code = formatRollbackErrorCode(rbErr, 'ERR_ROLLBACK_RESTORE_BACKUP_FAILED');
+      failures.push({ step: 'restore_backup', code });
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'HOST_SELF_UPDATE_ROLLBACK_ERR', `restore_backup:${code}`);
+    }
+    txState.rollbackFailures = failures;
+    return { ok: failures.length === 0, failures };
   }
   if (txState.createdNewRuntime && txState.targetRuntimeDir) {
     try {
       await removePathWithRetries(txState.targetRuntimeDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
-    } catch (_rmErr) {}
+    } catch (rmErr) {
+      if (!rmErr || rmErr.code !== 'ENOENT') {
+        const code = formatRollbackErrorCode(rmErr, 'ERR_ROLLBACK_REMOVE_NEW_FAILED');
+        failures.push({ step: 'remove_new_runtime', code });
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_SELF_UPDATE_ROLLBACK_ERR', `remove_new_runtime:${code}`);
+      }
+    }
   }
+  txState.rollbackFailures = failures;
+  return { ok: failures.length === 0, failures };
 }
 
-async function stageAndInstallHostRuntimeDir(extractedRuntimeDir, effectiveRuntimeBase, treeCheck, txState, fsPromises) {
+async function stageAndInstallHostRuntimeDir(extractedRuntimeDir, effectiveRuntimeBase, treeCheck, txState, fsPromises, recordDiag = () => {}) {
   txState.targetRuntimeDir = path.join(effectiveRuntimeBase, treeCheck.buildSha8);
   const existingRuntimeStat = await lstatSafeNoFollowAsync(txState.targetRuntimeDir, fsPromises);
   if (existingRuntimeStat && existingRuntimeStat.isSymbolicLink()) {
@@ -805,21 +884,25 @@ async function stageAndInstallHostRuntimeDir(extractedRuntimeDir, effectiveRunti
     try {
       await renamePathWithRetries(txState.runtimeBackupDir, txState.targetRuntimeDir, { fsPromises });
       txState.runtimeBackupDir = null;
-    } catch (_rbErr) {}
+    } catch (rbErr) {
+      const code = formatRollbackErrorCode(rbErr, 'ERR_ROLLBACK_RESTORE_BACKUP_FAILED');
+      txState.rollbackFailures = [...(Array.isArray(txState.rollbackFailures) ? txState.rollbackFailures : []), { step: 'restore_backup_after_swap', code }];
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'HOST_SELF_UPDATE_ROLLBACK_ERR', `restore_backup_after_swap:${code}`);
+    }
     throw swapErr;
   }
 }
 
-async function patchAndSwapLoaderShim(effectiveLoaderPath, targetVersion, buildSha8, txState, fsPromises) {
+async function patchAndSwapLoaderShim(effectiveLoaderPath, targetVersion, buildSha8, txState, fsPromises, recordDiag = () => {}) {
   const loaderRead = await readFileBoundedNoFollowAsync(effectiveLoaderPath, {
     maxBytes: 512 * 1024,
     encoding: 'utf8',
     fsPromises,
   });
   if (!loaderRead.ok || typeof loaderRead.text !== 'string') {
-    await rollbackStagedRuntimeSwap(txState, fsPromises);
+    const rbRes = await rollbackStagedRuntimeSwap(txState, fsPromises, recordDiag);
     const reason = loaderRead.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ? 'ERR_SYMLINK_NOT_ALLOWED' : 'ERR_LOADER_SCRIPT_UNREADABLE';
-    return { ok: false, reason };
+    return { ok: false, reason, ...(rbRes.ok ? {} : { rollbackFailed: true, rollbackFailures: rbRes.failures }) };
   }
   txState.prevLoaderContent = loaderRead.text;
   const patchRes = patchLoaderShimVersionAndRuntime(txState.prevLoaderContent, {
@@ -827,8 +910,8 @@ async function patchAndSwapLoaderShim(effectiveLoaderPath, targetVersion, buildS
     nextBuildSha8: buildSha8,
   });
   if (!patchRes.ok) {
-    await rollbackStagedRuntimeSwap(txState, fsPromises);
-    return { ok: false, reason: patchRes.reason };
+    const rbRes = await rollbackStagedRuntimeSwap(txState, fsPromises, recordDiag);
+    return { ok: false, reason: patchRes.reason, ...(rbRes.ok ? {} : { rollbackFailed: true, rollbackFailures: rbRes.failures }) };
   }
   const backupLoaderPath = path.join(path.dirname(effectiveLoaderPath), 'addon-host-loader.prev.js');
   await writeAtomicUtf8FileSafeAsync(backupLoaderPath, txState.prevLoaderContent, {
@@ -846,18 +929,48 @@ async function patchAndSwapLoaderShim(effectiveLoaderPath, targetVersion, buildS
   txState.loaderSwapped = true;
   txState.committed = true;
   if (txState.runtimeBackupDir) {
-    try { await removePathWithRetries(txState.runtimeBackupDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 }); } catch (_bakRmErr) {}
+    try {
+      await removePathWithRetries(txState.runtimeBackupDir, { fsPromises, maxRetries: 6, retryDelayMs: 50 });
+    } catch (bakRmErr) {
+      if (!bakRmErr || bakRmErr.code !== 'ENOENT') {
+        recordDiag(
+          DIAGNOSTIC_LOG_LEVELS.WARN,
+          'HOST_SELF_UPDATE_BACKUP_CLEANUP_ERR',
+          formatRollbackErrorCode(bakRmErr, 'ERR_BACKUP_CLEANUP_FAILED')
+        );
+      }
+    }
     txState.runtimeBackupDir = null;
   }
   return { ok: true, backupLoaderPath };
 }
 
-async function cleanupSelfUpdateTemps(stageTmp, tmpRoot, fsPromises) {
+async function cleanupSelfUpdateTemps(stageTmp, tmpRoot, fsPromises, recordDiag = () => {}) {
   const opts = { fsPromises, maxRetries: 6, retryDelayMs: 50, bottomUpDelaysMs: [25, 50, 100] };
   if (stageTmp) {
-    try { await removePathWithRetries(stageTmp, opts); } catch (_stageCleanupErr) {}
+    try {
+      await removePathWithRetries(stageTmp, opts);
+    } catch (stageCleanupErr) {
+      if (!stageCleanupErr || stageCleanupErr.code !== 'ENOENT') {
+        recordDiag(
+          DIAGNOSTIC_LOG_LEVELS.WARN,
+          'HOST_SELF_UPDATE_TEMP_CLEANUP_ERR',
+          `stage:${formatRollbackErrorCode(stageCleanupErr, 'ERR_STAGE_CLEANUP_FAILED')}`
+        );
+      }
+    }
   }
-  try { await removePathWithRetries(tmpRoot, opts); } catch (_cleanupErr) {}
+  try {
+    await removePathWithRetries(tmpRoot, opts);
+  } catch (cleanupErr) {
+    if (!cleanupErr || cleanupErr.code !== 'ENOENT') {
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'HOST_SELF_UPDATE_TEMP_CLEANUP_ERR',
+        `tmpRoot:${formatRollbackErrorCode(cleanupErr, 'ERR_TEMP_CLEANUP_FAILED')}`
+      );
+    }
+  }
 }
 
 async function executeSelfUpdateSwap({ relInfo, effectiveLoaderPath, effectiveRuntimeBase, tmpRoot, txState, fsPromises, currentHostVersion, recordDiag }) {
@@ -876,7 +989,8 @@ async function executeSelfUpdateSwap({ relInfo, effectiveLoaderPath, effectiveRu
     effectiveRuntimeBase,
     extracted.treeCheck,
     txState,
-    fsPromises
+    fsPromises,
+    recordDiag
   );
   if (!swapRes.ok) return swapRes;
   const loaderRes = await patchAndSwapLoaderShim(
@@ -884,7 +998,8 @@ async function executeSelfUpdateSwap({ relInfo, effectiveLoaderPath, effectiveRu
     relInfo.targetVersion,
     extracted.treeCheck.buildSha8,
     txState,
-    fsPromises
+    fsPromises,
+    recordDiag
   );
   if (!loaderRes.ok) return loaderRes;
 
@@ -994,6 +1109,7 @@ async function applyHostUpdate({
       recordDiag,
     });
   } catch (err) {
+    let rollbackFailures = Array.isArray(txState.rollbackFailures) ? txState.rollbackFailures.slice() : [];
     if (!txState.committed) {
       if (txState.loaderSwapped && txState.prevLoaderContent !== null) {
         try {
@@ -1003,16 +1119,26 @@ async function applyHostUpdate({
             errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
             throwOnError: true,
           });
-        } catch (_rbErr) {
-          // Best-effort loader rollback after failed swap.
+        } catch (rbErr) {
+          const code = formatRollbackErrorCode(rbErr, 'ERR_ROLLBACK_LOADER_RESTORE_FAILED');
+          rollbackFailures.push({ step: 'restore_loader', code });
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'HOST_SELF_UPDATE_ROLLBACK_ERR', `restore_loader:${code}`);
         }
       }
-      await rollbackStagedRuntimeSwap(txState, fsPromises);
+      const rbRes = await rollbackStagedRuntimeSwap(txState, fsPromises, recordDiag);
+      if (!rbRes.ok) {
+        rollbackFailures = rollbackFailures.concat(rbRes.failures);
+      }
     }
     const reason = toClosedUpdateReason(err, 'ERR_HOST_SELF_UPDATE_FAILED');
-    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
+    return {
+      ok: false,
+      reason,
+      diagnostic: normalizeHostDiagnostic({ code: reason }),
+      ...(rollbackFailures.length > 0 ? { rollbackFailed: true, rollbackFailures } : {}),
+    };
   } finally {
-    await cleanupSelfUpdateTemps(txState.stageTmp, tmpRoot, fsPromises);
+    await cleanupSelfUpdateTemps(txState.stageTmp, tmpRoot, fsPromises, recordDiag);
   }
 }
 
@@ -1022,5 +1148,6 @@ module.exports = {
   checkHostUpdate,
   verifyDistRuntimeTreeIntegrity,
   patchLoaderShimVersionAndRuntime,
+  rollbackStagedRuntimeSwap,
   applyHostUpdate,
 };

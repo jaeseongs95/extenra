@@ -332,7 +332,9 @@ function parseAsarArchiveFromReadResult(readRes) {
     try {
       const pkg = parseSafeJson(pkgBuf.toString('utf8'));
       if (pkg && typeof pkg.version === 'string') appVersion = sanitizeVersionForFilename(pkg.version);
-    } catch (_err) {}
+    } catch (_err) {
+      appVersion = 'unknown';
+    }
   }
 
   return { buf, u0, u4, u8, header, dataStart, fileMap, integrityMap, appVersion };
@@ -630,8 +632,11 @@ function verifyOrigBackupStrict(backupPath, metaPath, expectedVersion, profile) 
       return { ok: false, status: ASAR_STATUSES.ERR_ORIG_META_CORRUPTED };
     }
     const meta = parseSafeJson(metaRead.text);
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+      return { ok: false, status: ASAR_STATUSES.ERR_ORIG_META_CORRUPTED };
+    }
     const expectedBytes = typeof meta.bytes === 'number' ? meta.bytes : meta.size;
-    if (!meta || meta.sha256 !== actualHash || expectedBytes !== archive.buf.length) {
+    if (meta.sha256 !== actualHash || expectedBytes !== archive.buf.length) {
       return { ok: false, status: ASAR_STATUSES.ERR_ORIG_META_MISMATCH };
     }
     parsedMeta = meta;
@@ -694,6 +699,7 @@ function findCandidateBackup(paths, safeVer, currentSha256, { preferPatchedMatch
   if (candidates.length === 0) return null;
 
   // Prefer candidate whose metadata matches currentSha256 (either as patchedSha256 or orig sha256)
+  let skippedInvalidMeta = 0;
   for (const c of candidates) {
     if (!isRegularFileNoFollow(c.metaPath)) continue;
     try {
@@ -702,8 +708,11 @@ function findCandidateBackup(paths, safeVer, currentSha256, { preferPatchedMatch
       const m = parseSafeJson(metaRead.text);
       if (preferPatchedMatch && m.patchedSha256 && m.patchedSha256 === currentSha256) return c;
       if (!preferPatchedMatch && m.sha256 && m.sha256 === currentSha256) return c;
-    } catch (_e) {}
+    } catch (_e) {
+      skippedInvalidMeta += 1;
+    }
   }
+  void skippedInvalidMeta;
 
   return candidates[0];
 }

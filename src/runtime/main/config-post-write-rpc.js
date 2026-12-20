@@ -49,9 +49,20 @@ function normalizeRpcProtocol(raw) {
   return '';
 }
 
+/**
+ * Normalizes a loopback hostname, stripping brackets only for the IPv6 `::1` literal.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
 function normalizeLoopbackHost(raw) {
   if (typeof raw !== 'string') return '';
-  return raw.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const lower = raw.trim().toLowerCase();
+  if (lower.startsWith('[') && lower.endsWith(']')) {
+    const inner = lower.slice(1, -1);
+    return inner === '::1' ? '::1' : '';
+  }
+  return lower;
 }
 
 /**
@@ -447,6 +458,7 @@ module.exports = {
   MIN_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
   MAX_RESPONSE_BYTES,
+  normalizeLoopbackHost,
   parseLoopbackBaseUrl,
   validatePostWriteRpcSpec,
   resolveCachedHostModule,

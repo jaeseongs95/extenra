@@ -66,7 +66,10 @@ function sleepSyncMs(delayMs) {
   if (ms <= 0 || !SYNC_SLEEP_BUFFER || typeof Atomics === 'undefined' || typeof Atomics.wait !== 'function') return;
   try {
     Atomics.wait(SYNC_SLEEP_BUFFER, 0, 0, ms);
-  } catch (_err) {}
+  } catch (err) {
+    // Proceed without synchronous delay when Atomics.wait is unsupported in the active thread.
+    void err;
+  }
 }
 
 function makeParseResult(ok, status, { data = null, rawText = null, sha256 = null, reason = null } = {}) {
@@ -281,7 +284,10 @@ function buildReservedSet(reservedFilePaths, fsImpl = fs) {
       if (lstatSafeNoFollow(resolved, fsImpl)) {
         out.add(normalizePathKey(fsImpl.realpathSync(resolved)));
       }
-    } catch (_err) {}
+    } catch (err) {
+      // ignore unreadable/missing reserved candidate
+      void err;
+    }
   }
   return out;
 }
@@ -455,7 +461,12 @@ function readRegularFileBounded(filePath, maxBytes, fsImpl = fs) {
     if (fd !== null) {
       try {
         fsImpl.closeSync(fd);
-      } catch (_closeErr) {}
+      } catch (closeErr) {
+        if (closeErr && closeErr.code !== 'EBADF') {
+          // Best-effort fd cleanup after read completes without overriding the primary result.
+          void closeErr;
+        }
+      }
     }
   }
 }
@@ -984,7 +995,12 @@ function releaseOwnedAdvisoryLock(lockPath, token, ownIdentity, fsImpl) {
   if (verifiedOwned) {
     try {
       fsImpl.unlinkSync(lockPath);
-    } catch (_u) {}
+    } catch (uErr) {
+      if (uErr && uErr.code !== 'ENOENT') {
+        // Best-effort advisory lock cleanup when lock file disappears or fails to unlink.
+        void uErr;
+      }
+    }
   }
 }
 
@@ -2189,7 +2205,15 @@ function createConfigBridge({
           sizeBytes: st.size,
           modifiedAt: st.mtime ? st.mtime.toISOString() : new Date(st.mtimeMs || 0).toISOString(),
         });
-      } catch (_stErr) {}
+      } catch (stErr) {
+        if (!stErr || stErr.code !== 'ENOENT') {
+          recordDiag(
+            DIAGNOSTIC_LOG_LEVELS.WARN,
+            'CONFIG_BACKUP_STAT_ERR',
+            `${pluginId}@${scopeId}: ${stErr && stErr.code ? stErr.code : 'ERR_CONFIG_BACKUP_STAT_FAILED'}`
+          );
+        }
+      }
     }
     return { ok: true, scopeId, backups, reason: null };
   }

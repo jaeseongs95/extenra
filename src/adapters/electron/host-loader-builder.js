@@ -187,20 +187,40 @@ function compactUiSurfacesForShim(uiSurfaces, uiAnchors) {
   return out;
 }
 
-function scanStringValueLiterals(text) {
+const PROTECTED_SHIM_VALUE_KEYS = new Set(['hostVersion', 'buildSha8']);
+
+function isProtectedShimValueAt(text, valueStartIdx) {
+  if (valueStartIdx <= 0 || text[valueStartIdx - 1] !== ':') return false;
+  const beforeColon = valueStartIdx - 1;
+  for (const key of PROTECTED_SHIM_VALUE_KEYS) {
+    const quoted = `"${key}"`;
+    if (beforeColon >= quoted.length && text.endsWith(quoted, beforeColon)) {
+      const prev = beforeColon - quoted.length > 0 ? text[beforeColon - quoted.length - 1] : '';
+      if (prev === '{' || prev === ',') return true;
+    }
+    if (beforeColon >= key.length && text.endsWith(key, beforeColon)) {
+      const prev = beforeColon - key.length > 0 ? text[beforeColon - key.length - 1] : '';
+      if (prev === '{' || prev === ',') return true;
+    }
+  }
+  return false;
+}
+
+function scanStringValueLiterals(text, { skipProtectedKeys = false } = {}) {
   const out = [];
   const tokenRe = /"(?:\\.|[^"\\])*"/g;
   let m;
   while ((m = tokenRe.exec(text)) !== null) {
     const end = m.index + m[0].length;
     if (text[end] === ':') continue; // Skip object keys
+    if (skipProtectedKeys && isProtectedShimValueAt(text, m.index)) continue;
     out.push(m[0]);
   }
   return out;
 }
 
 // Token-aware replacement that ONLY replaces JSON string values, NEVER object keys
-function replaceStringValueLiterals(text, repMap) {
+function replaceStringValueLiterals(text, repMap, { skipProtectedKeys = false } = {}) {
   if (!repMap || repMap.size === 0) return text;
   const tokenRe = /"(?:\\.|[^"\\])*"/g;
   let out = '';
@@ -209,6 +229,7 @@ function replaceStringValueLiterals(text, repMap) {
   while ((m = tokenRe.exec(text)) !== null) {
     const end = m.index + m[0].length;
     if (text[end] === ':') continue; // Never mutate object keys!
+    if (skipProtectedKeys && isProtectedShimValueAt(text, m.index)) continue;
     const rep = repMap.get(m[0]);
     if (rep !== undefined) {
       out += text.slice(lastIdx, m.index) + rep;
@@ -273,15 +294,15 @@ function compactBooleanLiterals(text) {
 
 function applyRepMapToTargets(state, repMap) {
   for (let i = 0; i < state.strBindings.length; i += 1) {
-    state.strBindings[i] = replaceStringValueLiterals(state.strBindings[i], repMap);
+    state.strBindings[i] = replaceStringValueLiterals(state.strBindings[i], repMap, { skipProtectedKeys: true });
   }
   for (let i = 0; i < state.arrBindings.length; i += 1) {
-    state.arrBindings[i] = replaceStringValueLiterals(state.arrBindings[i], repMap);
+    state.arrBindings[i] = replaceStringValueLiterals(state.arrBindings[i], repMap, { skipProtectedKeys: true });
   }
   for (let i = 0; i < state.objBindings.length; i += 1) {
-    state.objBindings[i] = replaceStringValueLiterals(state.objBindings[i], repMap);
+    state.objBindings[i] = replaceStringValueLiterals(state.objBindings[i], repMap, { skipProtectedKeys: true });
   }
-  state.expr = replaceStringValueLiterals(state.expr, repMap);
+  state.expr = replaceStringValueLiterals(state.expr, repMap, { skipProtectedKeys: true });
 }
 
 function addSuffixCandidatesForValue(val, sufCounts) {
@@ -314,7 +335,7 @@ function collectSuffixCandidates(chunks) {
   const sufCounts = new Map();
   const sufLiterals = new Set();
   for (const chunk of chunks) {
-    for (const lit of scanStringValueLiterals(chunk)) {
+    for (const lit of scanStringValueLiterals(chunk, { skipProtectedKeys: true })) {
       if (lit.length < 8) continue;
       sufLiterals.add(lit);
       try {
@@ -434,7 +455,7 @@ function collapseTrivialAliasBindings(state) {
 }
 
 function hoistCommonSuffixes(state, vars = createShortVarAllocator()) {
-  for (let xPass = 0; xPass < 18; xPass += 1) {
+  for (let xPass = 0; xPass < 32; xPass += 1) {
     const xVar = vars.peek();
     const chunks = [...state.strBindings, ...state.arrBindings, ...state.objBindings, state.expr];
     const { sufCounts, sufLiterals } = collectSuffixCandidates(chunks);
@@ -509,7 +530,7 @@ function serializeDeduplicatedConfigJs(obj) {
 
   // 1. Deduplicate repeated non-trivial string-array literals (e.g. selector lists shared across surfaces)
   const counts = new Map();
-  const arrRe = /\["(?:\\.|[^"\\]){4,}"(?:,"(?:\\.|[^"\\]){1,}")*\]/g;
+  const arrRe = /\["(?:\\.|[^"\\]){4,}"(?:,"(?:\\.|[^"\\])+")*]/g;
   let m;
   while ((m = arrRe.exec(raw)) !== null) {
     if (m[0].length >= 28) {
@@ -525,7 +546,7 @@ function serializeDeduplicatedConfigJs(obj) {
 
   // 1b. Deduplicate repeated surface-chrome trailing fragments (e.g. shared exclude* + safeInsets across uiSurfaces)
   const objBindings = [];
-  const chromeRe = /"excludeLeftSelectors":[A-Za-z_]\w*,"excludeRightSelectors":[A-Za-z_]\w*,"excludeBottomSelectors":[A-Za-z_]\w*,"safeInsets":\{"top":\d+\}/g;
+  const chromeRe = /"excludeLeftSelectors":[A-Za-z_]\w*,"excludeRightSelectors":[A-Za-z_]\w*,"excludeBottomSelectors":[A-Za-z_]\w*,"safeInsets":\{"top":\d+}/g;
   const chromeCounts = new Map();
   while ((m = chromeRe.exec(expr)) !== null) {
     chromeCounts.set(m[0], (chromeCounts.get(m[0]) || 0) + 1);
@@ -551,7 +572,7 @@ function serializeDeduplicatedConfigJs(obj) {
     const minSavings = pass === 0 ? 40 : 12;
     const dirPrefixCounts = new Map();
     const matchedStrings = [];
-    for (const lit of scanStringValueLiterals(expr)) {
+    for (const lit of scanStringValueLiterals(expr, { skipProtectedKeys: true })) {
       if (lit.length < (pass === 0 ? 22 : 9)) continue;
       matchedStrings.push(lit);
       try {
@@ -604,7 +625,7 @@ function serializeDeduplicatedConfigJs(obj) {
     }
     if (repMap.size < minCount) break;
     if (pass > 0) vars.next();
-    expr = replaceStringValueLiterals(expr, repMap);
+    expr = replaceStringValueLiterals(expr, repMap, { skipProtectedKeys: true });
     const bareRefRe = new RegExp(`(?:^|[:,\\[])${varName}(?![A-Za-z0-9_$])`);
     if (pass > 0 && expr.includes(`_B+${varName}`) && !bareRefRe.test(expr)) {
       baseDefs.push(`${varName}=_B+${serializeSafeInlineJson(bestPrefix)}`);
@@ -620,7 +641,7 @@ function serializeDeduplicatedConfigJs(obj) {
   // 3. Deduplicate repeated non-key string value literals shared across defs & expr (e.g. uiAnchors & uiSurfaces selectors)
   const valCounts = new Map();
   for (const chunk of [...arrBindings, ...objBindings, expr]) {
-    for (const lit of scanStringValueLiterals(chunk)) {
+    for (const lit of scanStringValueLiterals(chunk, { skipProtectedKeys: true })) {
       if (lit.length >= 6) {
         valCounts.set(lit, (valCounts.get(lit) || 0) + 1);
       }
@@ -640,22 +661,22 @@ function serializeDeduplicatedConfigJs(obj) {
   }
   if (strRepMap.size > 0) {
     for (let i = 0; i < arrBindings.length; i += 1) {
-      arrBindings[i] = replaceStringValueLiterals(arrBindings[i], strRepMap);
+      arrBindings[i] = replaceStringValueLiterals(arrBindings[i], strRepMap, { skipProtectedKeys: true });
     }
     for (let i = 0; i < objBindings.length; i += 1) {
-      objBindings[i] = replaceStringValueLiterals(objBindings[i], strRepMap);
+      objBindings[i] = replaceStringValueLiterals(objBindings[i], strRepMap, { skipProtectedKeys: true });
     }
-    expr = replaceStringValueLiterals(expr, strRepMap);
+    expr = replaceStringValueLiterals(expr, strRepMap, { skipProtectedKeys: true });
   }
 
-  // 4. Hoist up to 18 high-frequency common string prefixes across remaining non-key string values (keeps thin shim well <4096 B)
-  for (let pPass = 0; pPass < 18; pPass += 1) {
+  // 4. Hoist up to 32 high-frequency common string prefixes across remaining non-key string values (keeps thin shim well <4096 B)
+  for (let pPass = 0; pPass < 32; pPass += 1) {
     const pVar = vars.peek();
     const prefCounts = new Map();
     const allTargets = [...strBindings, ...arrBindings, ...objBindings, expr];
     const prefLiterals = new Set();
     for (const chunk of allTargets) {
-      for (const lit of scanStringValueLiterals(chunk)) {
+      for (const lit of scanStringValueLiterals(chunk, { skipProtectedKeys: true })) {
         if (lit.length < 9) continue;
         prefLiterals.add(lit);
         try {
@@ -719,15 +740,15 @@ function serializeDeduplicatedConfigJs(obj) {
     if (pfxRepMap.size >= 2) {
       vars.next();
       for (let i = 0; i < strBindings.length; i += 1) {
-        strBindings[i] = replaceStringValueLiterals(strBindings[i], pfxRepMap);
+        strBindings[i] = replaceStringValueLiterals(strBindings[i], pfxRepMap, { skipProtectedKeys: true });
       }
       for (let i = 0; i < arrBindings.length; i += 1) {
-        arrBindings[i] = replaceStringValueLiterals(arrBindings[i], pfxRepMap);
+        arrBindings[i] = replaceStringValueLiterals(arrBindings[i], pfxRepMap, { skipProtectedKeys: true });
       }
       for (let i = 0; i < objBindings.length; i += 1) {
-        objBindings[i] = replaceStringValueLiterals(objBindings[i], pfxRepMap);
+        objBindings[i] = replaceStringValueLiterals(objBindings[i], pfxRepMap, { skipProtectedKeys: true });
       }
-      expr = replaceStringValueLiterals(expr, pfxRepMap);
+      expr = replaceStringValueLiterals(expr, pfxRepMap, { skipProtectedKeys: true });
       strBindings.unshift(`${pVar}=${serializeSafeInlineJson(bestValPfx)}`);
     } else {
       break;

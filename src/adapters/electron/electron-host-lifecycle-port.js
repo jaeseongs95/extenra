@@ -168,7 +168,9 @@ function readDistRuntimeBuildInfo(distRuntimeDir = DIST_RUNTIME_DIR) {
     if (data && typeof data.buildSha8 === 'string' && /^[a-f0-9]{8}$/.test(data.buildSha8)) {
       return { distRuntimeDir, buildSha8: data.buildSha8, manifest: data };
     }
-  } catch (_err) {}
+  } catch (_err) {
+    return null;
+  }
   return null;
 }
 
@@ -434,6 +436,7 @@ function createElectronHostLifecyclePort({
         if (!existingCheck.ok) {
           const tmpStage = `${stagedRuntimeDir}.tmp-${process.pid}-${Date.now()}`;
           let displacedCorruptDir = null;
+          const stageCleanupWarnings = [];
           try {
             copyDirRecursive(buildInfo.distRuntimeDir, tmpStage);
             assertSafeDirPathNoFollow(paths.RUNTIME_DIR, { mustExist: true });
@@ -450,16 +453,28 @@ function createElectronHostLifecyclePort({
             if (displacedCorruptDir) {
               try {
                 fs.rmSync(displacedCorruptDir, { recursive: true, force: true });
-              } catch (_rmOld) {}
+              } catch (rmOld) {
+                if (!rmOld || rmOld.code !== 'ENOENT') {
+                  stageCleanupWarnings.push(rmOld && rmOld.code ? `REMOVE_CORRUPT:${rmOld.code}` : 'REMOVE_CORRUPT_FAILED');
+                }
+              }
             }
           } catch (stageErr) {
             try {
               fs.rmSync(tmpStage, { recursive: true, force: true });
-            } catch (_e) {}
+            } catch (tmpRmErr) {
+              if (!tmpRmErr || tmpRmErr.code !== 'ENOENT') {
+                stageCleanupWarnings.push(tmpRmErr && tmpRmErr.code ? `REMOVE_TMP:${tmpRmErr.code}` : 'REMOVE_TMP_FAILED');
+              }
+            }
+            let rollbackFailed = false;
             if (displacedCorruptDir && lstatSafeNoFollow(displacedCorruptDir) && !lstatSafeNoFollow(stagedRuntimeDir)) {
               try {
                 fs.renameSync(displacedCorruptDir, stagedRuntimeDir);
-              } catch (_restoreErr) {}
+              } catch (restoreErr) {
+                rollbackFailed = true;
+                stageCleanupWarnings.push(restoreErr && restoreErr.code ? `RESTORE_BACKUP:${restoreErr.code}` : 'RESTORE_BACKUP_FAILED');
+              }
             }
             return {
               ok: false,
@@ -468,6 +483,8 @@ function createElectronHostLifecyclePort({
               reason: 'ERR_RUNTIME_STAGE_FAILED',
               error: stageErr && stageErr.message ? stageErr.message : String(stageErr),
               loaderScriptPath: paths.LOADER_SCRIPT_PATH,
+              ...(rollbackFailed ? { rollbackFailed: true } : {}),
+              ...(stageCleanupWarnings.length > 0 ? { cleanupWarnings: stageCleanupWarnings } : {}),
             };
           }
         }

@@ -8,6 +8,7 @@
  * ZERO consumer plugin slotIds, ZERO broad fallback selectors, and ZERO production env overrides.
  */
 
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
@@ -44,6 +45,22 @@ const MAIN_ANCHOR_REPLACEMENT =
   MAIN_ANCHOR_TARGET;
 
 /**
+ * Checks whether `candidatePath` is an existing non-symlink directory.
+ *
+ * @param {string} candidatePath
+ * @returns {boolean}
+ */
+function isExistingDirectoryNoFollow(candidatePath) {
+  try {
+    const st = fs.lstatSync(candidatePath);
+    return Boolean(st && st.isDirectory() && !st.isSymbolicLink());
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return false;
+    return false;
+  }
+}
+
+/**
  * Resolves antigravity paths.
  *
  * @param {NodeJS.ProcessEnv} [env]
@@ -74,9 +91,9 @@ function resolveAntigravityPaths(env = process.env) {
 
   let asarPath = env.AGY_ASAR_PATH || '';
   if (!asarPath) {
-    if (process.platform === 'win32' && env.LOCALAPPDATA) {
+    if (typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) {
       asarPath = path.join(env.LOCALAPPDATA, 'Programs', 'antigravity', 'resources', 'app.asar');
-    } else if (process.platform === 'darwin') {
+    } else if (isExistingDirectoryNoFollow('/Applications/Antigravity.app')) {
       asarPath = '/Applications/Antigravity.app/Contents/Resources/app.asar';
     } else {
       asarPath = path.join(home, '.local', 'share', 'antigravity', 'resources', 'app.asar');
@@ -85,9 +102,9 @@ function resolveAntigravityPaths(env = process.env) {
 
   let appExecutablePath = env.AGY_EXECUTABLE_PATH || '';
   if (!appExecutablePath) {
-    if (process.platform === 'win32' && env.LOCALAPPDATA) {
+    if (typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) {
       appExecutablePath = path.join(env.LOCALAPPDATA, 'Programs', 'antigravity', 'Antigravity.exe');
-    } else if (process.platform === 'darwin') {
+    } else if (isExistingDirectoryNoFollow('/Applications/Antigravity.app')) {
       appExecutablePath = '/Applications/Antigravity.app/Contents/MacOS/Antigravity';
     } else {
       appExecutablePath = path.join(home, '.local', 'share', 'antigravity', 'antigravity');

@@ -137,12 +137,12 @@ try {
   const electron = require('electron');
   const loaderPath = ${JSON.stringify(absLoader)};
   let loaderStat = null;
-  try { loaderStat = fs.lstatSync(loaderPath); } catch (_stErr) {}
+  try { loaderStat = fs.lstatSync(loaderPath); } catch (_stErr) { loaderStat = null; }
   if (electron && electron.app && loaderStat && !loaderStat.isSymbolicLink() && loaderStat.isFile()) {
     require(loaderPath).initMain(electron.app);
   }
 } catch (_err) {
-  try { process.stderr.write('[addon-host:env-launcher] ' + (_err && _err.message || _err) + '\\n'); } catch (_i) {}
+  try { process.stderr.write('[addon-host:env-launcher] ' + (_err && _err.message || _err) + '\\n'); } catch (_i) { /* stderr closed in detached child */ }
 }
 `;
 }

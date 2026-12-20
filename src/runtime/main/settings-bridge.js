@@ -137,7 +137,10 @@ function buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl = fs) {
       if (lstatSafeNoFollow(resolved, fsImpl)) {
         out.add(normalizePathKey(fsImpl.realpathSync(resolved)));
       }
-    } catch (_err) {}
+    } catch (err) {
+      // Ignore unreadable or missing reserved candidate during set construction.
+      void err;
+    }
   }
   return out;
 }
@@ -731,7 +734,13 @@ function createSettingsBridge({
     if (watcher) {
       try {
         watcher.close();
-      } catch (_err) {}
+      } catch (err) {
+        recordDiag(
+          DIAGNOSTIC_LOG_LEVELS.WARN,
+          'SETTINGS_WATCHER_CLOSE_ERR',
+          err && err.code ? String(err.code) : 'ERR_WATCHER_CLOSE_FAILED'
+        );
+      }
       watcher = null;
     }
   }
@@ -743,7 +752,13 @@ function createSettingsBridge({
       entry.retryTimer = null;
       if (disposed || bindings.get(pluginId) !== entry) return;
       if (resolveAsyncFsPromises(fsImpl)) {
-        void evaluateBindingAsync(pluginId, entry, { emitIfChanged: true, isScheduledRetry: true }).catch(() => {});
+        void evaluateBindingAsync(pluginId, entry, { emitIfChanged: true, isScheduledRetry: true }).catch((err) => {
+          recordDiag(
+            DIAGNOSTIC_LOG_LEVELS.WARN,
+            'SETTINGS_RETRY_ERR',
+            `${pluginId}: ${err && err.code ? String(err.code) : 'ERR_SETTINGS_RETRY_FAILED'}`
+          );
+        });
       } else {
         evaluateBinding(pluginId, entry, { emitIfChanged: true, isScheduledRetry: true });
       }

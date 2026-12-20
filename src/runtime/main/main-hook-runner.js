@@ -129,7 +129,13 @@ function createMainHookRunner({
     if (portAllocator && typeof portAllocator.releaseAllForPlugin === 'function') {
       try {
         await portAllocator.releaseAllForPlugin(pluginId);
-      } catch (_relErr) {}
+      } catch (relErr) {
+        recordDiag(
+          DIAGNOSTIC_LOG_LEVELS.WARN,
+          'MAIN_HOOK_PORT_RELEASE_ERR',
+          `${pluginId}: ${relErr && relErr.code ? relErr.code : 'ERR_PORT_RELEASE_FAILED'}`
+        );
+      }
     }
     lifecycleStates.set(pluginId, LIFECYCLE_STATES.DISPOSED);
   }
