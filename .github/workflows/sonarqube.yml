@@ -47,10 +47,20 @@ jobs:
             exit 0
           fi
           base="${NEXUS_MIRROR_URL%/}"
-          host="${base#https://}"
-          host="${host#http://}"
+          if [[ ! "$base" =~ ^https?://[^/?#]+ ]]; then
+            echo "NEXUS_MIRROR_URL must be a valid http(s) origin URL." >&2
+            exit 1
+          fi
+          scheme="${base%%://*}"
+          without_scheme="${base#*://}"
+          without_query="${without_scheme%%[?#]*}"
+          host="${without_query%%/*}"
+          base_path="${without_query#"$host"}"
+          base_path="${base_path%/}"
+          clean_base="${scheme}://${host}${base_path}"
+          registry_path="${base_path}/repository/npm-group/"
           umask 077
-          printf 'registry=%s/repository/npm-group/\n//%s/repository/npm-group/:_authToken=${NEXUS_NPM_TOKEN}\n' "$base" "$host" > "$HOME/.npmrc"
+          printf 'registry=%s/repository/npm-group/\n//%s%s:_authToken=${NEXUS_NPM_TOKEN}\n' "$clean_base" "$host" "$registry_path" > "$HOME/.npmrc"
 
       - name: Install dependencies
         env:
@@ -68,17 +78,26 @@ jobs:
 
       - name: Read package version
         id: pkg
-        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const v = String(require('./package.json').version || '');
+            if (!/^[0-9A-Za-z._+-]+$/.test(v)) process.exit(1);
+            fs.appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              'version=' + v + '\nsonar_params=' + JSON.stringify({ 'sonar.projectVersion': v }) + '\n'
+            );
+          "
 
       - name: Extenra SonarQube
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_SCANNER_JSON_PARAMS: ${{ steps.pkg.outputs.sonar_params }}
         with:
           args: >
             -Dsonar.projectKey=extenra
-            -Dsonar.projectVersion=${{ steps.pkg.outputs.version }}
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
             -Dsonar.verbose=false

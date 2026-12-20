@@ -43,10 +43,20 @@ jobs:
             exit 0
           fi
           base="${NEXUS_MIRROR_URL%/}"
-          host="${base#https://}"
-          host="${host#http://}"
+          if [[ ! "$base" =~ ^https?://[^/?#]+ ]]; then
+            echo "NEXUS_MIRROR_URL must be a valid http(s) origin URL." >&2
+            exit 1
+          fi
+          scheme="${base%%://*}"
+          without_scheme="${base#*://}"
+          without_query="${without_scheme%%[?#]*}"
+          host="${without_query%%/*}"
+          base_path="${without_query#"$host"}"
+          base_path="${base_path%/}"
+          clean_base="${scheme}://${host}${base_path}"
+          registry_path="${base_path}/repository/npm-group/"
           umask 077
-          printf 'registry=%s/repository/npm-group/\n//%s/repository/npm-group/:_authToken=${NEXUS_NPM_TOKEN}\n' "$base" "$host" > "$HOME/.npmrc"
+          printf 'registry=%s/repository/npm-group/\n//%s%s:_authToken=${NEXUS_NPM_TOKEN}\n' "$clean_base" "$host" "$registry_path" > "$HOME/.npmrc"
 
       - name: Install dependencies
         env:
