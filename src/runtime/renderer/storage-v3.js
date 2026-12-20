@@ -456,14 +456,14 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
               defineSafeDataProp(out, k, sanitizeBusPayload(rec.v));
             }
           });
-          shadowThenableOnResolvedValue(out);
+          const guardedOut = shadowThenableOnResolvedValue(out);
           if (expired.length > 0) {
             for (let i = 0; i < expired.length; i += 1) {
               _MapDelete(bucket.map, expired[i]);
             }
-            return persistExpiryCleanup(out);
+            return persistExpiryCleanup(guardedOut);
           }
-          return out;
+          return guardedOut;
         });
       },
 
@@ -522,9 +522,9 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
       keys() {
         return runStorageOp(() => {
           const { keys, pruned } = collectLiveStorageKeys(bucket.map, _DateNow());
-          shadowThenableOnResolvedValue(keys);
-          if (pruned) return persistExpiryCleanup(keys);
-          return keys;
+          const guardedKeys = shadowThenableOnResolvedValue(keys);
+          if (pruned) return persistExpiryCleanup(guardedKeys);
+          return guardedKeys;
         });
       },
 
@@ -579,14 +579,14 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
           defineSafeDataProp(summary, 'maxBytes', maxBytes);
           defineSafeDataProp(summary, 'remainingBytes', remainingBytes);
           defineSafeDataProp(summary, 'keyCount', keyCount);
-          shadowThenableOnResolvedValue(summary);
+          const guardedSummary = shadowThenableOnResolvedValue(summary);
           if (expired.length > 0) {
             for (let i = 0; i < expired.length; i += 1) {
               _MapDelete(bucket.map, expired[i]);
             }
-            return persistExpiryCleanup(summary);
+            return persistExpiryCleanup(guardedSummary);
           }
-          return summary;
+          return guardedSummary;
         });
       },
 

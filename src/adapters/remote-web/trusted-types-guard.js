@@ -59,7 +59,7 @@ function getOwn(obj, key) {
  * Asserts that valid policy name.
  *
  * @param {string} policyName
- * @returns {void}
+ * @returns {string}
  */
 function assertValidPolicyName(policyName) {
   if (typeof policyName !== 'string') {

@@ -123,8 +123,7 @@ function cloneAndFreezeNestedValue(val, depth = 0) {
         defineSafeDataProp(arr, arr.length, cloneAndFreezeNestedValue(val[i], depth + 1));
       }
     }
-    shadowThenableOnResolvedValue(arr);
-    return _ObjectFreeze(arr);
+    return _ObjectFreeze(shadowThenableOnResolvedValue(arr));
   }
   const copy = {};
   const keys = _ObjectKeys(val);
@@ -138,8 +137,7 @@ function cloneAndFreezeNestedValue(val, depth = 0) {
       defineSafeDataProp(copy, k, cloneAndFreezeNestedValue(raw, depth + 1));
     }
   }
-  shadowThenableOnResolvedValue(copy);
-  return _ObjectFreeze(copy);
+  return _ObjectFreeze(shadowThenableOnResolvedValue(copy));
 }
 
 function cloneAndFreezeSecretsResult(res) {
@@ -159,8 +157,7 @@ function cloneAndFreezeSecretsResult(res) {
     defineSafeDataProp(out, 'ok', false);
     defineSafeDataProp(out, 'diagnostic', deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_SECRETS_OPERATION_FAILED' })));
   }
-  shadowThenableOnResolvedValue(out);
-  return _ObjectFreeze(out);
+  return _ObjectFreeze(shadowThenableOnResolvedValue(out));
 }
 
 // Module-scoped LIFO stack for v3 overlays with prototype-safe mutations.
@@ -220,7 +217,6 @@ function decorateNetResponse(res) {
       defineSafeDataProp(out, k, v);
     }
   }
-  shadowThenableOnResolvedValue(out);
   attachNonEnumerableMethod(out, 'text', () => makeResolvedPromise(_String(out.bodyText !== undefined && out.bodyText !== null ? out.bodyText : '')));
   attachNonEnumerableMethod(out, 'json', () => {
     try {
@@ -230,7 +226,7 @@ function decorateNetResponse(res) {
       return makeRejectedPromise(err);
     }
   });
-  return out;
+  return shadowThenableOnResolvedValue(out);
 }
 
 function freezePortResult(res) {
@@ -240,8 +236,7 @@ function freezePortResult(res) {
       reason: 'ERR_PORT_LEASE_UNAVAILABLE',
       diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_PORT_LEASE_UNAVAILABLE' })),
     };
-    shadowThenableOnResolvedValue(fallback);
-    return _ObjectFreeze(fallback);
+    return _ObjectFreeze(shadowThenableOnResolvedValue(fallback));
   }
   const out = {};
   const keys = _ObjectKeys(res);
@@ -260,8 +255,7 @@ function freezePortResult(res) {
           for (let m = 0; m < itemKeys.length; m += 1) {
             defineSafeDataProp(itemCopy, itemKeys[m], item[itemKeys[m]]);
           }
-          shadowThenableOnResolvedValue(itemCopy);
-          defineSafeDataProp(clonedPorts, clonedPorts.length, _ObjectFreeze(itemCopy));
+          defineSafeDataProp(clonedPorts, clonedPorts.length, _ObjectFreeze(shadowThenableOnResolvedValue(itemCopy)));
         } else {
           defineSafeDataProp(clonedPorts, clonedPorts.length, item);
         }
@@ -271,8 +265,7 @@ function freezePortResult(res) {
       defineSafeDataProp(out, k, v);
     }
   }
-  shadowThenableOnResolvedValue(out);
-  return _ObjectFreeze(out);
+  return _ObjectFreeze(shadowThenableOnResolvedValue(out));
 }
 
 function freezeUpdateResult(res, fallbackReason) {
@@ -282,8 +275,7 @@ function freezeUpdateResult(res, fallbackReason) {
       reason: fallbackReason,
       diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: fallbackReason })),
     };
-    shadowThenableOnResolvedValue(fallback);
-    return _ObjectFreeze(fallback);
+    return _ObjectFreeze(shadowThenableOnResolvedValue(fallback));
   }
   const out = {};
   const keys = _ObjectKeys(res);
@@ -299,8 +291,7 @@ function freezeUpdateResult(res, fallbackReason) {
       defineSafeDataProp(out, k, v);
     }
   }
-  shadowThenableOnResolvedValue(out);
-  return _ObjectFreeze(out);
+  return _ObjectFreeze(shadowThenableOnResolvedValue(out));
 }
 
 const MODAL_BACKDROP_STYLE_ATTR = 'data-addon-host-v3-backdrop';
@@ -1960,8 +1951,7 @@ function createAddonContextV3({
             }
           }
         }
-        shadowThenableOnResolvedValue(out);
-        return _ObjectFreeze(out);
+        return _ObjectFreeze(shadowThenableOnResolvedValue(out));
       });
     });
     defineSafeReadOnlyProp(secretsApi, 'getPersistenceMode', function getPersistenceMode() {
@@ -2029,6 +2019,7 @@ function createAddonContextV3({
           const sels = getOwn(uiAnchors, anchorKey);
           if (!_ArrayIsArray(sels)) return null;
           for (let i = 0; i < sels.length; i += 1) {
+            if (!_ObjectHasOwn(sels, i)) continue;
             try {
               const el = doc.querySelector(sels[i]);
               if (el) return el;

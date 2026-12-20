@@ -719,6 +719,8 @@ const PANEL_CSS = `
   color: var(--text-primary);
   overflow-y: auto;
   height: 100%;
+  word-break: keep-all;
+  overflow-wrap: break-word;
   scrollbar-width: thin;
   scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
 }
@@ -3389,6 +3391,7 @@ function createHostSettingsUi(doc, win, opts) {
     safeSetAttribute(urlInput, 'placeholder', t.githubInstallPlaceholder);
     safeSetAttribute(urlInput, 'aria-label', t.githubInstallTitle);
     safeSetAttribute(urlInput, 'data-ah-github-url', '1');
+    safeSetAttribute(urlInput, 'spellcheck', 'false');
     onTrusted(urlInput, 'input', () => {
       githubRepoInput = urlInput.value;
     });

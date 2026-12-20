@@ -1775,10 +1775,14 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' });
     }
     const res = settingsTabs.selectTab(pluginId, tabId);
-    if (res && res.ok === false && res.reason === 'ERR_SETTINGS_TAB_SELECT_FAILED') {
-      reportPluginError(pluginId, res.error || res.reason);
-    } else if (res && res.ok === true && res.result !== undefined) {
-      observeAsyncValue(res.result, undefined, (err) => {
+    const resOk = res && typeof res === 'object' ? getOwn(res, 'ok') : undefined;
+    const resReason = res && typeof res === 'object' ? getOwn(res, 'reason') : undefined;
+    const resError = res && typeof res === 'object' ? getOwn(res, 'error') : undefined;
+    const resResult = res && typeof res === 'object' ? getOwn(res, 'result') : undefined;
+    if (resOk === false && resReason === 'ERR_SETTINGS_TAB_SELECT_FAILED') {
+      reportPluginError(pluginId, resError || resReason);
+    } else if (resOk === true && resResult !== undefined) {
+      observeAsyncValue(resResult, undefined, (err) => {
         reportPluginError(pluginId, err && err.message ? err.message : _String(err));
         return undefined;
       });

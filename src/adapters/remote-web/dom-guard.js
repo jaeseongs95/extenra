@@ -16,6 +16,7 @@ const _String = String;
 const _ObjectCreate = Object.create;
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
+const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ObjectIsPrototypeOf = Function.prototype.call.bind(Object.prototype.isPrototypeOf);
 const _ArrayIsArray = Array.isArray;
@@ -23,6 +24,14 @@ const _ReflectApply = Reflect.apply;
 const _ElementProto = typeof Element !== 'undefined' && Element && Element.prototype ? Element.prototype : null;
 const _ElementAttachShadow =
   _ElementProto && typeof _ElementProto.attachShadow === 'function' ? _ElementProto.attachShadow : null;
+const _ElementShadowRootDesc = _ElementProto ? _ObjectGetOwnPropertyDescriptor(_ElementProto, 'shadowRoot') : null;
+const _ElementShadowRootGet =
+  _ElementShadowRootDesc && typeof _ElementShadowRootDesc.get === 'function' ? _ElementShadowRootDesc.get : null;
+const _ShadowRootProto =
+  typeof ShadowRoot !== 'undefined' && ShadowRoot && ShadowRoot.prototype ? ShadowRoot.prototype : null;
+const _ShadowRootModeDesc = _ShadowRootProto ? _ObjectGetOwnPropertyDescriptor(_ShadowRootProto, 'mode') : null;
+const _ShadowRootModeGet =
+  _ShadowRootModeDesc && typeof _ShadowRootModeDesc.get === 'function' ? _ShadowRootModeDesc.get : null;
 const _WeakMap = WeakMap;
 const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
 const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
@@ -258,6 +267,7 @@ function createShadowContainer(doc, hostId, rawOptions = null) {
     'data-addon-host-no-translate': 'true',
   });
   for (let i = 0; i < noTranslateAttrs.length; i += 1) {
+    if (!_ObjectHasOwn(noTranslateAttrs, i)) continue;
     const attr = _StringTrim(_String(noTranslateAttrs[i] || ''));
     if (isSafeExtraAttrName(attr)) {
       hostEl.setAttribute(attr, 'true');
@@ -267,10 +277,18 @@ function createShadowContainer(doc, hostId, rawOptions = null) {
   containerParent.appendChild(hostEl);
 
   const isRealElement = !!(_ElementProto && _ObjectIsPrototypeOf(_ElementProto, hostEl));
+  if (effectiveMode === SHADOW_MODES.CLOSED && _ElementProto && !isRealElement) {
+    detachOrphanHostEl(hostEl);
+    throw new SecurityPolicyError(
+      'ERR_CLOSED_SHADOW_REQUIRED',
+      'Closed ShadowRoot requires a real Element instance'
+    );
+  }
   const attachShadowFn =
     isRealElement && _ElementAttachShadow
       ? _ElementAttachShadow
-      : typeof hostEl.attachShadow === 'function'
+      : !(effectiveMode === SHADOW_MODES.CLOSED && _ElementProto && _ElementAttachShadow) &&
+          typeof hostEl.attachShadow === 'function'
         ? hostEl.attachShadow
         : null;
 
@@ -292,9 +310,34 @@ function createShadowContainer(doc, hostId, rawOptions = null) {
     }
     if (shadowRoot) {
       if (effectiveMode === SHADOW_MODES.CLOSED) {
+        let rootMode;
+        try {
+          rootMode = _ShadowRootModeGet
+            ? _ReflectApply(_ShadowRootModeGet, shadowRoot, [])
+            : shadowRoot.mode;
+        } catch (modeErr) {
+          detachOrphanHostEl(hostEl);
+          throw new SecurityPolicyError(
+            'ERR_CLOSED_SHADOW_REQUIRED',
+            `Closed ShadowRoot mode verification failed: ${modeErr && modeErr.message ? modeErr.message : _String(modeErr)}`
+          );
+        }
+        let nativeExposedShadowRoot = null;
+        if (isRealElement && _ElementShadowRootGet) {
+          try {
+            nativeExposedShadowRoot = _ReflectApply(_ElementShadowRootGet, hostEl, []);
+          } catch (shadowErr) {
+            detachOrphanHostEl(hostEl);
+            throw new SecurityPolicyError(
+              'ERR_CLOSED_SHADOW_REQUIRED',
+              `Closed ShadowRoot isolation verification failed: ${shadowErr && shadowErr.message ? shadowErr.message : _String(shadowErr)}`
+            );
+          }
+        }
         if (
           shadowRoot === hostEl ||
-          (shadowRoot.mode && shadowRoot.mode !== SHADOW_MODES.CLOSED) ||
+          rootMode !== SHADOW_MODES.CLOSED ||
+          nativeExposedShadowRoot != null ||
           (isRealElement && hostEl.shadowRoot != null)
         ) {
           detachOrphanHostEl(hostEl);

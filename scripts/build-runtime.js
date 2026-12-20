@@ -20,8 +20,24 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const moduleBuiltin = require('node:module');
-const acorn = require('acorn');
 const { BUILD_MODES } = require('../src/core/domain-enums');
+
+function loadAcorn() {
+  const bundledPath = path.join(__dirname, '..', 'packages', 'sdk', 'dist', 'acorn.cjs');
+  try {
+    const st = fs.lstatSync(bundledPath);
+    if (st && !st.isSymbolicLink() && st.isFile()) {
+      return require(bundledPath);
+    }
+  } catch (statErr) {
+    if (!statErr || (statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR')) {
+      throw statErr;
+    }
+  }
+  return require('acorn');
+}
+
+const acorn = loadAcorn();
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DIST_RUNTIME_DIR = path.join(REPO_ROOT, 'dist', 'runtime');

@@ -1675,14 +1675,6 @@ function isDocumentObject(node, ctx = null) {
   return inferExprTags(node, ctx).has(AST_TAG.DOCUMENT);
 }
 
-function isFunctionConstructorRef(node, ctx = null) {
-  return inferExprTags(node, ctx).has(AST_TAG.FUNCTION);
-}
-
-function isEvalRef(node, ctx = null) {
-  return inferExprTags(node, ctx).has(AST_TAG.EVAL);
-}
-
 function getStaticStringLiteral(node, ctx = null) {
   return evalStaticString(node, ctx);
 }
@@ -3274,7 +3266,7 @@ function buildDistRemote({
   const userscriptHeaderIsCommentOnly =
     userscriptPrefix !== null &&
     userscriptPrefix
-      .split(/\r?\n/)
+      .split(/\r\n|\r|\n|\u2028|\u2029/)
       .every((line) => line.trim() === '' || line.trim().startsWith('//'));
   const userscriptCoveredByExtension =
     userscriptHeaderIsCommentOnly && parseRemoteBundleAst(userscriptSource).ok;
@@ -3383,6 +3375,7 @@ function buildDistRemote({
 }
 
 const CLI_BOOL_FLAGS = Object.freeze({
+  '--build-remote': ['buildRemoteMode', true],
   '--build-addon-userscript': ['buildAddonUserscript', true],
   '--allow-unpinned-trusted': ['allowUnpinnedTrusted', true],
   '--grant-xhr': ['grantXhr', true],
@@ -3446,6 +3439,18 @@ function parseCliArgs(argv) {
       opts[CLI_PATH_FLAGS[a]] = path.resolve(argv[++i]);
     } else if (Object.hasOwn(CLI_VALUE_FLAGS, a) && argv[i + 1]) {
       opts[CLI_VALUE_FLAGS[a]] = argv[++i];
+    } else if (
+      a === '--connect' ||
+      Object.hasOwn(CLI_PATH_FLAGS, a) ||
+      Object.hasOwn(CLI_VALUE_FLAGS, a)
+    ) {
+      const err = new Error(`ERR_MISSING_CLI_FLAG_VALUE:${a}`);
+      err.code = 'ERR_MISSING_CLI_FLAG_VALUE';
+      throw err;
+    } else {
+      const err = new Error(`ERR_UNKNOWN_CLI_FLAG:${String(a)}`);
+      err.code = 'ERR_UNKNOWN_CLI_FLAG';
+      throw err;
     }
   }
   return opts;

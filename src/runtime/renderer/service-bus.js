@@ -38,6 +38,7 @@ const _NumberIsFinite = Number.isFinite;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
+const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
@@ -67,23 +68,34 @@ function shadowThenableDeep(val) {
   if (val === null || typeof val !== 'object') {
     return val;
   }
-  const guarded = shadowThenableOnResolvedValue(val);
   if (_ArrayIsArray(val)) {
     for (let i = 0; i < val.length; i += 1) {
       if (_ObjectHasOwn(val, i)) {
-        shadowThenableDeep(val[i]);
+        const nextItem = shadowThenableDeep(val[i]);
+        if (nextItem !== val[i]) {
+          const desc = _ObjectGetOwnPropertyDescriptor(val, i);
+          if (desc && !_ObjectHasOwn(desc, 'get') && !_ObjectHasOwn(desc, 'set') && desc.configurable) {
+            defineSafeDataProp(val, i, nextItem);
+          }
+        }
       }
     }
-    return guarded;
+    return shadowThenableOnResolvedValue(val);
   }
   const keys = _ObjectKeys(val);
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
     if (_ObjectHasOwn(val, k)) {
-      shadowThenableDeep(val[k]);
+      const nextVal = shadowThenableDeep(val[k]);
+      if (nextVal !== val[k]) {
+        const desc = _ObjectGetOwnPropertyDescriptor(val, k);
+        if (desc && !_ObjectHasOwn(desc, 'get') && !_ObjectHasOwn(desc, 'set') && desc.configurable) {
+          defineSafeDataProp(val, k, nextVal);
+        }
+      }
     }
   }
-  return guarded;
+  return shadowThenableOnResolvedValue(val);
 }
 
 function defineSafeDataProp(target, key, value) {
@@ -419,6 +431,10 @@ function createServiceBus(options) {
       });
       if (rawSignal && typeof rawSignal.addEventListener === 'function') {
         rawSignal.addEventListener('abort', onAbort, ONCE_LISTENER_OPTIONS);
+        if (rawSignal.aborted) {
+          finish(false);
+          return;
+        }
       }
       timer = _bootSetTimeout ? _bootSetTimeout(() => finish(false), timeoutMs) : null;
     });

@@ -460,7 +460,7 @@ const SCHEMA_UI_CSS = `
 .ag-input:focus,
 .ag-textarea:focus,
 .ag-select:focus {
-  outline: none;
+  outline: 2px solid transparent;
   border-color: var(--ag-primary-hover, #3b82f6);
   box-shadow: 0 0 0 3px var(--ag-focus-ring, rgba(59, 130, 246, 0.32));
 }

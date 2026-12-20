@@ -9,7 +9,8 @@ const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
  * - Strict exact-path allowlist (`/<token>/`, `/<token>/install`, `/<token>/<userscript>`,
  *   `/<token>/<meta>`, `/<token>/<hostLib>`), rejecting wrong tokens, non-GET/HEAD methods,
  *   and path traversal with 404/405.
- * - Sends `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
+ * - Sends `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+ *   `X-Frame-Options: DENY`, and `frame-ancestors 'none'` CSP on the install landing page.
  * - Auto-shuts down after `ttlSec` (default 300s) or immediately after the first `.user.js`
  *   download when `once: true`.
  */
@@ -198,7 +199,7 @@ function buildInstallLandingHtml({ userscriptUrl, userscriptFileName, metaUrl, b
     '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">',
     '<title>Remote Web Userscript Install</title>',
     '<style>',
-    'body{margin:0;padding:24px 16px;font-family:system-ui,-apple-system,sans-serif;background:#0d1117;color:#e6edf3;line-height:1.5;}',
+    'body{margin:0;padding:24px 16px;font-family:system-ui,-apple-system,sans-serif;background:#0d1117;color:#e6edf3;line-height:1.5;word-break:keep-all;overflow-wrap:break-word;}',
     '.card{max-width:460px;margin:0 auto;background:#161b22;border:1px solid #30363d;border-radius:14px;padding:20px;}',
     'h1{margin:0 0 8px;font-size:18px;}',
     'p{margin:0 0 14px;color:#8b949e;font-size:14px;}',
@@ -267,7 +268,6 @@ function startRemoteLanServer({
   const metaRoute = assets.meta ? `/${effectiveToken}/${assets.meta.fileName}` : null;
   const hostLibRoute = assets.hostLib ? `/${effectiveToken}/${assets.hostLib.fileName}` : null;
   const rootRoute = `/${effectiveToken}/`;
-  const installRoute = `/${effectiveToken}/install`;
 
   const expectedTokenDigest = crypto.hash('sha256', effectiveToken, 'buffer');
   function isMatchingSessionToken(candidateToken) {
@@ -312,6 +312,7 @@ function startRemoteLanServer({
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
     for (const [k, v] of Object.entries(extra)) {
       res.setHeader(k, v);
     }
@@ -356,7 +357,8 @@ function startRemoteLanServer({
         addonCount: assets.addonCount,
       });
       setSecurityHeaders(res, 'text/html; charset=utf-8', {
-        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+        'Content-Security-Policy':
+          "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       });
       res.statusCode = 200;
       if (method === 'HEAD') res.end();
