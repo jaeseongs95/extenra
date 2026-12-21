@@ -143,7 +143,7 @@ function createSlotRegistry() {
           ipcPrefix.startsWith(existingPrefix)
         ) {
           conflicts.push({
-            code: 'ERR_IPC_PREFIX_CONFLICT',
+            code: CORE_ERROR_CODES.IPC_PREFIX_CONFLICT,
             kind: 'IPC_CHANNEL_PREFIX_CONFLICT',
             ipcChannelPrefix: ipcPrefix,
             existingPrefix,
@@ -168,7 +168,7 @@ function createSlotRegistry() {
       const exSettingsOwner = ownersBySettingsFile.get(settingsFileKey);
       if (exSettingsOwner && exSettingsOwner !== pluginId) {
         conflicts.push({
-          code: 'ERR_DUPLICATE_SETTINGS_FILE',
+          code: CORE_ERROR_CODES.DUPLICATE_SETTINGS_FILE,
           kind: 'DUPLICATE_SETTINGS_FILE',
           fileName: settingsFileName,
           existingPluginId: exSettingsOwner,
@@ -178,10 +178,13 @@ function createSlotRegistry() {
     }
 
     // 6) Config bridge write-scope exclusivity (at most ONE active rw writer per named scopeId; multiple ro readers allowed)
+    const rawConfigBridge =
+      (manifest && manifest.configBridge) ||
+      (manifest && manifest.permissions && typeof manifest.permissions === 'object'
+        ? manifest.permissions.configBridge
+        : null);
     const configScopes =
-      manifest && manifest.configBridge && Array.isArray(manifest.configBridge.scopes)
-        ? manifest.configBridge.scopes
-        : [];
+      rawConfigBridge && Array.isArray(rawConfigBridge.scopes) ? rawConfigBridge.scopes : [];
     const rwScopeIds = [];
     for (const sc of configScopes) {
       if (!sc || typeof sc.scopeId !== 'string' || !sc.scopeId.trim()) continue;
@@ -190,7 +193,7 @@ function createSlotRegistry() {
         const exWriter = writersByConfigScope.get(key);
         if (exWriter && exWriter !== pluginId) {
           conflicts.push({
-            code: 'ERR_DUPLICATE_CONFIG_SCOPE_WRITER',
+            code: CORE_ERROR_CODES.DUPLICATE_CONFIG_SCOPE_WRITER,
             kind: 'DUPLICATE_CONFIG_SCOPE_WRITER',
             scopeId: key,
             existingPluginId: exWriter,

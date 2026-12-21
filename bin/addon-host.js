@@ -162,6 +162,8 @@ function runBuildRemoteCommand(rawArgs) {
   const scriptPath = path.resolve(__dirname, '..', 'scripts', 'build-remote.js');
   const res = spawnSync(process.execPath, [scriptPath, ...forwardArgs], {
     stdio: 'inherit',
+    shell: false,
+    env: loadFsSafety().sanitizeChildSpawnEnv(process.env),
   });
   if (res.error) {
     throw res.error;

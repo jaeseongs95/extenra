@@ -135,8 +135,19 @@ function validateUiCondition(cond, depth, budget) {
   if (activeBudget.count > MAX_CONDITION_NODES) {
     return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
   }
-  const allList = ownProp(cond, 'all');
-  if (allList !== undefined) {
+  const hasAll = _ObjectHasOwn(cond, 'all');
+  const hasAny = _ObjectHasOwn(cond, 'any');
+  const hasLeafKey =
+    _ObjectHasOwn(cond, 'field') ||
+    _ObjectHasOwn(cond, 'eq') ||
+    _ObjectHasOwn(cond, 'neq') ||
+    _ObjectHasOwn(cond, 'in') ||
+    _ObjectHasOwn(cond, 'truthy');
+  if ((hasAll && hasAny) || ((hasAll || hasAny) && hasLeafKey)) {
+    return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
+  }
+  const allList = hasAll ? cond.all : undefined;
+  if (hasAll) {
     if (!_ArrayIsArray(allList)) {
       return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
     }
@@ -152,8 +163,8 @@ function validateUiCondition(cond, depth, budget) {
     }
     return { ok: true };
   }
-  const anyList = ownProp(cond, 'any');
-  if (anyList !== undefined) {
+  const anyList = hasAny ? cond.any : undefined;
+  if (hasAny) {
     if (!_ArrayIsArray(anyList)) {
       return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
     }
@@ -216,16 +227,25 @@ function evaluateUiCondition(cond, state, depth, budget) {
   const activeBudget = budget || { count: 0 };
   activeBudget.count += 1;
   if (activeBudget.count > MAX_CONDITION_NODES) return false;
-  const allList = ownProp(cond, 'all');
-  if (allList !== undefined) {
+  const hasAll = _ObjectHasOwn(cond, 'all');
+  const hasAny = _ObjectHasOwn(cond, 'any');
+  const hasLeafKey =
+    _ObjectHasOwn(cond, 'field') ||
+    _ObjectHasOwn(cond, 'eq') ||
+    _ObjectHasOwn(cond, 'neq') ||
+    _ObjectHasOwn(cond, 'in') ||
+    _ObjectHasOwn(cond, 'truthy');
+  if ((hasAll && hasAny) || ((hasAll || hasAny) && hasLeafKey)) return false;
+  const allList = hasAll ? cond.all : undefined;
+  if (hasAll) {
     if (!_ArrayIsArray(allList) || allList.length > MAX_CONDITION_NODES - activeBudget.count) return false;
     for (let i = 0; i < allList.length; i += 1) {
       if (!_ObjectHasOwn(allList, i) || !evaluateUiCondition(allList[i], state, currentDepth + 1, activeBudget)) return false;
     }
     return true;
   }
-  const anyList = ownProp(cond, 'any');
-  if (anyList !== undefined) {
+  const anyList = hasAny ? cond.any : undefined;
+  if (hasAny) {
     if (!_ArrayIsArray(anyList) || anyList.length > MAX_CONDITION_NODES - activeBudget.count) return false;
     for (let i = 0; i < anyList.length; i += 1) {
       if (_ObjectHasOwn(anyList, i) && evaluateUiCondition(anyList[i], state, currentDepth + 1, activeBudget)) return true;
