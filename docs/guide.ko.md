@@ -24,5 +24,6 @@
 
 - [아키텍처 개요](ARCHITECTURE.ko.md) — 헥사고날(포트·어댑터) 구조, 스테이징 런타임 생명주기, Electron·원격 웹 어댑터 구성 및 설계 트레이드오프.
 - [ADR-0002: 다중 파일 모듈형 렌더러 애드온](architecture/decisions/0002-multi-file-modular-renderer-addons.ko.md) — `v6.0.0` `AddonManifest.v4` 다중 파일 렌더러 번들 아키텍처 결정 기록.
+- [ADR-0003: 런타임 경계 및 거버넌스 예외 정책](architecture/decisions/0003-runtime-boundary-and-governance-exceptions.ko.md) — `node:vm` 전면 제거, `createRequire` 단일 파일 허용, OS 프로필 격리, Git 이력 보존 및 독립 릴리즈 게이트 정책 기록.
 - [보안 모델 및 신뢰 경계](security-model.ko.md) — 프로세스·월드 격리, closed Shadow DOM 경계, 기본 거부 SHA-256 신뢰 핀닝, 네트워크·설정 브리지 통제 및 안전한 운영 지침.
 - [보안 정책](../SECURITY.ko.md) — 보안 지원 버전 범위 및 비공개 취약점 제보 절차.

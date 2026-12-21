@@ -19,7 +19,7 @@ Extenra `v6.0.0` introduces a clean-break modular renderer bundle architecture b
    - Legacy `schemaVersion: 3`, `entry.rendererScript`, `integrity.rendererSha256`, and legacy single-file trust records (`rendererSha256`) are removed and fail closed in `v6.0.0`.
 2. **Zero-dependency in-memory bundle snapshot & sealed module loader**:
    - Host loaders capture every allowed `.js` and `.json` file under `rootDir` in a single atomic no-follow pass (`renderer-bundle-snapshot.js`), rejecting symlinks, junctions, hardlinks (`nlink > 1`), traversal, case collisions, and excessive file counts/sizes.
-   - `plugin-module-emitter.js` compiles the snapshot into a lexical `registerModules(defineJs, defineJson)` factory using a zero-dependency syntax check (`node:vm`) and surface-specific shadowing parameters (`GM_*` shadowed on Remote Web).
+   - `plugin-module-emitter.js` compiles the snapshot into a lexical `registerModules(defineJs, defineJson)` factory using non-executing Acorn strict function-body syntax validation (zero `node:vm` dependency) and surface-specific shadowing parameters (`GM_*` shadowed on Remote Web).
    - The shared renderer kernel (`kernel.js`) executes the factory once through its staged module-bundle runner, seals the module registry permanently, resolves relative `require()` calls strictly within the bundle with prototype-safe structures, freezes JSON modules, and invokes the entry export with `AddonContextV3`.
 3. **Cross-module static analysis & optional zero-dependency `--from-esm`**:
    - `@extenra/sdk` analyzes the full multi-file module graph (`analyzeModuleGraph`) for unsafe sinks and wrapper confinement across `require()` / `exports` boundaries.

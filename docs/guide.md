@@ -24,5 +24,6 @@ This index organizes Extenra documentation by task intent using the Diátaxis fr
 
 - [Architecture Overview](ARCHITECTURE.md) — Hexagonal ports-and-adapters layout, staged runtime lifecycle, Electron and Remote Web adapters, and design trade-offs.
 - [ADR-0002: Multi-File Modular Renderer Addons](architecture/decisions/0002-multi-file-modular-renderer-addons.md) — Architecture decision record for `v6.0.0` `AddonManifest.v4` multi-file renderer bundles.
+- [ADR-0003: Runtime Boundary and Governance Exceptions](architecture/decisions/0003-runtime-boundary-and-governance-exceptions.md) — Policy record for zero `node:vm` execution, bounded `createRequire` loading, OS profile isolation, Git history preservation, and independent release gating.
 - [Security Model & Trust Boundaries](security-model.md) — Process isolation, closed Shadow DOM boundaries, default-deny SHA-256 trust pinning, network egress controls, and safe deployment guidelines.
 - [Security Policy](../SECURITY.md) — Supported versions and private vulnerability reporting procedures.

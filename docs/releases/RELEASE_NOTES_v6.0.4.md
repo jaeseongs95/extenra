@@ -1,9 +1,11 @@
 # Extenra v6.0.4 Release Notes
 
-**English** | [한국어](#한국어) · [Release Archive](README.md)
+**English** | [한국어](#한국어) · [Release Archive](https://github.com/jaeseongs95/extenra/blob/main/docs/releases/README.md)
 
 - **Version**: `6.0.4`
 - **Release Date**: `2026-12-16`
+- **Runtime `buildSha8`**: `7a86d2c2` (`76` files)
+- **Host Library (`antigravity-remote-host.lib.js`) SHA-256**: `a55c6f6e12ede39bb8a067edc9dff5b8446026aa9e68420b99118faf28909ca3`
 - **Type**: Patch release (`6.0.x` in-app self-update compatibility, bundled Remote Web builder, and `@extenra/host` npm packaging fix; supersedes unreleased tag `v6.0.3`)
 
 ## Summary
@@ -36,10 +38,12 @@ Extenra `v6.0.4` delivers the complete in-app Host Self-Updater compatibility fi
 
 # 한국어
 
-[English](#extenra-v604-release-notes) | **한국어** · [릴리즈 목록](README.ko.md)
+[English](#extenra-v604-release-notes) | **한국어** · [릴리즈 목록](https://github.com/jaeseongs95/extenra/blob/main/docs/releases/README.ko.md)
 
 - **버전**: `6.0.4`
 - **배포일**: `2026-12-16`
+- **런타임 `buildSha8`**: `7a86d2c2` (`76`개 파일)
+- **호스트 라이브러리 (`antigravity-remote-host.lib.js`) SHA-256**: `a55c6f6e12ede39bb8a067edc9dff5b8446026aa9e68420b99118faf28909ca3`
 - **유형**: 패치 릴리즈 (`6.0.x` 인앱 호스트 자가 업데이트 호환·내장 무의존 원격 웹 빌더 및 `@extenra/host` npm 패키징 수정, 미발행 태그 `v6.0.3` 대체)
 
 ## 핵심 요약
