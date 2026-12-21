@@ -47,8 +47,8 @@ jobs:
             exit 0
           fi
           base="${NEXUS_MIRROR_URL%/}"
-          if [[ ! "$base" =~ ^https?://[^/?#]+ ]]; then
-            echo "NEXUS_MIRROR_URL must be a valid http(s) origin URL." >&2
+          if [[ ! "$base" =~ ^https://[^/?#@]+(/[^?#]*)?$ ]]; then
+            echo "NEXUS_MIRROR_URL must be a valid https origin URL without userinfo, query, or fragment." >&2
             exit 1
           fi
           scheme="${base%%://*}"
@@ -71,7 +71,7 @@ jobs:
         run: node -e "require('electron')"
 
       - name: Build and verify all distribution bundles
-        run: npm run build:sdk && npm run build:runtime && npm run build:remote -- --no-addons && npm run build:hub
+        run: npm run check:sdk && npm run check:runtime && npm run check:remote && npm run check:hub
 
       - name: Run tests with LCOV coverage
         run: xvfb-run -a npm run test:coverage

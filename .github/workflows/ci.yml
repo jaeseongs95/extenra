@@ -43,8 +43,8 @@ jobs:
             exit 0
           fi
           base="${NEXUS_MIRROR_URL%/}"
-          if [[ ! "$base" =~ ^https?://[^/?#]+ ]]; then
-            echo "NEXUS_MIRROR_URL must be a valid http(s) origin URL." >&2
+          if [[ ! "$base" =~ ^https://[^/?#@]+(/[^?#]*)?$ ]]; then
+            echo "NEXUS_MIRROR_URL must be a valid https origin URL without userinfo, query, or fragment." >&2
             exit 1
           fi
           scheme="${base%%://*}"
@@ -83,6 +83,8 @@ jobs:
 
       - name: Verify standalone @extenra/host npm pack (prod-only deps & --build-remote)
         shell: bash
+        env:
+          NEXUS_NPM_TOKEN: ${{ secrets.NEXUS_NPM_TOKEN }}
         run: |
           set -euo pipefail
           TMP_HOST_DIR="$(mktemp -d)"

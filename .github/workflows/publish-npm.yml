@@ -112,6 +112,7 @@ jobs:
           NODE_PATH="$SMOKE_DIR/host-prod/node_modules" node "$SMOKE_DIR/host/package/bin/addon-host.js" --version
           NODE_PATH="$SMOKE_DIR/host-prod/node_modules" node -e "const api = require(process.argv[1]); if (typeof api.validateAddonManifest !== 'function' || typeof api.createElectronHostLifecyclePort !== 'function') process.exit(1);" "$SMOKE_DIR/host/package"
           NODE_PATH="$SMOKE_DIR/host-prod/node_modules" node "$SMOKE_DIR/host/package/bin/addon-host.js" --build-remote --no-addons --out-dir "$SMOKE_DIR/remote-out"
+          node "$SMOKE_DIR/host/package/dist/runtime/tools/build-remote-cli.cjs" --no-addons --out-dir "$SMOKE_DIR/remote-out-bundled"
 
           (
             cd "$OUT_DIR"
