@@ -11,6 +11,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 
 const FORBIDDEN_TOP_LEVEL_DECLS = new Set(['module', 'exports', 'require', '__filename', '__dirname']);
 const DANGEROUS_BINDING_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
@@ -18,6 +19,8 @@ const WIN_RESERVED_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[1-9]|L
 const ALLOWED_ESM_EXTS = new Set(['.mjs', '.js', '.json']);
 const MAX_ESM_FILES = 256;
 const MAX_ESM_DIRS = 256;
+const MAX_ESM_FILE_BYTES = 512 * 1024;
+const MAX_ESM_TOTAL_BYTES = 8 * 1024 * 1024;
 
 function createEsmError(detail, cause) {
   const err = cause === undefined
@@ -378,6 +381,12 @@ function emitReExportStatement(stmt, fromRelPosix, allInputFiles, usedNames, cou
   return lines;
 }
 
+function terminateStatementChunk(chunk) {
+  const trimmed = chunk.trimEnd();
+  if (!trimmed || trimmed.endsWith(';')) return chunk;
+  return `${chunk};`;
+}
+
 function transpileSingleEsmModule(sourceText, fromRelPosix, allInputFiles, acornInst) {
   const cleaned = sourceText.charCodeAt(0) === 0xfeff ? sourceText.slice(1) : sourceText;
   let ast;
@@ -453,7 +462,7 @@ function transpileSingleEsmModule(sourceText, fromRelPosix, allInputFiles, acorn
       if ((decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') && decl.id?.type === 'Identifier') {
         const name = assertValidModuleBindingName(decl.id, 'export');
         if (mutatedTopNames.has(name)) throw createEsmError(`mutated-default-export:${name}`);
-        bodyChunks.push(cleaned.slice(decl.start, decl.end));
+        bodyChunks.push(terminateStatementChunk(cleaned.slice(decl.start, decl.end)));
         bottomExportLines.push(`exports.default = ${name};`);
         continue;
       }
@@ -461,10 +470,10 @@ function transpileSingleEsmModule(sourceText, fromRelPosix, allInputFiles, acorn
       bodyChunks.push(`exports.default = (${exprText});`);
       continue;
     }
-    bodyChunks.push(cleaned.slice(stmt.start, stmt.end));
+    bodyChunks.push(terminateStatementChunk(cleaned.slice(stmt.start, stmt.end)));
   }
 
-  const outSections = [];
+  const outSections = ["'use strict';"];
   if (hoistedLines.length > 0) outSections.push(hoistedLines.join('\n'));
   if (bodyChunks.length > 0) outSections.push(bodyChunks.join('\n'));
   if (bottomExportLines.length > 0) outSections.push(bottomExportLines.join('\n'));
@@ -497,6 +506,7 @@ function collectEsmInputFiles(esmRootDir) {
   const inputFiles = new Map();
   const outputRelCollisionCheck = new Map();
   let dirCount = 0;
+  let totalBytes = 0n;
 
   function walk(dirPath) {
     const entries = fs.readdirSync(dirPath, { withFileTypes: true });
@@ -527,6 +537,9 @@ function collectEsmInputFiles(esmRootDir) {
       const ext = path.extname(ent.name).toLowerCase();
       if (!ALLOWED_ESM_EXTS.has(ext)) continue;
       if (inputFiles.size >= MAX_ESM_FILES) throw createEsmError('file-limit-exceeded');
+      if (st.size > BigInt(MAX_ESM_FILE_BYTES)) throw createEsmError(`file-too-large:${relPosix}`);
+      totalBytes += st.size;
+      if (totalBytes > BigInt(MAX_ESM_TOTAL_BYTES)) throw createEsmError('total-size-limit-exceeded');
       const outRel = mapEsmRelToCjsRel(relPosix);
       const outLow = outRel.toLowerCase();
       if (outputRelCollisionCheck.has(outLow)) {
@@ -539,6 +552,102 @@ function collectEsmInputFiles(esmRootDir) {
 
   walk(realRoot);
   return inputFiles;
+}
+
+function lstatOrNull(filePath) {
+  try {
+    return fs.lstatSync(filePath, { bigint: true });
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return null;
+    throw err;
+  }
+}
+
+function readEsmInputBoundedNoFollow(filePath, relPosix) {
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(filePath, openFlags);
+  try {
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n) {
+      throw createEsmError(`non-regular-or-hardlink:${relPosix}`);
+    }
+    if (st.size > BigInt(MAX_ESM_FILE_BYTES)) {
+      throw createEsmError(`file-too-large:${relPosix}`);
+    }
+    const chunks = [];
+    let total = 0;
+    const scratch = Buffer.allocUnsafe(16384);
+    while (true) {
+      const bytesRead = fs.readSync(fd, scratch, 0, scratch.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > MAX_ESM_FILE_BYTES) {
+        throw createEsmError(`file-too-large:${relPosix}`);
+      }
+      chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function ensureSafeOutputDirSegments(baseDir, relDirSegments) {
+  const baseStat = lstatOrNull(baseDir);
+  if (baseStat && (baseStat.isSymbolicLink() || !baseStat.isDirectory())) {
+    throw createEsmError('unsafe-output-dir');
+  }
+  if (!baseStat) fs.mkdirSync(baseDir, { recursive: true });
+  let cursor = baseDir;
+  for (let i = 0; i < relDirSegments.length; i += 1) {
+    cursor = path.join(cursor, relDirSegments[i]);
+    const st = lstatOrNull(cursor);
+    if (st && (st.isSymbolicLink() || !st.isDirectory())) {
+      throw createEsmError(`unsafe-output-dir:${relDirSegments.slice(0, i + 1).join('/')}`);
+    }
+    if (!st) fs.mkdirSync(cursor);
+  }
+  return cursor;
+}
+
+function writeOutputFileNoFollowAtomic(outCjsDir, outRel, buf) {
+  const parts = outRel.split('/');
+  const parentDir = ensureSafeOutputDirSegments(outCjsDir, parts.slice(0, -1));
+  const dest = path.join(parentDir, parts[parts.length - 1]);
+  const existing = lstatOrNull(dest);
+  if (existing && (existing.isSymbolicLink() || !existing.isFile() || existing.nlink > 1n)) {
+    throw createEsmError(`unsafe-output-file:${outRel}`);
+  }
+  const tmpPath = path.join(parentDir, `${parts[parts.length - 1]}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`);
+  const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+  let closed = false;
+  let committed = false;
+  let primaryErr = null;
+  let cleanupErr = null;
+  try {
+    fs.writeFileSync(fd, buf);
+    fs.closeSync(fd);
+    closed = true;
+    const preSwap = lstatOrNull(dest);
+    if (preSwap && (preSwap.isSymbolicLink() || !preSwap.isFile() || preSwap.nlink > 1n)) {
+      throw createEsmError(`unsafe-output-file:${outRel}`);
+    }
+    fs.renameSync(tmpPath, dest);
+    committed = true;
+  } catch (err) {
+    primaryErr = err;
+    throw err;
+  } finally {
+    if (!closed) fs.closeSync(fd);
+    if (!committed) {
+      try {
+        if (lstatOrNull(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch (unlinkErr) {
+        if (unlinkErr && unlinkErr.code !== 'ENOENT') cleanupErr = unlinkErr;
+      }
+    }
+  }
+  if (!primaryErr && cleanupErr) throw cleanupErr;
 }
 
 /**
@@ -556,9 +665,14 @@ function transpileEsmTreeToCjsDir(esmRootDir, outCjsDir, { acorn: acornInst }) {
   }
   const depsByFile = new Map();
   const outFiles = new Map();
+  let totalReadBytes = 0;
 
   for (const [relPosix, meta] of inputFiles.entries()) {
-    const rawBuf = fs.readFileSync(meta.full);
+    const rawBuf = readEsmInputBoundedNoFollow(meta.full, relPosix);
+    totalReadBytes += rawBuf.length;
+    if (totalReadBytes > MAX_ESM_TOTAL_BYTES) {
+      throw createEsmError('total-size-limit-exceeded');
+    }
     if (meta.ext === '.json') {
       JSON.parse(rawBuf.toString('utf8'));
       outFiles.set(meta.outRel, rawBuf);
@@ -571,11 +685,9 @@ function transpileEsmTreeToCjsDir(esmRootDir, outCjsDir, { acorn: acornInst }) {
 
   assertAcyclicDependencyGraph(depsByFile);
 
-  fs.mkdirSync(outCjsDir, { recursive: true });
+  ensureSafeOutputDirSegments(outCjsDir, []);
   for (const [outRel, buf] of outFiles.entries()) {
-    const dest = path.join(outCjsDir, ...outRel.split('/'));
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, buf);
+    writeOutputFileNoFollowAtomic(outCjsDir, outRel, buf);
   }
   return { files: outFiles };
 }

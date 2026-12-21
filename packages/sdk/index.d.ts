@@ -459,7 +459,7 @@ export interface AddonContextV3 {
     delete(key: string): Promise<boolean>;
     keys(): Promise<string[]>;
     clear(): Promise<void>;
-    getPersistenceMode(): 'host-file' | 'gm-storage' | 'extension-storage' | 'local-storage' | 'memory';
+    getPersistenceMode(): 'host-file' | 'gm-storage' | 'extension-storage' | 'local-storage' | 'memory' | 'unavailable';
     onDidChange(cb: (ev: { key: string; oldValue: unknown; newValue: unknown }) => void): () => void;
   };
   readonly events: {

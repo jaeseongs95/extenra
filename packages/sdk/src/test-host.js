@@ -3,7 +3,12 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { isUnsafeSdkPath, resolveContainedRelativePath } = require('../bin/ag-addon');
+const crypto = require('node:crypto');
+const {
+  isUnsafeSdkPath,
+  resolveContainedRelativePath,
+  readContainedManifestJson,
+} = require('../bin/ag-addon');
 
 function loadMonorepoOrDist(monorepoParts, distFileName) {
   const monoPath = path.resolve(__dirname, ...monorepoParts);
@@ -65,7 +70,6 @@ const { EMITTER_SURFACES, emitRegisterModulesFunctionSource } = loadMonorepoOrDi
 
 const FORBIDDEN_SERVER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const DANGEROUS_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const MAX_MANIFEST_JSON_BYTES = 512 * 1024;
 const AUTO_MANIFEST_CANDIDATES = Object.freeze(['addon-manifest.v4.json', 'addon-manifest.json']);
 
 function lstatOrNullBigInt(filePath) {
@@ -74,38 +78,6 @@ function lstatOrNullBigInt(filePath) {
   } catch (err) {
     if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return null;
     throw err;
-  }
-}
-
-function readContainedManifestJson(resolvedPath, label) {
-  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
-  const fd = fs.openSync(resolvedPath, openFlags);
-  try {
-    const st = fs.fstatSync(fd, { bigint: true });
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new Error(`ERR_INVALID_MANIFEST_PATH:non-regular:${label}`);
-    }
-    if (st.nlink !== 1n) {
-      throw new Error(`ERR_INVALID_MANIFEST_PATH:hardlink:${label}`);
-    }
-    if (st.size > BigInt(MAX_MANIFEST_JSON_BYTES)) {
-      throw new Error(`ERR_INVALID_MANIFEST_PATH:manifest-too-large:${label}`);
-    }
-    const chunks = [];
-    let totalBytes = 0;
-    const scratch = Buffer.allocUnsafe(16384);
-    while (true) {
-      const bytesRead = fs.readSync(fd, scratch, 0, scratch.length, null);
-      if (bytesRead === 0) break;
-      totalBytes += bytesRead;
-      if (totalBytes > MAX_MANIFEST_JSON_BYTES) {
-        throw new Error(`ERR_INVALID_MANIFEST_PATH:manifest-too-large:${label}`);
-      }
-      chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
-    }
-    return JSON.parse(Buffer.concat(chunks, totalBytes).toString('utf8'));
-  } finally {
-    fs.closeSync(fd);
   }
 }
 
@@ -521,6 +493,7 @@ function createTestHost({
   const hostToken = 'sdk-test-host-token-0123456789abcdef';
   const scopeStore = new Map(Object.entries(configScopes || {}));
   const backupStore = new Map(); // scopeId -> Array<{ fileName, sizeBytes, modifiedAt, data }>
+  let configWriteSeq = 0;
   const settingsStore = new Map(Object.entries(initialSettings || {}));
   const settingsBindings = new Map(); // pluginId -> { rejectSecrets: boolean }
   const pluginUpdatesStore = new Map(Object.entries(updateState || {}));
@@ -626,7 +599,19 @@ function createTestHost({
     },
     reportError: () => {},
     ping: () => Promise.resolve({ ok: true }),
-    readConfigScope: (_pid, scopeId) => {
+    readConfigScope: (pid, scopeId) => {
+      const accessMap = pluginConfigScopeAccess.get(pid);
+      if (!accessMap || !accessMap.has(scopeId)) {
+        return Promise.resolve(
+          withTestDiagnostic({
+            ok: false,
+            scopeId,
+            status: TEST_HOST_CONFIG_SNAPSHOT_STATUSES.MISSING,
+            data: null,
+            reason: TEST_HOST_ERROR.CONFIG_SCOPE_NOT_FOUND,
+          })
+        );
+      }
       const rec = scopeStore.get(scopeId);
       if (!rec) {
         return Promise.resolve(
@@ -688,7 +673,8 @@ function createTestHost({
       let backupFileName = null;
       if (prev && prev.data !== undefined) {
         const list = backupStore.get(scopeId) || [];
-        backupFileName = `scope.${Date.now()}.${list.length + 1}.bak`;
+        configWriteSeq += 1;
+        backupFileName = `scope.${configWriteSeq}.${crypto.randomUUID()}.bak`;
         const serializedPrev = JSON.stringify(prev.data, null, 2);
         list.unshift({
           fileName: backupFileName,
@@ -698,8 +684,9 @@ function createTestHost({
         });
         backupStore.set(scopeId, list.slice(0, 10));
       }
-      scopeStore.set(scopeId, { ...(prev && typeof prev === 'object' ? prev : {}), data, sha256: `sha-${Date.now()}` });
-      const baseRes = { ok: true, backupFileName, currentSha256: scopeStore.get(scopeId).sha256, snapshot: { data } };
+      const nextSha256 = crypto.hash('sha256', Buffer.from(JSON.stringify(data), 'utf8'), 'hex');
+      scopeStore.set(scopeId, { ...(prev && typeof prev === 'object' ? prev : {}), data, sha256: nextSha256 });
+      const baseRes = { ok: true, backupFileName, currentSha256: nextSha256, snapshot: { data } };
       if (typeof onConfigScopeRefresh === 'function') {
         const rr = await onConfigScopeRefresh(scopeId, { pluginId: pid, kind: 'write' });
         if (rr && typeof rr === 'object' && typeof rr.hostRefreshed === 'boolean') {
@@ -724,7 +711,16 @@ function createTestHost({
       }
       return baseRes;
     },
-    listConfigBackups: async (_pid, scopeId) => {
+    listConfigBackups: async (pid, scopeId) => {
+      const accessMap = pluginConfigScopeAccess.get(pid);
+      if (!accessMap || !accessMap.has(scopeId)) {
+        return withTestDiagnostic({
+          ok: false,
+          scopeId,
+          backups: [],
+          reason: TEST_HOST_ERROR.CONFIG_SCOPE_NOT_FOUND,
+        });
+      }
       const list = backupStore.get(scopeId) || [];
       return {
         ok: true,
@@ -783,6 +779,16 @@ function createTestHost({
       return Promise.resolve({ ok: true, aborted: true });
     },
     refreshConfigScope: async (pid, scopeId) => {
+      const accessMap = pluginConfigScopeAccess.get(pid);
+      if (!accessMap || !accessMap.has(scopeId)) {
+        return withTestDiagnostic({
+          ok: false,
+          scopeId,
+          hostRefreshed: false,
+          hostRefreshReason: null,
+          reason: TEST_HOST_ERROR.CONFIG_SCOPE_NOT_FOUND,
+        });
+      }
       if (typeof onConfigScopeRefresh === 'function') {
         const rr = await onConfigScopeRefresh(scopeId, { pluginId: pid, kind: 'refresh' });
         const ok = Boolean(rr && rr.hostRefreshed === true);
@@ -797,6 +803,15 @@ function createTestHost({
       return { ok: true, scopeId, hostRefreshed: true, hostRefreshReason: null, reason: null };
     },
     invokeConfigAction: async (pid, scopeId, actionId, payload = {}) => {
+      const accessMap = pluginConfigScopeAccess.get(pid);
+      if (!accessMap || !accessMap.has(scopeId)) {
+        return withTestDiagnostic({
+          ok: false,
+          scopeId,
+          actionId,
+          reason: TEST_HOST_ERROR.CONFIG_SCOPE_NOT_FOUND,
+        });
+      }
       if (typeof onConfigScopeAction === 'function') {
         const res = await onConfigScopeAction(scopeId, actionId, payload, { pluginId: pid });
         if (res && typeof res === 'object') {
@@ -1085,10 +1100,11 @@ function createTestHost({
           scopeAccessMap.set(s.scopeId, access);
         }
         const hostRec = typeof s.scopeId === 'string' ? scopeStore.get(s.scopeId) : null;
-        const hostActions = hostRec && Array.isArray(hostRec.actions) ? hostRec.actions : null;
-        const actions = Array.isArray(s.actions) ? s.actions : hostActions;
+        const actions = hostRec && Array.isArray(hostRec.actions) ? hostRec.actions : null;
         return {
-          ...s,
+          scopeId: s.scopeId,
+          access,
+          ...(s.maxBytes !== undefined ? { maxBytes: s.maxBytes } : {}),
           ...(hostRec && typeof hostRec.supportsRefresh === 'boolean' ? { supportsRefresh: hostRec.supportsRefresh } : {}),
           ...(hostRec && typeof hostRec.supportsBackups === 'boolean' ? { supportsBackups: hostRec.supportsBackups } : {}),
           ...(actions ? { actions } : {}),
@@ -1200,15 +1216,15 @@ function createTestHost({
       throw new Error('ERR_INVALID_MANIFEST_PATH:unsafe-plugin-dir');
     }
     if (explicitManifest !== null && explicitManifest !== undefined) {
-      const cleanRel = typeof explicitManifest === 'string' ? explicitManifest.trim() : '';
-      if (!cleanRel || !cleanRel.toLowerCase().endsWith('.json') || isUnsafeSdkPath(cleanRel)) {
+      const rawRel = typeof explicitManifest === 'string' ? explicitManifest : '';
+      if (!rawRel || !rawRel.trim() || !rawRel.toLowerCase().endsWith('.json') || isUnsafeSdkPath(rawRel)) {
         throw new Error(`ERR_INVALID_MANIFEST_PATH:${String(explicitManifest)}`);
       }
-      const check = resolveContainedRelativePath(rawDir, cleanRel, { mustExist: true, label: cleanRel });
+      const check = resolveContainedRelativePath(rawDir, rawRel, { mustExist: true, label: rawRel });
       if (!check.ok) {
         throw new Error(`ERR_INVALID_MANIFEST_PATH:${check.error}`);
       }
-      return readContainedManifestJson(check.resolvedPath, check.normalizedRel || cleanRel);
+      return readContainedManifestJson(check.resolvedPath, check.normalizedRel || rawRel);
     }
     const found = [];
     for (let i = 0; i < AUTO_MANIFEST_CANDIDATES.length; i += 1) {
@@ -1239,9 +1255,13 @@ function createTestHost({
     if (!bundleSpec) {
       throw new Error(TEST_HOST_ERROR.MISSING_RENDERER_ENTRY);
     }
-    const snap = snapshotRendererBundleInMemory(path.resolve(String(pluginDir)), bundleSpec, {
+    const snap = snapshotRendererBundleInMemory(path.resolve(String(pluginDir).trim()), bundleSpec, {
       mainHookScript: validation.manifest.entry.mainHookScript || null,
     });
+    const declaredSha = validation.manifest.integrity && validation.manifest.integrity.rendererBundleSha256;
+    if (typeof declaredSha === 'string' && declaredSha.toLowerCase() !== snap.bundleSha256.toLowerCase()) {
+      throw new Error(`ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH: expected=${declaredSha} actual=${snap.bundleSha256}`);
+    }
     const mounted = await mountBundleThroughKernel(validation.manifest, snap, snap.entryKey);
     return {
       ...mounted,
