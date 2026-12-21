@@ -645,7 +645,7 @@ function createUpdateManager({
         ? (await Promise.resolve(loadRawManifestsAsync(addonsDir))) || []
         : typeof loadRawManifests === 'function'
           ? (await Promise.resolve(loadRawManifests(addonsDir))) || []
-          : await readRegisteredManifestsFallbackAsync(addonsDir);
+          : await readRegisteredManifestsFallbackAsync(addonsDir, recordDiag);
     const byId = new Map();
     for (let i = 0; i < raw.length; i += 1) {
       const m = raw[i] && raw[i].manifest;
@@ -657,8 +657,10 @@ function createUpdateManager({
   }
 
   function readAllRegisteredManifests() {
-    const reader = typeof loadRawManifests === 'function' ? loadRawManifests : readRegisteredManifestsFallback;
-    const raw = reader(addonsDir) || [];
+    const raw =
+      (typeof loadRawManifests === 'function'
+        ? loadRawManifests(addonsDir)
+        : readRegisteredManifestsFallback(addonsDir, recordDiag)) || [];
     const byId = new Map();
     for (let i = 0; i < raw.length; i += 1) {
       const m = raw[i] && raw[i].manifest;
@@ -731,8 +733,8 @@ function createUpdateManager({
     return { ok: false, reason: 'ERR_PLUGIN_SOURCES_WRITE_FAILED' };
   }
 
-  function validatePluginSourcesPreconditions(pluginId, installResult) {
-    if (disposed) return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED' };
+  function validatePluginSourcesPreconditions(pluginId, installResult, { allowWhenDisposed = false } = {}) {
+    if (disposed && !allowWhenDisposed) return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED' };
     if (!effectivePluginSourcesPath) return { ok: false, reason: 'ERR_PLUGIN_SOURCES_PATH_UNCONFIGURED' };
     if (isUnsafePlatformPath(effectivePluginSourcesPath)) {
       return { ok: false, reason: 'ERR_PLUGIN_SOURCES_NON_REGULAR_OR_SYMLINK' };
@@ -765,8 +767,8 @@ function createUpdateManager({
     return out;
   }
 
-  async function recordPluginSourceAsync(pluginId, installResult = {}) {
-    const preErr = validatePluginSourcesPreconditions(pluginId, installResult);
+  async function recordPluginSourceAsync(pluginId, installResult = {}, { allowWhenDisposed = false } = {}) {
+    const preErr = validatePluginSourcesPreconditions(pluginId, installResult, { allowWhenDisposed });
     if (preErr) return preErr;
     const out = await withExclusiveFileLockAsync(
       `${path.resolve(effectivePluginSourcesPath)}.lock`,
@@ -775,7 +777,7 @@ function createUpdateManager({
         if (!loaded.ok) return { ok: false, reason: loaded.reason || 'ERR_PLUGIN_SOURCES_READ_FAILED' };
         const built = buildNextPluginSourceEntry(pluginId, installResult, loaded.plugins);
         if (!built.ok) return built;
-        const saved = await savePluginSourcesMapAsync(built.nextMap);
+        const saved = await savePluginSourcesMapAsync(built.nextMap, { allowWhenDisposed });
         return saved.ok ? { ok: true, reason: null, pluginId, entry: built.nextEntry } : saved;
       },
       { onLockError: mapPluginSourcesLockError }
