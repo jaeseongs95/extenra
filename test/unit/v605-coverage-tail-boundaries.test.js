@@ -54,7 +54,8 @@ const {
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 
 function makeTempDir(prefix = 'extenra-tail-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(dir) : fs.realpathSync(dir);
 }
 
 function makeCodedError(code, message) {
