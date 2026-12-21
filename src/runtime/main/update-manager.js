@@ -80,7 +80,7 @@ function makeUpdateFailure(payload) {
 }
 const DEFAULT_PLUGIN_CHECK_COOLDOWN_MS = 15000;
 const DEFAULT_PLUGIN_REQUEST_COOLDOWN_MS = 30000;
-const MAX_JSON_STORE_BYTES = 512 * 1024;
+const MAX_JSON_STORE_BYTES = 2 * 1024 * 1024;
 
 function parseSafeJsonStoreReadRes(readRes, emptyFactory) {
   if (!readRes.ok) {
@@ -143,14 +143,17 @@ async function readSafeJsonStoreAsync(filePath, emptyFactory) {
   return parseSafeJsonStoreReadRes(readRes, emptyFactory);
 }
 
-async function readRegisteredManifestsFallbackAsync(addonsDir) {
+async function readRegisteredManifestsFallbackAsync(addonsDir, recordDiag = null) {
   if (!addonsDir || isUnsafePlatformPath(addonsDir) || (await hasUnsafeAncestorDirectoryAsync(addonsDir))) return [];
   const dirStat = await lstatSafeNoFollowAsync(addonsDir, fs.promises, { bigint: true });
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return [];
   let files;
   try {
     files = (await fs.promises.readdir(addonsDir)).filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
-  } catch (_err) {
+  } catch (err) {
+    if (err && err.code !== 'ENOENT' && typeof recordDiag === 'function') {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANIFEST_READDIR_ERR', normalizeSafeReasonCode(String(err.code || ''), 'ERR_MANIFEST_READDIR_FAILED'));
+    }
     return [];
   }
   const out = [];
@@ -163,21 +166,26 @@ async function readRegisteredManifestsFallbackAsync(addonsDir) {
       if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
         out.push({ source: full, manifest });
       }
-    } catch (_err) {
-      // skip corrupt manifest
+    } catch (err) {
+      if (typeof recordDiag === 'function') {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANIFEST_PARSE_ERR', normalizeSafeReasonCode(String(err && err.code ? err.code : ''), 'ERR_MANIFEST_INVALID_JSON'));
+      }
     }
   }
   return out;
 }
 
-function readRegisteredManifestsFallback(addonsDir) {
+function readRegisteredManifestsFallback(addonsDir, recordDiag = null) {
   const out = [];
   if (!addonsDir || typeof addonsDir !== 'string' || isUnsafePlatformPath(addonsDir)) return out;
   let dirStat;
   try {
     if (hasUnsafeAncestorDirectory(addonsDir)) return out;
     dirStat = lstatSafeNoFollow(addonsDir);
-  } catch (_err) {
+  } catch (err) {
+    if (err && err.code !== 'ENOENT' && typeof recordDiag === 'function') {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANIFEST_STAT_ERR', normalizeSafeReasonCode(String(err.code || ''), 'ERR_MANIFEST_STAT_FAILED'));
+    }
     return out;
   }
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return out;
@@ -195,8 +203,9 @@ function readRegisteredManifestsFallback(addonsDir) {
         out.push({ source: full, manifest });
       }
     } catch (err) {
-      // Skip malformed addon manifest JSON during discovery without aborting valid addons.
-      void err;
+      if (typeof recordDiag === 'function') {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANIFEST_PARSE_ERR', normalizeSafeReasonCode(String(err && err.code ? err.code : ''), 'ERR_MANIFEST_INVALID_JSON'));
+      }
     }
   }
   return out;
@@ -393,7 +402,9 @@ function createUpdateManager({
     };
   })();
 
-  let checkingInFlight = null;
+  const checkingInFlightByKey = new Map();
+  let hostStateEpoch = 0;
+  const pluginStateEpochById = new Map();
   let hostUpdateBusy = false;
   const pluginUpdateBusyIds = new Set();
   const inFlightOps = new Set();
@@ -419,7 +430,7 @@ function createUpdateManager({
         `${path.resolve(effectiveUpdateStatePath)}.lock`,
         async () => {
           await writeAtomicUtf8FileSafeAsync(effectiveUpdateStatePath, JSON.stringify(stateCache, null, 2) + '\n', {
-            maxBytes: 2 * 1024 * 1024,
+            maxBytes: MAX_JSON_STORE_BYTES,
             mode: 0o600,
             dirMode: 0o700,
             tmpPrefix: 'update-state',
@@ -485,10 +496,17 @@ function createUpdateManager({
     if (
       typeof hostLatestCmp === 'number' &&
       hostLatestCmp >= 0 &&
-      stateCache.host.updateAvailable === true
+      (stateCache.host.updateAvailable === true ||
+        (hostLatestCmp > 0 && (stateCache.host.latestVersion !== hostVersion || stateCache.host.releaseTag != null || stateCache.host.releaseUrl != null)))
     ) {
       stateCache.host.updateAvailable = false;
       stateCache.host.currentVersion = hostVersion;
+      if (hostLatestCmp > 0) {
+        stateCache.host.latestVersion = hostVersion;
+        stateCache.host.releaseTag = null;
+        stateCache.host.releaseUrl = null;
+        stateCache.host.publishedAt = null;
+      }
       changed = true;
     }
     if (changed && persist) {
@@ -661,14 +679,14 @@ function createUpdateManager({
     return { ok: true, reason: null };
   }
 
-  async function savePluginSourcesMapAsync(pluginsMap) {
-    if (disposed) return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED' };
+  async function savePluginSourcesMapAsync(pluginsMap, { allowWhenDisposed = false } = {}) {
+    if (disposed && !allowWhenDisposed) return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED' };
     if (!effectivePluginSourcesPath) return { ok: false, reason: 'ERR_PLUGIN_SOURCES_PATH_UNCONFIGURED' };
     await writeAtomicUtf8FileSafeAsync(
       effectivePluginSourcesPath,
       JSON.stringify({ schemaVersion: 1, plugins: pluginsMap }, null, 2) + '\n',
       {
-        maxBytes: 2 * 1024 * 1024,
+        maxBytes: MAX_JSON_STORE_BYTES,
         mode: 0o600,
         dirMode: 0o700,
         tmpPrefix: 'plugin-sources',
@@ -1012,7 +1030,7 @@ function createUpdateManager({
       pluginSources: psRes.plugins,
       pendingHostRestart: stateCache.pendingHostRestart ? { ...stateCache.pendingHostRestart } : null,
       lastCheckedAt: stateCache.lastCheckedAt,
-      checking: Boolean(checkingInFlight),
+      checking: checkingInFlightByKey.size > 0,
       hostUpdateBusy,
       pluginUpdateBusy: pluginUpdateBusyIds.size > 0,
     };
@@ -1029,7 +1047,7 @@ function createUpdateManager({
       pluginSources: psRes.plugins,
       pendingHostRestart: stateCache.pendingHostRestart ? { ...stateCache.pendingHostRestart } : null,
       lastCheckedAt: stateCache.lastCheckedAt,
-      checking: Boolean(checkingInFlight),
+      checking: checkingInFlightByKey.size > 0,
       hostUpdateBusy,
       pluginUpdateBusy: pluginUpdateBusyIds.size > 0,
     };
@@ -1040,11 +1058,13 @@ function createUpdateManager({
     try {
       onUpdateAvailable(payload);
     } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_NOTIFY_CALLBACK_ERR', err && err.message ? err.message : String(err));
+      const safeCode = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_UPDATE_NOTIFY_CALLBACK_FAILED';
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_NOTIFY_CALLBACK_ERR', safeCode);
     }
   }
 
   async function checkHostUpdateTarget(policy, prevHostAvail) {
+    const startEpoch = hostStateEpoch;
     const hostRes = await checkHostUpdate({
       currentHostVersion: hostVersion,
       trustedSourcesPath: effectiveTrustedSourcesPath,
@@ -1054,6 +1074,9 @@ function createUpdateManager({
       fetchJson,
     });
     if (disposed) return { disposed: true, newlyAvailable: false };
+    if (hostStateEpoch !== startEpoch) {
+      return { disposed: false, newlyAvailable: false, staleSkipped: true };
+    }
     stateCache.host = hostRes;
     return { disposed: false, newlyAvailable: Boolean(hostRes.ok && hostRes.updateAvailable && !prevHostAvail) };
   }
@@ -1082,12 +1105,16 @@ function createUpdateManager({
       const id = targetIds[i];
       const prevPlugin = getOwnPlainRecord(stateCache.plugins, id);
       const prevPluginAvail = Boolean(prevPlugin && prevPlugin.updateAvailable);
+      const startEpoch = pluginStateEpochById.get(id) || 0;
       const pRes = await checkSinglePluginUpdate(id, {
         manifest: manifestsById.get(id),
         policy,
         pluginSourcesMap,
       });
       if (disposed) return { disposed: true, newlyAvailable: false };
+      if ((pluginStateEpochById.get(id) || 0) !== startEpoch) {
+        continue;
+      }
       stateCache.plugins[id] = pRes;
       lastPluginCheckAt.set(id, Date.now());
       if (pRes.ok && pRes.updateAvailable && !prevPluginAvail) {
@@ -1131,8 +1158,10 @@ function createUpdateManager({
 
   async function checkAllUpdates({ target = UPDATE_TARGETS.ALL, pluginId = null } = {}) {
     if (disposed) return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', state: await getCachedStateAsync() };
-    if (checkingInFlight) return checkingInFlight;
-    checkingInFlight = (async () => {
+    const key = `${target}:${pluginId || ''}`;
+    const existing = checkingInFlightByKey.get(key);
+    if (existing) return existing;
+    const promise = (async () => {
       try {
         return await runCheckAllUpdatesInner(target, pluginId);
       } catch (err) {
@@ -1141,10 +1170,13 @@ function createUpdateManager({
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_CHECK_ERR', reason);
         return makeUpdateFailure({ ok: false, reason, state: await getCachedStateAsync() });
       } finally {
-        checkingInFlight = null;
+        if (checkingInFlightByKey.get(key) === promise) {
+          checkingInFlightByKey.delete(key);
+        }
       }
     })();
-    return trackInFlight(checkingInFlight);
+    checkingInFlightByKey.set(key, promise);
+    return trackInFlight(promise);
   }
 
   async function applyHostSelfUpdate({ ref = null, allowDowngrade = false } = {}) {
@@ -1180,6 +1212,7 @@ function createUpdateManager({
           return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', state: await getCachedStateAsync() };
         }
         if (res && res.ok && res.applied) {
+          hostStateEpoch += 1;
           stateCache.pendingHostRestart = {
             version: res.version,
             buildSha8: res.buildSha8,
@@ -1273,20 +1306,38 @@ function createUpdateManager({
           recordDiag,
         });
 
-        if (disposed) {
-          return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', pluginId, state: await getCachedStateAsync() };
-        }
         if (!installRes || !installRes.ok) {
+          if (disposed) {
+            return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', pluginId, state: await getCachedStateAsync() };
+          }
           return {
             ...(installRes || { ok: false, reason: 'ERR_PLUGIN_UPDATE_FAILED', pluginId }),
             state: await getCachedStateAsync(),
           };
         }
 
-        await recordPluginSourceAsync(pluginId, {
+        pluginStateEpochById.set(pluginId, (pluginStateEpochById.get(pluginId) || 0) + 1);
+        const recRes = await recordPluginSourceAsync(pluginId, {
           ...installRes,
           boundBy: effectiveSource.boundBy || UPDATE_BIND_SOURCES.INSTALLED,
-        });
+        }, { allowWhenDisposed: true });
+        const sourceRecorded = Boolean(recRes && recRes.ok);
+        if (!sourceRecorded) {
+          recordDiag(
+            DIAGNOSTIC_LOG_LEVELS.WARN,
+            'PLUGIN_SOURCE_RECORD_ERR',
+            `${pluginId}: ${(recRes && recRes.reason) || 'ERR_PLUGIN_SOURCES_WRITE_FAILED'}`
+          );
+        }
+        if (disposed) {
+          return {
+            ok: false,
+            reason: 'ERR_UPDATE_MANAGER_DISPOSED',
+            pluginId,
+            sourceRecorded,
+            state: await getCachedStateAsync(),
+          };
+        }
         stateCache.plugins[pluginId] = {
           ok: true,
           pluginId,
@@ -1303,7 +1354,10 @@ function createUpdateManager({
           reason: null,
           checkedAt: new Date().toISOString(),
         };
-        await persistUpdateStateAsync();
+        const statePersisted = await persistUpdateStateAsync();
+        if (!statePersisted) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', `${pluginId}: ERR_UPDATE_STATE_PERSIST_FAILED`);
+        }
 
         if (!disposed && typeof onPolicyOrAddonsChanged === 'function') {
           try {
@@ -1321,6 +1375,9 @@ function createUpdateManager({
         return {
           ...installRes,
           applied: true,
+          sourceRecorded,
+          ...(sourceRecorded ? {} : { sourceRecordReason: (recRes && recRes.reason) || 'ERR_PLUGIN_SOURCES_WRITE_FAILED' }),
+          statePersisted,
           state: latestState,
         };
       } finally {

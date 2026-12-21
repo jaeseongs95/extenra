@@ -21,6 +21,31 @@ const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const SAFE_HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
 const SAFE_RPC_PATH_RE = /^\/[A-Za-z0-9._/-]+$/;
 const SAFE_RPC_METHOD_RE = /^[A-Za-z0-9_]+$/;
+const FORBIDDEN_CSRF_HEADERS = new Set([
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'content-type',
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'upgrade',
+  'cookie',
+  'authorization',
+  'proxy-authorization',
+  'expect',
+  'accept-encoding',
+  'origin',
+  'referer',
+  'connect-protocol-version',
+]);
+
+function toClosedErrCode(err, fallback) {
+  const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : '';
+  return code || fallback;
+}
 
 function clampTimeoutMs(raw) {
   const n = Number(raw);
@@ -115,7 +140,14 @@ function validatePostWriteRpcSpec(spec) {
   const rpcPath = typeof spec.rpcPath === 'string' ? spec.rpcPath : '';
   const csrfHeader = typeof spec.csrfHeader === 'string' ? spec.csrfHeader.trim().toLowerCase() : '';
   if (!protocol || !ALLOWED_LOOPBACK_HOSTS.has(hostname)) return null;
-  if (!SAFE_RPC_PATH_RE.test(rpcPath) || rpcPath.includes('..') || !SAFE_HEADER_NAME_RE.test(csrfHeader)) return null;
+  if (
+    !SAFE_RPC_PATH_RE.test(rpcPath) ||
+    rpcPath.includes('..') ||
+    !SAFE_HEADER_NAME_RE.test(csrfHeader) ||
+    FORBIDDEN_CSRF_HEADERS.has(csrfHeader)
+  ) {
+    return null;
+  }
   const modules = spec.modules || spec.moduleSiblingNames;
   const hasBaseUrlFns = spec.baseUrlFns !== undefined || spec.baseUrlGetters !== undefined;
   const baseUrlFns = spec.baseUrlFns ?? spec.baseUrlGetters;
@@ -208,12 +240,13 @@ function resolveCachedHostModule(validSpec, requireCache, mainFilename) {
   return null;
 }
 
-function readLoopbackCredentials(resolved, validSpec) {
+function readLoopbackCredentials(resolved, validSpec, recordDiag) {
   let csrfToken = '';
   try {
     const rawToken = resolved.csrfFn();
     csrfToken = typeof rawToken === 'string' ? rawToken.trim() : '';
-  } catch (_err) {
+  } catch (err) {
+    recordDiag('warn', 'POST_WRITE_RPC_CSRF_ERR', toClosedErrCode(err, 'ERR_CSRF_READ_FAILED'));
     return null;
   }
   if (!csrfToken) return null;
@@ -222,16 +255,15 @@ function readLoopbackCredentials(resolved, validSpec) {
     let rawBaseUrl;
     try {
       rawBaseUrl = resolved.baseUrlFn();
-    } catch (_err) {
+    } catch (err) {
+      recordDiag('warn', 'POST_WRITE_RPC_BASEURL_ERR', toClosedErrCode(err, 'ERR_BASEURL_READ_FAILED'));
       return null;
     }
     if (rawBaseUrl !== null && rawBaseUrl !== undefined && rawBaseUrl !== '') {
       if (typeof rawBaseUrl !== 'string') return null;
-      if (rawBaseUrl.trim() !== '') {
-        const endpoint = parseLoopbackBaseUrl(rawBaseUrl);
-        if (!endpoint) return null;
-        return { protocol: endpoint.protocol, hostname: endpoint.hostname, port: endpoint.port, csrfToken };
-      }
+      const endpoint = parseLoopbackBaseUrl(rawBaseUrl);
+      if (!endpoint) return null;
+      return { protocol: endpoint.protocol, hostname: endpoint.hostname, port: endpoint.port, csrfToken };
     }
   }
 
@@ -239,7 +271,8 @@ function readLoopbackCredentials(resolved, validSpec) {
   let port = 0;
   try {
     port = Number(resolved.portFn());
-  } catch (_err) {
+  } catch (err) {
+    recordDiag('warn', 'POST_WRITE_RPC_PORT_ERR', toClosedErrCode(err, 'ERR_PORT_READ_FAILED'));
     return null;
   }
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -248,28 +281,33 @@ function readLoopbackCredentials(resolved, validSpec) {
   return { protocol: validSpec.protocol, hostname: validSpec.hostname, port, csrfToken };
 }
 
-function safeDestroyStream(stream) {
+function safeDestroyStream(stream, recordDiag) {
   if (!stream || typeof stream.destroy !== 'function') return;
   try {
     stream.destroy();
-  } catch (_err) {
-    // Ignore teardown errors on already-closed streams.
+  } catch (err) {
+    if (typeof recordDiag === 'function') {
+      recordDiag('warn', 'POST_WRITE_RPC_DESTROY_ERR', toClosedErrCode(err, 'ERR_STREAM_DESTROY_FAILED'));
+    }
   }
 }
 
-function parseJsonResponseChunks(chunks, totalBytes) {
+function parseJsonResponseChunks(chunks, totalBytes, recordDiag) {
   if (totalBytes === 0) return {};
   try {
     const raw = Buffer.concat(chunks, totalBytes).toString('utf8').trim();
     if (!raw) return {};
     const parsed = parseSafeJson(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch (_err) {
+  } catch (err) {
+    if (typeof recordDiag === 'function') {
+      recordDiag('warn', 'POST_WRITE_RPC_JSON_ERR', toClosedErrCode(err, 'ERR_HOST_RPC_INVALID_JSON'));
+    }
     return null;
   }
 }
 
-function attachResponseHandlers(res, settle, destroyStreams, collectJson) {
+function attachResponseHandlers(res, settle, destroyStreams, collectJson, recordDiag) {
   res.on('error', () => settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED', null));
   res.on('close', () => {
     if (res.complete === false) {
@@ -303,7 +341,7 @@ function attachResponseHandlers(res, settle, destroyStreams, collectJson) {
       settle(true, null, null);
       return;
     }
-    const parsed = parseJsonResponseChunks(chunks, totalBytes);
+    const parsed = parseJsonResponseChunks(chunks, totalBytes, recordDiag);
     if (parsed === null) {
       settle(false, 'ERR_HOST_RPC_INVALID_JSON', null);
       return;
@@ -314,6 +352,7 @@ function attachResponseHandlers(res, settle, destroyStreams, collectJson) {
 
 function sendLoopbackConnectRpc(validSpec, creds, deps = {}) {
   const collectJson = Boolean(deps.collectJson);
+  const recordDiag = typeof deps.recordDiag === 'function' ? deps.recordDiag : () => {};
   return new Promise((resolve) => {
     let settled = false;
     let hasResponse = false;
@@ -321,8 +360,8 @@ function sendLoopbackConnectRpc(validSpec, creds, deps = {}) {
     let activeRes = null;
 
     const destroyStreams = () => {
-      safeDestroyStream(activeRes);
-      safeDestroyStream(req);
+      safeDestroyStream(activeRes, recordDiag);
+      safeDestroyStream(req, recordDiag);
     };
 
     let timer = null;
@@ -373,7 +412,7 @@ function sendLoopbackConnectRpc(validSpec, creds, deps = {}) {
       req = requestImpl(reqOptions, (res) => {
         hasResponse = true;
         activeRes = res;
-        attachResponseHandlers(res, settle, destroyStreams, collectJson);
+        attachResponseHandlers(res, settle, destroyStreams, collectJson, recordDiag);
       });
       req.on('error', () => settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED', null));
       req.on('close', () => {
@@ -384,7 +423,8 @@ function sendLoopbackConnectRpc(validSpec, creds, deps = {}) {
         return;
       }
       req.end(bodyBuf);
-    } catch (_err) {
+    } catch (err) {
+      recordDiag('warn', 'POST_WRITE_RPC_SEND_ERR', toClosedErrCode(err, 'ERR_HOST_REFRESH_REQUEST_FAILED'));
       destroyStreams();
       settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED', null);
     }
@@ -420,6 +460,7 @@ function deriveSiblingRpcSpec(baseSpec, methodName, body = {}) {
  * @returns {Promise<Record<string, unknown>>}
  */
 async function invokePostWriteRpc(spec, deps = {}) {
+  const recordDiag = typeof deps.recordDiag === 'function' ? deps.recordDiag : () => {};
   const validSpec = validatePostWriteRpcSpec(spec);
   if (!validSpec) {
     return { ok: false, hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_INVALID_SPEC' };
@@ -430,7 +471,7 @@ async function invokePostWriteRpc(spec, deps = {}) {
   if (!resolved) {
     return { ok: false, hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_MODULE_NOT_FOUND' };
   }
-  const creds = readLoopbackCredentials(resolved, validSpec);
+  const creds = readLoopbackCredentials(resolved, validSpec, recordDiag);
   if (!creds) {
     return { ok: false, hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_LS_UNAVAILABLE' };
   }

@@ -59,6 +59,42 @@ const BODY_RELATED_HEADER_NAMES = new Set([
   'content-language',
   'transfer-encoding',
 ]);
+const FORBIDDEN_REQUEST_HEADER_NAMES = new Set([
+  'transfer-encoding',
+  'content-length',
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'upgrade',
+]);
+
+function readOwnProp(obj, key) {
+  return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function copyOwnHeaders(rawHeaders) {
+  const out = Object.create(null);
+  if (!rawHeaders || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) return out;
+  const keys = Object.keys(rawHeaders);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    out[k] = rawHeaders[k];
+  }
+  return out;
+}
+
+function hasForbiddenRequestHeader(headersObj) {
+  if (!headersObj || typeof headersObj !== 'object') return false;
+  const keys = Object.keys(headersObj);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (FORBIDDEN_REQUEST_HEADER_NAMES.has(keys[i].toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function normalizeRequestId(raw) {
   return typeof raw === 'string' && raw ? raw.slice(0, 128) : null;
@@ -163,7 +199,12 @@ function createNetFetchBroker({
   }
 
   function buildHopHeadersAndBody(plan, body, pluginId, leaseHeaders) {
-    const reqHeaders = { ...plan.headers };
+    const reqHeaders = copyOwnHeaders(plan.headers);
+    for (const k of Object.keys(reqHeaders)) {
+      if (FORBIDDEN_REQUEST_HEADER_NAMES.has(k.toLowerCase())) {
+        delete reqHeaders[k];
+      }
+    }
     if (plan.channel === NET_CHANNELS.HTTPS) {
       reqHeaders.Host = plan.hostname;
     } else {
@@ -491,7 +532,8 @@ function createNetFetchBroker({
 
   function createRequestSignalContext(init, timeoutMs, requestId) {
     const reqAbortController = new AbortController();
-    const externalSignal = init.signal && typeof init.signal === 'object' ? init.signal : null;
+    const rawSignal = readOwnProp(init, 'signal');
+    const externalSignal = rawSignal && typeof rawSignal === 'object' ? rawSignal : null;
     if (externalSignal && externalSignal.aborted) {
       return { ok: false, failure: makeNetFailure(CORE_ERROR_CODES.NET_ABORTED, { aborted: true }) };
     }
@@ -521,7 +563,11 @@ function createNetFetchBroker({
     }
     try {
       return resolveLoopbackLeaseHeaders(pluginBinding, plan.port);
-    } catch (_leaseErr) {
+    } catch (leaseErr) {
+      const code = leaseErr && typeof leaseErr.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(leaseErr.code)
+        ? leaseErr.code
+        : 'ERR_LEASE_HEADER_RESOLVE_FAILED';
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_LEASE_HEADER_ERR', code);
       return null;
     }
   }
@@ -554,6 +600,9 @@ function createNetFetchBroker({
   async function buildValidatedHopPlanAsync(state, policy, pluginBinding) {
     const abortFail = resolveAbortFailure(state.sigCtx);
     if (abortFail) return { ok: false, failure: abortFail };
+    if (hasForbiddenRequestHeader(state.headers)) {
+      return { ok: false, failure: makeNetFailure('ERR_NET_FORBIDDEN_HEADER') };
+    }
     const plan = evaluateNetRequest(state.url, { method: state.method, headers: state.headers }, policy);
     if (!plan.ok) return { ok: false, failure: makeNetFailure(plan.reason) };
     if (state.redirectsUsed === 0) {
@@ -612,25 +661,39 @@ function createNetFetchBroker({
 
   async function fetchForPlugin(pluginBinding, rawUrl, init = {}) {
     if (!pluginBinding || typeof pluginBinding !== 'object') return makeNetFailure('ERR_NET_NOT_DECLARED');
-    const timeoutMs = clampBrokerNumericOption(init.timeoutMs, 500, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS);
-    const maxResponseBytes = clampBrokerNumericOption(init.maxResponseBytes, 1024, MAX_RESPONSE_BYTES, DEFAULT_MAX_RESPONSE_BYTES);
+    const safeInit = init && typeof init === 'object' ? init : {};
+    const timeoutMs = clampBrokerNumericOption(readOwnProp(safeInit, 'timeoutMs'), 500, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS);
+    const maxResponseBytes = clampBrokerNumericOption(
+      readOwnProp(safeInit, 'maxResponseBytes'),
+      1024,
+      MAX_RESPONSE_BYTES,
+      DEFAULT_MAX_RESPONSE_BYTES
+    );
     const effectiveMaxBody =
       Number.isInteger(maxRequestBodyBytes) && maxRequestBodyBytes > 0
         ? Math.min(maxRequestBodyBytes, MAX_REQUEST_BODY_BYTES)
         : MAX_REQUEST_BODY_BYTES;
-    const initialBody = typeof init.body === 'string' ? init.body : null;
+    const rawBody = readOwnProp(safeInit, 'body');
+    const initialBody = typeof rawBody === 'string' ? rawBody : null;
     if (initialBody !== null && Buffer.byteLength(initialBody, 'utf8') > effectiveMaxBody) {
       return makeNetFailure('ERR_NET_REQUEST_BODY_TOO_LARGE');
     }
-    const sigCtx = createRequestSignalContext(init, timeoutMs, normalizeRequestId(init.requestId));
+    const rawHeaders = readOwnProp(safeInit, 'headers');
+    const ownHeaders = copyOwnHeaders(rawHeaders);
+    if (hasForbiddenRequestHeader(ownHeaders)) {
+      return makeNetFailure('ERR_NET_FORBIDDEN_HEADER');
+    }
+    const rawMethod = readOwnProp(safeInit, 'method');
+    const rawSecretHeaders = readOwnProp(safeInit, 'secretHeaders');
+    const sigCtx = createRequestSignalContext(safeInit, timeoutMs, normalizeRequestId(readOwnProp(safeInit, 'requestId')));
     if (!sigCtx.ok) return sigCtx.failure;
 
     const state = {
       url: rawUrl,
-      method: init.method || 'GET',
+      method: typeof rawMethod === 'string' && rawMethod.trim() ? rawMethod.trim() : 'GET',
       body: initialBody,
-      headers: init.headers && typeof init.headers === 'object' ? { ...init.headers } : {},
-      rawSecretHeaders: init && init.secretHeaders !== undefined ? init.secretHeaders : null,
+      headers: ownHeaders,
+      rawSecretHeaders: rawSecretHeaders !== undefined ? rawSecretHeaders : null,
       injectedSecretHeaderLowerNames: new Set(),
       secretsInjected: false,
       redirectsUsed: 0,
@@ -658,8 +721,11 @@ function createNetFetchBroker({
       try {
         ctrl.abort();
         abortedAny = true;
-      } catch (_err) {
-        // Continue aborting remaining controllers under the same requestId
+      } catch (err) {
+        const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code)
+          ? err.code
+          : 'ERR_NET_ABORT_CTRL_FAILED';
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_ABORT_CTRL_ERR', code);
       }
     }
     return abortedAny;

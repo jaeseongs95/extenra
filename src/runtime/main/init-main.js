@@ -50,7 +50,6 @@ const {
   hasUnsafeAncestorDirectory,
   lstatSafeNoFollow,
   statNlinkExceedsOne,
-  readFileBoundedNoFollowSync,
   readFileBoundedNoFollowAsync,
 } = require('./fs-safety');
 
@@ -109,19 +108,6 @@ function createHostRuntimeController(cfg, deps = {}) {
     cfg.kernelBundlePath || resolveDefaultAsset('renderer/kernel-bundle.cjs', '../renderer/kernel-bundle.cjs');
 
   let cachedKernelSource = typeof cfg.kernelBundleSource === 'string' ? cfg.kernelBundleSource : null;
-  function readKernelSource() {
-    if (cachedKernelSource !== null) return cachedKernelSource;
-    const readRes = readFileBoundedNoFollowSync(kernelBundlePath, {
-      maxBytes: 10 * 1024 * 1024,
-      encoding: 'utf8',
-    });
-    if (readRes.ok && typeof readRes.text === 'string') {
-      cachedKernelSource = readRes.text;
-      return cachedKernelSource;
-    }
-    return '';
-  }
-
   async function readKernelSourceAsync() {
     if (cachedKernelSource !== null) return cachedKernelSource;
     const readRes = await readFileBoundedNoFollowAsync(kernelBundlePath, {
@@ -154,8 +140,8 @@ function createHostRuntimeController(cfg, deps = {}) {
     return res.policy;
   }
 
-  function planCurrentAddons() {
-    const rawEntries = loadRawManifestsFromDir(addonsDir);
+  function planCurrentAddons(providedEntries) {
+    const rawEntries = Array.isArray(providedEntries) ? providedEntries : loadRawManifestsFromDir(addonsDir);
     return planAddonExecution(rawEntries, {
       pluginsRootDir: cfg.pluginsRootDir,
       checkFilesExist: true,
@@ -170,8 +156,8 @@ function createHostRuntimeController(cfg, deps = {}) {
     });
   }
 
-  async function planCurrentAddonsAsync() {
-    const rawEntries = await loadRawManifestsFromDirAsync(addonsDir);
+  async function planCurrentAddonsAsync(providedEntries) {
+    const rawEntries = Array.isArray(providedEntries) ? providedEntries : await loadRawManifestsFromDirAsync(addonsDir);
     return planAddonExecutionAsync(rawEntries, {
       pluginsRootDir: cfg.pluginsRootDir,
       checkFilesExist: true,
@@ -858,7 +844,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       if (!pluginId || wcId === null || !rendererInjector.isPluginActiveInWindow(wcId, pluginId)) {
         return { ok: false, error: { ok: false, supported: true, reason: 'ERR_PLUGIN_UPDATES_NOT_BOUND' } };
       }
-      let pendingTrustApproval = false;
+      let pendingTrustApproval;
       if (typeof hostAdminService.isPluginPendingTrustApprovalAsync === 'function') {
         pendingTrustApproval = Boolean(await hostAdminService.isPluginPendingTrustApprovalAsync(pluginId));
       } else if (typeof hostAdminService.isPluginPendingTrustApproval === 'function') {
@@ -1002,7 +988,9 @@ function createHostRuntimeController(cfg, deps = {}) {
       try {
         writeClipboardText(payload.text);
         return { ok: true, reason: null };
-      } catch (_err) {
+      } catch (err) {
+        const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_CLIPBOARD_WRITE_FAILED';
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CLIPBOARD_WRITE_ERR', code);
         return { ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' };
       }
     });
@@ -1022,7 +1010,9 @@ function createHostRuntimeController(cfg, deps = {}) {
       try {
         await Promise.resolve(openExternalUrl(`${parsed.origin}${parsed.pathname}${parsed.search}`));
         return { ok: true, reason: null };
-      } catch (_err) {
+      } catch (err) {
+        const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_OPEN_EXTERNAL_FAILED';
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'OPEN_EXTERNAL_ERR', code);
         return { ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' };
       }
     });
@@ -1136,15 +1126,19 @@ function createHostRuntimeController(cfg, deps = {}) {
   let mainHookReconcileQueue = Promise.resolve();
 
   function runMainHookReconcile() {
+    if (disposed) return Promise.resolve();
     initialMainHookReconcileScheduled = true;
     const run = mainHookReconcileQueue.then(async () => {
+      if (disposed) return;
       const [plan, policy] = await Promise.all([planCurrentAddonsAsync(), readCurrentPolicyAsync()]);
+      if (disposed) return;
       const active = plan.active;
       try {
         await portAllocator.reconcileActiveAddons(active, policy, { strictTrustPolicy });
       } catch (err) {
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_ALLOC_RECONCILE_ERR', err && err.message ? err.message : String(err));
       }
+      if (disposed) return;
       return mainHookRunner.reconcile(active, policy);
     });
     mainHookReconcileQueue = run.catch((err) => {

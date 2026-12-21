@@ -22,14 +22,20 @@ const {
   statNlinkExceedsOne,
 } = require('./fs-safety');
 
-function isSafeRegularPreloadFile(preloadPath) {
+function isSafeRegularPreloadFile(preloadPath, recordDiag) {
   if (!preloadPath || typeof preloadPath !== 'string' || !path.isAbsolute(preloadPath)) return false;
   if (isUnsafePlatformPath(preloadPath)) return false;
   try {
     if (hasUnsafeAncestorDirectory(preloadPath)) return false;
     const st = lstatSafeNoFollow(preloadPath, undefined, { bigint: true });
     return Boolean(st && !st.isSymbolicLink() && st.isFile() && !statNlinkExceedsOne(st));
-  } catch (_err) {
+  } catch (err) {
+    if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) {
+      const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_PRELOAD_STAT_FAILED';
+      if (typeof recordDiag === 'function') {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PRELOAD_STAT_ERR', code);
+      }
+    }
     return false;
   }
 }
@@ -45,7 +51,7 @@ function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = P
   let scheduled = false;
 
   function registerNow() {
-    if (!isSafeRegularPreloadFile(preloadPath)) {
+    if (!isSafeRegularPreloadFile(preloadPath, recordDiag)) {
       recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_SCRIPT_MISSING', preloadPath || '');
       return { ok: false, reason: 'ERR_PRELOAD_SCRIPT_MISSING' };
     }
@@ -111,7 +117,9 @@ function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = P
       defaultSes.unregisterPreloadScript(registeredId);
       registeredId = null;
       return true;
-    } catch (_err) {
+    } catch (err) {
+      const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_PRELOAD_UNREGISTER_FAILED';
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PRELOAD_UNREGISTER_ERR', code);
       return false;
     }
   }

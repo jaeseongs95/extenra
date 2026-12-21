@@ -13,16 +13,13 @@
  *   uses atomic `writeFileSync(0o600)` + `renameSync`.
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { parseSafeJson } = require('../shared/safe-json');
 const {
   isUnsafePlatformPath,
-  lstatSafeNoFollow,
   readFileBoundedNoFollowSync,
   readFileBoundedNoFollowAsync,
-  hasUnsafeAncestorDirectory,
   writeAtomicUtf8FileSafe,
   writeAtomicUtf8FileSafeAsync,
 } = require('./fs-safety');
@@ -45,9 +42,9 @@ const DEFAULT_TRUSTED_OWNERS = Object.freeze(['jaeseongs95']);
 const MAX_TRUSTED_SOURCES_BYTES = 256 * 1024;
 const MAX_CHECKSUM_ASSET_BYTES = 512 * 1024;
 const MAX_SIG_ASSET_BYTES = 16 * 1024;
-const GITHUB_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const GITHUB_OWNER_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
-const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/i;
+const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
@@ -124,8 +121,9 @@ function parseEd25519PublicKey(pem) {
       return { ok: false, reason: 'ERR_INVALID_ED25519_PUBLIC_KEY' };
     }
     return { ok: true, keyObj, normalizedPem };
-  } catch (_err) {
-    return { ok: false, reason: 'ERR_INVALID_ED25519_PUBLIC_KEY' };
+  } catch (err) {
+    const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_KEY_PARSE_FAILED';
+    return { ok: false, reason: 'ERR_INVALID_ED25519_PUBLIC_KEY', errorCode: code };
   }
 }
 
@@ -176,7 +174,7 @@ function normalizeTrustedRepoEntry(raw) {
   if (!parsed) return null;
 
   let publicKeyPem = null;
-  if (typeof raw.publicKeyPem === 'string' && raw.publicKeyPem.trim()) {
+  if (raw.publicKeyPem !== undefined && raw.publicKeyPem !== null && raw.publicKeyPem !== '') {
     const keyCheck = parseEd25519PublicKey(raw.publicKeyPem);
     if (!keyCheck.ok) {
       throw new Error(keyCheck.reason);
@@ -232,7 +230,7 @@ function normalizeTrustedSourcesPolicy(raw) {
   }
 
   let hostKeyPem = null;
-  if (typeof hostRaw.publicKeyPem === 'string' && hostRaw.publicKeyPem.trim()) {
+  if (hostRaw.publicKeyPem !== undefined && hostRaw.publicKeyPem !== null && hostRaw.publicKeyPem !== '') {
     const keyRes = parseEd25519PublicKey(hostRaw.publicKeyPem);
     if (!keyRes.ok) {
       throw new Error(keyRes.reason);
@@ -785,6 +783,7 @@ function isChecksumAssetName(name) {
  */
 function parseSha256SumsText(text) {
   const map = new Map();
+  const conflicted = new Set();
   if (typeof text !== 'string' || !text.trim()) return map;
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
@@ -800,13 +799,17 @@ function parseSha256SumsText(text) {
     if (!rawName || rawName.includes('..') || rawName.includes('\\') || rawName.startsWith('/')) continue;
     const cleanName = rawName.startsWith('./') ? rawName.slice(2) : rawName;
     if (!cleanName || cleanName.includes('/')) {
-      const base = path.posix.basename(cleanName);
-      if (base && !WINDOWS_RESERVED_NAME_RE.test(base) && !map.has(base)) {
-        map.set(base, hex);
-      }
       continue;
     }
-    if (!WINDOWS_RESERVED_NAME_RE.test(cleanName)) {
+    if (WINDOWS_RESERVED_NAME_RE.test(cleanName) || conflicted.has(cleanName)) {
+      continue;
+    }
+    if (map.has(cleanName)) {
+      if (map.get(cleanName) !== hex) {
+        map.delete(cleanName);
+        conflicted.add(cleanName);
+      }
+    } else {
       map.set(cleanName, hex);
     }
   }
@@ -822,23 +825,34 @@ function parseSha256SumsText(text) {
  * @returns {boolean}
  */
 function verifyEd25519Signature(payloadBuf, signatureBuf, publicKeyPem) {
-  if (!Buffer.isBuffer(payloadBuf) || !Buffer.isBuffer(signatureBuf) || !publicKeyPem) {
+  const isPayloadView = Buffer.isBuffer(payloadBuf) || ArrayBuffer.isView(payloadBuf);
+  const isSigView = Buffer.isBuffer(signatureBuf) || ArrayBuffer.isView(signatureBuf);
+  if (!isPayloadView || !isSigView || !publicKeyPem) {
     return false;
   }
+  const payloadBytes = Buffer.isBuffer(payloadBuf)
+    ? payloadBuf
+    : Buffer.from(payloadBuf.buffer, payloadBuf.byteOffset, payloadBuf.byteLength);
+  const sigInputBytes = Buffer.isBuffer(signatureBuf)
+    ? signatureBuf
+    : Buffer.from(signatureBuf.buffer, signatureBuf.byteOffset, signatureBuf.byteLength);
   const keyCheck = parseEd25519PublicKey(publicKeyPem);
   if (!keyCheck.ok || !keyCheck.keyObj) return false;
 
-  let sigBytes = signatureBuf;
-  if (signatureBuf.length !== 64) {
-    const asText = signatureBuf.toString('utf8').trim();
+  let sigBytes = sigInputBytes;
+  if (sigInputBytes.length !== 64) {
+    const asText = sigInputBytes.toString('utf8').trim();
     if (!/^[A-Za-z0-9+/=]+$/.test(asText)) return false;
     sigBytes = Buffer.from(asText, 'base64');
   }
   if (sigBytes.length !== 64) return false;
 
   try {
-    return crypto.verify(null, payloadBuf, keyCheck.keyObj, sigBytes);
-  } catch (_err) {
+    return crypto.verify(null, payloadBytes, keyCheck.keyObj, sigBytes);
+  } catch (err) {
+    if (err && err.code) {
+      process.stderr.write(`[trusted-asset-verifier] signature verification error: ${normalizeSafeReasonCode(String(err.code), 'ERR_SIG_VERIFY_FAILED')}\n`);
+    }
     return false;
   }
 }
@@ -890,8 +904,11 @@ function findChecksumAndSigAssets(releaseAssets, preferredChecksumName = null) {
 function checkGitHubAssetDigest(buffer, releaseAsset) {
   const actualSha256 = sha256Hex(buffer);
   const rawDigest = releaseAsset && typeof releaseAsset.digest === 'string' ? releaseAsset.digest.trim().toLowerCase() : '';
-  if (!rawDigest.startsWith('sha256:')) {
+  if (!rawDigest) {
     return { ok: true, checked: false, sha256: actualSha256 };
+  }
+  if (!rawDigest.startsWith('sha256:')) {
+    return { ok: false, reason: 'ERR_UNSUPPORTED_ASSET_DIGEST_ALGORITHM', sha256: actualSha256 };
   }
   const expected = rawDigest.slice('sha256:'.length);
   if (!SHA256_HEX_RE.test(expected) || expected !== actualSha256) {

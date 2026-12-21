@@ -11,6 +11,7 @@
 const { THEME_MODES } = require('../../core/domain-enums');
 const {
   _ObjectFreeze,
+  _ObjectCreate,
   _ObjectKeys,
   _ObjectHasOwn,
   _DateNow,
@@ -32,6 +33,8 @@ const {
   _Error,
   freezeNullDict,
   pushSafeOwn,
+  defineSafeDataProp,
+  getOwn,
   regexTestSafe,
   reportSafeWarn,
 } = require('./primordials');
@@ -47,7 +50,7 @@ const HOST_LOCALE_STORAGE_KEY = 'addon-host:settings-ui-lang';
 const _SAFE_LOCALE_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
 const _LIGHT_WORD_RE = /\blight\b/i;
 const _DARK_WORD_RE = /\bdark\b/i;
-const _TEMPLATE_VAR_RE = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
+const _TEMPLATE_VAR_RE = /\{\{\s*([a-zA-Z0-9_.-]+)\s*}}/g;
 
 /**
  * Normalizes host locale.
@@ -73,6 +76,7 @@ function readStoredHostLocale(win) {
       return normalizeHostLocale(storage.getItem(HOST_LOCALE_STORAGE_KEY));
     }
   } catch (_e) {
+    reportSafeWarn('theme-i18n:readStoredHostLocale', _e);
     return null;
   }
   return null;
@@ -86,6 +90,7 @@ function writeStoredHostLocale(win, locale) {
       return true;
     }
   } catch (_e) {
+    reportSafeWarn('theme-i18n:writeStoredHostLocale', _e);
     return false;
   }
   return false;
@@ -136,6 +141,7 @@ const DARK_TOKENS = freezeNullDict({
   '--ag-input-bg': 'rgba(9, 12, 18, 0.78)',
   '--ag-border': 'rgba(255, 255, 255, 0.09)',
   '--ag-border-strong': 'rgba(255, 255, 255, 0.16)',
+  '--ag-input-border': '#64748b',
   '--ag-text': '#f1f5f9',
   '--ag-text-muted': '#94a3b8',
   '--ag-accent': '#38bdf8',
@@ -145,6 +151,7 @@ const DARK_TOKENS = freezeNullDict({
   '--ag-primary-hover': '#1d4ed8',
   '--ag-primary-fg': '#ffffff',
   '--ag-focus-ring': 'rgba(59, 130, 246, 0.32)',
+  '--ag-focus-ring-solid': '#60a5fa',
   '--ag-scrollbar-thumb': 'rgba(148, 163, 184, 0.28)',
   '--ag-scrollbar-thumb-hover': 'rgba(148, 163, 184, 0.46)',
   '--ag-danger': '#f87171',
@@ -171,6 +178,7 @@ const LIGHT_TOKENS = freezeNullDict({
   '--ag-input-bg': '#ffffff',
   '--ag-border': 'rgba(15, 23, 42, 0.11)',
   '--ag-border-strong': 'rgba(15, 23, 42, 0.2)',
+  '--ag-input-border': '#64748b',
   '--ag-text': '#0f172a',
   '--ag-text-muted': '#475569',
   '--ag-accent': '#0369a1',
@@ -180,6 +188,7 @@ const LIGHT_TOKENS = freezeNullDict({
   '--ag-primary-hover': '#1d4ed8',
   '--ag-primary-fg': '#ffffff',
   '--ag-focus-ring': 'rgba(37, 99, 235, 0.24)',
+  '--ag-focus-ring-solid': '#1d4ed8',
   '--ag-scrollbar-thumb': 'rgba(100, 116, 139, 0.3)',
   '--ag-scrollbar-thumb-hover': 'rgba(100, 116, 139, 0.5)',
   '--ag-danger': '#b91c1c',
@@ -230,21 +239,22 @@ function buildTokenCss(mode) {
  * @param {Record<string, unknown>} [opts]
  * @returns {Record<string, unknown>}
  */
-function createThemeAndI18n(doc, win, opts = {}) {
+function createThemeAndI18n(doc, win, opts) {
   const listeners = new _Set();
   const localeListeners = new _Set();
-  const onPersistLocale = opts && typeof opts.onPersistLocale === 'function' ? opts.onPersistLocale : null;
+  const rawOnPersist = getOwn(opts, 'onPersistLocale');
+  const onPersistLocale = typeof rawOnPersist === 'function' ? rawOnPersist : null;
+  const rawCacheTtl = getOwn(opts, 'computedCacheTtlMs');
   const computedCacheTtlMs =
-    opts &&
-    typeof opts.computedCacheTtlMs === 'number' &&
-    _NumberIsFinite(opts.computedCacheTtlMs) &&
-    opts.computedCacheTtlMs >= 0
-      ? opts.computedCacheTtlMs
+    typeof rawCacheTtl === 'number' &&
+    _NumberIsFinite(rawCacheTtl) &&
+    rawCacheTtl >= 0
+      ? rawCacheTtl
       : 250;
   let cachedBgMode = null;
   let cachedBgAt = 0;
   let bgCacheDirty = true;
-  const initialLocale = normalizeHostLocale(opts && opts.initialLocale);
+  const initialLocale = normalizeHostLocale(getOwn(opts, 'initialLocale'));
   const storedLocalLocale = readStoredHostLocale(win);
   let overrideLocale = initialLocale || storedLocalLocale;
   if (initialLocale) {
@@ -293,6 +303,7 @@ function createThemeAndI18n(doc, win, opts = {}) {
   let currentMode = detectMode();
   let mediaQuery = null;
   let themeObserver = null;
+  let observerRafId = null;
   const handleMediaChange = () => {
     bgCacheDirty = true;
     const next = detectMode();
@@ -306,6 +317,22 @@ function createThemeAndI18n(doc, win, opts = {}) {
         reportSafeWarn('theme-i18n.listener', cbErr);
       }
     });
+  };
+  const scheduleMediaCheck = () => {
+    if (win && typeof win.requestAnimationFrame === 'function') {
+      if (observerRafId !== null) return;
+      try {
+        observerRafId = win.requestAnimationFrame(() => {
+          observerRafId = null;
+          handleMediaChange();
+        });
+        return;
+      } catch (rafErr) {
+        reportSafeWarn('theme-i18n:requestAnimationFrame', rafErr);
+        observerRafId = null;
+      }
+    }
+    handleMediaChange();
   };
 
   try {
@@ -325,11 +352,10 @@ function createThemeAndI18n(doc, win, opts = {}) {
       _NativeMutationObserver ||
       (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
     if (typeof MutationObs === 'function' && doc) {
-      themeObserver = new MutationObs(() => handleMediaChange());
-      const obsOpts = {
-        attributes: true,
-        attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'],
-      };
+      themeObserver = new MutationObs(scheduleMediaCheck);
+      const obsOpts = _ObjectCreate(null);
+      defineSafeDataProp(obsOpts, 'attributes', true);
+      defineSafeDataProp(obsOpts, 'attributeFilter', ['class', 'style', 'data-theme', 'data-color-scheme']);
       if (doc.documentElement) {
         try {
           themeObserver.observe(doc.documentElement, obsOpts);
@@ -384,7 +410,9 @@ function createThemeAndI18n(doc, win, opts = {}) {
     });
   }
 
-  function setLocale(nextLocale, { persist = true } = {}) {
+  function setLocale(nextLocale, setOpts) {
+    const rawPersist = getOwn(setOpts, 'persist');
+    const persist = rawPersist !== undefined ? rawPersist : true;
     const normalized = normalizeHostLocale(nextLocale);
     if (!normalized) return getLocale();
     const prev = getLocale();
@@ -436,7 +464,21 @@ function createThemeAndI18n(doc, win, opts = {}) {
     let template = _String(key || '');
     let vars = params;
     if (dictOrParams && typeof dictOrParams === 'object' && !_ArrayIsArray(dictOrParams)) {
-      if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
+      let matchesTemplateVar = false;
+      if (params === null && _TEMPLATE_VAR_RE) {
+        _TEMPLATE_VAR_RE.lastIndex = 0;
+        let vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
+        while (vm !== null) {
+          if (_ObjectHasOwn(dictOrParams, vm[1])) {
+            matchesTemplateVar = true;
+            break;
+          }
+          vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
+        }
+      }
+      if (matchesTemplateVar) {
+        vars = dictOrParams;
+      } else if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
         template = dictOrParams[locale];
       } else if (_ObjectHasOwn(dictOrParams, shortLocale) && typeof dictOrParams[shortLocale] === 'string') {
         template = dictOrParams[shortLocale];
@@ -518,6 +560,14 @@ function createThemeAndI18n(doc, win, opts = {}) {
   function dispose() {
     _SetClear(listeners);
     _SetClear(localeListeners);
+    if (observerRafId !== null && win && typeof win.cancelAnimationFrame === 'function') {
+      try {
+        win.cancelAnimationFrame(observerRafId);
+      } catch (err) {
+        reportSafeWarn('theme-i18n:cancelAnimationFrame', err);
+      }
+      observerRafId = null;
+    }
     if (themeObserver && typeof themeObserver.disconnect === 'function') {
       try {
         themeObserver.disconnect();

@@ -51,6 +51,7 @@ const {
   removePathWithRetries,
   renamePathWithRetries,
 } = require('./github-addon-installer');
+const acorn = require('../../../packages/sdk/dist/acorn.cjs');
 
 const REQUIRED_RUNTIME_FILES = Object.freeze([
   'build-manifest.json',
@@ -60,6 +61,13 @@ const REQUIRED_RUNTIME_FILES = Object.freeze([
 ]);
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const UNSUPPORTED_CHMOD_CODES = new Set(['ENOSYS', 'EOPNOTSUPP', 'EINVAL']);
+const RUNTIME_DIR_SEG_RE = /(?:^|([/\\]))runtime([/\\])(dev|[a-f0-9]{8})$/;
+
+function toSafeUpdaterErrCode(err, fallback) {
+  const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : '';
+  return code || fallback;
+}
 
 /**
  * Normalizes tag to semver.
@@ -291,6 +299,72 @@ function finalizeRuntimeIntegrityDigest(hasher, buildManifest, fileCount) {
   };
 }
 
+function findUnlistedRuntimeFileSync(realRuntimeDir, buildManifest) {
+  let unlisted = null;
+  function walk(dir) {
+    if (unlisted) return;
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : Number(a.name > b)));
+    for (let i = 0; i < entries.length; i += 1) {
+      const ent = entries[i];
+      const full = path.join(dir, ent.name);
+      const st = lstatSafeNoFollow(full);
+      if (!st || st.isSymbolicLink()) {
+        unlisted = path.relative(realRuntimeDir, full).replace(/\\/g, '/') || ent.name;
+        return;
+      }
+      if (st.isDirectory()) {
+        walk(full);
+        if (unlisted) return;
+      } else if (st.isFile()) {
+        const rel = path.relative(realRuntimeDir, full).replace(/\\/g, '/');
+        if (rel === 'build-manifest.json') continue;
+        if (!Object.hasOwn(buildManifest.files, rel)) {
+          unlisted = rel;
+          return;
+        }
+      } else {
+        unlisted = path.relative(realRuntimeDir, full).replace(/\\/g, '/') || ent.name;
+        return;
+      }
+    }
+  }
+  walk(realRuntimeDir);
+  return unlisted;
+}
+
+async function findUnlistedRuntimeFileAsync(realRuntimeDir, buildManifest, fsPromises) {
+  let unlisted = null;
+  async function walk(dir) {
+    if (unlisted) return;
+    const entries = (await fsPromises.readdir(dir, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : Number(a.name > b)));
+    for (let i = 0; i < entries.length; i += 1) {
+      const ent = entries[i];
+      const full = path.join(dir, ent.name);
+      const st = await lstatSafeNoFollowAsync(full, fsPromises);
+      if (!st || st.isSymbolicLink()) {
+        unlisted = path.relative(realRuntimeDir, full).replace(/\\/g, '/') || ent.name;
+        return;
+      }
+      if (st.isDirectory()) {
+        await walk(full);
+        if (unlisted) return;
+      } else if (st.isFile()) {
+        const rel = path.relative(realRuntimeDir, full).replace(/\\/g, '/');
+        if (rel === 'build-manifest.json') continue;
+        if (!Object.hasOwn(buildManifest.files, rel)) {
+          unlisted = rel;
+          return;
+        }
+      } else {
+        unlisted = path.relative(realRuntimeDir, full).replace(/\\/g, '/') || ent.name;
+        return;
+      }
+    }
+  }
+  await walk(realRuntimeDir);
+  return unlisted;
+}
+
 /**
  * Verifies every file SHA-256 and required entry inside a staged `dist/runtime/` tree against `build-manifest.json`.
  *
@@ -328,6 +402,10 @@ function verifyDistRuntimeTreeIntegrity(runtimeDir) {
   const keys = Object.keys(buildManifest.files).sort((a, b) => (a < b ? -1 : Number(a > b)));
   if (Number.isInteger(buildManifest.fileCount) && keys.length !== buildManifest.fileCount) {
     return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+  }
+  const unlistedFile = findUnlistedRuntimeFileSync(realRuntimeDir, buildManifest);
+  if (unlistedFile) {
+    return { ok: false, reason: `ERR_RUNTIME_FILE_UNLISTED:${unlistedFile}` };
   }
 
   const hasher = crypto.createHash('sha256');
@@ -381,6 +459,10 @@ async function verifyDistRuntimeTreeIntegrityAsync(runtimeDir, fsPromises = fs.p
   const keys = Object.keys(buildManifest.files).sort((a, b) => (a < b ? -1 : Number(a > b)));
   if (Number.isInteger(buildManifest.fileCount) && keys.length !== buildManifest.fileCount) {
     return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+  }
+  const unlistedFile = await findUnlistedRuntimeFileAsync(realRuntimeDir, buildManifest, fsPromises);
+  if (unlistedFile) {
+    return { ok: false, reason: `ERR_RUNTIME_FILE_UNLISTED:${unlistedFile}` };
   }
   const hasher = crypto.createHash('sha256');
   for (let i = 0; i < keys.length; i += 1) {
@@ -456,83 +538,148 @@ async function copyTreeNoSymlinkAsync(srcDir, dstDir, fsPromises = fs.promises) 
   }
 }
 
-function replaceJsKeyValue(line, keyName, nextValue) {
-  const trimmedStart = line.trimStart();
-  if (trimmedStart.startsWith('//')) return { line, replaced: false };
-  const keyTokens = [`"${keyName}"`, `'${keyName}'`, keyName];
-  let i = 0;
-  const len = line.length;
-  while (i < len) {
-    const prev = i > 0 ? line[i - 1] : '';
-    const atBoundary = i === 0 || prev === '{' || prev === ',' || prev === ' ' || prev === '\t';
-    if (atBoundary) {
-      for (const tok of keyTokens) {
-        if (!line.startsWith(tok, i)) continue;
-        let cursor = i + tok.length;
-        while (cursor < len && (line[cursor] === ' ' || line[cursor] === '\t')) cursor += 1;
-        if (line[cursor] !== ':') continue;
-        cursor += 1;
-        while (cursor < len && (line[cursor] === ' ' || line[cursor] === '\t')) cursor += 1;
-        const quote = line[cursor];
-        if (quote !== '"' && quote !== "'") continue;
-        let end = cursor + 1;
-        while (end < len) {
-          if (line[end] === '\\') {
-            end += 2;
-            continue;
-          }
-          if (line[end] === quote) break;
-          end += 1;
-        }
-        if (end < len && line[end] === quote) {
-          return {
-            line: `${line.slice(0, cursor + 1)}${nextValue}${line.slice(end)}`,
-            replaced: true,
-          };
-        }
-      }
-    }
-    if (line[i] === '"' || line[i] === "'") {
-      const q = line[i];
-      i += 1;
-      while (i < len) {
-        if (line[i] === '\\') i += 2;
-        else if (line[i] === q) {
-          i += 1;
-          break;
-        } else i += 1;
-      }
-      continue;
-    }
-    i += 1;
-  }
-  return { line, replaced: false };
+function getStaticObjectPropKey(prop) {
+  if (!prop || prop.type !== 'Property' || prop.computed || !prop.key) return null;
+  if (prop.key.type === 'Identifier') return prop.key.name;
+  if (prop.key.type === 'Literal' && typeof prop.key.value === 'string') return prop.key.value;
+  return null;
 }
 
-function replaceRuntimeDirSegment(line, nextBuildSha8) {
-  if (!line.includes('RUNTIME_DIR')) return { line, replaced: false };
-  const markers = ['runtime/', 'runtime\\\\', 'runtime\\'];
-  for (let m = 0; m < markers.length; m += 1) {
-    const marker = markers[m];
-    const idx = line.lastIndexOf(marker);
-    if (idx === -1) continue;
-    const segStart = idx + marker.length;
-    const rest = line.slice(segStart);
-    const quoteIdx = rest.search(/["']/);
-    if (quoteIdx <= 0) continue;
-    const oldSeg = rest.slice(0, quoteIdx);
-    if (oldSeg === 'dev' || /^[a-f0-9]{8}$/.test(oldSeg)) {
-      return {
-        line: `${line.slice(0, segStart)}${nextBuildSha8}${line.slice(segStart + quoteIdx)}`,
-        replaced: true,
-      };
+function isModuleExportsAssignment(stmt) {
+  if (!stmt || stmt.type !== 'ExpressionStatement' || !stmt.expression) return false;
+  const expr = stmt.expression;
+  if (expr.type !== 'AssignmentExpression' || expr.operator !== '=') return false;
+  const left = expr.left;
+  if (!left || left.type !== 'MemberExpression' || left.computed) return false;
+  return (
+    left.object &&
+    left.object.type === 'Identifier' &&
+    left.object.name === 'module' &&
+    left.property &&
+    left.property.type === 'Identifier' &&
+    left.property.name === 'exports'
+  );
+}
+
+function extractRuntimeDirLiteralNode(initNode) {
+  if (!initNode) return null;
+  if (initNode.type === 'Literal' && typeof initNode.value === 'string') {
+    return RUNTIME_DIR_SEG_RE.test(initNode.value) ? initNode : null;
+  }
+  if (initNode.type === 'CallExpression' && Array.isArray(initNode.arguments)) {
+    const matches = initNode.arguments.filter(
+      (arg) => arg && arg.type === 'Literal' && typeof arg.value === 'string' && RUNTIME_DIR_SEG_RE.test(arg.value)
+    );
+    return matches.length === 1 ? matches[0] : null;
+  }
+  return null;
+}
+
+function formatReplacementStringLiteral(origNode, nextValue) {
+  const origQuote = typeof origNode.raw === 'string' && origNode.raw[0] === "'" ? "'" : '"';
+  if (origQuote === "'") {
+    const escaped = nextValue.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    return `'${escaped}'`;
+  }
+  return JSON.stringify(nextValue);
+}
+
+function collectShimPatchEdits(shimSource, nextVersion, nextBuildSha8) {
+  const comments = [];
+  let ast;
+  try {
+    ast = acorn.parse(shimSource, {
+      ecmaVersion: 'latest',
+      sourceType: 'script',
+      allowReturnOutsideFunction: true,
+      onComment: comments,
+    });
+  } catch (_parseErr) {
+    return null;
+  }
+
+  const hostVersionNodes = [];
+  const buildSha8Nodes = [];
+  const runtimeDirDecls = [];
+  let hasModuleExports = false;
+
+  for (let i = 0; i < ast.body.length; i += 1) {
+    const stmt = ast.body[i];
+    if (isModuleExportsAssignment(stmt)) {
+      hasModuleExports = true;
+      continue;
+    }
+    if (stmt.type !== 'VariableDeclaration' || !Array.isArray(stmt.declarations)) continue;
+    for (let j = 0; j < stmt.declarations.length; j += 1) {
+      const decl = stmt.declarations[j];
+      if (!decl || !decl.id || decl.id.type !== 'Identifier') continue;
+      if (decl.id.name === 'RUNTIME_DIR') {
+        runtimeDirDecls.push(decl);
+      } else if ((decl.id.name === 'H' || decl.id.name === 'HOST_CFG') && decl.init && decl.init.type === 'ObjectExpression') {
+        for (let k = 0; k < decl.init.properties.length; k += 1) {
+          const prop = decl.init.properties[k];
+          const key = getStaticObjectPropKey(prop);
+          if (key === 'hostVersion' && prop.value && prop.value.type === 'Literal' && typeof prop.value.value === 'string') {
+            hostVersionNodes.push(prop.value);
+          } else if (key === 'buildSha8' && prop.value && prop.value.type === 'Literal' && typeof prop.value.value === 'string') {
+            buildSha8Nodes.push(prop.value);
+          }
+        }
+      }
     }
   }
-  return { line, replaced: false };
+
+  if (!hasModuleExports || hostVersionNodes.length !== 1 || buildSha8Nodes.length !== 1 || runtimeDirDecls.length !== 1) {
+    return null;
+  }
+
+  const runtimeLit = extractRuntimeDirLiteralNode(runtimeDirDecls[0].init);
+  if (!runtimeLit) return null;
+  const runtimeMatch = RUNTIME_DIR_SEG_RE.exec(runtimeLit.value);
+  if (!runtimeMatch) return null;
+  const nextRuntimeVal = runtimeLit.value.slice(0, runtimeLit.value.length - runtimeMatch[3].length) + nextBuildSha8;
+
+  const edits = [
+    {
+      start: hostVersionNodes[0].start,
+      end: hostVersionNodes[0].end,
+      replacement: formatReplacementStringLiteral(hostVersionNodes[0], nextVersion),
+    },
+    {
+      start: buildSha8Nodes[0].start,
+      end: buildSha8Nodes[0].end,
+      replacement: formatReplacementStringLiteral(buildSha8Nodes[0], nextBuildSha8),
+    },
+    {
+      start: runtimeLit.start,
+      end: runtimeLit.end,
+      replacement: formatReplacementStringLiteral(runtimeLit, nextRuntimeVal),
+    },
+  ];
+
+  if (
+    comments.length > 0 &&
+    comments[0].type === 'Line' &&
+    comments[0].start === 0 &&
+    /^ Auto-generated thin v[^\r\n]+ entry shim\.$/.test(comments[0].value)
+  ) {
+    edits.push({
+      start: comments[0].start,
+      end: comments[0].end,
+      replacement: `// Auto-generated thin v${nextVersion} entry shim.`,
+    });
+  }
+
+  edits.sort((a, b) => b.start - a.start);
+  for (let i = 1; i < edits.length; i += 1) {
+    if (edits[i].end > edits[i - 1].start) return null;
+  }
+  return edits;
 }
 
 /**
- * Patches loader shim version and runtime.
+ * Patches loader shim version and runtime using Acorn AST analysis (fail-closed on comments,
+ * strings, template literals, missing bindings, or ambiguous duplicate bindings).
  *
  * @param {string} shimSource
  * @param {{ nextVersion?: unknown, nextBuildSha8?: unknown }} [options]
@@ -552,49 +699,24 @@ function patchLoaderShimVersionAndRuntime(shimSource, { nextVersion, nextBuildSh
     return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
   }
 
-  const lines = shimSource.split(/\r?\n/);
-  let runtimeDirLineFound = false;
-  let runtimeDirUpdated = false;
-  let hostVersionUpdated = false;
-  let buildSha8Updated = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    let line = lines[i];
-    if (line.startsWith('// Auto-generated thin v') && line.endsWith('entry shim.')) {
-      line = `// Auto-generated thin v${nextVersion} entry shim.`;
-      lines[i] = line;
-      continue;
-    }
-    if (line.trimStart().startsWith('//')) {
-      lines[i] = line;
-      continue;
-    }
-    const hvRep = replaceJsKeyValue(line, 'hostVersion', nextVersion);
-    line = hvRep.line;
-    if (hvRep.replaced) hostVersionUpdated = true;
-    const shaRep = replaceJsKeyValue(line, 'buildSha8', nextBuildSha8);
-    line = shaRep.line;
-    if (shaRep.replaced) buildSha8Updated = true;
-    if (line.includes('const RUNTIME_DIR')) {
-      runtimeDirLineFound = true;
-      const rep = replaceRuntimeDirSegment(line, nextBuildSha8);
-      line = rep.line;
-      if (rep.replaced) runtimeDirUpdated = true;
-    } else if (line.includes('RUNTIME_DIR')) {
-      const rep = replaceRuntimeDirSegment(line, nextBuildSha8);
-      line = rep.line;
-      if (rep.replaced) runtimeDirUpdated = true;
-    }
-    lines[i] = line;
+  const edits = collectShimPatchEdits(shimSource, nextVersion, nextBuildSha8);
+  if (!edits) {
+    return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
   }
 
-  const updated = lines.join('\n');
-  if (
-    !hostVersionUpdated ||
-    !buildSha8Updated ||
-    !runtimeDirLineFound ||
-    !runtimeDirUpdated ||
-    !updated.includes('module.exports=')
-  ) {
+  let updated = shimSource;
+  for (let i = 0; i < edits.length; i += 1) {
+    const edit = edits[i];
+    updated = updated.slice(0, edit.start) + edit.replacement + updated.slice(edit.end);
+  }
+
+  try {
+    acorn.parse(updated, {
+      ecmaVersion: 'latest',
+      sourceType: 'script',
+      allowReturnOutsideFunction: true,
+    });
+  } catch (_reparseErr) {
     return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
   }
 
@@ -639,8 +761,11 @@ async function inspectSelfUpdateExistingTargetsAsync(effectiveLoaderPath, effect
       return { ok: false, reason: 'ERR_LOADER_SCRIPT_UNREADABLE' };
     }
     return { ok: true };
-  } catch (_preErr) {
-    return { ok: false, reason: 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK' };
+  } catch (preErr) {
+    if (preErr && (preErr.code === 'ELOOP' || preErr.code === 'ENOTDIR')) {
+      return { ok: false, reason: 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK' };
+    }
+    return { ok: false, reason: 'ERR_RUNTIME_INSPECT_FAILED', errorCode: toSafeUpdaterErrCode(preErr, 'ERR_RUNTIME_INSPECT_FAILED') };
   }
 }
 
@@ -789,8 +914,10 @@ async function ensureSafeRuntimeBaseDirectoryAsync(effectiveRuntimeBase, fsPromi
   if (typeof fsPromises.chmod === 'function') {
     try {
       await fsPromises.chmod(effectiveRuntimeBase, 0o700);
-    } catch (_chmodErr) {
-      // Best-effort POSIX permission hardening on runtime base directory.
+    } catch (chmodErr) {
+      if (chmodErr && !UNSUPPORTED_CHMOD_CODES.has(chmodErr.code)) {
+        process.stderr.write(`[host-self-updater] chmod warning: ${toSafeUpdaterErrCode(chmodErr, 'ERR_CHMOD_FAILED')}\n`);
+      }
     }
   }
   return true;
@@ -1009,8 +1136,8 @@ async function executeSelfUpdateSwap({ relInfo, effectiveLoaderPath, effectiveRu
       'HOST_SELF_UPDATED',
       `${currentHostVersion || 'unknown'} -> ${relInfo.targetVersion} (buildSha8=${extracted.treeCheck.buildSha8}, ${relInfo.verifiedTier})`
     );
-  } catch (_diagErr) {
-    // Post-commit diagnostic logging must not roll back or fail a committed swap.
+  } catch (diagErr) {
+    process.stderr.write(`[host-self-updater] post-commit diag warning: ${toSafeUpdaterErrCode(diagErr, 'ERR_DIAG_LOG_FAILED')}\n`);
   }
   return {
     ok: true,
@@ -1111,20 +1238,6 @@ async function applyHostUpdate({
   } catch (err) {
     let rollbackFailures = Array.isArray(txState.rollbackFailures) ? txState.rollbackFailures.slice() : [];
     if (!txState.committed) {
-      if (txState.loaderSwapped && txState.prevLoaderContent !== null) {
-        try {
-          await writeAtomicUtf8FileSafeAsync(effectiveLoaderPath, txState.prevLoaderContent, {
-            fsPromises,
-            tmpPrefix: 'self-upd-rollback',
-            errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
-            throwOnError: true,
-          });
-        } catch (rbErr) {
-          const code = formatRollbackErrorCode(rbErr, 'ERR_ROLLBACK_LOADER_RESTORE_FAILED');
-          rollbackFailures.push({ step: 'restore_loader', code });
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'HOST_SELF_UPDATE_ROLLBACK_ERR', `restore_loader:${code}`);
-        }
-      }
       const rbRes = await rollbackStagedRuntimeSwap(txState, fsPromises, recordDiag);
       if (!rbRes.ok) {
         rollbackFailures = rollbackFailures.concat(rbRes.failures);

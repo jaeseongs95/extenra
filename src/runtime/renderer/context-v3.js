@@ -35,6 +35,10 @@ const {
   _SetSize,
   _Error,
   _NumberIsFinite,
+  defineSafeDataProp,
+  pushSafeOwn: pushSafe,
+  getOwn,
+  ONCE_LISTENER_OPTIONS,
   captureSafeTimers,
   createSafeAbortController,
   reportSafeWarn,
@@ -49,6 +53,7 @@ const {
   observeAsyncValue,
   safeResolveAndThen,
   shadowThenableOnResolvedValue,
+  shadowThenableDeep,
 } = require('./promise-safe');
 
 const _String = String;
@@ -82,23 +87,6 @@ function defineSafeReadOnlyProp(target, key, value) {
   _ObjectDefineProperty(target, key, desc);
 }
 
-function defineSafeDataProp(target, key, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.enumerable = true;
-  desc.writable = true;
-  desc.configurable = true;
-  _ObjectDefineProperty(target, key, desc);
-}
-
-const ONCE_LISTENER_OPTIONS = _ObjectCreate(null);
-defineSafeDataProp(ONCE_LISTENER_OPTIONS, 'once', true);
-_ObjectFreeze(ONCE_LISTENER_OPTIONS);
-
-function pushSafe(arr, value) {
-  defineSafeDataProp(arr, arr.length, value);
-}
-
 function arrayIncludesSafe(arr, target) {
   if (!arr || typeof arr.length !== 'number') return false;
   for (let i = 0; i < arr.length; i += 1) {
@@ -107,14 +95,12 @@ function arrayIncludesSafe(arr, target) {
   return false;
 }
 
-function getOwn(obj, key) {
-  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
-  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
-}
-
 function cloneAndFreezeNestedValue(val, depth = 0) {
-  if (val === null || val === undefined || typeof val !== 'object' || depth > 6) {
+  if (val === null || val === undefined || typeof val !== 'object') {
     return val;
+  }
+  if (depth > 6) {
+    throw new _Error(CORE_ERROR_CODES.JSON_MAX_DEPTH_EXCEEDED);
   }
   if (_ArrayIsArray(val)) {
     const arr = [];
@@ -221,7 +207,7 @@ function decorateNetResponse(res) {
   attachNonEnumerableMethod(out, 'json', () => {
     try {
       const parsed = _JSONParse(_String(out.bodyText !== undefined && out.bodyText !== null ? out.bodyText : ''));
-      return makeResolvedPromise(shadowThenableOnResolvedValue(parsed));
+      return makeResolvedPromise(shadowThenableDeep(parsed));
     } catch (err) {
       return makeRejectedPromise(err);
     }
@@ -359,59 +345,65 @@ function detectLayoutMode(win) {
 /**
  * Builds the frozen, permission-gated `AddonContextV3` object injected into an `AddonManifest.v4` renderer addon.
  *
- * @param {Record<string, unknown>} options
+ * @param {Record<string, unknown>} rawOptions
  * @returns {Readonly<Record<string, unknown>>}
  */
-function createAddonContextV3({
-  doc,
-  win,
-  pluginMeta,
-  surface = HOST_SURFACES.DESKTOP,
-  hostVersion = HOST_VERSION,
-  uiAnchors = {},
-  hostBridge = null,
-  extraNoTranslateAttributes = [],
-  styleManager,
-  slotManager,
-  surfaceGeometry,
-  placementEngine,
-  regionObserver,
-  themeAndI18n,
-  toastManager,
-  statusItemRegistry,
-  sectionActionRegistry,
-  settingsPageCoordinator,
-  serviceBus,
-  eventBus,
-  storageV3,
-  registerCommand,
-  listCommands,
-  invokeCommand,
-  isElementInsideIgnored,
-  readConfigScope,
-  writeConfigScope,
-  refreshConfigScope,
-  invokeConfigAction,
-  listConfigBackups,
-  restoreConfigBackup,
-  hasConfigBridge,
-  frozenConfigScopes,
-  hasSettingsBridge,
-  getSettings,
-  onSettingsChange,
-  saveSettings,
-  onSecretsChange,
-  emitSecretsChange,
-  onUpdateStatusChange,
-  openHostBridgeDialog,
-  onPluginError = null,
-  assertActive,
-  addDisposer,
-  disposeSelf,
-  runSafe,
-  addManagedListener,
-  safeTimers,
-}) {
+function createAddonContextV3(rawOptions) {
+  const doc = getOwn(rawOptions, 'doc');
+  const win = getOwn(rawOptions, 'win');
+  const pluginMeta = getOwn(rawOptions, 'pluginMeta');
+  const rawSurface = getOwn(rawOptions, 'surface');
+  const surface = rawSurface !== undefined ? rawSurface : HOST_SURFACES.DESKTOP;
+  const rawHostVersion = getOwn(rawOptions, 'hostVersion');
+  const hostVersion = rawHostVersion !== undefined ? rawHostVersion : HOST_VERSION;
+  const rawUiAnchors = getOwn(rawOptions, 'uiAnchors');
+  const uiAnchors = rawUiAnchors && typeof rawUiAnchors === 'object' ? rawUiAnchors : {};
+  const hostBridge = getOwn(rawOptions, 'hostBridge') || null;
+  const rawExtraNoTranslate = getOwn(rawOptions, 'extraNoTranslateAttributes');
+  const extraNoTranslateAttributes = _ArrayIsArray(rawExtraNoTranslate) ? rawExtraNoTranslate : [];
+  const styleManager = getOwn(rawOptions, 'styleManager');
+  const slotManager = getOwn(rawOptions, 'slotManager');
+  const surfaceGeometry = getOwn(rawOptions, 'surfaceGeometry');
+  const placementEngine = getOwn(rawOptions, 'placementEngine');
+  const regionObserver = getOwn(rawOptions, 'regionObserver');
+  const themeAndI18n = getOwn(rawOptions, 'themeAndI18n');
+  const toastManager = getOwn(rawOptions, 'toastManager');
+  const statusItemRegistry = getOwn(rawOptions, 'statusItemRegistry');
+  const sectionActionRegistry = getOwn(rawOptions, 'sectionActionRegistry');
+  const settingsPageCoordinator = getOwn(rawOptions, 'settingsPageCoordinator');
+  const serviceBus = getOwn(rawOptions, 'serviceBus');
+  const eventBus = getOwn(rawOptions, 'eventBus');
+  const storageV3 = getOwn(rawOptions, 'storageV3');
+  const registerCommand = getOwn(rawOptions, 'registerCommand');
+  const listCommands = getOwn(rawOptions, 'listCommands');
+  const invokeCommand = getOwn(rawOptions, 'invokeCommand');
+  const isElementInsideIgnored = getOwn(rawOptions, 'isElementInsideIgnored');
+  const readConfigScope = getOwn(rawOptions, 'readConfigScope');
+  const writeConfigScope = getOwn(rawOptions, 'writeConfigScope');
+  const refreshConfigScope = getOwn(rawOptions, 'refreshConfigScope');
+  const invokeConfigAction = getOwn(rawOptions, 'invokeConfigAction');
+  const listConfigBackups = getOwn(rawOptions, 'listConfigBackups');
+  const restoreConfigBackup = getOwn(rawOptions, 'restoreConfigBackup');
+  const hasConfigBridge = getOwn(rawOptions, 'hasConfigBridge');
+  const frozenConfigScopes = getOwn(rawOptions, 'frozenConfigScopes');
+  const hasSettingsBridge = getOwn(rawOptions, 'hasSettingsBridge');
+  const getSettings = getOwn(rawOptions, 'getSettings');
+  const onSettingsChange = getOwn(rawOptions, 'onSettingsChange');
+  const saveSettings = getOwn(rawOptions, 'saveSettings');
+  const onSecretsChange = getOwn(rawOptions, 'onSecretsChange');
+  const emitSecretsChange = getOwn(rawOptions, 'emitSecretsChange');
+  const onUpdateStatusChange = getOwn(rawOptions, 'onUpdateStatusChange');
+  const openHostBridgeDialog = getOwn(rawOptions, 'openHostBridgeDialog');
+  const rawOnPluginError = getOwn(rawOptions, 'onPluginError');
+  const onPluginError = typeof rawOnPluginError === 'function' ? rawOnPluginError : null;
+  const assertActive = getOwn(rawOptions, 'assertActive');
+  const addDisposer = getOwn(rawOptions, 'addDisposer');
+  const rawRemoveDisposer = getOwn(rawOptions, 'removeDisposer');
+  const removeDisposer = typeof rawRemoveDisposer === 'function' ? rawRemoveDisposer : () => {};
+  const disposeSelf = getOwn(rawOptions, 'disposeSelf');
+  const runSafe = getOwn(rawOptions, 'runSafe');
+  const addManagedListener = getOwn(rawOptions, 'addManagedListener');
+  const safeTimers = getOwn(rawOptions, 'safeTimers');
   // Use own-property lookups so inherited prototype properties never expose undeclared capabilities.
   const pluginId = getOwn(pluginMeta, 'pluginId');
   const displayName = getOwn(pluginMeta, 'displayName') || pluginId;
@@ -447,6 +439,7 @@ function createAddonContextV3({
       const st = hostBridge.getRemoteBridgeStatus();
       return !!(st && getOwn(st, 'connected') === true);
     } catch (_err) {
+      reportSafeWarn(`context-v3:getRemoteBridgeStatus(${pluginId})`, _err);
       return false;
     }
   };
@@ -603,7 +596,9 @@ function createAddonContextV3({
       }
       el.appendChild(shadowHost);
     }
-    const sr = typeof shadowHost.attachShadow === 'function' ? shadowHost.attachShadow({ mode: SHADOW_MODES.OPEN }) : shadowHost;
+    const shadowInit = _ObjectCreate(null);
+    defineSafeDataProp(shadowInit, 'mode', SHADOW_MODES.OPEN);
+    const sr = typeof shadowHost.attachShadow === 'function' ? shadowHost.attachShadow(shadowInit) : shadowHost;
 
     let closed = false;
     let modalEntry = null;
@@ -1041,6 +1036,7 @@ function createAddonContextV3({
         baseUrl: typeof rawBaseUrl === 'string' ? rawBaseUrl : null,
       });
     } catch (_err) {
+      reportSafeWarn(`context-v3:getRemoteBridgeSnapshot(${pluginId})`, _err);
       return _ObjectFreeze({ available: true, connected: false, baseUrl: null });
     }
   };
@@ -1129,8 +1125,17 @@ function createAddonContextV3({
     registerStatusItem(spec) {
       assertActive();
       const handle = statusItemRegistry.registerStatusItem(pluginId, spec);
-      addDisposer(() => handle.dispose());
-      return handle;
+      const disposer = () => handle.dispose();
+      addDisposer(disposer);
+      const origDispose = handle.dispose;
+      return _ObjectFreeze({
+        id: handle.id,
+        update: handle.update,
+        dispose() {
+          removeDisposer(disposer);
+          return origDispose();
+        },
+      });
     },
     registerSectionAction(spec) {
       assertActive();
@@ -1141,8 +1146,18 @@ function createAddonContextV3({
         throw new _Error('ERR_SECTION_ACTIONS_UNAVAILABLE');
       }
       const handle = sectionActionRegistry.registerSectionAction(pluginId, spec);
-      addDisposer(() => handle.dispose());
-      return handle;
+      const disposer = () => handle.dispose();
+      addDisposer(disposer);
+      const origDispose = handle.dispose;
+      return _ObjectFreeze({
+        id: handle.id,
+        target: handle.target,
+        update: handle.update,
+        dispose() {
+          removeDisposer(disposer);
+          return origDispose();
+        },
+      });
     },
     hasSectionTarget(targetId) {
       assertActive();
@@ -1166,8 +1181,18 @@ function createAddonContextV3({
     registerSettingsPage(spec) {
       assertActive();
       const handle = settingsPageCoordinator.registerSettingsPage(pluginMeta, spec);
-      addDisposer(() => handle.dispose());
-      return handle;
+      const disposer = () => handle.dispose();
+      addDisposer(disposer);
+      const origDispose = handle.dispose;
+      return _ObjectFreeze({
+        id: handle.id,
+        open: handle.open,
+        update: handle.update,
+        dispose() {
+          removeDisposer(disposer);
+          return origDispose();
+        },
+      });
     },
 
     // Tier 2: Host-Positioned Overlays + Typed Declarative Schema
@@ -1346,10 +1371,10 @@ function createAddonContextV3({
           };
           onAbort = () => finish(false);
           if (abortController && abortController.signal && typeof abortController.signal.addEventListener === 'function') {
-            abortController.signal.addEventListener('abort', onAbort, { once: true });
+            abortController.signal.addEventListener('abort', onAbort, ONCE_LISTENER_OPTIONS);
           }
           if (typeof doc.addEventListener === 'function') {
-            removeReady = addManagedListener(doc, 'DOMContentLoaded', () => finish(true), { once: true });
+            removeReady = addManagedListener(doc, 'DOMContentLoaded', () => finish(true), ONCE_LISTENER_OPTIONS);
           } else {
             finish(true);
           }
@@ -1359,13 +1384,18 @@ function createAddonContextV3({
     setTimeout(fn, delayMs) {
       assertActive();
       if (typeof fn !== 'function') throw new _Error('ERR_INVALID_TIMER_CALLBACK');
-      const id = timers.setTimeout
-        ? timers.setTimeout(() => {
-            _SetDelete(activeTimeouts, id);
-            runSafe(fn);
-          }, delayMs)
-        : null;
-      _SetAdd(activeTimeouts, id);
+      let id = null;
+      let done = false;
+      if (timers.setTimeout) {
+        id = timers.setTimeout(() => {
+          done = true;
+          if (id !== null && id !== undefined) _SetDelete(activeTimeouts, id);
+          runSafe(fn);
+        }, delayMs);
+      }
+      if (!done && id !== null && id !== undefined) {
+        _SetAdd(activeTimeouts, id);
+      }
       return id;
     },
     clearTimeout(id) {
@@ -1380,7 +1410,9 @@ function createAddonContextV3({
             runSafe(fn);
           }, intervalMs)
         : null;
-      _SetAdd(activeIntervals, id);
+      if (id !== null && id !== undefined) {
+        _SetAdd(activeIntervals, id);
+      }
       return id;
     },
     clearInterval(id) {

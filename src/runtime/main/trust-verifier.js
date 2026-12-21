@@ -1,29 +1,28 @@
 'use strict';
 
 /**
- * Zero-TOCTOU TrustVerifier & Memory-Backed Isolated CJS Loader.
+ * Zero-TOCTOU TrustVerifier & Verified Temp-Materialized CJS Loader.
  *
  * - Single-Snapshot Read-Then-Execute for `rendererBundle`: reads disk ONCE, computes SHA-256,
  *   evaluates Default-Deny `trust-policy.json`, and returns that EXACT buffer string.
- * - Memory-Backed CJS Loader for `mainHookScript`:
+ * - Verified CJS Loader for `mainHookScript`:
  *   1) Resolves `pluginRoot` via `fs.realpathSync` and reads all `.js`/`.cjs`/`.json` files
  *      inside `realRoot` ONCE into a normalized POSIX-keyed `Map` (rejecting any symlink escape).
  *   2) Computes deterministic `bundleSha256` from sorted `(relPosixPath + "\0" + sha256(buf))`.
  *   3) Enforces Default-Deny `evaluateTrustDecision` against host `trust-policy.json`.
- *   4) Compiles and runs modules via `vm.runInThisContext` with a restricted `require`:
- *      - Relative specs (`./`, `../`, `.js`/`.cjs`/`.json`/`/index.js`/`/index.cjs`) resolved
- *        EXCLUSIVELY from the verified memory `Map` (ZERO post-hash disk reads).
- *      - Pre-registers `moduleCache` BEFORE executing module body (supports circular CJS requires).
- *      - Minimal safe built-in allowlist (`path`, `crypto`, `events`, `util`, `url`).
- *      - Blocks `require()` of absolute paths, `file://`, `node_modules`, `.mjs`, `electron`, `fs`,
- *        `child_process`, and `module` (TOCTOU & casual-`require()` guard on SHA-256-pinned trusted
- *        Node code — NOT an OS sandbox; full OS process isolation is deferred to SidecarBridge v2.1.0).
+ *   4) Materializes ONLY the verified snapshot buffers into a fresh private temporary directory
+ *      (`O_WRONLY | O_CREAT | O_EXCL`, regular non-symlink files, post-write byte/SHA-256 check,
+ *      read-only mode where supported) and loads the entry via Node's native
+ *      `module.createRequire(entryRealPath)` without dynamic code evaluation APIs.
+ *   - Trust boundary: `mainHook` is explicitly SHA-256-pinned trusted Node code running in Main,
+ *     NOT an untrusted VM sandbox. Full OS process isolation is deferred to an out-of-process worker.
  */
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const vm = require('node:vm');
+const moduleBuiltin = require('node:module');
 const { evaluateTrustDecision, SHA256_HEX_RE } = require('../../core/trust-policy-port');
 const { TRUST_LEVELS, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS, CORE_ERROR_CODES, freezeEnum } = require('../../core/domain-enums');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
@@ -67,6 +66,24 @@ const MAX_BUNDLE_FILES = 256;
 const MAX_BUNDLE_DIRS = 256;
 const MAX_BUNDLE_TOTAL_BYTES = 8 * 1024 * 1024;
 const MAX_TRUST_POLICY_BYTES = 512 * 1024;
+const UNSUPPORTED_CHMOD_CODES = new Set(['ENOSYS', 'EOPNOTSUPP', 'EINVAL']);
+const activeMaterializedCleanups = new Set();
+let exitCleanupRegistered = false;
+
+function ensureExitCleanupRegistered() {
+  if (exitCleanupRegistered) return;
+  exitCleanupRegistered = true;
+  process.once('exit', () => {
+    for (const cleanupFn of Array.from(activeMaterializedCleanups)) {
+      cleanupFn();
+    }
+  });
+}
+
+function toSafeErrorCode(err, fallbackCode) {
+  const raw = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : '';
+  return raw || fallbackCode;
+}
 
 /**
  * Computes the lowercase SHA-256 hex digest of the input.
@@ -134,11 +151,12 @@ function precheckTrustPolicyPath(trustPolicyPath) {
   return null;
 }
 
-function buildTrustPolicyReadFailure() {
+function buildTrustPolicyReadFailure(err) {
+  const errCode = toSafeErrorCode(err, 'ERR_TRUST_POLICY_READ_FAILED');
   return {
     ok: false,
     reason: 'ERR_TRUST_POLICY_READ_FAILED',
-    error: 'ERR_TRUST_POLICY_READ_FAILED',
+    error: errCode,
     policy: createEmptyTrustPolicy(),
   };
 }
@@ -158,8 +176,8 @@ function loadTrustPolicyFile(trustPolicyPath) {
       encoding: 'utf8',
     });
     return parseTrustPolicyReadRes(readRes);
-  } catch (_err) {
-    return buildTrustPolicyReadFailure();
+  } catch (err) {
+    return buildTrustPolicyReadFailure(err);
   }
 }
 
@@ -178,8 +196,8 @@ async function loadTrustPolicyFileAsync(trustPolicyPath) {
       encoding: 'utf8',
     });
     return parseTrustPolicyReadRes(readRes);
-  } catch (_err) {
-    return buildTrustPolicyReadFailure();
+  } catch (err) {
+    return buildTrustPolicyReadFailure(err);
   }
 }
 
@@ -349,91 +367,234 @@ async function snapshotPluginBundleInMemoryAsync(pluginRootDir) {
   return { realRoot, files, bundleSha256: computePluginBundleSha256(files) };
 }
 
-function resolveInMemorySpec(fromPosixKey, spec, filesMap) {
-  if (typeof spec !== 'string' || !spec) {
-    throw new Error('ERR_INVALID_REQUIRE_SPEC');
+function chmodBestEffort(targetPath, mode) {
+  try {
+    fs.chmodSync(targetPath, mode);
+  } catch (err) {
+    const code = err && err.code;
+    if (!UNSUPPORTED_CHMOD_CODES.has(code) && code !== 'ENOENT') {
+      throw err;
+    }
   }
-  if (spec.includes('\0') || /^file:/i.test(spec) || path.isAbsolute(spec) || /^[A-Za-z]:/.test(spec)) {
-    throw new Error(`ERR_FORBIDDEN_REQUIRE_PATH:${spec}`);
-  }
-  if (spec.endsWith('.mjs')) {
-    throw new Error(`ERR_FORBIDDEN_ESM_REQUIRE:${spec}`);
-  }
-  if (!spec.startsWith('./') && !spec.startsWith('../')) {
-    throw new Error(`ERR_FORBIDDEN_EXTERNAL_REQUIRE:${spec}`);
-  }
+}
 
-  const fromDir = path.posix.dirname(fromPosixKey);
-  const joined = path.posix.normalize(path.posix.join(fromDir === '.' ? '' : fromDir, spec));
-  if (!joined || joined === '..' || joined.startsWith('../') || joined.startsWith('/')) {
-    throw new Error(`ERR_REQUIRE_ESCAPES_PLUGIN_ROOT:${spec}`);
+function validateSnapshotRelativePosixKey(posixKey) {
+  if (typeof posixKey !== 'string' || !posixKey) {
+    throw new Error('ERR_MAIN_HOOK_INVALID_SNAPSHOT_KEY');
   }
+  if (posixKey.includes('\0') || posixKey.includes('\\') || posixKey.startsWith('/') || /^[A-Za-z]:/.test(posixKey)) {
+    throw new Error('ERR_MAIN_HOOK_INVALID_SNAPSHOT_KEY');
+  }
+  const segments = posixKey.split('/');
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (!seg || seg === '.' || seg === '..') {
+      throw new Error('ERR_MAIN_HOOK_INVALID_SNAPSHOT_KEY');
+    }
+  }
+  if (!ALLOWED_BUNDLE_EXTS.has(path.posix.extname(posixKey).toLowerCase())) {
+    throw new Error('ERR_MAIN_HOOK_INVALID_SNAPSHOT_KEY');
+  }
+  return segments;
+}
 
-  const candidates = [joined, `${joined}.js`, `${joined}.cjs`, `${joined}.json`, `${joined}/index.js`, `${joined}/index.cjs`];
-  for (const cand of candidates) {
-    if (filesMap.has(cand)) return cand;
+function writeFullBufferExclusive(filePath, buf) {
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
+  const fd = fs.openSync(filePath, flags, 0o600);
+  try {
+    let offset = 0;
+    while (offset < buf.length) {
+      const written = fs.writeSync(fd, buf, offset, buf.length - offset);
+      if (!Number.isInteger(written) || written <= 0) {
+        throw new Error('ERR_MAIN_HOOK_MATERIALIZE_SHORT_WRITE');
+      }
+      offset += written;
+    }
+  } finally {
+    fs.closeSync(fd);
   }
-  throw new Error(`${CORE_ERROR_CODES.BUNDLE_MODULE_NOT_FOUND}:${spec}`);
+}
+
+function ensureMaterializedSubdirChain(tempDirReal, segments, createdDirs) {
+  let cur = tempDirReal;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    cur = path.join(cur, segments[i]);
+    const rel = path.relative(tempDirReal, path.resolve(cur));
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error('ERR_MAIN_HOOK_MATERIALIZE_ESCAPE');
+    }
+    const existing = lstatSafeNoFollow(cur, fs, { bigint: true });
+    if (!existing) {
+      fs.mkdirSync(cur, { mode: 0o700 });
+      createdDirs.push(cur);
+      const createdStat = lstatSafeNoFollow(cur, fs, { bigint: true });
+      if (!createdStat || createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
+        throw new Error('ERR_MAIN_HOOK_MATERIALIZE_NON_DIR');
+      }
+    } else if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new Error('ERR_MAIN_HOOK_MATERIALIZE_NON_DIR');
+    }
+  }
+  return cur;
+}
+
+function createMaterializedCleanupFn(tempDirReal, writtenFiles, createdDirs, onCleanupError) {
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    activeMaterializedCleanups.delete(cleanup);
+    const prefix = tempDirReal.endsWith(path.sep) ? tempDirReal : `${tempDirReal}${path.sep}`;
+    if (require.cache && typeof require.cache === 'object') {
+      for (const cacheKey of Object.keys(require.cache)) {
+        if (cacheKey === tempDirReal || cacheKey.startsWith(prefix)) {
+          delete require.cache[cacheKey];
+        }
+      }
+    }
+    for (let i = writtenFiles.length - 1; i >= 0; i -= 1) {
+      const fp = writtenFiles[i];
+      try {
+        const st = lstatSafeNoFollow(fp, fs, { bigint: true });
+        if (!st) continue;
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        chmodBestEffort(fp, 0o600);
+        fs.unlinkSync(fp);
+      } catch (err) {
+        if (err && err.code !== 'ENOENT' && typeof onCleanupError === 'function') {
+          onCleanupError(toSafeErrorCode(err, 'ERR_MAIN_HOOK_CLEANUP_FILE'));
+        }
+      }
+    }
+    for (let i = createdDirs.length - 1; i >= 0; i -= 1) {
+      const dp = createdDirs[i];
+      try {
+        const st = lstatSafeNoFollow(dp, fs, { bigint: true });
+        if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+        fs.rmdirSync(dp);
+      } catch (err) {
+        if (err && err.code !== 'ENOENT' && typeof onCleanupError === 'function') {
+          onCleanupError(toSafeErrorCode(err, 'ERR_MAIN_HOOK_CLEANUP_DIR'));
+        }
+      }
+    }
+    try {
+      const rootStat = lstatSafeNoFollow(tempDirReal, fs, { bigint: true });
+      if (rootStat && !rootStat.isSymbolicLink() && rootStat.isDirectory()) {
+        fs.rmdirSync(tempDirReal);
+      }
+    } catch (err) {
+      if (err && err.code !== 'ENOENT' && typeof onCleanupError === 'function') {
+        onCleanupError(toSafeErrorCode(err, 'ERR_MAIN_HOOK_CLEANUP_ROOT'));
+      }
+    }
+  };
+  return cleanup;
+}
+
+function materializeVerifiedSnapshotFiles(tempDirReal, filesMap, writtenFiles, createdDirs) {
+  const sortedKeys = Array.from(filesMap.keys()).sort((a, b) => (a < b ? -1 : Number(a > b)));
+  const materializedByKey = new Map();
+  for (let i = 0; i < sortedKeys.length; i += 1) {
+    const posixKey = sortedKeys[i];
+    const segments = validateSnapshotRelativePosixKey(posixKey);
+    const rec = filesMap.get(posixKey);
+    if (!rec || (!Buffer.isBuffer(rec.buf) && !ArrayBuffer.isView(rec.buf))) {
+      throw new Error('ERR_MAIN_HOOK_INVALID_SNAPSHOT_BUFFER');
+    }
+    const buf = Buffer.isBuffer(rec.buf)
+      ? rec.buf
+      : Buffer.from(rec.buf.buffer, rec.buf.byteOffset, rec.buf.byteLength);
+    const expectedSha = sha256Hex(buf);
+    if (typeof rec.sha256 === 'string' && rec.sha256 !== expectedSha) {
+      throw new Error('ERR_MAIN_HOOK_SNAPSHOT_HASH_MISMATCH');
+    }
+    const parentDir = ensureMaterializedSubdirChain(tempDirReal, segments, createdDirs);
+    const targetPath = path.join(parentDir, segments[segments.length - 1]);
+    const relCheck = path.relative(tempDirReal, path.resolve(targetPath));
+    if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+      throw new Error('ERR_MAIN_HOOK_MATERIALIZE_ESCAPE');
+    }
+    writeFullBufferExclusive(targetPath, buf);
+    writtenFiles.push(targetPath);
+    const writtenStat = lstatSafeNoFollow(targetPath, fs, { bigint: true });
+    if (
+      !writtenStat ||
+      writtenStat.isSymbolicLink() ||
+      !writtenStat.isFile() ||
+      statNlinkExceedsOne(writtenStat) ||
+      Number(writtenStat.size) !== buf.length
+    ) {
+      throw new Error('ERR_MAIN_HOOK_MATERIALIZE_VERIFY_FAILED');
+    }
+    const verifyRead = readFileBoundedNoFollowSync(targetPath, { maxBytes: Math.max(1, buf.length) });
+    if (!verifyRead.ok || !verifyRead.buffer || verifyRead.buffer.length !== buf.length || sha256Hex(verifyRead.buffer) !== expectedSha) {
+      throw new Error('ERR_MAIN_HOOK_MATERIALIZE_VERIFY_FAILED');
+    }
+    chmodBestEffort(targetPath, 0o400);
+    materializedByKey.set(posixKey, fs.realpathSync(targetPath));
+  }
+  return materializedByKey;
 }
 
 /**
- * Executes a verified in-memory plugin bundle strictly from `snapshot.files`.
+ * Materializes a SHA-256-verified plugin snapshot into a private temporary directory and loads
+ * the entry via Node's native `module.createRequire(entryRealPath)` without dynamic code evaluation APIs.
  *
  * @param {Record<string, unknown>} snapshot
  * @param {unknown} entryRelPosix
- * @returns {Record<string, unknown>}
+ * @param {{ onCleanupError?: (code: string) => void }} [options]
+ * @returns {{ exports: unknown, cleanup: () => void, tempDir: string }}
  */
-function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
-  if (!snapshot.files.has(entryRelPosix)) {
+function executeVerifiedMainHookBundle(snapshot, entryRelPosix, { onCleanupError = null } = {}) {
+  if (!snapshot || !(snapshot.files instanceof Map) || typeof entryRelPosix !== 'string' || !snapshot.files.has(entryRelPosix)) {
     throw new Error(`ERR_MAIN_HOOK_ENTRY_MISSING_IN_SNAPSHOT:${entryRelPosix}`);
   }
-  const moduleCache = new Map();
-
-  function loadKey(posixKey) {
-    if (moduleCache.has(posixKey)) {
-      return moduleCache.get(posixKey).exports;
-    }
-    const rec = snapshot.files.get(posixKey);
-    if (!rec) {
-      throw new Error(`${CORE_ERROR_CODES.BUNDLE_MODULE_NOT_FOUND}:${posixKey}`);
-    }
-    const mod = { exports: {}, id: posixKey, filename: rec.realPath, loaded: false };
-    // Pre-register before execution for circular CJS require compatibility
-    moduleCache.set(posixKey, mod);
-
-    if (posixKey.endsWith('.json')) {
-      mod.exports = parseSafeJson(rec.buf.toString('utf8'));
-      mod.loaded = true;
-      return mod.exports;
-    }
-
-    const localRequire = (spec) => {
-      if (Object.hasOwn(SAFE_MAIN_HOOK_BUILTINS, spec)) {
-        return SAFE_MAIN_HOOK_BUILTINS[spec];
-      }
-      const targetKey = resolveInMemorySpec(posixKey, spec, snapshot.files);
-      return loadKey(targetKey);
-    };
-
-    const source = rec.buf.toString('utf8').replace(/^#![^\r\n]*/, '');
-    // Trust boundary (see ADR-0003): executes explicitly SHA-256-approved trusted Node code
-    // in Main strictly from the verified in-memory bundle (preventing post-hash TOCTOU and
-    // restricting requires to SAFE_MAIN_HOOK_BUILTINS). Shadowing `process` as a parameter
-    // in the same V8 realm is hygiene only, NOT a security sandbox.
-    const fn = vm.compileFunction(
-      source,
-      ['exports', 'require', 'module', '__filename', '__dirname', 'process'],
-      {
-        filename: `addon-main-hook://${posixKey}`,
-      }
-    );
-    const dirname = path.dirname(rec.realPath);
-    fn.call(mod.exports, mod.exports, localRequire, mod, rec.realPath, dirname, undefined);
-    mod.loaded = true;
-    return mod.exports;
+  validateSnapshotRelativePosixKey(entryRelPosix);
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-mh-'));
+  chmodBestEffort(tempDir, 0o700);
+  const rootStat = lstatSafeNoFollow(tempDir, fs, { bigint: true });
+  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error('ERR_MAIN_HOOK_TEMP_DIR_INVALID');
   }
+  const tempDirReal = fs.realpathSync(tempDir);
+  const writtenFiles = [];
+  const createdDirs = [];
+  const cleanup = createMaterializedCleanupFn(tempDirReal, writtenFiles, createdDirs, onCleanupError);
+  activeMaterializedCleanups.add(cleanup);
+  ensureExitCleanupRegistered();
 
-  return loadKey(entryRelPosix);
+  try {
+    const materializedByKey = materializeVerifiedSnapshotFiles(tempDirReal, snapshot.files, writtenFiles, createdDirs);
+    const entryRealPath = materializedByKey.get(entryRelPosix);
+    if (!entryRealPath) {
+      throw new Error(`ERR_MAIN_HOOK_ENTRY_MISSING_IN_SNAPSHOT:${entryRelPosix}`);
+    }
+    if (entryRelPosix.toLowerCase().endsWith('.json')) {
+      const rec = snapshot.files.get(entryRelPosix);
+      return { exports: parseSafeJson(rec.buf.toString('utf8')), cleanup, tempDir: tempDirReal };
+    }
+    // Trust boundary: `mainHook` is explicitly SHA-256-pinned trusted Node code loaded via
+    // native CJS `createRequire` from the verified private temp dir (NOT an untrusted VM sandbox).
+    const modReq = moduleBuiltin.createRequire(entryRealPath);
+    const exportsObj = modReq(entryRealPath);
+    return { exports: exportsObj, cleanup, tempDir: tempDirReal };
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+}
+
+/**
+ * Compatibility wrapper returning the loaded module exports directly while registering
+ * process-exit cleanup for the private materialized temp directory.
+ *
+ * @param {Record<string, unknown>} snapshot
+ * @param {unknown} entryRelPosix
+ * @returns {unknown}
+ */
+function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
+  return executeVerifiedMainHookBundle(snapshot, entryRelPosix).exports;
 }
 
 function extractSnapshotErrorReason(err) {
@@ -616,10 +777,11 @@ function finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, stric
   }
 
   try {
-    const exportsObj = executeInMemoryMainHookBundle(snapshot, entryPosix);
+    const loaded = executeVerifiedMainHookBundle(snapshot, entryPosix);
     return {
       ok: true,
-      exports: exportsObj,
+      exports: loaded.exports,
+      cleanup: loaded.cleanup,
       bundleSha256: snapshot.bundleSha256,
       effectiveTrustLevel: decision.effectiveTrustLevel,
     };
@@ -634,7 +796,7 @@ function finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, stric
 }
 
 /**
- * Loads a trusted `mainHook` bundle purely from SHA-256-verified in-memory snapshots using a restricted built-in allowlist.
+ * Loads a SHA-256-verified trusted `mainHook` bundle via private temp-dir materialization and native CJS `createRequire`.
  *
  * @param {string} entryPath
  * @param {string} pluginRootDir
@@ -676,8 +838,8 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
 }
 
 /**
- * Asynchronously snapshots, verifies, and loads a trusted `mainHookScript` module in memory
- * using non-blocking `fs.promises` I/O (zero sync FS calls on the event loop).
+ * Asynchronously snapshots and verifies a trusted `mainHookScript` bundle via `fs.promises`,
+ * then loads it via private temp-dir materialization and native CJS `createRequire`.
  *
  * @param {string} entryPath
  * @param {string} pluginRootDir
@@ -731,6 +893,7 @@ module.exports = {
   snapshotRendererBundleInMemoryAsync,
   computeBundleStatVector,
   computeBundleStatVectorAsync,
+  executeVerifiedMainHookBundle,
   executeInMemoryMainHookBundle,
   readVerifiedRendererBundle,
   readVerifiedRendererBundleAsync,

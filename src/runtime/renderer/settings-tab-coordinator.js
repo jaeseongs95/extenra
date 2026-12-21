@@ -7,16 +7,11 @@ const {
   _MapDelete,
   _MapForEach,
   _ObjectFreeze,
-  _ObjectHasOwn,
   _Error,
   _String,
   pushSafeOwn,
+  getOwn,
 } = require('./primordials');
-
-function getOwn(obj, key) {
-  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
-  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
-}
 
 /**
  * Fail-Open Settings Tab Coordinator with per-plugin cleanup.
@@ -34,14 +29,17 @@ function createSettingsTabCoordinator() {
       map = new _Map();
       _MapSet(tabsByPlugin, pluginId, map);
     }
-    _MapSet(map, tabId, {
+    const record = {
       tabId,
       label: _String(rawLabel || tabId),
       onSelect: typeof rawOnSelect === 'function' ? rawOnSelect : null,
-    });
+    };
+    _MapSet(map, tabId, record);
     return _ObjectFreeze({
       unregister() {
-        _MapDelete(map, tabId);
+        if (_MapGet(map, tabId) === record) {
+          _MapDelete(map, tabId);
+        }
       },
     });
   }

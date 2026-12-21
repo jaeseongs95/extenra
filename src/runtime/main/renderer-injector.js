@@ -71,6 +71,7 @@ function createRendererInjector({
 } = {}) {
   const queuesByWcId = new Map();
   const webContentsByWcId = new Map();
+  const lifecycleCleanupsByWcId = new Map();
   const kernelGenByWcId = new Map(); // wcId -> claimed docGenId
   const hostTokensByWcId = new Map(); // wcId -> per-document-generation CSPRNG kernel auth token
   const injectedPluginsByWcId = new Map(); // wcId -> Set<pluginId>
@@ -177,6 +178,10 @@ function createRendererInjector({
     const prev = queuesByWcId.get(wcId) || Promise.resolve();
     const next = prev.then(task, task).catch((err) => {
       recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'RENDERER_INJECT_QUEUE_ERR', err && err.message ? err.message : String(err));
+    }).finally(() => {
+      if (queuesByWcId.get(wcId) === next) {
+        queuesByWcId.delete(wcId);
+      }
     });
     queuesByWcId.set(wcId, next);
     return next;
@@ -218,7 +223,11 @@ function createRendererInjector({
         if (typeof rawLocale === 'string' && rawLocale.trim()) {
           persistedHostLocale = rawLocale.trim();
         }
-      } catch (_localeErr) {
+      } catch (localeErr) {
+        const code = localeErr && typeof localeErr.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(localeErr.code)
+          ? localeErr.code
+          : 'ERR_HOST_LOCALE_READ_FAILED';
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_LOCALE_READ_ERR', code);
         persistedHostLocale = null;
       }
     }
@@ -628,7 +637,6 @@ function createRendererInjector({
     }
     const verified = await readVerifiedRendererBundleAsync(pluginRootDir, addon.manifest, policy, {
       strictTrustPolicy,
-      mainHookScript: addon.resolvedEntries.mainHookScript || null,
     });
     if (!verified.ok) {
       setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
@@ -845,20 +853,50 @@ function createRendererInjector({
     });
   }
 
+  function detachWebContents(wcId) {
+    const cleanup = lifecycleCleanupsByWcId.get(wcId);
+    if (cleanup) {
+      lifecycleCleanupsByWcId.delete(wcId);
+      cleanup();
+    }
+  }
+
+  function clearWebContentsState(wcId) {
+    queuesByWcId.delete(wcId);
+    webContentsByWcId.delete(wcId);
+    kernelGenByWcId.delete(wcId);
+    hostTokensByWcId.delete(wcId);
+    injectedPluginsByWcId.delete(wcId);
+    trustedSettingsByWcId.delete(wcId);
+    trustedConfigByWcId.delete(wcId);
+    trustedSecretsByWcId.delete(wcId);
+    pluginNetByWcId.delete(wcId);
+    pluginStorageByWcId.delete(wcId);
+    deliveredSettingsKeyByWcId.delete(wcId);
+    clearWindowLifecycleStates(wcId);
+    navAttemptSeqByWcId.delete(wcId);
+  }
+
   function attachWebContents(contents) {
     if (!contents || typeof contents.on !== 'function') return;
     if (!originResolver.isSessionAllowed(contents)) return;
     const wcId = contents.id;
+    if (lifecycleCleanupsByWcId.has(wcId) && webContentsByWcId.get(wcId) === contents) {
+      return;
+    }
+    if (lifecycleCleanupsByWcId.has(wcId)) {
+      detachWebContents(wcId);
+    }
     webContentsByWcId.set(wcId, contents);
 
-    contents.on('did-start-navigation', (_ev, _url, isInPlace, isMainFrame) => {
+    const onDidStartNav = (_ev, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) {
         // Abort in-flight injection loops without destroying the live document's bridge/kernel before commit
         navAttemptSeqByWcId.set(wcId, (navAttemptSeqByWcId.get(wcId) || 0) + 1);
       }
-    });
+    };
 
-    contents.on('did-navigate', (_ev, url) => {
+    const onDidNavigate = (_ev, url) => {
       // Unconditionally rotate on committed navigation (including same-URL reload())
       navAttemptSeqByWcId.set(wcId, (navAttemptSeqByWcId.get(wcId) || 0) + 1);
       kernelGenByWcId.delete(wcId);
@@ -873,9 +911,9 @@ function createRendererInjector({
       clearWindowLifecycleStates(wcId);
       syncSettingsBridgeBindings();
       originResolver.rotateGeneration(wcId, url);
-    });
+    };
 
-    contents.on('render-process-gone', () => {
+    const onRenderGone = () => {
       navAttemptSeqByWcId.set(wcId, (navAttemptSeqByWcId.get(wcId) || 0) + 1);
       kernelGenByWcId.delete(wcId);
       hostTokensByWcId.delete(wcId);
@@ -889,38 +927,65 @@ function createRendererInjector({
       clearWindowLifecycleStates(wcId);
       syncSettingsBridgeBindings();
       originResolver.rotateGeneration(wcId, '');
-    });
+    };
 
-    contents.on('dom-ready', () => {
+    const onDomReady = () => {
       scheduleSync(contents);
-    });
+    };
 
-    contents.on('did-finish-load', () => {
+    const onDidFinishLoad = () => {
       scheduleSync(contents);
-    });
+    };
 
-    contents.on('did-navigate-in-page', () => {
+    const onDidNavigateInPage = () => {
       // Idempotent plugin reconcile ONLY (never rotates docGenId or re-claims bridge)
       scheduleSync(contents);
-    });
+    };
 
-    contents.once('destroyed', () => {
-      queuesByWcId.delete(wcId);
-      webContentsByWcId.delete(wcId);
-      kernelGenByWcId.delete(wcId);
-      hostTokensByWcId.delete(wcId);
-      injectedPluginsByWcId.delete(wcId);
-      trustedSettingsByWcId.delete(wcId);
-      trustedConfigByWcId.delete(wcId);
-      trustedSecretsByWcId.delete(wcId);
-      pluginNetByWcId.delete(wcId);
-      pluginStorageByWcId.delete(wcId);
-      deliveredSettingsKeyByWcId.delete(wcId);
-      clearWindowLifecycleStates(wcId);
-      navAttemptSeqByWcId.delete(wcId);
+    const onDestroyed = () => {
+      detachWebContents(wcId);
+      clearWebContentsState(wcId);
       syncSettingsBridgeBindings();
       originResolver.clearWebContents(wcId);
+    };
+
+    contents.on('did-start-navigation', onDidStartNav);
+    contents.on('did-navigate', onDidNavigate);
+    contents.on('render-process-gone', onRenderGone);
+    contents.on('dom-ready', onDomReady);
+    contents.on('did-finish-load', onDidFinishLoad);
+    contents.on('did-navigate-in-page', onDidNavigateInPage);
+    if (typeof contents.once === 'function') {
+      contents.once('destroyed', onDestroyed);
+    } else {
+      contents.on('destroyed', onDestroyed);
+    }
+
+    lifecycleCleanupsByWcId.set(wcId, () => {
+      if (typeof contents.removeListener === 'function') {
+        contents.removeListener('did-start-navigation', onDidStartNav);
+        contents.removeListener('did-navigate', onDidNavigate);
+        contents.removeListener('render-process-gone', onRenderGone);
+        contents.removeListener('dom-ready', onDomReady);
+        contents.removeListener('did-finish-load', onDidFinishLoad);
+        contents.removeListener('did-navigate-in-page', onDidNavigateInPage);
+        contents.removeListener('destroyed', onDestroyed);
+      }
     });
+  }
+
+  function dispose() {
+    for (const wcId of Array.from(lifecycleCleanupsByWcId.keys())) {
+      detachWebContents(wcId);
+      clearWebContentsState(wcId);
+      originResolver.clearWebContents(wcId);
+    }
+    for (const wcId of Array.from(webContentsByWcId.keys())) {
+      clearWebContentsState(wcId);
+      originResolver.clearWebContents(wcId);
+    }
+    queuesByWcId.clear();
+    syncSettingsBridgeBindings();
   }
 
   function collectRendererErrors() {
@@ -1025,6 +1090,7 @@ function createRendererInjector({
     getPluginStorageBinding,
     recordRendererError,
     collectRendererErrors,
+    dispose,
   });
 }
 

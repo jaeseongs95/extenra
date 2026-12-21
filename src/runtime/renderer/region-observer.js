@@ -18,6 +18,8 @@ const {
   _ArrayIsArray,
   _ArraySlice,
   _ObjectFreeze,
+  _ObjectCreate,
+  _ObjectHasOwn,
   _Error,
   _String,
   _StringTrim,
@@ -27,6 +29,8 @@ const {
   _MathFloor,
   _MathMax,
   pushSafeOwn,
+  defineSafeDataProp,
+  getOwn,
   captureSafeTimers,
   reportSafeWarn,
   _Number,
@@ -81,7 +85,9 @@ function isNodeInsideEditable(node) {
  * @param {{ extraNoTranslateAttributes?: unknown[] }} [options]
  * @returns {Record<string, unknown>}
  */
-function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}) {
+function createRegionObserver(doc, win, options) {
+  const rawExtraAttrs = getOwn(options, 'extraNoTranslateAttributes');
+  const extraNoTranslateAttributes = _ArrayIsArray(rawExtraAttrs) ? _ArraySlice(rawExtraAttrs) : [];
   const timers = captureSafeTimers(win);
   const observersByPlugin = new _Map(); // pluginId -> Set<{ disconnect }>
   const sharedRegionEntries = new _Set();
@@ -109,7 +115,10 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       }
     });
     try {
-      sharedRegionObserver.observe(root, { childList: true, subtree: true });
+      const regionObsOpts = _ObjectCreate(null);
+      defineSafeDataProp(regionObsOpts, 'childList', true);
+      defineSafeDataProp(regionObsOpts, 'subtree', true);
+      sharedRegionObserver.observe(root, regionObsOpts);
     } catch (err) {
       reportSafeWarn('region-observer:observeShared', err);
     }
@@ -144,8 +153,10 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     if (ownerSet) _SetDelete(ownerSet, handle);
   }
 
-  function observeRegion(pluginId, selector, callback, { debounceMs = 50 } = {}) {
+  function observeRegion(pluginId, selector, callback, opts) {
     if (typeof callback !== 'function') throw new _Error('ERR_OBSERVER_CALLBACK_REQUIRED');
+    const rawDebounce = getOwn(opts, 'debounceMs');
+    const debounceMs = typeof rawDebounce === 'number' && _NumberIsFinite(rawDebounce) && rawDebounce >= 0 ? rawDebounce : 50;
     let timer = null;
     let disconnected = false;
     let lastMatch = null;
@@ -157,6 +168,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       try {
         el = typeof doc.querySelector === 'function' ? doc.querySelector(selector) : null;
       } catch (_e) {
+        reportSafeWarn(`region-observer:observeRegionSelector(${pluginId})`, _e);
         return;
       }
       if (el && el !== lastMatch) {
@@ -204,21 +216,29 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
     pluginId,
     targetOrSelector,
     callback,
-    {
-      childList = true,
-      subtree = true,
-      attributes = false,
-      attributeFilter = null,
-      characterData = false,
-      debounceMs = 16,
-      maxPendingRecords = 1000,
-      maxWaitMs = null,
-      ignoreHostOwned = true,
-      ignoreEditable = true,
-      deferDuringComposition = true,
-    } = {}
+    rawOpts
   ) {
     if (typeof callback !== 'function') throw new _Error('ERR_OBSERVER_CALLBACK_REQUIRED');
+    const rawChildList = getOwn(rawOpts, 'childList');
+    const childList = rawChildList !== undefined ? rawChildList : true;
+    const rawSubtree = getOwn(rawOpts, 'subtree');
+    const subtree = rawSubtree !== undefined ? rawSubtree : true;
+    const attributes = _Boolean(getOwn(rawOpts, 'attributes'));
+    const rawAttrFilter = getOwn(rawOpts, 'attributeFilter');
+    const attributeFilter = _ArrayIsArray(rawAttrFilter) ? _ArraySlice(rawAttrFilter) : null;
+    const characterData = _Boolean(getOwn(rawOpts, 'characterData'));
+    const rawDebounceMs = getOwn(rawOpts, 'debounceMs');
+    const debounceMs = typeof rawDebounceMs === 'number' && _NumberIsFinite(rawDebounceMs) ? rawDebounceMs : 16;
+    const rawMaxPending = getOwn(rawOpts, 'maxPendingRecords');
+    const maxPendingRecords = rawMaxPending !== undefined ? rawMaxPending : 1000;
+    const rawMaxWaitMs = getOwn(rawOpts, 'maxWaitMs');
+    const maxWaitMs = rawMaxWaitMs !== undefined ? rawMaxWaitMs : null;
+    const rawIgnoreHostOwned = getOwn(rawOpts, 'ignoreHostOwned');
+    const ignoreHostOwned = rawIgnoreHostOwned !== undefined ? _Boolean(rawIgnoreHostOwned) : true;
+    const rawIgnoreEditable = getOwn(rawOpts, 'ignoreEditable');
+    const ignoreEditable = rawIgnoreEditable !== undefined ? _Boolean(rawIgnoreEditable) : true;
+    const rawDeferComp = getOwn(rawOpts, 'deferDuringComposition');
+    const deferDuringComposition = rawDeferComp !== undefined ? _Boolean(rawDeferComp) : true;
     const MutationObs = resolveMutationObserver(win);
     const effectiveMaxPending =
       _NumberIsFinite(_Number(maxPendingRecords)) && _Number(maxPendingRecords) >= 1
@@ -291,6 +311,7 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
       }
       const out = [];
       for (let i = 0; i < (records ? records.length : 0); i += 1) {
+        if (!_ObjectHasOwn(records, i)) continue;
         const rec = records[i];
         const t = rec && rec.target;
         if (ignoreHostOwned && t && isElementInsideIgnored(t, { extraNoTranslateAttributes })) {
@@ -344,13 +365,14 @@ function createRegionObserver(doc, win, { extraNoTranslateAttributes = [] } = {}
         timer = timers.setTimeout ? timers.setTimeout(() => flush(false), debounceMs) : null;
         scheduleMaxWait(false);
       });
-      const obsOpts = {
-        childList: _Boolean(childList),
-        subtree: _Boolean(subtree),
-        attributes: _Boolean(attributes),
-        characterData: _Boolean(characterData),
-        ...(_ArrayIsArray(attributeFilter) && attributeFilter.length > 0 ? { attributeFilter } : {}),
-      };
+      const obsOpts = _ObjectCreate(null);
+      defineSafeDataProp(obsOpts, 'childList', _Boolean(childList));
+      defineSafeDataProp(obsOpts, 'subtree', _Boolean(subtree));
+      defineSafeDataProp(obsOpts, 'attributes', _Boolean(attributes));
+      defineSafeDataProp(obsOpts, 'characterData', _Boolean(characterData));
+      if (_ArrayIsArray(attributeFilter) && attributeFilter.length > 0) {
+        defineSafeDataProp(obsOpts, 'attributeFilter', attributeFilter);
+      }
       try {
         mo.observe(targetEl, obsOpts);
       } catch (err) {

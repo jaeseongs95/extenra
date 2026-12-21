@@ -15,7 +15,7 @@ const _Boolean = Boolean;
  */
 
 const { TRUST_LEVELS, SLOT_KINDS, SHADOW_MODES } = require('../../core/domain-enums');
-const { reportSafeWarn } = require('./primordials');
+const { reportSafeWarn, getOwn, pushSafeOwn: pushOwnSafe } = require('./primordials');
 
 const _Error = Error;
 const _Map = Map;
@@ -25,7 +25,6 @@ const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
 const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
 const _ArrayIsArray = Array.isArray;
 const _ObjectCreate = Object.create;
-const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
@@ -46,20 +45,6 @@ const ALLOWED_SLOT_TAG_MAP = _ObjectFreeze(
   })()
 );
 
-function getOwn(obj, key) {
-  if (!obj || typeof obj !== 'object') return undefined;
-  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
-}
-
-function pushOwnSafe(arr, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.enumerable = true;
-  desc.writable = true;
-  desc.configurable = true;
-  _ObjectDefineProperty(arr, arr.length, desc);
-}
-
 /**
  * Creates and returns a configured slot manager instance.
  *
@@ -67,7 +52,12 @@ function pushOwnSafe(arr, value) {
  * @param {{ uiAnchors?: Record<string, unknown>, extraNoTranslateAttributes?: unknown[], styleManager?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [], styleManager = null } = {}) {
+function createSlotManager(doc, options) {
+  const rawUiAnchors = getOwn(options, 'uiAnchors');
+  const uiAnchors = rawUiAnchors && typeof rawUiAnchors === 'object' ? rawUiAnchors : {};
+  const rawExtraAttrs = getOwn(options, 'extraNoTranslateAttributes');
+  const extraNoTranslateAttributes = _ArrayIsArray(rawExtraAttrs) ? rawExtraAttrs : [];
+  const styleManager = getOwn(options, 'styleManager') || null;
   const mountedByKey = new _Map(); // `${pluginId}:${slotId}` -> { hostEl, rootEl, shadowRoot, slotDef }
 
   function findSlotDef(pluginMeta, slotId) {

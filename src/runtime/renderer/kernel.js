@@ -22,8 +22,6 @@ const { createToastAndDialogManager } = require('./toast-manager');
 const { createServiceBus } = require('./service-bus');
 const { createEventBus } = require('./event-bus');
 const { createStorageV3 } = require('./storage-v3');
-const _consoleWarn =
-  typeof console === 'object' && console && typeof console.warn === 'function' ? console.warn.bind(console) : null;
 const { createStatusItemRegistry } = require('./status-item-registry');
 const { createSectionActionRegistry } = require('./section-action-registry');
 const { createSettingsPageCoordinator } = require('./settings-page-coordinator');
@@ -43,6 +41,10 @@ const {
 const { HOST_VERSION } = require('../shared/constants');
 const {
   captureSafeTimers,
+  defineSafeDataProp: defineSafeOwnProp,
+  pushSafeOwn,
+  getOwn,
+  reportSafeWarn,
   _NumberNaN,
   _Boolean,
   _ArraySlice,
@@ -55,6 +57,7 @@ const {
   observeAsyncValue,
   safeResolveAndThen,
   shadowThenableOnResolvedValue,
+  shadowThenableDeep,
 } = require('./promise-safe');
 
 // Capture JS primordials BEFORE any plugin executes in shared Isolated World 998
@@ -67,12 +70,6 @@ const _ObjectKeys = Object.keys;
 const _ObjectCreate = Object.create;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectDefineProperty = Object.defineProperty;
-
-function getOwn(obj, key) {
-  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
-  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
-}
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ArrayIsArray = Array.isArray;
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
@@ -203,19 +200,6 @@ function applyUiGridMerges(doc, uiGridMerges) {
   styleEl.textContent = css;
   target.appendChild(styleEl);
   return true;
-}
-
-function defineSafeOwnProp(target, key, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.enumerable = true;
-  desc.configurable = true;
-  desc.writable = true;
-  _ObjectDefineProperty(target, key, desc);
-}
-
-function pushSafeOwn(arr, value) {
-  defineSafeOwnProp(arr, arr.length, value);
 }
 
 function shiftSafeOwn(arr) {
@@ -590,36 +574,43 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       try {
         hostBridge.reportError(entry.pluginId, entry.detail);
       } catch (err) {
-        if (_consoleWarn) _consoleWarn('[extenra] hostBridge.reportError failed:', err && err.message ? err.message : _String(err));
+        reportSafeWarn('kernel:hostBridge.reportError', err);
       }
     }
   }
 
-  function boot(cfg = {}) {
+  function boot(cfg) {
+    const safeCfg = cfg && typeof cfg === 'object' ? cfg : {};
+    const cfgToken = getOwn(safeCfg, 'hostToken');
     if (booted) {
-      if (hostToken !== null && cfg.hostToken !== hostToken) {
+      if (hostToken !== null && cfgToken !== hostToken) {
         return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_KERNEL_ALREADY_BOOTED' });
       }
       return shadowThenableOnResolvedValue({ ok: true, alreadyBooted: true, docGenId, hostProfileId });
     }
-    if (typeof cfg.hostToken === 'string' && cfg.hostToken.length >= 16) {
-      hostToken = cfg.hostToken;
+    if (typeof cfgToken === 'string' && cfgToken.length >= 16) {
+      hostToken = cfgToken;
     }
-    docGenId = _Number(cfg.docGenId) || 1;
-    hostProfileId = typeof cfg.hostProfileId === 'string' && cfg.hostProfileId ? cfg.hostProfileId : null;
-    if (typeof cfg.hostVersion === 'string' && cfg.hostVersion) {
-      hostVersion = cfg.hostVersion;
+    docGenId = _Number(getOwn(safeCfg, 'docGenId')) || 1;
+    const cfgProfileId = getOwn(safeCfg, 'hostProfileId');
+    hostProfileId = typeof cfgProfileId === 'string' && cfgProfileId ? cfgProfileId : null;
+    const cfgHostVer = getOwn(safeCfg, 'hostVersion');
+    if (typeof cfgHostVer === 'string' && cfgHostVer) {
+      hostVersion = cfgHostVer;
     }
-    extraNoTranslateAttributes = _ArrayIsArray(cfg.extraNoTranslateAttributes)
-      ? _ArraySlice(cfg.extraNoTranslateAttributes)
+    const cfgExtraNoTranslate = getOwn(safeCfg, 'extraNoTranslateAttributes');
+    extraNoTranslateAttributes = _ArrayIsArray(cfgExtraNoTranslate)
+      ? _ArraySlice(cfgExtraNoTranslate)
       : [];
-    uiAnchors = cfg.uiAnchors && typeof cfg.uiAnchors === 'object' ? cfg.uiAnchors : {};
+    const cfgUiAnchors = getOwn(safeCfg, 'uiAnchors');
+    uiAnchors = cfgUiAnchors && typeof cfgUiAnchors === 'object' ? cfgUiAnchors : {};
 
     // HostBridgePort: accept direct cfg.hostBridge injection (e.g. Remote Web adapter)
     // or single-claim Electron preload bootstrap (`claim(nonce)`).
-    if (cfg.hostBridge !== undefined && cfg.hostBridge !== null) {
+    const cfgHostBridge = getOwn(safeCfg, 'hostBridge');
+    if (cfgHostBridge !== undefined && cfgHostBridge !== null) {
       try {
-        hostBridge = wrapHostBridgePort(cfg.hostBridge);
+        hostBridge = wrapHostBridgePort(cfgHostBridge);
       } catch (err) {
         return shadowThenableOnResolvedValue({
           ok: false,
@@ -628,9 +619,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
     } else {
       const bootstrap = win && win.__addonHostBootstrap;
-      if (bootstrap && typeof bootstrap.claim === 'function' && cfg.claimNonce) {
+      if (bootstrap && typeof bootstrap.claim === 'function' && getOwn(safeCfg, 'claimNonce')) {
         try {
-          hostBridge = wrapHostBridgePort(bootstrap.claim(cfg.claimNonce));
+          hostBridge = wrapHostBridgePort(bootstrap.claim(getOwn(safeCfg, 'claimNonce')));
         } catch (err) {
           return shadowThenableOnResolvedValue({
             ok: false,
@@ -643,7 +634,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       hostProfileId = hostBridge.profileId;
     }
     hostSurface =
-      cfg.surface === HOST_SURFACES.REMOTE_WEB ||
+      getOwn(safeCfg, 'surface') === HOST_SURFACES.REMOTE_WEB ||
       (typeof hostProfileId === 'string' && _StringIndexOf(hostProfileId, 'remote') !== -1)
         ? HOST_SURFACES.REMOTE_WEB
         : HOST_SURFACES.DESKTOP;
@@ -651,17 +642,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     bootSafeTimers = captureSafeTimers(win);
     styleManager = createStyleManager(doc);
     slotManager = createSlotManager(doc, {
-      uiAnchors: cfg.uiAnchors || {},
+      uiAnchors: getOwn(safeCfg, 'uiAnchors') || {},
       extraNoTranslateAttributes,
       styleManager,
     });
     surfaceGeometry = createSurfaceGeometry(doc, win, {
-      uiSurfaces: cfg.uiSurfaces || {},
-      uiAnchors: cfg.uiAnchors || {},
+      uiSurfaces: getOwn(safeCfg, 'uiSurfaces') || {},
+      uiAnchors: getOwn(safeCfg, 'uiAnchors') || {},
     });
     placementEngine = createPlacementEngine(doc, win, {
       surfaceGeometry,
-      uiAnchors: cfg.uiAnchors || {},
+      uiAnchors: getOwn(safeCfg, 'uiAnchors') || {},
     });
     const onPortalClaimChange = (claimId, active) => {
       if (hostBridge && typeof hostBridge.setPortalClaim === 'function') {
@@ -674,8 +665,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     };
     regionObserver = createRegionObserver(doc, win, { extraNoTranslateAttributes });
     settingsTabs = createSettingsTabCoordinator();
+    const cfgHostLocale = getOwn(safeCfg, 'hostLocale');
     themeAndI18n = createThemeAndI18n(doc, win, {
-      initialLocale: typeof cfg.hostLocale === 'string' ? cfg.hostLocale : null,
+      initialLocale: typeof cfgHostLocale === 'string' ? cfgHostLocale : null,
       onPersistLocale:
         hostBridge && typeof hostBridge.setHostLocale === 'function'
           ? (nextLocale) => {
@@ -714,12 +706,14 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         reportPluginError('__status_bar__', `${ctx}: ${err && err.message ? err.message : _String(err)}`);
       },
     });
+    const safeUiAnchors = uiAnchors;
     const conversationExcludeSelectors =
-      cfg.uiAnchors && _ArrayIsArray(cfg.uiAnchors['conversation-view'])
-        ? cfg.uiAnchors['conversation-view']
+      getOwn(safeUiAnchors, 'conversation-view') && _ArrayIsArray(getOwn(safeUiAnchors, 'conversation-view'))
+        ? getOwn(safeUiAnchors, 'conversation-view')
         : [];
+    const cfgUiSectionTargets = getOwn(safeCfg, 'uiSectionTargets');
     sectionActionRegistry = createSectionActionRegistry(doc, win, {
-      uiSectionTargets: cfg.uiSectionTargets || {},
+      uiSectionTargets: cfgUiSectionTargets && typeof cfgUiSectionTargets === 'object' ? cfgUiSectionTargets : {},
       defaultExcludeAncestorSelectors: conversationExcludeSelectors,
       themeAndI18n,
       extraNoTranslateAttributes,
@@ -739,16 +733,17 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         return ctxRef ? ctxRef.ui.openModal(modalOpts) : null;
       },
     });
+    const cfgSettingsUi = getOwn(safeCfg, 'settingsUi');
     if (
       typeof createHostSettingsUi === 'function' &&
-      cfg.settingsUi &&
-      typeof cfg.settingsUi === 'object' &&
+      cfgSettingsUi &&
+      typeof cfgSettingsUi === 'object' &&
       hostBridge &&
       typeof hostBridge.getHostAdminState === 'function'
     ) {
       hostSettingsUi = createHostSettingsUi(doc, win, {
         hostBridge,
-        settingsUi: cfg.settingsUi,
+        settingsUi: cfgSettingsUi,
         excludeAncestorSelectors: conversationExcludeSelectors,
         extraNoTranslateAttributes,
         settingsPageCoordinator,
@@ -759,7 +754,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         hostBridgeDialogOpener = () => hostSettingsUi.openHostBridgeSection();
       }
     }
-    const hasUiGridMerges = applyUiGridMerges(doc, cfg.uiGridMerges);
+    const hasUiGridMerges = applyUiGridMerges(doc, getOwn(safeCfg, 'uiGridMerges'));
     booted = true;
     return shadowThenableOnResolvedValue({
       ok: true,
@@ -780,6 +775,12 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       _MapSet(pluginDisposers, pluginId, set);
     }
     _SetAdd(set, fn);
+  }
+
+  function removePluginDisposer(pluginId, fn) {
+    if (typeof fn !== 'function') return;
+    const set = _MapGet(pluginDisposers, pluginId);
+    if (set) _SetDelete(set, fn);
   }
 
   function disposePluginInternal(pluginId) {
@@ -868,6 +869,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     assertHostToken(token);
     if (!booted) {
       throw new _Error('ERR_KERNEL_NOT_BOOTED');
+    }
+    if (!pluginMeta || typeof pluginMeta !== 'object') {
+      throw new _Error('ERR_INVALID_PLUGIN_META');
     }
     const pluginId = _ObjectHasOwn(pluginMeta, 'pluginId') ? pluginMeta.pluginId : undefined;
     const rawTrustLevel = _ObjectHasOwn(pluginMeta, 'trustLevel') ? pluginMeta.trustLevel : null;
@@ -1016,16 +1020,20 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           _MapDelete(map, actionId);
         }
         if (typeof unbindShortcut === 'function') {
+          removePluginDisposer(pluginId, unbindShortcut);
           unbindShortcut();
           unbindShortcut = null;
         }
       };
       return _ObjectFreeze({
-        update(patch = {}) {
+        update(patch) {
           if (disposed || !patch || typeof patch !== 'object') return;
-          if (typeof patch.label === 'string' && patch.label) entry.label = _String(patch.label);
-          if (patch.getLabel !== undefined) entry.getLabel = typeof patch.getLabel === 'function' ? patch.getLabel : null;
-          if (typeof patch.run === 'function') entry.run = patch.run;
+          const pLabel = getOwn(patch, 'label');
+          const pGetLabel = getOwn(patch, 'getLabel');
+          const pRun = getOwn(patch, 'run');
+          if (typeof pLabel === 'string' && pLabel) entry.label = _String(pLabel);
+          if (pGetLabel !== undefined) entry.getLabel = typeof pGetLabel === 'function' ? pGetLabel : null;
+          if (typeof pRun === 'function') entry.run = pRun;
         },
         unregister: cleanup,
         dispose: cleanup,
@@ -1393,6 +1401,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
             )
           : _ObjectFreeze(shadowThenableOnResolvedValue({ ok: true, reason: null }));
       } catch (_e) {
+        reportSafeWarn('kernel:openHostBridgeDialog', _e);
         return _ObjectFreeze(
           shadowThenableOnResolvedValue({
             ok: false,
@@ -1454,10 +1463,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       disposePluginInternal(pluginId);
     };
 
-    const isIgnoredFn = (nodeOrEvent, opts = {}) =>
+    const isIgnoredFn = (nodeOrEvent, opts) =>
       isElementInsideIgnored(nodeOrEvent, {
         extraNoTranslateAttributes,
-        ignoreElements: (opts && opts.ignoreElements) || [],
+        ignoreElements: getOwn(opts, 'ignoreElements') || [],
       });
 
     const getSettingsFn = () => {
@@ -1577,6 +1586,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       openHostBridgeDialog: openHostBridgeDialogFn,
       assertActive,
       addDisposer: (fn) => addPluginDisposer(pluginId, fn),
+      removeDisposer: (fn) => removePluginDisposer(pluginId, fn),
       disposeSelf: disposeSelfFn,
       runSafe: runSafeFn,
       addManagedListener: addManagedListenerFn,
@@ -1679,12 +1689,12 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       try {
         disposePluginInternal(pluginId);
       } catch (disposeErr) {
-        if (_consoleWarn) _consoleWarn('[extenra] disposePluginInternal failed:', disposeErr && disposeErr.message ? disposeErr.message : _String(disposeErr));
+        reportSafeWarn('kernel:disposePluginInternal', disposeErr);
       }
       try {
         reportPluginError(pluginId, detail);
       } catch (reportErr) {
-        if (_consoleWarn) _consoleWarn('[extenra] reportPluginError failed:', reportErr && reportErr.message ? reportErr.message : _String(reportErr));
+        reportSafeWarn('kernel:reportPluginError', reportErr);
       }
       return shadowThenableOnResolvedValue({ ok: false, error: detail });
     };
@@ -1832,7 +1842,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         reportPluginError(targetPluginId, err && err.message ? err.message : _String(err));
         return undefined;
       });
-      return shadowThenableOnResolvedValue({ ok: true, reason: null, result: obs.isAsync ? obs.promise : result });
+      return shadowThenableOnResolvedValue({
+        ok: true,
+        reason: null,
+        result: obs.isAsync ? obs.promise : shadowThenableDeep(result),
+      });
     } catch (err) {
       const detail = err && err.message ? err.message : _String(err);
       reportPluginError(targetPluginId, detail);
@@ -1902,7 +1916,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     return isNativePromise(p) ? hardenReturnedPromise(p) : p;
   }
 
-  const api = _ObjectFreeze({
+  return _ObjectFreeze({
     boot,
     createPluginHandle,
     stagePluginHandle,
@@ -1972,8 +1986,6 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     getActiveSurface: () => (surfaceGeometry ? surfaceGeometry.getActiveSurface() : null),
     listSurfaces: () => (surfaceGeometry ? surfaceGeometry.listSurfaces() : _ObjectFreeze([RESERVED_SURFACE_IDS.VIEWPORT])),
   });
-
-  return api;
 }
 
 if (typeof globalThis !== 'undefined' && typeof globalThis.document !== 'undefined') {

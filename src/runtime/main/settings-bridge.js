@@ -116,7 +116,14 @@ function sha256Hex(buf) {
   return crypto.hash('sha256', buf, 'hex');
 }
 
-function buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl = fs) {
+function toSafeSettingsErrCode(err, fallback) {
+  const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : '';
+  return code || fallback;
+}
+
+const UNSUPPORTED_CHMOD_CODES = new Set(['ENOSYS', 'EOPNOTSUPP', 'EINVAL']);
+
+function buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl = fs, recordDiag = null) {
   const out = new Set();
   const candidates = Array.isArray(reservedFilePaths) ? reservedFilePaths.slice() : [];
   if (settingsDataDir) {
@@ -138,14 +145,15 @@ function buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl = fs) {
         out.add(normalizePathKey(fsImpl.realpathSync(resolved)));
       }
     } catch (err) {
-      // Ignore unreadable or missing reserved candidate during set construction.
-      void err;
+      if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR' && typeof recordDiag === 'function') {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_RESERVED_STAT_ERR', toSafeSettingsErrCode(err, 'ERR_RESERVED_STAT_FAILED'));
+      }
     }
   }
   return out;
 }
 
-async function buildReservedSetAsync(settingsDataDir, reservedFilePaths, fsImpl = fs) {
+async function buildReservedSetAsync(settingsDataDir, reservedFilePaths, fsImpl = fs, recordDiag = null) {
   const fsp = resolveAsyncFsPromises(fsImpl);
   if (!fsp) return buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl);
   const out = new Set();
@@ -168,8 +176,10 @@ async function buildReservedSetAsync(settingsDataDir, reservedFilePaths, fsImpl 
       if (await lstatSafeNoFollowAsync(resolved, fsp)) {
         out.add(await normalizePathKeyAsync(await fsp.realpath(resolved), fsImpl));
       }
-    } catch (_err) {
-      // Unresolvable reserved candidate is ignored after static path registration.
+    } catch (err) {
+      if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR' && typeof recordDiag === 'function') {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_RESERVED_STAT_ERR', toSafeSettingsErrCode(err, 'ERR_RESERVED_STAT_FAILED'));
+      }
     }
   }
   return out;
@@ -337,8 +347,11 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
     if (fd !== null) {
       try {
         fsImpl.closeSync(fd);
-      } catch (_closeErr) {
-        // Ignore close errors after read completes or fails.
+      } catch (closeErr) {
+        if (closeErr && closeErr.code !== 'EBADF') {
+          // Diagnostic-only note cannot alter completed read snapshot contract.
+          process.stderr.write(`[settings-bridge] fd close warning: ${toSafeSettingsErrCode(closeErr, 'ERR_CLOSE_FAILED')}\n`);
+        }
       }
     }
   }
@@ -473,14 +486,14 @@ function validateAndSerializeSettingsWriteInput(settingsDataDir, spec, rawJson) 
   return { ok: true, fileName, formattedBuf, resolvedBase, resolvedTarget };
 }
 
-async function prepareSettingsSnapshotWriteAsync(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs } = {}) {
+async function prepareSettingsSnapshotWriteAsync(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs, recordDiag = null } = {}) {
   const fsp = resolveAsyncFsPromises(fsImpl);
-  if (!fsp) return prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reservedFilePaths, fsImpl });
+  if (!fsp) return prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reservedFilePaths, fsImpl, recordDiag });
   const checked = validateAndSerializeSettingsWriteInput(settingsDataDir, spec, rawJson);
   if (!checked.ok) return checked;
   const { fileName, formattedBuf, resolvedBase, resolvedTarget } = checked;
 
-  const reservedKeys = await buildReservedSetAsync(resolvedBase, reservedFilePaths, fsImpl);
+  const reservedKeys = await buildReservedSetAsync(resolvedBase, reservedFilePaths, fsImpl, recordDiag);
   if (reservedKeys.has(await normalizePathKeyAsync(resolvedTarget, fsImpl))) {
     return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
   }
@@ -488,7 +501,8 @@ async function prepareSettingsSnapshotWriteAsync(settingsDataDir, spec, rawJson,
     if (await hasUnsafeAncestorDirectoryAsync(resolvedTarget, { fsPromises: fsp })) {
       return makeSettingsWriteFailure('ERR_SETTINGS_SYMLINK_FORBIDDEN');
     }
-  } catch (_ancErr) {
+  } catch (ancErr) {
+    if (typeof recordDiag === 'function') recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_ANCESTOR_ERR', toSafeSettingsErrCode(ancErr, 'ERR_SETTINGS_STAT_FAILED'));
     return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
   }
   try {
@@ -499,18 +513,22 @@ async function prepareSettingsSnapshotWriteAsync(settingsDataDir, spec, rawJson,
     if (typeof fsp.chmod === 'function') {
       try {
         await fsp.chmod(resolvedBase, 0o700);
-      } catch (_dirChmodErr) {
-        // Best-effort POSIX permission hardening.
+      } catch (dirChmodErr) {
+        if (dirChmodErr && !UNSUPPORTED_CHMOD_CODES.has(dirChmodErr.code) && typeof recordDiag === 'function') {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_CHMOD_ERR', toSafeSettingsErrCode(dirChmodErr, 'ERR_CHMOD_FAILED'));
+        }
       }
     }
-  } catch (_err) {
+  } catch (err) {
+    if (typeof recordDiag === 'function') recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_MKDIR_ERR', toSafeSettingsErrCode(err, 'ERR_SETTINGS_WRITE_FAILED'));
     return makeSettingsWriteFailure('ERR_SETTINGS_WRITE_FAILED');
   }
 
   let realBase;
   try {
     realBase = await fsp.realpath(resolvedBase);
-  } catch (_err) {
+  } catch (err) {
+    if (typeof recordDiag === 'function') recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_REALPATH_ERR', toSafeSettingsErrCode(err, 'ERR_SETTINGS_REALPATH_FAILED'));
     return makeSettingsWriteFailure('ERR_SETTINGS_REALPATH_FAILED');
   }
 
@@ -521,13 +539,17 @@ async function prepareSettingsSnapshotWriteAsync(settingsDataDir, spec, rawJson,
     const writeStatErr = validateSettingsLstatForWrite(lstat);
     if (writeStatErr) return writeStatErr;
   } catch (err) {
-    if (!err || err.code !== 'ENOENT') return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
+    if (!err || err.code !== 'ENOENT') {
+      if (typeof recordDiag === 'function') recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_STAT_ERR', toSafeSettingsErrCode(err, 'ERR_SETTINGS_STAT_FAILED'));
+      return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
+    }
   }
   if (exists) {
     let realTarget;
     try {
       realTarget = await fsp.realpath(resolvedTarget);
-    } catch (_err) {
+    } catch (err) {
+      if (typeof recordDiag === 'function') recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_REALPATH_ERR', toSafeSettingsErrCode(err, 'ERR_SETTINGS_REALPATH_FAILED'));
       return makeSettingsWriteFailure('ERR_SETTINGS_REALPATH_FAILED');
     }
     if (!isRealTargetInBaseDir(realBase, realTarget)) {
@@ -543,12 +565,12 @@ async function prepareSettingsSnapshotWriteAsync(settingsDataDir, spec, rawJson,
   return { ok: true, formattedBuf, finalTarget, tmpPath };
 }
 
-function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs } = {}) {
+function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs, recordDiag = null } = {}) {
   const checked = validateAndSerializeSettingsWriteInput(settingsDataDir, spec, rawJson);
   if (!checked.ok) return checked;
   const { fileName, formattedBuf, resolvedBase, resolvedTarget } = checked;
 
-  const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl);
+  const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl, recordDiag);
   if (reservedKeys.has(normalizePathKey(resolvedTarget))) {
     return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
   }
@@ -557,7 +579,8 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
     if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) {
       return makeSettingsWriteFailure('ERR_SETTINGS_SYMLINK_FORBIDDEN');
     }
-  } catch (_ancErr) {
+  } catch (ancErr) {
+    if (typeof recordDiag === 'function') recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_ANCESTOR_ERR', toSafeSettingsErrCode(ancErr, 'ERR_SETTINGS_STAT_FAILED'));
     return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
   }
 
@@ -569,18 +592,22 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
     if (typeof fsImpl.chmodSync === 'function') {
       try {
         fsImpl.chmodSync(resolvedBase, 0o700);
-      } catch (_dirChmodErr) {
-        // Best-effort POSIX permission hardening.
+      } catch (dirChmodErr) {
+        if (dirChmodErr && !UNSUPPORTED_CHMOD_CODES.has(dirChmodErr.code) && typeof recordDiag === 'function') {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_CHMOD_ERR', toSafeSettingsErrCode(dirChmodErr, 'ERR_CHMOD_FAILED'));
+        }
       }
     }
-  } catch (_err) {
+  } catch (err) {
+    if (typeof recordDiag === 'function') recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_MKDIR_ERR', toSafeSettingsErrCode(err, 'ERR_SETTINGS_WRITE_FAILED'));
     return makeSettingsWriteFailure('ERR_SETTINGS_WRITE_FAILED');
   }
 
   let realBase;
   try {
     realBase = fsImpl.realpathSync(resolvedBase);
-  } catch (_err) {
+  } catch (err) {
+    if (typeof recordDiag === 'function') recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_REALPATH_ERR', toSafeSettingsErrCode(err, 'ERR_SETTINGS_REALPATH_FAILED'));
     return makeSettingsWriteFailure('ERR_SETTINGS_REALPATH_FAILED');
   }
 
@@ -592,6 +619,7 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
     if (writeStatErr) return writeStatErr;
   } catch (err) {
     if (!err || err.code !== 'ENOENT') {
+      if (typeof recordDiag === 'function') recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_STAT_ERR', toSafeSettingsErrCode(err, 'ERR_SETTINGS_STAT_FAILED'));
       return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
     }
   }
@@ -600,7 +628,8 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
     let realTarget;
     try {
       realTarget = fsImpl.realpathSync(resolvedTarget);
-    } catch (_err) {
+    } catch (err) {
+      if (typeof recordDiag === 'function') recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_REALPATH_ERR', toSafeSettingsErrCode(err, 'ERR_SETTINGS_REALPATH_FAILED'));
       return makeSettingsWriteFailure('ERR_SETTINGS_REALPATH_FAILED');
     }
     if (!isRealTargetInBaseDir(realBase, realTarget)) {
@@ -622,18 +651,19 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
  * @param {string} settingsDataDir
  * @param {Record<string, unknown>} spec
  * @param {string} rawJson
- * @param {{ reservedFilePaths?: unknown[], fsImpl?: unknown }} [options]
+ * @param {{ reservedFilePaths?: unknown[], fsImpl?: unknown, recordDiag?: unknown }} [options]
  * @returns {Record<string, unknown>}
  */
-function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs } = {}) {
-  const prep = prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reservedFilePaths, fsImpl });
+function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs, recordDiag = null } = {}) {
+  const prep = prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reservedFilePaths, fsImpl, recordDiag });
   if (!prep.ok) return prep;
   const { formattedBuf, finalTarget, tmpPath } = prep;
   try {
     fsImpl.writeFileSync(tmpPath, formattedBuf, { mode: 0o600, flag: 'wx' });
     renameWithTransientRetrySync(tmpPath, finalTarget, { fsImpl, retryCount: WRITE_RENAME_RETRY_DELAYS_MS.length });
     return { ok: true, reason: null, sha256: sha256Hex(formattedBuf) };
-  } catch (_err) {
+  } catch (err) {
+    if (typeof recordDiag === 'function') recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_IO_ERR', toSafeSettingsErrCode(err, 'ERR_SETTINGS_WRITE_FAILED'));
     return makeSettingsWriteFailure('ERR_SETTINGS_WRITE_FAILED');
   } finally {
     unlinkTempNoFollowSafe(tmpPath, fsImpl);
@@ -646,11 +676,11 @@ function writeSettingsFileSnapshot(settingsDataDir, spec, rawJson, { reservedFil
  * @param {string} settingsDataDir
  * @param {Record<string, unknown>} spec
  * @param {string} rawJson
- * @param {{ reservedFilePaths?: unknown[], fsImpl?: unknown }} [options]
+ * @param {{ reservedFilePaths?: unknown[], fsImpl?: unknown, recordDiag?: unknown }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function writeSettingsFileSnapshotAsync(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs } = {}) {
-  const prep = await prepareSettingsSnapshotWriteAsync(settingsDataDir, spec, rawJson, { reservedFilePaths, fsImpl });
+async function writeSettingsFileSnapshotAsync(settingsDataDir, spec, rawJson, { reservedFilePaths = [], fsImpl = fs, recordDiag = null } = {}) {
+  const prep = await prepareSettingsSnapshotWriteAsync(settingsDataDir, spec, rawJson, { reservedFilePaths, fsImpl, recordDiag });
   if (!prep.ok) return prep;
   const { formattedBuf, finalTarget, tmpPath } = prep;
   const fsp = resolveAsyncFsPromises(fsImpl);
@@ -662,7 +692,8 @@ async function writeSettingsFileSnapshotAsync(settingsDataDir, spec, rawJson, { 
     }
     await renameWithTransientRetryAsync(tmpPath, finalTarget, { fsImpl, retryDelaysMs: WRITE_RENAME_RETRY_DELAYS_MS });
     return { ok: true, reason: null, sha256: sha256Hex(formattedBuf) };
-  } catch (_err) {
+  } catch (err) {
+    if (typeof recordDiag === 'function') recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_WRITE_IO_ERR', toSafeSettingsErrCode(err, 'ERR_SETTINGS_WRITE_FAILED'));
     return makeSettingsWriteFailure('ERR_SETTINGS_WRITE_FAILED');
   } finally {
     await unlinkTempNoFollowSafeAsync(tmpPath, fsImpl);
@@ -961,6 +992,13 @@ function createSettingsBridge({
   }
 
   function attachSettingsDirWatcher(dirStat) {
+    if (disposed || bindings.size === 0 || watcher) {
+      if (disposed || bindings.size === 0) {
+        clearWatcherReconnectTimer();
+        closeWatcher();
+      }
+      return;
+    }
     if (!dirStat) {
       scheduleWatcherReconnect();
       return;
@@ -1079,6 +1117,7 @@ function createSettingsBridge({
     const writeRes = writeSettingsFileSnapshot(settingsDataDir, { fileName, maxBytes, rejectSecrets }, rawJson, {
       reservedFilePaths,
       fsImpl,
+      recordDiag,
     });
     return finalizePluginWrite(pluginId, fileName, maxBytes, rejectSecrets, writeRes);
   }
@@ -1104,17 +1143,41 @@ function createSettingsBridge({
     let dirStat = null;
     try {
       if (await hasUnsafeAncestorDirectoryAsync(settingsDataDir, { fsPromises: fsp })) {
+        if (disposed || bindings.size === 0) {
+          clearWatcherReconnectTimer();
+          closeWatcher();
+          return;
+        }
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_BRIDGE_WATCH_SYMLINK_FORBIDDEN', 'Unsafe ancestor in settingsDataDir');
         clearWatcherReconnectTimer();
         closeWatcher();
         return;
       }
+      if (disposed || bindings.size === 0 || watcher) {
+        if (disposed || bindings.size === 0) {
+          clearWatcherReconnectTimer();
+          closeWatcher();
+        }
+        return;
+      }
       dirStat = await lstatSafeNoFollowAsync(settingsDataDir, fsp);
     } catch (err) {
+      if (disposed || bindings.size === 0) {
+        clearWatcherReconnectTimer();
+        closeWatcher();
+        return;
+      }
       const diag = normalizeHostDiagnostic(err, { fallbackCode: 'ERR_SETTINGS_STAT_FAILED' });
       recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_BRIDGE_WATCH_STAT_ERR', diag.code);
       closeWatcher();
       scheduleWatcherReconnect();
+      return;
+    }
+    if (disposed || bindings.size === 0 || watcher) {
+      if (disposed || bindings.size === 0) {
+        clearWatcherReconnectTimer();
+        closeWatcher();
+      }
       return;
     }
     attachSettingsDirWatcher(dirStat);
@@ -1153,6 +1216,7 @@ function createSettingsBridge({
     const writeRes = await writeSettingsFileSnapshotAsync(settingsDataDir, { fileName, maxBytes, rejectSecrets }, rawJson, {
       reservedFilePaths,
       fsImpl,
+      recordDiag,
     });
     return finalizePluginWriteAsync(pluginId, fileName, maxBytes, rejectSecrets, writeRes);
   }

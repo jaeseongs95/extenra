@@ -96,6 +96,7 @@ const _callCaptured = _uncurry(Function.prototype.call);
 const _WS_COLLAPSE_RE = /\s+/g;
 const _DASH_ALPHA_RE = /-([a-z])/g;
 const _HEADING_TAG_RE = /^H[1-6]$/;
+const _SAFE_ERR_CODE_RE = /^ERR_[A-Z0-9_]+$/;
 const _ClipboardWriteTextNative =
   typeof Clipboard === 'function' && Clipboard.prototype && typeof Clipboard.prototype.writeText === 'function'
     ? _uncurry(Clipboard.prototype.writeText)
@@ -388,6 +389,7 @@ const COPY_PAIRS = freezeNullDict({
   bridgeSaving: ['Saving...', '저장 중...'],
   bridgeSaved: ['Saved Remote Host Bridge settings.', '원격 호스트 브리지 설정을 저장했습니다.'],
   bridgeSaveError: ['Failed to update Remote Host Bridge.', '원격 호스트 브리지 설정 저장에 실패했습니다.'],
+  bridgePortInvalid: ['Port must be an integer between 1024 and 65535.', '포트는 1024~65535 사이의 정수여야 합니다.'],
   bridgePairingLabel: [
     '1-Line Pairing Code (paste in Remote Web -> Addons -> Host Bridge)',
     '페어링 코드 (원격 웹 Addons → Host Bridge 탭에 붙여넣기)',
@@ -644,6 +646,7 @@ const PANEL_CSS = `
   --card-bg: rgba(255, 255, 255, 0.035);
   --card-bg-hover: rgba(255, 255, 255, 0.055);
   --card-border: rgba(255, 255, 255, 0.09);
+  --input-border: #64748b;
   --text-primary: #f1f5f9;
   --text-secondary: #cbd5e1;
   --text-muted: #94a3b8;
@@ -678,6 +681,7 @@ const PANEL_CSS = `
   --card-bg: rgba(15, 23, 42, 0.03);
   --card-bg-hover: rgba(15, 23, 42, 0.055);
   --card-border: rgba(15, 23, 42, 0.12);
+  --input-border: #64748b;
   --text-primary: #0f172a;
   --text-secondary: #334155;
   --text-muted: #475569;
@@ -814,6 +818,8 @@ const PANEL_CSS = `
   color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 500;
+  min-width: 24px;
+  min-height: 24px;
   padding: 4px 8px;
   cursor: pointer;
   line-height: 1.2;
@@ -994,6 +1000,7 @@ const PANEL_CSS = `
   font-size: 22px;
   font-weight: 700;
   line-height: 1.2;
+  font-variant-numeric: tabular-nums;
   color: var(--text-primary);
 }
 
@@ -1087,6 +1094,7 @@ const PANEL_CSS = `
 .ah-addon-ver {
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
   background: var(--chip-bg);
   padding: 2px 7px;
@@ -1188,8 +1196,10 @@ const PANEL_CSS = `
   position: relative;
   display: inline-flex;
   align-items: center;
-  width: 40px;
-  height: 22px;
+  width: 42px;
+  height: 24px;
+  min-width: 42px;
+  min-height: 24px;
   padding: 2px;
   border: none;
   border-radius: 999px;
@@ -1223,7 +1233,7 @@ const PANEL_CSS = `
 }
 
 .ah-switch[aria-checked="true"] .ah-switch-thumb {
-  transform: translateX(18px);
+  transform: translateX(20px);
 }
 
 .ah-toggle-hint {
@@ -1331,7 +1341,7 @@ const PANEL_CSS = `
   width: 100%;
   padding: 7px 10px;
   border-radius: 8px;
-  border: 1px solid var(--card-border);
+  border: 1px solid var(--input-border);
   background: var(--code-bg);
   color: var(--text-primary);
   font-size: 12px;
@@ -1434,7 +1444,18 @@ const PANEL_CSS = `
   border: 1px solid var(--card-border);
 }
 
+.ah-field-error {
+  font-size: 11.5px;
+  color: var(--err-fg);
+  line-height: 1.4;
+}
+
 .ah-source-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
   border: none;
   background: transparent;
   color: var(--text-muted);
@@ -1446,6 +1467,12 @@ const PANEL_CSS = `
 
 .ah-source-chip-remove:hover {
   color: var(--err-fg);
+}
+
+.ah-source-chip-remove:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  border-radius: 4px;
 }
 
 .ah-bind-strip {
@@ -1492,6 +1519,9 @@ const INLINE_PLUGIN_PANE_CSS = `
   max-width: 880px;
   height: 100%;
   overflow-y: auto;
+  line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: break-word;
   color: var(--ag-text, #f0f6fc);
 }
 .ag-inline-page--canvas {
@@ -1556,6 +1586,7 @@ function readStoredLanguage(win) {
       return normalizeLang(storage.getItem(LANG_STORAGE_KEY));
     }
   } catch (_err) {
+    reportSafeWarn('host-settings-ui:readStoredLanguage', _err);
     return null;
   }
   return null;
@@ -1569,6 +1600,7 @@ function writeStoredLanguage(win, lang) {
       return true;
     }
   } catch (_err) {
+    reportSafeWarn('host-settings-ui:writeStoredLanguage', _err);
     return false;
   }
   return false;
@@ -1688,7 +1720,7 @@ function resolveActionErrorReason(reason, t) {
     case 'ERR_INVALID_GITHUB_OWNER':
       return t.errInvalidGithubOwner;
     default:
-      return reason || null;
+      return typeof reason === 'string' && regexTestSafe(_SAFE_ERR_CODE_RE, reason) ? reason : null;
   }
 }
 
@@ -1741,10 +1773,7 @@ function buildDesktopStatusBadge(addon, t, createBadgeFn, setAttrFn) {
 
 function isVisibleBgColor(rawBg) {
   const bg = _StringToLowerCase(_StringTrim(_String(rawBg || '')));
-  if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)' || bg === 'rgba(0,0,0,0)') {
-    return false;
-  }
-  return true;
+  return _Boolean(bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'rgba(0,0,0,0)');
 }
 
 function hasVisibleBackground(el, win) {
@@ -1752,6 +1781,7 @@ function hasVisibleBackground(el, win) {
   try {
     return isVisibleBgColor(win.getComputedStyle(el).backgroundColor);
   } catch (_err) {
+    reportSafeWarn('host-settings-ui:hasVisibleBackground', _err);
     return false;
   }
 }
@@ -1810,8 +1840,12 @@ function setImportantStyle(el, prop, value) {
   }
 }
 
-function removeStyleProp(el, prop, restoreValue) {
+function removeStyleProp(el, prop, restoreValue, restorePriority) {
   if (!el || !el.style) return;
+  if (typeof el.style.setProperty === 'function' && restoreValue) {
+    el.style.setProperty(prop, restoreValue, restorePriority || '');
+    return;
+  }
   if (typeof el.style.removeProperty === 'function') {
     el.style.removeProperty(prop);
   }
@@ -1889,6 +1923,8 @@ function createHostSettingsUi(doc, win, opts) {
   let pluginPaneHostElement = null;
   let pluginShadowRoot = null;
   let pluginStyleEl = null;
+  let inlineHeaderStyleEl = null;
+  let statusBannerSlot = null;
   let pendingScrollToRemoteBridge = false;
   let activePluginPageKey = null;
   let activePluginCloseFn = null;
@@ -1919,23 +1955,31 @@ function createHostSettingsUi(doc, win, opts) {
   let bridgeBusy = false;
   let rebuildBusy = false;
   let bridgeDraft = null;
+  let bridgeDraftDirty = false;
+  let bridgePortError = null;
+  let stateSeq = 0;
+  let refreshInFlightCount = 0;
   const savedChildDisplay = new _WeakMap();
-  const suppressedSiblingStyles = new _Map(); // el -> { bg, color }
+  const suppressedSiblingStyles = new _Map(); // el -> { bg, bgPriority, color, colorPriority }
   let clickHostElement = null;
   let listClickHandler = null;
   let navClickTarget = null;
   let navClickHandler = null;
   const activeCopyFlashTimers = new _Set();
+  const copyBtnOriginalText = new _WeakMap();
+  const copyBtnTimers = new _WeakMap();
 
   function setLastState(nextState) {
     lastState = nextState && typeof nextState === 'object' ? toNullProtoDeep(nextState) : null;
   }
 
   function getNavLabel(lang) {
-    const labels = settingsUiCfg.navLabel;
+    const labels = getOwn(settingsUiCfg, 'navLabel');
     if (labels && typeof labels === 'object') {
-      if (lang === 'ko' && typeof labels.ko === 'string' && _StringTrim(labels.ko)) return _StringTrim(labels.ko);
-      if (typeof labels.en === 'string' && _StringTrim(labels.en)) return _StringTrim(labels.en);
+      const koLabel = getOwn(labels, 'ko');
+      const enLabel = getOwn(labels, 'en');
+      if (lang === 'ko' && typeof koLabel === 'string' && _StringTrim(koLabel)) return _StringTrim(koLabel);
+      if (typeof enLabel === 'string' && _StringTrim(enLabel)) return _StringTrim(enLabel);
     }
     return lang === 'ko' ? DEFAULT_SETTINGS_UI_CONFIG.navLabel.ko : DEFAULT_SETTINGS_UI_CONFIG.navLabel.en;
   }
@@ -2266,9 +2310,13 @@ function createHostSettingsUi(doc, win, opts) {
     for (let i = 0; i < nodesToDim.length; i += 1) {
       const node = nodesToDim[i];
       if (!node || !node.style || _MapHas(suppressedSiblingStyles, node)) continue;
+      const readPriority = (prop) =>
+        typeof node.style.getPropertyPriority === 'function' ? node.style.getPropertyPriority(prop) || '' : '';
       _MapSet(suppressedSiblingStyles, node, {
         bg: node.style.backgroundColor || '',
+        bgPriority: readPriority('background-color'),
         color: node.style.color || '',
+        colorPriority: readPriority('color'),
       });
       setImportantStyle(node, 'background-color', 'transparent');
       if (navInactiveColor) {
@@ -2280,15 +2328,21 @@ function createHostSettingsUi(doc, win, opts) {
 
   function restoreNativeActiveSiblings() {
     _MapForEach(suppressedSiblingStyles, (saved, node) => {
-      removeStyleProp(node, 'background-color', saved.bg);
-      removeStyleProp(node, 'color', saved.color);
+      removeStyleProp(node, 'background-color', saved.bg, saved.bgPriority);
+      removeStyleProp(node, 'color', saved.color, saved.colorPriority);
     });
     _MapClear(suppressedSiblingStyles);
   }
 
   function updateNavVisualState(active, activeTheme) {
     if (!navElement) return;
-    safeSetAttribute(navElement, 'aria-selected', active ? 'true' : 'false');
+    if (safeGetAttribute(navElement, 'role') === 'tab') {
+      safeSetAttribute(navElement, 'aria-selected', active ? 'true' : 'false');
+    } else if (active) {
+      safeSetAttribute(navElement, 'aria-current', 'page');
+    } else {
+      safeRemoveAttribute(navElement, 'aria-current');
+    }
     safeSetAttribute(navElement, 'data-active', active ? 'true' : 'false');
     if (active) {
       const bg = (activeTheme && activeTheme.activeBg) || 'rgba(56, 189, 248, 0.14)';
@@ -2314,7 +2368,13 @@ function createHostSettingsUi(doc, win, opts) {
       if (!el) continue;
       const key = el.getAttribute ? safeGetAttribute(el, PLUGIN_NAV_ATTR) : null;
       const active = _Boolean(selectedKey && key === selectedKey);
-      safeSetAttribute(el, 'aria-selected', active ? 'true' : 'false');
+      if (safeGetAttribute(el, 'role') === 'tab') {
+        safeSetAttribute(el, 'aria-selected', active ? 'true' : 'false');
+      } else if (active) {
+        safeSetAttribute(el, 'aria-current', 'page');
+      } else {
+        safeRemoveAttribute(el, 'aria-current');
+      }
       safeSetAttribute(el, 'data-active', active ? 'true' : 'false');
       if (active) {
         const bg = (activeTheme && activeTheme.activeBg) || 'rgba(56, 189, 248, 0.14)';
@@ -2369,15 +2429,19 @@ function createHostSettingsUi(doc, win, opts) {
       if (timers.clearTimeout) timers.clearTimeout(flashTimer);
       flashTimer = null;
     }
-    _SetForEach(activeCopyFlashTimers, (tid) => {
-      if (timers.clearTimeout) timers.clearTimeout(tid);
-    });
-    _SetClear(activeCopyFlashTimers);
     flashTimer = timers.setTimeout
       ? timers.setTimeout(() => {
           flashTimer = null;
           flashMessage = null;
-          if (isOpen) renderPanel();
+          if (!panelRootEl || !statusBannerSlot) {
+            updateStatusBannerInPlace();
+            return;
+          }
+          const scrollSnap = collectScrollSnapshots();
+          const anchorContainer = resolvePanelAnchorContainer(scrollSnap);
+          const visibleAnchor = anchorContainer ? captureVisibleAnchor(panelRootEl, anchorContainer) : null;
+          updateStatusBannerInPlace();
+          restorePanelScroll(panelRootEl, scrollSnap, visibleAnchor, true);
         }, 2600)
       : null;
   }
@@ -2456,6 +2520,7 @@ function createHostSettingsUi(doc, win, opts) {
       try {
         return domPrims.getAttribute(el, name);
       } catch (_err) {
+        reportSafeWarn('host-settings-ui:safeGetAttribute', _err);
         return null;
       }
     }
@@ -2534,18 +2599,31 @@ function createHostSettingsUi(doc, win, opts) {
 
   function flashCopyButton(triggerBtn, ok, t) {
     if (!triggerBtn) return;
-    const prev = triggerBtn.textContent;
+    if (!_WeakMapHas(copyBtnOriginalText, triggerBtn)) {
+      _WeakMapSet(copyBtnOriginalText, triggerBtn, triggerBtn.textContent);
+    }
+    const prev = _WeakMapGet(copyBtnOriginalText, triggerBtn);
+    const existingTid = _WeakMapGet(copyBtnTimers, triggerBtn);
+    if (existingTid !== undefined && existingTid !== null) {
+      _SetDelete(activeCopyFlashTimers, existingTid);
+      if (timers.clearTimeout) timers.clearTimeout(existingTid);
+      _WeakMapDelete(copyBtnTimers, triggerBtn);
+    }
     triggerBtn.textContent = ok ? t.copied : t.copyFailed;
     if (timers.setTimeout) {
       let tid = null;
       tid = timers.setTimeout(() => {
         if (tid !== null) _SetDelete(activeCopyFlashTimers, tid);
+        if (_WeakMapGet(copyBtnTimers, triggerBtn) === tid) {
+          _WeakMapDelete(copyBtnTimers, triggerBtn);
+        }
         if (!disposed && triggerBtn && triggerBtn.isConnected) {
           triggerBtn.textContent = prev;
         }
       }, 1500);
       if (tid !== null && tid !== undefined) {
         _SetAdd(activeCopyFlashTimers, tid);
+        _WeakMapSet(copyBtnTimers, triggerBtn, tid);
       }
     }
   }
@@ -2578,7 +2656,9 @@ function createHostSettingsUi(doc, win, opts) {
     if (pluginStyleEl && themeAndI18n && typeof themeAndI18n.buildTokenCss === 'function') {
       try {
         const tokenCss = themeAndI18n.buildTokenCss(mode);
-        pluginStyleEl.textContent = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
+        const combined = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
+        pluginStyleEl.textContent = combined;
+        if (inlineHeaderStyleEl) inlineHeaderStyleEl.textContent = combined;
       } catch (err) {
         reportSafeWarn('host-settings-ui:syncThemeTokenCss', err);
       }
@@ -2653,6 +2733,7 @@ function createHostSettingsUi(doc, win, opts) {
       return makeResolvedPromise(undefined);
     }
     bridgeBusy = true;
+    stateSeq += 1;
     lastError = null;
     renderPanel();
     const finish = () => {
@@ -2666,17 +2747,19 @@ function createHostSettingsUi(doc, win, opts) {
         if (nextState) {
           setLastState(nextState);
           bridgeDraft = null;
+          bridgeDraftDirty = false;
+          bridgePortError = null;
         }
         if (getOwn(res, 'ok') === true) {
           flashMessage = successMsg;
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.bridgeSaveError, getOwn(res, 'reason'));
+          lastError = formatErrDetail(t.bridgeSaveError, resolveActionErrorReason(getOwn(res, 'reason'), t));
         }
         finish();
       },
       (err) => {
-        lastError = formatErrDetail(t.bridgeSaveError, err?.message);
+        lastError = formatErrDetail(t.bridgeSaveError, resolveActionErrorReason(err?.message, t));
         finish();
       }
     );
@@ -2706,6 +2789,7 @@ function createHostSettingsUi(doc, win, opts) {
       return makeResolvedPromise(undefined);
     }
     rebuildBusy = true;
+    stateSeq += 1;
     lastError = null;
     renderPanel();
     const finish = () => {
@@ -2721,12 +2805,12 @@ function createHostSettingsUi(doc, win, opts) {
           flashMessage = formatErrDetail(t.rebuildSuccess, getOwn(res, 'buildSha8'));
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.rebuildError, getOwn(res, 'reason'));
+          lastError = formatErrDetail(t.rebuildError, resolveActionErrorReason(getOwn(res, 'reason'), t));
         }
         finish();
       },
       (err) => {
-        lastError = formatErrDetail(t.rebuildError, err?.message);
+        lastError = formatErrDetail(t.rebuildError, resolveActionErrorReason(err?.message, t));
         finish();
       }
     );
@@ -2738,6 +2822,7 @@ function createHostSettingsUi(doc, win, opts) {
       return makeResolvedPromise(undefined);
     }
     _SetAdd(pendingToggleIds, addonPluginId);
+    stateSeq += 1;
     lastError = null;
     renderPanel();
     const finish = () => {
@@ -2753,12 +2838,12 @@ function createHostSettingsUi(doc, win, opts) {
           flashMessage = t.remotePrefsSaved;
           clearFlashLater();
         } else {
-          lastError = formatErrDetail(t.saveError, getOwn(res, 'reason'));
+          lastError = formatErrDetail(t.saveError, resolveActionErrorReason(getOwn(res, 'reason'), t));
         }
         finish();
       },
       (err) => {
-        lastError = formatErrDetail(t.saveError, err?.message);
+        lastError = formatErrDetail(t.saveError, resolveActionErrorReason(err?.message, t));
         finish();
       }
     );
@@ -2770,6 +2855,7 @@ function createHostSettingsUi(doc, win, opts) {
       return makeResolvedPromise(undefined);
     }
     _SetAdd(pendingTrustIds, addonPluginId);
+    stateSeq += 1;
     lastError = null;
     renderPanel();
     const finish = () => {
@@ -2805,7 +2891,7 @@ function createHostSettingsUi(doc, win, opts) {
         finish();
       },
       (err) => {
-        lastError = formatErrDetail(t.trustApproveError, err?.message);
+        lastError = formatErrDetail(t.trustApproveError, resolveActionErrorReason(err?.message, t));
         finish();
       }
     );
@@ -2817,6 +2903,7 @@ function createHostSettingsUi(doc, win, opts) {
       return makeResolvedPromise(undefined);
     }
     _SetAdd(pendingTrustIds, addonPluginId);
+    stateSeq += 1;
     lastError = null;
     renderPanel();
     const finish = () => {
@@ -2839,7 +2926,7 @@ function createHostSettingsUi(doc, win, opts) {
         finish();
       },
       (err) => {
-        lastError = formatErrDetail(t.trustRevokeError, err?.message);
+        lastError = formatErrDetail(t.trustRevokeError, resolveActionErrorReason(err?.message, t));
         finish();
       }
     );
@@ -2856,6 +2943,7 @@ function createHostSettingsUi(doc, win, opts) {
       return makeResolvedPromise(undefined);
     }
     githubInstallBusy = true;
+    stateSeq += 1;
     lastError = null;
     renderPanel();
     const finish = () => {
@@ -2885,7 +2973,7 @@ function createHostSettingsUi(doc, win, opts) {
         finish();
       },
       (err) => {
-        lastError = formatErrDetail(t.githubInstallError, err?.message);
+        lastError = formatErrDetail(t.githubInstallError, resolveActionErrorReason(err?.message, t));
         finish();
       }
     );
@@ -2896,6 +2984,7 @@ function createHostSettingsUi(doc, win, opts) {
       return makeResolvedPromise(undefined);
     }
     updateCheckBusy = true;
+    stateSeq += 1;
     lastError = null;
     renderPanel();
     const finish = () => {
@@ -2916,7 +3005,7 @@ function createHostSettingsUi(doc, win, opts) {
         finish();
       },
       (err) => {
-        lastError = formatErrDetail(t.updatesCheckError, err?.message);
+        lastError = formatErrDetail(t.updatesCheckError, resolveActionErrorReason(err?.message, t));
         finish();
       }
     );
@@ -2927,6 +3016,7 @@ function createHostSettingsUi(doc, win, opts) {
       return makeResolvedPromise(undefined);
     }
     hostUpdateBusy = true;
+    stateSeq += 1;
     lastError = null;
     renderPanel();
     const finish = () => {
@@ -2948,7 +3038,7 @@ function createHostSettingsUi(doc, win, opts) {
         finish();
       },
       (err) => {
-        lastError = formatErrDetail(t.hostUpdateError, err?.message);
+        lastError = formatErrDetail(t.hostUpdateError, resolveActionErrorReason(err?.message, t));
         finish();
       }
     );
@@ -2960,6 +3050,7 @@ function createHostSettingsUi(doc, win, opts) {
       return makeResolvedPromise(undefined);
     }
     _SetAdd(pendingPluginUpdateIds, addonPluginId);
+    stateSeq += 1;
     lastError = null;
     renderPanel();
     const finish = () => {
@@ -2987,7 +3078,7 @@ function createHostSettingsUi(doc, win, opts) {
         finish();
       },
       (err) => {
-        lastError = formatErrDetail(t.pluginUpdateError, err?.message);
+        lastError = formatErrDetail(t.pluginUpdateError, resolveActionErrorReason(err?.message, t));
         finish();
       }
     );
@@ -3000,6 +3091,7 @@ function createHostSettingsUi(doc, win, opts) {
       return makeResolvedPromise(undefined);
     }
     trustedSourcesBusy = true;
+    stateSeq += 1;
     lastError = null;
     renderPanel();
     const finish = () => {
@@ -3025,7 +3117,7 @@ function createHostSettingsUi(doc, win, opts) {
         finish();
       },
       (err) => {
-        lastError = formatErrDetail(t.trustedSourcesError, err?.message);
+        lastError = formatErrDetail(t.trustedSourcesError, resolveActionErrorReason(err?.message, t));
         finish();
       }
     );
@@ -3043,6 +3135,7 @@ function createHostSettingsUi(doc, win, opts) {
       return makeResolvedPromise(undefined);
     }
     bindSourceBusy = true;
+    stateSeq += 1;
     lastError = null;
     renderPanel();
     const finish = () => {
@@ -3065,7 +3158,7 @@ function createHostSettingsUi(doc, win, opts) {
         finish();
       },
       (err) => {
-        lastError = formatErrDetail(t.sourceBindError, err?.message);
+        lastError = formatErrDetail(t.sourceBindError, resolveActionErrorReason(err?.message, t));
         finish();
       }
     );
@@ -3241,6 +3334,7 @@ function createHostSettingsUi(doc, win, opts) {
       safeSetAttribute(ownerInput, 'placeholder', t.addOwnerPlaceholder);
       safeSetAttribute(ownerInput, 'aria-label', t.trustedOwnersLabel || t.addOwnerPlaceholder);
       safeSetAttribute(ownerInput, 'data-ah-add-owner-input', '1');
+      safeSetAttribute(ownerInput, 'spellcheck', 'false');
       onTrusted(ownerInput, 'input', () => {
         trustedOwnerInput = ownerInput.value;
       });
@@ -3295,6 +3389,7 @@ function createHostSettingsUi(doc, win, opts) {
       safeSetAttribute(repoInput, 'placeholder', t.addRepoPlaceholder);
       safeSetAttribute(repoInput, 'aria-label', t.trustedReposLabel || t.addRepoPlaceholder);
       safeSetAttribute(repoInput, 'data-ah-add-repo-input', '1');
+      safeSetAttribute(repoInput, 'spellcheck', 'false');
       onTrusted(repoInput, 'input', () => {
         trustedRepoInput = repoInput.value;
       });
@@ -3308,6 +3403,7 @@ function createHostSettingsUi(doc, win, opts) {
       safeSetAttribute(pemInput, 'placeholder', t.addRepoPemPlaceholder);
       safeSetAttribute(pemInput, 'aria-label', t.addRepoPemPlaceholder);
       safeSetAttribute(pemInput, 'data-ah-add-repo-pem', '1');
+      safeSetAttribute(pemInput, 'spellcheck', 'false');
       onTrusted(pemInput, 'input', () => {
         trustedRepoPemInput = pemInput.value;
       });
@@ -3349,6 +3445,7 @@ function createHostSettingsUi(doc, win, opts) {
     safeSetAttribute(input, 'placeholder', t.bindSourcePlaceholder);
     safeSetAttribute(input, 'aria-label', t.bindSourcePlaceholder);
     safeSetAttribute(input, 'data-ah-bind-input', addonPluginId);
+    safeSetAttribute(input, 'spellcheck', 'false');
     onTrusted(input, 'input', () => {
       bindSourceInput = input.value;
     });
@@ -3523,6 +3620,7 @@ function createHostSettingsUi(doc, win, opts) {
       const val = getter ? getter(el) : el[axis];
       return _NumberIsFinite(val) && val > 0 ? val : 0;
     } catch (_err) {
+      reportSafeWarn('host-settings-ui:readScrollOffset', _err);
       return 0;
     }
   }
@@ -3553,6 +3651,7 @@ function createHostSettingsUi(doc, win, opts) {
       }
       return rect && _NumberIsFinite(rect.top) ? rect : null;
     } catch (_err) {
+      reportSafeWarn('host-settings-ui:readElementRect', _err);
       return null;
     }
   }
@@ -4036,18 +4135,38 @@ function createHostSettingsUi(doc, win, opts) {
 
   function buildRemoteBridgeFormGrid(t) {
     const formGrid = createEl('div', 'ah-bridge-grid');
-    const portField = createEl('label', 'ah-field');
-    safeAppendChild(portField, createEl('span', 'ah-field-label', t.bridgePortLabel));
+    const portField = createEl('div', 'ah-field');
+    const portLabel = createEl('label', 'ah-field-label', t.bridgePortLabel);
+    safeSetAttribute(portLabel, 'for', 'ah-bridge-port-input');
+    safeAppendChild(portField, portLabel);
     const portInput = createEl('input', 'ah-input');
+    safeSetAttribute(portInput, 'id', 'ah-bridge-port-input');
     safeSetAttribute(portInput, 'type', 'number');
     safeSetAttribute(portInput, 'min', '1024');
     safeSetAttribute(portInput, 'max', '65535');
     safeSetAttribute(portInput, 'data-ah-bridge-port', '1');
     portInput.value = bridgeDraft.port;
+    if (bridgePortError) {
+      safeSetAttribute(portInput, 'aria-invalid', 'true');
+      safeSetAttribute(portInput, 'aria-describedby', 'ah-bridge-port-error');
+    }
     onTrusted(portInput, 'input', () => {
       bridgeDraft.port = _StringTrim(_String(portInput.value || ''));
+      bridgeDraftDirty = true;
+      const parsed = _Number(bridgeDraft.port);
+      if (_NumberIsInteger(parsed) && parsed >= 1024 && parsed <= 65535) {
+        bridgePortError = null;
+        safeRemoveAttribute(portInput, 'aria-invalid');
+        safeRemoveAttribute(portInput, 'aria-describedby');
+      }
     });
     safeAppendChild(portField, portInput);
+    if (bridgePortError) {
+      const portErrEl = createEl('span', 'ah-field-error', bridgePortError);
+      safeSetAttribute(portErrEl, 'id', 'ah-bridge-port-error');
+      safeSetAttribute(portErrEl, 'role', 'alert');
+      safeAppendChild(portField, portErrEl);
+    }
     safeAppendChild(formGrid, portField);
 
     const bindField = createEl('label', 'ah-field');
@@ -4063,6 +4182,7 @@ function createHostSettingsUi(doc, win, opts) {
     bindSelect.value = bridgeDraft.bindHost === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
     onTrusted(bindSelect, 'change', () => {
       bridgeDraft.bindHost = bindSelect.value === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
+      bridgeDraftDirty = true;
     });
     safeAppendChild(bindField, bindSelect);
     safeAppendChild(formGrid, bindField);
@@ -4073,23 +4193,31 @@ function createHostSettingsUi(doc, win, opts) {
     safeSetAttribute(pubInput, 'type', 'url');
     safeSetAttribute(pubInput, 'placeholder', t.bridgePublicUrlPlaceholder);
     safeSetAttribute(pubInput, 'data-ah-bridge-public-url', '1');
+    safeSetAttribute(pubInput, 'spellcheck', 'false');
     pubInput.value = bridgeDraft.publicUrl;
     onTrusted(pubInput, 'input', () => {
       bridgeDraft.publicUrl = _StringTrim(_String(pubInput.value || ''));
+      bridgeDraftDirty = true;
     });
     safeAppendChild(pubField, pubInput);
     safeAppendChild(formGrid, pubField);
     return formGrid;
   }
 
-  function buildBridgeConfigPayload(enabled) {
-    const nextPort = _Number(bridgeDraft.port);
+  function buildBridgeConfigPayload(enabled, t) {
+    const rawPortStr = _StringTrim(_String((bridgeDraft && bridgeDraft.port) || ''));
+    const nextPort = rawPortStr ? _Number(rawPortStr) : _Number.NaN;
+    if (!_NumberIsInteger(nextPort) || nextPort < 1024 || nextPort > 65535) {
+      bridgePortError = (t && t.bridgePortInvalid) || 'Port must be an integer between 1024 and 65535.';
+      lastError = bridgePortError;
+      renderPanel();
+      return null;
+    }
+    bridgePortError = null;
     const out = _ObjectCreate(null);
     defineSafeDataProp(out, 'enabled', _Boolean(enabled));
     defineSafeDataProp(out, 'bindHost', bridgeDraft.bindHost);
-    if (_NumberIsInteger(nextPort)) {
-      defineSafeDataProp(out, 'port', nextPort);
-    }
+    defineSafeDataProp(out, 'port', nextPort);
     defineSafeDataProp(out, 'publicUrl', bridgeDraft.publicUrl);
     return out;
   }
@@ -4102,7 +4230,8 @@ function createHostSettingsUi(doc, win, opts) {
     safeSetAttribute(saveBridgeBtn, 'data-ah-bridge-save', '1');
     saveBridgeBtn.disabled = bridgeBusy || typeof hostBridge.configureRemoteBridge !== 'function';
     onTrusted(saveBridgeBtn, 'click', () => {
-      void handleConfigureBridge(buildBridgeConfigPayload(rbEnabled), t);
+      const payload = buildBridgeConfigPayload(rbEnabled, t);
+      if (payload) void handleConfigureBridge(payload, t);
     });
     safeAppendChild(bridgeActions, saveBridgeBtn);
 
@@ -4176,7 +4305,8 @@ function createHostSettingsUi(doc, win, opts) {
     bridgeSwitch.disabled = bridgeBusy || typeof hostBridge.configureRemoteBridge !== 'function';
     safeAppendChild(bridgeSwitch, createEl('span', 'ah-switch-thumb'));
     onTrusted(bridgeSwitch, 'click', () => {
-      void handleConfigureBridge(buildBridgeConfigPayload(!rbEnabled), t);
+      const payload = buildBridgeConfigPayload(!rbEnabled, t);
+      if (payload) void handleConfigureBridge(payload, t);
     });
     safeAppendChild(bridgeHeadRight, bridgeSwitch);
     safeAppendChild(bridgeHead, bridgeHeadRight);
@@ -4296,7 +4426,7 @@ function createHostSettingsUi(doc, win, opts) {
     safeAppendChild(syncCard, syncHead);
     safeAppendChild(syncCard, createEl('p', 'ah-sync-desc', syncCopy.desc));
 
-    const hasRebuildBridge = typeof hostBridge.rebuildRemoteBundle === 'function';
+    const hasRebuildBridge = typeof hostBridge?.rebuildRemoteBundle === 'function';
     const canRebuildInApp = hasRebuildBridge && getOwn(bundle, 'canRebuildInApp') !== false;
     const rebuildUnavailableHint =
       getOwn(bundle, 'cliMetaError') === 'ERR_HOST_CLI_ENTRY_MISSING'
@@ -4350,18 +4480,29 @@ function createHostSettingsUi(doc, win, opts) {
     }
   }
 
-  function appendPanelStatusBanner(root) {
+  function updateStatusBannerInPlace() {
+    if (!statusBannerSlot) return;
+    while (statusBannerSlot.firstChild) {
+      safeRemoveChild(statusBannerSlot, statusBannerSlot.firstChild);
+    }
     if (lastError) {
       const errBanner = createEl('div', 'ah-banner ah-banner--error', lastError);
       safeSetAttribute(errBanner, 'role', 'alert');
-      safeAppendChild(root, errBanner);
+      safeAppendChild(statusBannerSlot, errBanner);
       return;
     }
     if (flashMessage) {
       const okBanner = createEl('div', 'ah-banner ah-banner--ok', flashMessage);
       safeSetAttribute(okBanner, 'role', 'status');
-      safeAppendChild(root, okBanner);
+      safeAppendChild(statusBannerSlot, okBanner);
     }
+  }
+
+  function appendPanelStatusBanner(root) {
+    const slot = createEl('div', 'ah-banner-slot');
+    statusBannerSlot = slot;
+    updateStatusBannerInPlace();
+    safeAppendChild(root, slot);
   }
 
   function resolveBundleBadgeLabel(bundle, t) {
@@ -4442,27 +4583,35 @@ function createHostSettingsUi(doc, win, opts) {
     }
     const lang = getLanguage();
     const t = COPY[lang] || COPY.en;
+    stateSeq += 1;
+    const mySeq = stateSeq;
+    refreshInFlightCount += 1;
     isLoading = true;
     lastError = null;
     if (isOpen) renderPanel();
     const finish = () => {
-      isLoading = false;
+      refreshInFlightCount = _MathMax(0, refreshInFlightCount - 1);
+      isLoading = refreshInFlightCount > 0;
       if (!disposed && isOpen) renderPanel();
     };
     return invokePromiseSafe(
       () => hostBridge.getHostAdminState(),
       (res) => {
-        if (getOwn(res, 'ok') === true) {
-          setLastState(res);
-          bridgeDraft = null;
-        } else {
-          lastError = formatErrDetail(t.loadError, getOwn(res, 'reason'));
+        if (mySeq === stateSeq) {
+          if (getOwn(res, 'ok') === true) {
+            setLastState(res);
+            if (!bridgeDraftDirty) bridgeDraft = null;
+          } else {
+            lastError = formatErrDetail(t.loadError, resolveActionErrorReason(getOwn(res, 'reason'), t));
+          }
         }
         finish();
         return res;
       },
       (err) => {
-        lastError = formatErrDetail(t.loadError, err?.message);
+        if (mySeq === stateSeq) {
+          lastError = formatErrDetail(t.loadError, resolveActionErrorReason(err?.message, t));
+        }
         finish();
         return { ok: false, reason: err?.message || _String(err) };
       }
@@ -4480,6 +4629,7 @@ function createHostSettingsUi(doc, win, opts) {
       while (pluginShadowRoot.firstChild) safeRemoveChild(pluginShadowRoot, pluginShadowRoot.firstChild);
     }
     pluginStyleEl = null;
+    inlineHeaderStyleEl = null;
     if (pluginPaneHostElement && pluginPaneHostElement.style) {
       pluginPaneHostElement.style.display = 'none';
     }
@@ -4543,8 +4693,9 @@ function createHostSettingsUi(doc, win, opts) {
     }
 
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
+    const combinedInlineCss = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
     const styleEl = safeCreateElement('style');
-    styleEl.textContent = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
+    styleEl.textContent = combinedInlineCss;
     pluginStyleEl = styleEl;
     safeAppendChild(pluginShadowRoot, styleEl);
 
@@ -4557,9 +4708,15 @@ function createHostSettingsUi(doc, win, opts) {
       safeAppendChild(header, titleEl);
     }
     const headerActions = createEl('div', 'ag-inline-header-actions');
-    const badge = createEl('span', 'ag-ui-attribution', `Addon: ${_String(ownerDisplayName)}`);
+    const badgeText = `Addon: ${_String(ownerDisplayName)}`;
+    const badge = createEl('span', 'ag-ui-attribution', badgeText);
     safeSetAttribute(badge, 'data-addon-host-attribution', '1');
     safeAppendChild(headerActions, badge);
+    const attributionBadgeFacade = _ObjectFreeze({
+      get textContent() { return badgeText; },
+      get tagName() { return 'SPAN'; },
+      get role() { return 'note'; },
+    });
 
     let localeSwitch = null;
     if (showLocaleSwitch !== false && themeAndI18n && typeof themeAndI18n.setLocale === 'function') {
@@ -4567,7 +4724,29 @@ function createHostSettingsUi(doc, win, opts) {
       safeAppendChild(headerActions, localeSwitch.element);
     }
     safeAppendChild(header, headerActions);
-    safeAppendChild(pageWrap, header);
+    inlineHeaderStyleEl = null;
+    if (isCanvas && (domPrims.hasNativeDom || typeof safeCreateElement === 'function')) {
+      const headerHost = safeCreateElement('div');
+      safeSetAttribute(headerHost, 'data-addon-host-attribution-host', '1');
+      if (domPrims.hasNativeDom || typeof headerHost.attachShadow === 'function') {
+        try {
+          const headerShadow = safeAttachShadow(headerHost, SHADOW_MODES.CLOSED);
+          const hStyle = safeCreateElement('style');
+          hStyle.textContent = combinedInlineCss;
+          inlineHeaderStyleEl = hStyle;
+          safeAppendChild(headerShadow, hStyle);
+          safeAppendChild(headerShadow, header);
+          safeAppendChild(pageWrap, headerHost);
+        } catch (shErr) {
+          reportSafeWarn('host-settings-ui:inlineHeaderShadow', shErr);
+          safeAppendChild(pageWrap, header);
+        }
+      } else {
+        safeAppendChild(pageWrap, header);
+      }
+    } else {
+      safeAppendChild(pageWrap, header);
+    }
 
     const bodyEl = createEl('div', 'ag-inline-body');
     safeAppendChild(pageWrap, bodyEl);
@@ -4593,6 +4772,7 @@ function createHostSettingsUi(doc, win, opts) {
           }
         });
       } catch (_e) {
+        reportSafeWarn('host-settings-ui:inlinePage:subscribeTitleLocale', _e);
         unsubTitleLocale = null;
       }
     }
@@ -4638,7 +4818,7 @@ function createHostSettingsUi(doc, win, opts) {
       surfaceMode: INLINE_SURFACE_MODES.INLINE_SETTINGS,
       element: pluginPaneHostElement,
       bodyEl,
-      attributionBadge: badge,
+      attributionBadge: attributionBadgeFacade,
       getPlacement: () => null,
       reposition: () => null,
       update(nextTree, nextState) {
@@ -4676,19 +4856,29 @@ function createHostSettingsUi(doc, win, opts) {
       const specState = getOwn(spec, 'state');
       const specOnChange = getOwn(spec, 'onChange');
       const specOnAction = getOwn(spec, 'onAction');
-      const tree = typeof specGetSchema === 'function' ? _ReflectApply(specGetSchema, spec, []) : specSchema;
-      const state = typeof specGetState === 'function' ? _ReflectApply(specGetState, spec, []) : specState || {};
-      schemaController = createSchemaUiController(doc, bodyEl, {
-        tree,
-        state,
-        onChange: typeof specOnChange === 'function' ? specOnChange : null,
-        onAction: typeof specOnAction === 'function' ? specOnAction : null,
-        themeAndI18n,
-      });
+      try {
+        const tree = typeof specGetSchema === 'function' ? _ReflectApply(specGetSchema, spec, []) : specSchema;
+        const state = typeof specGetState === 'function' ? _ReflectApply(specGetState, spec, []) : specState || {};
+        schemaController = createSchemaUiController(doc, bodyEl, {
+          tree,
+          state,
+          onChange: typeof specOnChange === 'function' ? specOnChange : null,
+          onAction: typeof specOnAction === 'function' ? specOnAction : null,
+          themeAndI18n,
+        });
+      } catch (mountErr) {
+        closePluginPane({ restoreNative: true });
+        throw mountErr;
+      }
     } else {
       const specRender = getOwn(spec, 'render');
       if (typeof specRender === 'function') {
-        _ReflectApply(specRender, spec, [bodyEl, handle]);
+        try {
+          _ReflectApply(specRender, spec, [bodyEl, handle]);
+        } catch (renderErr) {
+          closePluginPane({ restoreNative: true });
+          throw renderErr;
+        }
       }
     }
 
@@ -4777,7 +4967,36 @@ function createHostSettingsUi(doc, win, opts) {
     safeAddEventListener(el, 'click', navClickHandler);
   }
 
-  function buildNavItem(referenceItem, lang) {
+  function stripClonedIds(rootEl) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+    const withIds = rootEl.querySelectorAll('[id]');
+    for (let i = 0; i < withIds.length; i += 1) {
+      safeRemoveAttribute(withIds[i], 'id');
+    }
+  }
+
+  function isNativeFocusableButtonOrLink(el) {
+    const tag = el && el.tagName ? _StringToUpperCase(_String(el.tagName)) : '';
+    return tag === 'BUTTON' || tag === 'A';
+  }
+
+  function ensureKeyboardActivatable(el, onActivate) {
+    if (!el || isNativeFocusableButtonOrLink(el)) return;
+    const existingTabIndex = safeGetAttribute(el, 'tabindex');
+    if (existingTabIndex === null || existingTabIndex === undefined) {
+      safeSetAttribute(el, 'tabindex', '0');
+    }
+    onTrusted(el, 'keydown', (ev) => {
+      if (!ev || ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        if (typeof ev.preventDefault === 'function') ev.preventDefault();
+        if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        onActivate();
+      }
+    });
+  }
+
+  function buildNavItem(referenceItem, lang, listParent) {
     let btn;
     if (referenceItem && typeof referenceItem.cloneNode === 'function') {
       btn = referenceItem.cloneNode(true);
@@ -4785,6 +5004,7 @@ function createHostSettingsUi(doc, win, opts) {
       safeRemoveAttribute(btn, 'aria-current');
       safeRemoveAttribute(btn, 'data-state');
       safeRemoveAttribute(btn, 'data-active');
+      stripClonedIds(btn);
       if (btn.tagName && _StringToUpperCase(_String(btn.tagName)) === 'BUTTON') {
         safeSetAttribute(btn, 'type', 'button');
       }
@@ -4803,14 +5023,17 @@ function createHostSettingsUi(doc, win, opts) {
     }
 
     safeSetAttribute(btn, NAV_ATTR, 'true');
-    safeSetAttribute(btn, 'role', 'tab');
-    safeSetAttribute(btn, 'aria-selected', 'false');
+    if (listParent && safeGetAttribute(listParent, 'role') === 'tablist') {
+      safeSetAttribute(btn, 'role', 'tab');
+      safeSetAttribute(btn, 'aria-selected', 'false');
+    }
     applyShieldAttributes(btn, extraNoTranslateAttributes, safeSetAttribute);
     if (btn.style && !btn.style.cursor) {
       btn.style.cursor = 'pointer';
     }
 
     attachNavClickListener(btn);
+    ensureKeyboardActivatable(btn, () => openPanel());
 
     return btn;
   }
@@ -4854,7 +5077,10 @@ function createHostSettingsUi(doc, win, opts) {
     pluginNavElements = [];
   }
 
-  function buildPluginNavItem(referenceItem, page) {
+  function buildPluginNavItem(referenceItem, page, listParent) {
+    const pageTitle = getOwn(page, 'title');
+    const pagePluginId = getOwn(page, 'pluginId');
+    const pageId = getOwn(page, 'id');
     let btn;
     if (referenceItem && typeof referenceItem.cloneNode === 'function') {
       btn = referenceItem.cloneNode(true);
@@ -4862,6 +5088,7 @@ function createHostSettingsUi(doc, win, opts) {
       safeRemoveAttribute(btn, 'aria-current');
       safeRemoveAttribute(btn, 'data-state');
       safeRemoveAttribute(btn, 'data-active');
+      stripClonedIds(btn);
       if (btn.tagName && _StringToUpperCase(_String(btn.tagName)) === 'BUTTON') {
         safeSetAttribute(btn, 'type', 'button');
       }
@@ -4872,30 +5099,36 @@ function createHostSettingsUi(doc, win, opts) {
           safeSetAttribute(innerBtns[i], 'type', 'button');
         }
       }
-      replaceLeafText(btn, page.title, doc, safeCreateElement, safeAppendChild);
+      replaceLeafText(btn, pageTitle, doc, safeCreateElement, safeAppendChild);
     } else {
       btn = safeCreateElement('button');
       safeSetAttribute(btn, 'type', 'button');
-      btn.textContent = page.title;
+      btn.textContent = pageTitle;
     }
 
-    const pageKey = `${page.pluginId}:${page.id}`;
+    const pageKey = `${pagePluginId}:${pageId}`;
     safeSetAttribute(btn, PLUGIN_NAV_ATTR, pageKey);
-    safeSetAttribute(btn, 'data-addon-host-owner', page.pluginId);
-    safeSetAttribute(btn, 'role', 'tab');
-    safeSetAttribute(btn, 'aria-selected', 'false');
+    safeSetAttribute(btn, 'data-addon-host-owner', pagePluginId);
+    if (listParent && safeGetAttribute(listParent, 'role') === 'tablist') {
+      safeSetAttribute(btn, 'role', 'tab');
+      safeSetAttribute(btn, 'aria-selected', 'false');
+    }
     applyShieldAttributes(btn, extraNoTranslateAttributes, safeSetAttribute);
     if (btn.style && !btn.style.cursor) {
       btn.style.cursor = 'pointer';
     }
 
+    const openThisPage = () => {
+      if (settingsPageCoordinator && typeof settingsPageCoordinator.openSettingsPage === 'function') {
+        settingsPageCoordinator.openSettingsPage(pagePluginId, pageId);
+      }
+    };
     onTrusted(btn, 'click', (ev) => {
       if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
       if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
-      if (settingsPageCoordinator && typeof settingsPageCoordinator.openSettingsPage === 'function') {
-        settingsPageCoordinator.openSettingsPage(page.pluginId, page.id);
-      }
+      openThisPage();
     });
+    ensureKeyboardActivatable(btn, openThisPage);
 
     return btn;
   }
@@ -4914,8 +5147,8 @@ function createHostSettingsUi(doc, win, opts) {
     let anchor = navElement;
     for (let i = 0; i < pages.length; i += 1) {
       const page = pages[i];
-      if (!page || !page.pluginId || !page.id) continue;
-      const btn = buildPluginNavItem(mountedReferenceItem, page);
+      if (!page || !getOwn(page, 'pluginId') || !getOwn(page, 'id')) continue;
+      const btn = buildPluginNavItem(mountedReferenceItem, page, mountedListParent);
       const nextSib = anchor.nextSibling || null;
       if (nextSib && (domPrims.hasNativeDom || typeof mountedListParent.insertBefore === 'function')) {
         safeInsertBefore(mountedListParent, btn, nextSib);
@@ -5021,9 +5254,10 @@ function createHostSettingsUi(doc, win, opts) {
         navInactiveColor = _String(win.getComputedStyle(referenceItem).color || '');
       }
     } catch (_e) {
+      reportSafeWarn('host-settings-ui:readNavInactiveColor', _e);
       navInactiveColor = '';
     }
-    const btn = buildNavItem(referenceItem, lang);
+    const btn = buildNavItem(referenceItem, lang, listParent);
     const insertRef = findInsertReferenceAfterSettingsGroup(listParent, lastMatchedItem);
     if (insertRef && (domPrims.hasNativeDom || typeof listParent.insertBefore === 'function')) {
       safeInsertBefore(listParent, btn, insertRef);
@@ -5127,6 +5361,7 @@ function createHostSettingsUi(doc, win, opts) {
           });
         }
       } catch (_e) {
+        reportSafeWarn('host-settings-ui:subscribeTheme', _e);
         unsubTheme = null;
       }
     }
@@ -5266,9 +5501,11 @@ function createHostSettingsUi(doc, win, opts) {
     shadowRoot = null;
     panelStyleEl = null;
     panelRootEl = null;
+    statusBannerSlot = null;
     pluginPaneHostElement = null;
     pluginShadowRoot = null;
     pluginStyleEl = null;
+    inlineHeaderStyleEl = null;
     pendingScrollToRemoteBridge = false;
     mountedListParent = null;
     mountedOuterSidebar = null;
@@ -5284,7 +5521,16 @@ function createHostSettingsUi(doc, win, opts) {
       if (!bridgeEl) return false;
       pendingScrollToRemoteBridge = false;
       if (typeof bridgeEl.scrollIntoView === 'function') {
-        bridgeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        let reduceMotion = false;
+        if (win && typeof win.matchMedia === 'function') {
+          try {
+            const mq = win.matchMedia('(prefers-reduced-motion: reduce)');
+            reduceMotion = _Boolean(mq && mq.matches);
+          } catch (mqErr) {
+            reportSafeWarn('host-settings-ui:matchMediaReducedMotion', mqErr);
+          }
+        }
+        bridgeEl.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
       }
       const existingTabIndex =
         typeof bridgeEl.getAttribute === 'function' ? bridgeEl.getAttribute('tabindex') : null;
@@ -5296,6 +5542,7 @@ function createHostSettingsUi(doc, win, opts) {
       }
       return true;
     } catch (_e) {
+      reportSafeWarn('host-settings-ui:focusRemoteBridge', _e);
       return false;
     }
   }

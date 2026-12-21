@@ -15,7 +15,39 @@ const {
   sanitizeBusPayload,
 } = require('../../core/service-bus-policy');
 const { TRUST_LEVELS } = require('../../core/domain-enums');
-const { _bootSetTimeout, _bootClearTimeout, freezeNullDict, reportSafeWarn } = require('./primordials');
+const {
+  _Error,
+  _String,
+  _Number,
+  _NumberIsFinite,
+  _ObjectCreate,
+  _ObjectFreeze,
+  _ObjectGetOwnPropertyDescriptor,
+  _ObjectKeys,
+  _ObjectHasOwn,
+  _ArrayIsArray,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapHas,
+  _MapDelete,
+  _MapForEach,
+  _Set,
+  _SetHas,
+  _SetAdd,
+  _SetDelete,
+  _SetForEach,
+  _SetSize,
+  _StringStartsWith,
+  _ReflectApply,
+  _bootSetTimeout,
+  _bootClearTimeout,
+  pushSafeOwn: pushSafe,
+  getOwn,
+  ONCE_LISTENER_OPTIONS,
+  freezeNullDict,
+  reportSafeWarn,
+} = require('./primordials');
 
 const SERVICE_BUS_ACTIONS = freezeNullDict({
   PROVIDE: 'provide',
@@ -27,94 +59,9 @@ const {
   isNativePromise,
   pinSafePromiseConstructor,
   shadowThenableOnResolvedValue,
+  shadowThenableDeep,
   hardenReturnedPromise,
 } = require('./promise-safe');
-
-// Capture JS primordials at module load so shared-world prototype tampering cannot hijack host services, ACLs, or bus payloads.
-const _Error = Error;
-const _String = String;
-const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _ObjectCreate = Object.create;
-const _ObjectDefineProperty = Object.defineProperty;
-const _ObjectFreeze = Object.freeze;
-const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-const _ObjectKeys = Object.keys;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ArrayIsArray = Array.isArray;
-const _Map = Map;
-const _MapGet = Function.prototype.call.bind(Map.prototype.get);
-const _MapSet = Function.prototype.call.bind(Map.prototype.set);
-const _MapHas = Function.prototype.call.bind(Map.prototype.has);
-const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
-const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
-const _Set = Set;
-const _SetHas = Function.prototype.call.bind(Set.prototype.has);
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
-const _SetSize = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
-const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
-const _ReflectApply = Reflect.apply;
-
-const ONCE_LISTENER_OPTIONS = _ObjectCreate(null);
-defineSafeDataProp(ONCE_LISTENER_OPTIONS, 'once', true);
-_ObjectFreeze(ONCE_LISTENER_OPTIONS);
-
-function shadowThenableDeep(val) {
-  // Recursively shadow non-enumerable own `then: undefined` across the entire freshly
-  // sanitized payload tree (objects, Arrays, Dates) so nested `.then(r => r.nested)`, awaited sync
-  // `serviceBus.call`, and awaited service args cannot trigger a poisoned `Object.prototype.then`.
-  if (val === null || typeof val !== 'object') {
-    return val;
-  }
-  if (_ArrayIsArray(val)) {
-    for (let i = 0; i < val.length; i += 1) {
-      if (_ObjectHasOwn(val, i)) {
-        const nextItem = shadowThenableDeep(val[i]);
-        if (nextItem !== val[i]) {
-          const desc = _ObjectGetOwnPropertyDescriptor(val, i);
-          if (desc && !_ObjectHasOwn(desc, 'get') && !_ObjectHasOwn(desc, 'set') && desc.configurable) {
-            defineSafeDataProp(val, i, nextItem);
-          }
-        }
-      }
-    }
-    return shadowThenableOnResolvedValue(val);
-  }
-  const keys = _ObjectKeys(val);
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i];
-    if (_ObjectHasOwn(val, k)) {
-      const nextVal = shadowThenableDeep(val[k]);
-      if (nextVal !== val[k]) {
-        const desc = _ObjectGetOwnPropertyDescriptor(val, k);
-        if (desc && !_ObjectHasOwn(desc, 'get') && !_ObjectHasOwn(desc, 'set') && desc.configurable) {
-          defineSafeDataProp(val, k, nextVal);
-        }
-      }
-    }
-  }
-  return shadowThenableOnResolvedValue(val);
-}
-
-function defineSafeDataProp(target, key, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.enumerable = true;
-  desc.configurable = true;
-  desc.writable = true;
-  _ObjectDefineProperty(target, key, desc);
-}
-
-function pushSafe(arr, value) {
-  defineSafeDataProp(arr, arr.length, value);
-}
-
-function getOwn(obj, key) {
-  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
-  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
-}
 
 function copyArrayPlain(src) {
   const out = [];
@@ -290,7 +237,8 @@ function createServiceBus(options) {
         const keys = _ObjectKeys(rec.impl);
         const methods = [];
         for (let i = 0; i < keys.length; i += 1) {
-          if (typeof rec.impl[keys[i]] === 'function') {
+          const desc = _ObjectGetOwnPropertyDescriptor(rec.impl, keys[i]);
+          if (desc && !_ObjectHasOwn(desc, 'get') && !_ObjectHasOwn(desc, 'set') && typeof desc.value === 'function') {
             pushSafe(methods, keys[i]);
           }
         }
@@ -430,7 +378,13 @@ function createServiceBus(options) {
         if (ev && ev.available) finish(true);
       });
       if (rawSignal && typeof rawSignal.addEventListener === 'function') {
-        rawSignal.addEventListener('abort', onAbort, ONCE_LISTENER_OPTIONS);
+        try {
+          rawSignal.addEventListener('abort', onAbort, ONCE_LISTENER_OPTIONS);
+        } catch (addErr) {
+          reportBusError(`whenReady:addAbort:${serviceName}`, addErr);
+          finish(false);
+          return;
+        }
         if (rawSignal.aborted) {
           finish(false);
           return;

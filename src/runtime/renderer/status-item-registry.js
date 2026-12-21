@@ -17,7 +17,33 @@
  */
 
 const { HOST_SURFACES, THEME_MODES, SHADOW_MODES, PLACEMENT_SIDES } = require('../../core/domain-enums');
-const { _Set, _SetAdd, _SetForEach, _StringStartsWith, _StringToLowerCase, reportSafeWarn } = require('./primordials');
+const {
+  _Error,
+  _String,
+  _Number,
+  _NumberIsFinite,
+  _StringTrim,
+  _ObjectCreate,
+  _ObjectFreeze,
+  _ArrayIsArray,
+  _ReflectApply,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapHas,
+  _MapDelete,
+  _MapClear,
+  _MapForEach,
+  _Set,
+  _SetAdd,
+  _SetForEach,
+  _StringStartsWith,
+  _StringToLowerCase,
+  defineSafeDataProp,
+  pushSafeOwn: pushSafe,
+  getOwn,
+  reportSafeWarn,
+} = require('./primordials');
 
 const FALLBACK_BAR_CSS = `
 .ag-fallback-bar {
@@ -67,44 +93,6 @@ const FALLBACK_BAR_CSS = `
 }
 `;
 
-// Capture JS primordials at module load so shared-world prototype tampering cannot hijack statusbar items or delegation.
-const _Error = Error;
-const _String = String;
-const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _ObjectCreate = Object.create;
-const _ObjectDefineProperty = Object.defineProperty;
-const _ObjectFreeze = Object.freeze;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ArrayIsArray = Array.isArray;
-const _ReflectApply = Reflect.apply;
-const _Map = Map;
-const _MapGet = Function.prototype.call.bind(Map.prototype.get);
-const _MapSet = Function.prototype.call.bind(Map.prototype.set);
-const _MapHas = Function.prototype.call.bind(Map.prototype.has);
-const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
-const _MapClear = Function.prototype.call.bind(Map.prototype.clear);
-const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
-
-function defineSafeDataProp(target, key, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.enumerable = true;
-  desc.configurable = true;
-  desc.writable = true;
-  _ObjectDefineProperty(target, key, desc);
-}
-
-function pushSafe(arr, value) {
-  defineSafeDataProp(arr, arr.length, value);
-}
-
-function getOwn(obj, key) {
-  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
-  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
-}
-
 /**
  * Creates and returns a configured status item registry instance.
  *
@@ -113,11 +101,15 @@ function getOwn(obj, key) {
  * @param {{ serviceBus?: unknown | null, themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], surface?: unknown, onError?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createStatusItemRegistry(
-  doc,
-  _win,
-  { serviceBus = null, themeAndI18n = null, extraNoTranslateAttributes = [], surface = HOST_SURFACES.DESKTOP, onError = null } = {}
-) {
+function createStatusItemRegistry(doc, _win, options) {
+  const serviceBus = getOwn(options, 'serviceBus') || null;
+  const themeAndI18n = getOwn(options, 'themeAndI18n') || null;
+  const rawExtraAttrs = getOwn(options, 'extraNoTranslateAttributes');
+  const extraNoTranslateAttributes = _ArrayIsArray(rawExtraAttrs) ? rawExtraAttrs : [];
+  const rawSurface = getOwn(options, 'surface');
+  const surface = rawSurface !== undefined ? rawSurface : HOST_SURFACES.DESKTOP;
+  const rawOnError = getOwn(options, 'onError');
+  const onError = typeof rawOnError === 'function' ? rawOnError : null;
   const allowFallbackBar = surface === HOST_SURFACES.REMOTE_WEB;
   const itemsByKey = new _Map(); // `${pluginId}:${itemId}` -> itemRecord
   const delegatedByKey = new _Map(); // `${pluginId}:${itemId}` -> { unregister }
@@ -236,7 +228,9 @@ function createStatusItemRegistry(
       fallbackHostEl.setAttribute(extraNoTranslateAttributes[i], 'true');
     }
     if (typeof fallbackHostEl.attachShadow === 'function') {
-      const sr = fallbackHostEl.attachShadow({ mode: SHADOW_MODES.OPEN });
+      const srInit = _ObjectCreate(null);
+      defineSafeDataProp(srInit, 'mode', SHADOW_MODES.OPEN);
+      const sr = fallbackHostEl.attachShadow(srInit);
       const styleEl = doc.createElement('style');
       fallbackStyleEl = styleEl;
       lastFallbackThemeMode = null;
@@ -443,18 +437,30 @@ function createStatusItemRegistry(
     record.priority = rawPriority !== undefined && _NumberIsFinite(parsedPriority) ? parsedPriority : 100;
     record.onClick = typeof rawOnClick === 'function' ? rawOnClick : null;
     record.unsubLocale = null;
+    const prevRecord = _MapGet(itemsByKey, key);
+    if (prevRecord) {
+      if (typeof prevRecord.unsubLocale === 'function') {
+        try {
+          prevRecord.unsubLocale();
+        } catch (err) {
+          reportStatusError(`status_item_replace_unsub_locale_failed:${key}`, err);
+        }
+        prevRecord.unsubLocale = null;
+      }
+      releaseDelegatedItem(key, pluginId, id, 'replace_delegate');
+    }
     _MapSet(itemsByKey, key, record);
 
     const pushItemPatch = () => {
+      if (_MapGet(itemsByKey, key) !== record) return;
       const del = _MapGet(delegatedByKey, key);
       const delUpdateFn = getOwn(del, 'update');
-      const patchObj = {
-        label: record.label,
-        icon: record.icon,
-        tooltip: record.tooltip,
-        badge: record.badge,
-        priority: record.priority,
-      };
+      const patchObj = _ObjectCreate(null);
+      defineSafeDataProp(patchObj, 'label', record.label);
+      defineSafeDataProp(patchObj, 'icon', record.icon);
+      defineSafeDataProp(patchObj, 'tooltip', record.tooltip);
+      defineSafeDataProp(patchObj, 'badge', record.badge);
+      defineSafeDataProp(patchObj, 'priority', record.priority);
       if (typeof delUpdateFn === 'function') {
         try {
           delUpdateFn(patchObj);
@@ -483,7 +489,7 @@ function createStatusItemRegistry(
     if (record.getLabel && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
       try {
         record.unsubLocale = themeAndI18n.onLocaleDidChange(() => {
-          if (!_MapHas(itemsByKey, key) || !record.getLabel) return;
+          if (_MapGet(itemsByKey, key) !== record || !record.getLabel) return;
           try {
             const next = record.getLabel();
             if (typeof next === 'string' && _StringTrim(next) && next !== record.label) {
@@ -514,7 +520,8 @@ function createStatusItemRegistry(
           priority: record.priority,
           onClick: (ev) => {
             if (typeof record.onClick === 'function') {
-              record.onClick(buildClickPayload(record, ev, ev && ev.anchorEl ? ev.anchorEl : null));
+              const anchorEl = getOwn(ev, 'anchorEl') || null;
+              record.onClick(buildClickPayload(record, ev, anchorEl));
             }
           },
         });
@@ -529,7 +536,7 @@ function createStatusItemRegistry(
     return _ObjectFreeze({
       id,
       update(patch) {
-        if (!_MapHas(itemsByKey, key) || !patch || typeof patch !== 'object') return;
+        if (_MapGet(itemsByKey, key) !== record || !patch || typeof patch !== 'object') return;
         const pLabel = getOwn(patch, 'label');
         const pIcon = getOwn(patch, 'icon');
         const pTooltip = getOwn(patch, 'tooltip');
@@ -545,7 +552,7 @@ function createStatusItemRegistry(
         pushItemPatch();
       },
       dispose() {
-        if (!_MapHas(itemsByKey, key)) return;
+        if (_MapGet(itemsByKey, key) !== record) return;
         _MapDelete(itemsByKey, key);
         if (typeof record.unsubLocale === 'function') {
           try {
@@ -582,13 +589,19 @@ function createStatusItemRegistry(
     return out;
   }
 
-  function invokeStatusItem(pluginId, itemId, clickEvent = {}) {
+  function invokeStatusItem(pluginId, itemId, clickEvent) {
     const rec = _MapGet(itemsByKey, `${pluginId}:${itemId}`);
     if (!rec || typeof rec.onClick !== 'function') {
       return { ok: false, reason: 'ERR_STATUS_ITEM_NOT_FOUND' };
     }
-    rec.onClick(buildClickPayload(rec, clickEvent, clickEvent && clickEvent.anchorEl ? clickEvent.anchorEl : null));
-    return { ok: true };
+    try {
+      const anchorEl = getOwn(clickEvent, 'anchorEl') || null;
+      rec.onClick(buildClickPayload(rec, clickEvent, anchorEl));
+      return { ok: true };
+    } catch (err) {
+      reportStatusError(`status_item_click_failed:${pluginId}:${itemId}`, err);
+      return { ok: false, reason: 'ERR_STATUS_ITEM_CLICK_FAILED' };
+    }
   }
 
   function disposePlugin(pluginId) {

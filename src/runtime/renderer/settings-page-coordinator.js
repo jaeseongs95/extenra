@@ -13,23 +13,17 @@ const {
   _SetForEach,
   _ArraySort,
   _ObjectFreeze,
-  _ObjectHasOwn,
   _ReflectApply,
   _Error,
   _String,
   _StringTrim,
   _NumberIsFinite,
-  defineSafeDataProp,
   pushSafeOwn,
+  getOwn,
   reportSafeWarn,
   _Boolean,
   _Number,
 } = require('./primordials');
-
-function getOwn(obj, key) {
-  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
-  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
-}
 
 /**
  * Vendor-neutral Unified Settings Page Coordinator for Tier-1 `ui.registerSettingsPage` (v3.0.3 — SOLID #0).
@@ -118,11 +112,28 @@ function createSettingsPageCoordinator(options) {
     const showLocaleSwitch = getOwn(spec, 'showLocaleSwitch') !== false;
     const initialSchema = getOwn(spec, 'schema');
     const initialGetSchema = getOwn(spec, 'getSchema');
+    const initialState = getOwn(spec, 'state');
     const hasSchema = _Boolean((initialSchema && typeof initialSchema === 'object') || typeof initialGetSchema === 'function');
     const hasRender = typeof getOwn(spec, 'render') === 'function';
     if (!hasSchema && !hasRender) {
       throw new _Error('ERR_SETTINGS_PAGE_REQUIRES_SCHEMA_OR_RENDER');
     }
+    let currentSchema = initialSchema && typeof initialSchema === 'object' ? initialSchema : undefined;
+    let currentState = initialState && typeof initialState === 'object' ? initialState : undefined;
+    const pageSpecSnapshot = {
+      get schema() { return currentSchema; },
+      get getSchema() { return getOwn(spec, 'getSchema'); },
+      get state() { return currentState; },
+      get getState() { return getOwn(spec, 'getState'); },
+      get onChange() { return getOwn(spec, 'onChange'); },
+      get onAction() { return getOwn(spec, 'onAction'); },
+      get onClose() { return getOwn(spec, 'onClose'); },
+      get getTitle() { return getOwn(spec, 'getTitle'); },
+      get title() { return getOwn(spec, 'title'); },
+      get label() { return getOwn(spec, 'label'); },
+      get width() { return getOwn(spec, 'width'); },
+      get render() { return getOwn(spec, 'render'); },
+    };
 
     const openPage = () => {
       closeActiveHandle();
@@ -144,7 +155,7 @@ function createSettingsPageCoordinator(options) {
           title: liveTitle,
           showLocaleSwitch,
           kind: hasSchema ? SETTINGS_PAGE_KINDS.SCHEMA : SETTINGS_PAGE_KINDS.CANVAS,
-          spec,
+          spec: pageSpecSnapshot,
           onClosed,
         });
         if (openedHandle) {
@@ -157,9 +168,9 @@ function createSettingsPageCoordinator(options) {
       if (hasSchema && typeof openTier2Modal === 'function') {
         const curGetTitle = getOwn(spec, 'getTitle');
         const curGetSchema = getOwn(spec, 'getSchema');
-        const curSchema = getOwn(spec, 'schema');
+        const curSchema = currentSchema;
         const curGetState = getOwn(spec, 'getState');
-        const curState = getOwn(spec, 'state');
+        const curState = currentState;
         const curOnChange = getOwn(spec, 'onChange');
         const curOnAction = getOwn(spec, 'onAction');
         const curWidth = getOwn(spec, 'width');
@@ -219,6 +230,15 @@ function createSettingsPageCoordinator(options) {
       });
     }
 
+    const prevRecord = _MapGet(pagesByKey, key);
+    if (prevRecord && prevRecord.tabHandle && typeof prevRecord.tabHandle.unregister === 'function') {
+      try {
+        prevRecord.tabHandle.unregister();
+      } catch (err) {
+        reportSafeWarn(`settings-page-coordinator:replaceTab(${key})`, err);
+      }
+    }
+
     const rawOrder = getOwn(spec, 'order');
     const record = {
       key,
@@ -238,13 +258,15 @@ function createSettingsPageCoordinator(options) {
       id: pageId,
       open: openPage,
       update(nextSchema, nextState) {
-        if (nextSchema && typeof nextSchema === 'object') defineSafeDataProp(spec, 'schema', nextSchema);
-        if (nextState && typeof nextState === 'object') defineSafeDataProp(spec, 'state', nextState);
+        if (_MapGet(pagesByKey, key) !== record) return;
+        if (nextSchema && typeof nextSchema === 'object') currentSchema = nextSchema;
+        if (nextState && typeof nextState === 'object') currentState = nextState;
         if (activePageKey === key && activePageHandle && typeof activePageHandle.update === 'function') {
-          activePageHandle.update(nextSchema || getOwn(spec, 'schema'), nextState);
+          activePageHandle.update(nextSchema || currentSchema, nextState);
         }
       },
       dispose() {
+        if (_MapGet(pagesByKey, key) !== record) return;
         if (activePageKey === key) {
           closeActiveHandle();
         }

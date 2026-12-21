@@ -123,6 +123,11 @@ function createSecretsVault({
   recordDiag = () => {},
 } = {}) {
   let cachedVault = null;
+  const UNSUPPORTED_CHMOD_CODES = new Set(['ENOSYS', 'EOPNOTSUPP', 'EINVAL']);
+  const safeErrCode = (err, fallback) => {
+    const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : '';
+    return code || fallback;
+  };
   function isAvailable() {
     try {
       return Boolean(
@@ -132,7 +137,8 @@ function createSecretsVault({
           typeof safeStorage.encryptString === 'function' &&
           typeof safeStorage.decryptString === 'function'
       );
-    } catch (_err) {
+    } catch (err) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_AVAILABILITY_ERR', safeErrCode(err, 'ERR_SECRETS_AVAILABILITY_FAILED'));
       return false;
     }
   }
@@ -247,12 +253,19 @@ function createSecretsVault({
     const plugins = Object.create(null);
     if (parsed.plugins && typeof parsed.plugins === 'object' && !Array.isArray(parsed.plugins)) {
       for (const [pid, entries] of Object.entries(parsed.plugins)) {
-        if (!PLUGIN_ID_RE.test(pid) || !entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
+        if (!PLUGIN_ID_RE.test(pid) || !entries || typeof entries !== 'object' || Array.isArray(entries)) {
+          cachedVault = null;
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CORRUPTED', 'ERR_SECRETS_VAULT_INVALID_PLUGIN_ENTRY');
+          return { ok: false, reason: 'ERR_SECRETS_VAULT_CORRUPTED', data: null };
+        }
         const cleanEntries = Object.create(null);
         for (const [k, rec] of Object.entries(entries)) {
           const kc = validateSecretKey(k);
-          if (!kc.ok || !rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
-          if (typeof rec.enc !== 'string' || !rec.enc) continue;
+          if (!kc.ok || !rec || typeof rec !== 'object' || Array.isArray(rec) || typeof rec.enc !== 'string' || !rec.enc) {
+            cachedVault = null;
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CORRUPTED', 'ERR_SECRETS_VAULT_INVALID_SECRET_ENTRY');
+            return { ok: false, reason: 'ERR_SECRETS_VAULT_CORRUPTED', data: null };
+          }
           cleanEntries[kc.key] = {
             enc: rec.enc,
             byteLen: Number.isInteger(rec.byteLen) && rec.byteLen >= 0 ? rec.byteLen : 0,
@@ -294,8 +307,9 @@ function createSecretsVault({
         cachedVault = null;
         return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN', data: null };
       }
-    } catch (_ancErr) {
+    } catch (ancErr) {
       cachedVault = null;
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_STAT_ERR', safeErrCode(ancErr, 'ERR_SECRETS_VAULT_STAT_FAILED'));
       return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED', data: null };
     }
     let lstat;
@@ -322,8 +336,9 @@ function createSecretsVault({
     try {
       realDir = fsImpl.realpathSync(resolvedDir);
       realTarget = fsImpl.realpathSync(resolvedTarget);
-    } catch (_err) {
+    } catch (err) {
       cachedVault = null;
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_REALPATH_ERR', safeErrCode(err, 'ERR_SECRETS_VAULT_REALPATH_FAILED'));
       return { ok: false, reason: 'ERR_SECRETS_VAULT_REALPATH_FAILED', data: null };
     }
     const rel = path.relative(realDir, realTarget);
@@ -354,8 +369,9 @@ function createSecretsVault({
         cachedVault = null;
         return { ok: false, reason: 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN', data: null };
       }
-    } catch (_ancErr) {
+    } catch (ancErr) {
       cachedVault = null;
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_STAT_ERR', safeErrCode(ancErr, 'ERR_SECRETS_VAULT_STAT_FAILED'));
       return { ok: false, reason: 'ERR_SECRETS_VAULT_STAT_FAILED', data: null };
     }
     let lstat;
@@ -382,8 +398,9 @@ function createSecretsVault({
     try {
       realDir = await fsp.realpath(resolvedDir);
       realTarget = await fsp.realpath(resolvedTarget);
-    } catch (_err) {
+    } catch (err) {
       cachedVault = null;
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_REALPATH_ERR', safeErrCode(err, 'ERR_SECRETS_VAULT_REALPATH_FAILED'));
       return { ok: false, reason: 'ERR_SECRETS_VAULT_REALPATH_FAILED', data: null };
     }
     const rel = path.relative(realDir, realTarget);
@@ -513,16 +530,24 @@ function createSecretsVault({
       fsImpl.mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
       if (hasUnsafeAncestorDirectory(resolvedTarget, { fsImpl })) return failVaultWrite('ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
       if (typeof fsImpl.chmodSync === 'function') {
-        try { fsImpl.chmodSync(resolvedDir, 0o700); } catch (_dirChmodErr) { /* best-effort */ }
+        try {
+          fsImpl.chmodSync(resolvedDir, 0o700);
+        } catch (dirChmodErr) {
+          if (dirChmodErr && !UNSUPPORTED_CHMOD_CODES.has(dirChmodErr.code)) {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CHMOD_ERR', safeErrCode(dirChmodErr, 'ERR_CHMOD_FAILED'));
+          }
+        }
       }
-    } catch (_err) {
+    } catch (err) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_WRITE_ERR', safeErrCode(err, 'ERR_SECRETS_VAULT_WRITE_FAILED'));
       return failVaultWrite('ERR_SECRETS_VAULT_WRITE_FAILED');
     }
 
     let realDir;
     try {
       realDir = fsImpl.realpathSync(resolvedDir);
-    } catch (_err) {
+    } catch (err) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_REALPATH_ERR', safeErrCode(err, 'ERR_SECRETS_VAULT_REALPATH_FAILED'));
       return { ok: false, reason: 'ERR_SECRETS_VAULT_REALPATH_FAILED' };
     }
 
@@ -549,16 +574,24 @@ function createSecretsVault({
       await fsp.mkdir(resolvedDir, { recursive: true, mode: 0o700 });
       if (await hasUnsafeAncestorDirectoryAsync(resolvedTarget, { fsPromises: fsp })) return failVaultWrite('ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
       if (typeof fsp.chmod === 'function') {
-        try { await fsp.chmod(resolvedDir, 0o700); } catch (_dirChmodErr) { /* best-effort */ }
+        try {
+          await fsp.chmod(resolvedDir, 0o700);
+        } catch (dirChmodErr) {
+          if (dirChmodErr && !UNSUPPORTED_CHMOD_CODES.has(dirChmodErr.code)) {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CHMOD_ERR', safeErrCode(dirChmodErr, 'ERR_CHMOD_FAILED'));
+          }
+        }
       }
-    } catch (_err) {
+    } catch (err) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_WRITE_ERR', safeErrCode(err, 'ERR_SECRETS_VAULT_WRITE_FAILED'));
       return failVaultWrite('ERR_SECRETS_VAULT_WRITE_FAILED');
     }
 
     let realDir;
     try {
       realDir = await fsp.realpath(resolvedDir);
-    } catch (_err) {
+    } catch (err) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_REALPATH_ERR', safeErrCode(err, 'ERR_SECRETS_VAULT_REALPATH_FAILED'));
       return { ok: false, reason: 'ERR_SECRETS_VAULT_REALPATH_FAILED' };
     }
 
@@ -580,13 +613,16 @@ function createSecretsVault({
       if (typeof fsImpl.chmodSync === 'function') {
         fsImpl.chmodSync(finalTarget, 0o600);
       }
-    } catch (_chmodErr) {
-      // Best-effort POSIX permission hardening.
+    } catch (chmodErr) {
+      if (chmodErr && !UNSUPPORTED_CHMOD_CODES.has(chmodErr.code)) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CHMOD_ERR', safeErrCode(chmodErr, 'ERR_CHMOD_FAILED'));
+      }
     }
     try {
       const afterStat = lstatSafeNoFollow(resolvedTarget, fsImpl, { bigint: true });
       updateCachedVaultAfterStat(resolvedTarget, afterStat, plainPlugins);
-    } catch (_stAfterErr) {
+    } catch (stAfterErr) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CACHE_STAT_ERR', safeErrCode(stAfterErr, 'ERR_STAT_FAILED'));
       cachedVault = null;
     }
     return { ok: true, reason: null };
@@ -597,13 +633,16 @@ function createSecretsVault({
       if (typeof fsp.chmod === 'function') {
         await fsp.chmod(finalTarget, 0o600);
       }
-    } catch (_chmodErr) {
-      // Best-effort POSIX permission hardening.
+    } catch (chmodErr) {
+      if (chmodErr && !UNSUPPORTED_CHMOD_CODES.has(chmodErr.code)) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CHMOD_ERR', safeErrCode(chmodErr, 'ERR_CHMOD_FAILED'));
+      }
     }
     try {
       const afterStat = await lstatSafeNoFollowAsync(resolvedTarget, fsp, { bigint: true });
       updateCachedVaultAfterStat(resolvedTarget, afterStat, plainPlugins);
-    } catch (_stAfterErr) {
+    } catch (stAfterErr) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CACHE_STAT_ERR', safeErrCode(stAfterErr, 'ERR_STAT_FAILED'));
       cachedVault = null;
     }
     return { ok: true, reason: null };
@@ -617,8 +656,9 @@ function createSecretsVault({
       fsImpl.writeFileSync(tmpPath, buf, { mode: 0o600, flag: 'wx' });
       renameWithTransientRetrySync(tmpPath, finalTarget, { fsImpl, retryCount: WRITE_RETRY_DELAYS_MS.length });
       return finalizeVaultWriteSuccess(resolvedTarget, finalTarget, plainPlugins);
-    } catch (_err) {
+    } catch (err) {
       cachedVault = null;
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_WRITE_ERR', safeErrCode(err, 'ERR_SECRETS_VAULT_WRITE_FAILED'));
       return { ok: false, reason: 'ERR_SECRETS_VAULT_WRITE_FAILED' };
     } finally {
       unlinkTempNoFollowSafe(tmpPath, fsImpl);
@@ -640,8 +680,9 @@ function createSecretsVault({
       return customFsp
         ? await finalizeVaultWriteSuccessAsync(resolvedTarget, finalTarget, plainPlugins, customFsp)
         : finalizeVaultWriteSuccess(resolvedTarget, finalTarget, plainPlugins);
-    } catch (_err) {
+    } catch (err) {
       cachedVault = null;
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_WRITE_ERR', safeErrCode(err, 'ERR_SECRETS_VAULT_WRITE_FAILED'));
       return { ok: false, reason: 'ERR_SECRETS_VAULT_WRITE_FAILED' };
     } finally {
       await unlinkTempNoFollowSafeAsync(tmpPath, fsImpl);
@@ -694,7 +735,7 @@ function createSecretsVault({
         ? cipherBuf.toString('base64')
         : Buffer.from(cipherBuf).toString('base64');
     } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_ENCRYPT_FAILED', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_ENCRYPT_FAILED', safeErrCode(err, 'ERR_SECRETS_ENCRYPT_FAILED'));
       return { ok: false, reason: 'ERR_SECRETS_ENCRYPT_FAILED' };
     }
 
@@ -731,8 +772,9 @@ function createSecretsVault({
         cachedVault = null;
         return failBuilder('ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
       }
-    } catch (_ancErr) {
+    } catch (ancErr) {
       cachedVault = null;
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_STAT_ERR', safeErrCode(ancErr, 'ERR_SECRETS_VAULT_STAT_FAILED'));
       return failBuilder('ERR_SECRETS_VAULT_STAT_FAILED');
     }
     if (fsImpl !== fs) {
@@ -764,8 +806,9 @@ function createSecretsVault({
         cachedVault = null;
         return failBuilder('ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
       }
-    } catch (_ancErr) {
+    } catch (ancErr) {
       cachedVault = null;
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_STAT_ERR', safeErrCode(ancErr, 'ERR_SECRETS_VAULT_STAT_FAILED'));
       return failBuilder('ERR_SECRETS_VAULT_STAT_FAILED');
     }
     const lockPath = `${pathInfo.resolvedTarget}.lock`;
@@ -925,7 +968,7 @@ function createSecretsVault({
       }
       return { ok: true, value: plain };
     } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_DECRYPT_FAILED', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_DECRYPT_FAILED', safeErrCode(err, 'ERR_SECRETS_DECRYPT_FAILED'));
       return { ok: false, reason: 'ERR_SECRETS_DECRYPT_FAILED' };
     }
   }

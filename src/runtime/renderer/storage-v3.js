@@ -15,21 +15,24 @@
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
 const { STORAGE_PERSISTENCE_MODES } = require('../../core/domain-enums');
 const { safeJsonStringify } = require('../../core/primordial-json');
-const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen, shadowThenableOnResolvedValue } = require('./promise-safe');
-const { _String } = require('./primordials');
-
-const _ObjectFreeze = Object.freeze;
-const _ObjectCreate = Object.create;
-const _ObjectDefineProperty = Object.defineProperty;
+const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen, shadowThenableOnResolvedValue, shadowThenableDeep } = require('./promise-safe');
+const {
+  _ObjectFreeze,
+  _ObjectCreate,
+  _ObjectKeys,
+  _ArrayIsArray,
+  _DateNow,
+  _Number,
+  _NumberIsFinite,
+  _Error,
+  _JSONParse,
+  _String,
+  defineSafeDataProp,
+  pushSafeOwn: pushSafe,
+  getOwn,
+  reportSafeWarn,
+} = require('./primordials');
 const _ObjectEntries = Object.entries;
-const _ObjectKeys = Object.keys;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ArrayIsArray = Array.isArray;
-const _DateNow = Date.now;
-const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _Error = Error;
-const _JSONParse = JSON.parse;
 const _TextEncoder = new TextEncoder();
 const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
 const _TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
@@ -54,24 +57,6 @@ const FORBIDDEN_KEYS = (() => {
   _SetAdd(s, 'prototype');
   return s;
 })();
-
-function defineSafeDataProp(target, key, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.enumerable = true;
-  desc.writable = true;
-  desc.configurable = true;
-  _ObjectDefineProperty(target, key, desc);
-}
-
-function pushSafe(arr, value) {
-  defineSafeDataProp(arr, arr.length, value);
-}
-
-function getOwn(obj, key) {
-  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
-  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
-}
 
 function makeStorageRecord(v, exp) {
   const rec = _ObjectCreate(null);
@@ -152,8 +137,9 @@ function populateMapFromObject(map, parsed) {
     const rec = entries[i][1];
     if (_SetHas(FORBIDDEN_KEYS, k) || !rec || typeof rec !== 'object' || _ArrayIsArray(rec)) continue;
     const rawExp = getOwn(rec, 'exp');
-    if (typeof rawExp === 'number' && rawExp <= now) continue;
-    _MapSet(map, k, makeStorageRecord(sanitizeBusPayload(getOwn(rec, 'v')), typeof rawExp === 'number' ? rawExp : null));
+    if (typeof rawExp === 'number' && (!_NumberIsFinite(rawExp) || rawExp <= now)) continue;
+    const safeExp = typeof rawExp === 'number' && _NumberIsFinite(rawExp) ? rawExp : null;
+    _MapSet(map, k, makeStorageRecord(sanitizeBusPayload(getOwn(rec, 'v')), safeExp));
   }
 }
 
@@ -164,7 +150,13 @@ function populateMapFromObject(map, parsed) {
  * @param {{ namespacePrefix?: string, getHostBridge?: unknown | null, onError?: ((pluginId: string, detail: string) => void) | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge = null, onError = null } = {}) {
+function createStorageV3(win, options) {
+  const rawPrefix = getOwn(options, 'namespacePrefix');
+  const namespacePrefix = typeof rawPrefix === 'string' && rawPrefix ? rawPrefix : 'ag-v3-storage';
+  const rawGetHostBridge = getOwn(options, 'getHostBridge');
+  const getHostBridge = typeof rawGetHostBridge === 'function' ? rawGetHostBridge : null;
+  const rawOnError = getOwn(options, 'onError');
+  const onError = typeof rawOnError === 'function' ? rawOnError : null;
   const buckets = new _Map(); // pluginId -> { map: Map<k, { v, exp }>, listeners: Set<fn>, storageKey, hydratedFromHost }
 
   function activeHostBridge() {
@@ -172,6 +164,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
     try {
       return getHostBridge() || null;
     } catch (_e) {
+      reportSafeWarn('storage-v3:activeHostBridge', _e);
       return null;
     }
   }
@@ -187,6 +180,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         return win.localStorage;
       }
     } catch (_e) {
+      reportSafeWarn('storage-v3:resolveBackingStore', _e);
       return null;
     }
     return null;
@@ -200,6 +194,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
     try {
       return _String(err);
     } catch (_fmtErr) {
+      reportSafeWarn('storage-v3:safeFormatErrorText', _fmtErr);
       return '[unstringifiable_error]';
     }
   }
@@ -316,9 +311,9 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
   function buildSafeChangeEvent(key, oldValue, newValue) {
     const ev = {};
     defineSafeDataProp(ev, 'key', key);
-    defineSafeDataProp(ev, 'oldValue', oldValue);
-    defineSafeDataProp(ev, 'newValue', newValue);
-    return _ObjectFreeze(ev);
+    defineSafeDataProp(ev, 'oldValue', oldValue === undefined ? undefined : shadowThenableDeep(oldValue));
+    defineSafeDataProp(ev, 'newValue', newValue === undefined ? undefined : shadowThenableDeep(newValue));
+    return _ObjectFreeze(shadowThenableOnResolvedValue(ev));
   }
 
   function emitChange(bucket, change) {
@@ -337,7 +332,15 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
     }
   }
 
-  function createPluginStorage(pluginId, { namespace = null, maxBytes = 65536, assertActive = () => {}, registerDisposer = () => {} } = {}) {
+  function createPluginStorage(pluginId, opts) {
+    const rawNamespace = getOwn(opts, 'namespace');
+    const namespace = rawNamespace !== undefined ? rawNamespace : null;
+    const rawMaxBytes = getOwn(opts, 'maxBytes');
+    const maxBytes = typeof rawMaxBytes === 'number' && _NumberIsFinite(rawMaxBytes) && rawMaxBytes > 0 ? rawMaxBytes : 65536;
+    const rawAssertActive = getOwn(opts, 'assertActive');
+    const assertActive = typeof rawAssertActive === 'function' ? rawAssertActive : () => {};
+    const rawRegisterDisposer = getOwn(opts, 'registerDisposer');
+    const registerDisposer = typeof rawRegisterDisposer === 'function' ? rawRegisterDisposer : () => {};
     const bucket = getBucket(pluginId, namespace);
 
     function runStorageOp(fn) {
@@ -440,7 +443,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
             _MapDelete(bucket.map, key);
             return persistExpiryCleanup(undefined);
           }
-          return sanitizeBusPayload(rec.v);
+          return shadowThenableDeep(sanitizeBusPayload(rec.v));
         });
       },
 
@@ -453,7 +456,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
             if (rec.exp !== null && rec.exp <= now) {
               pushSafe(expired, k);
             } else {
-              defineSafeDataProp(out, k, sanitizeBusPayload(rec.v));
+              defineSafeDataProp(out, k, shadowThenableDeep(sanitizeBusPayload(rec.v)));
             }
           });
           const guardedOut = shadowThenableOnResolvedValue(out);

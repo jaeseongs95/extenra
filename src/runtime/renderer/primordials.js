@@ -17,11 +17,16 @@ const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const _ObjectGetOwnPropertyNames = Object.getOwnPropertyNames;
+const _ObjectGetPrototypeOf = Object.getPrototypeOf;
+const _ObjectIsExtensible = Object.isExtensible;
 const _ObjectHasOwn = Object.hasOwn;
+const _ReflectGet = Reflect.get;
 const _ReflectApply = Reflect.apply;
 const _ReflectConstruct = Reflect.construct;
 
 const _Error = Error;
+const _ErrorIsError = typeof Error.isError === 'function' ? Error.isError : null;
 const _bootConsole = typeof console === 'object' && console ? console : null;
 const _bootConsoleWarn = _bootConsole && typeof _bootConsole.warn === 'function' ? _bootConsole.warn : null;
 
@@ -136,6 +141,49 @@ function defineSafeDataProp(obj, key, value) {
   desc.configurable = true;
   _ObjectDefineProperty(obj, key, desc);
 }
+
+/**
+ * Reads an own property value without traversing Object.prototype.
+ *
+ * @param {unknown} obj
+ * @param {string | number | symbol} key
+ * @returns {unknown}
+ */
+function getOwn(obj, key) {
+  if (obj === null || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
+  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
+
+/**
+ * Reads an own non-accessor data property value without invoking getters or prototype lookup.
+ *
+ * @param {unknown} obj
+ * @param {string | number | symbol} key
+ * @returns {unknown}
+ */
+function getOwnData(obj, key) {
+  if (obj === null || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
+  const desc = _ObjectGetOwnPropertyDescriptor(obj, key);
+  if (!desc || _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set')) return undefined;
+  return desc.value;
+}
+
+const ONCE_LISTENER_OPTIONS = _ObjectCreate(null);
+defineSafeDataProp(ONCE_LISTENER_OPTIONS, 'once', true);
+_ObjectFreeze(ONCE_LISTENER_OPTIONS);
+
+const PASSIVE_LISTENER_OPTIONS = _ObjectCreate(null);
+defineSafeDataProp(PASSIVE_LISTENER_OPTIONS, 'passive', true);
+_ObjectFreeze(PASSIVE_LISTENER_OPTIONS);
+
+const CAPTURE_PASSIVE_LISTENER_OPTIONS = _ObjectCreate(null);
+defineSafeDataProp(CAPTURE_PASSIVE_LISTENER_OPTIONS, 'capture', true);
+defineSafeDataProp(CAPTURE_PASSIVE_LISTENER_OPTIONS, 'passive', true);
+_ObjectFreeze(CAPTURE_PASSIVE_LISTENER_OPTIONS);
+
+const FALSE_CAPTURE_OPTIONS = _ObjectCreate(null);
+defineSafeDataProp(FALSE_CAPTURE_OPTIONS, 'capture', false);
+_ObjectFreeze(FALSE_CAPTURE_OPTIONS);
 
 /**
  * Appends an item onto an array via own data property assignment.
@@ -487,31 +535,31 @@ function createSafeAbortController() {
  * @returns {boolean}
  */
 function reportSafeWarn(tag, err) {
-  let detail = '';
+  let detail;
   try {
     detail = err && typeof err.message === 'string' ? err.message : _String(err);
   } catch (_fmtErr) {
     detail = 'ERR_UNSERIALIZABLE_ERROR';
   }
   const msg = `[addon-host] ${tag}: ${detail}`;
-  let liveWarn = null;
+  if (_bootConsoleWarn) {
+    try {
+      _ReflectApply(_bootConsoleWarn, _bootConsole, [msg]);
+      return true;
+    } catch (_warnErr) {
+      return false;
+    }
+  }
   try {
     const liveConsole = typeof console === 'object' && console ? console : null;
     if (liveConsole && typeof liveConsole.warn === 'function') {
-      liveWarn = liveConsole.warn;
-      _ReflectApply(liveWarn, liveConsole, [msg]);
+      _ReflectApply(liveConsole.warn, liveConsole, [msg]);
       return true;
     }
   } catch (_liveErr) {
-    liveWarn = null;
-  }
-  if (!_bootConsoleWarn || liveWarn === _bootConsoleWarn) return false;
-  try {
-    _ReflectApply(_bootConsoleWarn, _bootConsole, [msg]);
-    return true;
-  } catch (_warnErr) {
     return false;
   }
+  return false;
 }
 
 const out = _ObjectCreate(null);
@@ -520,9 +568,14 @@ out._ObjectFreeze = _ObjectFreeze;
 out._ObjectKeys = _ObjectKeys;
 out._ObjectDefineProperty = _ObjectDefineProperty;
 out._ObjectGetOwnPropertyDescriptor = _ObjectGetOwnPropertyDescriptor;
+out._ObjectGetOwnPropertyNames = _ObjectGetOwnPropertyNames;
+out._ObjectGetPrototypeOf = _ObjectGetPrototypeOf;
+out._ObjectIsExtensible = _ObjectIsExtensible;
 out._ObjectHasOwn = _ObjectHasOwn;
+out._ReflectGet = _ReflectGet;
 out._ReflectApply = _ReflectApply;
 out._Error = _Error;
+out._ErrorIsError = _ErrorIsError;
 out._ArrayIsArray = _ArrayIsArray;
 out._ArraySlice = _ArraySlice;
 out._ArrayJoin = _ArrayJoin;
@@ -592,6 +645,12 @@ out._JSONParse = _JSONParse;
 out._bootSetTimeout = _bootSetTimeout;
 out._bootClearTimeout = _bootClearTimeout;
 out.defineSafeDataProp = defineSafeDataProp;
+out.getOwn = getOwn;
+out.getOwnData = getOwnData;
+out.ONCE_LISTENER_OPTIONS = ONCE_LISTENER_OPTIONS;
+out.PASSIVE_LISTENER_OPTIONS = PASSIVE_LISTENER_OPTIONS;
+out.CAPTURE_PASSIVE_LISTENER_OPTIONS = CAPTURE_PASSIVE_LISTENER_OPTIONS;
+out.FALSE_CAPTURE_OPTIONS = FALSE_CAPTURE_OPTIONS;
 out.pushSafeOwn = pushSafeOwn;
 out.freezeNullDict = freezeNullDict;
 out.regexTestSafe = regexTestSafe;

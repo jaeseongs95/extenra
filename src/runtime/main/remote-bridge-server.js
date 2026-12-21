@@ -67,7 +67,12 @@ const PAIRING_CODE_PREFIX = 'ag-bridge-v1:';
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const SAFE_BUNDLE_FILENAME_RE = /^[a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js$/i;
 const BUNDLE_ROUTE_RE = /^\/bundle\/([^\s/]{32,256})\/([a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js)$/i;
-const EXTENSION_ORIGIN_RE = /^(?:chrome-extension|extension|moz-extension|safari-web-extension):\/\/[a-z0-9][a-z0-9._-]{0,127}$/i;
+const MAX_RATE_LIMIT_ENTRIES = 256;
+
+function toSafeClosedErrCode(err, fallback) {
+  const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : '';
+  return code || fallback;
+}
 
 function sanitizeRemoteConfigEntry(entry, fallbackScopeId, { forceRawTextNull = false } = {}) {
   if (!entry || typeof entry !== 'object') return entry;
@@ -218,9 +223,10 @@ function encodePairingCode({ url, token }) {
  * Decodes pairing code.
  *
  * @param {string} rawCode
+ * @param {{ recordDiag?: Function }} [decodeOptions]
  * @returns {Record<string, unknown>}
  */
-function decodePairingCode(rawCode) {
+function decodePairingCode(rawCode, decodeOptions = {}) {
   if (typeof rawCode !== 'string') return { ok: false, reason: 'ERR_INVALID_PAIRING_CODE' };
   const trimmed = rawCode.trim();
   if (!trimmed.startsWith(PAIRING_CODE_PREFIX)) {
@@ -245,7 +251,10 @@ function decodePairingCode(rawCode) {
       return { ok: false, reason: 'ERR_INVALID_PAIRING_CODE_TOKEN' };
     }
     return { ok: true, url: urlCheck.value, token };
-  } catch (_err) {
+  } catch (err) {
+    if (typeof decodeOptions === 'object' && decodeOptions && typeof decodeOptions.recordDiag === 'function') {
+      decodeOptions.recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_PAIRING_DECODE_ERR', toSafeClosedErrCode(err, 'ERR_INVALID_PAIRING_CODE'));
+    }
     return { ok: false, reason: 'ERR_INVALID_PAIRING_CODE' };
   }
 }
@@ -360,7 +369,7 @@ function parseBridgeConfigReadResult(readRes, fallback) {
  * Reads remote bridge config file.
  *
  * @param {string} configPath
- * @param {{ fsImpl?: typeof fs }} [options]
+ * @param {{ fsImpl?: typeof fs, recordDiag?: Function }} [options]
  * @returns {Record<string, unknown>}
  */
 function readRemoteBridgeConfigFile(configPath, options = {}) {
@@ -371,7 +380,10 @@ function readRemoteBridgeConfigFile(configPath, options = {}) {
   try {
     const readRes = readFileBoundedNoFollowSync(configPath, buildBridgeConfigReadOptions(options));
     return parseBridgeConfigReadResult(readRes, fallback);
-  } catch (_err) {
+  } catch (err) {
+    if (typeof options.recordDiag === 'function') {
+      options.recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_CONFIG_READ_ERR', toSafeClosedErrCode(err, 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED'));
+    }
     return {
       ok: false,
       exists: true,
@@ -390,7 +402,10 @@ async function readRemoteBridgeConfigFileAsync(configPath, options = {}) {
   try {
     const readRes = await readFileBoundedNoFollowAsync(configPath, buildBridgeConfigReadOptions(options));
     return parseBridgeConfigReadResult(readRes, fallback);
-  } catch (_err) {
+  } catch (err) {
+    if (typeof options.recordDiag === 'function') {
+      options.recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_CONFIG_READ_ERR', toSafeClosedErrCode(err, 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED'));
+    }
     return {
       ok: false,
       exists: true,
@@ -455,9 +470,10 @@ function buildResolvedBundleDescriptor(userscriptFile, metaFile, userscriptPath,
  * Resolves remote bundle descriptor.
  *
  * @param {string} remoteDistDir
+ * @param {{ recordDiag?: Function }} [options]
  * @returns {Record<string, unknown>}
  */
-function resolveRemoteBundleDescriptor(remoteDistDir) {
+function resolveRemoteBundleDescriptor(remoteDistDir, options = {}) {
   if (typeof remoteDistDir !== 'string' || !remoteDistDir.trim()) {
     return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_CONFIGURED' };
   }
@@ -487,7 +503,10 @@ function resolveRemoteBundleDescriptor(remoteDistDir) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILE_INVALID' };
     }
     return buildResolvedBundleDescriptor(parsedMan.userscriptFile, parsedMan.metaFile, userscriptPath, scriptStat);
-  } catch (_err) {
+  } catch (err) {
+    if (typeof options.recordDiag === 'function') {
+      options.recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_BUNDLE_DESC_ERR', toSafeClosedErrCode(err, 'ERR_REMOTE_BUNDLE_NOT_AVAILABLE'));
+    }
     return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_AVAILABLE' };
   }
 }
@@ -496,9 +515,10 @@ function resolveRemoteBundleDescriptor(remoteDistDir) {
  * Asynchronously resolves and validates a Remote Web bundle descriptor directory.
  *
  * @param {string} remoteDistDir
+ * @param {{ recordDiag?: Function }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function resolveRemoteBundleDescriptorAsync(remoteDistDir) {
+async function resolveRemoteBundleDescriptorAsync(remoteDistDir, options = {}) {
   if (typeof remoteDistDir !== 'string' || !remoteDistDir.trim()) {
     return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_CONFIGURED' };
   }
@@ -528,7 +548,10 @@ async function resolveRemoteBundleDescriptorAsync(remoteDistDir) {
       return { ok: false, reason: 'ERR_REMOTE_BUNDLE_FILE_INVALID' };
     }
     return buildResolvedBundleDescriptor(parsedMan.userscriptFile, parsedMan.metaFile, userscriptPath, scriptStat);
-  } catch (_err) {
+  } catch (err) {
+    if (typeof options.recordDiag === 'function') {
+      options.recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_BUNDLE_DESC_ERR', toSafeClosedErrCode(err, 'ERR_REMOTE_BUNDLE_NOT_AVAILABLE'));
+    }
     return { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_AVAILABLE' };
   }
 }
@@ -667,16 +690,19 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
       resolve(res);
     };
     req.on('data', (chunk) => {
+      if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
       if (total > maxBytes) {
-        req.destroy();
+        chunks.length = 0;
+        if (typeof req.pause === 'function') req.pause();
         finish({ ok: false, status: 413, reason: 'ERR_REMOTE_BRIDGE_BODY_TOO_LARGE' });
         return;
       }
       chunks.push(buf);
     });
     req.on('end', () => {
+      if (settled) return;
       if (total === 0) {
         finish({ ok: true, body: {} });
         return;
@@ -741,7 +767,7 @@ function createRemoteBridgeServer({
   recordDiag = () => {},
 } = {}) {
   const baseAllowedOrigins = normalizeAllowedOrigins(allowedOrigins);
-  const initialLoaded = readRemoteBridgeConfigFile(configPath);
+  const initialLoaded = readRemoteBridgeConfigFile(configPath, { recordDiag });
   if (!initialLoaded.ok) {
     recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_CONFIG_READ_ERR', initialLoaded.error || '');
   }
@@ -760,44 +786,65 @@ function createRemoteBridgeServer({
   let lastError = null;
   let disposed = false;
   const verifiedPluginCache = new Map();
-  const authFailuresByClient = new Map();
+  const apiAuthFailuresByClient = new Map();
+  const bundleAuthFailuresByClient = new Map();
+
+  function getRateLimitMap(bucket) {
+    return bucket === 'bundle' ? bundleAuthFailuresByClient : apiAuthFailuresByClient;
+  }
 
   function getClientRateLimitKey(req) {
     const addr = req && req.socket && typeof req.socket.remoteAddress === 'string' ? req.socket.remoteAddress : 'local';
     return addr || 'local';
   }
 
-  function isClientRateLimited(req) {
+  function isClientRateLimited(req, bucket = 'api') {
+    const failureMap = getRateLimitMap(bucket);
     const key = getClientRateLimitKey(req);
-    const rec = authFailuresByClient.get(key);
+    const rec = failureMap.get(key);
     if (!rec) return false;
     const now = Date.now();
     if (now - rec.windowStart > AUTH_FAILURE_WINDOW_MS) {
-      authFailuresByClient.delete(key);
+      failureMap.delete(key);
       return false;
     }
     return rec.count >= MAX_AUTH_FAILURES_PER_WINDOW;
   }
 
-  function recordAuthFailure(req) {
+  function recordAuthFailure(req, bucket = 'api') {
+    const failureMap = getRateLimitMap(bucket);
     const key = getClientRateLimitKey(req);
     const now = Date.now();
-    const rec = authFailuresByClient.get(key);
+    const rec = failureMap.get(key);
     if (!rec || now - rec.windowStart > AUTH_FAILURE_WINDOW_MS) {
-      if (authFailuresByClient.size >= 256) authFailuresByClient.clear();
-      authFailuresByClient.set(key, { count: 1, windowStart: now });
+      if (rec) failureMap.delete(key);
+      if (failureMap.size >= MAX_RATE_LIMIT_ENTRIES) {
+        for (const [entryKey, entryVal] of failureMap) {
+          if (now - entryVal.windowStart > AUTH_FAILURE_WINDOW_MS) {
+            failureMap.delete(entryKey);
+          }
+        }
+      }
+      while (failureMap.size >= MAX_RATE_LIMIT_ENTRIES) {
+        const oldestKey = failureMap.keys().next().value;
+        if (oldestKey === undefined) break;
+        failureMap.delete(oldestKey);
+      }
+      failureMap.set(key, { count: 1, windowStart: now });
       return;
     }
     rec.count += 1;
+    failureMap.delete(key);
+    failureMap.set(key, rec);
   }
 
-  function clearAuthFailures(req) {
-    authFailuresByClient.delete(getClientRateLimitKey(req));
+  function clearAuthFailures(req, bucket = 'api') {
+    getRateLimitMap(bucket).delete(getClientRateLimitKey(req));
   }
 
   function isHostHeaderAllowed(req) {
     const rawHost = req && req.headers && typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
-    if (!rawHost) return true;
+    if (!rawHost) return false;
     if (/[\s\r\n\0/\\@]/.test(rawHost)) return false;
     const parsedHost = URL.parse(`http://${rawHost}`);
     if (!parsedHost || !parsedHost.hostname) return false;
@@ -808,9 +855,6 @@ function createRemoteBridgeServer({
       if (pubParsed && String(pubParsed.hostname || '').toLowerCase() === hostname) {
         return true;
       }
-    }
-    if (config.bindHost === '0.0.0.0') {
-      return true;
     }
     return false;
   }
@@ -831,7 +875,8 @@ function createRemoteBridgeServer({
       const mtime = typeof st.mtimeNs === 'bigint' ? st.mtimeNs.toString() : String(st.mtimeMs);
       const ctime = typeof st.ctimeNs === 'bigint' ? st.ctimeNs.toString() : String(st.ctimeMs);
       return `${dev}:${ino}:${nlink}:${size}:${mtime}:${ctime}`;
-    } catch (_err) {
+    } catch (err) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_STAT_ERR', toSafeClosedErrCode(err, 'ERR_STAT_FAILED'));
       return null;
     }
   }
@@ -872,7 +917,7 @@ function createRemoteBridgeServer({
       const u = URL.parse(norm);
       if (u) {
         const h = String(u.hostname || '').toLowerCase();
-        if ((u.protocol === 'http:' || u.protocol === 'https:') && (h === '127.0.0.1' || h === 'localhost')) {
+        if ((u.protocol === 'http:' || u.protocol === 'https:') && LOOPBACK_HOSTNAMES.has(h)) {
           return true;
         }
       }
@@ -880,7 +925,7 @@ function createRemoteBridgeServer({
     return false;
   }
 
-  function writeJsonResponse(res, statusCode, payload, corsOrigin = null) {
+  function writeJsonResponse(res, statusCode, payload, corsOrigin = null, { closeConnection = false, req = null } = {}) {
     let outPayload = payload;
     if (outPayload && typeof outPayload === 'object' && !Array.isArray(outPayload)) {
       const httpStatus = statusCode >= 400 ? statusCode : null;
@@ -913,6 +958,8 @@ function createRemoteBridgeServer({
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "frame-ancestors 'none'",
     };
     if (corsOrigin) {
       headers['Access-Control-Allow-Origin'] = corsOrigin;
@@ -921,7 +968,17 @@ function createRemoteBridgeServer({
       headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
       headers['Access-Control-Max-Age'] = '600';
     }
+    if (closeConnection) {
+      headers.Connection = 'close';
+    }
     res.writeHead(statusCode, headers);
+    if (closeConnection) {
+      res.end(body, () => {
+        if (req && !req.destroyed && typeof req.destroy === 'function') req.destroy();
+        else if (res.socket && !res.socket.destroyed && typeof res.socket.end === 'function') res.socket.end();
+      });
+      return;
+    }
     res.end(body);
   }
 
@@ -980,7 +1037,6 @@ function createRemoteBridgeServer({
     const policy = await resolveCurrentPolicyAsync();
     const verified = await readVerifiedRendererBundleAsync(pluginRootDir, manifest, policy, {
       strictTrustPolicy,
-      mainHookScript: addon.resolvedEntries ? addon.resolvedEntries.mainHookScript : null,
     });
     if (!verified.ok) {
       verifiedPluginCache.delete(cleanId);
@@ -1154,7 +1210,6 @@ function createRemoteBridgeServer({
     if (typeof rawOrigin !== 'string') return null;
     const trimmed = rawOrigin.trim();
     if (!trimmed) return null;
-    if (EXTENSION_ORIGIN_RE.test(trimmed)) return trimmed;
     if (isOriginAllowed(trimmed)) return normalizeOrigin(trimmed);
     return null;
   }
@@ -1184,18 +1239,18 @@ function createRemoteBridgeServer({
       return;
     }
     const routeMatch = pathname.match(BUNDLE_ROUTE_RE);
-    if (isClientRateLimited(req)) {
+    if (isClientRateLimited(req, 'bundle')) {
       writeJsonResponse(res, 429, { ok: false, reason: 'ERR_REMOTE_BRIDGE_RATE_LIMITED' });
       return;
     }
     if (!routeMatch || !constantTimeTokenMatch(config.bundleToken, routeMatch[1])) {
-      recordAuthFailure(req);
+      recordAuthFailure(req, 'bundle');
       writeJsonResponse(res, 404, { ok: false, reason: 'ERR_REMOTE_BRIDGE_NOT_FOUND' });
       return;
     }
-    clearAuthFailures(req);
+    clearAuthFailures(req, 'bundle');
     const requestedFile = routeMatch[2];
-    const desc = await resolveRemoteBundleDescriptorAsync(remoteDistDir);
+    const desc = await resolveRemoteBundleDescriptorAsync(remoteDistDir, { recordDiag });
     if (!desc.ok || (requestedFile !== desc.userscriptFile && requestedFile !== desc.metaFile)) {
       writeJsonResponse(res, 404, { ok: false, reason: 'ERR_REMOTE_BUNDLE_NOT_AVAILABLE' });
       return;
@@ -1205,6 +1260,8 @@ function createRemoteBridgeServer({
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
+        'X-Frame-Options': 'DENY',
+        'Content-Security-Policy': "frame-ancestors 'none'",
       };
       applyBundleCorsHeaders(optHeaders, bundleCorsOrigin, req, { preflight: true });
       res.writeHead(204, optHeaders);
@@ -1228,7 +1285,8 @@ function createRemoteBridgeServer({
           buildEpochSec: desc.mtimeSec,
         });
       }
-    } catch (_readErr) {
+    } catch (readErr) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_BUNDLE_READ_ERR', toSafeClosedErrCode(readErr, 'ERR_BUNDLE_READ_FAILED'));
       rewritten = null;
     }
     if (!rewritten) {
@@ -1242,6 +1300,8 @@ function createRemoteBridgeServer({
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "frame-ancestors 'none'",
     };
     applyBundleCorsHeaders(okHeaders, bundleCorsOrigin, req, { preflight: false });
     res.writeHead(200, okHeaders);
@@ -1253,6 +1313,8 @@ function createRemoteBridgeServer({
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "frame-ancestors 'none'",
     };
     if (allowedCorsOrigin) {
       headers['Access-Control-Allow-Origin'] = allowedCorsOrigin;
@@ -1270,7 +1332,7 @@ function createRemoteBridgeServer({
   }
 
   function authenticateBridgeRequest(req, res, allowedCorsOrigin) {
-    if (isClientRateLimited(req)) {
+    if (isClientRateLimited(req, 'api')) {
       writeJsonResponse(res, 429, { ok: false, reason: 'ERR_REMOTE_BRIDGE_RATE_LIMITED' }, allowedCorsOrigin);
       return false;
     }
@@ -1279,11 +1341,11 @@ function createRemoteBridgeServer({
     const bearerPrefix = 'Bearer ';
     const providedToken = authHeader.startsWith(bearerPrefix) ? authHeader.slice(bearerPrefix.length).trim() : '';
     if (!constantTimeTokenMatch(config.token, providedToken)) {
-      recordAuthFailure(req);
+      recordAuthFailure(req, 'api');
       writeJsonResponse(res, 401, { ok: false, reason: 'ERR_REMOTE_BRIDGE_UNAUTHORIZED' }, allowedCorsOrigin);
       return false;
     }
-    clearAuthFailures(req);
+    clearAuthFailures(req, 'api');
     return true;
   }
 
@@ -1571,7 +1633,13 @@ function createRemoteBridgeServer({
     }
     const bodyRes = await readJsonBody(req, MAX_BODY_BYTES);
     if (!bodyRes.ok) {
-      writeJsonResponse(res, bodyRes.status || 400, { ok: false, reason: bodyRes.reason }, allowedCorsOrigin);
+      writeJsonResponse(
+        res,
+        bodyRes.status || 400,
+        { ok: false, reason: bodyRes.reason },
+        allowedCorsOrigin,
+        { closeConnection: bodyRes.status === 413, req }
+      );
       return;
     }
     const handler = postRouteHandlers[pathname];
@@ -1638,7 +1706,8 @@ function createRemoteBridgeServer({
         if (typeof current.closeAllConnections === 'function') {
           current.closeAllConnections();
         }
-      } catch (_err) {
+      } catch (err) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_CLOSE_ERR', toSafeClosedErrCode(err, 'ERR_CLOSE_FAILED'));
         done();
       }
     });
@@ -1690,13 +1759,31 @@ function createRemoteBridgeServer({
       nextServer.once('error', onStartupError);
       nextServer.listen(config.port, config.bindHost, async () => {
         nextServer.removeListener('error', onStartupError);
+        if (disposed) {
+          try {
+            nextServer.close();
+            if (typeof nextServer.closeIdleConnections === 'function') {
+              nextServer.closeIdleConnections();
+            }
+            if (typeof nextServer.closeAllConnections === 'function') {
+              nextServer.closeAllConnections();
+            }
+          } catch (closeErr) {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_CLOSE_ERR', toSafeClosedErrCode(closeErr, 'ERR_CLOSE_FAILED'));
+          }
+          resolve({
+            ok: false,
+            reason: 'ERR_REMOTE_BRIDGE_DISPOSED',
+            diagnostic: normalizeHostDiagnostic({ code: 'ERR_REMOTE_BRIDGE_DISPOSED' }),
+          });
+          return;
+        }
         nextServer.on('error', (err) => {
           const rawMsg = err && err.message ? err.message : String(err);
-          const safeReason = normalizeSafeReasonCode(
+          lastError = normalizeSafeReasonCode(
             err && typeof err.message === 'string' ? err.message : '',
             'ERR_REMOTE_BRIDGE_SERVER_ERROR'
           );
-          lastError = safeReason;
           recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_SERVER_ERR', rawMsg);
         });
         const addr = nextServer.address();
@@ -1710,16 +1797,38 @@ function createRemoteBridgeServer({
         if (needsBundleTokenPersist) {
           needsBundleTokenPersist = false;
           try {
-            await persistConfigLockedAsync((baseCfg, activeTokens) => ({
+            const persistRes = await persistConfigLockedAsync((baseCfg, activeTokens) => ({
               ...baseCfg,
               token: (activeTokens && activeTokens.token) || baseCfg.token || config.token || generateBridgeToken(),
               bundleToken:
                 (activeTokens && activeTokens.bundleToken) || baseCfg.bundleToken || config.bundleToken || generateBridgeToken(),
               updatedAt: new Date().toISOString(),
             }));
-          } catch (_persistErr) {
-            // Best-effort persist of newly generated bundleToken on startup.
+            if (!persistRes || !persistRes.ok) {
+              if (!disposed) needsBundleTokenPersist = true;
+              recordDiag(
+                DIAGNOSTIC_LOG_LEVELS.WARN,
+                'REMOTE_BRIDGE_TOKEN_PERSIST_ERR',
+                persistRes && persistRes.reason ? String(persistRes.reason) : 'ERR_TOKEN_PERSIST_FAILED'
+              );
+            }
+          } catch (persistErr) {
+            if (!disposed) needsBundleTokenPersist = true;
+            recordDiag(
+              DIAGNOSTIC_LOG_LEVELS.WARN,
+              'REMOTE_BRIDGE_TOKEN_PERSIST_ERR',
+              toSafeClosedErrCode(persistErr, 'ERR_TOKEN_PERSIST_FAILED')
+            );
           }
+        }
+        if (disposed) {
+          await stop();
+          resolve({
+            ok: false,
+            reason: 'ERR_REMOTE_BRIDGE_DISPOSED',
+            diagnostic: normalizeHostDiagnostic({ code: 'ERR_REMOTE_BRIDGE_DISPOSED' }),
+          });
+          return;
         }
         resolve({ ok: true, port: listeningPort, bindHost: listeningHost });
       });
@@ -1772,7 +1881,7 @@ function createRemoteBridgeServer({
         try {
           for (let attempt = 0; attempt < 4; attempt += 1) {
             const attemptEpoch = tokenEpoch;
-            const diskLoaded = await readRemoteBridgeConfigFileAsync(configPath);
+            const diskLoaded = await readRemoteBridgeConfigFileAsync(configPath, { recordDiag });
             const baseCfg = diskLoaded.ok && diskLoaded.exists ? diskLoaded.config : config;
             const nextCfg = buildNextCfg(baseCfg, attemptEpoch > 0 ? latestTokens : null);
             const writeRes = await writeRemoteBridgeConfigFileAtomicAsync(configPath, nextCfg);
@@ -1786,10 +1895,19 @@ function createRemoteBridgeServer({
             }
           }
           const finalCfg = buildNextCfg(config, latestTokens);
+          const finalEpoch = tokenEpoch;
           const finalWrite = await writeRemoteBridgeConfigFileAtomicAsync(configPath, finalCfg);
           if (!finalWrite.ok) return finalWrite;
-          config = finalCfg;
-          latestTokens = { token: finalCfg.token, bundleToken: finalCfg.bundleToken, epoch: tokenEpoch };
+          if (tokenEpoch === finalEpoch) {
+            config = finalCfg;
+            latestTokens = { token: finalCfg.token, bundleToken: finalCfg.bundleToken, epoch: tokenEpoch };
+          } else {
+            const resyncCfg = buildNextCfg(finalCfg, latestTokens);
+            const resyncWrite = await writeRemoteBridgeConfigFileAtomicAsync(configPath, resyncCfg);
+            if (!resyncWrite.ok) return resyncWrite;
+            config = resyncCfg;
+            latestTokens = { token: resyncCfg.token, bundleToken: resyncCfg.bundleToken, epoch: tokenEpoch };
+          }
           return { ok: true, reason: null };
         } finally {
           configLockDepth -= 1;
@@ -1905,7 +2023,7 @@ function createRemoteBridgeServer({
     const saveRes = withExclusiveFileLockSync(
       `${path.resolve(configPath)}.lock`,
       () => {
-        const diskLoaded = readRemoteBridgeConfigFile(configPath);
+        const diskLoaded = readRemoteBridgeConfigFile(configPath, { recordDiag });
         const baseCfg = diskLoaded.ok && diskLoaded.exists ? diskLoaded.config : config;
         const nextCfg = {
           ...baseCfg,
@@ -1930,23 +2048,36 @@ function createRemoteBridgeServer({
   }
 
   async function rotateTokenAsync() {
+    const startEpoch = tokenEpoch;
     return enqueueConfigOp(async () => {
       if (disposed) {
         return { ok: false, reason: 'ERR_REMOTE_BRIDGE_DISPOSED', status: await getStatusAsync({ includeSecrets: true }) };
       }
       const nextToken = generateBridgeToken();
       const nextBundleToken = generateBridgeToken();
-      const saveRes = await persistConfigLockedAsync((baseCfg) => ({
-        ...baseCfg,
-        token: nextToken,
-        bundleToken: nextBundleToken,
-        updatedAt: new Date().toISOString(),
-      }));
+      const saveRes = await persistConfigLockedAsync((baseCfg, activeTokens) => {
+        if (activeTokens && activeTokens.epoch > startEpoch) {
+          return {
+            ...baseCfg,
+            token: activeTokens.token,
+            bundleToken: activeTokens.bundleToken,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return {
+          ...baseCfg,
+          token: nextToken,
+          bundleToken: nextBundleToken,
+          updatedAt: new Date().toISOString(),
+        };
+      });
       if (!saveRes.ok) {
         return { ok: false, reason: saveRes.reason, status: await getStatusAsync({ includeSecrets: true }) };
       }
-      tokenEpoch += 1;
-      latestTokens = { token: config.token, bundleToken: config.bundleToken, epoch: tokenEpoch };
+      if (tokenEpoch === startEpoch) {
+        tokenEpoch += 1;
+        latestTokens = { token: config.token, bundleToken: config.bundleToken, epoch: tokenEpoch };
+      }
       needsBundleTokenPersist = false;
       return { ok: true, reason: null, status: await getStatusAsync({ includeSecrets: true }) };
     });
@@ -2001,11 +2132,11 @@ function createRemoteBridgeServer({
   }
 
   function getStatus({ includeSecrets = false } = {}) {
-    return assembleBridgeStatus(resolveRemoteBundleDescriptor(remoteDistDir), includeSecrets);
+    return assembleBridgeStatus(resolveRemoteBundleDescriptor(remoteDistDir, { recordDiag }), includeSecrets);
   }
 
   async function getStatusAsync({ includeSecrets = false } = {}) {
-    return assembleBridgeStatus(await resolveRemoteBundleDescriptorAsync(remoteDistDir), includeSecrets);
+    return assembleBridgeStatus(await resolveRemoteBundleDescriptorAsync(remoteDistDir, { recordDiag }), includeSecrets);
   }
 
   function getReservedPorts() {
