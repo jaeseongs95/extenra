@@ -22,18 +22,41 @@ const {
   lstatSafeNoFollowAsync,
   readFileBoundedNoFollowSync,
   readFileBoundedNoFollowAsync,
+  renameWithTransientRetrySync,
+  isFilesystemCaseInsensitiveAtPathAsync,
+  arePathsEquivalentOnFs,
 } = require('./fs-safety');
+const { parseSafeJson } = require('../runtime/shared/safe-json');
 const { LOCK_ERROR_CODES, LOCK_RECLAIM_STATES, BOUNDED_READ_FAILURE_KINDS } = require('../core/domain-enums');
 
-const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const OWNER_METADATA_FILE = 'owner.json';
 const DEFAULT_JSON_STORE_LOCK_RETRIES_MS = Object.freeze([10, 20, 40, 80, 120, 200, 300]);
+const MAX_LOCK_DIAGNOSTICS = 32;
 const activeLockReleases = new Map();
 const inProcessLockQueues = new Map();
+let lockQueueKeyChain = Promise.resolve();
+const recentLockDiagnostics = [];
 let exitCleanupRegistered = false;
 
-function normalizeLockQueueKey(lockPath) {
-  return path.resolve(String(lockPath || '')).toLowerCase();
+function recordLockWarning(op, err) {
+  const code = err && typeof err.code === 'string' && err.code ? err.code : 'UNKNOWN';
+  const message = err && err.message ? err.message : String(err || code);
+  if (recentLockDiagnostics.length >= MAX_LOCK_DIAGNOSTICS) {
+    recentLockDiagnostics.shift();
+  }
+  recentLockDiagnostics.push({ op, code, message, at: Date.now() });
+}
+
+async function normalizeLockQueueKeyAsync(lockPath) {
+  const resolved = path.resolve(String(lockPath || ''));
+  return (await isFilesystemCaseInsensitiveAtPathAsync(resolved)) ? resolved.toLowerCase() : resolved;
+}
+
+function isMatchingLockPath(entry, lockPath) {
+  if (!lockPath) return true;
+  if (entry.lockPath === lockPath) return true;
+  if (entry.canonicalLockPath && path.resolve(lockPath) === entry.canonicalLockPath) return true;
+  return arePathsEquivalentOnFs(entry.lockPath, lockPath);
 }
 
 /**
@@ -46,23 +69,31 @@ function normalizeLockQueueKey(lockPath) {
  * @returns {Promise<T>}
  */
 function enqueueLockPathOp(lockPath, task) {
-  const key = normalizeLockQueueKey(lockPath);
-  const prev = inProcessLockQueues.get(key) || Promise.resolve();
-  const next = prev.then(task, task);
-  const settled = next.then(
-    () => {
-      if (inProcessLockQueues.get(key) === settled) {
-        inProcessLockQueues.delete(key);
+  const enqueuePromise = lockQueueKeyChain.then(async () => {
+    const key = await normalizeLockQueueKeyAsync(lockPath);
+    const prev = inProcessLockQueues.get(key) || Promise.resolve();
+    const next = prev.then(task, task);
+    const settled = next.then(
+      () => {
+        if (inProcessLockQueues.get(key) === settled) {
+          inProcessLockQueues.delete(key);
+        }
+      },
+      () => {
+        if (inProcessLockQueues.get(key) === settled) {
+          inProcessLockQueues.delete(key);
+        }
       }
-    },
-    () => {
-      if (inProcessLockQueues.get(key) === settled) {
-        inProcessLockQueues.delete(key);
-      }
-    }
+    );
+    inProcessLockQueues.set(key, settled);
+    return next;
+  });
+  // Serialize key resolution only (not task execution) so concurrent callers keep FIFO order with zero sync fs calls.
+  lockQueueKeyChain = enqueuePromise.then(
+    () => undefined,
+    () => undefined
   );
-  inProcessLockQueues.set(key, settled);
-  return next;
+  return enqueuePromise;
 }
 
 function ensureExitCleanupHook() {
@@ -90,7 +121,7 @@ function matchesRecordedIdentity(recorded, currentStat) {
 
 function parseLockOwnerReadResult(res) {
   if (!res.ok || typeof res.text !== 'string') return null;
-  const parsed = JSON.parse(res.text);
+  const parsed = parseSafeJson(res.text);
   if (!parsed || typeof parsed.token !== 'string') return null;
   return { token: parsed.token, stat: res.stat };
 }
@@ -116,8 +147,11 @@ function getLockLastActivityMs(lockPath, dirStat) {
   let ownerStat = null;
   try {
     ownerStat = lstatSafeNoFollow(path.join(lockPath, OWNER_METADATA_FILE));
-  } catch (_err) {
-    // owner.json may not exist yet during concurrent lock creation.
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') {
+      recordLockWarning('OWNER_STAT_FAILED', err);
+      return Date.now();
+    }
   }
   return computeLatestActivityMs(dirStat, ownerStat);
 }
@@ -133,22 +167,58 @@ function buildStaleLockTempPath(lockPath) {
   return `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
 }
 
+function isReclaimSnapshotStillStale(existing, recheckDir, ownerBefore, ownerAfter, lastActivityMs, effectiveStaleMs) {
+  if (!recheckDir || !hasSameFileIdentity(existing, recheckDir)) return false;
+  if (Date.now() - lastActivityMs <= effectiveStaleMs) return false;
+  if (ownerBefore && ownerBefore.token) {
+    return Boolean(ownerAfter && ownerAfter.token === ownerBefore.token);
+  }
+  return !ownerAfter;
+}
+
 function tryAtomicReclaimStaleDir(lockPath, effectiveStaleMs) {
-  const existing = lstatSafeNoFollow(lockPath);
+  const existing = lstatSafeNoFollow(lockPath, fs, { bigint: true });
   const early = classifyExistingLockDirForReclaim(existing);
   if (early) return early;
+  const ownerBefore = readLockOwnerRecordSafe(lockPath);
   const lastActivityMs = getLockLastActivityMs(lockPath, existing);
   if (Date.now() - lastActivityMs <= effectiveStaleMs) return LOCK_RECLAIM_STATES.BUSY;
+
+  const recheckDir = lstatSafeNoFollow(lockPath, fs, { bigint: true });
+  if (!recheckDir) return LOCK_RECLAIM_STATES.RETRY;
+  const ownerRecheck = readLockOwnerRecordSafe(lockPath);
+  const recheckActivityMs = getLockLastActivityMs(lockPath, recheckDir);
+  if (!isReclaimSnapshotStillStale(existing, recheckDir, ownerBefore, ownerRecheck, recheckActivityMs, effectiveStaleMs)) {
+    return LOCK_RECLAIM_STATES.BUSY;
+  }
+
   const staleTmp = buildStaleLockTempPath(lockPath);
   try {
     fs.renameSync(lockPath, staleTmp);
   } catch (_renameErr) {
     return LOCK_RECLAIM_STATES.BUSY;
   }
+
+  const movedDir = lstatSafeNoFollow(staleTmp, fs, { bigint: true });
+  const movedOwner = movedDir ? readLockOwnerRecordSafe(staleTmp) : null;
+  const movedActivityMs = movedDir ? getLockLastActivityMs(staleTmp, movedDir) : Date.now();
+  if (!isReclaimSnapshotStillStale(existing, movedDir, ownerBefore, movedOwner, movedActivityMs, effectiveStaleMs)) {
+    try {
+      if (!lstatSafeNoFollow(lockPath, fs, { bigint: true })) {
+        fs.renameSync(staleTmp, lockPath);
+      }
+    } catch (restoreErr) {
+      recordLockWarning('RECLAIM_RESTORE_FAILED', restoreErr);
+    }
+    return LOCK_RECLAIM_STATES.BUSY;
+  }
+
   try {
     fs.rmSync(staleTmp, { recursive: true, force: true });
-  } catch (_rmErr) {
-    // Best-effort cleanup of reclaimed stale lock directory.
+  } catch (rmErr) {
+    if (rmErr && rmErr.code !== 'ENOENT') {
+      recordLockWarning('RECLAIM_RM_FAILED', rmErr);
+    }
   }
   return LOCK_RECLAIM_STATES.RETRY;
 }
@@ -161,11 +231,13 @@ function isSafeOwnerFileStat(st) {
 }
 
 function touchOwnedLockDirectoryBestEffort(lockPath, now) {
-  if (typeof fs.lutimesSync !== 'function') return;
+  if (typeof fs.lutimesSync !== 'function') return false;
   try {
     fs.lutimesSync(lockPath, now, now);
-  } catch (_lutimesErr) {
-    // owner.json futimesSync already refreshed getLockLastActivityMs() without following symlinks.
+    return true;
+  } catch (lutimesErr) {
+    recordLockWarning('DIR_LUTIMES_FAILED', lutimesErr);
+    return false;
   }
 }
 
@@ -178,7 +250,7 @@ function verifyOwnedLockFdMatchesToken(fd, ownerPreStat, token, expectedIdentity
   const byteSize = Number(st.size);
   const buf = Buffer.allocUnsafe(Math.max(1, byteSize));
   const n = fs.readSync(fd, buf, 0, byteSize, 0);
-  const parsed = JSON.parse(buf.subarray(0, n).toString('utf8'));
+  const parsed = parseSafeJson(buf.subarray(0, n).toString('utf8'));
   return Boolean(parsed && parsed.token === token);
 }
 
@@ -215,7 +287,11 @@ function refreshOwnedLockActivitySafe(lockPath, token, expectedIdentity = null) 
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch (_closeErr) {}
+      } catch (closeErr) {
+        if (closeErr && closeErr.code !== 'EBADF') {
+          recordLockWarning('OWNER_FD_CLOSE_FAILED', closeErr);
+        }
+      }
     }
   }
 }
@@ -269,12 +345,16 @@ function cleanupOwnedLockDir(lockPath, token, expectedIdentity = null) {
       if (isOwnedOwnerFileSafeToUnlink(lstatSafeNoFollow(ownerFile, fs, { bigint: true }), expectedIdentity)) {
         fs.unlinkSync(ownerFile);
       }
-    } catch (_unlinkErr) {
-      // Best-effort owner file cleanup before rmdir.
+    } catch (unlinkErr) {
+      if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+        recordLockWarning('OWNER_UNLINK_FAILED', unlinkErr);
+      }
     }
     fs.rmdirSync(lockPath);
-  } catch (_err) {
-    // Lock already removed or reclaimed.
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') {
+      recordLockWarning('LOCK_RMDIR_FAILED', err);
+    }
   }
 }
 
@@ -321,6 +401,7 @@ function registerAcquiredLockHandle(lockPath, token, effectiveStaleMs, expectedI
   ensureExitCleanupHook();
   const handle = {
     lockPath,
+    canonicalLockPath: path.resolve(lockPath),
     release() {
       clearInterval(timer);
       cleanupOwnedLockDir(lockPath, token, expectedIdentity);
@@ -408,7 +489,11 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000) {
     try {
       fs.writeFileSync(ownerFile, buildLockOwnerJson(token, dirIdentity), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     } catch (ownerErr) {
-      try { fs.rmdirSync(lockPath); } catch (_rmErr) { /* best-effort */ }
+      try {
+        fs.rmdirSync(lockPath);
+      } catch (rmErr) {
+        recordLockWarning('LOCK_ROLLBACK_RMDIR_FAILED', rmErr);
+      }
       throw ownerErr;
     }
     const ownerIdentity = extractStatIdentity(lstatSafeNoFollow(ownerFile, fs, { bigint: true }));
@@ -442,11 +527,13 @@ function releaseExclusiveLock(lockPath, token) {
   if (!token) return;
   const entry = activeLockReleases.get(token);
   if (!entry) return;
-  if (lockPath && entry.lockPath !== lockPath) return;
+  if (!isMatchingLockPath(entry, lockPath)) return;
   activeLockReleases.delete(token);
   try {
     entry.release();
-  } catch (_err) {}
+  } catch (err) {
+    recordLockWarning('LOCK_RELEASE_FAILED', err);
+  }
 }
 
 /**
@@ -477,26 +564,17 @@ function writeAtomicSync(targetPath, data, { isBinary = false, mode = 0o600, ret
     } else {
       fs.writeFileSync(tmpPath, data, { encoding: 'utf8', mode, flag: 'wx' });
     }
-    let lastErr = null;
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      try {
-        fs.renameSync(tmpPath, targetPath);
-        lastErr = null;
-        break;
-      } catch (err) {
-        lastErr = err;
-        if (!err || !TRANSIENT_RENAME_CODES.has(err.code)) {
-          throw err;
-        }
-      }
-    }
-    if (lastErr) throw lastErr;
+    renameWithTransientRetrySync(tmpPath, targetPath, { retryCount: maxAttempts - 1 });
   } finally {
     try {
       if (lstatSafeNoFollow(tmpPath)) {
         fs.unlinkSync(tmpPath);
       }
-    } catch (_err) {}
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        recordLockWarning('ATOMIC_TMP_UNLINK_FAILED', err);
+      }
+    }
   }
 }
 
@@ -515,28 +593,58 @@ async function getLockLastActivityMsAsync(lockPath, dirStat, fsp = fs.promises) 
   let ownerStat = null;
   try {
     ownerStat = await lstatSafeNoFollowAsync(path.join(lockPath, OWNER_METADATA_FILE), fsp);
-  } catch (_err) {
-    // owner.json may not exist yet during concurrent lock creation.
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') {
+      recordLockWarning('OWNER_STAT_FAILED', err);
+      return Date.now();
+    }
   }
   return computeLatestActivityMs(dirStat, ownerStat);
 }
 
 async function tryAtomicReclaimStaleDirAsync(lockPath, effectiveStaleMs, fsp = fs.promises) {
-  const existing = await lstatSafeNoFollowAsync(lockPath, fsp);
+  const existing = await lstatSafeNoFollowAsync(lockPath, fsp, { bigint: true });
   const early = classifyExistingLockDirForReclaim(existing);
   if (early) return early;
+  const ownerBefore = await readLockOwnerRecordSafeAsync(lockPath, fsp);
   const lastActivityMs = await getLockLastActivityMsAsync(lockPath, existing, fsp);
   if (Date.now() - lastActivityMs <= effectiveStaleMs) return LOCK_RECLAIM_STATES.BUSY;
+
+  const recheckDir = await lstatSafeNoFollowAsync(lockPath, fsp, { bigint: true });
+  if (!recheckDir) return LOCK_RECLAIM_STATES.RETRY;
+  const ownerRecheck = await readLockOwnerRecordSafeAsync(lockPath, fsp);
+  const recheckActivityMs = await getLockLastActivityMsAsync(lockPath, recheckDir, fsp);
+  if (!isReclaimSnapshotStillStale(existing, recheckDir, ownerBefore, ownerRecheck, recheckActivityMs, effectiveStaleMs)) {
+    return LOCK_RECLAIM_STATES.BUSY;
+  }
+
   const staleTmp = buildStaleLockTempPath(lockPath);
   try {
     await fsp.rename(lockPath, staleTmp);
   } catch (_renameErr) {
     return LOCK_RECLAIM_STATES.BUSY;
   }
+
+  const movedDir = await lstatSafeNoFollowAsync(staleTmp, fsp, { bigint: true });
+  const movedOwner = movedDir ? await readLockOwnerRecordSafeAsync(staleTmp, fsp) : null;
+  const movedActivityMs = movedDir ? await getLockLastActivityMsAsync(staleTmp, movedDir, fsp) : Date.now();
+  if (!isReclaimSnapshotStillStale(existing, movedDir, ownerBefore, movedOwner, movedActivityMs, effectiveStaleMs)) {
+    try {
+      if (!(await lstatSafeNoFollowAsync(lockPath, fsp, { bigint: true }))) {
+        await fsp.rename(staleTmp, lockPath);
+      }
+    } catch (restoreErr) {
+      recordLockWarning('RECLAIM_RESTORE_FAILED', restoreErr);
+    }
+    return LOCK_RECLAIM_STATES.BUSY;
+  }
+
   try {
     await fsp.rm(staleTmp, { recursive: true, force: true });
-  } catch (_rmErr) {
-    // Best-effort cleanup of reclaimed stale lock directory.
+  } catch (rmErr) {
+    if (rmErr && rmErr.code !== 'ENOENT') {
+      recordLockWarning('RECLAIM_RM_FAILED', rmErr);
+    }
   }
   return LOCK_RECLAIM_STATES.RETRY;
 }
@@ -551,12 +659,16 @@ async function cleanupOwnedLockDirAsync(lockPath, token, expectedIdentity = null
       if (isOwnedOwnerFileSafeToUnlink(await lstatSafeNoFollowAsync(ownerFile, fsp, { bigint: true }), expectedIdentity)) {
         await fsp.unlink(ownerFile);
       }
-    } catch (_unlinkErr) {
-      // Best-effort owner file cleanup before rmdir.
+    } catch (unlinkErr) {
+      if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+        recordLockWarning('OWNER_UNLINK_FAILED', unlinkErr);
+      }
     }
     await fsp.rmdir(lockPath);
-  } catch (_err) {
-    // Lock already removed or reclaimed.
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') {
+      recordLockWarning('LOCK_RMDIR_FAILED', err);
+    }
   }
 }
 
@@ -634,7 +746,11 @@ async function acquireExclusiveLockDetailedAsync(lockPath, staleMs = 60000, opti
     try {
       await fsp.writeFile(ownerFile, buildLockOwnerJson(token, dirIdentity), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     } catch (ownerErr) {
-      try { await fsp.rmdir(lockPath); } catch (_rmErr) { /* best-effort */ }
+      try {
+        await fsp.rmdir(lockPath);
+      } catch (rmErr) {
+        recordLockWarning('LOCK_ROLLBACK_RMDIR_FAILED', rmErr);
+      }
       throw ownerErr;
     }
     const ownerIdentity = extractStatIdentity(await lstatSafeNoFollowAsync(ownerFile, fsp, { bigint: true }));
@@ -655,7 +771,7 @@ async function releaseExclusiveLockAsync(lockPath, token) {
   if (!token) return;
   const entry = activeLockReleases.get(token);
   if (!entry) return;
-  if (lockPath && entry.lockPath !== lockPath) return;
+  if (!isMatchingLockPath(entry, lockPath)) return;
   activeLockReleases.delete(token);
   try {
     if (typeof entry.releaseAsync === 'function') {
@@ -663,8 +779,8 @@ async function releaseExclusiveLockAsync(lockPath, token) {
     } else {
       entry.release();
     }
-  } catch (_err) {
-    // Best-effort lock release.
+  } catch (err) {
+    recordLockWarning('LOCK_RELEASE_FAILED', err);
   }
 }
 
@@ -722,6 +838,15 @@ async function withExclusiveFileLockAsync(
   });
 }
 
+/**
+ * Returns a shallow copy of recent bounded advisory-lock diagnostic entries.
+ *
+ * @returns {Array<Record<string, unknown>>}
+ */
+function getLockDiagnostics() {
+  return recentLockDiagnostics.slice();
+}
+
 module.exports = {
   acquireExclusiveLockDetailed,
   acquireExclusiveLockDetailedAsync,
@@ -732,4 +857,5 @@ module.exports = {
   withExclusiveFileLockSync,
   withExclusiveFileLockAsync,
   writeAtomicSync,
+  getLockDiagnostics,
 };

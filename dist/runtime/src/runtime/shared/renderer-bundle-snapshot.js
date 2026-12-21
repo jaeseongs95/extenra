@@ -16,6 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {
+  WINDOWS_RESERVED_BASE_RE,
   isUnsafePlatformPath,
   hasTrailingDotOrSpaceSegment,
   hasUnsafeAncestorDirectory,
@@ -33,7 +34,6 @@ const { RENDERER_BUNDLE_FORMATS, BOUNDED_READ_FAILURE_KINDS, CORE_ERROR_CODES } 
 
 const ALLOWED_RENDERER_BUNDLE_EXTS = new Set(['.js', '.cjs', '.json']);
 const TEST_SPEC_FILE_RE = /\.(?:test|spec)\.(?:js|cjs)$/i;
-const WINDOWS_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)$/i;
 const MAX_BUNDLE_FILES = 256;
 const MAX_BUNDLE_DIRS = 256;
 const MAX_SINGLE_FILE_BYTES = 512 * 1024;
@@ -67,7 +67,7 @@ function isWindowsReservedSegment(seg) {
   const dot = clean.indexOf('.');
   let baseEnd = dot === -1 ? clean.length : dot;
   while (baseEnd > 0 && (clean[baseEnd - 1] === '.' || clean[baseEnd - 1] === ' ')) baseEnd -= 1;
-  return WINDOWS_RESERVED_NAME_RE.test(clean.slice(0, baseEnd));
+  return WINDOWS_RESERVED_BASE_RE.test(clean.slice(0, baseEnd));
 }
 
 function validateSegmentName(seg) {

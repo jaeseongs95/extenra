@@ -35,12 +35,21 @@ const {
 
 const WRAPPED_FN_SYMBOL = Symbol.for('addonHost.updateSurvival.wrappedFn.v1');
 const HOST_CLI_META_FILENAME = 'host-cli.json';
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
-function safeRealpath(p) {
+function toClosedErrCode(err, fallback) {
+  const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : '';
+  return code || fallback;
+}
+
+function safeRealpath(p, recordDiag = null) {
   try {
     const fn = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native : fs.realpathSync;
     return fn(p);
-  } catch (_err) {
+  } catch (err) {
+    if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR' && typeof recordDiag === 'function') {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_REALPATH_ERR', toClosedErrCode(err, 'ERR_REALPATH_FAILED'));
+    }
     return path.resolve(p);
   }
 }
@@ -93,7 +102,10 @@ function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, elec
     if (hasUnsafeAncestorDirectory(nodePath)) return false;
     const st = lstatSafeNoFollow(nodePath);
     if (!st || st.isSymbolicLink() || !st.isFile()) return false;
-  } catch (_err) {
+  } catch (err) {
+    if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR') {
+      process.stderr.write(`[update-survival] node stat warning: ${toClosedErrCode(err, 'ERR_STAT_FAILED')}\n`);
+    }
     return false;
   }
   const forbidden = [];
@@ -127,7 +139,7 @@ function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, elec
   return true;
 }
 
-function readHostCliMeta(hostDataDir) {
+function readHostCliMeta(hostDataDir, recordDiag = null) {
   if (typeof hostDataDir !== 'string' || !hostDataDir.trim() || isUnsafePlatformPath(hostDataDir)) return null;
   try {
     if (hasUnsafeAncestorDirectory(hostDataDir)) return null;
@@ -139,7 +151,10 @@ function readHostCliMeta(hostDataDir) {
     const parsed = parseSafeJson(readRes.text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     return parsed;
-  } catch (_err) {
+  } catch (err) {
+    if (err && err.code !== 'ENOENT' && typeof recordDiag === 'function') {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_META_ERR', toClosedErrCode(err, 'ERR_HOST_CLI_META_READ_FAILED'));
+    }
     return null;
   }
 }
@@ -203,7 +218,6 @@ function unlinkRegularFileSafe(filePath, recordDiag = null) {
  */
 function waitForAckFileSync(ackFilePath, timeoutMs, sleepFn = sleepSyncBounded, isAbortedFn = null) {
   const deadline = Date.now() + timeoutMs;
-  let lastPollErrCode = null;
   while (Date.now() <= deadline) {
     if (typeof isAbortedFn === 'function' && isAbortedFn()) {
       return false;
@@ -215,14 +229,13 @@ function waitForAckFileSync(ackFilePath, timeoutMs, sleepFn = sleepSyncBounded, 
       }
     } catch (err) {
       if (err && err.code !== 'ENOENT') {
-        lastPollErrCode = err.code ? String(err.code) : 'ERR_ACK_READ_FAILED';
+        return false;
       }
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
     sleepFn(Math.min(10, remaining));
   }
-  if (lastPollErrCode) return false;
   return false;
 }
 
@@ -263,6 +276,8 @@ function createUpdateSurvivalHook({
 
   let installed = false;
   let origLoad = null;
+  let hookLoad = null;
+  let hookActive = false;
   let wrappedTargets = [];
   let lastHandoff = null;
 
@@ -270,7 +285,7 @@ function createUpdateSurvivalHook({
     if (typeof hostDataDir !== 'string' || !hostDataDir.trim() || isUnsafePlatformPath(hostDataDir)) {
       return { ok: false, reason: 'ERR_HOST_CLI_META_MISSING' };
     }
-    const meta = readHostCliMeta(hostDataDir);
+    const meta = readHostCliMeta(hostDataDir, recordDiag);
     if (!meta) return { ok: false, reason: 'ERR_HOST_CLI_META_MISSING' };
     const cliEntryPath = typeof meta.cliEntryPath === 'string' ? meta.cliEntryPath.trim() : '';
     if (!cliEntryPath || isUnsafePlatformPath(cliEntryPath) || !path.isAbsolute(cliEntryPath)) {
@@ -284,7 +299,8 @@ function createUpdateSurvivalHook({
       if (!cliStat || cliStat.isSymbolicLink() || !cliStat.isFile()) {
         return { ok: false, reason: 'ERR_CLI_ENTRY_NOT_FOUND' };
       }
-    } catch (_err) {
+    } catch (err) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_CLI_STAT_ERR', toClosedErrCode(err, 'ERR_CLI_ENTRY_NOT_FOUND'));
       return { ok: false, reason: 'ERR_CLI_ENTRY_NOT_FOUND' };
     }
 
@@ -303,7 +319,7 @@ function createUpdateSurvivalHook({
     let externalNode = null;
     for (let i = 0; i < candidates.length; i += 1) {
       if (isValidExternalNodeBinary(candidates[i], { appExecutablePath, asarPath })) {
-        const resolved = safeRealpath(candidates[i]);
+        const resolved = safeRealpath(candidates[i], recordDiag);
         if (!isUnsafePlatformPath(resolved)) {
           externalNode = resolved;
           break;
@@ -314,11 +330,13 @@ function createUpdateSurvivalHook({
       return { ok: false, reason: 'ERR_NO_EXTERNAL_NODE_OUTSIDE_INSTDIR' };
     }
 
+    const rawSha = typeof meta.lastPatchedAsarSha256 === 'string' ? meta.lastPatchedAsarSha256.trim().toLowerCase() : '';
+    const prevAsarSha = rawSha && SHA256_HEX_RE.test(rawSha) ? rawSha : null;
     return {
       ok: true,
       nodeExecPath: externalNode,
       cliEntryPath,
-      prevAsarSha: typeof meta.lastPatchedAsarSha256 === 'string' ? meta.lastPatchedAsarSha256 : null,
+      prevAsarSha,
     };
   }
 
@@ -347,7 +365,7 @@ function createUpdateSurvivalHook({
       '--wait-timeout',
       String(config.waitTimeoutMs),
     ];
-    if (resolved.prevAsarSha) {
+    if (resolved.prevAsarSha && SHA256_HEX_RE.test(resolved.prevAsarSha)) {
       args.push('--prev-bundle-sha', resolved.prevAsarSha);
     }
 
@@ -373,7 +391,7 @@ function createUpdateSurvivalHook({
       const acked = waitForAckFileSync(ackFilePath, config.ackTimeoutMs, sleepSyncFn, () => Boolean(spawnErr));
 
       if (spawnErr) {
-        writeCancelFileSafe(cancelFilePath);
+        unlinkRegularFileSafe(cancelFilePath, recordDiag);
         unlinkRegularFileSafe(ackFilePath, recordDiag);
         const reason = spawnErr && spawnErr.message ? spawnErr.message : String(spawnErr);
         lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${reason}` };
@@ -414,6 +432,7 @@ function createUpdateSurvivalHook({
       recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'UPDATE_SURVIVAL_HANDOFF_ARMED', `helperPid=${lastHandoff.helperPid || 'unknown'}`);
       return true;
     } catch (err) {
+      unlinkRegularFileSafe(cancelFilePath, recordDiag);
       unlinkRegularFileSafe(ackFilePath, recordDiag);
       const reason = err && err.message ? err.message : String(err);
       lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${reason}` };
@@ -450,8 +469,8 @@ function createUpdateSurvivalHook({
     try {
       targetObj[methodName] = wrapped;
       wrappedTargets.push({ targetObj, methodName, origFn, wrapped });
-    } catch (_assignErr) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_WRAP_SKIPPED', 'updater_target_readonly');
+    } catch (assignErr) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_WRAP_SKIPPED', toClosedErrCode(assignErr, 'ERR_UPDATER_TARGET_READONLY'));
     }
   }
 
@@ -473,10 +492,10 @@ function createUpdateSurvivalHook({
     }
 
     origLoad = moduleApi._load;
-    const hookLoad = function updateSurvivalModuleLoad(...args) {
-      const request = args[0];
+    hookActive = true;
+    hookLoad = function updateSurvivalModuleLoad(...args) {
       const res = origLoad.apply(this, args);
-      if (request === config.updaterModule) {
+      if (hookActive && args[0] === config.updaterModule) {
         try {
           wrapUpdaterExport(res);
         } catch (wrapErr) {
@@ -518,7 +537,8 @@ function createUpdateSurvivalHook({
   }
 
   function dispose() {
-    if (installed && moduleApi && origLoad) {
+    hookActive = false;
+    if (installed && moduleApi && origLoad && moduleApi._load === hookLoad) {
       moduleApi._load = origLoad;
     }
     for (let i = 0; i < wrappedTargets.length; i += 1) {
@@ -537,6 +557,7 @@ function createUpdateSurvivalHook({
     }
     wrappedTargets = [];
     origLoad = null;
+    hookLoad = null;
     installed = false;
   }
 

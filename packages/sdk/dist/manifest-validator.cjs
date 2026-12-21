@@ -305,6 +305,9 @@ const CORE_ERROR_CODES = freezeEnum({
   UI_CONDITION_TOO_COMPLEX: 'ERR_UI_CONDITION_TOO_COMPLEX',
   SLOT_CONFLICT: 'ERR_SLOT_CONFLICT',
   NAMESPACE_CONFLICT: 'ERR_NAMESPACE_CONFLICT',
+  IPC_PREFIX_CONFLICT: 'ERR_IPC_PREFIX_CONFLICT',
+  DUPLICATE_SETTINGS_FILE: 'ERR_DUPLICATE_SETTINGS_FILE',
+  DUPLICATE_CONFIG_SCOPE_WRITER: 'ERR_DUPLICATE_CONFIG_SCOPE_WRITER',
   JSON_OUTPUT_TOO_LARGE: 'ERR_JSON_OUTPUT_TOO_LARGE',
   JSON_MAX_DEPTH_EXCEEDED: 'ERR_JSON_MAX_DEPTH_EXCEEDED',
   JSON_MAX_NODES_EXCEEDED: 'ERR_JSON_MAX_NODES_EXCEEDED',
@@ -519,6 +522,7 @@ function appendPointer(basePath, segment) {
 }
 
 const MAX_SCHEMA_VALUE_DEPTH = 64;
+const MAX_UNIQUE_ITEM_VISITS = 10000;
 
 function hasPairSeen(seenPairs, a, b) {
   const inner = seenPairs.get(a);
@@ -706,36 +710,59 @@ function canonicalPrimitiveKey(val) {
   return t === 'object' ? null : `x:${t}`;
 }
 
-function canonicalContainerKey(val, seen, depth) {
+function canonicalContainerKey(val, seen, depth, budget, memo) {
   if (Array.isArray(val)) {
     const parts = [];
-    for (let i = 0; i < val.length; i += 1) parts.push(canonicalItemKey(val[i], seen, depth + 1));
+    for (let i = 0; i < val.length; i += 1) parts.push(canonicalItemKey(val[i], seen, depth + 1, budget, memo));
     return `a:${val.length}:${parts.join(',')}]`;
   }
   const keys = Object.keys(val).sort((a, b) => (a < b ? -1 : Number(a > b)));
   const parts = [];
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
-    parts.push(`${JSON.stringify(k)}=${canonicalItemKey(val[k], seen, depth + 1)}`);
+    parts.push(`${JSON.stringify(k)}=${canonicalItemKey(val[k], seen, depth + 1, budget, memo)}`);
   }
   return `o:${keys.length}:${parts.join(',')}}`;
 }
 
-function canonicalItemKey(val, seen, depth) {
+function canonicalItemKey(val, seen, depth, budget, memo) {
   const prim = canonicalPrimitiveKey(val);
   if (prim !== null) return prim;
-  if (depth >= MAX_SCHEMA_VALUE_DEPTH) return '~depth';
-  if (seen.has(val)) return '~cycle';
+  budget.visits += 1;
+  if (budget.visits > MAX_UNIQUE_ITEM_VISITS) {
+    budget.overflow = true;
+    return '~budget';
+  }
+  if (depth >= MAX_SCHEMA_VALUE_DEPTH) {
+    budget.sawDepth = true;
+    return '~depth';
+  }
+  if (seen.has(val)) {
+    budget.sawCycle = true;
+    return '~cycle';
+  }
+  if (memo.has(val)) return memo.get(val);
   seen.add(val);
+  const prevSawCycle = budget.sawCycle;
+  const prevSawDepth = budget.sawDepth;
+  budget.sawCycle = false;
+  budget.sawDepth = false;
   try {
-    return canonicalContainerKey(val, seen, depth);
+    const key = canonicalContainerKey(val, seen, depth, budget, memo);
+    if (!budget.sawCycle && !budget.sawDepth && !budget.overflow) {
+      memo.set(val, key);
+    }
+    budget.sawCycle = prevSawCycle || budget.sawCycle;
+    budget.sawDepth = prevSawDepth || budget.sawDepth;
+    return key;
   } finally {
     seen.delete(val);
   }
 }
 
-function registerComplexDuplicateCheck(item, seenComplexBuckets) {
-  const bucketKey = canonicalItemKey(item, new Set(), 0);
+function registerComplexDuplicateCheck(item, seenComplexBuckets, budget, memo) {
+  const bucketKey = canonicalItemKey(item, new Set(), 0, budget, memo);
+  if (budget.overflow) return false;
   const bucket = seenComplexBuckets.get(bucketKey);
   if (!bucket) {
     seenComplexBuckets.set(bucketKey, [item]);
@@ -753,14 +780,18 @@ function hasDuplicateItems(arr) {
   if (arr.length >= 2 && Object.keys(arr).length < arr.length - 1) return true;
   const seenPrimitives = new Set();
   const seenComplexBuckets = new Map();
+  const budget = { visits: 0, overflow: false, sawCycle: false, sawDepth: false };
+  const memo = new Map();
   for (let i = 0; i < arr.length; i += 1) {
     const item = arr[i];
     if (item === null || (typeof item !== 'object' && typeof item !== 'function')) {
       const primKey = item === null ? 'n:null' : `${typeof item}:${Object.is(item, -0) ? '0' : String(item)}`;
       if (seenPrimitives.has(primKey)) return true;
       seenPrimitives.add(primKey);
-    } else if (registerComplexDuplicateCheck(item, seenComplexBuckets)) {
+    } else if (registerComplexDuplicateCheck(item, seenComplexBuckets, budget, memo)) {
       return true;
+    } else if (budget.overflow) {
+      return 'overflow';
     }
   }
   return false;
@@ -774,12 +805,17 @@ function validateArrayKeywords(node, data, instancePath, errors, seenObjects, de
   if (exceedsMaxItems) {
     pushError(errors, instancePath, 'maxItems', `must NOT have more than ${node.maxItems} items`);
   }
-  if (node.uniqueItems && (!exceedsMaxItems || data.length <= 256) && hasDuplicateItems(data)) {
-    pushError(errors, instancePath, 'uniqueItems', 'must NOT have duplicate items');
-  }
   if (node.items && !exceedsMaxItems) {
     for (let i = 0; i < data.length; i += 1) {
       validateNode(node.items, data[i], appendPointer(instancePath, i), errors, seenObjects, depth + 1);
+    }
+  }
+  if (node.uniqueItems && (!exceedsMaxItems || data.length <= 256)) {
+    const dupRes = hasDuplicateItems(data);
+    if (dupRes === 'overflow') {
+      pushError(errors, instancePath, 'uniqueItems', 'must not contain excessively complex values');
+    } else if (dupRes) {
+      pushError(errors, instancePath, 'uniqueItems', 'must NOT have duplicate items');
     }
   }
 }
@@ -1197,10 +1233,35 @@ function normalizeSettingsBridgeBlock(raw) {
   };
 }
 
+function normalizeConfigScopesArray(rawScopes) {
+  return rawScopes
+    .filter((s) => s && typeof s === 'object' && typeof s.scopeId === 'string' && s.scopeId.length > 0)
+    .map((s) => ({
+      scopeId: s.scopeId,
+      access: s.access === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY,
+      maxBytes:
+        Number.isInteger(s.maxBytes) && s.maxBytes >= 1024 && s.maxBytes <= 262144 ? s.maxBytes : 262144,
+    }));
+}
+
+function sortConfigScopes(scopes) {
+  return scopes.slice().sort((a, b) => (a.scopeId < b.scopeId ? -1 : Number(a.scopeId > b.scopeId)));
+}
+
 function normalizeConfigBridgeBlock(manifest) {
-  const rawConfigSource =
-    manifest.configBridge ||
-    (manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null);
+  const topConfig = manifest.configBridge && typeof manifest.configBridge === 'object' ? manifest.configBridge : null;
+  const permsConfig =
+    manifest.permissions && typeof manifest.permissions === 'object' && manifest.permissions.configBridge && typeof manifest.permissions.configBridge === 'object'
+      ? manifest.permissions.configBridge
+      : null;
+  if (topConfig && Array.isArray(topConfig.scopes) && permsConfig && Array.isArray(permsConfig.scopes)) {
+    const topCanon = sortConfigScopes(normalizeConfigScopesArray(topConfig.scopes));
+    const permsCanon = sortConfigScopes(normalizeConfigScopesArray(permsConfig.scopes));
+    if (JSON.stringify(topCanon) !== JSON.stringify(permsCanon)) {
+      throw new Error(CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID);
+    }
+  }
+  const rawConfigSource = topConfig || permsConfig;
   if (
     !rawConfigSource ||
     typeof rawConfigSource !== 'object' ||
@@ -1209,14 +1270,7 @@ function normalizeConfigBridgeBlock(manifest) {
   ) {
     return null;
   }
-  const scopes = rawConfigSource.scopes
-    .filter((s) => s && typeof s === 'object' && typeof s.scopeId === 'string' && s.scopeId.length > 0)
-    .map((s) => ({
-      scopeId: s.scopeId,
-      access: s.access === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY,
-      maxBytes:
-        Number.isInteger(s.maxBytes) && s.maxBytes >= 1024 && s.maxBytes <= 262144 ? s.maxBytes : 262144,
-    }));
+  const scopes = normalizeConfigScopesArray(rawConfigSource.scopes);
   return scopes.length > 0 ? { scopes } : null;
 }
 
@@ -1615,7 +1669,6 @@ const _urlGetters = _URL
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
-const _ObjectEntries = Object.entries;
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
@@ -1667,12 +1720,21 @@ const FORBIDDEN_INTERNAL_SUFFIXES = _ObjectFreeze([
 ]);
 
 const FORBIDDEN_REQUEST_HEADERS = _ObjectFreeze([
+  'connection',
+  'content-length',
   'cookie',
   'cookie2',
   'host',
+  'keep-alive',
   'origin',
-  'referer',
+  'proxy-authenticate',
   'proxy-authorization',
+  'proxy-connection',
+  'referer',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
   'x-forwarded-for',
   'x-forwarded-host',
   'x-real-ip',
@@ -3619,6 +3681,13 @@ function stripTrailingPathSeparators(rawPath) {
   return end === s.length ? s : s.slice(0, end);
 }
 
+function isEscapingRelativePath(rel, sep) {
+  if (rel === '..') return true;
+  if (rel.startsWith('../') || rel.startsWith('..\\')) return true;
+  if (sep && rel.startsWith(`..${sep}`)) return true;
+  return false;
+}
+
 function isUnsafeCoreRelPath(raw) {
   if (typeof raw !== 'string') return true;
   const trimmed = raw.trim();
@@ -3705,13 +3774,13 @@ async function resolveConfinedScriptPathAsync(
     if (pluginsRootDir) {
       const realRoot = await io.realpathAsync(io.resolve(pluginsRootDir));
       const realRootRel = io.relative(realRoot, realBase);
-      if (!realRootRel || realRootRel.startsWith('..') || io.isAbsolute(realRootRel)) {
+      if (!realRootRel || isEscapingRelativePath(realRootRel, io.sep) || io.isAbsolute(realRootRel)) {
         return { ok: false, reason: 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE' };
       }
     }
     const realTarget = await io.realpathAsync(resolvedTarget);
     const realRel = io.relative(realBase, realTarget);
-    if (!realRel || realRel.startsWith('..') || io.isAbsolute(realRel)) {
+    if (!realRel || isEscapingRelativePath(realRel, io.sep) || io.isAbsolute(realRel)) {
       return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
     }
     return { ok: true, resolvedPath: realTarget };
@@ -3763,20 +3832,24 @@ function resolveConfinedScriptPath(
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
   const normalized = io.normalize(relScript);
-  if (normalized === '..' || normalized.startsWith(`..${io.sep}`) || normalized.includes(`${io.sep}..${io.sep}`) || normalized.startsWith('..')) {
+  if (
+    isEscapingRelativePath(normalized, io.sep) ||
+    normalized.includes(`${io.sep}..${io.sep}`) ||
+    normalized.includes('/../')
+  ) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
   const resolvedBase = io.resolve(pluginDir);
   const resolvedTarget = io.resolve(resolvedBase, normalized);
   const rel = io.relative(resolvedBase, resolvedTarget);
-  if (!rel || rel.startsWith('..') || io.isAbsolute(rel)) {
+  if (!rel || isEscapingRelativePath(rel, io.sep) || io.isAbsolute(rel)) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
 
   if (pluginsRootDir) {
     const resolvedRoot = io.resolve(pluginsRootDir);
     const rootRel = io.relative(resolvedRoot, resolvedBase);
-    if (!rootRel || rootRel.startsWith('..') || io.isAbsolute(rootRel)) {
+    if (!rootRel || isEscapingRelativePath(rootRel, io.sep) || io.isAbsolute(rootRel)) {
       return { ok: false, reason: 'ERR_PLUGIN_DIR_ESCAPES_ROOT' };
     }
   }
@@ -3798,13 +3871,13 @@ function resolveConfinedScriptPath(
     if (pluginsRootDir) {
       const realRoot = io.realpathSync(io.resolve(pluginsRootDir));
       const realRootRel = io.relative(realRoot, realBase);
-      if (!realRootRel || realRootRel.startsWith('..') || io.isAbsolute(realRootRel)) {
+      if (!realRootRel || isEscapingRelativePath(realRootRel, io.sep) || io.isAbsolute(realRootRel)) {
         return { ok: false, reason: 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE' };
       }
     }
     const realTarget = io.realpathSync(resolvedTarget);
     const realRel = io.relative(realBase, realTarget);
-    if (!realRel || realRel.startsWith('..') || io.isAbsolute(realRel)) {
+    if (!realRel || isEscapingRelativePath(realRel, io.sep) || io.isAbsolute(realRel)) {
       return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
     }
     return { ok: true, resolvedPath: realTarget };
@@ -3882,7 +3955,7 @@ function validateRendererBundleStaticSpec(bundleSpec, mainHookScript) {
 
 function isConfinedWithinRealDir(io, baseReal, targetReal) {
   const rel = io.relative(baseReal, targetReal);
-  return Boolean(rel) && !rel.startsWith('..') && !io.isAbsolute(rel);
+  return Boolean(rel) && !isEscapingRelativePath(rel, io.sep) && !io.isAbsolute(rel);
 }
 
 function checkRealBundleConfinement(io, realRoot, realBase, realBundleRoot, realEntry, mainHookRealPath, staticSpec) {
@@ -3901,7 +3974,7 @@ function checkRealBundleConfinement(io, realRoot, realBase, realBundleRoot, real
   }
   if (mainHookRealPath) {
     const mhRel = io.relative(realBundleRoot, mainHookRealPath).replace(/\\/g, '/');
-    if (mhRel === '' || (!mhRel.startsWith('..') && !io.isAbsolute(mhRel))) {
+    if (mhRel === '' || (!isEscapingRelativePath(mhRel, '/') && !io.isAbsolute(mhRel))) {
       return { ok: false, reason: 'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN' };
     }
     const normMh = mainHookRealPath.replace(/\\/g, '/');
@@ -4178,15 +4251,12 @@ function validateSettingsBridgeDecl(settingsBridge) {
   return null;
 }
 
-function validateConfigBridgeDecl(manifest) {
-  const permsConfig =
-    manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null;
-  const configBridgeSource = manifest.configBridge || permsConfig;
-  if (!configBridgeSource || typeof configBridgeSource !== 'object' || !Array.isArray(configBridgeSource.scopes)) {
+function validateSingleConfigBridgeScopes(configBridgeObj) {
+  if (!configBridgeObj || typeof configBridgeObj !== 'object' || !Array.isArray(configBridgeObj.scopes)) {
     return null;
   }
   const seenScopes = new Set();
-  for (const sc of configBridgeSource.scopes) {
+  for (const sc of configBridgeObj.scopes) {
     if (!sc || typeof sc.scopeId !== 'string') continue;
     if (seenScopes.has(sc.scopeId)) {
       return {
@@ -4196,6 +4266,38 @@ function validateConfigBridgeDecl(manifest) {
       };
     }
     seenScopes.add(sc.scopeId);
+  }
+  return null;
+}
+
+function canonicalizeConfigBridgeScopes(configBridgeObj) {
+  return configBridgeObj.scopes
+    .filter((sc) => sc && typeof sc === 'object' && typeof sc.scopeId === 'string')
+    .map((sc) => ({
+      scopeId: sc.scopeId,
+      access: sc.access === 'rw' ? 'rw' : 'ro',
+      maxBytes:
+        Number.isInteger(sc.maxBytes) && sc.maxBytes >= 1024 && sc.maxBytes <= 262144 ? sc.maxBytes : 262144,
+    }))
+    .sort((a, b) => (a.scopeId < b.scopeId ? -1 : Number(a.scopeId > b.scopeId)));
+}
+
+function validateConfigBridgeDecl(manifest) {
+  const permsConfig =
+    manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null;
+  const topConfig = manifest.configBridge && typeof manifest.configBridge === 'object' ? manifest.configBridge : null;
+  const dupErr = validateSingleConfigBridgeScopes(topConfig) || validateSingleConfigBridgeScopes(permsConfig);
+  if (dupErr) return dupErr;
+  if (topConfig && Array.isArray(topConfig.scopes) && permsConfig && Array.isArray(permsConfig.scopes)) {
+    const topCanon = canonicalizeConfigBridgeScopes(topConfig);
+    const permsCanon = canonicalizeConfigBridgeScopes(permsConfig);
+    if (JSON.stringify(topCanon) !== JSON.stringify(permsCanon)) {
+      return {
+        ok: false,
+        reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+        errors: ['Conflicting configBridge and permissions.configBridge declarations within the same manifest'],
+      };
+    }
   }
   return null;
 }

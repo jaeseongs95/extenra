@@ -89,7 +89,11 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
       try {
         return origHandle(ch, (ev, open) => {
           const sender = ev && ev.sender;
-          const wcId = sender && typeof sender.id === 'number' ? sender.id : 0;
+          if (!sender || typeof sender.id !== 'number' || !Number.isInteger(sender.id)) {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORTAL_ARBITER_MISSING_SENDER', 'Forwarded portal event without numeric sender id');
+            return nativeFn(ev, Boolean(open));
+          }
+          const wcId = sender.id;
           const entry = getOrCreate(wcId, sender);
           entry.nativeOpen = Boolean(open);
           const effective = Boolean(entry.nativeOpen || entry.pluginClaims.size > 0);

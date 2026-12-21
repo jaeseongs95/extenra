@@ -19,6 +19,8 @@ const SCAN_REL_DIRS = Object.freeze([
   ['src', 'runtime'],
   ['src', 'cli'],
   ['src', 'adapters', 'remote-web'],
+  ['packages', 'sdk', 'src'],
+  ['packages', 'sdk', 'bin'],
 ]);
 
 const FORBIDDEN_PATTERNS = [
@@ -33,10 +35,6 @@ const FORBIDDEN_PATTERNS = [
   { id: 'VENDOR_MCP_SCOPE', re: /antigravity:mcp-config/i },
 ];
 
-// Explicit allowlist for Symbol.for / preload ID constants in src/runtime/shared/constants.js
-// (kept strictly for stable runtime host/preload Symbol identity).
-const ALLOWLIST_REL_PATHS = new Set(['src/runtime/shared/constants.js']);
-
 /**
  * Scans vendor-neutral framework directories to guarantee zero leaked host-vendor literals.
  *
@@ -47,33 +45,36 @@ function scanSolidZero(rootDir = REPO_ROOT) {
   const violations = [];
   let checkedFiles = 0;
 
-  function walk(dir) {
+  function scanSingleFile(full) {
+    const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+    checkedFiles += 1;
+    const text = fs.readFileSync(full, 'utf8');
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      for (let p = 0; p < FORBIDDEN_PATTERNS.length; p += 1) {
+        const pat = FORBIDDEN_PATTERNS[p];
+        if (pat.re.test(line)) {
+          violations.push({
+            file: rel,
+            line: i + 1,
+            rule: pat.id,
+            snippet: line.trim().slice(0, 120),
+          });
+        }
+      }
+    }
+  }
+
+  function walk(dir, { recurse = true } = {}) {
     if (!fs.existsSync(dir)) return;
     for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
-        if (ent.name === 'generated') continue;
+        if (!recurse || ent.name === 'generated') continue;
         walk(full);
       } else if (ent.isFile() && (ent.name.endsWith('.js') || ent.name.endsWith('.cjs'))) {
-        const rel = path.relative(rootDir, full).replace(/\\/g, '/');
-        checkedFiles += 1;
-        if (ALLOWLIST_REL_PATHS.has(rel)) continue;
-        const text = fs.readFileSync(full, 'utf8');
-        const lines = text.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i += 1) {
-          const line = lines[i];
-          for (let p = 0; p < FORBIDDEN_PATTERNS.length; p += 1) {
-            const pat = FORBIDDEN_PATTERNS[p];
-            if (pat.re.test(line)) {
-              violations.push({
-                file: rel,
-                line: i + 1,
-                rule: pat.id,
-                snippet: line.trim().slice(0, 120),
-              });
-            }
-          }
-        }
+        scanSingleFile(full);
       }
     }
   }
@@ -82,6 +83,7 @@ function scanSolidZero(rootDir = REPO_ROOT) {
   for (const dir of scanDirs) {
     walk(dir);
   }
+  walk(path.join(rootDir, 'src', 'adapters'), { recurse: false });
 
   return {
     ok: violations.length === 0,

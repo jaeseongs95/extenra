@@ -50,7 +50,7 @@ const NODE_BUILTINS = new Set(
 );
 
 const PUBLIC_HYGIENE_FORBIDDEN_RE =
-  /\b(?:SEC-(?:\d+|REG)|Wave\s*\d+(?=\b|[A-Z_]|$)|R\d+-(?:BLK|SEC|NB|F)\d+|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|D-\d{4}|TC-D\d{4}|I-\d{4}|i0\d{3}|P[1-5]-F\d+|S-\d{4}|T-\d{4})\b|\b(?:sonar|sonarqube)\.[a-z0-9-]+\.(?:dev|internal|local|lan)\b/i;
+  /\b(?:(?:SEC|sec)-(?:\d+|REG)|SEC-(?!FETCH\b|CH\b|WEBSOCKET\b|GPC\b|PURPOSE\b)[A-Z][A-Z0-9]*|[Ww][Aa][Vv][Ee]\s*\d+(?=\b|[A-Z_]|$)|R\d+(?:-(?:BLK|SEC|NB|F)\d+)?|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|D-\d{4}|TC-D\d{4}|I-\d{4}|i0\d{3}|P[1-5]-F\d+|S-\d{4}|T-\d{4})\b|\b(?:[Ss][Oo][Nn][Aa][Rr]|[Ss][Oo][Nn][Aa][Rr][Qq][Uu][Bb][Ee])\.[a-zA-Z0-9-]+\.(?:dev|internal|local|lan)\b/;
 
 /**
  * Scans public release artifact text for forbidden internal audit/ledger identifiers or internal URLs.
@@ -77,6 +77,15 @@ function toLf(text) {
 
 function sha256Hex(bufOrStr) {
   return crypto.hash('sha256', bufOrStr, 'hex');
+}
+
+function lstatOrNull(filePath) {
+  try {
+    return fs.lstatSync(filePath);
+  } catch (statErr) {
+    if (!statErr || (statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR')) throw statErr;
+    return null;
+  }
 }
 
 function writeFileLf(filePath, content) {
@@ -480,8 +489,17 @@ function inspectZeroDepAstNode(node, ctx, violations) {
   }
   if (node.type === 'MemberExpression') {
     const propName = extractStaticMemberPropertyName(node);
-    if (propName === 'createRequire' || propName === 'dlopen') {
+    if (propName === 'dlopen') {
       violations.push(`FORBIDDEN_MEMBER:${propName}`);
+    } else if (propName === 'createRequire') {
+      // Permit createRequire strictly in the main-process trust verifier to load
+      // SHA-256-verified hook modules from an isolated temp dir without dynamic evaluation.
+      const relPosix = ctx.rootDir
+        ? path.relative(path.resolve(ctx.rootDir), path.resolve(ctx.filePath)).replace(/\\/g, '/')
+        : '';
+      if (relPosix !== 'src/runtime/main/trust-verifier.js') {
+        violations.push(`FORBIDDEN_MEMBER:${propName}`);
+      }
     }
     return;
   }
@@ -654,8 +672,45 @@ function main() {
     }
 
     // Commit rebuilt outputs cleanly
-    fs.rmSync(DIST_RUNTIME_DIR, { recursive: true, force: true });
-    copyTreeFiltered(tmpDistDir, DIST_RUNTIME_DIR);
+    const parentDir = path.dirname(DIST_RUNTIME_DIR);
+    fs.mkdirSync(parentDir, { recursive: true });
+    const suffix = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    const siblingStageDir = path.join(parentDir, `.runtime-stage-${suffix}`);
+    const backupDir = path.join(parentDir, `.runtime-bak-${suffix}`);
+    let backedUp = false;
+    try {
+      copyTreeFiltered(tmpDistDir, siblingStageDir);
+      const existingStat = lstatOrNull(DIST_RUNTIME_DIR);
+      if (existingStat) {
+        if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
+          throw new Error('ERR_DIST_RUNTIME_UNSAFE_TARGET');
+        }
+        fs.renameSync(DIST_RUNTIME_DIR, backupDir);
+        backedUp = true;
+      }
+      fs.renameSync(siblingStageDir, DIST_RUNTIME_DIR);
+    } catch (swapErr) {
+      if (backedUp && !lstatOrNull(DIST_RUNTIME_DIR) && lstatOrNull(backupDir)) {
+        fs.renameSync(backupDir, DIST_RUNTIME_DIR);
+      }
+      try {
+        fs.rmSync(siblingStageDir, { recursive: true, force: true });
+      } catch (cleanStageErr) {
+        if (cleanStageErr && cleanStageErr.code !== 'ENOENT') {
+          process.stderr.write(`[build-runtime] stage cleanup warning: ${cleanStageErr.message || String(cleanStageErr)}\n`);
+        }
+      }
+      throw swapErr;
+    }
+    if (backedUp) {
+      try {
+        fs.rmSync(backupDir, { recursive: true, force: true });
+      } catch (rmBakErr) {
+        if (rmBakErr && rmBakErr.code !== 'ENOENT') {
+          process.stderr.write(`[build-runtime] backup cleanup warning: ${rmBakErr.message || String(rmBakErr)}\n`);
+        }
+      }
+    }
 
     process.stdout.write(
       JSON.stringify({

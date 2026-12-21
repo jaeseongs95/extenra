@@ -218,6 +218,13 @@ function stripTrailingPathSeparators(rawPath) {
   return end === s.length ? s : s.slice(0, end);
 }
 
+function isEscapingRelativePath(rel, sep) {
+  if (rel === '..') return true;
+  if (rel.startsWith('../') || rel.startsWith('..\\')) return true;
+  if (sep && rel.startsWith(`..${sep}`)) return true;
+  return false;
+}
+
 function isUnsafeCoreRelPath(raw) {
   if (typeof raw !== 'string') return true;
   const trimmed = raw.trim();
@@ -304,13 +311,13 @@ async function resolveConfinedScriptPathAsync(
     if (pluginsRootDir) {
       const realRoot = await io.realpathAsync(io.resolve(pluginsRootDir));
       const realRootRel = io.relative(realRoot, realBase);
-      if (!realRootRel || realRootRel.startsWith('..') || io.isAbsolute(realRootRel)) {
+      if (!realRootRel || isEscapingRelativePath(realRootRel, io.sep) || io.isAbsolute(realRootRel)) {
         return { ok: false, reason: 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE' };
       }
     }
     const realTarget = await io.realpathAsync(resolvedTarget);
     const realRel = io.relative(realBase, realTarget);
-    if (!realRel || realRel.startsWith('..') || io.isAbsolute(realRel)) {
+    if (!realRel || isEscapingRelativePath(realRel, io.sep) || io.isAbsolute(realRel)) {
       return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
     }
     return { ok: true, resolvedPath: realTarget };
@@ -362,20 +369,24 @@ function resolveConfinedScriptPath(
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
   const normalized = io.normalize(relScript);
-  if (normalized === '..' || normalized.startsWith(`..${io.sep}`) || normalized.includes(`${io.sep}..${io.sep}`) || normalized.startsWith('..')) {
+  if (
+    isEscapingRelativePath(normalized, io.sep) ||
+    normalized.includes(`${io.sep}..${io.sep}`) ||
+    normalized.includes('/../')
+  ) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
   const resolvedBase = io.resolve(pluginDir);
   const resolvedTarget = io.resolve(resolvedBase, normalized);
   const rel = io.relative(resolvedBase, resolvedTarget);
-  if (!rel || rel.startsWith('..') || io.isAbsolute(rel)) {
+  if (!rel || isEscapingRelativePath(rel, io.sep) || io.isAbsolute(rel)) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
 
   if (pluginsRootDir) {
     const resolvedRoot = io.resolve(pluginsRootDir);
     const rootRel = io.relative(resolvedRoot, resolvedBase);
-    if (!rootRel || rootRel.startsWith('..') || io.isAbsolute(rootRel)) {
+    if (!rootRel || isEscapingRelativePath(rootRel, io.sep) || io.isAbsolute(rootRel)) {
       return { ok: false, reason: 'ERR_PLUGIN_DIR_ESCAPES_ROOT' };
     }
   }
@@ -397,13 +408,13 @@ function resolveConfinedScriptPath(
     if (pluginsRootDir) {
       const realRoot = io.realpathSync(io.resolve(pluginsRootDir));
       const realRootRel = io.relative(realRoot, realBase);
-      if (!realRootRel || realRootRel.startsWith('..') || io.isAbsolute(realRootRel)) {
+      if (!realRootRel || isEscapingRelativePath(realRootRel, io.sep) || io.isAbsolute(realRootRel)) {
         return { ok: false, reason: 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE' };
       }
     }
     const realTarget = io.realpathSync(resolvedTarget);
     const realRel = io.relative(realBase, realTarget);
-    if (!realRel || realRel.startsWith('..') || io.isAbsolute(realRel)) {
+    if (!realRel || isEscapingRelativePath(realRel, io.sep) || io.isAbsolute(realRel)) {
       return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
     }
     return { ok: true, resolvedPath: realTarget };
@@ -481,7 +492,7 @@ function validateRendererBundleStaticSpec(bundleSpec, mainHookScript) {
 
 function isConfinedWithinRealDir(io, baseReal, targetReal) {
   const rel = io.relative(baseReal, targetReal);
-  return Boolean(rel) && !rel.startsWith('..') && !io.isAbsolute(rel);
+  return Boolean(rel) && !isEscapingRelativePath(rel, io.sep) && !io.isAbsolute(rel);
 }
 
 function checkRealBundleConfinement(io, realRoot, realBase, realBundleRoot, realEntry, mainHookRealPath, staticSpec) {
@@ -500,7 +511,7 @@ function checkRealBundleConfinement(io, realRoot, realBase, realBundleRoot, real
   }
   if (mainHookRealPath) {
     const mhRel = io.relative(realBundleRoot, mainHookRealPath).replace(/\\/g, '/');
-    if (mhRel === '' || (!mhRel.startsWith('..') && !io.isAbsolute(mhRel))) {
+    if (mhRel === '' || (!isEscapingRelativePath(mhRel, '/') && !io.isAbsolute(mhRel))) {
       return { ok: false, reason: 'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN' };
     }
     const normMh = mainHookRealPath.replace(/\\/g, '/');
@@ -777,15 +788,12 @@ function validateSettingsBridgeDecl(settingsBridge) {
   return null;
 }
 
-function validateConfigBridgeDecl(manifest) {
-  const permsConfig =
-    manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null;
-  const configBridgeSource = manifest.configBridge || permsConfig;
-  if (!configBridgeSource || typeof configBridgeSource !== 'object' || !Array.isArray(configBridgeSource.scopes)) {
+function validateSingleConfigBridgeScopes(configBridgeObj) {
+  if (!configBridgeObj || typeof configBridgeObj !== 'object' || !Array.isArray(configBridgeObj.scopes)) {
     return null;
   }
   const seenScopes = new Set();
-  for (const sc of configBridgeSource.scopes) {
+  for (const sc of configBridgeObj.scopes) {
     if (!sc || typeof sc.scopeId !== 'string') continue;
     if (seenScopes.has(sc.scopeId)) {
       return {
@@ -795,6 +803,38 @@ function validateConfigBridgeDecl(manifest) {
       };
     }
     seenScopes.add(sc.scopeId);
+  }
+  return null;
+}
+
+function canonicalizeConfigBridgeScopes(configBridgeObj) {
+  return configBridgeObj.scopes
+    .filter((sc) => sc && typeof sc === 'object' && typeof sc.scopeId === 'string')
+    .map((sc) => ({
+      scopeId: sc.scopeId,
+      access: sc.access === 'rw' ? 'rw' : 'ro',
+      maxBytes:
+        Number.isInteger(sc.maxBytes) && sc.maxBytes >= 1024 && sc.maxBytes <= 262144 ? sc.maxBytes : 262144,
+    }))
+    .sort((a, b) => (a.scopeId < b.scopeId ? -1 : Number(a.scopeId > b.scopeId)));
+}
+
+function validateConfigBridgeDecl(manifest) {
+  const permsConfig =
+    manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null;
+  const topConfig = manifest.configBridge && typeof manifest.configBridge === 'object' ? manifest.configBridge : null;
+  const dupErr = validateSingleConfigBridgeScopes(topConfig) || validateSingleConfigBridgeScopes(permsConfig);
+  if (dupErr) return dupErr;
+  if (topConfig && Array.isArray(topConfig.scopes) && permsConfig && Array.isArray(permsConfig.scopes)) {
+    const topCanon = canonicalizeConfigBridgeScopes(topConfig);
+    const permsCanon = canonicalizeConfigBridgeScopes(permsConfig);
+    if (JSON.stringify(topCanon) !== JSON.stringify(permsCanon)) {
+      return {
+        ok: false,
+        reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+        errors: ['Conflicting configBridge and permissions.configBridge declarations within the same manifest'],
+      };
+    }
   }
   return null;
 }

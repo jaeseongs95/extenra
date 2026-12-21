@@ -16,6 +16,8 @@ const _Boolean = Boolean;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
+const _ObjectProto = Object.prototype;
+const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _RegExp = RegExp;
 const _WeakMap = WeakMap;
@@ -53,6 +55,23 @@ const policyCacheByWindow = new _WeakMap();
 function getOwn(obj, key) {
   if (!obj || typeof obj !== 'object') return undefined;
   return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function readPropExcludingObjectProto(obj, key) {
+  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
+  let cur = obj;
+  for (let hop = 0; cur && cur !== _ObjectProto && hop < 8; hop += 1) {
+    if (_ObjectHasOwn(cur, key)) return obj[key];
+    cur = _ObjectGetPrototypeOf(cur);
+  }
+  return undefined;
+}
+
+function resolveEffectiveOrigin(win, allowedOrigin) {
+  if (allowedOrigin) return allowedOrigin;
+  const loc = readPropExcludingObjectProto(win, 'location');
+  const rawOrigin = loc && typeof loc === 'object' ? readPropExcludingObjectProto(loc, 'origin') : null;
+  return typeof rawOrigin === 'string' && rawOrigin ? rawOrigin : null;
 }
 
 /**
@@ -99,7 +118,9 @@ function createScopedTrustedTypesGuard(win, opts) {
   const allowLoopbackHttp = getOwn(opts, 'allowLoopbackHttp') === true;
 
   const validName = assertValidPolicyName(policyName);
-  const tt = win && win.trustedTypes && typeof win.trustedTypes.createPolicy === 'function' ? win.trustedTypes : null;
+  const rawTt = readPropExcludingObjectProto(win, 'trustedTypes');
+  const rawCreatePolicy = rawTt && typeof rawTt === 'object' ? readPropExcludingObjectProto(rawTt, 'createPolicy') : null;
+  const tt = typeof rawCreatePolicy === 'function' ? rawTt : null;
 
   let policy = null;
   let createError = null;
@@ -107,14 +128,25 @@ function createScopedTrustedTypesGuard(win, opts) {
   const sameOriginOpts = _ObjectCreate(null);
   sameOriginOpts.allowLoopbackHttp = allowLoopbackHttp;
 
-  if (tt) {
+  const assertSameOriginScriptUrl = (urlStr) => {
+    const origin = resolveEffectiveOrigin(win, allowedOrigin);
+    const safeUrlStr = _String(urlStr || '');
+    if (!origin || !isSameOriginUrl(safeUrlStr, origin, sameOriginOpts)) {
+      throw new SecurityPolicyError('ERR_UNTRUSTED_SCRIPT_URL', `Blocked non-same-origin script URL: ${safeUrlStr}`);
+    }
+    return safeUrlStr;
+  };
+
+  if (tt && win && typeof win === 'object') {
     let perWin = _WeakMapGet(policyCacheByWindow, win);
     if (!perWin) {
       perWin = new _Map();
       _WeakMapSet(policyCacheByWindow, win, perWin);
     }
-    if (_MapHas(perWin, validName)) {
-      policy = _MapGet(perWin, validName);
+    const originKey = resolveEffectiveOrigin(win, allowedOrigin) || '';
+    const cacheKey = `${validName}\0${originKey}\0${allowLoopbackHttp ? '1' : '0'}`;
+    if (_MapHas(perWin, cacheKey)) {
+      policy = _MapGet(perWin, cacheKey);
     } else {
       try {
         const policyRules = _ObjectCreate(null);
@@ -124,18 +156,9 @@ function createScopedTrustedTypesGuard(win, opts) {
         policyRules.createScript = function createScript() {
           throw new SecurityPolicyError('ERR_DYNAMIC_SCRIPT_SINK_FORBIDDEN', 'Remote web addon host forbids dynamic script strings');
         };
-        policyRules.createScriptURL = function createScriptURL(urlStr) {
-          const origin =
-            allowedOrigin ||
-            (win && win.location && typeof win.location.origin === 'string' ? win.location.origin : null);
-          const safeUrlStr = _String(urlStr || '');
-          if (!origin || !isSameOriginUrl(safeUrlStr, origin, sameOriginOpts)) {
-            throw new SecurityPolicyError('ERR_UNTRUSTED_SCRIPT_URL', `Blocked non-same-origin script URL: ${safeUrlStr}`);
-          }
-          return safeUrlStr;
-        };
+        policyRules.createScriptURL = assertSameOriginScriptUrl;
         policy = tt.createPolicy(validName, policyRules);
-        _MapSet(perWin, validName, policy);
+        _MapSet(perWin, cacheKey, policy);
       } catch (err) {
         createError = err && err.message ? err.message : _String(err);
         policy = null;
@@ -149,13 +172,7 @@ function createScopedTrustedTypesGuard(win, opts) {
     hasPolicy: _Boolean(policy),
     createError,
     createSafeScriptUrl(urlStr) {
-      const origin =
-        allowedOrigin ||
-        (win && win.location && typeof win.location.origin === 'string' ? win.location.origin : null);
-      const safeUrlStr = _String(urlStr || '');
-      if (!origin || !isSameOriginUrl(safeUrlStr, origin, sameOriginOpts)) {
-        throw new SecurityPolicyError('ERR_UNTRUSTED_SCRIPT_URL', `Blocked non-same-origin script URL: ${safeUrlStr}`);
-      }
+      const safeUrlStr = assertSameOriginScriptUrl(urlStr);
       if (policy && typeof policy.createScriptURL === 'function') {
         return policy.createScriptURL(safeUrlStr);
       }

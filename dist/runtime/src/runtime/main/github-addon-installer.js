@@ -99,10 +99,10 @@ async function readManifestsInDirAsync(addonsDir) {
   return out;
 }
 
-const GITHUB_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const GITHUB_OWNER_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const GITHUB_REF_RE = /^[A-Za-z0-9._/-]{1,128}$/;
-const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\s*(?:\.|$))/i;
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)/i;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 function toSafeClosedErrorCode(rawErr, fallbackCode) {
@@ -365,7 +365,9 @@ async function requestGitHubUrl(
       resolve(res);
     };
 
-    const req = activeHttps.request(
+    let req;
+    try {
+      req = activeHttps.request(
       {
         protocol: 'https:',
         host: dnsCheck.ip,
@@ -384,13 +386,18 @@ async function requestGitHubUrl(
       (res) => {
         const status = Number(res && res.statusCode) || 0;
         const location = res && res.headers && res.headers.location;
-        if ([301, 302, 303, 307, 308].includes(status) && location) {
+        if ([301, 302, 303, 307, 308].includes(status) && location !== undefined && location !== null && location !== '') {
+          if (typeof location !== 'string') {
+            if (typeof res.resume === 'function') res.resume();
+            done({ ok: false, status, reason: 'ERR_GITHUB_UNSAFE_URL', buffer: null });
+            return;
+          }
           if (typeof res.resume === 'function') res.resume();
           if (hops >= MAX_REDIRECT_HOPS) {
             done({ ok: false, status, reason: 'ERR_GITHUB_REDIRECT_LIMIT', buffer: null });
             return;
           }
-          const nextUrlObj = URL.parse(String(location), u);
+          const nextUrlObj = URL.parse(location, u);
           if (!nextUrlObj) {
             done({ ok: false, status, reason: 'ERR_GITHUB_UNSAFE_URL', buffer: null });
             return;
@@ -439,6 +446,10 @@ async function requestGitHubUrl(
         });
       }
     );
+    } catch (_reqErr) {
+      done({ ok: false, status: 0, reason: 'ERR_GITHUB_NETWORK_FAILED', buffer: null });
+      return;
+    }
 
     req.on('timeout', () => {
       req.destroy(new Error('ERR_GITHUB_TIMEOUT'));
@@ -607,6 +618,20 @@ function parseTarEntriesFromBuffer(tarBuf, maxFileBytes) {
     offset += 512;
     if (header.every((b) => b === 0)) {
       break;
+    }
+    const storedChecksum = readTarOctal(header, 148, 8);
+    if (!Number.isFinite(storedChecksum)) {
+      throw new Error('ERR_ARCHIVE_INVALID_HEADER_CHECKSUM');
+    }
+    let unsignedSum = 0;
+    let signedSum = 0;
+    for (let i = 0; i < 512; i += 1) {
+      const byte = i >= 148 && i < 156 ? 0x20 : header[i];
+      unsignedSum += byte;
+      signedSum += byte > 127 ? byte - 256 : byte;
+    }
+    if (storedChecksum !== unsignedSum && storedChecksum !== signedSum) {
+      throw new Error('ERR_ARCHIVE_INVALID_HEADER_CHECKSUM');
     }
     const nameField = readTarString(header, 0, 100);
     const prefixField = readTarString(header, 345, 155);
@@ -854,7 +879,9 @@ function collectStagedManifestInspectPaths(stagedPluginsRoot, pluginId, manifest
     let cur = path.resolve(absPath);
     while (!targets.has(cur)) {
       targets.add(cur);
-      cur = path.dirname(cur);
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
     }
   };
   const entry = manifest.entry || {};
@@ -1204,8 +1231,10 @@ async function releasePluginSyncLockAsync(handle) {
     if (readRes.ok && typeof readRes.text === 'string' && matchesLockOwnership(handle, readRes.text, readRes.stat || st, exactIno)) {
       await fsPromises.unlink(handle.lockPath);
     }
-  } catch (_err) {
-    // Best-effort lock release cleanup.
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') {
+      process.stderr.write(`[github-addon-installer] lock release warning: ${toSafeClosedErrorCode(err, 'ERR_LOCK_RELEASE_FAILED')}\n`);
+    }
   }
 }
 
@@ -1862,22 +1891,30 @@ function assertValidSyncPluginTarget(stagedDir, targetPluginDir, fsSync) {
   return existingTargetStat;
 }
 
-async function executeFreshPluginSync(stagedDir, stageDir, targetPluginDir, { fsPromises, fsSync }) {
+async function executeFreshPluginSync(stagedDir, stageDir, targetPluginDir, { fsPromises, fsSync, recordDiag = null }) {
   try {
     await copyDirectoryContentsNoSymlinkAsync(stagedDir, stageDir, { fsPromises, fsSync });
     await renamePathWithRetries(stageDir, targetPluginDir, { fsPromises });
     return { mode: 'fresh-atomic', backupCleaned: true };
   } catch (err) {
-    await tryRemovePathQuietly(stageDir, fsPromises);
+    await tryRemovePathQuietly(stageDir, fsPromises, (cleanupErr) => {
+      const code = toSafeClosedErrorCode(cleanupErr, 'ERR_STAGE_CLEANUP_FAILED');
+      if (typeof recordDiag === 'function') recordDiag('warn', 'PLUGIN_SYNC_CLEANUP_ERR', code);
+    });
     throw err;
   }
 }
 
-async function executeExistingPluginSync(stagedDir, targetPluginDir, stageDir, backupDir, { fsPromises, fsSync }) {
+async function executeExistingPluginSync(stagedDir, targetPluginDir, stageDir, backupDir, { fsPromises, fsSync, recordDiag = null }) {
+  const logCleanupErr = (tag) => (cleanupErr) => {
+    const code = toSafeClosedErrorCode(cleanupErr, 'ERR_CLEANUP_FAILED');
+    if (typeof recordDiag === 'function') recordDiag('warn', tag, code);
+    else process.stderr.write(`[github-addon-installer] ${tag}: ${code}\n`);
+  };
   try {
     await copyDirectoryContentsNoSymlinkAsync(stagedDir, stageDir, { fsPromises, fsSync });
   } catch (copyErr) {
-    await tryRemovePathQuietly(stageDir, fsPromises);
+    await tryRemovePathQuietly(stageDir, fsPromises, logCleanupErr('PLUGIN_SYNC_CLEANUP_ERR'));
     throw copyErr;
   }
 
@@ -1885,7 +1922,7 @@ async function executeExistingPluginSync(stagedDir, targetPluginDir, stageDir, b
     await copyDataSubtreeToStageAsync(targetPluginDir, stageDir, { fsPromises, fsSync });
     await renamePathWithRetries(targetPluginDir, backupDir, { fsPromises, retryDelaysMs: [40, 80, 120, 200] });
   } catch (err) {
-    await tryRemovePathQuietly(stageDir, fsPromises);
+    await tryRemovePathQuietly(stageDir, fsPromises, logCleanupErr('PLUGIN_SYNC_CLEANUP_ERR'));
     if (isTransientFsLockError(err)) {
       await syncInPlacePreservingData(stagedDir, targetPluginDir, { fsPromises, fsSync });
       return { mode: 'in-place-fallback', backupCleaned: true };
@@ -1896,17 +1933,31 @@ async function executeExistingPluginSync(stagedDir, targetPluginDir, stageDir, b
   try {
     await renamePathWithRetries(stageDir, targetPluginDir, { fsPromises });
   } catch (swapErr) {
-    await tryRenamePathQuietly(backupDir, targetPluginDir, fsPromises);
-    await tryRemovePathQuietly(stageDir, fsPromises);
+    let rollbackErr = null;
+    await tryRenamePathQuietly(backupDir, targetPluginDir, fsPromises, (rbErr) => {
+      rollbackErr = rbErr;
+      logCleanupErr('PLUGIN_SYNC_ROLLBACK_ERR')(rbErr);
+    });
+    await tryRemovePathQuietly(stageDir, fsPromises, logCleanupErr('PLUGIN_SYNC_CLEANUP_ERR'));
+    if (rollbackErr) {
+      const rbCode = toSafeClosedErrorCode(rollbackErr, 'ERR_PLUGIN_ROLLBACK_FAILED');
+      swapErr.rollbackFailed = true;
+      swapErr.rollbackErrorCode = rbCode;
+    }
     throw swapErr;
   }
 
   let backupCleaned = true;
   try {
     await removePathWithRetries(backupDir, { fsPromises });
-  } catch (_backupErr) {
+  } catch (backupErr) {
     backupCleaned = false;
-    await neutralizeBackupManifests(backupDir, fsPromises);
+    logCleanupErr('PLUGIN_SYNC_BACKUP_CLEANUP_ERR')(backupErr);
+    try {
+      await neutralizeBackupManifests(backupDir, fsPromises);
+    } catch (neutErr) {
+      logCleanupErr('PLUGIN_SYNC_NEUTRALIZE_ERR')(neutErr);
+    }
   }
   return { mode: 'atomic-swap', backupCleaned };
 }
@@ -1955,10 +2006,11 @@ async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opt
       await sweepStalePluginTempDirs(tempRootDir, baseName, { fsPromises, lockHeld: true });
     }
 
+    const recordDiag = typeof opts.recordDiag === 'function' ? opts.recordDiag : null;
     if (!existingTargetStat) {
-      return await executeFreshPluginSync(stagedDir, stageDir, targetPluginDir, { fsPromises, fsSync });
+      return await executeFreshPluginSync(stagedDir, stageDir, targetPluginDir, { fsPromises, fsSync, recordDiag });
     }
-    return await executeExistingPluginSync(stagedDir, targetPluginDir, stageDir, backupDir, { fsPromises, fsSync });
+    return await executeExistingPluginSync(stagedDir, targetPluginDir, stageDir, backupDir, { fsPromises, fsSync, recordDiag });
   } finally {
     if (stageDir) activeSyncTempPaths.delete(stageDir);
     if (backupDir) activeSyncTempPaths.delete(backupDir);
@@ -2613,14 +2665,16 @@ async function pruneDuplicateManifestFilesAsync(addonsDir, lockedEntries, plugin
     if (dupRel && !dupRel.startsWith('..') && !path.isAbsolute(dupRel) && !dupRel.includes(path.sep)) {
       try {
         if (await lstatSafeNoFollowAsync(existing.source)) await fs.promises.unlink(existing.source);
-      } catch (_rmErr) {
-        // Best-effort duplicate manifest cleanup.
+      } catch (rmErr) {
+        if (rmErr && rmErr.code !== 'ENOENT') {
+          process.stderr.write(`[github-addon-installer] duplicate manifest cleanup warning: ${toSafeClosedErrorCode(rmErr, 'ERR_MANIFEST_PRUNE_FAILED')}\n`);
+        }
       }
     }
   }
 }
 
-async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, manifest, pluginId, addonsDir, pluginsRootDir, readManifests, collisionOpts }) {
+async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, manifest, pluginId, addonsDir, pluginsRootDir, readManifests, collisionOpts, recordDiag = null }) {
   let syncLock = null;
   try {
     syncLock = await acquirePluginSyncLockAsync(pluginsRootDir, pluginId);
@@ -2632,26 +2686,55 @@ async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, man
     const lockedEntries = (await Promise.resolve(readManifests(addonsDir))) || [];
     const lockedCollisionErr = await checkAddonInstallCollisionAsync(lockedEntries, collisionOpts);
     if (lockedCollisionErr) return lockedCollisionErr;
+    const preTargetStat = await lstatSafeNoFollowAsync(targetPluginDir, fs.promises, { bigint: true });
+    const wasFreshInstall = !preTargetStat;
     try {
-      await syncPluginDirectoryPreservingData(stagedPluginDir, targetPluginDir, { lockHeld: true });
+      await syncPluginDirectoryPreservingData(stagedPluginDir, targetPluginDir, { lockHeld: true, recordDiag });
       await assertPathTreeNoSymlinkAsync(pluginsRootDir, targetPluginDir);
     } catch (err) {
       const code = toSafeClosedErrorCode(err, 'ERR_PLUGIN_INSTALL_COPY_FAILED');
-      return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }), pluginId };
+      return {
+        ok: false,
+        reason: code,
+        diagnostic: normalizeHostDiagnostic({ code }),
+        pluginId,
+        ...(err && err.rollbackFailed ? { rollbackFailed: true, rollbackErrorCode: err.rollbackErrorCode } : {}),
+      };
     }
     const addonsDirCheck = await ensureSafeInstallDirAsync(addonsDir, pluginId);
-    if (!addonsDirCheck.ok) return addonsDirCheck;
+    if (!addonsDirCheck.ok) {
+      if (wasFreshInstall) {
+        await tryRemovePathQuietly(targetPluginDir, fs.promises, (rmErr) => {
+          process.stderr.write(`[github-addon-installer] fresh install rollback warning: ${toSafeClosedErrorCode(rmErr, 'ERR_ROLLBACK_FAILED')}\n`);
+        });
+      }
+      return addonsDirCheck;
+    }
     const targetManifestPath = path.join(addonsDir, `${pluginId}.json`);
     const targetManifestRel = path.relative(path.resolve(addonsDir), path.resolve(targetManifestPath));
     if (!targetManifestRel || targetManifestRel.startsWith('..') || path.isAbsolute(targetManifestRel) || targetManifestRel.includes(path.sep)) {
+      if (wasFreshInstall) {
+        await tryRemovePathQuietly(targetPluginDir, fs.promises, (rmErr) => {
+          process.stderr.write(`[github-addon-installer] fresh install rollback warning: ${toSafeClosedErrorCode(rmErr, 'ERR_ROLLBACK_FAILED')}\n`);
+        });
+      }
       return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, pluginId };
     }
+    try {
+      await writeAtomicUtf8FileSafeAsync(targetManifestPath, JSON.stringify(manifest, null, 2) + '\n', {
+        tmpPrefix: 'gh-manifest',
+        errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
+        throwOnError: true,
+      });
+    } catch (manifestErr) {
+      if (wasFreshInstall) {
+        await tryRemovePathQuietly(targetPluginDir, fs.promises, (rmErr) => {
+          process.stderr.write(`[github-addon-installer] fresh install rollback warning: ${toSafeClosedErrorCode(rmErr, 'ERR_ROLLBACK_FAILED')}\n`);
+        });
+      }
+      throw manifestErr;
+    }
     await pruneDuplicateManifestFilesAsync(addonsDir, lockedEntries, pluginId, targetManifestPath);
-    await writeAtomicUtf8FileSafeAsync(targetManifestPath, JSON.stringify(manifest, null, 2) + '\n', {
-      tmpPrefix: 'gh-manifest',
-      errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
-      throwOnError: true,
-    });
     return { ok: true, targetManifestPath };
   } finally {
     await releasePluginSyncLockAsync(syncLock);
@@ -2667,7 +2750,8 @@ async function computeInstalledAddonEntryHashesAsync(targetPluginDir, entry) {
           mainHookScript: entry.mainHookScript || null,
         })
       ).bundleSha256;
-    } catch (_snapErr) {
+    } catch (snapErr) {
+      process.stderr.write(`[github-addon-installer] renderer hash warning: ${toSafeClosedErrorCode(snapErr, 'ERR_BUNDLE_HASH_FAILED')}\n`);
       liveRendererBundleSha256 = null;
     }
   }
@@ -2675,7 +2759,8 @@ async function computeInstalledAddonEntryHashesAsync(targetPluginDir, entry) {
   if (entry.mainHookScript) {
     try {
       mainHookBundleSha256 = (await snapshotPluginBundleInMemoryAsync(targetPluginDir)).bundleSha256;
-    } catch (_snapErr) {
+    } catch (snapErr) {
+      process.stderr.write(`[github-addon-installer] mainHook hash warning: ${toSafeClosedErrorCode(snapErr, 'ERR_BUNDLE_HASH_FAILED')}\n`);
       mainHookBundleSha256 = null;
     }
   }

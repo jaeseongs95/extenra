@@ -28,6 +28,7 @@ function appendPointer(basePath, segment) {
 }
 
 const MAX_SCHEMA_VALUE_DEPTH = 64;
+const MAX_UNIQUE_ITEM_VISITS = 10000;
 
 function hasPairSeen(seenPairs, a, b) {
   const inner = seenPairs.get(a);
@@ -215,36 +216,59 @@ function canonicalPrimitiveKey(val) {
   return t === 'object' ? null : `x:${t}`;
 }
 
-function canonicalContainerKey(val, seen, depth) {
+function canonicalContainerKey(val, seen, depth, budget, memo) {
   if (Array.isArray(val)) {
     const parts = [];
-    for (let i = 0; i < val.length; i += 1) parts.push(canonicalItemKey(val[i], seen, depth + 1));
+    for (let i = 0; i < val.length; i += 1) parts.push(canonicalItemKey(val[i], seen, depth + 1, budget, memo));
     return `a:${val.length}:${parts.join(',')}]`;
   }
   const keys = Object.keys(val).sort((a, b) => (a < b ? -1 : Number(a > b)));
   const parts = [];
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
-    parts.push(`${JSON.stringify(k)}=${canonicalItemKey(val[k], seen, depth + 1)}`);
+    parts.push(`${JSON.stringify(k)}=${canonicalItemKey(val[k], seen, depth + 1, budget, memo)}`);
   }
   return `o:${keys.length}:${parts.join(',')}}`;
 }
 
-function canonicalItemKey(val, seen, depth) {
+function canonicalItemKey(val, seen, depth, budget, memo) {
   const prim = canonicalPrimitiveKey(val);
   if (prim !== null) return prim;
-  if (depth >= MAX_SCHEMA_VALUE_DEPTH) return '~depth';
-  if (seen.has(val)) return '~cycle';
+  budget.visits += 1;
+  if (budget.visits > MAX_UNIQUE_ITEM_VISITS) {
+    budget.overflow = true;
+    return '~budget';
+  }
+  if (depth >= MAX_SCHEMA_VALUE_DEPTH) {
+    budget.sawDepth = true;
+    return '~depth';
+  }
+  if (seen.has(val)) {
+    budget.sawCycle = true;
+    return '~cycle';
+  }
+  if (memo.has(val)) return memo.get(val);
   seen.add(val);
+  const prevSawCycle = budget.sawCycle;
+  const prevSawDepth = budget.sawDepth;
+  budget.sawCycle = false;
+  budget.sawDepth = false;
   try {
-    return canonicalContainerKey(val, seen, depth);
+    const key = canonicalContainerKey(val, seen, depth, budget, memo);
+    if (!budget.sawCycle && !budget.sawDepth && !budget.overflow) {
+      memo.set(val, key);
+    }
+    budget.sawCycle = prevSawCycle || budget.sawCycle;
+    budget.sawDepth = prevSawDepth || budget.sawDepth;
+    return key;
   } finally {
     seen.delete(val);
   }
 }
 
-function registerComplexDuplicateCheck(item, seenComplexBuckets) {
-  const bucketKey = canonicalItemKey(item, new Set(), 0);
+function registerComplexDuplicateCheck(item, seenComplexBuckets, budget, memo) {
+  const bucketKey = canonicalItemKey(item, new Set(), 0, budget, memo);
+  if (budget.overflow) return false;
   const bucket = seenComplexBuckets.get(bucketKey);
   if (!bucket) {
     seenComplexBuckets.set(bucketKey, [item]);
@@ -262,14 +286,18 @@ function hasDuplicateItems(arr) {
   if (arr.length >= 2 && Object.keys(arr).length < arr.length - 1) return true;
   const seenPrimitives = new Set();
   const seenComplexBuckets = new Map();
+  const budget = { visits: 0, overflow: false, sawCycle: false, sawDepth: false };
+  const memo = new Map();
   for (let i = 0; i < arr.length; i += 1) {
     const item = arr[i];
     if (item === null || (typeof item !== 'object' && typeof item !== 'function')) {
       const primKey = item === null ? 'n:null' : `${typeof item}:${Object.is(item, -0) ? '0' : String(item)}`;
       if (seenPrimitives.has(primKey)) return true;
       seenPrimitives.add(primKey);
-    } else if (registerComplexDuplicateCheck(item, seenComplexBuckets)) {
+    } else if (registerComplexDuplicateCheck(item, seenComplexBuckets, budget, memo)) {
       return true;
+    } else if (budget.overflow) {
+      return 'overflow';
     }
   }
   return false;
@@ -283,12 +311,17 @@ function validateArrayKeywords(node, data, instancePath, errors, seenObjects, de
   if (exceedsMaxItems) {
     pushError(errors, instancePath, 'maxItems', `must NOT have more than ${node.maxItems} items`);
   }
-  if (node.uniqueItems && (!exceedsMaxItems || data.length <= 256) && hasDuplicateItems(data)) {
-    pushError(errors, instancePath, 'uniqueItems', 'must NOT have duplicate items');
-  }
   if (node.items && !exceedsMaxItems) {
     for (let i = 0; i < data.length; i += 1) {
       validateNode(node.items, data[i], appendPointer(instancePath, i), errors, seenObjects, depth + 1);
+    }
+  }
+  if (node.uniqueItems && (!exceedsMaxItems || data.length <= 256)) {
+    const dupRes = hasDuplicateItems(data);
+    if (dupRes === 'overflow') {
+      pushError(errors, instancePath, 'uniqueItems', 'must not contain excessively complex values');
+    } else if (dupRes) {
+      pushError(errors, instancePath, 'uniqueItems', 'must NOT have duplicate items');
     }
   }
 }

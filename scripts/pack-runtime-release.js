@@ -393,14 +393,32 @@ function packRuntimeRelease({
   };
 }
 
-function main() {
-  const args = process.argv.slice(2);
+function parseCliArgs(argv) {
   let outDir = path.join(REPO_ROOT, 'dist', 'release');
   let signKeyPath = null;
-  for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === '--out-dir' && args[i + 1]) outDir = args[++i];
-    else if (args[i] === '--sign-key' && args[i + 1]) signKeyPath = args[++i];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--out-dir' || arg === '--sign-key') {
+      const nextVal = argv[i + 1];
+      if (typeof nextVal !== 'string' || !nextVal || nextVal.startsWith('-')) {
+        const err = new Error(`ERR_MISSING_CLI_FLAG_VALUE:${arg}`);
+        err.code = 'ERR_MISSING_CLI_FLAG_VALUE';
+        throw err;
+      }
+      if (arg === '--out-dir') outDir = nextVal;
+      else signKeyPath = nextVal;
+      i += 1;
+    } else {
+      const err = new Error(`ERR_UNKNOWN_CLI_FLAG:${String(arg)}`);
+      err.code = 'ERR_UNKNOWN_CLI_FLAG';
+      throw err;
+    }
   }
+  return { outDir, signKeyPath };
+}
+
+function main() {
+  const { outDir, signKeyPath } = parseCliArgs(process.argv.slice(2));
   let privateKeyPem = null;
   if (signKeyPath) {
     if (isUnsafePlatformPath(signKeyPath)) {
@@ -427,4 +445,5 @@ if (require.main === module) {
 module.exports = {
   buildDeterministicTarGz,
   packRuntimeRelease,
+  parseCliArgs,
 };

@@ -276,12 +276,12 @@ function emitRegisterModulesFunctionSource(
     if (!SAFE_MODULE_KEY_RE.test(posixKey)) {
       throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `unsafe-key:${posixKey}`);
     }
-    if (seenKeys.has(posixKey)) {
+    const lowerKey = posixKey.toLowerCase();
+    if (seenKeys.has(lowerKey)) {
       throw createEmitterError('ERR_BUNDLE_DUPLICATE_MODULE', posixKey);
     }
-    seenKeys.add(posixKey);
+    seenKeys.add(lowerKey);
 
-    const lowerKey = posixKey.toLowerCase();
     const keyLiteral = serializeSafeInlineJson(posixKey);
     if (lowerKey.endsWith('.json')) {
       const text = Buffer.isBuffer(rawSource) ? rawSource.toString('utf8') : String(rawSource);

@@ -40,6 +40,9 @@ function writeFileLf(filePath, content) {
 
 function buildSelfContainedCjsBundle(entryId, moduleDefs, banner, { allowedNodeBuiltins = [] } = {}) {
   const entries = moduleDefs.map((def) => {
+    if (typeof def.aliasTarget === 'string') {
+      return `  ${JSON.stringify(def.id)}: function(module, exports, require) {\n    module.exports = require(${JSON.stringify(def.aliasTarget)});\n  }`;
+    }
     if (typeof def.inlineSource === 'string') {
       return `  ${JSON.stringify(def.id)}: function(module) {\n${def.inlineSource}\n  }`;
     }
@@ -146,7 +149,7 @@ function buildSdkDistFileMap() {
     './renderer-bundle-snapshot.js',
     [
       { id: '../core/domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
-      { id: '../../core/domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
+      { id: '../../core/domain-enums.js', aliasTarget: '../core/domain-enums.js' },
       { id: '../../adapters/fs-safety.js', abs: path.join(adaptersDir, 'fs-safety.js') },
       { id: './safe-json.js', abs: path.join(sharedDir, 'safe-json.js') },
       { id: './renderer-bundle-snapshot.js', abs: path.join(sharedDir, 'renderer-bundle-snapshot.js') },

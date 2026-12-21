@@ -51,20 +51,27 @@ const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ObjectGetOwnPropertyNames = Object.getOwnPropertyNames;
+const _ObjectGetOwnPropertySymbols =
+  typeof Object.getOwnPropertySymbols === 'function' ? Object.getOwnPropertySymbols : null;
+const _ObjectKeys = Object.keys;
 const _ObjectIsExtensible = Object.isExtensible;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ErrorIsError = typeof _Error.isError === 'function' ? _Error.isError : null;
 const _ArrayIsArray = Array.isArray;
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
 const _MapSet = Function.prototype.call.bind(Map.prototype.set);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _SymbolSpecies = typeof Symbol === 'function' ? Symbol.species : null;
 const _SymbolIterator = typeof Symbol === 'function' ? Symbol.iterator : null;
+const _SymbolToStringTag = typeof Symbol === 'function' ? Symbol.toStringTag : null;
 const _OrigPromiseSpeciesGetter =
   _SymbolSpecies ? (_ObjectGetOwnPropertyDescriptor(_Promise, _SymbolSpecies) || {}).get : null;
 const _OrigPromiseFnString = _FunctionToString(_Promise);
 const _OrigFunctionProtoString = _FunctionToString(Function.prototype);
+const _OrigObjectCtorString = _FunctionToString(Object);
 const _OrigPromiseSpeciesGetterString =
   typeof _OrigPromiseSpeciesGetter === 'function' ? _FunctionToString(_OrigPromiseSpeciesGetter) : null;
 const _NOOP = () => undefined;
@@ -79,33 +86,21 @@ const _IteratorProto = _GeneratorProto ? _ObjectGetPrototypeOf(_GeneratorProto) 
 const _AsyncIteratorProto = _AsyncGeneratorProto ? _ObjectGetPrototypeOf(_AsyncGeneratorProto) : null;
 
 const MAX_RESOLVE_DEPTH = 64;
+const MAX_SHADOW_DEPTH = 32;
 const _BUILTIN_PROTOTYPES = new _Set();
+const _NON_OBJECT_BUILTIN_PROTOTYPES = new _Set();
 const _BUILTIN_CTOR_STRINGS = new _Set();
+const _NON_OBJECT_CTOR_STRINGS = new _Set();
+const _BUILTIN_TO_STRING_TAGS = new _Set();
 const _BUILTIN_PROTO_METHOD_STRINGS = new _Map();
-const _BUILTIN_PROTO_CHECK_METHODS = [
-  'hasOwnProperty',
-  'isPrototypeOf',
-  'propertyIsEnumerable',
-  'toLocaleString',
-  'apply',
-  'bind',
-  'call',
-  'getTime',
-  'exec',
-  'get',
-  'set',
-  'has',
-  'delete',
-  'clear',
-  'subarray',
-  'slice',
-  'getUint8',
-  'next',
-  'charCodeAt',
-  'toFixed',
-  'valueOf',
-  'toString',
-];
+const _BUILTIN_PROTO_GETTER_STRINGS = new _Map();
+const _OBJECT_PROTO_METHOD_STRINGS = new _Map();
+const _OBJECT_PROTO_GETTER_STRINGS = new _Map();
+const _OBJECT_PROTO_CORE_METHODS = ['hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable'];
+const _WEBIDL_BUILTIN_CTOR_RE =
+  /^function\s+(?:HTML|SVG|MathML|XML|DOM|CSS|WebGL|ShadowRoot|DocumentFragment|Document|Window|Node|Event|Element|Text|Comment|Attr|Range|Selection|Abort|URL|Blob|File|Headers|Request|Response|FormData|ReadableStream|WritableStream|TransformStream|MessagePort|BroadcastChannel|Worker|Crypto|SubtleCrypto|Storage|History|Location|Navigator|Screen|Intl|Audio|Canvas|OffscreenCanvas|Image|ResizeObserver|MutationObserver|IntersectionObserver)[A-Za-z0-9_]*\s*\(/;
+const _WEBIDL_BUILTIN_TAG_RE =
+  /^(?:HTML|SVG|MathML|XML|DOM|CSS|WebGL)[A-Za-z0-9]*(?:Element|Document|Node|Event|List|Collection)$|^(?:ShadowRoot|DocumentFragment|NodeList|HTMLCollection|NamedNodeMap|DOMTokenList|CSSStyleDeclaration|EventTarget|Window|Document)$/;
 
 function getNativeCodeString(fn) {
   if (typeof fn !== 'function') return null;
@@ -117,49 +112,174 @@ function getNativeCodeString(fn) {
   }
 }
 
+function addMapSetEntry(map, key, val) {
+  let sigSet = _MapGet(map, key);
+  if (!sigSet) {
+    sigSet = new _Set();
+    _MapSet(map, key, sigSet);
+  }
+  _SetAdd(sigSet, val);
+}
+
+function recordSingleProtoProp(proto, key, isObjectProto) {
+  if (key === 'constructor' || key === 'then') return;
+  const desc = _ObjectGetOwnPropertyDescriptor(proto, key);
+  if (!desc) return;
+  const isAccessor = _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set');
+  if (isAccessor) {
+    const getStr = getNativeCodeString(desc.get);
+    if (getStr) {
+      addMapSetEntry(_BUILTIN_PROTO_GETTER_STRINGS, key, getStr);
+      if (isObjectProto) addMapSetEntry(_OBJECT_PROTO_GETTER_STRINGS, key, getStr);
+    }
+    const setStr = getNativeCodeString(desc.set);
+    if (setStr) {
+      addMapSetEntry(_BUILTIN_PROTO_GETTER_STRINGS, key, setStr);
+      if (isObjectProto) addMapSetEntry(_OBJECT_PROTO_GETTER_STRINGS, key, setStr);
+    }
+    return;
+  }
+  if (key === _SymbolToStringTag && typeof desc.value === 'string' && desc.value) {
+    _SetAdd(_BUILTIN_TO_STRING_TAGS, desc.value);
+    return;
+  }
+  const fnStr = getNativeCodeString(desc.value);
+  if (fnStr) {
+    addMapSetEntry(_BUILTIN_PROTO_METHOD_STRINGS, key, fnStr);
+    if (isObjectProto) addMapSetEntry(_OBJECT_PROTO_METHOD_STRINGS, key, fnStr);
+  }
+}
+
 function recordBuiltinProtoSignatures(proto) {
+  const isObjectProto = proto === _ObjectPrototype;
   const ctorDesc = _ObjectGetOwnPropertyDescriptor(proto, 'constructor');
   if (ctorDesc && !_ObjectHasOwn(ctorDesc, 'get') && !_ObjectHasOwn(ctorDesc, 'set')) {
     const ctorStr = getNativeCodeString(ctorDesc.value);
     if (ctorStr) {
       _SetAdd(_BUILTIN_CTOR_STRINGS, ctorStr);
+      if (!isObjectProto && ctorStr !== _OrigObjectCtorString) {
+        _SetAdd(_NON_OBJECT_CTOR_STRINGS, ctorStr);
+      }
     }
   }
-  for (let i = 0; i < _BUILTIN_PROTO_CHECK_METHODS.length; i += 1) {
-    const methodName = _BUILTIN_PROTO_CHECK_METHODS[i];
-    const desc = _ObjectGetOwnPropertyDescriptor(proto, methodName);
-    if (!desc || _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set')) continue;
-    const fnStr = getNativeCodeString(desc.value);
-    if (!fnStr) continue;
-    let sigSet = _MapGet(_BUILTIN_PROTO_METHOD_STRINGS, methodName);
-    if (!sigSet) {
-      sigSet = new _Set();
-      _MapSet(_BUILTIN_PROTO_METHOD_STRINGS, methodName, sigSet);
+  const names = _ObjectGetOwnPropertyNames(proto);
+  for (let i = 0; i < names.length; i += 1) {
+    recordSingleProtoProp(proto, names[i], isObjectProto);
+  }
+  if (_ObjectGetOwnPropertySymbols) {
+    const syms = _ObjectGetOwnPropertySymbols(proto);
+    for (let i = 0; i < syms.length; i += 1) {
+      recordSingleProtoProp(proto, syms[i], isObjectProto);
     }
-    _SetAdd(sigSet, fnStr);
   }
 }
 
-function hasNativeBuiltinProtoSignature(obj) {
+function matchProtoPropSignature(obj, key, includeObjectProto) {
+  if (key === 'constructor' || key === 'then') return false;
+  const desc = _ObjectGetOwnPropertyDescriptor(obj, key);
+  if (!desc) return false;
+  const isAccessor = _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set');
+  if (isAccessor) {
+    const allGetters = _MapGet(_BUILTIN_PROTO_GETTER_STRINGS, key);
+    if (!allGetters) return false;
+    const objGetters = includeObjectProto ? null : _MapGet(_OBJECT_PROTO_GETTER_STRINGS, key);
+    const getStr = getNativeCodeString(desc.get);
+    if (getStr && _SetHas(allGetters, getStr) && (!objGetters || !_SetHas(objGetters, getStr))) {
+      return true;
+    }
+    const setStr = getNativeCodeString(desc.set);
+    return _Boolean(setStr && _SetHas(allGetters, setStr) && (!objGetters || !_SetHas(objGetters, setStr)));
+  }
+  if (key === _SymbolToStringTag && typeof desc.value === 'string') {
+    return _SetHas(_BUILTIN_TO_STRING_TAGS, desc.value) || _RegExpExec(_WEBIDL_BUILTIN_TAG_RE, desc.value) !== null;
+  }
+  const allMethods = _MapGet(_BUILTIN_PROTO_METHOD_STRINGS, key);
+  if (!allMethods) return false;
+  const fnStr = getNativeCodeString(desc.value);
+  if (!fnStr || !_SetHas(allMethods, fnStr)) return false;
+  if (!includeObjectProto) {
+    const objMethods = _MapGet(_OBJECT_PROTO_METHOD_STRINGS, key);
+    if (objMethods && _SetHas(objMethods, fnStr)) return false;
+  }
+  return true;
+}
+
+function isStrippedErrorPrototype(obj) {
+  if (_ObjectHasOwn(obj, 'constructor')) return false;
+  const msgDesc = _ObjectGetOwnPropertyDescriptor(obj, 'message');
+  if (
+    !msgDesc ||
+    _ObjectHasOwn(msgDesc, 'get') ||
+    _ObjectHasOwn(msgDesc, 'set') ||
+    msgDesc.enumerable !== false ||
+    msgDesc.writable !== true ||
+    msgDesc.configurable !== true ||
+    msgDesc.value !== ''
+  ) {
+    return false;
+  }
+  const parent = _ObjectGetPrototypeOf(obj);
+  return parent !== null && isPlainObjectPrototype(parent);
+}
+
+function hasNativeBuiltinProtoSignature(obj, includeObjectProto) {
   const ctorDesc = _ObjectGetOwnPropertyDescriptor(obj, 'constructor');
   if (ctorDesc && !_ObjectHasOwn(ctorDesc, 'get') && !_ObjectHasOwn(ctorDesc, 'set')) {
     const ctorStr = getNativeCodeString(ctorDesc.value);
-    if (ctorStr && _SetHas(_BUILTIN_CTOR_STRINGS, ctorStr)) {
+    if (ctorStr) {
+      const ctorSet = includeObjectProto ? _BUILTIN_CTOR_STRINGS : _NON_OBJECT_CTOR_STRINGS;
+      if (_SetHas(ctorSet, ctorStr) || _RegExpExec(_WEBIDL_BUILTIN_CTOR_RE, ctorStr) !== null) {
+        return true;
+      }
+    }
+  }
+  const names = _ObjectGetOwnPropertyNames(obj);
+  for (let i = 0; i < names.length; i += 1) {
+    if (matchProtoPropSignature(obj, names[i], includeObjectProto)) {
       return true;
     }
   }
-  for (let i = 0; i < _BUILTIN_PROTO_CHECK_METHODS.length; i += 1) {
-    const methodName = _BUILTIN_PROTO_CHECK_METHODS[i];
-    const sigSet = _MapGet(_BUILTIN_PROTO_METHOD_STRINGS, methodName);
-    if (!sigSet) continue;
-    const desc = _ObjectGetOwnPropertyDescriptor(obj, methodName);
+  if (_ObjectGetOwnPropertySymbols) {
+    const syms = _ObjectGetOwnPropertySymbols(obj);
+    for (let i = 0; i < syms.length; i += 1) {
+      if (matchProtoPropSignature(obj, syms[i], includeObjectProto)) {
+        return true;
+      }
+    }
+  }
+  return isStrippedErrorPrototype(obj);
+}
+
+function isPlainObjectPrototype(cur) {
+  if (cur === _ObjectPrototype) return true;
+  if (cur === null || typeof cur !== 'object') return false;
+  if (_SetHas(_NON_OBJECT_BUILTIN_PROTOTYPES, cur)) return false;
+  if (_ObjectGetPrototypeOf(cur) !== null) return false;
+  if (hasNativeBuiltinProtoSignature(cur, false)) return false;
+  for (let i = 0; i < _OBJECT_PROTO_CORE_METHODS.length; i += 1) {
+    const key = _OBJECT_PROTO_CORE_METHODS[i];
+    const desc = _ObjectGetOwnPropertyDescriptor(cur, key);
     if (!desc || _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set')) continue;
+    const sigSet = _MapGet(_OBJECT_PROTO_METHOD_STRINGS, key);
     const fnStr = getNativeCodeString(desc.value);
-    if (fnStr && _SetHas(sigSet, fnStr)) {
+    if (sigSet && fnStr && _SetHas(sigSet, fnStr)) {
       return true;
     }
   }
   return false;
+}
+
+function isNonObjectBuiltinPrototype(cur) {
+  if (cur === null || (typeof cur !== 'object' && typeof cur !== 'function')) {
+    return false;
+  }
+  if (cur === _ObjectPrototype) return false;
+  if (_SetHas(_NON_OBJECT_BUILTIN_PROTOTYPES, cur)) {
+    return true;
+  }
+  if (_ArrayIsArray(cur)) return true;
+  if (typeof cur === 'function' && getNativeCodeString(cur) === _OrigFunctionProtoString) return true;
+  return hasNativeBuiltinProtoSignature(cur, false);
 }
 
 function isBuiltinPrototype(cur, isStrictProto) {
@@ -173,9 +293,9 @@ function isBuiltinPrototype(cur, isStrictProto) {
     if (_ArrayIsArray(cur)) return true;
     if (_ObjectGetPrototypeOf(cur) === null) return true;
     if (typeof cur === 'function' && getNativeCodeString(cur) === _OrigFunctionProtoString) return true;
-    return hasNativeBuiltinProtoSignature(cur);
+    return hasNativeBuiltinProtoSignature(cur, true);
   }
-  return _ObjectGetPrototypeOf(cur) === null && hasNativeBuiltinProtoSignature(cur);
+  return _ObjectGetPrototypeOf(cur) === null && hasNativeBuiltinProtoSignature(cur, true);
 }
 
 function addBuiltinProtoChain(proto) {
@@ -184,6 +304,9 @@ function addBuiltinProtoChain(proto) {
   while (cur !== null && (typeof cur === 'object' || typeof cur === 'function') && hops < MAX_RESOLVE_DEPTH) {
     if (_SetHas(_BUILTIN_PROTOTYPES, cur)) break;
     _SetAdd(_BUILTIN_PROTOTYPES, cur);
+    if (cur !== _ObjectPrototype) {
+      _SetAdd(_NON_OBJECT_BUILTIN_PROTOTYPES, cur);
+    }
     recordBuiltinProtoSignatures(cur);
     cur = _ObjectGetPrototypeOf(cur);
     hops += 1;
@@ -264,7 +387,13 @@ if (
 function createThenableGuardHandler(unconditionalThenMask) {
   const handler = _ObjectCreate(null);
   handler.get = function getGuard(target, prop, receiver) {
-    const ownDesc = _ObjectGetOwnPropertyDescriptor(target, prop);
+    let ownDesc;
+    try {
+      ownDesc = _ObjectGetOwnPropertyDescriptor(target, prop);
+    } catch (err) {
+      if (prop === 'then') return undefined;
+      throw err;
+    }
     if (prop === 'then' && (unconditionalThenMask || !ownDesc)) {
       if (!ownDesc || ownDesc.configurable || ownDesc.writable || _ObjectHasOwn(ownDesc, 'get')) {
         return undefined;
@@ -419,10 +548,10 @@ function readStaticDataConstructor(val) {
 }
 
 function tryPatchOwnConstructor(target, ctorValue) {
-  if (!_ObjectIsExtensible(target)) {
-    return null;
-  }
   try {
+    if (!_ObjectIsExtensible(target)) {
+      return null;
+    }
     const hadOwn = _ObjectHasOwn(target, 'constructor');
     const prevDesc = hadOwn ? cloneOwnDescriptorSafe(_ObjectGetOwnPropertyDescriptor(target, 'constructor')) : null;
     if (hadOwn && prevDesc && !prevDesc.configurable) {
@@ -552,6 +681,8 @@ function isOwnThenShadowVerified(val) {
     !verifyDesc ||
     _ObjectHasOwn(verifyDesc, 'get') ||
     _ObjectHasOwn(verifyDesc, 'set') ||
+    verifyDesc.configurable !== false ||
+    verifyDesc.writable !== false ||
     verifyDesc.value !== undefined
   ) {
     return false;
@@ -570,40 +701,147 @@ function isOwnThenShadowVerified(val) {
  * @returns {Record<string, unknown>}
  */
 function shadowThenableOnResolvedValue(val) {
-  // Shadow non-enumerable own `then: undefined` on extensible objects/functions, verify that
-  // Proxy `defineProperty`/`get` traps did not spoof the shadow, and guard non-extensible
-  // (frozen/sealed) values with a method-binding Proxy when any built-in prototype is poisoned.
-  if (val !== null && (typeof val === 'object' || typeof val === 'function') && !_ObjectHasOwn(val, 'then')) {
-    if (_ObjectIsExtensible(val)) {
-      try {
-        _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, true, false, true));
-      } catch {
-        return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
-      }
-      if (isOwnThenShadowVerified(val)) {
+  // Shadow non-enumerable non-configurable non-writable own `then: undefined` on extensible
+  // objects/functions so neither own `then` getters nor lying Proxy descriptors/stateful `get`
+  // traps can fire during the subsequent Promise resolve step.
+  if (val === null || (typeof val !== 'object' && typeof val !== 'function')) {
+    return val;
+  }
+  let ownDesc = null;
+  try {
+    ownDesc = _ObjectGetOwnPropertyDescriptor(val, 'then') || null;
+  } catch {
+    return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
+  }
+  if (ownDesc) {
+    if (
+      !_ObjectHasOwn(ownDesc, 'get') &&
+      !_ObjectHasOwn(ownDesc, 'set') &&
+      typeof ownDesc.value !== 'function'
+    ) {
+      if (ownDesc.configurable === false && ownDesc.writable === false) {
         return val;
       }
+      if (ownDesc.value !== undefined) {
+        try {
+          _ObjectDefineProperty(val, 'then', makeDataDesc(ownDesc.value, false, _Boolean(ownDesc.enumerable), false));
+          const verifyDesc = _ObjectGetOwnPropertyDescriptor(val, 'then');
+          if (
+            verifyDesc &&
+            !_ObjectHasOwn(verifyDesc, 'get') &&
+            !_ObjectHasOwn(verifyDesc, 'set') &&
+            verifyDesc.configurable === false &&
+            verifyDesc.writable === false &&
+            typeof verifyDesc.value !== 'function'
+          ) {
+            return val;
+          }
+        } catch {
+          // Fall through to unconditional Proxy mask when sealing fails or a Proxy rejects defineProperty.
+        }
+      }
+    }
+    return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
+  }
+  let isExt = false;
+  try {
+    isExt = _ObjectIsExtensible(val);
+  } catch {
+    return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
+  }
+  if (isExt) {
+    try {
+      _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, false, false, false));
+    } catch {
       return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
     }
-    if (hasPoisonedBuiltinProtoThen(val)) {
-      return new _Proxy(val, _FROZEN_THENABLE_GUARD_HANDLER);
-    }
     try {
-      const directThen = _ReflectGet(val, 'then', val);
-      if (typeof directThen === 'function') {
-        return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
+      if (isOwnThenShadowVerified(val)) {
+        return val;
       }
     } catch {
       return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
     }
+    return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
   }
-  return val;
+  try {
+    if (hasPoisonedBuiltinProtoThen(val)) {
+      return new _Proxy(val, _FROZEN_THENABLE_GUARD_HANDLER);
+    }
+  } catch {
+    return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
+  }
+  return new _Proxy(val, _FROZEN_THENABLE_GUARD_HANDLER);
+}
+
+function shadowThenableDeepInner(val, seen, depth) {
+  if (val === null || typeof val !== 'object') {
+    return val;
+  }
+  if (depth > MAX_SHADOW_DEPTH) {
+    throw new _Error('ERR_THENABLE_SHADOW_DEPTH');
+  }
+  if (_WeakSetHas(seen, val)) {
+    return shadowThenableOnResolvedValue(val);
+  }
+  _WeakSetAdd(seen, val);
+  if (_ArrayIsArray(val)) {
+    for (let i = 0; i < val.length; i += 1) {
+      const itemDesc = _ObjectGetOwnPropertyDescriptor(val, i);
+      if (!itemDesc || _ObjectHasOwn(itemDesc, 'get') || _ObjectHasOwn(itemDesc, 'set')) continue;
+      const nextItem = shadowThenableDeepInner(itemDesc.value, seen, depth + 1);
+      if (nextItem !== itemDesc.value && itemDesc.configurable) {
+        _ObjectDefineProperty(val, i, makeDataDesc(nextItem, true, true, true));
+      }
+    }
+    return shadowThenableOnResolvedValue(val);
+  }
+  const keys = _ObjectKeys(val);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
+    if (!propDesc || _ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) continue;
+    const nextVal = shadowThenableDeepInner(propDesc.value, seen, depth + 1);
+    if (nextVal !== propDesc.value && propDesc.configurable) {
+      _ObjectDefineProperty(val, k, makeDataDesc(nextVal, true, true, true));
+    }
+  }
+  return shadowThenableOnResolvedValue(val);
+}
+
+/**
+ * Recursively shadows own non-enumerable `then: undefined` (or Proxy masks) across nested
+ * object/array payload trees so awaited nested fields cannot execute poisoned prototype thenables.
+ *
+ * @param {unknown} val
+ * @returns {unknown}
+ */
+function shadowThenableDeep(val) {
+  if (val === null || typeof val !== 'object') {
+    return shadowThenableOnResolvedValue(val);
+  }
+  return shadowThenableDeepInner(val, new _WeakSet(), 0);
+}
+
+function inheritsNonObjectBuiltinPrototype(startProto, startHops) {
+  let anc = startProto;
+  let ancHops = startHops;
+  while (anc !== null && ancHops < MAX_RESOLVE_DEPTH) {
+    if (isNonObjectBuiltinPrototype(anc)) return true;
+    if (isPlainObjectPrototype(anc)) return false;
+    anc = _ObjectGetPrototypeOf(anc);
+    ancHops += 1;
+  }
+  return anc !== null;
 }
 
 function readThenableFn(val) {
   // Walk the prototype chain before any built-in prototype. Any `then` installed on
   // built-in prototypes or beyond MAX_RESOLVE_DEPTH in a shared realm must NEVER be
   // adopted as a custom thenable.
+  if (_ErrorIsError && _ErrorIsError(val) && !_ObjectHasOwn(val, 'then')) {
+    return null;
+  }
   let cur = val;
   let hops = 0;
   let hitBuiltin = false;
@@ -613,6 +851,18 @@ function readThenableFn(val) {
       break;
     }
     if (_ObjectHasOwn(cur, 'then')) {
+      if (hops > 0 && inheritsNonObjectBuiltinPrototype(_ObjectGetPrototypeOf(cur), hops + 1)) {
+        return null;
+      }
+      const ownThenDesc = _ObjectGetOwnPropertyDescriptor(cur, 'then');
+      if (
+        ownThenDesc &&
+        !_ObjectHasOwn(ownThenDesc, 'get') &&
+        !_ObjectHasOwn(ownThenDesc, 'set') &&
+        typeof ownThenDesc.value !== 'function'
+      ) {
+        return null;
+      }
       const thenFn = _ReflectGet(val, 'then', val);
       return typeof thenFn === 'function' ? thenFn : null;
     }
@@ -1055,6 +1305,7 @@ module.exports = {
   _PromiseThen,
   pinSafePromiseConstructor,
   shadowThenableOnResolvedValue,
+  shadowThenableDeep,
   hardenReturnedPromise,
   isNativePromise,
   makeResolvedPromise,

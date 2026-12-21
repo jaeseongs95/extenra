@@ -58,7 +58,7 @@ function createMainHookRunner({
 
   function createLeastPrivilegeBroker(pluginId, record, netBinding = null) {
     const assertNotDisposed = () => {
-      if (record.disposed) {
+      if (record.disposing || record.disposed) {
         throw new Error(`ERR_MAIN_HOOK_BROKER_DISPOSED:${pluginId}`);
       }
     };
@@ -84,22 +84,22 @@ function createMainHookRunner({
     if (portAllocator && netBinding) {
       brokerObj.ports = Object.freeze({
         allocate(target, opts) {
-          assertNotDisposed();
+          assertActiveForRegistration();
           return portAllocator.allocateForPlugin(netBinding, target, {
             ...(opts && typeof opts === 'object' ? opts : {}),
             includeToken: true,
           });
         },
         resolve(target) {
-          assertNotDisposed();
+          assertActiveForRegistration();
           return portAllocator.resolveForPlugin(netBinding, target, { includeToken: true });
         },
         release(target) {
-          assertNotDisposed();
+          assertActiveForRegistration();
           return portAllocator.releaseForPlugin(netBinding, target);
         },
         list() {
-          assertNotDisposed();
+          assertActiveForRegistration();
           return portAllocator.listForPlugin(netBinding, { includeToken: true });
         },
       });
@@ -137,6 +137,18 @@ function createMainHookRunner({
         );
       }
     }
+    if (typeof rec.cleanup === 'function') {
+      try {
+        rec.cleanup();
+      } catch (cleanErr) {
+        recordDiag(
+          DIAGNOSTIC_LOG_LEVELS.WARN,
+          'MAIN_HOOK_CLEANUP_ERR',
+          `${pluginId}: ${cleanErr && cleanErr.code ? cleanErr.code : 'ERR_CLEANUP_FAILED'}`
+        );
+      }
+      rec.cleanup = null;
+    }
     lifecycleStates.set(pluginId, LIFECYCLE_STATES.DISPOSED);
   }
 
@@ -157,7 +169,13 @@ function createMainHookRunner({
       return { ok: false, reason: loaded.reason };
     }
 
-    const record = { dispose: null, disposers: [], disposed: false };
+    const record = {
+      dispose: null,
+      disposers: [],
+      disposing: false,
+      disposed: false,
+      cleanup: typeof loaded.cleanup === 'function' ? loaded.cleanup : null,
+    };
     const netPerm =
       addon.manifest &&
       addon.manifest.permissions &&
@@ -191,14 +209,34 @@ function createMainHookRunner({
 
     activeHooks.set(pluginId, record);
     if (hookFn) {
+      let timedOut = false;
+      let rawCallPromise = null;
       try {
-        const ret = await withTimeout(hookFn(broker), mainHookTimeoutMs, `${pluginId}:activate`);
+        const activeHookFn = hookFn;
+        rawCallPromise = Promise.resolve().then(() => activeHookFn(broker));
+        const ret = await withTimeout(rawCallPromise, mainHookTimeoutMs, `${pluginId}:activate`);
         if (typeof ret === 'function') {
           record.disposers.push(ret);
         } else if (ret && typeof ret.dispose === 'function') {
           record.disposers.push(() => ret.dispose());
         }
       } catch (err) {
+        timedOut = Boolean(err && typeof err.message === 'string' && err.message.startsWith('ERR_MAIN_HOOK_TIMEOUT:'));
+        if (timedOut && rawCallPromise) {
+          rawCallPromise.then(
+            (lateRet) => {
+              try {
+                if (typeof lateRet === 'function') lateRet();
+                else if (lateRet && typeof lateRet.dispose === 'function') lateRet.dispose();
+              } catch (lateErr) {
+                recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_LATE_DISPOSE_ERR', `${pluginId}: ${lateErr && lateErr.code ? lateErr.code : 'ERR_LATE_DISPOSE'}`);
+              }
+            },
+            (lateRej) => {
+              recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_LATE_REJECT_ERR', `${pluginId}: ${lateRej && lateRej.code ? lateRej.code : 'ERR_LATE_REJECT'}`);
+            }
+          );
+        }
         recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'MAIN_HOOK_ACTIVATE_FAILED', `${pluginId}: ${err && err.message ? err.message : err}`);
         await disposePluginHook(pluginId);
         lifecycleStates.set(pluginId, LIFECYCLE_STATES.FAILED);
@@ -236,11 +274,15 @@ function createMainHookRunner({
   }
 
   function disposeAll() {
-    opChain = opChain.then(async () => {
-      for (const id of Array.from(activeHooks.keys())) {
-        await disposePluginHook(id);
-      }
-    });
+    opChain = opChain
+      .then(async () => {
+        for (const id of Array.from(activeHooks.keys())) {
+          await disposePluginHook(id);
+        }
+      })
+      .catch((err) => {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'MAIN_HOOK_DISPOSE_ERR', err && err.message ? err.message : String(err));
+      });
     return opChain;
   }
 

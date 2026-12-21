@@ -294,11 +294,21 @@ function syncRemoteDistInPlace(targetDir, fileMap) {
 const DEFAULT_PACKAGE_JSON_PATH = path.join(REPO_ROOT, 'package.json');
 
 function readPackageVersion(pkgPath = DEFAULT_PACKAGE_JSON_PATH) {
-  if (pkgPath === DEFAULT_PACKAGE_JSON_PATH && !lstatSafeNoFollow(pkgPath)) {
+  if (typeof pkgPath !== 'string' || !pkgPath.trim() || isUnsafePlatformPath(pkgPath)) {
+    throw new Error('ERR_UNSAFE_PACKAGE_JSON_PATH');
+  }
+  const st = lstatSafeNoFollow(pkgPath, fs, { bigint: true });
+  if (!st && pkgPath === DEFAULT_PACKAGE_JSON_PATH) {
     return HOST_VERSION;
   }
-  const raw = fs.readFileSync(pkgPath, 'utf8');
-  const pkg = JSON.parse(raw);
+  if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
+    throw new Error('ERR_UNSAFE_PACKAGE_JSON_PATH');
+  }
+  const readRes = readFileBoundedNoFollowSync(pkgPath, { maxBytes: 1024 * 1024, encoding: 'utf8' });
+  if (!readRes.ok || typeof readRes.text !== 'string') {
+    throw new Error(`ERR_PACKAGE_JSON_READ_FAILED:${readRes.kind || 'UNREADABLE'}`);
+  }
+  const pkg = JSON.parse(readRes.text);
   if (!pkg || typeof pkg.version !== 'string' || !pkg.version.trim()) {
     throw new Error('ERR_INVALID_PACKAGE_VERSION');
   }
@@ -1462,6 +1472,21 @@ function evalStaticCallString(node, ctx, depth) {
     const find = evalStaticString(args[0], ctx, depth + 1);
     const repl = evalStaticString(args[1], ctx, depth + 1);
     if (typeof find !== 'string' || typeof repl !== 'string') return null;
+    if (method === 'replaceAll') {
+      if (find === '') {
+        if (recv.length + (recv.length + 1) * repl.length > MAX_STATIC_STR_LEN) return null;
+      } else if (repl.length > find.length) {
+        let count = 0;
+        let idx = 0;
+        while ((idx = recv.indexOf(find, idx)) !== -1) {
+          count += 1;
+          idx += find.length;
+          if (recv.length + count * (repl.length - find.length) > MAX_STATIC_STR_LEN) return null;
+        }
+      }
+    } else if (repl.length > find.length && recv.includes(find)) {
+      if (recv.length + (repl.length - find.length) > MAX_STATIC_STR_LEN) return null;
+    }
     const res = method === 'replaceAll' ? recv.replaceAll(find, repl) : recv.replace(find, repl);
     return res.length <= MAX_STATIC_STR_LEN ? res : null;
   }
@@ -3433,11 +3458,11 @@ function parseCliArgs(argv) {
     if (Object.hasOwn(CLI_BOOL_FLAGS, a)) {
       const [key, val] = CLI_BOOL_FLAGS[a];
       opts[key] = val;
-    } else if (a === '--connect' && argv[i + 1]) {
+    } else if (a === '--connect' && argv[i + 1] && !argv[i + 1].startsWith('-')) {
       opts.connectHosts.push(argv[++i]);
-    } else if (Object.hasOwn(CLI_PATH_FLAGS, a) && argv[i + 1]) {
+    } else if (Object.hasOwn(CLI_PATH_FLAGS, a) && argv[i + 1] && !argv[i + 1].startsWith('-')) {
       opts[CLI_PATH_FLAGS[a]] = path.resolve(argv[++i]);
-    } else if (Object.hasOwn(CLI_VALUE_FLAGS, a) && argv[i + 1]) {
+    } else if (Object.hasOwn(CLI_VALUE_FLAGS, a) && argv[i + 1] && !argv[i + 1].startsWith('-')) {
       opts[CLI_VALUE_FLAGS[a]] = argv[++i];
     } else if (
       a === '--connect' ||
@@ -3544,6 +3569,22 @@ function main() {
             );
             process.exitCode = 1;
             return;
+          }
+          const expectedFiles = resA.buildManifest.files || {};
+          for (const [rel, expectedSha] of Object.entries(expectedFiles)) {
+            const outFile = path.join(opts.outDir, ...rel.split('/'));
+            const outStat = lstatSafeNoFollow(outFile, fs, { bigint: true });
+            if (!outStat || outStat.isSymbolicLink() || !outStat.isFile()) {
+              process.stderr.write(`REMOTE_BUILD_DRIFT_DETECTED: missing or unsafe output file ${rel}\n`);
+              process.exitCode = 1;
+              return;
+            }
+            const actualSha = sha256Hex(fs.readFileSync(outFile));
+            if (actualSha !== expectedSha) {
+              process.stderr.write(`REMOTE_BUILD_DRIFT_DETECTED: file=${rel} expected=${expectedSha} actual=${actualSha}\n`);
+              process.exitCode = 1;
+              return;
+            }
           }
         }
       }

@@ -55,10 +55,7 @@ function isSafeOAuthUrl(rawUrl) {
   const parsed = URL.parse(trimmed);
   if (!parsed || parsed.username || parsed.password) return false;
   if (parsed.protocol === 'https:') return true;
-  if (parsed.protocol === 'http:' && ALLOWED_HTTP_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
-    return true;
-  }
-  return false;
+  return parsed.protocol === 'http:' && ALLOWED_HTTP_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
 }
 
 function normalizeServerName(payload) {
@@ -172,6 +169,7 @@ async function runOAuthStartAction({
   allowOpenExternal,
   openExternalUrl,
   rpcJsonRunner,
+  recordDiag,
 }) {
   const serverName = normalizeServerName(payload);
   if (!serverName) {
@@ -259,14 +257,34 @@ async function runOAuthStartAction({
   }
 
   let opened = false;
+  let openExternalFailed = false;
   const wantsOpen = !payload || payload.openBrowser !== false;
   if (allowOpenExternal && wantsOpen && typeof openExternalUrl === 'function') {
     try {
       await openExternalUrl(authUrl);
       opened = true;
-    } catch (_err) {
+    } catch (err) {
       opened = false;
+      openExternalFailed = true;
+      const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_OPEN_EXTERNAL_FAILED';
+      if (typeof recordDiag === 'function') {
+        recordDiag('warn', 'SCOPE_ACTION_OPEN_EXTERNAL_ERR', code);
+      }
     }
+  }
+
+  if (openExternalFailed) {
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName,
+      mode: resolvedMode,
+      authUrl,
+      opened: false,
+      reason: 'ERR_OPEN_EXTERNAL_FAILED',
+      diagnostic: normalizeHostDiagnostic('ERR_OPEN_EXTERNAL_FAILED'),
+    };
   }
 
   return {
@@ -281,7 +299,7 @@ async function runOAuthStartAction({
   };
 }
 
-async function runPostActionRefresh(baseRpcSpec, serverName, postWriteRpcRunner) {
+async function runPostActionRefresh(baseRpcSpec, serverName, postWriteRpcRunner, recordDiag) {
   const refreshBody = { ...(baseRpcSpec && baseRpcSpec.body ? baseRpcSpec.body : { shallow: false }), serverName };
   const refreshSpec = { ...baseRpcSpec, body: refreshBody };
   try {
@@ -293,7 +311,11 @@ async function runPostActionRefresh(baseRpcSpec, serverName, postWriteRpcRunner)
       hostRefreshReason: reason,
       ...(refreshed ? {} : { hostRefreshDiagnostic: normalizeHostDiagnostic(reason, { fallbackCode: 'ERR_HOST_REFRESH_REQUEST_FAILED' }) }),
     };
-  } catch (_err) {
+  } catch (err) {
+    const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_HOST_REFRESH_REQUEST_FAILED';
+    if (typeof recordDiag === 'function') {
+      recordDiag('warn', 'SCOPE_ACTION_REFRESH_ERR', code);
+    }
     return {
       hostRefreshed: false,
       hostRefreshReason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
@@ -311,6 +333,7 @@ async function runOAuthMutationAction({
   rpcBody,
   rpcJsonRunner,
   postWriteRpcRunner,
+  recordDiag,
 }) {
   const spec = deriveSiblingRpcSpec(baseRpcSpec, actionSpec.method, rpcBody);
   if (!spec) {
@@ -340,7 +363,7 @@ async function runOAuthMutationAction({
     };
   }
   const ref = actionSpec.refresh
-    ? await runPostActionRefresh(baseRpcSpec, serverName, postWriteRpcRunner)
+    ? await runPostActionRefresh(baseRpcSpec, serverName, postWriteRpcRunner, recordDiag)
     : { hostRefreshed: false, hostRefreshReason: null };
   return {
     ok: true,
@@ -422,7 +445,7 @@ function extractRpcMethodName(baseRpcSpec) {
   return slash > 0 ? baseRpcSpec.rpcPath.slice(slash + 1) : '';
 }
 
-async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSpec, payload, postWriteRpcRunner }) {
+async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSpec, payload, postWriteRpcRunner, recordDiag }) {
   const serverName = normalizeServerName(payload);
   if (!serverName) {
     return {
@@ -470,7 +493,11 @@ async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSp
       ...(diag ? { hostRefreshDiagnostic: diag, diagnostic: diag } : {}),
       reason: hostRefreshed ? null : hostRefreshReason,
     };
-  } catch (_err) {
+  } catch (err) {
+    const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_HOST_REFRESH_REQUEST_FAILED';
+    if (typeof recordDiag === 'function') {
+      recordDiag('warn', 'SCOPE_ACTION_REFRESH_ERR', code);
+    }
     const diag = normalizeHostDiagnostic('ERR_HOST_REFRESH_REQUEST_FAILED');
     return {
       ok: false,
@@ -508,6 +535,8 @@ function normalizeScopeActionSpec(raw) {
     if (parts[0] === ACCESS_MODES.READ_ONLY || parts[0] === ACCESS_MODES.READ_WRITE) {
       access = parts[0];
       idx = 1;
+    } else if (parts.length >= 3 && parts[0] && !Object.hasOwn(COMPACT_ACTION_KIND_MAP, parts[0]) && !Object.values(CONFIG_ACTION_KINDS).includes(parts[0])) {
+      return null;
     }
     const rawKind = parts[idx] || '';
     const kind = COMPACT_ACTION_KIND_MAP[rawKind] || rawKind;
@@ -526,9 +555,17 @@ function normalizeScopeActionSpec(raw) {
   if (typeof raw.kind !== 'string' || !raw.kind) return null;
   const method = typeof raw.method === 'string' ? raw.method : '';
   if (!method && raw.kind !== CONFIG_ACTION_KINDS.SERVER_REFRESH) return null;
+  let access = ACCESS_MODES.READ_WRITE;
+  if (raw.access !== undefined) {
+    if (raw.access === ACCESS_MODES.READ_ONLY || raw.access === ACCESS_MODES.READ_WRITE) {
+      access = raw.access;
+    } else {
+      return null;
+    }
+  }
   const defaultRefresh = raw.kind === CONFIG_ACTION_KINDS.OAUTH_COMPLETE || raw.kind === CONFIG_ACTION_KINDS.OAUTH_DISCONNECT;
   return {
-    access: raw.access === ACCESS_MODES.READ_ONLY ? ACCESS_MODES.READ_ONLY : ACCESS_MODES.READ_WRITE,
+    access,
     kind: raw.kind,
     method,
     fallback: typeof raw.fallback === 'string' ? raw.fallback : '',
@@ -539,7 +576,7 @@ function normalizeScopeActionSpec(raw) {
 /**
  * Executes scope action.
  *
- * @param {{ scopeId?: unknown, actionId?: unknown, actionSpec?: unknown, baseRpcSpec?: unknown, payload?: Record<string, unknown>, allowOpenExternal?: boolean, openExternalUrl?: unknown | null, rpcJsonRunner?: unknown, postWriteRpcRunner?: unknown }} options
+ * @param {{ scopeId?: unknown, actionId?: unknown, actionSpec?: unknown, baseRpcSpec?: unknown, payload?: Record<string, unknown>, allowOpenExternal?: boolean, openExternalUrl?: unknown | null, rpcJsonRunner?: unknown, postWriteRpcRunner?: unknown, recordDiag?: unknown }} options
  * @returns {Promise<Record<string, unknown>>}
  */
 async function executeScopeAction({
@@ -552,6 +589,7 @@ async function executeScopeAction({
   openExternalUrl = null,
   rpcJsonRunner = invokeLoopbackConnectRpcJson,
   postWriteRpcRunner = invokePostWriteRpc,
+  recordDiag = () => {},
 }) {
   const normalizedSpec = normalizeScopeActionSpec(actionSpec);
   if (!normalizedSpec || !baseRpcSpec) {
@@ -573,6 +611,7 @@ async function executeScopeAction({
     openExternalUrl,
     rpcJsonRunner,
     postWriteRpcRunner,
+    recordDiag,
   };
   if (normalizedSpec.kind === CONFIG_ACTION_KINDS.STATE_MAP) return runStateMapAction(ctx);
   if (normalizedSpec.kind === CONFIG_ACTION_KINDS.OAUTH_START) return runOAuthStartAction(ctx);

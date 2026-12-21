@@ -53,7 +53,6 @@ const {
   TRUST_POLICY_SCHEMA_VERSION,
   readVerifiedRendererBundle,
   readVerifiedRendererBundleAsync,
-  loadTrustPolicyFile,
   loadTrustPolicyFileAsync,
   snapshotPluginBundleInMemory,
   snapshotPluginBundleInMemoryAsync,
@@ -63,6 +62,7 @@ const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
   lstatSafeNoFollowAsync,
+  statNlinkExceedsOne,
   hasUnsafeAncestorDirectory,
   hasUnsafeAncestorDirectoryAsync,
   readFileBoundedNoFollowSync,
@@ -90,6 +90,7 @@ const WINDOWS_DIRECT_EXEC_EXTS = new Set(['.exe', '.com']);
 const WINDOWS_CMD_WRAPPER_EXTS = new Set(['.cmd', '.bat']);
 const MAX_CMD_SHIM_BYTES = 8192;
 const NPM_CMD_JS_TARGET_RE = /"(?:%~?dp0%?|!dp0!)[\\/]([^"\r\n]+\.(?:js|cjs))"/i;
+const NODE_EXEC_BASENAME_RE = /^node(?:\.exe)?$/i;
 
 function hasOwnKey(obj, key) {
   return Boolean(obj && typeof obj === 'object' && Object.hasOwn(obj, key));
@@ -154,6 +155,21 @@ function isSafeShellQuotedPath(filePath) {
   return path.isAbsolute(trimmed);
 }
 
+function getEnvCaseInsensitive(envObj, targetKey) {
+  if (!envObj || typeof envObj !== 'object' || typeof targetKey !== 'string') return '';
+  const lowerTarget = targetKey.toLowerCase();
+  for (const k of Object.keys(envObj)) {
+    if (k.toLowerCase() === lowerTarget && typeof envObj[k] === 'string') {
+      return envObj[k];
+    }
+  }
+  return '';
+}
+
+function resolveEffectivePathExt(pathExtEnv) {
+  return typeof pathExtEnv === 'string' ? pathExtEnv : getEnvCaseInsensitive(process.env, 'PATHEXT');
+}
+
 function resolveJsEntryFromWindowsCmdShim(cmdFilePath) {
   if (typeof cmdFilePath !== 'string' || !cmdFilePath.trim() || isUnsafePlatformPath(cmdFilePath)) {
     return null;
@@ -171,15 +187,26 @@ function resolveJsEntryFromWindowsCmdShim(cmdFilePath) {
   if (!relTarget || relTarget.includes('\0') || UNSAFE_SHELL_PATH_RE.test(relTarget)) {
     return null;
   }
-  const candidate = path.resolve(path.dirname(path.resolve(cmdFilePath)), relTarget);
-  if (isUnsafePlatformPath(candidate) || !isSafeShellQuotedPath(candidate) || !isRegularNonSymlinkFile(candidate)) {
+  if (path.isAbsolute(relTarget)) return null;
+  const shimDir = path.dirname(path.resolve(cmdFilePath));
+  const candidate = path.resolve(shimDir, relTarget);
+  const relFromShim = path.relative(shimDir, candidate);
+  if (!relFromShim || relFromShim === '..' || relFromShim.startsWith(`..${path.sep}`) || path.isAbsolute(relFromShim)) {
+    return null;
+  }
+  if (
+    isUnsafePlatformPath(candidate) ||
+    !isSafeShellQuotedPath(candidate) ||
+    hasUnsafeAncestorDirectory(candidate) ||
+    !isRegularNonSymlinkFile(candidate)
+  ) {
     return null;
   }
   return candidate;
 }
 
 function parsePathExtensionCandidates(commandName, pathExtEnv) {
-  const rawExt = typeof pathExtEnv === 'string' ? pathExtEnv : process.env.PATHEXT || '';
+  const rawExt = resolveEffectivePathExt(pathExtEnv);
   if (!rawExt) return [''];
   const parsedExts = [];
   const seenExts = new Set();
@@ -195,13 +222,15 @@ function parsePathExtensionCandidates(commandName, pathExtEnv) {
   }
   const hasExt = path.extname(commandName) !== '';
   const defaultExts = parsedExts.length > 0 ? parsedExts : ['.EXE', '.exe', '.CMD', '.cmd', '.BAT', '.bat'];
-  return hasExt ? ['', ...parsedExts] : [...defaultExts, ''];
+  return hasExt ? ['', ...parsedExts] : [...defaultExts];
 }
 
-function classifyFoundCommandCandidate(commandName, candidate) {
-  const st = fs.statSync(candidate);
-  if (!st.isFile()) return null;
+function classifyFoundCommandCandidate(commandName, candidate, pathExtEnv) {
+  if (isUnsafePlatformPath(candidate)) return null;
   const resolvedCand = path.resolve(candidate);
+  if (isUnsafePlatformPath(resolvedCand) || hasUnsafeAncestorDirectory(resolvedCand)) return null;
+  const st = lstatSafeNoFollow(resolvedCand);
+  if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) return null;
   const lowerExt = path.extname(resolvedCand).toLowerCase();
   if (WINDOWS_DIRECT_EXEC_EXTS.has(lowerExt)) {
     return {
@@ -221,6 +250,9 @@ function classifyFoundCommandCandidate(commandName, candidate) {
       jsEntryPath: resolveJsEntryFromWindowsCmdShim(resolvedCand),
     };
   }
+  if (resolveEffectivePathExt(pathExtEnv).trim() !== '') {
+    return null;
+  }
   fs.accessSync(candidate, fs.constants.X_OK);
   return {
     found: true,
@@ -239,7 +271,7 @@ function resolveCommandOnPath(
   if (typeof commandName !== 'string' || !commandName.trim() || UNSAFE_SHELL_PATH_RE.test(commandName)) {
     return miss;
   }
-  const rawPath = typeof pathEnv === 'string' ? pathEnv : process.env.PATH || process.env.Path || '';
+  const rawPath = typeof pathEnv === 'string' ? pathEnv : getEnvCaseInsensitive(process.env, 'PATH');
   if (!rawPath) return miss;
 
   const dirs = rawPath
@@ -250,12 +282,12 @@ function resolveCommandOnPath(
 
   const exts = parsePathExtensionCandidates(commandName, pathExtEnv);
   for (const dir of dirs) {
-    if (!dir || isUnsafePlatformPath(dir)) continue;
+    if (!dir || !path.isAbsolute(dir) || isUnsafePlatformPath(dir)) continue;
     for (const ext of exts) {
       const candidate = path.join(dir, ext ? `${commandName}${ext}` : commandName);
       if (isUnsafePlatformPath(candidate)) continue;
       try {
-        const matched = classifyFoundCommandCandidate(commandName, candidate);
+        const matched = classifyFoundCommandCandidate(commandName, candidate, pathExtEnv);
         if (matched) return matched;
       } catch (_err) {
         // continue searching PATH
@@ -292,17 +324,30 @@ async function resolveJsEntryFromWindowsCmdShimAsync(cmdFilePath) {
   if (!m || !m[1]) return null;
   const relTarget = m[1].trim();
   if (!relTarget || relTarget.includes('\0') || UNSAFE_SHELL_PATH_RE.test(relTarget)) return null;
-  const candidate = path.resolve(path.dirname(path.resolve(cmdFilePath)), relTarget);
-  if (isUnsafePlatformPath(candidate) || !isSafeShellQuotedPath(candidate) || !(await isRegularNonSymlinkFileAsync(candidate))) {
+  if (path.isAbsolute(relTarget)) return null;
+  const shimDir = path.dirname(path.resolve(cmdFilePath));
+  const candidate = path.resolve(shimDir, relTarget);
+  const relFromShim = path.relative(shimDir, candidate);
+  if (!relFromShim || relFromShim === '..' || relFromShim.startsWith(`..${path.sep}`) || path.isAbsolute(relFromShim)) {
+    return null;
+  }
+  if (
+    isUnsafePlatformPath(candidate) ||
+    !isSafeShellQuotedPath(candidate) ||
+    (await hasUnsafeAncestorDirectoryAsync(candidate)) ||
+    !(await isRegularNonSymlinkFileAsync(candidate))
+  ) {
     return null;
   }
   return candidate;
 }
 
-async function classifyFoundCommandCandidateAsync(commandName, candidate) {
-  const st = await fs.promises.stat(candidate);
-  if (!st.isFile()) return null;
+async function classifyFoundCommandCandidateAsync(commandName, candidate, pathExtEnv) {
+  if (isUnsafePlatformPath(candidate)) return null;
   const resolvedCand = path.resolve(candidate);
+  if (isUnsafePlatformPath(resolvedCand) || (await hasUnsafeAncestorDirectoryAsync(resolvedCand))) return null;
+  const st = await lstatSafeNoFollowAsync(resolvedCand);
+  if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) return null;
   const lowerExt = path.extname(resolvedCand).toLowerCase();
   if (WINDOWS_DIRECT_EXEC_EXTS.has(lowerExt)) {
     return { found: true, command: commandName, resolvedPath: resolvedCand, directlyExecutable: true, jsEntryPath: null };
@@ -316,6 +361,9 @@ async function classifyFoundCommandCandidateAsync(commandName, candidate) {
       jsEntryPath: await resolveJsEntryFromWindowsCmdShimAsync(resolvedCand),
     };
   }
+  if (resolveEffectivePathExt(pathExtEnv).trim() !== '') {
+    return null;
+  }
   await fs.promises.access(candidate, fs.constants.X_OK);
   return { found: true, command: commandName, resolvedPath: resolvedCand, directlyExecutable: true, jsEntryPath: null };
 }
@@ -328,7 +376,7 @@ async function resolveCommandOnPathAsync(
   if (typeof commandName !== 'string' || !commandName.trim() || UNSAFE_SHELL_PATH_RE.test(commandName)) {
     return miss;
   }
-  const rawPath = typeof pathEnv === 'string' ? pathEnv : process.env.PATH || process.env.Path || '';
+  const rawPath = typeof pathEnv === 'string' ? pathEnv : getEnvCaseInsensitive(process.env, 'PATH');
   if (!rawPath) return miss;
   const dirs = rawPath
     .split(path.delimiter)
@@ -338,12 +386,12 @@ async function resolveCommandOnPathAsync(
 
   const exts = parsePathExtensionCandidates(commandName, pathExtEnv);
   for (const dir of dirs) {
-    if (!dir || isUnsafePlatformPath(dir)) continue;
+    if (!dir || !path.isAbsolute(dir) || isUnsafePlatformPath(dir)) continue;
     for (const ext of exts) {
       const candidate = path.join(dir, ext ? `${commandName}${ext}` : commandName);
       if (isUnsafePlatformPath(candidate)) continue;
       try {
-        const matched = await classifyFoundCommandCandidateAsync(commandName, candidate);
+        const matched = await classifyFoundCommandCandidateAsync(commandName, candidate, pathExtEnv);
         if (matched) return matched;
       } catch (_err) {
         // continue searching PATH
@@ -650,7 +698,6 @@ async function resolveCliSubcommandTargetAsync({
   bundledBuildRemoteCliPath = DEFAULT_BUNDLED_BUILD_REMOTE_CLI,
   pathEnv = undefined,
   pathExtEnv = undefined,
-  includeCliMetaForExec = false,
 } = {}) {
   const { safeCmd, argsSuffix } = parseCliSubcommandInputs(subcommandFlag, remoteDistDir, cliCommandName);
   const explicitCli = await resolveSafeCliFileAsync(cliEntryPath);
@@ -658,7 +705,7 @@ async function resolveCliSubcommandTargetAsync({
     !explicitCli && subcommandFlag === '--build-remote'
       ? await resolveSafeCliFileAsync(bundledBuildRemoteCliPath)
       : null;
-  const shouldReadMeta = Boolean(hostCliMetaPath && (includeCliMetaForExec || (!explicitCli && !bundledCli)));
+  const shouldReadMeta = Boolean(hostCliMetaPath && !explicitCli && !bundledCli);
   const cliMeta = shouldReadMeta ? await readHostCliMetaFileAsync(hostCliMetaPath) : null;
   const hasMetaCli = Boolean(cliMeta && cliMeta.ok && cliMeta.cliEntryPath);
   const pathRes =
@@ -1352,8 +1399,8 @@ function createHostAdminService({
     return { schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} };
   };
   const effectivePlanDesktopAddonsAsync = async (rawEntries) => {
-    if (typeof planDesktopAddonsAsync === 'function') return await planDesktopAddonsAsync();
-    if (typeof planDesktopAddons === 'function') return await planDesktopAddons();
+    if (typeof planDesktopAddonsAsync === 'function') return await planDesktopAddonsAsync(rawEntries);
+    if (typeof planDesktopAddons === 'function') return await planDesktopAddons(rawEntries);
     if (Array.isArray(rawEntries) && rawEntries.length > 0) {
       return await planAddonExecutionAsync(rawEntries, {
         pluginsRootDir,
@@ -1422,7 +1469,7 @@ function createHostAdminService({
     hasMainHookEntry,
     liveMainHookBundleSha256,
   }) {
-    let trustApproved = false;
+    let trustApproved;
     let trustRejectReason = null;
     let liveRendererBundleSha256 = null;
     let rendererBundleFileCount = null;
@@ -2152,7 +2199,7 @@ function createHostAdminService({
       writeClipboardText(value);
       return { ok: true, reason: null };
     } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagEvent, err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagEvent, toSafeClosedCode(err && err.code, 'ERR_CLIPBOARD_WRITE_FAILED'));
       return { ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' };
     }
   }
@@ -2179,7 +2226,7 @@ function createHostAdminService({
       writeClipboardText(value);
       return { ok: true, reason: null };
     } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagEvent, err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagEvent, toSafeClosedCode(err && err.code, 'ERR_CLIPBOARD_WRITE_FAILED'));
       return { ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' };
     }
   }
@@ -2216,12 +2263,16 @@ function createHostAdminService({
     );
   }
 
-  async function resolveNodeExecForCliAsync(cliMeta) {
+  async function resolveNodeExecForCliAsync(cliMeta, allowCliMetaNodeExec = false) {
     if (
+      allowCliMetaNodeExec &&
       cliMeta &&
       cliMeta.ok &&
       cliMeta.nodeExecPath &&
+      path.isAbsolute(cliMeta.nodeExecPath) &&
+      NODE_EXEC_BASENAME_RE.test(path.basename(cliMeta.nodeExecPath)) &&
       !isUnsafePlatformPath(cliMeta.nodeExecPath) &&
+      !(await hasUnsafeAncestorDirectoryAsync(path.resolve(cliMeta.nodeExecPath))) &&
       (await isRegularNonSymlinkFileAsync(cliMeta.nodeExecPath))
     ) {
       return path.resolve(cliMeta.nodeExecPath);
@@ -2229,6 +2280,7 @@ function createHostAdminService({
     if (
       (!process.versions || !process.versions.electron) &&
       !isUnsafePlatformPath(process.execPath) &&
+      !(await hasUnsafeAncestorDirectoryAsync(path.resolve(process.execPath))) &&
       (await isRegularNonSymlinkFileAsync(process.execPath))
     ) {
       return process.execPath;
@@ -2240,40 +2292,65 @@ function createHostAdminService({
     const { result, cliMeta, pathRes } = await resolveCliSubcommandTargetAsync({
       ...getRemoteCliCmdOpts(),
       subcommandFlag: '--build-remote',
-      includeCliMetaForExec: true,
     });
     const resolvedCli = result.cliEntryPath || null;
+    if (effectiveRemoteDistDir && isUnsafePlatformPath(effectiveRemoteDistDir)) {
+      return makeAdminFailure('ERR_REMOTE_DIST_DIR_UNSAFE', {}, 'ERR_BUILD_REMOTE_FAILED');
+    }
     const args = effectiveRemoteDistDir ? ['--build-remote', '--out-dir', effectiveRemoteDistDir] : ['--build-remote'];
 
     const execBuildRemote = (command, execArgs) =>
       new Promise((resolve) => {
-        childProcess.execFile(
-          command,
-          execArgs,
-          { shell: false, timeout: 180000, windowsHide: true, maxBuffer: 2 * 1024 * 1024, env: sanitizeChildSpawnEnv(process.env) },
-          (err, stdout) => {
-            if (err) {
-              const errCode =
-                err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code)
-                  ? `ERR_BUILD_REMOTE_EXEC_FAILED:${err.code}`
-                  : err && typeof err.code === 'number' && Number.isInteger(err.code)
-                    ? `ERR_BUILD_REMOTE_EXEC_FAILED:EXIT_${err.code}`
-                    : 'ERR_BUILD_REMOTE_EXEC_FAILED';
-              recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'BUILD_REMOTE_CLI_ERR', errCode);
-              resolve(makeAdminFailure('ERR_BUILD_REMOTE_EXEC_FAILED', {}, 'ERR_BUILD_REMOTE_EXEC_FAILED'));
-              return;
+        const handleExecError = (err) => {
+          const errCode =
+            err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code)
+              ? `ERR_BUILD_REMOTE_EXEC_FAILED:${err.code}`
+              : err && typeof err.code === 'number' && Number.isInteger(err.code)
+                ? `ERR_BUILD_REMOTE_EXEC_FAILED:EXIT_${err.code}`
+                : 'ERR_BUILD_REMOTE_EXEC_FAILED';
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'BUILD_REMOTE_CLI_ERR', errCode);
+          resolve(makeAdminFailure('ERR_BUILD_REMOTE_EXEC_FAILED', {}, 'ERR_BUILD_REMOTE_EXEC_FAILED'));
+        };
+        try {
+          childProcess.execFile(
+            command,
+            execArgs,
+            { shell: false, timeout: 180000, windowsHide: true, maxBuffer: 2 * 1024 * 1024, env: sanitizeChildSpawnEnv(process.env) },
+            (err, stdout) => {
+              if (err) {
+                handleExecError(err);
+                return;
+              }
+              resolve({ ok: true, stdout: String(stdout || '') });
             }
-            resolve({ ok: true, stdout: String(stdout || '') });
-          }
-        );
-      });
+          );
+        } catch (syncErr) {
+          handleExecError(syncErr);
+        }
+    });
 
     if (resolvedCli && !isUnsafePlatformPath(resolvedCli) && (await isRegularNonSymlinkFileAsync(resolvedCli))) {
-      return execBuildRemote(await resolveNodeExecForCliAsync(cliMeta), [resolvedCli, ...args]);
+      const allowCliMetaNodeExec = Boolean(
+        cliMeta &&
+        cliMeta.ok &&
+        cliMeta.cliEntryPath &&
+        path.resolve(resolvedCli) === path.resolve(cliMeta.cliEntryPath)
+      );
+      return execBuildRemote(await resolveNodeExecForCliAsync(cliMeta, allowCliMetaNodeExec), [resolvedCli, ...args]);
     }
 
     if (pathRes && pathRes.found && pathRes.directlyExecutable) {
-      return execBuildRemote(pathRes.command, args);
+      const safeExecPath = typeof pathRes.resolvedPath === 'string' ? pathRes.resolvedPath : '';
+      if (
+        !safeExecPath ||
+        !path.isAbsolute(safeExecPath) ||
+        isUnsafePlatformPath(safeExecPath) ||
+        (await hasUnsafeAncestorDirectoryAsync(safeExecPath)) ||
+        !(await isRegularNonSymlinkFileAsync(safeExecPath))
+      ) {
+        return makeAdminFailure('ERR_HOST_CLI_WRAPPER_NOT_RUNNABLE', {}, 'ERR_HOST_CLI_WRAPPER_NOT_RUNNABLE');
+      }
+      return execBuildRemote(safeExecPath, args);
     }
 
     if (pathRes && pathRes.found) {
@@ -2788,7 +2865,7 @@ function createHostAdminService({
       await onPolicyOrAddonsChanged();
       return true;
     } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_CHANGE_NOTIFY_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_CHANGE_NOTIFY_ERR', toSafeClosedCode(err && err.code, 'ERR_POLICY_CHANGE_NOTIFY_FAILED'));
       return false;
     }
   }
@@ -2933,7 +3010,7 @@ function createHostAdminService({
         if (!loaded.ok) {
           return { ok: false, reason: loaded.reason, fallbackCode: 'ERR_TRUST_POLICY_READ_FAILED' };
         }
-        const policy = loaded.policy || { schemaVersion: 2, approved: {} };
+        const policy = loaded.policy || { schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} };
         const record = {
           pluginId: cleanId,
           version: activeManifest.version || '0.0.0',
@@ -2943,7 +3020,7 @@ function createHostAdminService({
           approvedAt: new Date().toISOString(),
         };
         const nextPolicy = {
-          schemaVersion: 2,
+          schemaVersion: TRUST_POLICY_SCHEMA_VERSION,
           approved: {
             ...(policy.approved || {}),
             [cleanId]: record,

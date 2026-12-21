@@ -60,6 +60,34 @@ const DEFAULT_STALE_LOCK_MS = 30000;
 const WRITE_RENAME_RETRY_DELAYS_MS = Object.freeze([30, 60, 120, 240]);
 const ADVISORY_LOCK_RETRY_DELAYS_MS = Object.freeze([20, 40, 80, 120, 160]);
 const SYNC_SLEEP_BUFFER = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+const UNSUPPORTED_CHMOD_CODES = new Set(['ENOSYS', 'EOPNOTSUPP', 'EINVAL']);
+const activeAdvisoryLockTokens = new Set();
+
+function toClosedConfigErrCode(err, fallback) {
+  const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : '';
+  return code || fallback;
+}
+
+function isLockPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return !(err && err.code === 'ESRCH');
+  }
+}
+
+function writeFullBufferSync(fd, buf, fsImpl, shortWriteErrCode) {
+  let offset = 0;
+  while (offset < buf.length) {
+    const written = fsImpl.writeSync(fd, buf, offset, buf.length - offset, offset);
+    if (typeof written !== 'number' || !Number.isFinite(written) || written <= 0) {
+      throw new Error(shortWriteErrCode);
+    }
+    offset += written;
+  }
+}
 
 function sleepSyncMs(delayMs) {
   const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
@@ -67,8 +95,7 @@ function sleepSyncMs(delayMs) {
   try {
     Atomics.wait(SYNC_SLEEP_BUFFER, 0, 0, ms);
   } catch (err) {
-    // Proceed without synchronous delay when Atomics.wait is unsupported in the active thread.
-    void err;
+    process.stderr.write(`[config-bridge] sync sleep fallback: ${toClosedConfigErrCode(err, 'ERR_SLEEP_UNSUPPORTED')}\n`);
   }
 }
 
@@ -267,7 +294,9 @@ async function buildReservedSetAsync(reservedFilePaths, fsImpl = fs) {
         out.add(await normalizePathKeyAsync(await fsp.realpath(resolved), fsImpl));
       }
     } catch (_err) {
-      // ignore unreadable/missing reserved candidate
+      if (_err && _err.code !== 'ENOENT' && _err.code !== 'ENOTDIR') {
+        process.stderr.write(`[config-bridge] reserved stat warning: ${toClosedConfigErrCode(_err, 'ERR_RESERVED_STAT')}\n`);
+      }
     }
   }
   return out;
@@ -285,8 +314,9 @@ function buildReservedSet(reservedFilePaths, fsImpl = fs) {
         out.add(normalizePathKey(fsImpl.realpathSync(resolved)));
       }
     } catch (err) {
-      // ignore unreadable/missing reserved candidate
-      void err;
+      if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR') {
+        process.stderr.write(`[config-bridge] reserved stat warning: ${toClosedConfigErrCode(err, 'ERR_RESERVED_STAT')}\n`);
+      }
     }
   }
   return out;
@@ -652,6 +682,9 @@ function readConfinedSiblingMeta(realPluginDir, metaFileName, reservedKeys, fsIm
     if (path.dirname(realMeta) !== realPluginDir) return null;
     return extractSiblingMetaFromReadRes(readRegularFileBounded(realMeta, 32768, fsImpl));
   } catch (_err) {
+    if (_err && _err.code !== 'ENOENT' && _err.code !== 'ENOTDIR') {
+      process.stderr.write(`[config-bridge] sibling meta warning: ${toClosedConfigErrCode(_err, 'ERR_META_READ')}\n`);
+    }
     return null;
   }
 }
@@ -667,6 +700,9 @@ async function readConfinedSiblingMetaAsync(realPluginDir, metaFileName, reserve
     if (path.dirname(realMeta) !== realPluginDir) return null;
     return extractSiblingMetaFromReadRes(await readRegularFileBoundedAsync(realMeta, 32768, fsImpl));
   } catch (_err) {
+    if (_err && _err.code !== 'ENOENT' && _err.code !== 'ENOTDIR') {
+      process.stderr.write(`[config-bridge] sibling meta warning: ${toClosedConfigErrCode(_err, 'ERR_META_READ')}\n`);
+    }
     return null;
   }
 }
@@ -997,8 +1033,7 @@ function releaseOwnedAdvisoryLock(lockPath, token, ownIdentity, fsImpl) {
       fsImpl.unlinkSync(lockPath);
     } catch (uErr) {
       if (uErr && uErr.code !== 'ENOENT') {
-        // Best-effort advisory lock cleanup when lock file disappears or fails to unlink.
-        void uErr;
+        process.stderr.write(`[config-bridge] lock release warning: ${toClosedConfigErrCode(uErr, 'ERR_LOCK_UNLINK')}\n`);
       }
     }
   }
@@ -1027,6 +1062,31 @@ function classifyAdvisoryLockError(err) {
   return { ok: false, retry: false, reason: 'ERR_CONFIG_LOCK_FAILED' };
 }
 
+function isAdvisoryLockStaleReclaimable(readRes, staleLockMs) {
+  if (!readRes || !readRes.stat) return false;
+  const st = readRes.stat;
+  if (st.isSymbolicLink && st.isSymbolicLink()) return false;
+  if (Date.now() - Number(st.mtimeMs || 0) <= staleLockMs) return false;
+  if (readRes.ok && typeof readRes.text === 'string') {
+    try {
+      const parsed = parseSafeJson(readRes.text);
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.token === 'string' && activeAdvisoryLockTokens.has(parsed.token)) {
+          return false;
+        }
+        if (Number.isInteger(parsed.pid) && parsed.pid > 0 && parsed.pid !== process.pid && isLockPidAlive(parsed.pid)) {
+          return false;
+        }
+      }
+    } catch (parseErr) {
+      if (parseErr && parseErr.code !== 'ERR_UNSAFE_PROTO_KEY') {
+        process.stderr.write(`[config-bridge] stale lock parse warning: ${toClosedConfigErrCode(parseErr, 'ERR_LOCK_PARSE')}\n`);
+      }
+    }
+  }
+  return true;
+}
+
 function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
   try {
     const fd = fsImpl.openSync(lockPath, 'wx', 0o600);
@@ -1035,7 +1095,7 @@ function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
     let writeFailed = false;
     try {
       const meta = buildAdvisoryLockMeta(token);
-      fsImpl.writeSync(fd, meta, 0, meta.length, 0);
+      writeFullBufferSync(fd, meta, fsImpl, 'ERR_CONFIG_LOCK_SHORT_WRITE');
       if (typeof fsImpl.fstatSync === 'function') {
         ownIdentity = extractLockFileIdentity(fsImpl.fstatSync(fd, { bigint: true }));
       }
@@ -1044,14 +1104,17 @@ function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
     } finally {
       try {
         fsImpl.closeSync(fd);
-      } catch (_closeErr) {
-        // Metadata already written or writeFailed already set; do not mask write outcome on close noise.
+      } catch (closeErr) {
+        if (closeErr && closeErr.code !== 'EBADF') {
+          process.stderr.write(`[config-bridge] lock fd close warning: ${toClosedConfigErrCode(closeErr, 'ERR_LOCK_CLOSE')}\n`);
+        }
       }
     }
     if (writeFailed) {
       unlinkTempNoFollowSafe(lockPath, fsImpl);
       return { ok: false, retry: false, reason: 'ERR_CONFIG_LOCK_FAILED' };
     }
+    activeAdvisoryLockTokens.add(token);
     let released = false;
     return {
       ok: true,
@@ -1059,6 +1122,7 @@ function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
       release() {
         if (released) return;
         released = true;
+        activeAdvisoryLockTokens.delete(token);
         releaseOwnedAdvisoryLock(lockPath, token, ownIdentity, fsImpl);
       },
     };
@@ -1067,21 +1131,35 @@ function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
       try {
         const st = fsImpl.lstatSync(lockPath);
         if (!st.isSymbolicLink() && Date.now() - st.mtimeMs > staleLockMs) {
-          const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-          if (typeof fsImpl.renameSync === 'function') {
-            fsImpl.renameSync(lockPath, staleTmp);
-            try {
-              fsImpl.unlinkSync(staleTmp);
-            } catch (_rmStaleErr) {
-              // Stale lock temp cleanup is best-effort.
+          const readRes = readFileBoundedNoFollowSync(lockPath, { maxBytes: 4096, encoding: 'utf8', fsImpl });
+          if (isAdvisoryLockStaleReclaimable({ ...readRes, stat: readRes.stat || st }, staleLockMs)) {
+            const afterSt = fsImpl.lstatSync(lockPath);
+            const sameLock =
+              !afterSt.isSymbolicLink() &&
+              afterSt.mtimeMs === st.mtimeMs &&
+              (!st.ino || !afterSt.ino || hasSameFileIdentity(st, afterSt));
+            if (sameLock) {
+              const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+              if (typeof fsImpl.renameSync === 'function') {
+                fsImpl.renameSync(lockPath, staleTmp);
+                try {
+                  fsImpl.unlinkSync(staleTmp);
+                } catch (rmStaleErr) {
+                  if (rmStaleErr && rmStaleErr.code !== 'ENOENT') {
+                    process.stderr.write(`[config-bridge] stale lock cleanup warning: ${toClosedConfigErrCode(rmStaleErr, 'ERR_STALE_UNLINK')}\n`);
+                  }
+                }
+              } else {
+                fsImpl.unlinkSync(lockPath);
+              }
+              return { ok: false, retry: true, immediate: true, reason: 'ERR_CONFIG_LOCK_BUSY' };
             }
-          } else {
-            fsImpl.unlinkSync(lockPath);
           }
-          return { ok: false, retry: true, immediate: true, reason: 'ERR_CONFIG_LOCK_BUSY' };
         }
-      } catch (_stErr) {
-        // Lock disappeared or raced while inspecting staleness.
+      } catch (stErr) {
+        if (stErr && stErr.code !== 'ENOENT') {
+          process.stderr.write(`[config-bridge] stale lock inspect warning: ${toClosedConfigErrCode(stErr, 'ERR_LOCK_INSPECT')}\n`);
+        }
       }
       return { ok: false, retry: true, immediate: false, reason: 'ERR_CONFIG_LOCK_BUSY' };
     }
@@ -1110,7 +1188,7 @@ async function releaseOwnedAdvisoryLockAsync(lockPath, token, ownIdentity, fsImp
     releaseOwnedAdvisoryLock(lockPath, token, ownIdentity, fsImpl);
     return;
   }
-  let verifiedOwned = false;
+  let verifiedOwned;
   try {
     const readRes = await readFileBoundedNoFollowAsync(lockPath, { maxBytes: 4096, encoding: 'utf8', fsPromises: fsp });
     verifiedOwned = isAdvisoryLockReadOwned(readRes, token, ownIdentity);
@@ -1120,8 +1198,10 @@ async function releaseOwnedAdvisoryLockAsync(lockPath, token, ownIdentity, fsImp
   if (verifiedOwned) {
     try {
       await fsp.unlink(lockPath);
-    } catch (_u) {
-      // Lock file already removed concurrently.
+    } catch (uErr) {
+      if (uErr && uErr.code !== 'ENOENT') {
+        process.stderr.write(`[config-bridge] lock release warning: ${toClosedConfigErrCode(uErr, 'ERR_LOCK_UNLINK')}\n`);
+      }
     }
   }
 }
@@ -1154,6 +1234,7 @@ async function tryAcquireAdvisoryLockOnceAsync(lockPath, staleLockMs, fsImpl) {
       await unlinkTempNoFollowSafeAsync(lockPath, fsImpl);
       return { ok: false, retry: false, reason: 'ERR_CONFIG_LOCK_FAILED' };
     }
+    activeAdvisoryLockTokens.add(token);
     let released = false;
     return {
       ok: true,
@@ -1161,6 +1242,7 @@ async function tryAcquireAdvisoryLockOnceAsync(lockPath, staleLockMs, fsImpl) {
       async release() {
         if (released) return;
         released = true;
+        activeAdvisoryLockTokens.delete(token);
         await releaseOwnedAdvisoryLockAsync(lockPath, token, ownIdentity, fsImpl);
       },
     };
@@ -1169,21 +1251,35 @@ async function tryAcquireAdvisoryLockOnceAsync(lockPath, staleLockMs, fsImpl) {
       try {
         const st = await fsp.lstat(lockPath);
         if (!st.isSymbolicLink() && Date.now() - st.mtimeMs > staleLockMs) {
-          const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-          if (typeof fsp.rename === 'function') {
-            await fsp.rename(lockPath, staleTmp);
-            try {
-              await fsp.unlink(staleTmp);
-            } catch (_rmStaleErr) {
-              // Stale lock temp cleanup is best-effort.
+          const readRes = await readFileBoundedNoFollowAsync(lockPath, { maxBytes: 4096, encoding: 'utf8', fsPromises: fsp });
+          if (isAdvisoryLockStaleReclaimable({ ...readRes, stat: readRes.stat || st }, staleLockMs)) {
+            const afterSt = await fsp.lstat(lockPath);
+            const sameLock =
+              !afterSt.isSymbolicLink() &&
+              afterSt.mtimeMs === st.mtimeMs &&
+              (!st.ino || !afterSt.ino || hasSameFileIdentity(st, afterSt));
+            if (sameLock) {
+              const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+              if (typeof fsp.rename === 'function') {
+                await fsp.rename(lockPath, staleTmp);
+                try {
+                  await fsp.unlink(staleTmp);
+                } catch (rmStaleErr) {
+                  if (rmStaleErr && rmStaleErr.code !== 'ENOENT') {
+                    process.stderr.write(`[config-bridge] stale lock cleanup warning: ${toClosedConfigErrCode(rmStaleErr, 'ERR_STALE_UNLINK')}\n`);
+                  }
+                }
+              } else {
+                await fsp.unlink(lockPath);
+              }
+              return { ok: false, retry: true, immediate: true, reason: 'ERR_CONFIG_LOCK_BUSY' };
             }
-          } else {
-            await fsp.unlink(lockPath);
           }
-          return { ok: false, retry: true, immediate: true, reason: 'ERR_CONFIG_LOCK_BUSY' };
         }
-      } catch (_stErr) {
-        // Lock disappeared or raced while inspecting staleness.
+      } catch (stErr) {
+        if (stErr && stErr.code !== 'ENOENT') {
+          process.stderr.write(`[config-bridge] stale lock inspect warning: ${toClosedConfigErrCode(stErr, 'ERR_LOCK_INSPECT')}\n`);
+        }
       }
       return { ok: false, retry: true, immediate: false, reason: 'ERR_CONFIG_LOCK_BUSY' };
     }
@@ -1244,17 +1340,28 @@ function writePrivateBackup(
     if (!bStat.isDirectory()) {
       return { ok: false, reason: 'ERR_CONFIG_BACKUP_NOT_DIRECTORY', backupFileName: null };
     }
-  } catch (err) {
-    if (err && err.code === 'ENOENT') {
-      try {
-        fsImpl.mkdirSync(resolvedBackupDir, { recursive: true, mode: 0o700 });
-      } catch (_mkErr) {
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        try {
+          fsImpl.mkdirSync(resolvedBackupDir, { recursive: true, mode: 0o700 });
+        } catch (_mkErr) {
+          return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
+        }
+        const postAnc = checkAncestorSymlinks(resolvedBackupDir, ancestorSymlinkDepth, fsImpl);
+        if (!postAnc.ok) {
+          return {
+            ok: false,
+            reason:
+              postAnc.reason === 'ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN'
+                ? 'ERR_CONFIG_BACKUP_SYMLINK_FORBIDDEN'
+                : postAnc.reason,
+            backupFileName: null,
+          };
+        }
+      } else {
         return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
       }
-    } else {
-      return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
     }
-  }
 
   let realBackupDir;
   try {
@@ -1280,17 +1387,22 @@ function writePrivateBackup(
     }
     try {
       fsImpl.fsyncSync(fd);
-    } catch (_fsyncErr) {
-      // Best-effort backup fsync.
+    } catch (fsyncErr) {
+      if (fsyncErr && !UNSUPPORTED_CHMOD_CODES.has(fsyncErr.code) && fsyncErr.code !== 'EROFS') {
+        process.stderr.write(`[config-bridge] backup fsync warning: ${toClosedConfigErrCode(fsyncErr, 'ERR_FSYNC_FAILED')}\n`);
+      }
     }
-  } catch (_wErr) {
+  } catch (wErr) {
+    process.stderr.write(`[config-bridge] backup write warning: ${toClosedConfigErrCode(wErr, 'ERR_CONFIG_BACKUP_FAILED')}\n`);
     writeFailed = true;
   } finally {
     if (fd !== null) {
       try {
         fsImpl.closeSync(fd);
-      } catch (_c) {
-        // Ignore close errors after backup write completes or fails.
+      } catch (closeErr) {
+        if (closeErr && closeErr.code !== 'EBADF') {
+          process.stderr.write(`[config-bridge] backup close warning: ${toClosedConfigErrCode(closeErr, 'ERR_CLOSE_FAILED')}\n`);
+        }
       }
     }
   }
@@ -1311,12 +1423,14 @@ function writePrivateBackup(
         if (!st.isSymbolicLink() && st.isFile()) {
           fsImpl.unlinkSync(stalePath);
         }
-      } catch (_delErr) {
-        // Best-effort stale backup rotation.
+      } catch (delErr) {
+        if (!delErr || delErr.code !== 'ENOENT') {
+          process.stderr.write(`[config-bridge] backup rotate unlink warning: ${toClosedConfigErrCode(delErr, 'ERR_UNLINK_FAILED')}\n`);
+        }
       }
     }
-  } catch (_rotErr) {
-    // Backup creation succeeded; rotation error is non-fatal.
+  } catch (rotErr) {
+    process.stderr.write(`[config-bridge] backup rotate warning: ${toClosedConfigErrCode(rotErr, 'ERR_ROTATE_FAILED')}\n`);
   }
 
   return { ok: true, backupFileName };
@@ -1327,11 +1441,19 @@ function makeBackupFileName(baseName) {
   return `${baseName}.${stamp}.${crypto.randomBytes(4).toString('hex')}.bak`;
 }
 
+const BACKUP_SUFFIX_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.[a-f0-9]{8}\.bak$/;
+
+function isBackupFileForBase(fileName, baseName) {
+  if (typeof fileName !== 'string' || typeof baseName !== 'string' || !baseName) return false;
+  const prefix = `${baseName}.`;
+  if (!fileName.startsWith(prefix)) return false;
+  return BACKUP_SUFFIX_RE.test(fileName.slice(prefix.length));
+}
+
 function selectStaleBackupFiles(entries, baseName, maxBackups) {
   const keepCount = Number.isInteger(maxBackups) && maxBackups > 0 ? Math.min(maxBackups, 100) : DEFAULT_MAX_BACKUPS;
-  const prefix = `${baseName}.`;
   const allBaks = entries
-    .filter((n) => n.startsWith(prefix) && n.endsWith('.bak'))
+    .filter((n) => isBackupFileForBase(n, baseName))
     .sort((a, b) => (a < b ? -1 : Number(a > b)))
     .reverse();
   return allBaks.slice(keepCount);
@@ -1424,6 +1546,14 @@ async function writePrivateBackupAsync(
       } catch (_mkErr) {
         return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
       }
+      const postAnc = await checkAncestorSymlinksAsync(resolvedBackupDir, ancestorSymlinkDepth, fsImpl);
+      if (!postAnc.ok) {
+        return {
+          ok: false,
+          reason: postAnc.reason === 'ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN' ? 'ERR_CONFIG_BACKUP_SYMLINK_FORBIDDEN' : postAnc.reason,
+          backupFileName: null,
+        };
+      }
     } else {
       return { ok: false, reason: 'ERR_CONFIG_BACKUP_FAILED', backupFileName: null };
     }
@@ -1444,18 +1574,23 @@ async function writePrivateBackupAsync(
     if (typeof fh.sync === 'function') {
       try {
         await fh.sync();
-      } catch (_fsyncErr) {
-        // Best-effort backup fsync.
+      } catch (fsyncErr) {
+        if (fsyncErr && !UNSUPPORTED_CHMOD_CODES.has(fsyncErr.code) && fsyncErr.code !== 'EROFS') {
+          process.stderr.write(`[config-bridge] backup fsync warning: ${toClosedConfigErrCode(fsyncErr, 'ERR_FSYNC_FAILED')}\n`);
+        }
       }
     }
-  } catch (_wErr) {
+  } catch (wErr) {
+    process.stderr.write(`[config-bridge] backup write warning: ${toClosedConfigErrCode(wErr, 'ERR_CONFIG_BACKUP_FAILED')}\n`);
     writeFailed = true;
   } finally {
     if (fh !== null) {
       try {
         await fh.close();
-      } catch (_c) {
-        // Ignore close errors after backup write completes or fails.
+      } catch (closeErr) {
+        if (closeErr && closeErr.code !== 'EBADF') {
+          process.stderr.write(`[config-bridge] backup close warning: ${toClosedConfigErrCode(closeErr, 'ERR_CLOSE_FAILED')}\n`);
+        }
       }
     }
   }
@@ -1474,12 +1609,14 @@ async function writePrivateBackupAsync(
         if (!st.isSymbolicLink() && st.isFile()) {
           await fsp.unlink(stalePath);
         }
-      } catch (_delErr) {
-        // Best-effort stale backup rotation.
+      } catch (delErr) {
+        if (!delErr || delErr.code !== 'ENOENT') {
+          process.stderr.write(`[config-bridge] backup rotate unlink warning: ${toClosedConfigErrCode(delErr, 'ERR_UNLINK_FAILED')}\n`);
+        }
       }
     }
-  } catch (_rotErr) {
-    // Backup creation succeeded; rotation error is non-fatal.
+  } catch (rotErr) {
+    process.stderr.write(`[config-bridge] backup rotate warning: ${toClosedConfigErrCode(rotErr, 'ERR_ROTATE_FAILED')}\n`);
   }
   return { ok: true, backupFileName };
 }
@@ -1500,8 +1637,10 @@ async function prepareConfigScopeWriteAsync(hostScope, effectiveMaxBytes, rawJso
     if (typeof fsp.chmod === 'function') {
       try {
         await fsp.chmod(resolvedParent, 0o700);
-      } catch (_dirChmodErr) {
-        // Best-effort POSIX permission hardening.
+      } catch (dirChmodErr) {
+        if (dirChmodErr && !UNSUPPORTED_CHMOD_CODES.has(dirChmodErr.code)) {
+          process.stderr.write(`[config-bridge] chmod warning: ${toClosedConfigErrCode(dirChmodErr, 'ERR_CHMOD_FAILED')}\n`);
+        }
       }
     }
   } catch (_mkErr) {
@@ -1538,8 +1677,10 @@ function prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reserv
     if (typeof fsImpl.chmodSync === 'function') {
       try {
         fsImpl.chmodSync(resolvedParent, 0o700);
-      } catch (_dirChmodErr) {
-        // Best-effort POSIX permission hardening.
+      } catch (dirChmodErr) {
+        if (dirChmodErr && !UNSUPPORTED_CHMOD_CODES.has(dirChmodErr.code)) {
+          process.stderr.write(`[config-bridge] chmod warning: ${toClosedConfigErrCode(dirChmodErr, 'ERR_CHMOD_FAILED')}\n`);
+        }
       }
     }
   } catch (_mkErr) {
@@ -1607,20 +1748,24 @@ function writeTempConfigBufferSync(tmpPath, formattedBuf, fsImpl) {
   let tmpFd = null;
   try {
     tmpFd = fsImpl.openSync(tmpPath, 'wx', 0o600);
-    fsImpl.writeSync(tmpFd, formattedBuf, 0, formattedBuf.length, 0);
+    writeFullBufferSync(tmpFd, formattedBuf, fsImpl, 'ERR_CONFIG_SHORT_WRITE');
     if (typeof fsImpl.fsyncSync === 'function') {
       try {
         fsImpl.fsyncSync(tmpFd);
-      } catch (_fsyncErr) {
-        // Some virtual filesystems do not support fsync on regular files.
+      } catch (fsyncErr) {
+        if (fsyncErr && !UNSUPPORTED_CHMOD_CODES.has(fsyncErr.code) && fsyncErr.code !== 'EROFS') {
+          process.stderr.write(`[config-bridge] fsync warning: ${toClosedConfigErrCode(fsyncErr, 'ERR_FSYNC_FAILED')}\n`);
+        }
       }
     }
   } finally {
     if (tmpFd !== null) {
       try {
         fsImpl.closeSync(tmpFd);
-      } catch (_closeErr) {
-        // Data already flushed; ignore non-fatal descriptor close noise.
+      } catch (closeErr) {
+        if (closeErr && closeErr.code !== 'EBADF') {
+          process.stderr.write(`[config-bridge] close warning: ${toClosedConfigErrCode(closeErr, 'ERR_CLOSE_FAILED')}\n`);
+        }
       }
     }
   }
@@ -1699,8 +1844,10 @@ async function writeTempConfigBufferAsync(tmpPath, formattedBuf, fsImpl) {
       if (typeof fh.sync === 'function') {
         try {
           await fh.sync();
-        } catch (_syncErr) {
-          // Some virtual filesystems do not support fsync on regular files.
+        } catch (syncErr) {
+          if (syncErr && !UNSUPPORTED_CHMOD_CODES.has(syncErr.code) && syncErr.code !== 'EROFS') {
+            process.stderr.write(`[config-bridge] fsync warning: ${toClosedConfigErrCode(syncErr, 'ERR_FSYNC_FAILED')}\n`);
+          }
         }
       }
     } catch (err) {
@@ -1977,7 +2124,8 @@ function createConfigBridge({
     try {
       const rpcRes = await postWriteRpcRunner(hostScope.postWriteRpc);
       const refreshed = Boolean(rpcRes && rpcRes.hostRefreshed === true);
-      const reason = refreshed ? null : (rpcRes && typeof rpcRes.hostRefreshReason === 'string' && rpcRes.hostRefreshReason) || 'ERR_HOST_REFRESH_REQUEST_FAILED';
+      const rawReason = refreshed ? null : rpcRes && rpcRes.hostRefreshReason;
+      const reason = refreshed ? null : toClosedConfigErrCode({ code: rawReason }, 'ERR_HOST_REFRESH_REQUEST_FAILED');
       const diag = refreshed ? null : normalizeHostDiagnostic(reason, { fallbackCode: 'ERR_HOST_REFRESH_REQUEST_FAILED' });
       if (!refreshed) {
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CONFIG_BRIDGE_POST_WRITE_REFRESH_FAILED', `${pluginId}@${scopeId}: ${diag.code}`);
@@ -2090,6 +2238,7 @@ function createConfigBridge({
         openExternalUrl,
         rpcJsonRunner,
         postWriteRpcRunner,
+        recordDiag,
       });
       if (!res || !res.ok) {
         const failDiag = normalizeHostDiagnostic((res && (res.diagnostic || res.reason)) || 'ERR_CONFIG_ACTION_FAILED', { fallbackCode: 'ERR_CONFIG_ACTION_FAILED' });
@@ -2131,6 +2280,9 @@ function createConfigBridge({
     const targetPath = hostScope && typeof hostScope.path === 'string' ? hostScope.path.trim() : '';
     if (!backupDir || !targetPath) {
       return { ok: false, reason: 'ERR_CONFIG_BACKUPS_UNSUPPORTED' };
+    }
+    if (isUnsafePlatformPath(backupDir) || isUnsafePlatformPath(targetPath)) {
+      return { ok: false, reason: 'ERR_CONFIG_UNSAFE_PATH' };
     }
     const baseName = path.basename(path.resolve(targetPath));
     const resolvedBackupDir = path.resolve(backupDir);
@@ -2186,7 +2338,7 @@ function createConfigBridge({
     try {
       names = fsImpl
         .readdirSync(dirCtx.realBackupDir)
-        .filter((n) => SAFE_BACKUP_FILENAME_RE.test(n) && n.startsWith(`${dirCtx.baseName}.`))
+        .filter((n) => SAFE_BACKUP_FILENAME_RE.test(n) && isBackupFileForBase(n, dirCtx.baseName))
         .sort((a, b) => (a < b ? -1 : Number(a > b)))
         .reverse();
     } catch (_err) {
@@ -2224,6 +2376,9 @@ function createConfigBridge({
     const backupDir = hostScope && typeof hostScope.backupDir === 'string' ? hostScope.backupDir.trim() : '';
     const targetPath = hostScope && typeof hostScope.path === 'string' ? hostScope.path.trim() : '';
     if (!backupDir || !targetPath) return { ok: false, reason: 'ERR_CONFIG_BACKUPS_UNSUPPORTED' };
+    if (isUnsafePlatformPath(backupDir) || isUnsafePlatformPath(targetPath)) {
+      return { ok: false, reason: 'ERR_CONFIG_UNSAFE_PATH' };
+    }
     const baseName = path.basename(path.resolve(targetPath));
     const resolvedBackupDir = path.resolve(backupDir);
     const ancestorCheck = await checkAncestorSymlinksAsync(resolvedBackupDir, hostScope.ancestorSymlinkDepth, fsImpl);
@@ -2266,7 +2421,7 @@ function createConfigBridge({
     let names;
     try {
       names = (await fsp.readdir(dirCtx.realBackupDir))
-        .filter((n) => SAFE_BACKUP_FILENAME_RE.test(n) && n.startsWith(`${dirCtx.baseName}.`))
+        .filter((n) => SAFE_BACKUP_FILENAME_RE.test(n) && isBackupFileForBase(n, dirCtx.baseName))
         .sort((a, b) => (a < b ? -1 : Number(a > b)))
         .reverse();
     } catch (_err) {
@@ -2285,8 +2440,14 @@ function createConfigBridge({
           sizeBytes: st.size,
           modifiedAt: st.mtime ? st.mtime.toISOString() : new Date(st.mtimeMs || 0).toISOString(),
         });
-      } catch (_stErr) {
-        // Skip unreadable or concurrently rotated backup entry.
+      } catch (stErr) {
+        if (!stErr || stErr.code !== 'ENOENT') {
+          recordDiag(
+            DIAGNOSTIC_LOG_LEVELS.WARN,
+            'CONFIG_BACKUP_STAT_ERR',
+            `${pluginId}@${scopeId}: ${toClosedConfigErrCode(stErr, 'ERR_CONFIG_BACKUP_STAT_FAILED')}`
+          );
+        }
       }
     }
     return { ok: true, scopeId, backups, reason: null };
@@ -2321,7 +2482,7 @@ function createConfigBridge({
       backupFileName = listed.backups[0].fileName;
     }
 
-    if (!SAFE_BACKUP_FILENAME_RE.test(backupFileName) || !backupFileName.startsWith(`${dirCtx.baseName}.`)) {
+    if (!SAFE_BACKUP_FILENAME_RE.test(backupFileName) || !isBackupFileForBase(backupFileName, dirCtx.baseName)) {
       return makeWriteFailureResult('ERR_CONFIG_INVALID_BACKUP_NAME');
     }
 

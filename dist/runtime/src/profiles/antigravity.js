@@ -41,7 +41,7 @@ const MAIN_ANCHOR_TARGET = "electron_1.app.on('web-contents-created', (_event, c
 // - Uses os.homedir() + path.isAbsolute() (NO process.env.AGY_ADDON_HOST_LOADER_PATH production override).
 // - Runs BEFORE app.whenReady() so PortalArbiter can non-destructively wrap ipcMain.handle.
 const MAIN_ANCHOR_REPLACEMENT =
-  "/*ADDON_HOST_LOADER_V2*/try{const _p=require('path').join(require('os').homedir(),'.gemini','antigravity','addon-host-loader.js');if(require('path').isAbsolute(_p)&&require('fs').existsSync(_p))require(_p).initMain(electron_1.app);}catch(_e){try{process.stderr.write('[addon-host] '+(_e&&_e.message||_e)+'\\n');}catch(_i){}}" +
+  "/*ADDON_HOST_LOADER_V2*/try{let P=require('path'),L=require('fs').lstatSync,a=P.join(require('os').homedir(),'.gemini','antigravity'),p=P.join(a,'addon-host-loader.js'),k=(x,d)=>(x=L(x,{bigint:1}))&&!x.isSymbolicLink()&&(d?x.isDirectory():x.isFile()&&x.nlink<2n);if(P.isAbsolute(p)&&k(P.dirname(a),1)&&k(a,1)&&k(p))require(p).initMain(electron_1.app)}catch(e){e?.code!='ENOENT'&&process.stderr?.writable&&process.stderr.write(e+'\\n')}" +
   MAIN_ANCHOR_TARGET;
 
 /**
