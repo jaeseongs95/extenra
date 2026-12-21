@@ -9315,13 +9315,14 @@ function attachProxyHandlerTraps(rec, handlerNode, state, depth) {
   const handlerRec = extractAstRhsRec(handlerNode, state, depth + 1);
   if (!handlerRec) return;
   const setTrap = lookupDirectObjProp(handlerRec, 'set', state);
-  if (setTrap && !isRecEmpty(setTrap)) {
-    setPropOnTargetRec(rec, INTERNAL_SENTINEL_KEYS.PROXY_SET_TRAP, setTrap);
-  } else if (handlerRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) || handlerRec.objOverflow) {
+  if (handlerRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) || handlerRec.objOverflow) {
     const ovTrap = makeOverflowRec();
     ovTrap.flags.add(OBJ_FLAG.CALLABLE_OVERFLOW);
+    if (setTrap && !isRecEmpty(setTrap)) mergeRecInto(ovTrap, setTrap, 0);
     if (handlerRec.objOverflow) mergeRecInto(ovTrap, handlerRec.objOverflow, 0);
     setPropOnTargetRec(rec, INTERNAL_SENTINEL_KEYS.PROXY_SET_TRAP, ovTrap);
+  } else if (setTrap && !isRecEmpty(setTrap)) {
+    setPropOnTargetRec(rec, INTERNAL_SENTINEL_KEYS.PROXY_SET_TRAP, setTrap);
   }
 }
 
@@ -9815,11 +9816,14 @@ function populateReflectConstructHelperRec(rec, safeArgs, state, depth) {
     }
     if (!attachedHandler && argRecs[1]) {
       const setTrap = lookupDirectObjProp(argRecs[1], 'set', state);
-      if (setTrap && !isRecEmpty(setTrap)) setPropOnTargetRec(rec, INTERNAL_SENTINEL_KEYS.PROXY_SET_TRAP, setTrap);
-      else if (argRecs[1].flags.has(OBJ_FLAG.FOLD_OVERFLOW) || argRecs[1].objOverflow) {
+      if (argRecs[1].flags.has(OBJ_FLAG.FOLD_OVERFLOW) || argRecs[1].objOverflow) {
         const ovTrap = makeOverflowRec();
         ovTrap.flags.add(OBJ_FLAG.CALLABLE_OVERFLOW);
+        if (setTrap && !isRecEmpty(setTrap)) mergeRecInto(ovTrap, setTrap, 0);
+        if (argRecs[1].objOverflow) mergeRecInto(ovTrap, argRecs[1].objOverflow, 0);
         setPropOnTargetRec(rec, INTERNAL_SENTINEL_KEYS.PROXY_SET_TRAP, ovTrap);
+      } else if (setTrap && !isRecEmpty(setTrap)) {
+        setPropOnTargetRec(rec, INTERNAL_SENTINEL_KEYS.PROXY_SET_TRAP, setTrap);
       }
     }
     rec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
