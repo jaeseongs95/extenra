@@ -684,7 +684,18 @@ test('trust-verifier avoids dynamic sandbox modules and main-hook-runner cleans 
   assert.equal(tvSrc.includes('compileFunction'), false);
 
   const rootDir = makeTempDir(t, 'extenra-mh-src-');
-  const beforeDirs = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('extenra-mh-')));
+  const createdMhDirs = [];
+  const origMkdtempSync = fs.mkdtempSync;
+  fs.mkdtempSync = function spyMkdtempSync(prefix, options) {
+    const dirPath = origMkdtempSync.call(fs, prefix, options);
+    if (path.basename(dirPath).startsWith('extenra-mh-')) {
+      createdMhDirs.push(dirPath);
+    }
+    return dirPath;
+  };
+  t.after(() => {
+    fs.mkdtempSync = origMkdtempSync;
+  });
   const hookSource = `
     'use strict';
     module.exports = function setup(broker) {
@@ -749,8 +760,10 @@ test('trust-verifier avoids dynamic sandbox modules and main-hook-runner cleans 
   );
   await runner.disposeAll();
 
-  const afterDirs = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('extenra-mh-') && !beforeDirs.has(n));
-  assert.deepEqual(afterDirs, []);
+  fs.mkdtempSync = origMkdtempSync;
+  assert.ok(createdMhDirs.length >= 2, `Expected >=2 materialized main-hook dirs, got ${createdMhDirs.length}`);
+  const leftoverDirs = createdMhDirs.filter((d) => fs.existsSync(d));
+  assert.deepEqual(leftoverDirs, []);
 });
 
 test('config-bridge isolates sibling backups, rejects drive-relative backupDir, loops short writes, and verifies stale lock ownership', async (t) => {

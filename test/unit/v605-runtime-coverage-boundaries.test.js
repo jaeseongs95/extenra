@@ -1855,9 +1855,11 @@ test('test-host rejects missing config scopes, hardlinked manifests, integrity m
 
     // Unexpected lstat error rethrown (on addon-manifest.v4.json probe)
     const origLstat = fs.lstatSync;
+    const realMfPath = fs.realpathSync(mfPath);
     await withPatchedProps(fs, {
       lstatSync(p, opts) {
-        if (path.resolve(p) === path.resolve(mfPath)) throw makeCodedError('EACCES', 'stat-denied');
+        const resolved = path.resolve(p);
+        if (resolved === path.resolve(mfPath) || resolved === realMfPath) throw makeCodedError('EACCES', 'stat-denied');
         return origLstat.call(fs, p, opts);
       },
     }, async () => {
@@ -1872,11 +1874,13 @@ test('test-host rejects missing config scopes, hardlinked manifests, integrity m
     fs.mkdirSync(toctouDir, { recursive: true });
     const toctouMf = path.join(toctouDir, 'addon-manifest.v4.json');
     fs.writeFileSync(toctouMf, '{}', 'utf8');
+    const realToctouMf = fs.realpathSync(toctouMf);
     let toctouCalls = 0;
     await withPatchedProps(fs, {
       lstatSync(p, opts) {
         const st = origLstat.call(fs, p, opts);
-        if (path.resolve(p) === path.resolve(toctouMf) && opts && opts.bigint) {
+        const resolved = path.resolve(p);
+        if ((resolved === path.resolve(toctouMf) || resolved === realToctouMf) && opts && opts.bigint) {
           toctouCalls += 1;
           if (toctouCalls >= 2) {
             return { ...st, nlink: 2n, isSymbolicLink: () => false, isFile: () => true };

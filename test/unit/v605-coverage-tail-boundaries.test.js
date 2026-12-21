@@ -626,7 +626,10 @@ test('settings-bridge handles async retry rejection and dispose races during syn
     await retryBridge.syncPluginsAsync([
       { pluginId: 'com.example.retry', fileName: 'cfg.json', maxBytes: 4096 },
     ]);
-    await new Promise((r) => setTimeout(r, 60));
+    for (let i = 0; i < 200; i += 1) {
+      if (diagsRetry.some((d) => d.code === 'SETTINGS_RETRY_ERR' && d.detail.includes('com.example.retry'))) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
     retryBridge.dispose();
     assert.ok(
       diagsRetry.some((d) => d.code === 'SETTINGS_RETRY_ERR' && d.detail.includes('com.example.retry')),
