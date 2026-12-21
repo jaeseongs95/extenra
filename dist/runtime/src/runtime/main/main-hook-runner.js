@@ -222,7 +222,7 @@ function createMainHookRunner({
         }
       } catch (err) {
         timedOut = Boolean(err && typeof err.message === 'string' && err.message.startsWith('ERR_MAIN_HOOK_TIMEOUT:'));
-        if (timedOut && rawCallPromise) {
+        if (timedOut && rawCallPromise !== null) {
           rawCallPromise.then(
             (lateRet) => {
               try {

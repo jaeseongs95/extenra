@@ -1684,7 +1684,8 @@ function cloneSafeSvgIcon(doc, srcSvg) {
       }
     }
     const children = srcNode.children || srcNode.childNodes || [];
-    for (let i = 0; i < children.length && nodeCount < maxNodes; i += 1) {
+    for (let i = 0; i < children.length; i += 1) {
+      if (nodeCount >= maxNodes) break;
       const clonedChild = copyNode(children[i], depth + 1);
       if (clonedChild && typeof dest.appendChild === 'function') {
         dest.appendChild(clonedChild);

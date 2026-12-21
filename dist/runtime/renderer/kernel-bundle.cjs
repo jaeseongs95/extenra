@@ -7984,22 +7984,25 @@ function extractUrlCallTarget(str, openParenIdx) {
 
 function hasDisallowedOwnerUrl(str) {
   let quote = null;
-  for (let i = 0; i < str.length; i += 1) {
+  let i = 0;
+  while (i < str.length) {
     const ch = str[i];
     if (quote) {
       if (ch === '\\') {
-        i += 1;
+        i += 2;
         continue;
       }
       if (ch === quote) quote = null;
+      i += 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
       quote = ch;
+      i += 1;
       continue;
     }
     if (ch === '\\') {
-      i += 1;
+      i += 2;
       continue;
     }
     const c0 = _StringToLowerCase(ch);
@@ -8017,9 +8020,11 @@ function hasDisallowedOwnerUrl(str) {
         if (!testRegexSafe(SAFE_LOCAL_FRAGMENT_URL_RE, target)) {
           return true;
         }
-        i = parsed.endIdx;
+        i = parsed.endIdx + 1;
+        continue;
       }
     }
+    i += 1;
   }
   return false;
 }
