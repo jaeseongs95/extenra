@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
+const { execFile } = require('node:child_process');
 
 const acorn = require('../../packages/sdk/dist/acorn.cjs');
 const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
@@ -61,6 +61,36 @@ function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
   } catch (_err) {}
+}
+
+function runIsolatedNodeCjs(scriptSource, payload = {}) {
+  return new Promise((resolve, reject) => {
+    const tmpDir = makeTempDir('extenra-t-');
+    const scriptPath = path.join(tmpDir, 'run.cjs');
+    const payloadPath = path.join(tmpDir, 'payload.json');
+    fs.writeFileSync(payloadPath, JSON.stringify(payload), 'utf8');
+    fs.writeFileSync(scriptPath, scriptSource, 'utf8');
+    execFile(
+      process.execPath,
+      [scriptPath, payloadPath],
+      { encoding: 'utf8', shell: false, timeout: 30000, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        rmSafe(tmpDir);
+        if (err) {
+          err.stdout = stdout;
+          err.stderr = stderr;
+          reject(err);
+          return;
+        }
+        const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
+        try {
+          resolve(JSON.parse(lines[lines.length - 1] || '{}'));
+        } catch (parseErr) {
+          reject(new Error(`Failed to parse isolated output: ${parseErr.message}\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`));
+        }
+      }
+    );
+  });
 }
 
 function scanJs(src) {
@@ -238,48 +268,40 @@ test('js-sink-analyzer blocks callback propagation, throw/catch, ES2024/2025 bui
 // 2. Shared-Realm (World 998) Live VM Primordial Immunity on Built Kernel Bundle
 // ============================================================================
 test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototype and global tampering across all shared-realm modules', async () => {
-  const bundleCode = fs.readFileSync(path.join(ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs'), 'utf8');
-
-  const outerHostBridge = {
-    docGenId: 1,
-    profileId: 'test-profile',
-    saveSettings: async () => ({ ok: true }),
-    ping: async () => ({ ok: true }),
-    getHostAdminState: async () => ({
-      ok: true,
-      host: { version: '5.0.1', buildSha8: 'abcd1234' },
-      summary: { totalCount: 1, desktopActiveCount: 1, remoteEligibleCount: 0, remoteEnabledCount: 0 },
-      addons: [],
-    }),
-    getUpdateStatus: async () => ({ ok: true, host: Object.freeze({ currentVersion: '5.0.1', updateAvailable: false }) }),
-    getPluginUpdateStatus: async () => ({ ok: true, host: Object.freeze({ currentVersion: '5.0.1', updateAvailable: false }) }),
-    netFetch: async () => ({ ok: true, status: 200, headers: {}, bodyText: '{}' }),
-    setPortalClaim: () => ({ ok: true }),
-    reportError: () => {},
-  };
-
-  const ctxObj = {
-    module: { exports: {} },
-    exports: {},
-    console,
-    setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (t && t.unref) t.unref(); return t; },
-    clearTimeout,
-    setInterval: (fn, ms) => { const t = setInterval(fn, ms); if (t && t.unref) t.unref(); return t; },
-    clearInterval,
-    AbortController,
-    URL,
-    TextEncoder,
-    TextDecoder,
-    outerHostBridge,
-  };
-  ctxObj.exports = ctxObj.module.exports;
-  ctxObj.globalThis = ctxObj;
-  const vmCtx = vm.createContext(ctxObj);
-  vm.runInContext(bundleCode, vmCtx, { filename: 'kernel-bundle.cjs' });
-
-  const result = await vm.runInContext(
-    `(async () => {
-      const kMod = module.exports;
+  const kernelBundlePath = path.join(ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
+  const result = await runIsolatedNodeCjs(
+    `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const origJsonStringify = JSON.stringify;
+const writeOut = process.stdout.write.bind(process.stdout);
+const origSetTimeout = globalThis.setTimeout;
+const origSetInterval = globalThis.setInterval;
+const origClearInterval = globalThis.clearInterval;
+const origPromiseResolve = Promise.resolve.bind(Promise);
+const mkBridgeVal = (obj) => origPromiseResolve(Object.assign(Object.create(null), obj));
+const keepAlive = origSetInterval(() => {}, 1000);
+globalThis.setTimeout = (fn, ms) => { const t = origSetTimeout(fn, ms); if (t && t.unref) t.unref(); return t; };
+globalThis.setInterval = (fn, ms) => { const t = origSetInterval(fn, ms); if (t && t.unref) t.unref(); return t; };
+const outerHostBridge = {
+  docGenId: 1,
+  profileId: 'test-profile',
+  saveSettings: () => mkBridgeVal({ ok: true }),
+  ping: () => mkBridgeVal({ ok: true }),
+  getHostAdminState: () => mkBridgeVal({
+    ok: true,
+    host: { version: '5.0.1', buildSha8: 'abcd1234' },
+    summary: { totalCount: 1, desktopActiveCount: 1, remoteEligibleCount: 0, remoteEnabledCount: 0 },
+    addons: [],
+  }),
+  getUpdateStatus: () => mkBridgeVal({ ok: true, host: Object.freeze(Object.assign(Object.create(null), { currentVersion: '5.0.1', updateAvailable: false })) }),
+  getPluginUpdateStatus: () => mkBridgeVal({ ok: true, host: Object.freeze(Object.assign(Object.create(null), { currentVersion: '5.0.1', updateAvailable: false })) }),
+  netFetch: () => mkBridgeVal({ ok: true, status: 200, headers: Object.create(null), bodyText: '{}' }),
+  setPortalClaim: () => ({ ok: true }),
+  reportError: () => {},
+};
+const kMod = require(payload.kernelBundlePath);
+(async () => {
       const _origPush = Array.prototype.push;
       const _origIndexOf = Array.prototype.indexOf;
       const _origHasOwn = Object.hasOwn;
@@ -677,8 +699,12 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
         itemCount: items.length,
         actionCount: actions.length,
       };
-    })()`,
-    vmCtx
+})().then(
+  (res) => { origClearInterval(keepAlive); writeOut(origJsonStringify(res) + '\\n'); },
+  (err) => { origClearInterval(keepAlive); process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n'); process.exit(1); }
+);
+`,
+    { kernelBundlePath }
   );
 
   assert.equal(result.exfilCount, 0, 'JSON.stringify pollution must not intercept renderer');
@@ -706,39 +732,32 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
 
 test('Remote Web runtime bundle resists post-boot Array/Map/Set/String/Promise tampering and preserves drawer addon counts', async () => {
   const remoteBundleSrc = buildRemoteRuntimeBundleSource();
-  const kernelBundleSrc = fs.readFileSync(path.join(ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs'), 'utf8');
-  const ctxObj = {
-    module: { exports: {} },
-    exports: {},
-    console,
-    setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (t && t.unref) t.unref(); return t; },
-    clearTimeout,
-    setInterval: (fn, ms) => { const t = setInterval(fn, ms); if (t && t.unref) t.unref(); return t; },
-    clearInterval,
-    AbortController,
-    URL,
-    TextEncoder,
-    TextDecoder,
-    crypto: globalThis.crypto,
-    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
-  };
-  ctxObj.exports = ctxObj.module.exports;
-  ctxObj.globalThis = ctxObj;
-  ctxObj.window = ctxObj;
-  const vmCtx = vm.createContext(ctxObj);
-  vm.runInContext(kernelBundleSrc, vmCtx, { filename: 'kernel-bundle.cjs' });
-  vmCtx.__kernelExports = vmCtx.module.exports;
-  vmCtx.module = { exports: {} };
-  vmCtx.exports = vmCtx.module.exports;
-  vm.runInContext(remoteBundleSrc, vmCtx, {
-    filename: 'remote-runtime-bundle.js',
-  });
-  const exportsObj = vmCtx.module.exports;
-  assert.ok(exportsObj && typeof exportsObj.bootRemoteWebHost === 'function');
-
-  const result = await vm.runInContext(
-    `(async () => {
-      const __remoteHostExports = module.exports;
+  const kernelBundlePath = path.join(ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
+  const bundleDir = makeTempDir('extenra-t-');
+  let result;
+  try {
+    const remoteBundlePath = path.join(bundleDir, 'remote-runtime-bundle.cjs');
+    fs.writeFileSync(remoteBundlePath, remoteBundleSrc, 'utf8');
+    result = await runIsolatedNodeCjs(
+      `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const origPromThen = Promise.prototype.then;
+const origJsonStringify = JSON.stringify;
+const origArrayPush = Array.prototype.push;
+const writeOut = process.stdout.write.bind(process.stdout);
+const origSetTimeout = globalThis.setTimeout;
+const origSetInterval = globalThis.setInterval;
+globalThis.setTimeout = (fn, ms) => { const t = origSetTimeout(fn, ms); if (t && t.unref) t.unref(); return t; };
+globalThis.setInterval = (fn, ms) => { const t = origSetInterval(fn, ms); if (t && t.unref) t.unref(); return t; };
+globalThis.window = globalThis;
+const __kernelExports = require(payload.kernelBundlePath);
+const __remoteHostExports = require(payload.remoteBundlePath);
+const profile = payload.profile;
+if (!__remoteHostExports || typeof __remoteHostExports.bootRemoteWebHost !== 'function') {
+  throw new Error('MISSING_BOOT_REMOTE_WEB_HOST');
+}
+const _run = (async () => {
       const _bootSetTimeout = setTimeout;
       const _bootClearTimeout = clearTimeout;
       const _origPush = Array.prototype.push;
@@ -889,9 +908,22 @@ test('Remote Web runtime bundle resists post-boot Array/Map/Set/String/Promise t
         arrayPushHits,
         arrayIsArrayHits,
       };
-    })()`,
-    vmCtx
-  );
+})();
+origPromThen.call(
+  _run,
+  (res) => writeOut(origJsonStringify(res) + '\\n'),
+  (err) => {
+    Array.prototype.push = origArrayPush;
+    process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n');
+    process.exit(1);
+  }
+);
+`,
+      { kernelBundlePath, remoteBundlePath, profile: ANTIGRAVITY_REMOTE_WEB_PROFILE }
+    );
+  } finally {
+    rmSafe(bundleDir);
+  }
 
   assert.equal(result.badgeText, '2/2', 'Remote drawer badge must remain 2/2 under Array.prototype.filter tampering');
   assert.equal(result.stateCount, 2);
@@ -2040,7 +2072,7 @@ test('SDK ag-addon CLI enforces hardlink overwrite rejection, nested manifest + 
     assert.equal(distIsJuncRes.ok, false);
     fs.rmSync(path.join(projDir, 'dist'), { recursive: true, force: true });
 
-    // 6. Validator fallback handles throwing candidate cleanly and falls through to valid validator
+    // 6. Throwing workspace validator fails closed instead of silently falling through
     const throwingValidator = path.join(tmpDir, 'bad-validator.js');
     fs.writeFileSync(throwingValidator, 'throw new Error("broken validator");\n', 'utf8');
     const fallbackCheck = agAddonCli.cmdCheck(projDir, {
@@ -2050,7 +2082,8 @@ test('SDK ag-addon CLI enforces hardlink overwrite rejection, nested manifest + 
         path.join(ROOT, 'src', 'core', 'manifest-validator.js'),
       ],
     });
-    assert.equal(fallbackCheck.ok, true);
+    assert.equal(fallbackCheck.ok, false);
+    assert.equal(fallbackCheck.reason, 'ERR_SDK_MANIFEST_VALIDATOR_UNAVAILABLE');
 
     // 7. Source hardlink, ADS/colon paths, init/check/dev/build CLI modes, ESM AST fallback, and subprocess exit code
     assert.equal(agAddonCli.isUnsafeSdkPath('foo:ads'), true);

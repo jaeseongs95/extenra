@@ -35,8 +35,7 @@ const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/hos
 const { readDistRuntimeBuildInfo } = require('../../src/adapters/electron/electron-host-lifecycle-port');
 const { snapshotPluginBundleInMemory, sha256Hex } = require('../../src/runtime/main/trust-verifier');
 const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
-
-const CI_ELECTRON_FLAGS = Object.freeze(['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage']);
+const { CI_ELECTRON_FLAGS } = require('./electron-flags.cjs');
 
 function copyDir(src, dst) {
   fs.mkdirSync(dst, { recursive: true });

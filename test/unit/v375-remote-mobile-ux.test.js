@@ -115,6 +115,9 @@ function makeRemoteUiHarness({
       hasAttribute(k) {
         return attrs.has(String(k));
       },
+      get attributes() {
+        return Array.from(attrs.entries(), ([name, value]) => ({ name, value }));
+      },
       appendChild(child) {
         if (!child) return child;
         if (child.parentNode && typeof child.parentNode.removeChild === 'function') {
@@ -1294,6 +1297,7 @@ test('TC-V380-MOBILE-POLISH-02: mobile Settings nav fallback branches (append ta
   onlyBtn.setAttribute('data-testid', 'settings-nav-item-General');
   const svgIcon = doc.createElement('svg');
   svgIcon.setAttribute('data-fallback-svg', '1');
+  svgIcon.setAttribute('viewBox', '0 0 16 16');
   onlyBtn.appendChild(svgIcon);
   onlyBtn.querySelector = null;
   tailSheet.appendChild(onlyBtn);
@@ -1310,7 +1314,10 @@ test('TC-V380-MOBILE-POLISH-02: mobile Settings nav fallback branches (append ta
     const inserted = tailSheet.querySelector('[data-rah-settings-nav="1"]');
     assert.ok(inserted, 'Direct sibling template at tail (no nextSibling) appends via appendChild');
     assert.equal(tailSheet.children[1], inserted);
-    assert.ok(inserted.querySelector('[data-fallback-svg="1"]'), 'Falls back to children scan when template.querySelector is absent');
+    assert.equal(inserted.querySelector('[data-fallback-svg="1"]'), null, 'cloneSafeSvgIcon must strip non-allowlisted attributes');
+    const clonedSvg = inserted.querySelector('[viewBox="0 0 16 16"]');
+    assert.ok(clonedSvg, 'Falls back to children scan and preserves allowlisted SVG attributes');
+    assert.equal(clonedSvg.getAttribute('aria-hidden'), 'true');
   } finally {
     b1.controller.dispose();
   }

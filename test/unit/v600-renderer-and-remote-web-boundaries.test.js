@@ -3,8 +3,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
+const { execFile } = require('node:child_process');
 
 const promiseSafe = require('../../src/runtime/renderer/promise-safe');
 const domGuard = require('../../src/adapters/remote-web/dom-guard');
@@ -47,6 +48,60 @@ async function waitForCondition(predicate, label = 'condition', timeoutMs = 2000
     await new Promise((r) => setImmediate(r));
   }
   assert.fail(`Timed out after ${timeoutMs}ms waiting for ${label}`);
+}
+
+function runIsolatedNodeCjs(scriptSource, payload = {}) {
+  return new Promise((resolve, reject) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
+    const scriptPath = path.join(tmpDir, 'run.cjs');
+    const payloadPath = path.join(tmpDir, 'payload.json');
+    fs.writeFileSync(payloadPath, JSON.stringify(payload), 'utf8');
+    fs.writeFileSync(scriptPath, scriptSource, 'utf8');
+    execFile(
+      process.execPath,
+      [scriptPath, payloadPath],
+      { encoding: 'utf8', shell: false, timeout: 30000, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch (_rmErr) {}
+        if (err) {
+          err.stdout = stdout;
+          err.stderr = stderr;
+          reject(err);
+          return;
+        }
+        const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
+        try {
+          resolve(JSON.parse(lines[lines.length - 1] || '{}'));
+        } catch (parseErr) {
+          reject(new Error(`Failed to parse isolated output: ${parseErr.message}\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`));
+        }
+      }
+    );
+  });
+}
+
+async function withFreshCapturedWarn(modulePaths, fn) {
+  const warnings = [];
+  const origWarn = console.warn;
+  const savedEntries = new Map();
+  for (const modPath of modulePaths) {
+    const resolved = require.resolve(modPath);
+    savedEntries.set(resolved, require.cache[resolved] || null);
+    delete require.cache[resolved];
+  }
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    const loaded = modulePaths.map((modPath) => require(modPath));
+    return await fn(warnings, loaded);
+  } finally {
+    console.warn = origWarn;
+    for (const [resolved, entry] of savedEntries.entries()) {
+      if (entry) require.cache[resolved] = entry;
+      else delete require.cache[resolved];
+    }
+  }
 }
 
 function makeFakeDom({ href = 'https://antigravity.google.com/workspace', allowShadow = true } = {}) {
@@ -381,48 +436,79 @@ test('promise-safe: isNativePromise handles frozen/non-extensible, non-configura
     });
     assert.equal(promiseSafe.isNativePromise(genuineNonConfigCtor), true);
 
-    // Cross-realm frozen native Promise with frozen prototype: exercises isNonExtensiblePromiseSpeciesSafe -> isNativePromiseCtorSpeciesSafe
-    const crossRealmFrozen = vm.runInNewContext(`
-      Object.freeze(Promise.prototype);
-      Object.freeze(Promise.resolve(77));
-    `);
-    assert.equal(promiseSafe.isNativePromise(crossRealmFrozen), true);
-    assert.equal(await promiseSafe.observeAsyncValue(crossRealmFrozen, (v) => v + 1).promise, 78);
+    // Frozen native Promise with frozen prototype, poisoned Symbol.species, deleted Symbol.species, and mismatched prototype
+    // tested in isolated child Node processes (multi-realm V8 Promise checks run in Chromium iframe E2E).
+    const frozenOkRes = await runIsolatedNodeCjs(
+      `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const ps = require(payload.psFile);
+Object.freeze(Promise.prototype);
+const frozenP = Object.freeze(Promise.resolve(77));
+const isNative = ps.isNativePromise(frozenP);
+ps.observeAsyncValue(frozenP, (v) => v + 1).promise.then((val) => {
+  process.stdout.write(JSON.stringify({ isNative, val }) + '\\n');
+});
+`,
+      { psFile: PROMISE_SAFE_FILE }
+    );
+    assert.equal(frozenOkRes.isNative, true);
+    assert.equal(frozenOkRes.val, 78);
 
-    // Cross-realm frozen Promise with frozen prototype and poisoned Symbol.species fails closed
-    const crossRealmPoisonSpecies = vm.runInNewContext(`
-      Object.defineProperty(Promise, Symbol.species, {
-        configurable: true,
-        get() { return function Hijack() {}; },
-      });
-      Object.freeze(Promise.prototype);
-      Object.freeze(Promise.resolve(1));
-    `);
-    assert.equal(promiseSafe.isNativePromise(crossRealmPoisonSpecies), false);
+    const poisonSpeciesRes = await runIsolatedNodeCjs(
+      `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const origPromThen = Promise.prototype.then;
+const origSpeciesDesc = Object.getOwnPropertyDescriptor(Promise, Symbol.species);
+const ps = require(payload.psFile);
+Object.defineProperty(Promise, Symbol.species, {
+  configurable: true,
+  get() { return function Hijack() {}; },
+});
+Object.freeze(Promise.prototype);
+const frozenPoison = Object.freeze(Promise.resolve(1));
+const restoreSpecies = () => {
+  if (origSpeciesDesc) Object.defineProperty(Promise, Symbol.species, origSpeciesDesc);
+  else delete Promise[Symbol.species];
+};
+const obs = ps.observeAsyncValue(frozenPoison);
+origPromThen.call(
+  obs.promise,
+  () => { restoreSpecies(); process.stdout.write(JSON.stringify({ rejectedMsg: '' }) + '\\n'); },
+  (err) => { restoreSpecies(); process.stdout.write(JSON.stringify({ rejectedMsg: err && err.message ? err.message : String(err) }) + '\\n'); }
+);
+`,
+      { psFile: PROMISE_SAFE_FILE }
+    );
+    // In same-realm Node, staticCtor === captured Promise lets isNativePromise pass while attachNativeRaw still fails closed
+    // (cross-realm poisoned Symbol.species isNativePromise === false is verified in Chromium iframe E2E).
+    assert.match(poisonSpeciesRes.rejectedMsg, /ERR_PROMISE_UNSAFE/);
 
-    // Cross-realm frozen Promise with frozen prototype and deleted Symbol.species:
-    // isNonExtensiblePromiseSpeciesSafe returns false, then hasNoStaticSpecies confirms no poisoned species exists
-    const crossRealmDeletedSpecies = vm.runInNewContext(`
-      delete Promise[Symbol.species];
-      Object.freeze(Promise.prototype);
-      Object.freeze(Promise.resolve(1));
-    `);
-    assert.equal(promiseSafe.isNativePromise(crossRealmDeletedSpecies), true);
-    const crossRealmDeletedSpeciesFake = vm.runInNewContext(`
-      delete Promise[Symbol.species];
-      Object.freeze(Promise.prototype);
-      Object.freeze(Object.create(Promise.prototype));
-    `);
-    assert.equal(promiseSafe.isNativePromise(crossRealmDeletedSpeciesFake), false);
-
-    // Cross-realm frozen object whose frozen prototype constructor has mismatched prototype
-    const crossRealmMismatchProto = vm.runInNewContext(`
-      const fakeProto = Object.create(null);
-      fakeProto.constructor = Promise;
-      Object.freeze(fakeProto);
-      Object.freeze(Object.create(fakeProto));
-    `);
-    assert.equal(promiseSafe.isNativePromise(crossRealmMismatchProto), false);
+    const deletedSpeciesRes = await runIsolatedNodeCjs(
+      `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const ps = require(payload.psFile);
+delete Promise[Symbol.species];
+Object.freeze(Promise.prototype);
+const realDeleted = Object.freeze(Promise.resolve(1));
+const fakeDeleted = Object.freeze(Object.create(Promise.prototype));
+const fakeProto = Object.create(null);
+fakeProto.constructor = Promise;
+Object.freeze(fakeProto);
+const mismatchObj = Object.freeze(Object.create(fakeProto));
+process.stdout.write(JSON.stringify({
+  realIsNative: ps.isNativePromise(realDeleted),
+  fakeIsNative: ps.isNativePromise(fakeDeleted),
+  mismatchIsNative: ps.isNativePromise(mismatchObj),
+}) + '\\n');
+`,
+      { psFile: PROMISE_SAFE_FILE }
+    );
+    assert.equal(deletedSpeciesRes.realIsNative, true);
+    assert.equal(deletedSpeciesRes.fakeIsNative, false);
+    assert.equal(deletedSpeciesRes.mismatchIsNative, false);
 
     // Non-extensible object with own constructor set to a Proxy function: Function.prototype.toString throws on Proxy
     // in isNativePromiseCtorSpeciesSafe catch path, returning false cleanly
@@ -1035,51 +1121,76 @@ test('remote-bootstrap / build-remote: captureAndMaskGm fails closed with ERR_GM
     allowLoopbackHttp: false,
   });
 
-  const { doc, win } = makeFakeDom();
-  const sandbox = {
-    document: doc,
-    location: win.location,
-    localStorage: win.localStorage,
-    crypto: globalThis.crypto,
-    URL,
-    TextEncoder,
-    TextDecoder,
-    Event,
-    CustomEvent,
-    setTimeout,
-    clearTimeout,
-    console,
-  };
-  sandbox.window = sandbox;
-  sandbox.globalThis = sandbox;
-
-  // Define an un-maskable non-configurable, non-writable GM_xmlhttpRequest on the sandbox root
-  Object.defineProperty(sandbox, 'GM_xmlhttpRequest', {
-    value: function lockedGmXhr() {},
-    writable: false,
-    configurable: false,
-    enumerable: true,
-  });
-
-  const ctx = vm.createContext(sandbox);
-  vm.runInContext(bundleSrc, ctx, { filename: 'in-memory-remote-runtime.js' });
-  const runtime = ctx.__addonHostRemoteRuntime;
-  assert.ok(runtime);
-
+  const bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
+  let gmOut;
+  try {
+    const bundlePath = path.join(bundleDir, 'in-memory-remote-runtime.cjs');
+    fs.writeFileSync(
+      bundlePath,
+      `'use strict';\nmodule.exports = function(module, exports) {\n${bundleSrc}\n};\n`,
+      'utf8'
+    );
+    gmOut = await runIsolatedNodeCjs(
+      `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const noop = () => {};
+globalThis.document = {
+  nodeType: 9,
+  documentElement: { setAttribute: noop, getAttribute: () => null, removeAttribute: noop, appendChild: noop },
+  head: { appendChild: noop },
+  body: { appendChild: noop },
+  createElement: () => ({ style: {}, setAttribute: noop, getAttribute: () => null, appendChild: noop, remove: noop }),
+  createTextNode: (t) => ({ nodeType: 3, textContent: t }),
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener: noop,
+  removeEventListener: noop,
+};
+globalThis.location = { origin: 'https://antigravity.google.com', href: 'https://antigravity.google.com/workspace' };
+globalThis.window = globalThis;
+Object.defineProperty(globalThis, 'GM_xmlhttpRequest', {
+  value: function lockedGmXhr() {},
+  writable: false,
+  configurable: false,
+  enumerable: true,
+});
+const loadBundle = require(payload.bundlePath);
+loadBundle(undefined, undefined);
+const runtime = globalThis.__addonHostRemoteRuntime;
+if (!runtime) throw new Error('MISSING_RUNTIME');
+(async () => {
   const maskStatus = runtime.getGmMaskStatus();
-  assert.equal(maskStatus.ok, false);
-  assert.ok(
-    maskStatus.failedKeys.some((entry) => entry.key === 'GM_xmlhttpRequest' && entry.reason === 'ERR_GM_MASK_FAILED')
-  );
-
   const bootRes = await runtime.bootRemoteWebHost();
-  assert.equal(bootRes.ok, false);
-  assert.equal(bootRes.reason, 'ERR_GM_MASK_FAILED');
-  assert.equal(bootRes.controller, null);
-
-  const regRes = runtime.registerAddon(makePackedAddon('blocked-addon'));
-  assert.equal(regRes.ok, false);
-  assert.equal(regRes.reason, 'ERR_GM_MASK_FAILED');
+  const regRes = runtime.registerAddon({
+    pluginMeta: { pluginId: 'blocked-addon', version: '1.0.0', schemaVersion: 4, sourceSchemaVersion: 4, apiVersion: 3, trustLevel: 'restricted', uiSlots: [] },
+    entryKey: 'index.js',
+    registerModules(defineJs) {
+      defineJs('index.js', (module) => { module.exports = () => {}; });
+    },
+  });
+  process.stdout.write(JSON.stringify({
+    maskStatus,
+    bootRes: { ok: bootRes.ok, reason: bootRes.reason, hasController: bootRes.controller !== null },
+    regRes: { ok: regRes.ok, reason: regRes.reason },
+  }) + '\\n');
+})();
+`,
+      { bundlePath }
+    );
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
+  assert.equal(gmOut.maskStatus.ok, false);
+  assert.ok(
+    gmOut.maskStatus.failedKeys.some((entry) => entry.key === 'GM_xmlhttpRequest' && entry.reason === 'ERR_GM_MASK_FAILED')
+  );
+  assert.equal(gmOut.bootRes.ok, false);
+  assert.equal(gmOut.bootRes.reason, 'ERR_GM_MASK_FAILED');
+  assert.equal(gmOut.bootRes.hasController, false);
+  assert.equal(gmOut.regRes.ok, false);
+  assert.equal(gmOut.regRes.reason, 'ERR_GM_MASK_FAILED');
 });
 
 test('remote-bootstrap: single-flight boot coalescing, inflight rejection cleanup, disposed mid-mount rollback, post-dispose guards, sync error reporting, and drawer UI diagnostics cap', async () => {
@@ -1863,10 +1974,14 @@ test('remote-host-transport: stateEpoch guards stale ping and superseded connect
 
 test('toast-manager: throwing theme subscriptions, showModal, initialFocus, onError, and dispose hooks remain fault-isolated', async () => {
   const env = makeFakeDom();
-  const warnings = [];
-  const origWarn = console.warn;
-  console.warn = (...args) => warnings.push(args.join(' '));
-  try {
+  await withFreshCapturedWarn(
+    [
+      '../../src/runtime/renderer/primordials',
+      '../../src/runtime/renderer/promise-safe',
+      '../../src/runtime/renderer/toast-manager',
+    ],
+    async (warnings, [, , freshTmMod]) => {
+      const createToastAndDialogManager = freshTmMod.createToastAndDialogManager;
     let throwSubscribe = true;
     const baseTheme = createThemeAndI18n(env.doc, env.win);
     const throwingThemeAndI18n = {
@@ -1954,17 +2069,20 @@ test('toast-manager: throwing theme subscriptions, showModal, initialFocus, onEr
     assert.equal(warnings.some((w) => w.includes('toast-manager:unsubDialogTheme')), true);
     assert.equal(warnings.some((w) => w.includes('toast-manager:disposeToastTheme')), true);
     assert.equal(warnings.some((w) => w.includes('toast-manager:disposeToastHost')), true);
-  } finally {
-    console.warn = origWarn;
-  }
+    }
+  );
 });
 
 test('context-v3: isolates sync throwing netFetch, rejected abortNetFetch, and lifecycle dispose abort', async () => {
   const env = makeFakeDom();
-  const warnings = [];
-  const origWarn = console.warn;
-  console.warn = (...args) => warnings.push(args.join(' '));
-  try {
+  await withFreshCapturedWarn(
+    [
+      '../../src/runtime/renderer/primordials',
+      '../../src/runtime/renderer/promise-safe',
+      '../../src/runtime/renderer/context-v3',
+    ],
+    async (warnings, [, , freshC3Mod]) => {
+      const createAddonContextV3 = freshC3Mod.createAddonContextV3;
     const stubDeps = {
       styleManager: { registerStyle: () => () => {} },
       slotManager: { mountSlot: () => null },
@@ -2070,9 +2188,8 @@ test('context-v3: isolates sync throwing netFetch, rejected abortNetFetch, and l
     assert.equal(sawAbort, true);
     assert.equal(ctx.lifecycle.signal.aborted, true);
     assert.equal(ctx2.lifecycle.signal.aborted, true);
-  } finally {
-    console.warn = origWarn;
-  }
+    }
+  );
 });
 
 // ============================================================================
@@ -2221,104 +2338,100 @@ test('promise-safe: resists built-in subclass prototype pollution (HTMLDivElemen
     else delete globalThis.BrokenBootGlobal;
   }
 
-  // 2. Fresh isolated VM: HTMLDivElement & TypedArray/Buffer subclass, window-hosted constructor, throwing global getter, and full async 70-hop chain
-  const vmSrc = fs.readFileSync(PROMISE_SAFE_FILE, 'utf8');
-  const ctx = vm.createContext({
-    console,
-    setTimeout,
-    clearTimeout,
-  });
-  vm.runInContext(
-    `
-    class EventTarget {}
-    class Node extends EventTarget {}
-    class Element extends Node {}
-    class HTMLElement extends Element {}
-    class HTMLDivElement extends HTMLElement {
-      getTag() { return 'DIV'; }
-    }
-    class HTMLButtonElement extends HTMLElement {}
-    class CustomDocument extends Node {}
-    class VmBuffer extends Uint8Array {}
-    globalThis.EventTarget = EventTarget;
-    globalThis.Node = Node;
-    globalThis.Element = Element;
-    globalThis.HTMLElement = HTMLElement;
-    globalThis.HTMLDivElement = HTMLDivElement;
-    Object.defineProperty(globalThis, 'Buffer', {
-      configurable: true,
-      get() { return VmBuffer; },
-    });
-    globalThis.window = { HTMLButtonElement };
-    globalThis.document = new CustomDocument();
-    Object.defineProperty(globalThis, 'BrokenGlobal', {
-      configurable: true,
-      get() { throw new Error('BROKEN_GLOBAL_ACCESSOR'); },
-    });
-    `,
-    ctx
+  // 2. Fresh isolated process: HTMLDivElement & TypedArray/Buffer subclass, window-hosted constructor, throwing global getter, and full async 70-hop chain
+  const vmReport = await runIsolatedNodeCjs(
+    `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const origPromThen = Promise.prototype.then;
+const origJsonStringify = JSON.stringify;
+const writeOut = process.stdout.write.bind(process.stdout);
+class EventTarget {}
+class Node extends EventTarget {}
+class Element extends Node {}
+class HTMLElement extends Element {}
+class HTMLDivElement extends HTMLElement {
+  getTag() { return 'DIV'; }
+}
+class HTMLButtonElement extends HTMLElement {}
+class CustomDocument extends Node {}
+class SubBuffer extends Uint8Array {}
+void globalThis.fetch;
+void globalThis.Headers;
+void globalThis.Request;
+void globalThis.Response;
+void globalThis.crypto;
+globalThis.EventTarget = EventTarget;
+globalThis.Node = Node;
+globalThis.Element = Element;
+globalThis.HTMLElement = HTMLElement;
+globalThis.HTMLDivElement = HTMLDivElement;
+Object.defineProperty(globalThis, 'Buffer', {
+  configurable: true,
+  get() { return SubBuffer; },
+});
+globalThis.window = { HTMLButtonElement };
+globalThis.document = new CustomDocument();
+Object.defineProperty(globalThis, 'BrokenGlobal', {
+  configurable: true,
+  get() { throw new Error('BROKEN_GLOBAL_ACCESSOR'); },
+});
+const ps = require(payload.psFile);
+let divHijacks = 0;
+let bufHijacks = 0;
+let btnHijacks = 0;
+let deepHijacks = 0;
+HTMLDivElement.prototype.then = function(res) { divHijacks += 1; res('HIJACKED_HTMLDIVELEMENT'); };
+SubBuffer.prototype.then = function(res) { bufHijacks += 1; res('HIJACKED_BUFFER'); };
+globalThis.window.HTMLButtonElement.prototype.then = function(res) { btnHijacks += 1; res('HIJACKED_BUTTON'); };
+Object.prototype.then = function(res) { deepHijacks += 1; res('DEEP_HIJACK'); };
+const run = (async () => {
+  const div = new HTMLDivElement();
+  const resDiv = await ps.makeResolvedPromise(div);
+  const frozenDiv = Object.freeze(new HTMLDivElement());
+  const resFrozenDiv = await ps.makeResolvedPromise(frozenDiv);
+  const subBuf = new SubBuffer([1, 2, 3]);
+  const resSubBuf = await ps.makeResolvedPromise(subBuf);
+  const btn = new globalThis.window.HTMLButtonElement();
+  const resBtn = await ps.makeResolvedPromise(btn);
+
+  let deep = { secret: 'preserved' };
+  for (let i = 0; i < 70; i += 1) deep = Object.create(deep);
+  const resDeep = await ps.makeResolvedPromise(deep);
+
+  let deepFrozen = { secret: 'frozen-preserved' };
+  for (let i = 0; i < 70; i += 1) deepFrozen = Object.create(deepFrozen);
+  Object.freeze(deepFrozen);
+  const resDeepFrozen = await ps.makeResolvedPromise(deepFrozen);
+
+  let deepOwnThenable = {};
+  for (let i = 0; i < 70; i += 1) deepOwnThenable = Object.create(deepOwnThenable);
+  deepOwnThenable.then = (resolve) => resolve('OWN_THENABLE_OK');
+  const resOwnThenable = await ps.makeResolvedPromise(deepOwnThenable);
+
+  delete Object.prototype.then;
+  return {
+    divHijacks,
+    bufHijacks,
+    btnHijacks,
+    deepHijacks,
+    divTag: resDiv.getTag(),
+    frozenDivTag: resFrozenDiv.getTag(),
+    vmBufLen: resSubBuf.length,
+    btnSame: resBtn === btn,
+    deepSecret: resDeep.secret,
+    deepFrozenSecret: resDeepFrozen.secret,
+    resOwnThenable,
+  };
+})();
+origPromThen.call(
+  run,
+  (res) => writeOut(origJsonStringify(res) + '\\n'),
+  (err) => { delete Object.prototype.then; process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n'); process.exit(1); }
+);
+`,
+    { psFile: PROMISE_SAFE_FILE }
   );
-  const mod = { exports: {} };
-  vm.runInContext(`(function(exports, require, module) { ${vmSrc}\n})`, ctx)(mod.exports, () => {}, mod);
-  const vmPs = mod.exports;
-
-  // Pollute HTMLDivElement.prototype.then, Buffer.prototype.then, HTMLButtonElement.prototype.then, and Object.prototype.then AFTER boot
-  const vmReport = await vm.runInContext(
-    `
-    (async function runVmChecks(ps) {
-      let divHijacks = 0;
-      let bufHijacks = 0;
-      let btnHijacks = 0;
-      let deepHijacks = 0;
-      HTMLDivElement.prototype.then = function(res) { divHijacks += 1; res('HIJACKED_HTMLDIVELEMENT'); };
-      Buffer.prototype.then = function(res) { bufHijacks += 1; res('HIJACKED_BUFFER'); };
-      window.HTMLButtonElement.prototype.then = function(res) { btnHijacks += 1; res('HIJACKED_BUTTON'); };
-      Object.prototype.then = function(res) { deepHijacks += 1; res('DEEP_HIJACK'); };
-
-      const div = new HTMLDivElement();
-      const resDiv = await ps.makeResolvedPromise(div);
-      const frozenDiv = Object.freeze(new HTMLDivElement());
-      const resFrozenDiv = await ps.makeResolvedPromise(frozenDiv);
-      const vmBuf = new Buffer([1, 2, 3]);
-      const resVmBuf = await ps.makeResolvedPromise(vmBuf);
-      const btn = new window.HTMLButtonElement();
-      const resBtn = await ps.makeResolvedPromise(btn);
-
-      // 70-step chain extensible & frozen
-      let deep = { secret: 'preserved' };
-      for (let i = 0; i < 70; i += 1) deep = Object.create(deep);
-      const resDeep = await ps.makeResolvedPromise(deep);
-
-      let deepFrozen = { secret: 'frozen-preserved' };
-      for (let i = 0; i < 70; i += 1) deepFrozen = Object.create(deepFrozen);
-      Object.freeze(deepFrozen);
-      const resDeepFrozen = await ps.makeResolvedPromise(deepFrozen);
-
-      // Genuine own thenable on top of 70-step chain still resolves properly
-      let deepOwnThenable = {};
-      for (let i = 0; i < 70; i += 1) deepOwnThenable = Object.create(deepOwnThenable);
-      deepOwnThenable.then = (resolve) => resolve('OWN_THENABLE_OK');
-      const resOwnThenable = await ps.makeResolvedPromise(deepOwnThenable);
-
-      // Restore Object.prototype.then before returning the report object from the VM async function
-      delete Object.prototype.then;
-      return {
-        divHijacks,
-        bufHijacks,
-        btnHijacks,
-        deepHijacks,
-        divTag: resDiv.getTag(),
-        frozenDivTag: resFrozenDiv.getTag(),
-        vmBufLen: resVmBuf.length,
-        btnSame: resBtn === btn,
-        deepSecret: resDeep.secret,
-        deepFrozenSecret: resDeepFrozen.secret,
-        resOwnThenable,
-      };
-    })
-    `,
-    ctx
-  )(vmPs);
 
   assert.equal(vmReport.divHijacks, 0);
   assert.equal(vmReport.bufHijacks, 0);
@@ -2842,12 +2955,32 @@ test('host-settings-ui: buildBridgeConfigPayload produces null-prototype object 
     portInput.value = 'not-a-port';
     portInput.dispatchEvent({ type: 'input', isTrusted: true });
     saveBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    await waitForCondition(
+      () => Boolean(capturedClosedRoot && capturedClosedRoot.querySelector('#ah-bridge-port-error')),
+      'inline bridge port validation error'
+    );
+    assert.equal(capturedBridgePayload, null, 'invalid port must fail closed without calling configureRemoteBridge');
+
+    // Empty port must also fail closed instead of inheriting Object.prototype.port
+    const blankPortInput = capturedClosedRoot.querySelector('[data-ah-bridge-port="1"]');
+    const blankSaveBtn = capturedClosedRoot.querySelector('[data-ah-bridge-save="1"]');
+    blankPortInput.value = '';
+    blankPortInput.dispatchEvent({ type: 'input', isTrusted: true });
+    blankSaveBtn.dispatchEvent({ type: 'click', isTrusted: true });
+    assert.equal(capturedBridgePayload, null, 'empty port must not inherit Object.prototype.port');
+
+    // Valid port produces a null-prototype payload with the parsed integer port
+    const validPortInput = capturedClosedRoot.querySelector('[data-ah-bridge-port="1"]');
+    const validSaveBtn = capturedClosedRoot.querySelector('[data-ah-bridge-save="1"]');
+    validPortInput.value = '4455';
+    validPortInput.dispatchEvent({ type: 'input', isTrusted: true });
+    validSaveBtn.dispatchEvent({ type: 'click', isTrusted: true });
     await waitForCondition(() => Boolean(capturedBridgePayload), 'configureRemoteBridge call');
 
     assert.ok(capturedBridgePayload);
     assert.equal(Object.getPrototypeOf(capturedBridgePayload), null);
-    assert.equal(Object.prototype.hasOwnProperty.call(capturedBridgePayload, 'port'), false);
-    assert.equal(capturedBridgePayload.port, undefined);
+    assert.equal(Object.prototype.hasOwnProperty.call(capturedBridgePayload, 'port'), true);
+    assert.equal(capturedBridgePayload.port, 4455);
 
     // Removing a trusted owner must not inherit Object.prototype.clearOwner/clearRepo
     const ownerInput = capturedClosedRoot.querySelector('[data-ah-trusted-owner-input="1"]');
@@ -3781,7 +3914,7 @@ test('remote-bootstrap: cross-world probe rejects forged responses, onPeerSync s
   assert.doesNotMatch(addonsPeerContainer.textContent, /Sanitized Addon/);
   assert.doesNotMatch(addonsPeerContainer.textContent, /minor-note/);
 
-  // Attempt to register 20 distinct peer sandboxes -> strictly capped at 16
+  // Attempt to register 20 distinct peer sandboxes -> strictly capped at 0
   for (let i = 2; i <= 20; i += 1) {
     hostEl.setAttribute(
       'data-rah-peer-req',

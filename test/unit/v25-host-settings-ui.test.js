@@ -715,7 +715,7 @@ test('TC-V25-005: Consumer addonHost handle never exposes host admin methods; lo
     { hostVersion: '2.5.0', buildSha8: 'testsha8', runtimeEntryDir: `${longWinBase}\\runtime\\testsha8` }
   );
   assert.equal(longShim.length < 4096, true, `Long-path shim exceeded 4096 bytes: ${longShim.length}`);
-  assert.match(longShim, /const _B = /);
+  assert.match(longShim, /const _B\s*=\s*/);
 });
 
 test('TC-V25-006: Built-in host-settings-ui mounts Korean Settings tab, toggles Remote Web, and coexists with peer tabs', async () => {

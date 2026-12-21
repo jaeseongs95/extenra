@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
 
 const { validateSafeCssText } = require('../../src/runtime/renderer/style-manager');
 const { createSectionActionRegistry } = require('../../src/runtime/renderer/section-action-registry');
@@ -23,6 +22,26 @@ const { createTestHost } = require('../../packages/sdk/src/index');
 const KERNEL_BUNDLE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
 const PRELOAD_BRIDGE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'preload', 'preload-bridge.cjs');
 
+function runInMockEnv(code, env) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
+  const file = path.join(dir, 'bundle.cjs');
+  const source =
+    "'use strict';\n" +
+    'module.exports = function __run(__env) {\n' +
+    '  const { window, globalThis, document, crypto, setTimeout, clearTimeout, TextEncoder, TextDecoder, Promise } = __env;\n' +
+    '  void window; void globalThis; void document; void crypto; void setTimeout; void clearTimeout; void TextEncoder; void TextDecoder; void Promise;\n' +
+    code +
+    '\n};\n';
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const fn = require(file);
+    return fn(env);
+  } finally {
+    delete require.cache[file];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 test('TC-V332-SONAR-01: style-manager linear regexes, NUL replacement, hex parseInt, and unquoted url() lexer branches', () => {
   // NUL char preprocessing + valid owner CSS
   assert.equal(validateSafeCssText('.ok { content: "a\0b"; }', { scope: 'owner' }).ok, true);
@@ -30,13 +49,19 @@ test('TC-V332-SONAR-01: style-manager linear regexes, NUL replacement, hex parse
   // Unquoted url(...) lexer branches: comment, quoted string with escape, outside backslash, quoted url, valid/invalid unquoted url
   assert.equal(
     validateSafeCssText(
-      '/* block comment */ .a\\-b { content: "hi \\"quote\\""; background: url("https://example.com/a.png"); }',
+      '/* block comment */ .a\\-b { content: "hi \\"quote\\""; background: url("#local-grad"); }',
       { scope: 'owner' }
     ).ok,
     true
   );
+  const quotedExtUrl = validateSafeCssText('.a { background: url("https://example.com/a.png"); }', { scope: 'owner' });
+  assert.equal(quotedExtUrl.ok, false);
+  assert.equal(quotedExtUrl.reason, 'ERR_UNSAFE_CSS_CONSTRUCT');
+  const unquotedExtUrl = validateSafeCssText('.a { background: url(https://example.com/a.png   ); }', { scope: 'owner' });
+  assert.equal(unquotedExtUrl.ok, false);
+  assert.equal(unquotedExtUrl.reason, 'ERR_UNSAFE_CSS_CONSTRUCT');
   assert.equal(
-    validateSafeCssText('.a { background: url(https://example.com/a.png   ); }', { scope: 'owner' }).ok,
+    validateSafeCssText('.a { background: url(#local-clip   ); }', { scope: 'owner' }).ok,
     true
   );
   assert.equal(
@@ -210,7 +235,7 @@ test('TC-V332-SONAR-02: section-action-registry linear stripCountSuffix covers a
   }
 });
 
-test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, comment stripper, and vm.compileFunction', () => {
+test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, comment stripper, and temp-dir CJS execution', () => {
   // Trailing slashes (no backtracking) across remote-bridge-server, remote-host-transport, build-remote
   const pub = normalizePublicUrl('https://bridge.example.com///');
   assert.equal(pub.ok, true);
@@ -288,8 +313,8 @@ test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, co
     ti.dispose();
   }
 
-  // vm.compileFunction CJS execution in trust-verifier (process shadowed, accurate CJS contract)
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-sonar-vm-'));
+  // Temp-dir CJS execution in trust-verifier (real Node process inside verified private extenra-mh-* directory)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-sonar-mh-'));
   try {
     fs.writeFileSync(
       path.join(dir, 'hook.js'),
@@ -298,9 +323,12 @@ test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, co
     );
     const snap = snapshotPluginBundleInMemory(dir);
     const mod = executeInMemoryMainHookBundle(snap, 'hook.js');
-    assert.equal(mod.hasProcess, false);
+    assert.equal(mod.hasProcess, true);
     assert.ok(mod.file.endsWith('hook.js'));
-    assert.equal(mod.dir, snap.realRoot);
+    assert.ok(path.basename(mod.dir).startsWith('extenra-mh-'));
+    assert.equal(path.dirname(mod.dir), fs.realpathSync(os.tmpdir()));
+    assert.equal(path.dirname(mod.file), mod.dir);
+    assert.notEqual(mod.dir, snap.realRoot);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -316,17 +344,18 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
     removeEventListener() {},
   };
   bareWin.window = bareWin;
-  const noCryptoCtx = vm.createContext({
+  const noCryptoCtx = {
     window: bareWin,
     globalThis: bareWin,
     document: bareWin.document,
+    crypto: undefined,
     setTimeout,
     clearTimeout,
     TextEncoder,
     TextDecoder,
     Promise,
-  });
-  vm.runInContext(kernelSrc, noCryptoCtx);
+  };
+  runInMockEnv(kernelSrc, noCryptoCtx);
   const bootRes = bareWin.__addonHostKernel.boot({ hostToken: 'tok-test', docGenId: 1 });
   assert.equal(bootRes.ok, true);
   assert.throws(

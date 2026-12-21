@@ -26,7 +26,24 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
+
+function loadShimInTempModule(shimSrc, bindings) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
+  const file = path.join(dir, 'shim.cjs');
+  const source =
+    "'use strict';\n" +
+    'module.exports = function __loadShim(require, module, exports, __dirname) {\n' +
+    shimSrc +
+    '\n};\n';
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const fn = require(file);
+    fn(bindings.require, bindings.module, bindings.exports, bindings.__dirname);
+  } finally {
+    delete require.cache[file];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 const {
   isUnsafePlatformPath,
@@ -692,7 +709,7 @@ test('TC-V392-07 (REMOTE-WORLD998-SHIM): bootRemoteWebHost port routing, externa
     { hostVersion: '3.9.2', buildSha8: 'abcd1234', runtimeEntryDir: path.join(tmpData, 'runtime', 'abcd1234') }
   );
   const mod = { exports: {} };
-  vm.runInNewContext(shimSrc, {
+  loadShimInTempModule(shimSrc, {
     module: mod,
     exports: mod.exports,
     __dirname: tmpData,

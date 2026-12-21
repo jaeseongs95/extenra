@@ -1221,7 +1221,8 @@ test('TC-V37-EDGE-01: edge error handling, policy mutations, scheduler tick, sel
     assert.equal((await svc.applyHostUpdate({ ref: null })).ok, true);
 
     // Additional trusted-asset-verifier & host-self-updater branches
-    assert.equal(parseSha256SumsText(`${'a'.repeat(64)}  ./sub/file.js\n# comment\nbadline\n`).get('file.js'), 'a'.repeat(64));
+    assert.equal(parseSha256SumsText(`${'a'.repeat(64)}  file.js\n# comment\nbadline\n`).get('file.js'), 'a'.repeat(64));
+    assert.equal(parseSha256SumsText(`${'a'.repeat(64)}  ./sub/file.js\n`).size, 0);
     assert.equal(verifyGitHubReleaseMetadata(null, {}).reason, 'ERR_UNTRUSTED_NO_RELEASE');
     const missingHostCheck = await checkHostUpdate({
       currentHostVersion: '3.7.0',

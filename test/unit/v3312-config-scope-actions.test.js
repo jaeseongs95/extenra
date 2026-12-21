@@ -7,7 +7,6 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
-const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 
 const {
@@ -29,6 +28,24 @@ const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/ren
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function loadShimInTempModule(shimSrc, bindings) {
+  const dir = makeTempDir('extenra-t-');
+  const file = path.join(dir, 'shim.cjs');
+  const source =
+    "'use strict';\n" +
+    'module.exports = function __loadShim(require, module, exports, __dirname) {\n' +
+    shimSrc +
+    '\n};\n';
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const fn = require(file);
+    fn(bindings.require, bindings.module, bindings.exports, bindings.__dirname);
+  } finally {
+    delete require.cache[file];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function startMockLsServer(handler) {
@@ -678,7 +695,7 @@ test('TC-V3312-06: ANTIGRAVITY_HOST_PROFILE scopeActions compact into thin shim 
     assert.ok(Buffer.byteLength(shimSrc, 'utf8') < 4096, `Thin shim must stay <4096B (got ${Buffer.byteLength(shimSrc, 'utf8')})`);
 
     const sandboxMod = { exports: {} };
-    vm.runInNewContext(shimSrc, {
+    loadShimInTempModule(shimSrc, {
       module: sandboxMod,
       exports: sandboxMod.exports,
       __dirname: path.dirname(paths.LOADER_SCRIPT_PATH),
@@ -767,7 +784,7 @@ test('TC-V3312-07: config-scope-actions & remote-bridge-server /v1/config/action
   assert.equal((await executeScopeAction({ scopeId: 's', actionId: 'a', actionSpec: 'c:CompleteMcpOAuth', baseRpcSpec, payload: { serverName: 's1', authorizationCode: 'c1' }, rpcJsonRunner: failRpc })).reason, 'ERR_HOST_REFRESH_TIMEOUT');
   assert.equal((await executeScopeAction({ scopeId: 's', actionId: 'a', actionSpec: 'd:DisconnectMcpOAuth', baseRpcSpec, payload: { serverName: 's1' }, rpcJsonRunner: failRpc })).reason, 'ERR_HOST_REFRESH_TIMEOUT');
 
-  // openExternalUrl throwing sets opened=false while keeping ok=true + authUrl
+  // openExternalUrl throwing fails closed with ok=false, opened=false, ERR_OPEN_EXTERNAL_FAILED
   const throwOpen = await executeScopeAction({
     scopeId: 's',
     actionId: 'start-oauth',
@@ -780,9 +797,9 @@ test('TC-V3312-07: config-scope-actions & remote-bridge-server /v1/config/action
     },
     rpcJsonRunner: okRpc,
   });
-  assert.equal(throwOpen.ok, true);
+  assert.equal(throwOpen.ok, false);
   assert.equal(throwOpen.opened, false);
-  assert.equal(throwOpen.authUrl, 'https://auth.example.com/ok');
+  assert.equal(throwOpen.reason, 'ERR_OPEN_EXTERNAL_FAILED');
 
   // postWriteRpcRunner throwing after complete-oauth still keeps ok=true with hostRefreshed=false
   const throwRef = await executeScopeAction({
@@ -1237,9 +1254,8 @@ test('TC-V3100-02: refresh-server contract boundaries across action normalizatio
     customProfile,
     { hostVersion: '3.10.0', buildSha8: 'b3100000', runtimeEntryDir: `${posixBase}/runtime/b3100000` }
   );
-  const vm = require('node:vm');
   const mod = { exports: {} };
-  vm.runInNewContext(shimSrc, {
+  loadShimInTempModule(shimSrc, {
     module: mod,
     exports: mod.exports,
     __dirname: posixBase,
@@ -1287,7 +1303,7 @@ test('TC-V3100-02: refresh-server contract boundaries across action normalizatio
     },
     () => {}
   );
-  assert.deepEqual(boundaryCtx.configBridge.scopes[0].actions, ['refresh-server']);
+  assert.deepEqual(boundaryCtx.configBridge.scopes[0].actions, ['get-states', 'refresh-server']);
   for (const badPayload of [null, {}, { serverName: 123 }, { serverName: '   ' }, { serverName: '__proto__' }, { serverName: 'a'.repeat(129) }]) {
     const res = await boundaryCtx.configBridge.invokeAction('antigravity:mcp-config', 'refresh-server', badPayload);
     assert.equal(res.ok, false);

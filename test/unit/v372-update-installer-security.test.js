@@ -1536,7 +1536,7 @@ test('TC-V372-UPDMGR-02: update-manager handles corrupted stores, untrusted/fail
     assert.equal(badStoreMgr.getPluginSources().reason, 'ERR_STORE_CORRUPTED');
     assert.equal(badStoreMgr.getCachedState().lastCheckedAt, null);
 
-    fs.writeFileSync(path.join(badStoreDir, 'plugin-sources.json'), 'x'.repeat(520 * 1024), 'utf8');
+    fs.writeFileSync(path.join(badStoreDir, 'plugin-sources.json'), 'x'.repeat(2100 * 1024), 'utf8');
     assert.equal(badStoreMgr.getPluginSources().reason, 'ERR_STORE_NON_REGULAR_OR_TOO_LARGE');
 
     // Corrupted trusted-sources.json fails closed across all mutating/checking operations
@@ -1806,13 +1806,13 @@ test('TC-V372-HOST-01: host-self-updater enforces checksum completeness, truthfu
     );
     const winShim = [
       '// Auto-generated thin v3.7.0 entry shim.',
-      'const RUNTIME_DIR = "C:\\data\\runtime\\dev";',
-      'const cfg = { hostVersion:"3.7.0", buildSha8:"dev" };',
-      'module.exports={cfg, RUNTIME_DIR};',
+      'const RUNTIME_DIR = "C:\\\\data\\\\runtime\\\\dev";',
+      'const H = { hostVersion:"3.7.0", buildSha8:"dev" };',
+      'module.exports={H, RUNTIME_DIR};',
     ].join('\n');
     const patchedWin = patchLoaderShimVersionAndRuntime(winShim, { nextVersion: '3.8.0', nextBuildSha8: 'deadbeef' });
     assert.equal(patchedWin.ok, true);
-    assert.ok(patchedWin.source.includes('runtime\\deadbeef'));
+    assert.ok(patchedWin.source.includes('runtime\\\\deadbeef'));
     assert.ok(patchedWin.source.includes('3.8.0'));
 
     // 4. applyHostUpdate security regressions: ERR_ASSET_CHECKSUM_MISSING + all 4 truthful verifiedTiers
@@ -2296,11 +2296,13 @@ test('TC-V372-TRUST-01: trusted-asset-verifier handles malformed inputs, key typ
       `${hexA}  win\\path.tar.gz`,
       `${hexA}  CON.txt`,
       `${hexA} *binary-mode.tar.gz`,
-      `${hexB}\t./nested/dir/tab-file.tar.gz`,
+      `${hexB}\t./tab-file.tar.gz`,
+      `${hexB}\t./nested/dir/ignored.tar.gz`,
     ].join('\n'));
     assert.equal(parsedSums.size, 2);
     assert.equal(parsedSums.get('binary-mode.tar.gz'), hexA);
     assert.equal(parsedSums.get('tab-file.tar.gz'), hexB);
+    assert.equal(parsedSums.has('ignored.tar.gz'), false);
     assert.equal(parseSha256SumsText(null).size, 0);
 
     // 7. verifyEd25519Signature: raw 64-byte sig, invalid inputs, bad base64, wrong length
@@ -2388,7 +2390,8 @@ test('TC-V372-TRUST-01: trusted-asset-verifier handles malformed inputs, key typ
     assert.equal(emptySumsRes.verifiedTier, 'trusted-release-tag');
 
     // 9. checkGitHubAssetDigest & verifyDownloadedAssetIntegrity edge branches
-    assert.equal(checkGitHubAssetDigest(Buffer.from('abc'), { digest: 'md5:1234' }).checked, false);
+    assert.equal(checkGitHubAssetDigest(Buffer.from('abc'), { digest: 'md5:1234' }).ok, false);
+    assert.equal(checkGitHubAssetDigest(Buffer.from('abc'), { digest: 'md5:1234' }).reason, 'ERR_UNSUPPORTED_ASSET_DIGEST_ALGORITHM');
     assert.equal(checkGitHubAssetDigest(Buffer.from('abc'), { digest: 'sha256:not-hex' }).reason, 'ERR_ASSET_DIGEST_MISMATCH');
     assert.equal(verifyDownloadedAssetIntegrity({ assetName: 'a', buffer: null }).reason, 'ERR_ASSET_EMPTY');
     assert.equal(

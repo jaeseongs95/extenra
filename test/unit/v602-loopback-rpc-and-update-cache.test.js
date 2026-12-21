@@ -6,8 +6,25 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
-const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
+
+function loadShimInTempModule(shimSrc, bindings) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
+  const file = path.join(dir, 'shim.cjs');
+  const source =
+    "'use strict';\n" +
+    'module.exports = function __loadShim(require, module, exports, __dirname) {\n' +
+    shimSrc +
+    '\n};\n';
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const fn = require(file);
+    fn(bindings.require, bindings.module, bindings.exports, bindings.__dirname);
+  } finally {
+    delete require.cache[file];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 const {
   parseLoopbackBaseUrl,
@@ -343,7 +360,7 @@ test('TC-V602-03: ANTIGRAVITY_HOST_PROFILE aligns WINDOW_ORIGIN to http://127.0.
       runtimeEntryDir: path.join(paths.RUNTIME_DIR, '01234567'),
     });
     const fakeMod = { exports: {} };
-    vm.runInNewContext(shimSrc, {
+    loadShimInTempModule(shimSrc, {
       require: (id) => (id === 'node:path' ? path : { initMain: () => {}, createHostRuntimeController: () => ({}) }),
       module: fakeMod,
       exports: fakeMod.exports,

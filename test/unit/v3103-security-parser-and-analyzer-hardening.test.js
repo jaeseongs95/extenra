@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 
 const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
@@ -28,6 +27,32 @@ function rmSafe(dirPath) {
     fs.rmSync(dirPath, { recursive: true, force: true });
   } catch (_err) {
     // best-effort cleanup
+  }
+}
+
+function runProbeInTempModule(code, env) {
+  const dir = makeTmpDir('extenra-t-');
+  const file = path.join(dir, 'probe.cjs');
+  const source =
+    'module.exports = function __run(__env) {\n' +
+    '  var el = __env.el, x = __env.x, d = __env.d, cond = __env.cond, ' +
+    'Reflect = __env.Reflect, Object = __env.Object, String = __env.String, Array = __env.Array, ' +
+    'JSON = __env.JSON, RegExp = __env.RegExp, decodeURIComponent = __env.decodeURIComponent, ' +
+    'decodeURI = __env.decodeURI, unescape = __env.unescape, Document = __env.Document, ' +
+    'HTMLDocument = __env.HTMLDocument, Element = __env.Element, document = __env.document, ' +
+    'atob = __env.atob, setTimeout = __env.setTimeout, globalThis = __env.globalThis, ' +
+    'window = __env.window, frames = __env.frames, top = __env.top, parent = __env.parent, ' +
+    'Function = __env.Function, eval = __env.eval;\n' +
+    '  {\n' +
+    code +
+    '\n  }\n};\n';
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const fn = require(file);
+    return fn(env);
+  } finally {
+    delete require.cache[file];
+    rmSafe(dir);
   }
 }
 
@@ -66,7 +91,7 @@ function createV8ProbeRunner() {
     HTMLDocumentCtor.prototype.write = doc.write;
     const ElementCtor = function Element() {};
     Object.defineProperty(ElementCtor.prototype, 'innerHTML', { configurable: true, set() { hit = true; } });
-    const ctx = vm.createContext({
+    const ctx = {
       el,
       x: '<b>x</b>',
       d: { value: '<b>x</b>' },
@@ -88,7 +113,7 @@ function createV8ProbeRunner() {
       setTimeout: (cb) => {
         if (typeof cb === 'string' || (Array.isArray(cb) && typeof cb[0] === 'string')) hit = true;
       },
-    });
+    };
     ctx.globalThis = ctx;
     ctx.window = ctx;
     ctx.frames = ctx;
@@ -103,7 +128,7 @@ function createV8ProbeRunner() {
     }
     FakeFunction.prototype = Function.prototype;
     ctx.Function = FakeFunction;
-    vm.runInContext(code, ctx);
+    runProbeInTempModule(code, ctx);
     return hit;
   };
 }

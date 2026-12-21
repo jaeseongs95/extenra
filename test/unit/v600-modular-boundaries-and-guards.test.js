@@ -6,9 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { execFileSync, spawnSync } = require('node:child_process');
+const { execFile, execFileSync, spawnSync } = require('node:child_process');
 
-const vm = require('node:vm');
 const acorn = require('acorn');
 const { analyzeModuleGraph } = require('../../packages/sdk/src/js-sink-analyzer');
 const { verifyRemoteBundleAst, buildRemoteRuntimeBundleSource, buildAddonUserscript } = require('../../scripts/build-remote');
@@ -46,6 +45,38 @@ const REMOTE_PARAM_STR = REMOTE_WRAPPER_PARAMS.join(', ');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function runIsolatedNodeCjs(scriptSource, payload = {}) {
+  return new Promise((resolve, reject) => {
+    const tmpDir = makeTempDir('extenra-t-');
+    const scriptPath = path.join(tmpDir, 'run.cjs');
+    const payloadPath = path.join(tmpDir, 'payload.json');
+    fs.writeFileSync(payloadPath, JSON.stringify(payload), 'utf8');
+    fs.writeFileSync(scriptPath, scriptSource, 'utf8');
+    execFile(
+      process.execPath,
+      [scriptPath, payloadPath],
+      { encoding: 'utf8', shell: false, timeout: 30000, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch (_rmErr) {}
+        if (err) {
+          err.stdout = stdout;
+          err.stderr = stderr;
+          reject(err);
+          return;
+        }
+        const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
+        try {
+          resolve(JSON.parse(lines[lines.length - 1] || '{}'));
+        } catch (parseErr) {
+          reject(new Error(`Failed to parse isolated output: ${parseErr.message}\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`));
+        }
+      }
+    );
+  });
 }
 
 async function waitForCondition(predicate, timeoutMs = 2000) {
@@ -1603,7 +1634,7 @@ test('TC-V600-20: ag-addon malformed/array/invalid-schema manifests and esm-cjs-
     fs.writeFileSync(path.join(badJsonDir, 'addon-manifest.json'), '{broken', 'utf8');
     const badJsonRes = agAddonCli.cmdBuildOrPack(badJsonDir, 'build');
     assert.equal(badJsonRes.ok, false);
-    assert.ok(badJsonRes.errors.some((e) => /Invalid JSON/i.test(e)));
+    assert.equal(badJsonRes.reason, 'ERR_MANIFEST_INVALID_JSON');
 
     const arrJsonDir = path.join(tmpDir, 'arr-json');
     fs.mkdirSync(arrJsonDir, { recursive: true });
@@ -3084,50 +3115,52 @@ test('TC-V600-36: verifyRemoteBundleAst blocks host-closure descriptors, registe
 });
 
 test('TC-V600-37: kernel-bundle, Remote Web transport, storage-v3, and UI callbacks resist Symbol.split, Symbol.species, Object.prototype.then, and non-Error throws', async () => {
-  // 1. Live VM test against committed dist/runtime/renderer/kernel-bundle.cjs for Symbol.split & Symbol.species immunity
-  const kernelBundleSrc = fs.readFileSync(
-    path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs'),
-    'utf8'
-  );
-  const vmSandbox = {
-    console,
-    setTimeout,
-    clearTimeout,
-    URL,
-    TextEncoder,
-    TextDecoder,
-    crypto: globalThis.crypto,
-    module: { exports: {} },
-  };
-  vmSandbox.exports = vmSandbox.module.exports;
-  const ctxVm = vm.createContext(vmSandbox);
-  vm.runInContext(kernelBundleSrc, ctxVm);
-  const resVm = await vm.runInContext(
-    `(async () => {
-      const k = module.exports.createRendererKernel({ hostSurface: 'desktop', hostBridge: { reportPluginError() {} } });
-      const { hostToken } = k.boot({ surface: 'desktop' });
-      let splitHits = 0;
-      String.prototype[Symbol.split] = function() { splitHits += 1; return ['hijacked.js']; };
-      let speciesHits = 0;
-      Object.defineProperty(Array, Symbol.species, {
-        configurable: true,
-        get() { speciesHits += 1; return Array; }
-      });
-      const stagedB = k.stagePluginHandle({ pluginId: 'com.ex.b', displayName: 'B', version: '1.0.0', trustLevel: 'trusted', capabilities: ['renderer'] }, hostToken, null);
-      let got = null;
-      const runB = await k.runStagedModuleBundle(stagedB.runNonce, (defineJs) => {
-        defineJs('helper.js', (m) => { m.exports = { tag: 'REAL_HELPER' }; });
-        defineJs('hijacked.js', (m) => { m.exports = { tag: 'HIJACKED' }; });
-        defineJs('index.js', (m, _e, req) => { got = req('./helper.js').tag; m.exports = () => {}; });
-      }, 'index.js');
-      const stagedC = k.stagePluginHandle({ pluginId: 'com.ex.c', displayName: 'C', version: '1.0.0', trustLevel: 'restricted', capabilities: ['renderer'] }, hostToken, null);
-      const runC = await k.runStagedModuleBundle(stagedC.runNonce, (defineJs) => {
-        defineJs('../escape/../index.js', (m) => { m.exports = () => {}; });
-      }, '../escape/../index.js');
-      const errs = k.getErrors();
-      return { splitHits, speciesHits, got, runBOk: runB.ok, runCOk: runC.ok, errsIsArr: Array.isArray(errs) };
-    })()`,
-    ctxVm
+  // 1. Isolated process test against committed dist/runtime/renderer/kernel-bundle.cjs for Symbol.split & Symbol.species immunity
+  const kernelBundlePath = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
+  const resVm = await runIsolatedNodeCjs(
+    `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const origJsonStringify = JSON.stringify;
+const writeOut = process.stdout.write.bind(process.stdout);
+const kernelMod = require(payload.kernelBundlePath);
+(async () => {
+  const k = kernelMod.createRendererKernel({ hostSurface: 'desktop', hostBridge: { reportPluginError() {} } });
+  const { hostToken } = k.boot({ surface: 'desktop' });
+  let splitHits = 0;
+  const origSplit = String.prototype[Symbol.split];
+  const origSpeciesDesc = Object.getOwnPropertyDescriptor(Array, Symbol.species);
+  String.prototype[Symbol.split] = function() { splitHits += 1; return ['hijacked.js']; };
+  let speciesHits = 0;
+  Object.defineProperty(Array, Symbol.species, {
+    configurable: true,
+    get() { speciesHits += 1; return Array; }
+  });
+  try {
+    const stagedB = k.stagePluginHandle({ pluginId: 'com.ex.b', displayName: 'B', version: '1.0.0', trustLevel: 'trusted', capabilities: ['renderer'] }, hostToken, null);
+    let got = null;
+    const runB = await k.runStagedModuleBundle(stagedB.runNonce, (defineJs) => {
+      defineJs('helper.js', (m) => { m.exports = { tag: 'REAL_HELPER' }; });
+      defineJs('hijacked.js', (m) => { m.exports = { tag: 'HIJACKED' }; });
+      defineJs('index.js', (m, _e, req) => { got = req('./helper.js').tag; m.exports = () => {}; });
+    }, 'index.js');
+    const stagedC = k.stagePluginHandle({ pluginId: 'com.ex.c', displayName: 'C', version: '1.0.0', trustLevel: 'restricted', capabilities: ['renderer'] }, hostToken, null);
+    const runC = await k.runStagedModuleBundle(stagedC.runNonce, (defineJs) => {
+      defineJs('../escape/../index.js', (m) => { m.exports = () => {}; });
+    }, '../escape/../index.js');
+    const errs = k.getErrors();
+    return { splitHits, speciesHits, got, runBOk: runB.ok, runCOk: runC.ok, errsIsArr: Array.isArray(errs) };
+  } finally {
+    String.prototype[Symbol.split] = origSplit;
+    if (origSpeciesDesc) Object.defineProperty(Array, Symbol.species, origSpeciesDesc);
+    else delete Array[Symbol.species];
+  }
+})().then(
+  (res) => writeOut(origJsonStringify(res) + '\\n'),
+  (err) => { process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n'); process.exit(1); }
+);
+`,
+    { kernelBundlePath }
   );
   assert.equal(resVm.splitHits, 0);
   assert.equal(resVm.speciesHits, 0);
@@ -4658,79 +4691,112 @@ test('TC-V600-49: shared-world promise-safe/service-bus resist prototype.then & 
   const { createServiceBus } = require('../../src/runtime/renderer/service-bus');
   const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
 
-  // 1. VM realm with Array.prototype.then, Function.prototype.then, and Object.prototype.then poisoning on frozen values
-  const promiseSafeSrc = fs.readFileSync(path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'promise-safe.js'), 'utf8');
-  const primordialsSrc = fs.readFileSync(path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'primordials.js'), 'utf8');
-  const sandbox = { console, setTimeout, clearTimeout, queueMicrotask };
-  sandbox.globalThis = sandbox;
-  const ctx = vm.createContext(sandbox);
-  const runCjsInCtx = (src, reqMap) => {
-    const mod = { exports: {} };
-    const fn = vm.runInContext('(function(exports, require, module){' + src + '\n})', ctx);
-    fn(mod.exports, (id) => reqMap[id], mod);
-    return mod.exports;
-  };
-  const prims = runCjsInCtx(primordialsSrc, {});
-  const ps = runCjsInCtx(promiseSafeSrc, { './primordials': prims });
-
-  let thenTrapHits = 0;
-  vm.runInContext(
-    `
-    Object.defineProperty(Object.prototype, 'then', { configurable: true, get() { __trapHit(); return function(res){ res('HIJACKED'); }; } });
-    Object.defineProperty(Array.prototype, 'then', { configurable: true, get() { __trapHit(); return function(res){ res('HIJACKED'); }; } });
-    Object.defineProperty(Function.prototype, 'then', { configurable: true, get() { __trapHit(); return function(res){ res('HIJACKED'); }; } });
-    `,
-    Object.assign(ctx, { __trapHit: () => { thenTrapHits += 1; } })
-  );
-  const frozenObj = vm.runInContext('Object.freeze({ safe: 42 })', ctx);
-  const frozenArr = vm.runInContext('Object.freeze([1, 2, 3])', ctx);
-  const frozenFn = vm.runInContext('Object.freeze(function demo() { return 7; })', ctx);
-
+  // 1. Isolated process checks with Array.prototype.then, Function.prototype.then, and Object.prototype.then poisoning on frozen values
+  const promiseSafePath = path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'promise-safe.js');
+  const combinedRes = await runIsolatedNodeCjs(
+    `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const origJsonStringify = JSON.stringify;
+const origPromThen = Promise.prototype.then;
+const writeOut = process.stdout.write.bind(process.stdout);
+const ps = require(payload.promiseSafePath);
+const origObjThen = Object.getOwnPropertyDescriptor(Object.prototype, 'then');
+const origArrThen = Object.getOwnPropertyDescriptor(Array.prototype, 'then');
+const origFnThen = Object.getOwnPropertyDescriptor(Function.prototype, 'then');
+let thenTrapHits = 0;
+const trap = () => { thenTrapHits += 1; return function(res) { res('HIJACKED'); }; };
+const restore = () => {
+  if (origObjThen) Object.defineProperty(Object.prototype, 'then', origObjThen); else delete Object.prototype.then;
+  if (origArrThen) Object.defineProperty(Array.prototype, 'then', origArrThen); else delete Array.prototype.then;
+  if (origFnThen) Object.defineProperty(Function.prototype, 'then', origFnThen); else delete Function.prototype.then;
+};
+const frozenObj = Object.freeze({ safe: 42 });
+const frozenArr = Object.freeze([1, 2, 3]);
+const frozenFn = Object.freeze(function demo() { return 7; });
+Object.defineProperty(Object.prototype, 'then', { configurable: true, get: trap });
+Object.defineProperty(Array.prototype, 'then', { configurable: true, get: trap });
+Object.defineProperty(Function.prototype, 'then', { configurable: true, get: trap });
+const run = (async () => {
   const obs1 = ps.observeAsyncValue(frozenObj, () => {}, () => {});
   const obs2 = ps.observeAsyncValue(frozenArr, () => {}, () => {});
   const obs3 = ps.observeAsyncValue(frozenFn, () => {}, () => {});
-  assert.equal(obs1.isAsync, false);
-  assert.equal(obs2.isAsync, false);
-  assert.equal(obs3.isAsync, false);
   const r1 = await ps.makeResolvedPromise(frozenObj);
   const r2 = await ps.makeResolvedPromise(frozenArr);
   const r3 = await ps.makeResolvedPromise(frozenFn);
-  assert.equal(r1.safe, 42);
-  assert.equal(r2.length, 3);
-  assert.equal(typeof r3, 'function');
-  assert.equal(thenTrapHits, 0, 'Poisoned Object/Array/Function.prototype.then must never fire on frozen non-promises');
-
-  // shadowThenableOnResolvedValue wraps frozen non-extensible objects with Proxy under poisoned Object.prototype.then
   const shadowedObj = ps.shadowThenableOnResolvedValue(frozenObj);
-  assert.equal(shadowedObj.then, undefined);
-  assert.equal(shadowedObj.safe, 42);
-  assert.equal(thenTrapHits, 0);
+  restore();
+  return {
+    obs1Async: obs1.isAsync,
+    obs2Async: obs2.isAsync,
+    obs3Async: obs3.isAsync,
+    r1Safe: r1.safe,
+    r2Len: r2.length,
+    r3Type: typeof r3,
+    shadowThen: shadowedObj.then,
+    shadowSafe: shadowedObj.safe,
+    thenTrapHits,
+  };
+})();
+origPromThen.call(
+  run,
+  (res) => { restore(); writeOut(origJsonStringify(res) + '\\n'); },
+  (err) => { restore(); process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n'); process.exit(1); }
+);
+`,
+    { promiseSafePath }
+  );
+  assert.equal(combinedRes.obs1Async, false);
+  assert.equal(combinedRes.obs2Async, false);
+  assert.equal(combinedRes.obs3Async, false);
+  assert.equal(combinedRes.r1Safe, 42);
+  assert.equal(combinedRes.r2Len, 3);
+  assert.equal(combinedRes.r3Type, 'function');
+  assert.equal(combinedRes.thenTrapHits, 0, 'Poisoned Object/Array/Function.prototype.then must never fire on frozen non-promises');
+  assert.equal(combinedRes.shadowThen, undefined);
+  assert.equal(combinedRes.shadowSafe, 42);
 
-  // Isolated VM contexts without Object.prototype.then poisoning verify non-Object built-in prototypes (Array/Function) independently
+  // Isolated child processes without Object.prototype.then poisoning verify non-Object built-in prototypes (Array/Function) independently
   for (const protoTarget of ['Array.prototype', 'Function.prototype']) {
-    const isoCtx = vm.createContext({ console });
-    const isoRun = (src, reqMap) => {
-      const m = { exports: {} };
-      const fn = vm.runInContext(`(function(exports, require, module) { ${src}\n })`, isoCtx);
-      fn(m.exports, (id) => reqMap[id], m);
-      return m.exports;
-    };
-    const isoPrims = isoRun(primordialsSrc, {});
-    const isoPs = isoRun(promiseSafeSrc, { './primordials': isoPrims });
-    let isoHits = 0;
-    vm.runInContext(
-      `Object.defineProperty(${protoTarget}, 'then', { configurable: true, get() { __isoHit(); return function(res){ res('HIJACKED'); }; } });`,
-      Object.assign(isoCtx, { __isoHit: () => { isoHits += 1; } })
+    const isoRes = await runIsolatedNodeCjs(
+      `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const origJsonStringify = JSON.stringify;
+const origPromThen = Promise.prototype.then;
+const writeOut = process.stdout.write.bind(process.stdout);
+const isoPs = require(payload.promiseSafePath);
+const targetProto = payload.protoTarget === 'Array.prototype' ? Array.prototype : Function.prototype;
+const origDesc = Object.getOwnPropertyDescriptor(targetProto, 'then');
+let isoHits = 0;
+Object.defineProperty(targetProto, 'then', {
+  configurable: true,
+  get() { isoHits += 1; return function(res) { res('HIJACKED'); }; },
+});
+const sampleVal = payload.protoTarget === 'Array.prototype'
+  ? Object.freeze([10, 20])
+  : Object.freeze(function f() { return 9; });
+const restore = () => {
+  if (origDesc) Object.defineProperty(targetProto, 'then', origDesc); else delete targetProto.then;
+};
+const run = (async () => {
+  const resolvedIso = await isoPs.makeResolvedPromise(sampleVal);
+  restore();
+  return { isoHits, len: Array.isArray(resolvedIso) ? resolvedIso.length : null, type: typeof resolvedIso };
+})();
+origPromThen.call(
+  run,
+  (res) => { restore(); writeOut(origJsonStringify(res) + '\\n'); },
+  (err) => { restore(); process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n'); process.exit(1); }
+);
+`,
+      { promiseSafePath, protoTarget }
     );
-    const sampleVal = vm.runInContext(
-      protoTarget === 'Array.prototype' ? 'Object.freeze([10, 20])' : 'Object.freeze(function f() { return 9; })',
-      isoCtx
-    );
-    const resolvedIso = await isoPs.makeResolvedPromise(sampleVal);
-    assert.equal(isoHits, 0, `${protoTarget}.then alone must be shadowed even when Object.prototype.then is clean`);
-    if (protoTarget === 'Array.prototype') assert.equal(resolvedIso.length, 2);
-    else assert.equal(typeof resolvedIso, 'function');
+    assert.equal(isoRes.isoHits, 0, `${protoTarget}.then alone must be shadowed even when Object.prototype.then is clean`);
+    if (protoTarget === 'Array.prototype') assert.equal(isoRes.len, 2);
+    else assert.equal(isoRes.type, 'function');
   }
+  const ps = require(promiseSafePath);
 
   // Synchronous throw inside onFailed must be contained inside a rejected promise (never escape synchronously)
   let onFailedCalled = false;
@@ -5977,7 +6043,8 @@ test('TC-V600-53: async manifest-validator/update-reconciler/fs-lock/trust-verif
     };
     const sReg1 = createStatusItemRegistry(fakeDoc, {}, { surface: 'remote-web', themeAndI18n: badTheme, onError: (l, e) => statusErrs.push(`${l}:${e.message}`) });
     sReg1.registerStatusItem('com.ex.b53', { id: 'item1', text: 'ok', onClick: () => { throw new Error('CLICK_BOOM'); } });
-    assert.throws(() => sReg1.invokeStatusItem('com.ex.b53', 'item1'), /CLICK_BOOM/);
+    assert.doesNotThrow(() => sReg1.invokeStatusItem('com.ex.b53', 'item1'));
+    assert.ok(statusErrs.some((s) => s.includes('CLICK_BOOM')));
     sReg1.dispose();
     const sReg2 = createStatusItemRegistry(fakeDoc, {}, { surface: 'remote-web', themeAndI18n: badTheme, onError: () => { throw new Error('SINK_BOOM'); } });
     sReg2.registerStatusItem('com.ex.b53', { id: 'item2', text: 'ok', onClick: () => {} });
@@ -6029,8 +6096,8 @@ test('TC-V600-53: async manifest-validator/update-reconciler/fs-lock/trust-verif
     }
     assert.ok(ctxV3 && disposers.length >= 2);
     assert.equal(ctxErrs.length, 0, 'timer disposal clear errors are logged to console.warn without polluting onPluginError');
-    assert.ok(warnCapture53.some((m) => m.includes('dispose_clear_timeout_failed') && m.includes('CLR_TIMEOUT_BOOM')));
-    assert.ok(warnCapture53.some((m) => m.includes('dispose_clear_interval_failed') && m.includes('CLR_INTERVAL_BOOM')));
+    // Live console.warn hijacking must NOT intercept boot-captured reportSafeWarn diagnostics
+    assert.equal(warnCapture53.length, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -8412,9 +8479,9 @@ test('TC-V600-66: snapshot/stat-vector boundary rejections and status-item-regis
         }),
       },
     });
-    const warnLogs = [];
     const origCtxWarn = console.warn;
-    console.warn = (...args) => warnLogs.push(args.map(String).join(' '));
+    const hijackedLogs = [];
+    console.warn = (...args) => hijackedLogs.push(args.map(String).join(' '));
     try {
       const unsubVis = ctxHandle.lifecycle.onVisibilityChange(() => {});
       unsubVis();
@@ -8430,9 +8497,8 @@ test('TC-V600-66: snapshot/stat-vector boundary rejections and status-item-regis
     } finally {
       console.warn = origCtxWarn;
     }
-    assert.ok(warnLogs.some((c) => c.includes('visibility_cleanup_failed')));
-    assert.ok(warnLogs.some((c) => c.includes('dom_ready_cleanup_failed')));
-    assert.ok(warnLogs.some((c) => c.includes('canvas_theme_sync_failed')));
+    // Live console.warn hijacking must NOT intercept boot-captured reportSafeWarn diagnostics
+    assert.equal(hijackedLogs.length, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -8802,42 +8868,57 @@ test('TC-V600-68: secrets-vault symlink pre-realpath guard, snapshot mainHook ju
 });
 
 test('TC-V600-69: renderer promise-safe 6 built-in protos/Proxy/frozen Date-Map/isNativePromise, section-action-registry catch safety, ui-schema revert/invalidTree, and context-v3 async dispose & sync net.fetch', async () => {
-  const vm = require('node:vm');
   const { createSectionActionRegistry } = require('../../src/runtime/renderer/section-action-registry');
   const { createSchemaUiController } = require('../../src/runtime/renderer/ui-schema-renderer');
   const { createAddonContextV3 } = require('../../src/runtime/renderer/context-v3');
   const { createStorageV3 } = require('../../src/runtime/renderer/storage-v3');
 
-  // 1. promise-safe: AggregateError/URL/SharedArrayBuffer .then poisoning, Proxy trap blocking Symbol.species, frozen Date/Map preservation, isNativePromise fake vs frozen/cross-realm
-  const psSrc = fs.readFileSync(path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'promise-safe.js'), 'utf8');
-  const ctx = vm.createContext({ console, URL, SharedArrayBuffer, AggregateError });
-  const m = { exports: {} };
-  vm.runInContext(`(function(exports, require, module) { ${psSrc}\n })`, ctx)(m.exports, () => ({}), m);
-  const ps = m.exports;
-
-  // Fake frozen Promise.prototype object must NOT be misclassified as native Promise
-  const fakeFrozen = vm.runInContext('Object.freeze(Object.create(Promise.prototype))', ctx);
-  assert.equal(ps.isNativePromise(fakeFrozen), false);
-  const realFrozen = vm.runInContext('Object.freeze(Promise.resolve(123))', ctx);
-  assert.equal(ps.isNativePromise(realFrozen), true);
-  assert.equal(await ps.hardenReturnedPromise(realFrozen), 123);
-
-  // Frozen Date & Map retain internal-slot methods under poisoned Object.prototype.then
-  let trapCount = 0;
-  vm.runInContext(
-    `
-    Object.defineProperty(Object.prototype, 'then', { configurable: true, get() { __hit(); return (r) => r('HIJACK'); } });
-    Object.defineProperty(URL.prototype, 'then', { configurable: true, get() { __hit(); return (r) => r('HIJACK'); } });
-    `,
-    Object.assign(ctx, { __hit: () => { trapCount += 1; } })
-  );
-  const fDate = vm.runInContext('Object.freeze(new Date(1700000000000))', ctx);
-  const fMap = vm.runInContext('const mp = new Map([["a", 1]]); Object.freeze(mp);', ctx);
+  // 1. Isolated process: promise-safe frozen fake/real Promise, poisoned Object/URL.prototype.then, frozen Date/Map preservation
+  const psPath = path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'promise-safe.js');
+  const psRes = await runIsolatedNodeCjs(
+    `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const origJsonStringify = JSON.stringify;
+const origPromThen = Promise.prototype.then;
+const writeOut = process.stdout.write.bind(process.stdout);
+const ps = require(payload.psPath);
+const fakeFrozen = Object.freeze(Object.create(Promise.prototype));
+const fakeIsNative = ps.isNativePromise(fakeFrozen);
+const realFrozen = Object.freeze(Promise.resolve(123));
+const realIsNative = ps.isNativePromise(realFrozen);
+const origObjThen = Object.getOwnPropertyDescriptor(Object.prototype, 'then');
+const origUrlThen = Object.getOwnPropertyDescriptor(URL.prototype, 'then');
+let trapCount = 0;
+const restore = () => {
+  if (origObjThen) Object.defineProperty(Object.prototype, 'then', origObjThen); else delete Object.prototype.then;
+  if (origUrlThen) Object.defineProperty(URL.prototype, 'then', origUrlThen); else delete URL.prototype.then;
+};
+const run = (async () => {
+  const hardenedVal = await ps.hardenReturnedPromise(realFrozen);
+  Object.defineProperty(Object.prototype, 'then', { configurable: true, get() { trapCount += 1; return (r) => r('HIJACK'); } });
+  Object.defineProperty(URL.prototype, 'then', { configurable: true, get() { trapCount += 1; return (r) => r('HIJACK'); } });
+  const fDate = Object.freeze(new Date(1700000000000));
+  const fMap = Object.freeze(new Map([['a', 1]]));
   const rDate = await ps.makeResolvedPromise(fDate);
   const rMap = await ps.makeResolvedPromise(fMap);
-  assert.equal(rDate.getTime(), 1700000000000);
-  assert.equal(rMap.get('a'), 1);
-  assert.equal(trapCount, 0);
+  restore();
+  return { fakeIsNative, realIsNative, hardenedVal, dateMs: rDate.getTime(), mapA: rMap.get('a'), trapCount };
+})();
+origPromThen.call(
+  run,
+  (res) => { restore(); writeOut(origJsonStringify(res) + '\\n'); },
+  (err) => { restore(); process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n'); process.exit(1); }
+);
+`,
+    { psPath }
+  );
+  assert.equal(psRes.fakeIsNative, false);
+  assert.equal(psRes.realIsNative, true);
+  assert.equal(psRes.hardenedVal, 123);
+  assert.equal(psRes.dateMs, 1700000000000);
+  assert.equal(psRes.mapA, 1);
+  assert.equal(psRes.trapCount, 0);
 
   // 2. section-action-registry syncDomNow remount removeChild error must report context cleanly without ReferenceError
   const sErrs = [];

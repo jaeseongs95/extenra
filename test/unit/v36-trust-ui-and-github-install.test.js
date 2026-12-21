@@ -7,7 +7,6 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
-const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 
 const {

@@ -1157,7 +1157,24 @@ test('config-bridge: exercises postWriteRpcRunner refresh success/failure, unsup
   }
 });
 
-const vm = require('node:vm');
+function loadModuleInMockEnv(src, bindings) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
+  const file = path.join(dir, 'mod.cjs');
+  const wrapped =
+    "'use strict';\n" +
+    'module.exports = function __load(module, exports, require, URL, Node) {\n' +
+    src +
+    '\n};\n';
+  try {
+    fs.writeFileSync(file, wrapped, 'utf8');
+    const fn = require(file);
+    fn(bindings.module, bindings.exports, bindings.require, bindings.URL, bindings.Node);
+  } finally {
+    delete require.cache[file];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 const {
   lstatSafeNoFollowAsync,
   hasUnsafeAncestorDirectoryAsync,
@@ -1467,7 +1484,7 @@ test('origin-guard & service-bus-policy: pre-Chrome-126 URL fallback and genuine
     URL: LegacyUrl,
   };
   ogSandbox.exports = ogSandbox.module.exports;
-  vm.runInNewContext(originGuardSrc, ogSandbox, { filename: originGuardPath });
+  loadModuleInMockEnv(originGuardSrc, ogSandbox);
   const legacyGuard = ogSandbox.module.exports;
   assert.equal(legacyGuard.normalizeOrigin('https://example.com/a'), 'https://example.com');
   assert.equal(legacyGuard.normalizeOrigin(':::not-a-url:::'), null);
@@ -1496,7 +1513,7 @@ test('origin-guard & service-bus-policy: pre-Chrome-126 URL fallback and genuine
     Node: FakeDomNode,
   };
   sbpSandbox.exports = sbpSandbox.module.exports;
-  vm.runInNewContext(sbpSrc, sbpSandbox, { filename: sbpPath });
+  loadModuleInMockEnv(sbpSrc, sbpSandbox);
   const domSbp = sbpSandbox.module.exports;
   assert.throws(
     () => domSbp.sanitizeBusPayload(new FakeDomNode()),
@@ -2198,7 +2215,7 @@ test('host-admin-service: detects mainHook bundle drift and executes directly ru
       cliEntryPath: null,
       cliCommandName: 'extenra',
       pathEnv: binDir,
-      pathExtEnv: '.EXE',
+      pathExtEnv: process.platform === 'win32' ? '.EXE' : '',
     });
     assert.equal(admin.isPluginPendingTrustApproval('demo-mh'), true);
 
@@ -2625,7 +2642,7 @@ test('net-policy & net-fetch-broker DNS abort & origin-guard degraded URL & asar
     URL: undefined,
   };
   noUrlSandbox.exports = noUrlSandbox.module.exports;
-  vm.runInNewContext(originGuardSrc, noUrlSandbox, { filename: originGuardPath });
+  loadModuleInMockEnv(originGuardSrc, noUrlSandbox);
   assert.equal(noUrlSandbox.module.exports.normalizeOrigin('https://example.com'), null);
 
   function PlainUrl(raw) {
@@ -2649,7 +2666,7 @@ test('net-policy & net-fetch-broker DNS abort & origin-guard degraded URL & asar
     URL: PlainUrl,
   };
   plainUrlSandbox.exports = plainUrlSandbox.module.exports;
-  vm.runInNewContext(originGuardSrc, plainUrlSandbox, { filename: originGuardPath });
+  loadModuleInMockEnv(originGuardSrc, plainUrlSandbox);
   assert.equal(plainUrlSandbox.module.exports.normalizeOrigin('https://example.com/ok'), 'https://example.com');
   assert.equal(plainUrlSandbox.module.exports.normalizeOrigin('https://boom.example.com'), null);
 

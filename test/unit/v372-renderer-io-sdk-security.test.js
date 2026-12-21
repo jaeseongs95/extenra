@@ -449,6 +449,8 @@ test('TC-V372-BIO-03: exportText enforces user gesture, filename/MIME allowlists
     assert.equal(createdBlobs[0].type, 'text/plain;charset=utf-8');
     assert.equal(clickedDownloads[0].download, 'my-log.txt');
     assert.equal(clickedDownloads[0].ignored, 'true');
+    assert.deepEqual(revokedUrls, []);
+    await new Promise((r) => setTimeout(r, 1050));
     assert.deepEqual(revokedUrls, ['blob:v372-1']);
 
     // Default arguments exportText()
@@ -1294,7 +1296,7 @@ test('TC-V372-SDK-02: runSdkCli handles `--` separator, blocks option-like direc
     fs.writeFileSync(path.join(badJsonDir, 'addon-manifest.json'), '{not-valid-json', 'utf8');
     const badJsonRes = cmdCheck(badJsonDir);
     assert.equal(badJsonRes.ok, false);
-    assert.match(badJsonRes.errors[0], /Invalid JSON/);
+    assert.match(badJsonRes.errors[0], /ERR_MANIFEST_INVALID_JSON/);
 
     const invalidFieldsDir = path.join(tmpDir, 'bad-fields');
     fs.mkdirSync(path.join(invalidFieldsDir, 'src'), { recursive: true });

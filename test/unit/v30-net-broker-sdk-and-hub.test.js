@@ -6,7 +6,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
-const vm = require('node:vm');
 const crypto = require('node:crypto');
 
 const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
@@ -14,6 +13,28 @@ const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote
 const { defineAddon, h, createTestHost } = require('../../packages/sdk/src');
 const { cmdInit, cmdCheck, cmdBuildOrPack } = require('../../packages/sdk/bin/ag-addon');
 const { buildCuratedAllInOneUserscript, buildHubFiles } = require('../../scripts/build-hub');
+
+function runInMockEnv(code, env) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
+  const file = path.join(dir, 'chunk.cjs');
+  const source =
+    "'use strict';\n" +
+    'module.exports = function __run(__env) {\n' +
+    '  const module = undefined;\n' +
+    '  const exports = undefined;\n' +
+    '  const { window, globalThis, self, document, location, navigator, crypto, URL, TextEncoder, TextDecoder, console, localStorage, setTimeout, clearTimeout, addEventListener, removeEventListener } = __env;\n' +
+    '  void module; void exports; void window; void globalThis; void self; void document; void location; void navigator; void crypto; void URL; void TextEncoder; void TextDecoder; void console; void localStorage; void setTimeout; void clearTimeout; void addEventListener; void removeEventListener;\n' +
+    code +
+    '\n};\n';
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const fn = require(file);
+    return fn(env);
+  } finally {
+    delete require.cache[file];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 test('TC-V30-09: Main-process net-fetch-broker blocks DNS-rebinding/IMDS and enforces 0-redirect localLoopback', async () => {
   // 1. DNS pre-resolution returning IMDS / RFC1918 / loopback MUST fail before connecting
@@ -450,8 +471,8 @@ test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Sh
   vmWin.globalThis = vmWin;
   vmWin.self = vmWin;
 
-  const sandbox = vm.createContext(vmWin);
-  vm.runInContext(curated, sandbox, { filename: 'curated-all-in-one.user.js' });
+  const sandbox = vmWin;
+  runInMockEnv(curated, sandbox);
   // Wait for auto-boot snippet promise chain to settle
   await new Promise((r) => setTimeout(r, 60));
 

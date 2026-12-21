@@ -144,10 +144,10 @@ test('TC-V35-CFG-01: config-bridge deriveScopeDisplayPath, sibling metaFileName,
     assert.equal((await bridge.restoreBackupForPlugin('p1', { scopes: [{ scopeId: 'plugins', access: 'rw' }] }, 'plugins')).reason, 'ERR_CONFIG_SCOPE_READ_ONLY');
 
     // Missing backup file + corrupt backup file + default latest backup restore + no-backupDir scope
-    assert.equal((await bridge.restoreBackupForPlugin('p1', rwBinding, 'main', { backupFileName: 'mcp_config.json.nonexistent.bak' })).reason, 'ERR_CONFIG_BACKUP_NOT_FOUND');
-    fs.writeFileSync(path.join(backupDir, 'mcp_config.json.9999999999999.bak'), '{corrupt', 'utf8');
-    assert.equal((await bridge.restoreBackupForPlugin('p1', rwBinding, 'main', { backupFileName: 'mcp_config.json.9999999999999.bak' })).reason, 'ERR_CONFIG_INVALID_JSON');
-    fs.unlinkSync(path.join(backupDir, 'mcp_config.json.9999999999999.bak'));
+    assert.equal((await bridge.restoreBackupForPlugin('p1', rwBinding, 'main', { backupFileName: 'mcp_config.json.2099-01-01T00-00-00-000Z.00000000.bak' })).reason, 'ERR_CONFIG_BACKUP_NOT_FOUND');
+    fs.writeFileSync(path.join(backupDir, 'mcp_config.json.2099-01-01T00-00-00-000Z.deadbeef.bak'), '{corrupt', 'utf8');
+    assert.equal((await bridge.restoreBackupForPlugin('p1', rwBinding, 'main', { backupFileName: 'mcp_config.json.2099-01-01T00-00-00-000Z.deadbeef.bak' })).reason, 'ERR_CONFIG_INVALID_JSON');
+    fs.unlinkSync(path.join(backupDir, 'mcp_config.json.2099-01-01T00-00-00-000Z.deadbeef.bak'));
     const defaultRestored = await bridge.restoreBackupForPlugin('p1', rwBinding, 'main');
     assert.equal(defaultRestored.ok, true);
 

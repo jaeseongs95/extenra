@@ -301,20 +301,18 @@ test('test-host mountPluginDir blocks traversal, UNC, reserved names, junctions,
       fs.unlinkSync(bigManifest);
     }
 
-    // File symlink manifest (explicit skip if unprivileged Windows refuses file symlinks with EPERM)
-    const symManifest = path.join(pluginDir, 'addon-manifest.json');
-    let fileSymlinkCreated = false;
-    try {
-      fs.symlinkSync(outsideManifest, symManifest, 'file');
-      fileSymlinkCreated = true;
-    } catch (symErr) {
-      if (symErr && symErr.code === 'EPERM') {
-        t.skip('Unprivileged environment returned EPERM for file symlink; junction escape was verified above.');
-      } else {
+    // File symlink manifest in isolated subtest so parent test stays green when unprivileged Windows returns EPERM
+    await t.test('file symlink manifest rejected', async (st) => {
+      const symManifest = path.join(pluginDir, 'addon-manifest.json');
+      try {
+        fs.symlinkSync(outsideManifest, symManifest, 'file');
+      } catch (symErr) {
+        if (symErr && symErr.code === 'EPERM') {
+          st.skip('Unprivileged environment returned EPERM for file symlink; junction escape was verified above.');
+          return;
+        }
         throw symErr;
       }
-    }
-    if (fileSymlinkCreated) {
       try {
         await assert.rejects(
           () => host.mountPluginDir(pluginDir),
@@ -323,7 +321,7 @@ test('test-host mountPluginDir blocks traversal, UNC, reserved names, junctions,
       } finally {
         fs.unlinkSync(symManifest);
       }
-    }
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -370,20 +368,29 @@ test('ag-addon narrows FS probe catches and rethrows unexpected errors', () => {
     const manifestPath = path.join(tmpDir, 'addon-manifest.json');
     fs.writeFileSync(manifestPath, JSON.stringify(createValidManifest('com.example.probe')), 'utf8');
 
+    const origLstatDesc = Object.getOwnPropertyDescriptor(fs, 'lstatSync');
     const origLstat = fs.lstatSync;
-    fs.lstatSync = (p, opts) => {
-      if (String(p).endsWith('addon-manifest.json') && opts && opts.bigint) {
-        const err = new Error('Simulated EIO');
-        err.code = 'EIO';
-        throw err;
-      }
-      return origLstat.call(fs, p, opts);
-    };
+    Object.defineProperty(fs, 'lstatSync', {
+      configurable: true,
+      writable: true,
+      value: (p, opts) => {
+        if (String(p).endsWith('addon-manifest.json') && opts && opts.bigint) {
+          const err = new Error('Simulated EIO');
+          err.code = 'EIO';
+          throw err;
+        }
+        return origLstat.call(fs, p, opts);
+      },
+    });
     let res;
     try {
       res = resolveContainedRelativePath(tmpDir, 'addon-manifest.json', { mustExist: true });
     } finally {
-      fs.lstatSync = origLstat;
+      if (origLstatDesc) {
+        Object.defineProperty(fs, 'lstatSync', origLstatDesc);
+      } else {
+        Reflect.deleteProperty(fs, 'lstatSync');
+      }
     }
     assert.equal(res.ok, false);
     assert.match(res.error, /Simulated EIO/);
@@ -411,12 +418,41 @@ test('build-remote fails fast on unknown CLI flags, drops dead helpers, and spli
   // U+2028 / U+2029 rejected in userscript header fields and split in userscriptPrefix check
   assert.throws(() => buildRemote.sanitizeUserscriptHeaderValue('ok\u2028//evil', 'namespace'), /header|control|line/i);
   assert.throws(() => buildRemote.sanitizeUserscriptHeaderValue('ok\u2029//evil', 'namespace'), /header|control|line/i);
-  const splitMatch = buildRemoteSrc.match(/userscriptPrefix\s*\.split\(([^)]+)\)/);
-  assert.ok(splitMatch, 'Expected userscriptPrefix.split(...) in build-remote.js');
-  const splitRe = new RegExp(splitMatch[1].trim().slice(1, -1));
   for (const sep of ['\u2028', '\u2029']) {
-    const lines = `// header${sep}eval('1');\n`.split(splitRe);
-    assert.equal(lines.every((l) => l.trim() === '' || l.trim().startsWith('//')), false);
+    assert.throws(
+      () => buildRemote.sanitizeUserscriptHeaderValue(`ok${sep}//evil`, 'version'),
+      /ERR_UNSAFE_USERSCRIPT_HEADER:version/
+    );
+    assert.throws(
+      () => buildRemote.normalizeUserscriptNamespace(`https://example.com/${sep}//evil`),
+      /ERR_UNSAFE_USERSCRIPT_HEADER:namespace/
+    );
+    assert.throws(
+      () => buildRemote.buildUserscriptMetaHeader({ version: `1.0.0${sep}// @grant unsafeWindow` }),
+      /ERR_UNSAFE_USERSCRIPT_HEADER:version/
+    );
+    assert.throws(
+      () =>
+        buildRemote.buildUserscriptMetaHeader({
+          version: '1.0.0',
+          profile: {
+            displayName: `Demo${sep}// @grant unsafeWindow`,
+            allowedOrigins: ['https://example.com'],
+          },
+        }),
+      /ERR_UNSAFE_USERSCRIPT_HEADER:profileDisplayName/
+    );
+    assert.throws(
+      () =>
+        buildRemote.buildUserscriptSource('/* body */', {
+          version: '1.0.0',
+          profile: {
+            displayName: 'Demo',
+            allowedOrigins: [`https://example.com${sep}//evil`],
+          },
+        }),
+      /ERR_UNSAFE_USERSCRIPT_HEADER:matchOrigin/
+    );
   }
 });
 

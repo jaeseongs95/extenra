@@ -6,7 +6,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 const acorn = require('acorn');
 
@@ -1133,7 +1132,7 @@ test('TC-RW-013: Remote Web kernel slimming removes host-settings-ui; bootRemote
   assert.ok(dotEl, 'Drawer pill dot must be rendered');
   assert.ok(String(dotEl.getAttribute('class') || '').includes('has-error'));
 
-  // Second world sharing the same document must detect crossWorld duplicate boot
+  // Second boot sharing the same document must detect same-world peerCoexist duplicate boot via WeakMap registry
   const k2 = createRendererKernel(doc, mainWorldWin);
   const crossBoot = await bootRemoteWebHost({
     doc,
@@ -1144,7 +1143,8 @@ test('TC-RW-013: Remote Web kernel slimming removes host-settings-ui; bootRemote
   });
   assert.equal(crossBoot.ok, true);
   assert.equal(crossBoot.alreadyBooted, true);
-  assert.equal(crossBoot.crossWorld, true);
+  assert.equal(crossBoot.crossWorld, false);
+  assert.equal(crossBoot.peerCoexist, true);
   assert.equal(crossBoot.controller, null);
 
   // Disposing first boot clears ACTIVE_HOST_ATTR and allows clean re-boot

@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 
 const acorn = require('acorn');
@@ -155,7 +154,7 @@ test('TC-V600-01: plugin-module-emitter blocks closure breakout and shadows GM_*
     assert.ok(remoteSrc.includes(param), `Expected remote wrapper to shadow ${param}`);
   }
 
-  // Execute inside a VM sandbox where GM_* & __addonHostRemoteRuntime exist in outer scope
+  // Execute via a temporary CommonJS wrapper where GM_* & __addonHostRemoteRuntime exist in outer scope
   const sandbox = {
     GM_xmlhttpRequest: () => 'LEAKED_XHR',
     GM_getValue: () => 'LEAKED_GET',
@@ -165,7 +164,33 @@ test('TC-V600-01: plugin-module-emitter blocks closure breakout and shadows GM_*
     unsafeWindow: { secret: true },
     __addonHostRemoteRuntime: { secret: true },
   };
-  const registerFn = vm.runInNewContext(`(${remoteSrc})`, sandbox);
+  const runTmpDir = makeTempDir('extenra-t-');
+  let registerFn;
+  try {
+    const regFile = path.join(runTmpDir, 'reg.cjs');
+    fs.writeFileSync(
+      regFile,
+      `'use strict';
+module.exports = function(GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_deleteValue, GM, unsafeWindow, __addonHostRemoteRuntime) {
+  return (${remoteSrc});
+};
+`,
+      'utf8'
+    );
+    const factory = require(regFile);
+    delete require.cache[regFile];
+    registerFn = factory(
+      sandbox.GM_xmlhttpRequest,
+      sandbox.GM_getValue,
+      sandbox.GM_setValue,
+      sandbox.GM_deleteValue,
+      sandbox.GM,
+      sandbox.unsafeWindow,
+      sandbox.__addonHostRemoteRuntime
+    );
+  } finally {
+    fs.rmSync(runTmpDir, { recursive: true, force: true });
+  }
   const mods = new Map();
   registerFn(
     (k, fn) => mods.set(k, fn),
@@ -232,7 +257,39 @@ test('TC-V600-01: plugin-module-emitter blocks closure breakout and shadows GM_*
     globalThis: {},
   };
   bundleSandbox.globalThis = bundleSandbox;
-  vm.runInNewContext(bundleSrc, bundleSandbox);
+  const bundleTmpDir = makeTempDir('extenra-t-');
+  try {
+    const bundleFile = path.join(bundleTmpDir, 'bundle.cjs');
+    fs.writeFileSync(
+      bundleFile,
+      `'use strict';
+module.exports = function(module, exports, globalThis, GM_xmlhttpRequest, TextEncoder, TextDecoder, URL, AbortController, crypto, console, setTimeout, clearTimeout, setInterval, clearInterval) {
+${bundleSrc}
+};
+`,
+      'utf8'
+    );
+    const runBundle = require(bundleFile);
+    delete require.cache[bundleFile];
+    runBundle(
+      bundleSandbox.module,
+      bundleSandbox.exports,
+      bundleSandbox.globalThis,
+      bundleSandbox.GM_xmlhttpRequest,
+      bundleSandbox.TextEncoder,
+      bundleSandbox.TextDecoder,
+      bundleSandbox.URL,
+      bundleSandbox.AbortController,
+      bundleSandbox.crypto,
+      bundleSandbox.console,
+      bundleSandbox.setTimeout,
+      bundleSandbox.clearTimeout,
+      bundleSandbox.setInterval,
+      bundleSandbox.clearInterval
+    );
+  } finally {
+    fs.rmSync(bundleTmpDir, { recursive: true, force: true });
+  }
   assert.equal(modBox.exports.PACKED_ADDONS.length, 1);
   const capturedMods = new Map();
   modBox.exports.PACKED_ADDONS[0].registerModules((k, fn) => capturedMods.set(k, fn), () => {});
@@ -469,7 +526,16 @@ test('TC-V600-03: kernel.runStagedModuleBundle is prototype-immune, seals regist
     },
     { surface: EMITTER_SURFACES.DESKTOP }
   );
-  const compiledReg = vm.runInThisContext(`(${registerSrc})`);
+  const regTmpDir = makeTempDir('extenra-t-');
+  let compiledReg;
+  try {
+    const regPath = path.join(regTmpDir, 'register.cjs');
+    fs.writeFileSync(regPath, `'use strict';\nmodule.exports = (${registerSrc});\n`, 'utf8');
+    compiledReg = require(regPath);
+    delete require.cache[regPath];
+  } finally {
+    fs.rmSync(regTmpDir, { recursive: true, force: true });
+  }
 
   // Warm up Node's lazy webcrypto loader before polluting Array.prototype[Symbol.iterator]
   globalThis.crypto.getRandomValues(new Uint8Array(1));

@@ -3,10 +3,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
-const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 const acorn = require('acorn');
 
@@ -34,6 +34,26 @@ const { buildHostLibrarySource } = require('../../scripts/build-remote');
 const { buildDeterministicTarGz } = require('../../scripts/pack-runtime-release');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+
+function runInMockEnv(code, env) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
+  const file = path.join(dir, 'host-lib.cjs');
+  const source =
+    "'use strict';\n" +
+    'module.exports = function __run(__env) {\n' +
+    '  const { window, globalThis, self, TextEncoder, TextDecoder } = __env;\n' +
+    '  void window; void globalThis; void self; void TextEncoder; void TextDecoder;\n' +
+    code +
+    '\n};\n';
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const fn = require(file);
+    return fn(env);
+  } finally {
+    delete require.cache[file];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 // ============================================================================
 // AST JSDoc Contract Auditor Helpers (shared by TC-V400-03)
@@ -946,13 +966,17 @@ test('TC-V400-04: World 998 net-policy, ui-schema-validator, native overlays, an
       unsafeWindow: { secret: 1 },
     };
     const fakeWin = Object.create(gmProto);
-    const ctx = vm.createContext({ window: fakeWin, TextEncoder, TextDecoder });
-    if (mode === 'missing') {
-      vm.runInContext('delete Object.hasOwn;', ctx);
-    } else {
-      vm.runInContext('Object.hasOwn = () => false;', ctx);
+    const origHasOwnDesc = Object.getOwnPropertyDescriptor(Object, 'hasOwn');
+    try {
+      if (mode === 'missing') {
+        delete Object.hasOwn;
+      } else {
+        Object.hasOwn = () => false;
+      }
+      runInMockEnv(hostLibSrc, { window: fakeWin, globalThis: fakeWin, self: fakeWin, TextEncoder, TextDecoder });
+    } finally {
+      if (origHasOwnDesc) Object.defineProperty(Object, 'hasOwn', origHasOwnDesc);
     }
-    vm.runInContext(hostLibSrc, ctx);
     assert.equal(gmProto.GM_xmlhttpRequest, undefined, `GM_xmlhttpRequest on prototype must be masked when Object.hasOwn is ${mode}`);
     assert.equal(gmProto.unsafeWindow, undefined, `unsafeWindow on prototype must be masked when Object.hasOwn is ${mode}`);
   }

@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
+const { Worker } = require('node:worker_threads');
+const acorn = require('../../packages/sdk/dist/acorn.cjs');
 
 const { planAddonExecution } = require('../../src/core/lifecycle-coordinator');
 const {
@@ -19,6 +20,165 @@ const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
 
 const KERNEL_BUNDLE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
 const PRELOAD_BRIDGE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'preload', 'preload-bridge.cjs');
+
+function runInMockEnv(code, env) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
+  const file = path.join(dir, 'chunk.cjs');
+  const trimmed = String(code || '').trim();
+  let body = code;
+  if (
+    (trimmed.startsWith('(() =>') || trimmed.startsWith('(async () =>') || trimmed.startsWith('(function')) &&
+    (trimmed.endsWith('})()') || trimmed.endsWith('})();'))
+  ) {
+    body = `return (\n${trimmed.replace(/;+$/, '')}\n);`;
+  } else if (trimmed.length < 65536) {
+    try {
+      const ast = acorn.parse(code, { ecmaVersion: 'latest' });
+      if (ast.body.length === 1 && ast.body[0].type === 'ExpressionStatement') {
+        const expr = ast.body[0].expression;
+        body = `return (\n${code.slice(expr.start, expr.end)}\n);`;
+      }
+    } catch (_err) {
+      // Leave body as-is so Node reports the exact syntax error if malformed.
+    }
+  }
+  const source =
+    "'use strict';\n" +
+    'module.exports = function __run(__env) {\n' +
+    '  const module = undefined;\n' +
+    '  const exports = undefined;\n' +
+    '  const { window, globalThis, document, crypto, TextEncoder, TextDecoder, setTimeout, clearTimeout } = __env;\n' +
+    '  void module; void exports; void window; void globalThis; void document; void crypto; void TextEncoder; void TextDecoder; void setTimeout; void clearTimeout;\n' +
+    body +
+    '\n};\n';
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const fn = require(file);
+    return fn(env);
+  } finally {
+    delete require.cache[file];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function createIsolatedWorldWorker({ anchors = {} } = {}) {
+  const workerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-w998-'));
+  const workerFile = path.join(workerDir, 'world998-worker.cjs');
+  const workerSrc = [
+    "'use strict';",
+    "const fs = require('node:fs');",
+    "const os = require('node:os');",
+    "const path = require('node:path');",
+    "const { parentPort, workerData } = require('node:worker_threads');",
+    "const { types } = require('node:util');",
+    'const acorn = require(workerData.acornPath);',
+    'const _OrigPromiseThen = Function.prototype.call.bind(Promise.prototype.then);',
+    'const _JSONStringify = JSON.stringify;',
+    'const _JSONParse = JSON.parse;',
+    'const _ObjectCreate = Object.create;',
+    'const _ArrayFrom = Array.from;',
+    'const _ArrayPrototypeMap = Function.prototype.call.bind(Array.prototype.map);',
+    'const _ArrayPrototypeSlice = Function.prototype.call.bind(Array.prototype.slice);',
+    'const _String = String;',
+    'const unhandled = [];',
+    "process.on('unhandledRejection', (reason) => {",
+    '  unhandled.push(reason && reason.message ? _String(reason.message) : _String(reason));',
+    '});',
+    runInMockEnv.toString(),
+    createFakeDomEnv.toString(),
+    'const env = createFakeDomEnv({ anchors: workerData.anchors });',
+    'const poisonListeners = new Set();',
+    'env.win.__POISON_TARGET__ = {',
+    '  addEventListener(_ev, fn) { poisonListeners.add(fn); },',
+    '  removeEventListener(_ev, fn) { poisonListeners.delete(fn); },',
+    '  emit() { for (const fn of _ArrayFrom(poisonListeners)) fn(); },',
+    '};',
+    'function toPlain(value) {',
+    '  if (value === undefined) return undefined;',
+    '  try {',
+    '    const json = _JSONStringify(value);',
+    '    return json === undefined ? undefined : _JSONParse(json);',
+    '  } catch (_err) {',
+    '    return undefined;',
+    '  }',
+    '}',
+    'function replyOk(id, value) {',
+    '  parentPort.postMessage({ id, ok: true, value: toPlain(value) });',
+    '}',
+    'function replyErr(id, err) {',
+    '  parentPort.postMessage({ id, ok: false, error: err && err.message ? _String(err.message) : _String(err) });',
+    '}',
+    "parentPort.on('message', (msg) => {",
+    '  try {',
+    "    if (msg.op === 'exec') {",
+    '      const res = runInMockEnv(msg.code, env.ctx);',
+    '      if (types.isPromise(res)) {',
+    '        _OrigPromiseThen(res, (v) => replyOk(msg.id, v), (e) => replyErr(msg.id, e));',
+    '      } else {',
+    '        replyOk(msg.id, res);',
+    '      }',
+    '      return;',
+    "    } else if (msg.op === 'emitPoison') {",
+    '      env.win.__POISON_TARGET__.emit();',
+    '      replyOk(msg.id, true);',
+    '      return;',
+    "    } else if (msg.op === 'snapshot') {",
+    '      const owners = _ArrayPrototypeMap(env.body.children, (c) => c.getAttribute(\'data-addon-host-owner\'));',
+    '      const out = _ObjectCreate(null);',
+    '      out.cssBlocked = env.win.__TC024_CSS_BLOCKED__;',
+    '      out.afterHangRan = Boolean(env.win.__AFTER_HANG_RAN__);',
+    '      out.kernelErrors = env.win.__addonHostKernel ? env.win.__addonHostKernel.getErrors() : [];',
+    '      out.bodyOwners = owners;',
+    '      out.unhandledRejections = _ArrayPrototypeSlice(unhandled);',
+    '      replyOk(msg.id, out);',
+    '      return;',
+    '    }',
+    "    replyErr(msg.id, new Error('UNKNOWN_WORKER_OP'));",
+    '  } catch (err) {',
+    '    replyErr(msg.id, err);',
+    '  }',
+    '});',
+  ].join('\n');
+  fs.writeFileSync(workerFile, workerSrc, 'utf8');
+  const worker = new Worker(workerFile, {
+    workerData: {
+      acornPath: path.resolve(__dirname, '..', '..', 'packages', 'sdk', 'dist', 'acorn.cjs'),
+      anchors,
+    },
+  });
+  let nextId = 1;
+  const pending = new Map();
+  worker.on('message', (msg) => {
+    const entry = pending.get(msg.id);
+    if (!entry) return;
+    pending.delete(msg.id);
+    if (msg.ok) entry.resolve(msg.value);
+    else entry.reject(new Error(msg.error));
+  });
+  worker.on('error', (err) => {
+    for (const entry of pending.values()) entry.reject(err);
+    pending.clear();
+  });
+  const call = (op, extra = {}) =>
+    new Promise((resolve, reject) => {
+      const id = nextId;
+      nextId += 1;
+      pending.set(id, { resolve, reject });
+      worker.postMessage({ id, op, ...extra });
+    });
+  return {
+    exec: (code) => call('exec', { code }),
+    emitPoison: () => call('emitPoison'),
+    snapshot: () => call('snapshot'),
+    async terminate() {
+      try {
+        await worker.terminate();
+      } finally {
+        fs.rmSync(workerDir, { recursive: true, force: true });
+      }
+    },
+  };
+}
 
 async function waitUntil(pred, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs;
@@ -174,7 +334,7 @@ function createFakeDomEnv({ url = 'http://127.0.0.1:4173/home', anchors = {} } =
     },
   };
   win.window = win;
-  const ctx = vm.createContext({
+  const ctx = {
     window: win,
     globalThis: win,
     document: doc,
@@ -183,7 +343,7 @@ function createFakeDomEnv({ url = 'http://127.0.0.1:4173/home', anchors = {} } =
     TextDecoder,
     setTimeout,
     clearTimeout,
-  });
+  };
   return { doc, body, head, win, ctx, anchorNodes, makeNode };
 }
 
@@ -267,7 +427,7 @@ function createMockWebContents({ id = 1, url = 'http://127.0.0.1:4173/home', ses
       assert.equal(worldId, 998, 'v2.0.0 must execute in isolated World 998 (never 0 or 999)');
       const code = sources[0].code;
       if (onExec) return onExec(code, ctx);
-      return vm.runInContext(code, ctx);
+      return runInMockEnv(code, ctx);
     },
   };
   return wc;
@@ -683,7 +843,7 @@ test('TC-015 (TOCTOU Navigation Guard): mid-loop redirect to disallowed origin a
       session: deps.defaultSession,
       ctx: env.ctx,
       onExec(code, ctx) {
-        const res = vm.runInContext(code, ctx);
+        const res = runInMockEnv(code, ctx);
         if (code.includes('window.__P1_RAN__')) {
           wc.setURL('https://evil.example.com/phish');
           wc.emit('did-start-navigation', {}, 'https://evil.example.com/phish', false, true);
@@ -1358,91 +1518,98 @@ test('TC-024 (CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Ti
     fs.writeFileSync(configPath, JSON.stringify({ plugins: {} }), 'utf8');
 
     const deps = createFakeElectronDeps();
-    const env = createFakeDomEnv({
+    const w998 = createIsolatedWorldWorker({
       anchors: { '[data-testid="status-bar"]': 'div' },
     });
-    const poisonListeners = new Set();
-    env.win.__POISON_TARGET__ = {
-      addEventListener(_ev, fn) { poisonListeners.add(fn); },
-      removeEventListener(_ev, fn) { poisonListeners.delete(fn); },
-      emit() { for (const fn of Array.from(poisonListeners)) fn(); },
-    };
-    const controller = createHostRuntimeController(
-      {
-        addonsDir,
-        pluginsRootDir: pluginsRoot,
-        configJsonPath: configPath,
-        trustPolicyPath: trustPath,
-        profile: ANTIGRAVITY_HOST_PROFILE,
-        preloadBridgePath: PRELOAD_BRIDGE_PATH,
-        kernelBundlePath: KERNEL_BUNDLE_PATH,
-        mainHookTimeoutMs: 200,
-        rendererExecTimeoutMs: 120,
-      },
-      deps
-    );
-    controller.start();
-    await controller.reconcileMainHooks();
+    let controller = null;
+    try {
+      controller = createHostRuntimeController(
+        {
+          addonsDir,
+          pluginsRootDir: pluginsRoot,
+          configJsonPath: configPath,
+          trustPolicyPath: trustPath,
+          profile: ANTIGRAVITY_HOST_PROFILE,
+          preloadBridgePath: PRELOAD_BRIDGE_PATH,
+          kernelBundlePath: KERNEL_BUNDLE_PATH,
+          mainHookTimeoutMs: 200,
+          rendererExecTimeoutMs: 120,
+        },
+        deps
+      );
+      controller.start();
+      await controller.reconcileMainHooks();
 
-    const wc = createMockWebContents({ id: 24, session: deps.defaultSession, ctx: env.ctx });
-    controller.attachWebContents(wc);
-    wc.emit('dom-ready');
-    for (let w = 0; w < 100 && env.win.__AFTER_HANG_RAN__ !== true; w += 1) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
-
-    // Trigger async managed listener under poisoned Promise.prototype
-    env.win.__POISON_TARGET__.emit();
-    for (let w = 0; w < 50; w += 1) {
-      const errs = vm.runInContext('globalThis.__addonHostKernel.getErrors()', env.ctx);
-      if (errs.some((e) => e.pluginId === 'after-hang-peer' && String(e.detail).includes('POISONED_LISTENER_ERR'))) {
-        break;
+      const wc = createMockWebContents({
+        id: 24,
+        session: deps.defaultSession,
+        onExec: (code) => w998.exec(code),
+      });
+      await w998.snapshot();
+      controller.attachWebContents(wc);
+      wc.emit('dom-ready');
+      let snap = await w998.snapshot();
+      for (let w = 0; w < 100 && snap.afterHangRan !== true; w += 1) {
+        await new Promise((r) => setTimeout(r, 25));
+        snap = await w998.snapshot();
       }
-      await new Promise((r) => setTimeout(r, 20));
+
+      // Trigger async managed listener under poisoned Promise.prototype
+      await w998.emitPoison();
+      for (let w = 0; w < 50; w += 1) {
+        snap = await w998.snapshot();
+        if (snap.kernelErrors.some((e) => e.pluginId === 'after-hang-peer' && String(e.detail).includes('POISONED_LISTENER_ERR'))) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
+      const b = snap.cssBlocked;
+      assert.equal(b.ownerSibling, 'ERR_FORBIDDEN_CSS_SELECTOR');
+      assert.equal(b.bodySibling, 'ERR_FORBIDDEN_CSS_SELECTOR');
+      assert.equal(b.hexImport, 'ERR_UNSAFE_CSS_CONSTRUCT');
+      assert.equal(b.hexJsUrl, 'ERR_UNSAFE_CSS_CONSTRUCT');
+      assert.equal(b.atScope, 'ERR_FORBIDDEN_CSS_AT_RULE');
+      assert.equal(b.atProperty, 'ERR_FORBIDDEN_CSS_AT_RULE');
+      assert.equal(b.atStarting, 'ERR_FORBIDDEN_CSS_AT_RULE');
+      assert.equal(b.atFontFace, 'ERR_FORBIDDEN_CSS_AT_RULE');
+      assert.equal(b.badStringBody, 'ERR_FORBIDDEN_CSS_SYNTAX');
+      assert.equal(b.unclosedString, 'ERR_FORBIDDEN_CSS_SYNTAX');
+      assert.equal(b.unbalancedBrace, 'ERR_FORBIDDEN_CSS_SYNTAX');
+      assert.equal(b.strayBrace, 'ERR_FORBIDDEN_CSS_SYNTAX');
+      assert.equal(b.nestingAmpSibling, 'ERR_FORBIDDEN_CSS_NESTING');
+      assert.equal(b.nestingBodyHas, 'ERR_FORBIDDEN_CSS_NESTING');
+
+      // Async victim rejecting after global Promise.prototype pollution MUST fail, clean partial DOM, and never leak unhandled rejection
+      assert.equal(controller.getAddonLifecycleStates()['async-victim-after-poison'], 'FAILED');
+      assert.equal(
+        snap.bodyOwners.includes('async-victim-after-poison'),
+        false,
+        'Victim partial DOM must be cleaned up even when Promise.prototype.then/catch/constructor are poisoned'
+      );
+      const kernelErrors = snap.kernelErrors;
+      assert.ok(
+        kernelErrors.some((e) => e.pluginId === 'async-victim-after-poison' && String(e.detail).includes('VICTIM_ASYNC_REJECT_AFTER_POISON')),
+        'Victim rejection error must be recorded'
+      );
+      assert.ok(
+        kernelErrors.some((e) => e.pluginId === 'after-hang-peer' && String(e.detail).includes('POISONED_RUNSAFE_ERR')),
+        'runSafe must catch async rejection under poisoned Promise.prototype'
+      );
+      assert.ok(
+        kernelErrors.some((e) => e.pluginId === 'after-hang-peer' && String(e.detail).includes('POISONED_LISTENER_ERR')),
+        'addManagedListener must catch async rejection under poisoned Promise.prototype'
+      );
+
+      assert.equal(controller.getAddonLifecycleStates()['hanging-addon'], 'FAILED');
+      assert.equal(snap.bodyOwners.includes('hanging-addon'), false);
+      assert.equal(controller.getAddonLifecycleStates()['after-hang-peer'], 'ACTIVE');
+      assert.equal(snap.afterHangRan, true, 'Healthy peer after hanging addon must still execute');
+      assert.equal(unhandledRejections.length, 0, 'Zero unhandled rejections in host process');
+      assert.equal(snap.unhandledRejections.length, 0, 'Zero unhandled rejections under poisoned Promise.prototype');
+    } finally {
+      await w998.terminate();
     }
-
-    const b = env.win.__TC024_CSS_BLOCKED__;
-    assert.equal(b.ownerSibling, 'ERR_FORBIDDEN_CSS_SELECTOR');
-    assert.equal(b.bodySibling, 'ERR_FORBIDDEN_CSS_SELECTOR');
-    assert.equal(b.hexImport, 'ERR_UNSAFE_CSS_CONSTRUCT');
-    assert.equal(b.hexJsUrl, 'ERR_UNSAFE_CSS_CONSTRUCT');
-    assert.equal(b.atScope, 'ERR_FORBIDDEN_CSS_AT_RULE');
-    assert.equal(b.atProperty, 'ERR_FORBIDDEN_CSS_AT_RULE');
-    assert.equal(b.atStarting, 'ERR_FORBIDDEN_CSS_AT_RULE');
-    assert.equal(b.atFontFace, 'ERR_FORBIDDEN_CSS_AT_RULE');
-    assert.equal(b.badStringBody, 'ERR_FORBIDDEN_CSS_SYNTAX');
-    assert.equal(b.unclosedString, 'ERR_FORBIDDEN_CSS_SYNTAX');
-    assert.equal(b.unbalancedBrace, 'ERR_FORBIDDEN_CSS_SYNTAX');
-    assert.equal(b.strayBrace, 'ERR_FORBIDDEN_CSS_SYNTAX');
-    assert.equal(b.nestingAmpSibling, 'ERR_FORBIDDEN_CSS_NESTING');
-    assert.equal(b.nestingBodyHas, 'ERR_FORBIDDEN_CSS_NESTING');
-
-    // Async victim rejecting after global Promise.prototype pollution MUST fail, clean partial DOM, and never leak unhandled rejection
-    assert.equal(controller.getAddonLifecycleStates()['async-victim-after-poison'], 'FAILED');
-    assert.equal(
-      env.body.children.some((c) => c.getAttribute('data-addon-host-owner') === 'async-victim-after-poison'),
-      false,
-      'Victim partial DOM must be cleaned up even when Promise.prototype.then/catch/constructor are poisoned'
-    );
-    const kernelErrors = vm.runInContext('globalThis.__addonHostKernel.getErrors()', env.ctx);
-    assert.ok(
-      kernelErrors.some((e) => e.pluginId === 'async-victim-after-poison' && String(e.detail).includes('VICTIM_ASYNC_REJECT_AFTER_POISON')),
-      'Victim rejection error must be recorded'
-    );
-    assert.ok(
-      kernelErrors.some((e) => e.pluginId === 'after-hang-peer' && String(e.detail).includes('POISONED_RUNSAFE_ERR')),
-      'runSafe must catch async rejection under poisoned Promise.prototype'
-    );
-    assert.ok(
-      kernelErrors.some((e) => e.pluginId === 'after-hang-peer' && String(e.detail).includes('POISONED_LISTENER_ERR')),
-      'addManagedListener must catch async rejection under poisoned Promise.prototype'
-    );
-
-    assert.equal(controller.getAddonLifecycleStates()['hanging-addon'], 'FAILED');
-    assert.equal(env.body.children.some((c) => c.getAttribute('data-addon-host-owner') === 'hanging-addon'), false);
-    assert.equal(controller.getAddonLifecycleStates()['after-hang-peer'], 'ACTIVE');
-    assert.equal(env.win.__AFTER_HANG_RAN__, true, 'Healthy peer after hanging addon must still execute');
-    assert.equal(unhandledRejections.length, 0, 'Zero unhandled rejections under poisoned Promise.prototype');
 
     // Disposed mainHook broker guard & serialized re-activation
     const oldBroker = globalThis.__TC024_HOOK__.broker;

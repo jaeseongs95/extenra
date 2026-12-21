@@ -27,8 +27,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
+const acorn = require('../../packages/sdk/dist/acorn.cjs');
 
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
@@ -55,6 +55,38 @@ const KERNEL_BUNDLE_SRC = fs.readFileSync(
   path.join(REPO_ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs'),
   'utf8'
 );
+
+function runInMockEnv(code, env) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
+  const file = path.join(dir, 'chunk.cjs');
+  let body = code;
+  try {
+    const ast = acorn.parse(code, { ecmaVersion: 'latest' });
+    if (ast.body.length === 1 && ast.body[0].type === 'ExpressionStatement') {
+      const expr = ast.body[0].expression;
+      body = `return (\n${code.slice(expr.start, expr.end)}\n);`;
+    }
+  } catch (_err) {
+    // Leave body as-is so Node reports the exact syntax error if malformed.
+  }
+  const source =
+    "'use strict';\n" +
+    'module.exports = function __run(__env) {\n' +
+    '  const module = undefined;\n' +
+    '  const exports = undefined;\n' +
+    '  const { document, window, globalThis, crypto, TextEncoder, TextDecoder, console, setTimeout, clearTimeout, Map, Set, Promise } = __env;\n' +
+    '  void module; void exports; void document; void window; void globalThis; void crypto; void TextEncoder; void TextDecoder; void console; void setTimeout; void clearTimeout; void Map; void Set; void Promise;\n' +
+    body +
+    '\n};\n';
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const fn = require(file);
+    return fn(env);
+  } finally {
+    delete require.cache[file];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 function createMockElement(tagName = 'div') {
   const attrs = new Map();
@@ -231,7 +263,7 @@ test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restr
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-s1-'));
   try {
     const bundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
-    // Plugin 1: syntax breakout attempt must be rejected pre-execution by vm.compileFunction syntax gate
+    // Plugin 1: syntax breakout attempt must be rejected pre-execution by the syntax gate
     const breakoutDir = path.join(dir, 'evil-breakout');
     const breakoutSrc = path.join(breakoutDir, 'src');
     fs.mkdirSync(breakoutSrc, { recursive: true });
@@ -288,7 +320,7 @@ test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restr
       Promise,
     };
     sandbox.globalThis = sandbox;
-    const ctx = vm.createContext(sandbox);
+    const ctx = sandbox;
 
     const fakeSession = { id: 'default' };
     const originResolver = createHostOriginResolver({
@@ -304,7 +336,7 @@ test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restr
     wc.executeJavaScriptInIsolatedWorld = async (_worldId, scripts) => {
       const code = scripts[0].code;
       executedCodes.push(code);
-      return await vm.runInContext(code, ctx);
+      return await runInMockEnv(code, ctx);
     };
 
     const diags = [];
@@ -530,11 +562,14 @@ test('TC-V2-008b: closes all 4 owner-CSS isolation bypasses', () => {
     '[data-addon-host-owner="evil"] body-panel { color: green; }'
   );
 
-  // Valid @media, @keyframes, nested calc(), :is(), quoted ";"/brace in content, and unquoted data: URL remain allowed
+  // Valid @media, @keyframes, nested calc(), :is(), and quoted ";"/brace in content remain allowed; data URLs are blocked
   assert.equal(
-    validateSafeCssText('@media (max-width: 600px) { .btn { content: "{;"; width: calc((100% - 20px) / 2); background: url(data:image/png;base64,AAAA); } }', { scope: 'owner' }).ok,
+    validateSafeCssText('@media (max-width: 600px) { .btn { content: "{;"; width: calc((100% - 20px) / 2); } }', { scope: 'owner' }).ok,
     true
   );
+  const dataUrlRes = validateSafeCssText('.btn { background: url(data:image/png;base64,AAAA); }', { scope: 'owner' });
+  assert.equal(dataUrlRes.ok, false);
+  assert.equal(dataUrlRes.reason, 'ERR_UNSAFE_CSS_CONSTRUCT');
   assert.equal(
     validateSafeCssText('@keyframes fade { from { opacity: 0; } to { opacity: 1; } }', { scope: 'owner' }).ok,
     true
@@ -683,7 +718,7 @@ test('TC-V2-008d: aborted did-start-navigation preserves live bridge/PortalArbit
     const { doc, win } = createMockDocAndWin();
     const sandbox = { document: doc, window: win, console, TextEncoder, TextDecoder, setTimeout, clearTimeout, Map, Set, Promise };
     sandbox.globalThis = sandbox;
-    const vmCtx = vm.createContext(sandbox);
+    const vmCtx = sandbox;
 
     const wc = new EventEmitter();
     wc.id = 88;
@@ -691,7 +726,7 @@ test('TC-V2-008d: aborted did-start-navigation preserves live bridge/PortalArbit
     wc.mainFrame = { url: 'http://127.0.0.1:41234/page', origin: 'http://127.0.0.1:41234' };
     wc.isDestroyed = () => false;
     wc.getURL = () => wc.mainFrame.url;
-    wc.executeJavaScriptInIsolatedWorld = async (_wid, scripts) => vm.runInContext(scripts[0].code, vmCtx);
+    wc.executeJavaScriptInIsolatedWorld = async (_wid, scripts) => runInMockEnv(scripts[0].code, vmCtx);
 
     const diags = [];
     const inj = createRendererInjector({
@@ -794,8 +829,8 @@ test('TC-V2-008e: mountSlot isConnected, <a>/<form> ignore-guard & multi-ShadowR
 test('TC-V2-008f: CI flags, fail-closed dist/runtime, corrupt restage, doctor/status health, zero resources/ write, and docs sync', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-o15-'));
   try {
-    // test/e2e/e2e-isolated-runtime.cjs exports and uses Linux CI Electron flags
-    const { CI_ELECTRON_FLAGS } = require('../e2e/e2e-isolated-runtime.cjs');
+    // test/e2e/electron-flags.cjs exports Linux CI Electron flags without requiring electron
+    const { CI_ELECTRON_FLAGS } = require('../e2e/electron-flags.cjs');
     assert.ok(Array.isArray(CI_ELECTRON_FLAGS), 'CI_ELECTRON_FLAGS must be exported as an array');
     assert.ok(CI_ELECTRON_FLAGS.includes('--no-sandbox'), 'CI_ELECTRON_FLAGS must include --no-sandbox');
     assert.ok(CI_ELECTRON_FLAGS.includes('--disable-gpu'), 'CI_ELECTRON_FLAGS must include --disable-gpu');

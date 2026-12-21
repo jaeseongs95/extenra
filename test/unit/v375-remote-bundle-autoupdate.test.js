@@ -206,18 +206,17 @@ test('TC-V375-AUTOUPD-02: bridge serves GET/HEAD /bundle/<bundleToken> with toke
       assert.match(scriptRes.body, /@version\s+3\.7\.4\.1796126000/);
       assert.ok(scriptRes.body.includes('REMOTE_BODY_V1'));
 
-      // 2. HEAD & GET & OPTIONS work for browser extension origins with exact ACAO reflection (no wildcard)
+      // 2. Arbitrary unconfigured extension origins are rejected with 403 (explicit allowlist only)
       const mozOrigin = 'moz-extension://11112222-3333-4444-5555-666677778888';
       const headRes = await httpRequestRaw(secrets.bundleMetaUrl, {
         method: 'HEAD',
         headers: { Origin: mozOrigin },
       });
-      assert.equal(headRes.status, 200);
+      assert.equal(headRes.status, 403);
       assert.equal(headRes.body, '');
-      assert.equal(headRes.headers['access-control-allow-origin'], mozOrigin);
-      assert.equal(headRes.headers.vary, 'Origin, Access-Control-Request-Private-Network');
+      assert.equal(headRes.headers['access-control-allow-origin'], undefined);
 
-      // Edge Android Violentmonkey extension:// preflight OPTIONS + GET with cache-busting headers
+      // Edge Android Violentmonkey extension:// unconfigured origin also fails closed with 403
       const edgeExtOrigin = 'extension://eeagobfjdenkkddmbclomhibb';
       const optRes = await httpRequestRaw(secrets.bundleMetaUrl, {
         method: 'OPTIONS',
@@ -228,17 +227,38 @@ test('TC-V375-AUTOUPD-02: bridge serves GET/HEAD /bundle/<bundleToken> with toke
           'Access-Control-Request-Private-Network': 'true',
         },
       });
-      assert.equal(optRes.status, 204);
-      assert.equal(optRes.headers['access-control-allow-origin'], edgeExtOrigin);
-      assert.equal(optRes.headers['access-control-allow-methods'], 'GET, HEAD, OPTIONS');
-      assert.match(optRes.headers['access-control-allow-headers'], /Cache-Control/i);
-      assert.equal(optRes.headers['access-control-allow-private-network'], 'true');
+      assert.equal(optRes.status, 403);
+      assert.equal(optRes.headers['access-control-allow-origin'], undefined);
 
       const edgeGetRes = await httpRequestRaw(secrets.bundleMetaUrl, {
         headers: { Origin: edgeExtOrigin, Accept: 'text/x-userscript-meta, */*', 'Cache-Control': 'no-cache' },
       });
-      assert.equal(edgeGetRes.status, 200);
-      assert.equal(edgeGetRes.headers['access-control-allow-origin'], edgeExtOrigin);
+      assert.equal(edgeGetRes.status, 403);
+      assert.equal(edgeGetRes.headers['access-control-allow-origin'], undefined);
+
+      const allowedWebHeadRes = await httpRequestRaw(secrets.bundleMetaUrl, {
+        method: 'HEAD',
+        headers: { Origin: 'https://allowed.example.test' },
+      });
+      assert.equal(allowedWebHeadRes.status, 200);
+      assert.equal(allowedWebHeadRes.body, '');
+      assert.equal(allowedWebHeadRes.headers['access-control-allow-origin'], 'https://allowed.example.test');
+      assert.equal(allowedWebHeadRes.headers.vary, 'Origin, Access-Control-Request-Private-Network');
+
+      const allowedWebOptRes = await httpRequestRaw(secrets.bundleMetaUrl, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://allowed.example.test',
+          'Access-Control-Request-Method': 'GET',
+          'Access-Control-Request-Headers': 'accept, cache-control, pragma',
+          'Access-Control-Request-Private-Network': 'true',
+        },
+      });
+      assert.equal(allowedWebOptRes.status, 204);
+      assert.equal(allowedWebOptRes.headers['access-control-allow-origin'], 'https://allowed.example.test');
+      assert.equal(allowedWebOptRes.headers['access-control-allow-methods'], 'GET, HEAD, OPTIONS');
+      assert.match(allowedWebOptRes.headers['access-control-allow-headers'], /Cache-Control/i);
+      assert.equal(allowedWebOptRes.headers['access-control-allow-private-network'], 'true');
 
       const allowedWebGetRes = await httpRequestRaw(secrets.bundleMetaUrl, {
         headers: { Origin: 'https://allowed.example.test' },
@@ -249,7 +269,7 @@ test('TC-V375-AUTOUPD-02: bridge serves GET/HEAD /bundle/<bundleToken> with toke
       // OPTIONS with wrong bundleToken fails closed with 404
       const badOptTokRes = await httpRequestRaw(
         `http://127.0.0.1:${started.port}/bundle/${'f'.repeat(64)}/${bundle.metaFile}`,
-        { method: 'OPTIONS', headers: { Origin: edgeExtOrigin } }
+        { method: 'OPTIONS', headers: { Origin: 'https://allowed.example.test' } }
       );
       assert.equal(badOptTokRes.status, 404);
 

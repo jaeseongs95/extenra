@@ -414,6 +414,8 @@ test('TC-V383-NATIVE-PRIMORDIALS: browser-io resists Navigator/Blob/Element/Node
     assert.equal(nativeAppendCalls, 1);
     assert.equal(nativeClickCalls, 1);
     assert.equal(nativeRemoveCalls, 1);
+    assert.deepEqual(revokedUrls, []);
+    await new Promise((r) => setTimeout(r, 1050));
     assert.deepEqual(revokedUrls, ['blob:native-1']);
     assert.equal(tamperedCalls, 0);
   } finally {

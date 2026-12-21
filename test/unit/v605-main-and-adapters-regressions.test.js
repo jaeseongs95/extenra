@@ -369,10 +369,46 @@ test('verifyOrigBackupStrict handles null and array JSON meta cleanly before pro
 });
 
 test('resolveAntigravityPaths uses LOCALAPPDATA capability without process.platform sniffing', () => {
+  const acorn = require('../../packages/sdk/dist/acorn.cjs');
+  const profileSrc = fs.readFileSync(path.resolve(__dirname, '..', '..', 'src', 'profiles', 'antigravity.js'), 'utf8');
+  const ast = acorn.parse(profileSrc, { ecmaVersion: 'latest', sourceType: 'script' });
+  const fnNode = ast.body.find((n) => n.type === 'FunctionDeclaration' && n.id && n.id.name === 'resolveAntigravityPaths');
+  assert.ok(fnNode, 'resolveAntigravityPaths declaration must exist');
+  let platformHits = 0;
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (
+      node.type === 'MemberExpression' &&
+      node.object && node.object.type === 'Identifier' && node.object.name === 'process' &&
+      ((!node.computed && node.property && node.property.type === 'Identifier' && node.property.name === 'platform') ||
+        (node.computed && node.property && node.property.type === 'Literal' && node.property.value === 'platform'))
+    ) {
+      platformHits += 1;
+    }
+    for (const key of Object.keys(node)) {
+      const child = node[key];
+      if (Array.isArray(child)) {
+        for (const item of child) walk(item);
+      } else if (child && typeof child === 'object' && child.type) {
+        walk(child);
+      }
+    }
+  };
+  walk(fnNode.body);
+  assert.equal(platformHits, 0, 'resolveAntigravityPaths must not reference process.platform');
+
   const winPaths = resolveAntigravityPaths({
     USERPROFILE: 'C:\\Users\\demo',
     LOCALAPPDATA: 'C:\\Users\\demo\\AppData\\Local',
   });
   assert.equal(winPaths.ASAR_PATH, path.join('C:\\Users\\demo\\AppData\\Local', 'Programs', 'antigravity', 'resources', 'app.asar'));
   assert.equal(winPaths.APP_EXECUTABLE_PATH, path.join('C:\\Users\\demo\\AppData\\Local', 'Programs', 'antigravity', 'Antigravity.exe'));
+
+  const posixPaths = resolveAntigravityPaths({
+    HOME: '/home/demo',
+  });
+  assert.equal(typeof posixPaths.ASAR_PATH, 'string');
+  assert.ok(posixPaths.ASAR_PATH.length > 0);
+  assert.equal(typeof posixPaths.APP_EXECUTABLE_PATH, 'string');
+  assert.ok(posixPaths.APP_EXECUTABLE_PATH.length > 0);
 });

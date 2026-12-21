@@ -420,16 +420,24 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const loopOrigin = await fake.dispatch({
       method: 'GET',
       url: '/v1/ping',
-      headers: { origin: 'http://localhost:5173', authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', origin: 'http://localhost:5173', authorization: `Bearer ${token}` },
     });
     assert.equal(loopOrigin.statusCode, 200);
     assert.equal(loopOrigin.headers['Access-Control-Allow-Origin'], 'http://localhost:5173');
+
+    // Missing Host header rejected fail-closed with 403
+    const noHost = await fake.dispatch({
+      method: 'GET',
+      url: '/v1/ping',
+      headers: { origin: 'http://localhost:5173', authorization: `Bearer ${token}` },
+    });
+    assert.equal(noHost.statusCode, 403);
 
     // Wrong token length -> 401
     const shortAuth = await fake.dispatch({
       method: 'GET',
       url: '/v1/ping',
-      headers: { authorization: 'Bearer short' },
+      headers: { host: '127.0.0.1:19384', authorization: 'Bearer short' },
     });
     assert.equal(shortAuth.statusCode, 401);
 
@@ -438,7 +446,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const defaultMethodPing = await fake.dispatch({
       method: undefined,
       url: '/v1/ping',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
     });
     assert.equal(defaultMethodPing.statusCode, 200);
     assert.deepEqual(JSON.parse(defaultMethodPing.body).activePlugins, []);
@@ -447,7 +455,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const badUrlRes = await fake.dispatch({
       method: 'GET',
       url: 'http://[bad',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
     });
     assert.equal(badUrlRes.statusCode, 400);
     assert.equal(JSON.parse(badUrlRes.body).reason, 'ERR_REMOTE_BRIDGE_BAD_URL');
@@ -456,7 +464,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const emptyBodyRes = await fake.dispatch({
       method: 'POST',
       url: '/v1/settings/read',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       chunks: [],
     });
     assert.equal(emptyBodyRes.statusCode, 403);
@@ -465,7 +473,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const stringChunkRes = await fake.dispatch({
       method: 'POST',
       url: '/v1/settings/read',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       chunks: ['{"pluginId":"bad id!!"}'],
     });
     assert.equal(stringChunkRes.statusCode, 403);
@@ -474,7 +482,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const hugeRes = await fake.dispatch({
       method: 'POST',
       url: '/v1/settings/read',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       chunks: [Buffer.alloc(512 * 1024 + 10, 97)],
     });
     assert.equal(hugeRes.statusCode, 413);
@@ -483,7 +491,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const errReadRes = await fake.dispatch({
       method: 'POST',
       url: '/v1/settings/read',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       emitError: true,
     });
     assert.equal(errReadRes.statusCode, 400);
@@ -526,7 +534,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const missRend = await fake.dispatch({
       method: 'POST',
       url: '/v1/settings/read',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       chunks: [JSON.stringify({ pluginId: 'missing-renderer' })],
     });
     assert.equal(missRend.statusCode, 403);
@@ -535,7 +543,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const unappRes = await fake.dispatch({
       method: 'POST',
       url: '/v1/settings/read',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       chunks: [JSON.stringify({ pluginId: 'unapproved-trusted' })],
     });
     assert.equal(unappRes.statusCode, 403);
@@ -546,7 +554,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const netOk = await fake.dispatch({
       method: 'POST',
       url: '/v1/net/fetch',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       chunks: [JSON.stringify({ pluginId: 'trusted-plugin', url: 'https://api.example.com' })],
     });
     assert.equal(netOk.statusCode, 200);
@@ -558,7 +566,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const internal500 = await fake.dispatch({
       method: 'GET',
       url: '/v1/ping',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
     });
     assert.equal(internal500.statusCode, 500);
     assert.equal(JSON.parse(internal500.body).reason, 'ERR_REMOTE_BRIDGE_INTERNAL');
@@ -566,7 +574,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const internalPreSent = await fake.dispatch({
       method: 'GET',
       url: '/v1/ping',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       preSentHeaders: true,
     });
     assert.equal(internalPreSent.body, '');
@@ -1190,6 +1198,20 @@ test('TC-COV95-SV-01: secrets-vault encryption errors, FS faults, retry/cleanup,
       }),
       'utf8'
     );
+    assert.equal(vault.getSecret('p1', binding, 'ok_key').reason, 'ERR_SECRETS_VAULT_CORRUPTED');
+
+    fs.writeFileSync(
+      vaultPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        plugins: {
+          p1: {
+            ok_key: { enc: Buffer.from('ENC:hi').toString('base64'), byteLen: 'bad', updatedAt: 123 },
+          },
+        },
+      }),
+      'utf8'
+    );
     assert.equal(vault.getSecret('p1', binding, 'ok_key').value, 'hi');
 
     // readVaultFile FS faults: lstat EACCES, symlink, dir, >2MiB, realpath fail, path escape, readFileSync ENOENT & EIO
@@ -1805,7 +1827,8 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
     fs.mkdirSync(path.join(binDir, 'dir-as-cmd.cmd'), { recursive: true });
 
     if (process.platform === 'win32') {
-      assert.equal(isCommandOnPath('package.json', { pathEnv: '.', platform: 'linux' }), true);
+      assert.equal(isCommandOnPath('package.json', { pathEnv: '.', platform: 'linux' }), false);
+      assert.equal(isCommandOnPath('my-cli', { pathEnv: binDir, platform: 'linux' }), true);
     } else {
       fs.chmodSync(fakeLinuxBin, 0o755);
       assert.equal(isCommandOnPath('my-cli', { pathEnv: binDir, platform: 'linux' }), true);
@@ -2813,8 +2836,8 @@ test('TC-COV95-TV-01: trust-verifier bundle limits, in-memory CJS require edge c
     const exp = executeInMemoryMainHookBundle(snap, 'sub/entry.js');
     assert.equal(exp.answer, 42);
     assert.equal(exp.joined, 'a/b');
-    assert.throws(() => exp.badSpec(), /ERR_INVALID_REQUIRE_SPEC/);
-    assert.throws(() => exp.missingMod(), /ERR_BUNDLE_MODULE_NOT_FOUND/);
+    assert.throws(() => exp.badSpec(), { code: 'ERR_INVALID_ARG_VALUE' });
+    assert.throws(() => exp.missingMod(), { code: 'MODULE_NOT_FOUND' });
 
     // MAX_BUNDLE_FILES (>256) limit
     const manyFilesDir = path.join(tmpDir, 'many-files');
@@ -3168,24 +3191,27 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
     // Configure without changing host/port -> needsRestart === false branch
     const noRestartConf = await rbs.configure({ enabled: true, publicUrl: 'https://demo.example.com' });
     assert.equal(noRestartConf.ok, true);
-    // req with null headers & undefined url
+    // req with null headers & undefined url (missing Host header -> 403)
     const nullHdrRes = await fakeHttp.dispatch({ method: 'GET', url: undefined, headers: null });
-    assert.equal(nullHdrRes.statusCode, 401);
+    assert.equal(nullHdrRes.statusCode, 403);
+    // req with valid Host but missing auth -> 401
+    const noAuthRes = await fakeHttp.dispatch({ method: 'GET', url: undefined, headers: { host: '127.0.0.1:19384' } });
+    assert.equal(noAuthRes.statusCode, 401);
     // https loopback origin allowed, non-loopback origin rejected
     const httpsLoop = await fakeHttp.dispatch({
       method: 'GET',
       url: '/v1/ping',
-      headers: { origin: 'https://127.0.0.1:8443', authorization: `Bearer ${tok}` },
+      headers: { host: '127.0.0.1:19384', origin: 'https://127.0.0.1:8443', authorization: `Bearer ${tok}` },
     });
     assert.equal(httpsLoop.statusCode, 200);
     const nonLoop = await fakeHttp.dispatch({
       method: 'GET',
       url: '/v1/ping',
-      headers: { origin: 'https://other.example.com', authorization: `Bearer ${tok}` },
+      headers: { host: '127.0.0.1:19384', origin: 'https://other.example.com', authorization: `Bearer ${tok}` },
     });
     assert.equal(nonLoop.statusCode, 403);
     // OPTIONS without Origin header
-    const optNoOrigin = await fakeHttp.dispatch({ method: 'OPTIONS', url: '/v1/ping', headers: {} });
+    const optNoOrigin = await fakeHttp.dispatch({ method: 'OPTIONS', url: '/v1/ping', headers: { host: '127.0.0.1:19384' } });
     assert.equal(optNoOrigin.statusCode, 204);
 
     // --- config-bridge extra branches (762-763, 776, 823, 843, 718, 721, 433-434, 59-62) ---

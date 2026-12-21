@@ -1539,7 +1539,6 @@ test('TC-V410-A04: kernel configBridge and context-v3 deep-freeze direct diagnos
 // TC-V410-H02: Diagnostics, Remote Bridge, URL/IP, Redactor & Runtime Build Hardening Regressions
 // ============================================================================
 test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean safety, Remote rawText stripping, URL/IPv6/secret guards, Zero-Raw-Echo, and O(N) PEM redaction', async () => {
-  const vm = require('node:vm');
   const http = require('node:http');
   const { verifyZeroDepTree } = require('../../scripts/build-runtime');
   const { isOriginAllowed } = require('../../src/adapters/remote-web/origin-guard');
@@ -1721,7 +1720,7 @@ test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean sa
   const corruptPluginMcpPath = path.join(mcpDir, 'mcp_config.json');
   const backupDir = path.join(rbTmp, 'backups');
   fs.mkdirSync(backupDir, { recursive: true });
-  fs.writeFileSync(path.join(backupDir, 'mcp.json.20261208.bak'), '{"ok":true}\n', 'utf8');
+  fs.writeFileSync(path.join(backupDir, 'mcp.json.2026-12-08T00-00-00-000Z.12345678.bak'), '{"ok":true}\n', 'utf8');
   fs.writeFileSync(corruptMcpPath, '{"secret":"Bearer sk-proj-LEAK_VIA_CAS_CONFLICT"', 'utf8');
   fs.writeFileSync(corruptPluginMcpPath, '{"secret":"Bearer sk-proj-LEAK_VIA_PLUGIN_FILES"', 'utf8');
 
@@ -1858,7 +1857,7 @@ test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean sa
     const restoreCasRes = await postBridge(boundPort, bridgeTok, '/v1/config/restore', {
       pluginId: 'cfg-test-addon',
       scopeId: 'test:file-scope',
-      backupFileName: 'mcp.json.20261208.bak',
+      backupFileName: 'mcp.json.2026-12-08T00-00-00-000Z.12345678.bak',
       expectedSha256: 'wrong-sha',
     });
     assert.equal(restoreCasRes.ok, false);

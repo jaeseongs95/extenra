@@ -178,6 +178,16 @@ function sendCdpTab(wc, shift) {
   }));
 }
 
+async function waitForCondition(predicate, timeoutMs = 4000, intervalMs = 15) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const val = await predicate();
+    if (val) return val;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return predicate();
+}
+
 app.whenReady().then(async () => {
   let win = null;
   try {
@@ -199,7 +209,7 @@ app.whenReady().then(async () => {
 
     // 1. Cross-origin iframe clickjacking check
     await win.loadURL(ATTACKER_BASE + '/frame-test');
-    await new Promise((r) => setTimeout(r, 350));
+    await waitForCondition(() => failedLoads.some((f) => f.validatedURL === LANDING_URL), 5000, 15);
     const frameCheck = await win.webContents.executeJavaScript(\`
       (() => {
         const ifr = document.getElementById('target');
@@ -234,7 +244,17 @@ app.whenReady().then(async () => {
       await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: CONTENT_SCRIPT }]).catch((csErr) => {
         throw new Error('CONTENT_SCRIPT_FAILED: ' + (csErr && csErr.message ? csErr.message : String(csErr)));
       });
-      await new Promise((r) => setTimeout(r, 250));
+      await waitForCondition(async () => {
+        const ready = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+          code: \`(() => {
+            const host = document.getElementById('remote-addon-host-drawer-root');
+            const sr = host && host.shadowRoot;
+            const badge = sr && sr.querySelector('.rah-badge.err');
+            return Boolean(badge && !badge.hasAttribute('hidden'));
+          })()\`,
+        }]);
+        return ready;
+      }, 4000, 15);
       return win.webContents.executeJavaScriptInIsolatedWorld(998, [{
         code: \`(() => {
           const host = document.getElementById('remote-addon-host-drawer-root');
@@ -302,29 +322,6 @@ app.whenReady().then(async () => {
     // 3. Trusted Tab Focus Trap check on open drawer (with hidden tab panes present)
     win.showInactive();
     win.webContents.focus();
-    const trapSetup = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
-      code: \`(() => {
-        const host = document.getElementById('remote-addon-host-drawer-root');
-        const sr = host.shadowRoot;
-        const shell = sr.querySelector('.rah-shell');
-        const backdrop = sr.querySelector('[data-rah-backdrop="1"]');
-        const drawer = sr.querySelector('#rah-drawer-panel');
-        const pill = sr.querySelector('.rah-pill');
-        shell.setAttribute('data-open', 'true');
-        pill.setAttribute('aria-expanded', 'true');
-        backdrop.removeAttribute('hidden');
-        drawer.removeAttribute('hidden');
-        const all = Array.from(drawer.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), summary, a[href], [tabindex]:not([tabindex="-1"])'));
-        const visible = all.filter((el) => !el.closest('[hidden]') && el.getClientRects().length > 0);
-        visible[visible.length - 1].focus();
-        return {
-          allCount: all.length,
-          visibleCount: visible.length,
-          firstId: visible[0].getAttribute('data-rah-lang') || visible[0].className,
-          lastId: visible[visible.length - 1].getAttribute('data-rah-tab') || visible[visible.length - 1].className,
-        };
-      })()\`,
-    }]);
     // Ensure drawer internal isOpen flag is true via trusted click on pill first
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
       code: \`(() => {
@@ -341,7 +338,15 @@ app.whenReady().then(async () => {
       win.webContents.sendInputEvent({ type: 'mouseMove', x: pt.x, y: pt.y });
       win.webContents.sendInputEvent({ type: 'mouseDown', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
       win.webContents.sendInputEvent({ type: 'mouseUp', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
-      await new Promise((r) => setTimeout(r, 120));
+      await waitForCondition(async () => {
+        return win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+          code: \`(() => {
+            const sr = document.getElementById('remote-addon-host-drawer-root')?.shadowRoot;
+            const drawer = sr && sr.querySelector('#rah-drawer-panel');
+            return Boolean(drawer && !drawer.hasAttribute('hidden'));
+          })()\`,
+        }]);
+      }, 4000, 15);
     });
     const bridgeInputs = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
       code: \`(() => {
@@ -367,12 +372,22 @@ app.whenReady().then(async () => {
           allCount: all.length,
           visibleCount: visible.length,
           firstDesc: (first.getAttribute('data-rah-lang') || first.getAttribute('data-rah-close') || first.className),
+          lastDesc: (last.getAttribute('data-rah-tab') || last.getAttribute('data-rah-close') || last.getAttribute('data-rah-lang') || last.className),
           lastFocused: sr.activeElement === last,
         };
       })()\`,
     }]);
     await sendCdpTab(win.webContents, false);
-    await new Promise((r) => setTimeout(r, 80));
+    await waitForCondition(async () => {
+      return win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+        code: \`(() => {
+          const sr = document.getElementById('remote-addon-host-drawer-root').shadowRoot;
+          const active = sr.activeElement;
+          const desc = active ? (active.getAttribute('data-rah-lang') || active.getAttribute('data-rah-close') || active.className) : null;
+          return desc === \${JSON.stringify(prepFocusLast.firstDesc)};
+        })()\`,
+      }]);
+    }, 3000, 15);
     const afterTabForward = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
       code: \`(() => {
         const sr = document.getElementById('remote-addon-host-drawer-root').shadowRoot;
@@ -387,7 +402,16 @@ app.whenReady().then(async () => {
       })()\`,
     }]);
     await sendCdpTab(win.webContents, true);
-    await new Promise((r) => setTimeout(r, 80));
+    await waitForCondition(async () => {
+      return win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+        code: \`(() => {
+          const sr = document.getElementById('remote-addon-host-drawer-root').shadowRoot;
+          const active = sr.activeElement;
+          const desc = active ? (active.getAttribute('data-rah-tab') || active.getAttribute('data-rah-close') || active.getAttribute('data-rah-lang') || active.className) : null;
+          return desc === \${JSON.stringify(prepFocusLast.lastDesc)};
+        })()\`,
+      }]);
+    }, 3000, 15);
     const afterTabBack = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
       code: \`(() => {
         const sr = document.getElementById('remote-addon-host-drawer-root').shadowRoot;
@@ -395,6 +419,7 @@ app.whenReady().then(async () => {
         const active = sr.activeElement;
         return {
           insideDrawer: !!(active && drawer.contains(active)),
+          activeDesc: active ? (active.getAttribute('data-rah-tab') || active.getAttribute('data-rah-close') || active.getAttribute('data-rah-lang') || active.className) : null,
           isPill: !!(active && active.classList && active.classList.contains('rah-pill')),
         };
       })()\`,
@@ -408,7 +433,6 @@ app.whenReady().then(async () => {
       light,
       dark,
       bridgeInputs,
-      trapSetup,
       prepFocusLast,
       afterTabForward,
       afterTabBack,
@@ -480,9 +504,223 @@ app.whenReady().then(async () => {
       assert.equal(out.afterTabForward.activeDesc, out.prepFocusLast.firstDesc);
       assert.equal(out.afterTabBack.insideDrawer, true);
       assert.equal(out.afterTabBack.isPill, false);
+      assert.equal(out.afterTabBack.activeDesc, out.prepFocusLast.lastDesc);
     } finally {
       if (lanSrv) await lanSrv.close('test_done');
       if (attackerSrv) await new Promise((r) => attackerSrv.close(r));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'v6.0.5 (Real Chromium): about:blank iframe cross-realm promise-safe blocks all 10 poisoned built-in prototypes with zero node:vm',
+  { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
+  async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
+    try {
+      const promiseSafeSrc = fs.readFileSync(
+        path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'promise-safe.js'),
+        'utf8'
+      );
+      const runnerPath = path.join(tmpDir, 'iframe-cross-realm-runner.cjs');
+      fs.writeFileSync(
+        runnerPath,
+        `'use strict';
+const { app, BrowserWindow } = require('electron');
+const PROMISE_SAFE_SRC = ${JSON.stringify(promiseSafeSrc)};
+
+app.whenReady().then(async () => {
+  let win = null;
+  try {
+    win = new BrowserWindow({
+      width: 640,
+      height: 480,
+      show: false,
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      },
+    });
+    await win.loadURL('about:blank');
+    const execCode =
+      '(async () => {\\n' +
+      '  const ps = (function() {\\n' +
+      '    const module = { exports: {} };\\n' +
+      '    const exports = module.exports;\\n' +
+      '    const require = () => ({});\\n' +
+      PROMISE_SAFE_SRC +
+      '\\n    return module.exports;\\n' +
+      '  })();\\n' +
+      \`
+        const makeBlankIframe = () => new Promise((resolve) => {
+          const ifr = document.createElement('iframe');
+          ifr.src = 'about:blank';
+          ifr.addEventListener('load', () => resolve(ifr), { once: true });
+          document.body.appendChild(ifr);
+        });
+
+        const hijacks = [];
+        const record = (label) => hijacks.push(label);
+
+        // 1. Poisoned iframe with all 10 built-in prototypes carrying .prototype.then
+        const poisonIfr = await makeBlankIframe();
+        const pw = poisonIfr.contentWindow;
+        const pd = poisonIfr.contentDocument;
+        const fnScript = pd.createElement('script');
+        fnScript.textContent = 'window.__crossFn = function crossFnSample() { return 7; }; window.__crossFnFrozen = Object.freeze(function frozenCrossFn() { return 9; });';
+        pd.head.appendChild(fnScript);
+
+        pw.Array.prototype.then = function(r) { record('CROSS_ARRAY'); r('HIJACKED_ARRAY'); };
+        pw.Function.prototype.then = function(r) { record('CROSS_FUNCTION'); r('HIJACKED_FUNCTION'); };
+        pw.Object.prototype.then = function(r) { record('CROSS_OBJECT'); r('HIJACKED_OBJECT'); };
+        pw.Date.prototype.then = function(r) { record('CROSS_DATE'); r('HIJACKED_DATE'); };
+        delete pw.Date.prototype.constructor;
+        pw.Map.prototype.then = function(r) { record('CROSS_MAP'); r('HIJACKED_MAP'); };
+        delete pw.Map.prototype.constructor;
+        pw.Set.prototype.then = function(r) { record('CROSS_SET'); r('HIJACKED_SET'); };
+        pw.RegExp.prototype.then = function(r) { record('CROSS_REGEXP'); r('HIJACKED_REGEXP'); };
+        pw.Error.prototype.then = function(r) { record('CROSS_ERROR'); r('HIJACKED_ERROR'); };
+        pw.Promise.prototype.then = function(r) { record('CROSS_PROMISE'); r('HIJACKED_PROMISE'); };
+        pw.Uint8Array.prototype.then = function(r) { record('CROSS_UINT8ARRAY'); r('HIJACKED_UINT8ARRAY'); };
+        Object.getPrototypeOf(pw.Uint8Array.prototype).then = function(r) { record('CROSS_TYPEDARRAY'); r('HIJACKED_TYPEDARRAY'); };
+
+        const crossArr = new pw.Array(1, 2, 3);
+        const crossArrFrozen = pw.Object.freeze(new pw.Array(4, 5));
+        const crossFn = pw.__crossFn;
+        const crossFnFrozen = pw.__crossFnFrozen;
+        const crossObjFrozen = pw.Object.freeze(Object.assign(new pw.Object(), { safe: 123 }));
+        const crossDate = pw.Object.freeze(new pw.Date(1700000000000));
+        const crossMap = pw.Object.freeze(new pw.Map([['k', 'v']]));
+        const crossSet = pw.Object.freeze(new pw.Set([42]));
+        const crossRegExp = pw.Object.freeze(new pw.RegExp('abc'));
+        const crossError = pw.Object.freeze(new pw.Error('cross-err'));
+        const crossPromiseProtoObj = pw.Object.freeze(pw.Object.create(pw.Promise.prototype));
+        const crossUint8 = new pw.Uint8Array([1, 2]);
+
+        const resArr = await ps.makeResolvedPromise(crossArr);
+        const resArrFrozen = await ps.makeResolvedPromise(crossArrFrozen);
+        const resFn = await ps.makeResolvedPromise(crossFn);
+        const resFnFrozen = await ps.makeResolvedPromise(crossFnFrozen);
+        const resObj = await ps.makeResolvedPromise(crossObjFrozen);
+        const resDate = await ps.safeResolveAndThen(crossDate, (v) => v);
+        const resMap = await ps.safeResolveAndThen(crossMap, (v) => v);
+        const resSet = await ps.safeResolveAndThen(crossSet, (v) => v);
+        const resRegExp = await ps.safeResolveAndThen(crossRegExp, (v) => v);
+        const resError = await ps.safeResolveAndThen(crossError, (v) => v);
+        const resPromiseProto = await ps.safeResolveAndThen(crossPromiseProtoObj, (v) => v);
+        const resUint8 = await ps.safeResolveAndThen(crossUint8, (v) => v);
+        const obsArrAsync = ps.observeAsyncValue(crossArr).isAsync;
+        const obsFnAsync = ps.observeAsyncValue(crossFn).isAsync;
+        const obsObjAsync = ps.observeAsyncValue(crossObjFrozen).isAsync;
+        const obsPromiseProtoAsync = ps.observeAsyncValue(crossPromiseProtoObj).isAsync;
+
+        // 1b. Cross-realm frozen native Promise with poisoned Symbol.species
+        const speciesIfr = await makeBlankIframe();
+        const spw = speciesIfr.contentWindow;
+        Object.defineProperty(spw.Promise, Symbol.species, {
+          configurable: true,
+          get() { return function Hijack() {}; },
+        });
+        spw.Object.freeze(spw.Promise.prototype);
+        const crossFrozenPoisonSpecies = spw.Object.freeze(spw.Promise.resolve(1));
+        const crossFrozenPoisonIsNative = ps.isNativePromise(crossFrozenPoisonSpecies);
+
+        // 2. Stripped Object.prototype iframe
+        const strippedIfr = await makeBlankIframe();
+        const sw = strippedIfr.contentWindow;
+        sw.Object.prototype.then = function(r) { record('CROSS_STRIPPED_OBJ'); r('HIJACKED_STRIPPED_OBJ'); };
+        for (const k of ['constructor','hasOwnProperty','isPrototypeOf','propertyIsEnumerable','toString','valueOf','toLocaleString','__defineGetter__','__defineSetter__','__lookupGetter__','__lookupSetter__']) {
+          delete sw.Object.prototype[k];
+        }
+        const strippedObj = sw.Object.freeze(Object.assign(new sw.Object(), { intact: true }));
+        const resStripped = await ps.makeResolvedPromise(strippedObj);
+
+        // 3. Clean iframe native Promise & own-property custom thenable
+        const cleanIfr = await makeBlankIframe();
+        const cw = cleanIfr.contentWindow;
+        const crossNativePromise = cw.Promise.resolve('CROSS_PROMISE_OK');
+        const resCleanPromise = await ps.makeResolvedPromise(crossNativePromise);
+        const resOwnThenable = await ps.makeResolvedPromise({ then(r) { r('LEGIT_OWN'); } });
+
+        poisonIfr.remove();
+        speciesIfr.remove();
+        strippedIfr.remove();
+        cleanIfr.remove();
+
+        return {
+          hijacks,
+          arrJoined: Array.from(resArr).join(','),
+          arrFrozenJoined: Array.from(resArrFrozen).join(','),
+          fnVal: resFn(),
+          fnFrozenVal: resFnFrozen(),
+          objSafe: resObj.safe,
+          dateMs: resDate.getTime(),
+          mapK: resMap.get('k'),
+          setHas42: resSet.has(42),
+          regexpSource: resRegExp.source,
+          errorMsg: resError.message,
+          promiseProtoIsObj: typeof resPromiseProto === 'object' && resPromiseProto !== null,
+          uint8Joined: Array.from(resUint8).join(','),
+          obsArrAsync,
+          obsFnAsync,
+          obsObjAsync,
+          obsPromiseProtoAsync,
+          crossFrozenPoisonIsNative,
+          strippedIntact: resStripped.intact,
+          resCleanPromise,
+          resOwnThenable,
+        };
+      })()
+      \`;
+    const result = await win.webContents.executeJavaScript(execCode);
+    process.stdout.write(JSON.stringify(result) + '\\n');
+    win.destroy();
+    app.exit(0);
+  } catch (err) {
+    process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n');
+    if (win && !win.isDestroyed()) win.destroy();
+    app.exit(1);
+  }
+});
+`,
+        'utf8'
+      );
+      const env = { ...process.env };
+      delete env.ELECTRON_RUN_AS_NODE;
+      const args = [runnerPath];
+      if (process.platform === 'linux') {
+        args.unshift('--no-sandbox', '--disable-gpu');
+      }
+      const rawOut = await execFileAsync(ELECTRON_BIN, args, {
+        env,
+        encoding: 'utf8',
+        timeout: 45000,
+      });
+      const out = JSON.parse(rawOut.trim().split(/\r?\n/).pop());
+      assert.deepEqual(out.hijacks, [], `Cross-realm iframe hijacks detected: ${out.hijacks.join(', ')}`);
+      assert.equal(out.arrJoined, '1,2,3');
+      assert.equal(out.arrFrozenJoined, '4,5');
+      assert.equal(out.fnVal, 7);
+      assert.equal(out.fnFrozenVal, 9);
+      assert.equal(out.objSafe, 123);
+      assert.equal(out.dateMs, 1700000000000);
+      assert.equal(out.mapK, 'v');
+      assert.equal(out.setHas42, true);
+      assert.equal(out.regexpSource, 'abc');
+      assert.equal(out.errorMsg, 'cross-err');
+      assert.equal(out.promiseProtoIsObj, true);
+      assert.equal(out.uint8Joined, '1,2');
+      assert.equal(out.obsArrAsync, false);
+      assert.equal(out.obsFnAsync, false);
+      assert.equal(out.obsObjAsync, false);
+      assert.equal(out.obsPromiseProtoAsync, false);
+      assert.equal(out.crossFrozenPoisonIsNative, false);
+      assert.equal(out.strippedIntact, true);
+      assert.equal(out.resCleanPromise, 'CROSS_PROMISE_OK');
+      assert.equal(out.resOwnThenable, 'LEGIT_OWN');
+    } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }

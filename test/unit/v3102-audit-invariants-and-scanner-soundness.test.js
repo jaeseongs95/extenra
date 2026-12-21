@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
 
 const { createLoopbackPortAllocator } = require('../../src/runtime/main/loopback-port-allocator');
 const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
@@ -30,6 +29,27 @@ function rmSafe(dirPath) {
     fs.rmSync(dirPath, { recursive: true, force: true });
   } catch (_err) {
     // best-effort cleanup
+  }
+}
+
+function runProbeInTempModule(code, env) {
+  const dir = makeTmpDir('extenra-t-');
+  const file = path.join(dir, 'probe.cjs');
+  const source =
+    "'use strict';\n" +
+    'module.exports = function __run(__env) {\n' +
+    '  const { el, p, x, y, Reflect, Object, String, atob, setTimeout, document } = __env;\n' +
+    '  void el; void p; void x; void y; void Reflect; void Object; void String; void atob; void setTimeout; void document;\n' +
+    '  {\n' +
+    code +
+    '\n  }\n};\n';
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const fn = require(file);
+    return fn(env);
+  } finally {
+    delete require.cache[file];
+    rmSafe(dir);
   }
 }
 
@@ -369,7 +389,7 @@ test('TC-V3102-04: scanner enforces fixed-point loops, structured destructuring/
         hit = true;
       },
     });
-    const ctx = vm.createContext({
+    const ctx = {
       el,
       p: '<b>x</b>',
       x: '<b>x</b>',
@@ -390,8 +410,8 @@ test('TC-V3102-04: scanner enforces fixed-point loops, structured destructuring/
           return el;
         },
       },
-    });
-    vm.runInContext(code, ctx);
+    };
+    runProbeInTempModule(code, ctx);
     return hit;
   };
 

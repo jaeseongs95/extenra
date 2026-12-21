@@ -608,3 +608,436 @@ test('boundary overflow paths plus BigInt/charCode/String.raw handling', () => {
     'Map.set must not be poisoned by TypedArray.set handler'
   );
 });
+
+test('sparse toReversed and reverse overflow fail closed in single-file and cross-module graphs', () => {
+  const singleCases = [
+    ['toReversed-at-neg1', `const a = []; a[50] = 'eval'; const r = a.toReversed(); globalThis[r.at(-1)]('alert(1)');`],
+    ['toReversed-index-0', `const a = []; a[50] = 'eval'; const r = a.toReversed(); globalThis[r[0]]('alert(1)');`],
+    ['toReversed-pop', `const a = []; a[50] = 'eval'; const r = a.toReversed(); globalThis[r.pop()]('alert(1)');`],
+    ['proto-toReversed-call-at-neg1', `const a = []; a[50] = 'eval'; const r = Array.prototype.toReversed.call(a); globalThis[r.at(-1)]('alert(1)');`],
+    ['proto-toReversed-call-index-0', `const a = []; a[50] = 'eval'; const r = Array.prototype.toReversed.call(a); globalThis[r[0]]('alert(1)');`],
+    ['proto-toReversed-call-pop', `const a = []; a[50] = 'eval'; const r = Array.prototype.toReversed.call(a); globalThis[r.pop()]('alert(1)');`],
+    ['reverse-method-at-neg1', `const a = []; a[50] = 'eval'; const r = a.reverse(); globalThis[r.at(-1)]('alert(1)');`],
+    ['proto-reverse-call-at-neg1', `const a = []; a[50] = 'eval'; const r = Array.prototype.reverse.call(a); globalThis[r.at(-1)]('alert(1)');`],
+    ['proto-reverse-call-index-0', `const a = []; a[50] = 'eval'; const r = Array.prototype.reverse.call(a); globalThis[r[0]]('alert(1)');`],
+    ['proto-reverse-call-pop', `const a = []; a[50] = 'eval'; const r = Array.prototype.reverse.call(a); globalThis[r.pop()]('alert(1)');`],
+    ['seeded-toReversed-at-neg1', `const a = ['safe']; a[50] = 'eval'; const r = a.toReversed(); globalThis[r.at(-1)]('alert(1)');`],
+    ['seeded-toReversed-index-0', `const a = ['safe']; a[50] = 'eval'; const r = a.toReversed(); globalThis[r[0]]('alert(1)');`],
+    ['seeded-toReversed-pop', `const a = ['safe']; a[50] = 'eval'; const r = a.toReversed(); globalThis[r.pop()]('alert(1)');`],
+    ['seeded-toReversed-at-0', `const a = ['safe']; a[50] = 'eval'; const r = a.toReversed(); globalThis[r.at(0)]('alert(1)');`],
+    ['seeded-toReversed-void-at-neg1', `const a = ['safe']; a[50] = 'eval'; const r = a.toReversed(); const o = {}; void o[r.at(-1)];`],
+    ['seeded-toReversed-void-index-0', `const a = ['safe']; a[50] = 'eval'; const r = a.toReversed(); const o = {}; void o[r[0]];`],
+    ['seeded-proto-toReversed-at-neg1', `const a = ['safe']; a[50] = 'eval'; const r = Array.prototype.toReversed.call(a); globalThis[r.at(-1)]('alert(1)');`],
+    ['seeded-proto-toReversed-index-0', `const a = ['safe']; a[50] = 'eval'; const r = Array.prototype.toReversed.call(a); globalThis[r[0]]('alert(1)');`],
+    ['seeded-proto-reverse-at-neg1', `const a = ['safe']; a[50] = 'eval'; const r = Array.prototype.reverse.call(a); globalThis[r.at(-1)]('alert(1)');`],
+    ['seeded-proto-reverse-index-0', `const a = ['safe']; a[50] = 'eval'; const r = Array.prototype.reverse.call(a); globalThis[r[0]]('alert(1)');`],
+  ];
+  for (const [label, code] of singleCases) {
+    assert.equal(analyzeSingle(code).ok, false, `Single-file sparse ${label} must fail closed`);
+    assert.equal(analyzeProgram(code).ok, false, `Program sparse ${label} must fail closed`);
+  }
+
+  const xmCases = [
+    [
+      'toReversed-export-at-neg1',
+      {
+        'arr.js': `const a = []; a[50] = 'eval'; exports.r = a.toReversed();`,
+        'index.js': `const { r } = require('./arr.js'); globalThis[r.at(-1)]('alert(1)');`,
+      },
+    ],
+    [
+      'toReversed-export-index-0',
+      {
+        'arr.js': `const a = []; a[50] = 'eval'; exports.r = a.toReversed();`,
+        'index.js': `const { r } = require('./arr.js'); globalThis[r[0]]('alert(1)');`,
+      },
+    ],
+    [
+      'toReversed-export-pop',
+      {
+        'arr.js': `const a = []; a[50] = 'eval'; exports.r = a.toReversed();`,
+        'index.js': `const { r } = require('./arr.js'); globalThis[r.pop()]('alert(1)');`,
+      },
+    ],
+    [
+      'proto-toReversed-call-export',
+      {
+        'arr.js': `const a = []; a[50] = 'eval'; exports.r = Array.prototype.toReversed.call(a);`,
+        'index.js': `const { r } = require('./arr.js'); globalThis[r.at(-1)]('alert(1)');`,
+      },
+    ],
+    [
+      'proto-reverse-call-export-at-neg1',
+      {
+        'arr.js': `const a = []; a[50] = 'eval'; exports.r = Array.prototype.reverse.call(a);`,
+        'index.js': `const { r } = require('./arr.js'); globalThis[r.at(-1)]('alert(1)');`,
+      },
+    ],
+    [
+      'proto-reverse-call-consumer',
+      {
+        'arr.js': `const a = []; a[50] = 'eval'; exports.a = a;`,
+        'index.js': `const { a } = require('./arr.js'); const r = Array.prototype.reverse.call(a); globalThis[r.pop()]('alert(1)');`,
+      },
+    ],
+    [
+      'toReversed-consumer',
+      {
+        'arr.js': `const a = []; a[50] = 'eval'; exports.a = a;`,
+        'index.js': `const { a } = require('./arr.js'); const r = a.toReversed(); globalThis[r.at(-1)]('alert(1)');`,
+      },
+    ],
+    [
+      'seeded-toReversed-export-at-neg1',
+      {
+        'arr.js': `const a = ['safe']; a[50] = 'eval'; exports.r = a.toReversed();`,
+        'index.js': `const { r } = require('./arr.js'); globalThis[r.at(-1)]('alert(1)');`,
+      },
+    ],
+    [
+      'seeded-toReversed-export-pop',
+      {
+        'arr.js': `const a = ['safe']; a[50] = 'eval'; exports.r = a.toReversed();`,
+        'index.js': `const { r } = require('./arr.js'); globalThis[r.pop()]('alert(1)');`,
+      },
+    ],
+    [
+      'seeded-toReversed-export-index-0',
+      {
+        'arr.js': `const a = ['safe']; a[50] = 'eval'; exports.r = a.toReversed();`,
+        'index.js': `const { r } = require('./arr.js'); globalThis[r[0]]('alert(1)');`,
+      },
+    ],
+    [
+      'seeded-proto-toReversed-export-at-neg1',
+      {
+        'arr.js': `const a = ['safe']; a[50] = 'eval'; exports.r = Array.prototype.toReversed.call(a);`,
+        'index.js': `const { r } = require('./arr.js'); globalThis[r.at(-1)]('alert(1)');`,
+      },
+    ],
+    [
+      'seeded-proto-reverse-export-at-neg1',
+      {
+        'arr.js': `const a = ['safe']; a[50] = 'eval'; exports.r = Array.prototype.reverse.call(a);`,
+        'index.js': `const { r } = require('./arr.js'); globalThis[r.at(-1)]('alert(1)');`,
+      },
+    ],
+  ];
+  for (const [label, files] of xmCases) {
+    assert.equal(analyzeFiles(files).ok, false, `Cross-module sparse ${label} must fail closed`);
+  }
+
+  assert.equal(
+    analyzeSingle(`const a = ['b', 'a']; const r = a.toReversed(); const el = document.createElement('div'); el.textContent = r[0];`).ok,
+    true,
+    'dense safe toReversed assigned to textContent must stay allowed'
+  );
+});
+
+test('sparse new Map(entries) overflow fails closed in single-file and cross-module graphs', () => {
+  const singleCases = [
+    ['sparse-literal-key', `const e = []; e[50] = ['k0', 'eval']; const m = new Map(e); globalThis[m.get('k0')]('alert(1)');`],
+    ['sparse-computed-key', `const e = []; const k = 'k' + 0; e[50] = [k, 'eval']; const m = new Map(e); globalThis[m.get('k0')]('alert(1)');`],
+    ['sparse-computed-index', `const e = []; const idx = 50; e[idx] = ['k0', 'eval']; const m = new Map(e); globalThis[m.get('k0')]('alert(1)');`],
+    ['sparse-entries-spread', `const e = []; e[50] = ['k0', 'eval']; const m = new Map(e); const k = [...m.entries()][0][1]; globalThis[k]('alert(1)');`],
+    ['seeded-sparse-literal-key', `const e = [['k0', 'safe']]; e[50] = ['k0', 'eval']; const m = new Map(e); globalThis[m.get('k0')]('alert(1)');`],
+    ['seeded-sparse-computed-key', `const e = [['k0', 'safe']]; const k = 'k' + 0; e[50] = [k, 'eval']; const m = new Map(e); globalThis[m.get('k0')]('alert(1)');`],
+    ['seeded-sparse-void-read', `const e = [['k0', 'safe']]; e[50] = ['k0', 'eval']; const m = new Map(e); const o = {}; void o[m.get('k0')];`],
+    ['empty-sparse-void-read', `const e = []; e[50] = ['k0', 'eval']; const m = new Map(e); const o = {}; void o[m.get('k0')];`],
+  ];
+  for (const [label, code] of singleCases) {
+    assert.equal(analyzeSingle(code).ok, false, `Single-file ${label} must fail closed`);
+    assert.equal(analyzeProgram(code).ok, false, `Program ${label} must fail closed`);
+  }
+
+  const xmCases = [
+    [
+      'sparse-literal-key-export',
+      {
+        'm.js': `const e = []; e[50] = ['k0', 'eval']; exports.m = new Map(e);`,
+        'index.js': `const { m } = require('./m.js'); globalThis[m.get('k0')]('alert(1)');`,
+      },
+    ],
+    [
+      'sparse-computed-key-export',
+      {
+        'm.js': `const e = []; const k = 'k' + 0; e[50] = [k, 'eval']; exports.m = new Map(e);`,
+        'index.js': `const { m } = require('./m.js'); globalThis[m.get('k0')]('alert(1)');`,
+      },
+    ],
+    [
+      'sparse-entries-consumer',
+      {
+        'e.js': `const e = []; e[50] = ['k0', 'eval']; exports.e = e;`,
+        'index.js': `const { e } = require('./e.js'); const m = new Map(e); globalThis[m.get('k0')]('alert(1)');`,
+      },
+    ],
+    [
+      'seeded-sparse-literal-key-export',
+      {
+        'm.js': `const e = [['k0', 'safe']]; e[50] = ['k0', 'eval']; exports.m = new Map(e);`,
+        'index.js': `const { m } = require('./m.js'); globalThis[m.get('k0')]('alert(1)');`,
+      },
+    ],
+    [
+      'seeded-sparse-computed-key-export',
+      {
+        'm.js': `const e = [['k0', 'safe']]; const k = 'k' + 0; e[50] = [k, 'eval']; exports.m = new Map(e);`,
+        'index.js': `const { m } = require('./m.js'); globalThis[m.get('k0')]('alert(1)');`,
+      },
+    ],
+  ];
+  for (const [label, files] of xmCases) {
+    assert.equal(analyzeFiles(files).ok, false, `Cross-module ${label} must fail closed`);
+  }
+
+  assert.equal(
+    analyzeSingle(`const m = new Map([['k0', 'safe']]); const el = document.createElement('div'); el.textContent = m.get('k0');`).ok,
+    true,
+    'dense safe Map lookup assigned to textContent must stay allowed'
+  );
+});
+
+test('branch overwrite, static nested throw, numeric coercion, and leading spread bind boundaries', () => {
+  const cases = [
+    ['if-else-overwrite-eval-branch', `let k = 'safe'; if (globalThis.__cond) { k = 'eval'; } else { k = 'safe'; } globalThis[k]('alert(1)');`],
+    ['if-else-overwrite-prior-eval', `let k = 'eval'; if (globalThis.__cond) { k = 'safe'; } else { k = 'safe'; } globalThis[k]('alert(1)');`],
+    ['static-throw-helper', `function helper() { throw 'eval'; } class C { static { this.x = 'safe'; try { helper(); } catch (e) { this.x = e; } } } globalThis[C.x]('alert(1)');`],
+    ['coerce-nan-at', `const k = ['safe', 'eval'].at('NaN'); globalThis[k]('alert(1)');`],
+    ['coerce-infinity-at', `const k = ['safe', 'eval'].at('Infinity'); globalThis[k]('alert(1)');`],
+    ['coerce-nan-slice', `const k = 'eval'.slice(Number('NaN')); globalThis[k]('alert(1)');`],
+    ['coerce-mixed-slice-infinity', `const idx = Math.random() > 2 ? 0 : 'Infinity'; const k = ['safe', 'eval'].slice(idx)[0]; globalThis[k]('alert(1)');`],
+    ['coerce-mixed-with-nan', `const idx = Math.random() > 2 ? 1 : 'NaN'; const k = ['safe', 'safe'].with(idx, 'eval')[0]; globalThis[k]('alert(1)');`],
+    ['coerce-mixed-padStart-nan', `const k = 'val'.padStart(Math.random() > 2 ? 3 : 'NaN', 'e'); globalThis[k]('alert(1)');`],
+    ['bind-leading-spread-literal', `const args = [null, 'alert(1)']; const b = setTimeout.bind(...args); b(0);`],
+    ['bind-leading-spread-dynamic', `const args = globalThis.__args; const b = setTimeout.bind(...args); b(0);`],
+    ['bind-call-leading-spread-literal', `const args = [setTimeout, null, 'alert(1)']; const b = Function.prototype.bind.call(...args); b(0);`],
+    ['bind-call-leading-spread-dynamic', `const args = globalThis.__args; const b = Function.prototype.bind.call(setTimeout, ...args); b(0);`],
+    ['bind-leading-spread-global-eval', `const b = globalThis.eval.bind(...[null, 'alert(1)']); b();`],
+  ];
+  for (const [label, code] of cases) {
+    assert.equal(analyzeSingle(code).ok, false, `${label} must fail closed`);
+  }
+
+  const xmStaticThrow = analyzeFiles({
+    'h.js': `exports.helper = function helper() { throw 'eval'; };`,
+    'c.js': `const { helper } = require('./h.js'); class C { static { this.x = 'safe'; try { helper(); } catch (e) { this.x = e; } } } exports.C = C;`,
+    'index.js': `const { C } = require('./c.js'); globalThis[C.x]('alert(1)');`,
+  });
+  assert.equal(xmStaticThrow.ok, false, 'cross-module static block nested helper throw must fail closed');
+
+  assert.equal(
+    analyzeSingle(`function show(msg) { const el = document.createElement('div'); el.textContent = msg; } const b = show.bind(...[null, 'ok']); b();`).ok,
+    true,
+    'safe user function bound with literal spread must stay allowed'
+  );
+});
+
+test('Object container limits, 3-module SCC mutation, preParsedJsAsts raw checks, and JSON raw checks', () => {
+  const obj49Assign = Array.from({ length: 48 }, (_, i) => `k${i}: 'safe'`).concat(["k48: 'eval'"]).join(', ');
+  const entries49 = make49SafePlusEvalEntries();
+  assert.equal(
+    analyzeSingle(`const o = Object.assign({}, { ${obj49Assign} }); globalThis[o.k48]('alert(1)');`).ok,
+    false,
+    'Object.assign with 49+ keys must fail closed'
+  );
+  assert.equal(
+    analyzeSingle(`const o = Object.fromEntries(${entries49}); globalThis[o.k0]('alert(1)');`).ok,
+    false,
+    'Object.fromEntries with 49+ entries must fail closed'
+  );
+  assert.equal(
+    analyzeFiles({
+      'm.js': `exports.o = Object.fromEntries(${entries49});`,
+      'index.js': `const { o } = require('./m.js'); globalThis[o.k0]('alert(1)');`,
+    }).ok,
+    false,
+    'cross-module Object.fromEntries with 49+ entries must fail closed'
+  );
+  assert.equal(
+    analyzeSingle(`const a = ['safe', 'eval']; const vals = Object.values(a); globalThis[vals[1]]('alert(1)');`).ok,
+    false,
+    'Object.values(array) must preserve element values and fail closed'
+  );
+  assert.equal(
+    analyzeSingle(`const a = ${make49SafePlusEvalArray()}; const vals = Object.values(a); globalThis[vals[0]]('alert(1)');`).ok,
+    false,
+    'Object.values on overflowing array must fail closed'
+  );
+
+  const xmSccNoExport = analyzeFiles({
+    'a.js': `require('./b.js'); const box = { k: 'safe' }; function set() { box.k = 'eval'; } globalThis.__reg = set; exports.box = box;`,
+    'b.js': `require('./c.js');`,
+    'c.js': `require('./a.js'); if (typeof globalThis.__reg === 'function') globalThis.__reg();`,
+    'index.js': `const { box } = require('./a.js'); globalThis[box.k]('alert(1)');`,
+  });
+  assert.equal(xmSccNoExport.ok, false, '3-module SCC with no-export relay mutating shared closure must fail closed');
+
+  const xmSccClosure = analyzeFiles({
+    'a.js': `const b = require('./b.js'); let s = 'safe'; function mut() { s = 'eval'; } b.set(mut); exports.val = () => s;`,
+    'b.js': `const c = require('./c.js'); exports.set = (fn) => c.run(fn);`,
+    'c.js': `exports.run = (fn) => { fn(); };`,
+    'index.js': `const a = require('./a.js'); globalThis[a.val()]('alert(1)');`,
+  });
+  assert.equal(xmSccClosure.ok, false, '3-module closure callback mutation must fail closed');
+
+  for (const [label, raw] of [
+    ['line-separator', 'const x = 1;\u2028void x;'],
+    ['closing-script-tag', 'const s = "</script>"; void s;'],
+  ]) {
+    const ast = acorn.parse(raw, { ecmaVersion: 'latest', sourceType: 'script' });
+    const res = analyzeModuleGraph(
+      new Map([['index.js', { buf: Buffer.from(raw, 'utf8') }]]),
+      'index.js',
+      { acorn, preParsedJsAsts: new Map([['index.js', ast]]) }
+    );
+    assert.equal(res.ok, false, `preParsedJsAsts ${label} raw sequence must fail closed`);
+    assert.ok(res.violations.some((v) => v.includes('ERR_BUNDLE_SYNTAX_INVALID')));
+  }
+
+  for (const [label, jsonSrc] of [
+    ['closing-script-tag', '{"a":"</script>"}'],
+    ['line-separator', '{"a":"line\u2028break"}'],
+  ]) {
+    const res = analyzeFiles({
+      'bad.json': jsonSrc,
+      'index.js': `const d = require('./bad.json'); void d;`,
+    });
+    assert.equal(res.ok, false, `JSON forbidden raw sequence (${label}) must fail closed`);
+    assert.ok(res.violations.some((v) => v.includes('ERR_BUNDLE_SYNTAX_INVALID')));
+  }
+});
+
+test('long literal templates, null-prototype computed writes, URL overflow, and setAttribute overflow', () => {
+  const longBenign = 'x'.repeat(5000);
+  assert.equal(
+    analyzeSingle(`const el = document.createElement('div'); el.textContent = \`${longBenign}\`;`).ok,
+    true,
+    'single-quasi benign long template literal assigned to textContent must stay allowed'
+  );
+  assert.equal(
+    analyzeSingle(`const el = document.createElement('a'); el.href = \`https://example.com/${longBenign}\`;`).ok,
+    true,
+    'single-quasi benign long template URL assigned to href must stay allowed'
+  );
+  assert.equal(
+    analyzeSingle(`const u = new URL(\`https://example.com/${longBenign}\`); const el = document.createElement('a'); el.href = u.href;`).ok,
+    false,
+    'new URL with benign long template literal must propagate overflow to href sink'
+  );
+  assert.equal(
+    analyzeSingle(`const u = new URL("https://example.com/${longBenign}"); const el = document.createElement('a'); el.href = u.href;`).ok,
+    false,
+    'new URL with benign long string literal must propagate overflow to href sink'
+  );
+
+  assert.equal(
+    analyzeSingle(`function store() { const d = Object.create(null); const k = '${longBenign}'.repeat(2); d[k] = 'v'; return d; } store();`).ok,
+    true,
+    'clean null-prototype const computed write inside function scope must stay allowed'
+  );
+  for (const [label, code] of [
+    ['plain-object', `function store() { const d = {}; const k = 'x'.repeat(5000); d[k] = 'v'; return d; } store();`],
+    ['object-setPrototypeOf', `function store() { const d = Object.create(null); Object.setPrototypeOf(d, {}); const k = 'x'.repeat(5000); d[k] = 'v'; return d; } store();`],
+    ['reflect-setPrototypeOf', `function store() { const d = Object.create(null); Reflect.setPrototypeOf(d, {}); const k = 'x'.repeat(5000); d[k] = 'v'; return d; } store();`],
+    ['dunder-proto-assign', `function store() { const d = Object.create(null); d.__proto__ = {}; const k = 'x'.repeat(5000); d[k] = 'v'; return d; } store();`],
+    ['defineProperty-dunder-proto', `function store() { const d = Object.create(null); Object.defineProperty(d, '__proto__', { value: {} }); const k = 'x'.repeat(5000); d[k] = 'v'; return d; } store();`],
+    ['dangerous-uri-rhs', `function store() { const d = Object.create(null); d['href'] = 'javascript:alert(1)'; return d; } store();`],
+  ]) {
+    assert.equal(analyzeSingle(code).ok, false, `Null-prototype guard (${label}) must fail closed`);
+  }
+
+  const makeTernary = (branches, leaf) =>
+    Array.from({ length: branches - 1 }, (_, i) => `sel === ${i} ? 'data-k${i}' : `).join('') + `'${leaf}'`;
+  assert.equal(
+    analyzeSingle(`const sel = globalThis.__sel; const el = document.createElement('div'); el.setAttribute(${makeTernary(17, 'data-last')}, 'v');`).ok,
+    true,
+    '17-branch ternary with only safe data attributes must stay allowed'
+  );
+  assert.equal(
+    analyzeSingle(`const sel = globalThis.__sel; const el = document.createElement('div'); el.setAttribute(${makeTernary(17, 'onclick')}, 'alert(1)');`).ok,
+    false,
+    '17-branch ternary ending in onclick must fail closed'
+  );
+  assert.equal(
+    analyzeSingle(`const sel = globalThis.__sel; const el = document.createElement('div'); el.setAttribute(${makeTernary(25, 'data-last')}, 'v');`).ok,
+    false,
+    '25-branch ternary overflowing attribute candidates must fail closed'
+  );
+  assert.equal(
+    analyzeSingle(`const pairs = []; for (let i = 0; i < 17; i += 1) { pairs.push(['k' + i, i === 16 ? 'onclick' : 'title']); } const el = document.createElement('div'); el.setAttribute(pairs[16][1], 'alert(1)');`).ok,
+    false,
+    '17-iteration pairs.push carrying onclick must fail closed'
+  );
+  const attrs49 = '[' + Array.from({ length: 48 }, (_, i) => `'data-k${i}'`).concat(["'onclick'"]).join(', ') + ']';
+  assert.equal(
+    analyzeSingle(`const attrs = ${attrs49}; const el = document.createElement('div'); el.setAttribute(attrs[48], 'alert(1)');`).ok,
+    false,
+    '49th onclick attribute entry must fail closed'
+  );
+  assert.equal(
+    analyzeSingle(`const el = document.createElement('div'); el.setAttribute(globalThis.__attr, 'v');`).ok,
+    false,
+    'unknown dynamic attribute name must fail closed'
+  );
+});
+
+test('nested descriptor getter, non-finite at() index, leading spread meta-bind, and pushed Map entries fail closed', () => {
+  const nestedGetterCases = [
+    [
+      'inline-dot-get',
+      `const b = new Uint8Array([115, 97, 102, 101]); const g = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer').get; new Uint8Array(g.call(b))[0] = 101; globalThis[new TextDecoder().decode(b)]('x');`,
+    ],
+    [
+      'reflect-get',
+      `const b = new Uint8Array([115, 97, 102, 101]); const g = Reflect.get(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer'), 'get'); new Uint8Array(g.call(b))[0] = 101; globalThis[new TextDecoder().decode(b)]('x');`,
+    ],
+    [
+      'computed-get',
+      `const b = new Uint8Array([115, 97, 102, 101]); const g = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer')['get']; new Uint8Array(g.call(b))[0] = 101; globalThis[new TextDecoder().decode(b)]('x');`,
+    ],
+  ];
+  for (const [label, code] of nestedGetterCases) {
+    assert.equal(analyzeSingle(code).ok, false, `Nested buffer getter (${label}) must fail closed`);
+    assert.equal(analyzeProgram(code).ok, false, `Program nested buffer getter (${label}) must fail closed`);
+  }
+
+  for (const nonFinite of ['NaN', 'Infinity']) {
+    assert.equal(
+      analyzeSingle(`const idx = Math.random() > 2 ? 0 : '${nonFinite}'; const k = ['safe', 'eval'].at(idx); globalThis[k]('x');`).ok,
+      false,
+      `Array.prototype.at with '${nonFinite}' must propagate overflow`
+    );
+  }
+  assert.equal(
+    analyzeSingle(`const k = ['safe', 'eval'].at(0); globalThis[k]('x');`).ok,
+    true,
+    'Array.prototype.at with exact numeric index 0 must stay allowed'
+  );
+
+  for (const [label, code] of [
+    ['aliased-bind-call-spread', `const fn = setTimeout.bind; const args = globalThis.__args; const b = fn.call(...args); b(0);`],
+    ['direct-bind-call-spread', `const args = globalThis.__args; const b = setTimeout.bind.call(...args); b(0);`],
+    ['aliased-bind-apply-spread', `const fn = setTimeout.bind; const args = globalThis.__args; const b = fn.apply(...args); b(0);`],
+  ]) {
+    assert.equal(analyzeSingle(code).ok, false, `Leading spread meta-bind (${label}) must fail closed`);
+  }
+
+  for (const [label, code] of [
+    ['json-parse-pair', `const pairs = [['a', 'safe']]; pairs.push(JSON.parse(globalThis.__j)); const m = new Map(pairs); globalThis[m.get('a')]('x');`],
+    ['unknown-pair', `const pairs = [['a', 'safe']]; pairs.push(globalThis.__p); const m = new Map(pairs); globalThis[m.get('a')]('x');`],
+    ['unknown-val-overwrite', `const pairs = [['a', 'safe']]; pairs.push(['a', globalThis.__x]); const m = new Map(pairs); globalThis[m.get('a')]('x');`],
+  ]) {
+    assert.equal(analyzeSingle(code).ok, false, `Pushed Map entry (${label}) must fail closed`);
+  }
+  assert.equal(
+    analyzeSingle(`const pairs = [['a', 'safe']]; pairs.push(['b', 'safe']); const m = new Map(pairs); const el = document.createElement('div'); el.textContent = m.get('a');`).ok,
+    true,
+    'Pushed static Map entry used for textContent must stay allowed'
+  );
+  assert.equal(
+    analyzeSingle(`const pairs = [['a', 'safe']]; pairs.push(['a', globalThis.__x]); const m = new Map(pairs); const el = document.createElement('div'); el.textContent = m.get('a');`).ok,
+    true,
+    'Pushed unresolved Map value used for non-sink textContent must stay allowed'
+  );
+});

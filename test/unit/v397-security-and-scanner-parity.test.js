@@ -818,7 +818,7 @@ test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PAT
       remoteDistDir,
       hostCliMetaPath: cliMetaPath,
       pathEnv: '',
-      pathExtEnv: '.CMD;.EXE',
+      pathExtEnv: process.platform === 'win32' ? '.CMD;.EXE' : '',
     });
     const stNoMeta = svc.getState();
     assert.equal(stNoMeta.remoteBundle.canRebuildInApp, false);
@@ -858,7 +858,7 @@ test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PAT
       remoteDistDir,
       hostCliMetaPath: path.join(root, 'nonexistent-host-cli.json'),
       pathEnv: fakeBinDir,
-      pathExtEnv: '.CMD;.EXE',
+      pathExtEnv: process.platform === 'win32' ? '.CMD;.EXE' : '',
       platform: process.platform,
     });
     assert.equal(resolvedAlias.source, 'path');
@@ -866,7 +866,7 @@ test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PAT
     assert.equal(resolvedAlias.cliMetaError, null);
     assert.ok(resolvedAlias.command.startsWith('extenra --build-remote'));
 
-    // execBuildRemoteCli uses the resolved alias (`extenra` on POSIX, node + resolved JS entry on Windows with shell:false)
+    // execBuildRemoteCli uses the verified absolute alias path on POSIX, or node + resolved JS entry on Windows with shell:false
     const cpMod = require('node:child_process');
     const origExecFile = cpMod.execFile;
     let spawnedBin = null;
@@ -886,7 +886,7 @@ test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PAT
         remoteDistDir,
         hostCliMetaPath: path.join(root, 'nonexistent-host-cli.json'),
         pathEnv: fakeBinDir,
-        pathExtEnv: '.CMD;.EXE',
+        pathExtEnv: process.platform === 'win32' ? '.CMD;.EXE' : '',
         platform: process.platform,
       });
       const stAlias = svcAlias.getState();
@@ -898,7 +898,7 @@ test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PAT
         assert.equal(spawnedBin, process.execPath);
         assert.equal(path.resolve(spawnedArgs[0]), path.resolve(extenraJsEntry));
       } else {
-        assert.equal(spawnedBin, 'extenra');
+        assert.equal(path.resolve(spawnedBin), path.resolve(extenraBinPath));
       }
     } finally {
       cpMod.execFile = origExecFile;

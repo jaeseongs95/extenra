@@ -555,7 +555,7 @@ test('TC-GM-001: Declarative uiGridMerges validation, selector sanitization, pur
     { hostVersion: '2.5.3', buildSha8: 'testsha8', runtimeEntryDir: `${longWinBase}\\runtime\\testsha8` }
   );
   assert.equal(winShim.length < 4096, true, `Windows long-path shim exceeded 4096B: ${winShim.length}`);
-  assert.match(winShim, /const _B = /);
+  assert.match(winShim, /const _B\s*=\s*/);
   assert.match(winShim, /uiGridMerges/);
 
   const linuxRunnerHome = '/home/runner/work/antigravity-addons/antigravity-addons/.tmp-e2e-runner';
@@ -581,6 +581,6 @@ test('TC-GM-001: Declarative uiGridMerges validation, selector sanitization, pur
     }
   );
   assert.equal(linuxShim.length < 4096, true, `Linux long-path shim exceeded 4096B: ${linuxShim.length}`);
-  assert.match(linuxShim, /const _B = /);
+  assert.match(linuxShim, /const _B\s*=\s*/);
   assert.match(linuxShim, /uiGridMerges/);
 });

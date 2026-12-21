@@ -145,6 +145,8 @@ test('TC-V35-01: security-redactor and browser-io cover redaction, clipboard, ex
   const expOk = await bioFallback.exportText({ filename: 'cfg.json', content: '{"a":1}' });
   assert.equal(expOk.ok, true);
   assert.equal(expOk.filename, 'cfg.json');
+  assert.deepEqual(revoked, []);
+  await new Promise((r) => setTimeout(r, 1050));
   assert.deepEqual(revoked, ['blob:mock-1']);
 
   // importText cancel, oversize, FileReader fallback, file.text(), read error

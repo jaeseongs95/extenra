@@ -19,7 +19,23 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
+
+function loadCjsSourceAsFn(src) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
+  const file = path.join(dir, 'wrapped.cjs');
+  const wrapped =
+    "'use strict';\n" +
+    'module.exports = function(require, module, exports, __filename, __dirname) {\n' +
+    src +
+    '\n};\n';
+  try {
+    fs.writeFileSync(file, wrapped, 'utf8');
+    return require(file);
+  } finally {
+    delete require.cache[file];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 const manifestNormalizer = require('../../src/core/manifest-normalizer');
 const { validateAddonManifest } = require('../../src/core/manifest-validator');
@@ -394,9 +410,7 @@ test('TC-V500-06: SDK bundles Acorn AST parser with zero fallback parser and fai
     if (spec.startsWith('../') || path.isAbsolute(spec)) return require(path.resolve(REPO_ROOT, 'packages', 'sdk', 'bin', spec));
     return require(spec);
   };
-  new vm.Script(`(function(require, module, exports, __filename, __dirname) {\n${agAddonSrc}\n})`, {
-    filename: 'ag-addon-prefer-bundled.js',
-  }).runInThisContext()(
+  loadCjsSourceAsFn(agAddonSrc)(
     preferRequire,
     preferMod,
     preferMod.exports,
@@ -427,9 +441,7 @@ test('TC-V500-06: SDK bundles Acorn AST parser with zero fallback parser and fai
     return require(spec);
   };
   const agAddonFile = path.join(REPO_ROOT, 'packages', 'sdk', 'bin', 'ag-addon.js');
-  const fn = new vm.Script(`(function(require, module, exports, __filename, __dirname) {\n${agAddonSrc}\n})`, {
-    filename: 'ag-addon-no-acorn.js',
-  }).runInThisContext();
+  const fn = loadCjsSourceAsFn(agAddonSrc);
   fn(
     fakeRequire,
     mod,

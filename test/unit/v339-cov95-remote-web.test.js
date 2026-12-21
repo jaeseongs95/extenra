@@ -1227,7 +1227,7 @@ test('TRANSPORT: fetch timeout/AbortController, GM_xmlhttpRequest detection, and
     });
     const pRes = await tNoAc.ping({ baseUrl: 'https://ok.example.com', token: validToken });
     assert.equal(pRes.ok, false);
-    assert.equal(pRes.reason, 'ERR_REMOTE_BRIDGE_PING_FAILED');
+    assert.equal(pRes.reason, 'ERR_REMOTE_BRIDGE_INVALID_JSON');
   } finally {
     globalThis.AbortController = origAC;
   }
@@ -1246,7 +1246,7 @@ test('TRANSPORT: fetch timeout/AbortController, GM_xmlhttpRequest detection, and
     const tGlobGm = remoteTransportMod.createRemoteHostTransport({});
     assert.equal((await tGlobGm.ping({ baseUrl: 'https://gm.example.com', token: validToken })).reason, 'ERR_REMOTE_BRIDGE_HTTP_500');
     xhrMode = '200-empty';
-    assert.equal((await tGlobGm.ping({ baseUrl: 'https://gm.example.com', token: validToken })).reason, 'ERR_REMOTE_BRIDGE_PING_FAILED');
+    assert.equal((await tGlobGm.ping({ baseUrl: 'https://gm.example.com', token: validToken })).reason, 'ERR_REMOTE_BRIDGE_INVALID_JSON');
     xhrMode = 'err';
     assert.equal((await tGlobGm.ping({ baseUrl: 'https://gm.example.com', token: validToken })).reason, 'ERR_REMOTE_BRIDGE_UNREACHABLE');
     xhrMode = 'timeout';

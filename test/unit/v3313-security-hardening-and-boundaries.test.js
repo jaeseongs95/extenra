@@ -22,7 +22,6 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
-const vm = require('node:vm');
 
 const { createHostAdminService, readHostPreferencesFile } = require('../../src/runtime/main/host-admin-service');
 const { createRemoteBridgeServer } = require('../../src/runtime/main/remote-bridge-server');
@@ -52,6 +51,28 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 function makeTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function runInMockEnv(code, env) {
+  const dir = makeTmpDir('extenra-t-');
+  const file = path.join(dir, 'bundle.cjs');
+  const source =
+    "'use strict';\n" +
+    'module.exports = function __run(__env) {\n' +
+    '  const module = undefined;\n' +
+    '  const exports = undefined;\n' +
+    '  const { window, globalThis, self, document, location, URL, TextEncoder, TextDecoder, crypto, setTimeout, clearTimeout, console } = __env;\n' +
+    '  void module; void exports; void window; void globalThis; void self; void document; void location; void URL; void TextEncoder; void TextDecoder; void crypto; void setTimeout; void clearTimeout; void console;\n' +
+    code +
+    '\n};\n';
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const fn = require(file);
+    return fn(env);
+  } finally {
+    delete require.cache[file];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function makeFakeSettingsDom() {
@@ -509,8 +530,8 @@ test('TC-SECURITY: Remote Web removes window.__remoteAddonHost_*, seals register
   vmWin.window = vmWin;
   vmWin.globalThis = vmWin;
   vmWin.self = vmWin;
-  const ctx = vm.createContext(vmWin);
-  vm.runInContext(bundleSrc, ctx);
+  const ctx = vmWin;
+  runInMockEnv(bundleSrc, ctx);
   assert.equal(ctx.GM_getValue, undefined, 'globalThis.GM_getValue MUST be masked immediately after bundle init');
   assert.equal(ctx.GM_xmlhttpRequest, undefined, 'globalThis.GM_xmlhttpRequest MUST be masked immediately after bundle init');
   const vmBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost();
@@ -1229,17 +1250,21 @@ test('TC-REG & TC-REG & TC-REG: Remote Web seals publicFacade.bootRemoteWebHost,
     profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
     packedAddons: [],
   });
-  const ctx = vm.createContext(vmWin);
-  // Place gmProto on the VM realm's globalThis prototype chain (matching Userscript sandbox prototype inheritance)
-  vm.runInContext('Object.setPrototypeOf(globalThis, globalThis.__gmProto); delete globalThis.__gmProto;', ctx);
-  vm.runInContext(bundleSrc, ctx);
+  const ctx = vmWin;
+  // Place gmProto on the mock globalThis prototype chain (matching Userscript sandbox prototype inheritance)
+  Object.setPrototypeOf(ctx, ctx.__gmProto);
+  delete ctx.__gmProto;
+  runInMockEnv(bundleSrc, ctx);
 
   // REG: Non-configurable masking on globalThis AND prototype chain
   assert.equal(ctx.GM_getValue, undefined);
   assert.equal(gmProto.GM_getValue, undefined, 'REG: GM_* on prototype chain MUST be masked');
   assert.equal(Object.getOwnPropertyDescriptor(ctx, 'GM_getValue').configurable, false, 'REG: GM_* mask MUST be configurable: false');
   assert.equal(Object.getOwnPropertyDescriptor(ctx, '__addonHostRemoteRuntime').configurable, false, 'REG: __addonHostRemoteRuntime MUST be configurable: false');
-  const deleteRecovered = vm.runInContext('try { delete globalThis.GM_getValue; } catch (_e) {} typeof globalThis.GM_getValue', ctx);
+  try {
+    delete ctx.GM_getValue;
+  } catch (_e) {}
+  const deleteRecovered = typeof ctx.GM_getValue;
   assert.equal(deleteRecovered, 'undefined', 'REG: delete globalThis.GM_getValue MUST NOT recover GM_*');
 
   // 2. REG: First boot returns controller: null; second boot with docGenId: 2, evil trusted packedAddons, and spyFetch is blocked!
@@ -1302,7 +1327,7 @@ test('TC-REG & TC-REG & TC-REG: Remote Web seals publicFacade.bootRemoteWebHost,
   }
 });
 
-test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String primordial immunity, and expanded AST/fallback sink detection', () => {
+test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String primordial immunity, and expanded AST/fallback sink detection', async (t) => {
   // 1. REG: event-bus host:* guard survives String.prototype.startsWith/toLowerCase/trim poisoning
   const bus = createEventBus();
   const origStartsWith = String.prototype.startsWith;
@@ -1336,8 +1361,14 @@ test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String pri
     try {
       fs.symlinkSync(outsideTarget, danglingLink);
       createdDangling = true;
-    } catch (_err) {
-      // Windows without symlink privilege: still verify lstatSync behavior via direct stub below
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        await t.test('real dangling symlink check (requires symlink privilege)', (st) => {
+          st.skip(`OS denied symlink creation (${err.code})`);
+        });
+      } else {
+        throw err;
+      }
     }
     if (createdDangling) {
       const checkRes = resolveContainedRelativePath(path.join(addonDir, 'dist'), 'src/index.js', {

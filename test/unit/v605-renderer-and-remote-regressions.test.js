@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
+const { execFile } = require('node:child_process');
 
 const { SHADOW_MODES } = require('../../src/core/domain-enums');
 const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
@@ -398,91 +398,146 @@ test('remote-lan-server sends X-Frame-Options: DENY on all responses, frame-ance
   }
 });
 
-test('promise-safe blocks cross-realm built-in prototype thenable hijacks (Array, Function, frozen Object, Date/Map/Set/RegExp/Error/Promise/TypedArray) while keeping own custom thenables working', async () => {
+function runIsolatedNodeCjs(scriptSource, payload = {}) {
+  return new Promise((resolve, reject) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
+    const scriptPath = path.join(tmpDir, 'run.cjs');
+    const payloadPath = path.join(tmpDir, 'payload.json');
+    fs.writeFileSync(payloadPath, JSON.stringify(payload), 'utf8');
+    fs.writeFileSync(scriptPath, scriptSource, 'utf8');
+    execFile(
+      process.execPath,
+      [scriptPath, payloadPath],
+      { encoding: 'utf8', shell: false, timeout: 30000, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch (_rmErr) {}
+        if (err) {
+          err.stdout = stdout;
+          err.stderr = stderr;
+          reject(err);
+          return;
+        }
+        const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
+        try {
+          resolve(JSON.parse(lines[lines.length - 1] || '{}'));
+        } catch (parseErr) {
+          reject(new Error(`Failed to parse isolated output: ${parseErr.message}\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`));
+        }
+      }
+    );
+  });
+}
+
+test('promise-safe blocks foreign built-in prototype thenable hijacks (Array, Function, frozen Object, Date/Map/Set/RegExp/Error/Promise/TypedArray) while keeping own custom thenables working', async () => {
   const hijacks = [];
-  const ctx = vm.createContext({
-    record(label) {
-      hijacks.push(label);
-    },
-  });
+  const record = (label) => {
+    hijacks.push(label);
+  };
+  const cloneForeignProto = (sourceProto, { dropConstructor = false, parentProto = null, tag } = {}) => {
+    const proto = Object.create(parentProto);
+    for (const key of Reflect.ownKeys(sourceProto)) {
+      if (dropConstructor && key === 'constructor') continue;
+      if (key === 'then') continue;
+      const desc = Object.getOwnPropertyDescriptor(sourceProto, key);
+      if (desc) Object.defineProperty(proto, key, desc);
+    }
+    if (tag) Object.defineProperty(proto, Symbol.toStringTag, { value: tag, configurable: true });
+    return proto;
+  };
 
-  const crossArr = vm.runInContext(
-    `Array.prototype.then = function(res) { record('CROSS_ARRAY'); res('HIJACKED_CROSS_ARRAY'); };
-     [1, 2, 3];`,
-    ctx
-  );
-  const crossArrFrozen = vm.runInContext('Object.freeze([4, 5]);', ctx);
-  const crossFn = vm.runInContext(
-    `Function.prototype.then = function(res) { record('CROSS_FUNCTION'); res('HIJACKED_CROSS_FUNCTION'); };
-     (function crossFnSample() { return 7; });`,
-    ctx
-  );
-  const crossFnFrozen = vm.runInContext('Object.freeze(function frozenCrossFn() { return 9; });', ctx);
-  const crossFrozenObj = vm.runInContext(
-    `Object.prototype.then = function(res) { record('CROSS_FROZEN_OBJECT'); res('HIJACKED_CROSS_FROZEN_OBJECT'); };
-     Object.freeze({ safe: 123 });`,
-    ctx
-  );
-  const crossBuiltins = vm.runInContext(
-    `const built = [];
-     Date.prototype.then = function(r) { record('CROSS_DATE'); r('HIJACKED_DATE'); };
-     delete Date.prototype.constructor;
-     built.push(Object.freeze(new Date(1700000000000)));
-     RegExp.prototype.then = function(r) { record('CROSS_REGEXP'); r('HIJACKED_REGEXP'); };
-     built.push(Object.freeze(/abc/));
-     Error.prototype.then = function(r) { record('CROSS_ERROR'); r('HIJACKED_ERROR'); };
-     built.push(Object.freeze(new Error('cross-err')));
-     Map.prototype.then = function(r) { record('CROSS_MAP'); r('HIJACKED_MAP'); };
-     delete Map.prototype.constructor;
-     built.push(Object.freeze(new Map([['k', 'v']])));
-     Set.prototype.then = function(r) { record('CROSS_SET'); r('HIJACKED_SET'); };
-     built.push(Object.freeze(new Set([42])));
-     Promise.prototype.then = function(r) { record('CROSS_PROMISE_PROTO'); r('HIJACKED_PROMISE_PROTO'); };
-     built.push(Object.freeze(Object.create(Promise.prototype)));
-     Object.getPrototypeOf(Uint8Array.prototype).then = function(r) { record('CROSS_TYPED_ARRAY'); r('HIJACKED_TYPED'); };
-     built.push(new Uint8Array([1, 2]));
-     built;`,
-    ctx
-  );
+  const foreignObjProto = cloneForeignProto(Object.prototype);
+  foreignObjProto.then = function (res) { record('FOREIGN_FROZEN_OBJECT'); res('HIJACKED_CROSS_FROZEN_OBJECT'); };
+  const foreignFrozenObj = Object.freeze(Object.setPrototypeOf({ safe: 123 }, foreignObjProto));
 
-  // Separate VM realm where Object.prototype methods are completely deleted before planting .then
-  const strippedCtx = vm.createContext({
-    record(label) {
-      hijacks.push(label);
-    },
-  });
-  const strippedFrozenObj = vm.runInContext(
-    `Object.prototype.then = function(res) { record('CROSS_STRIPPED_OBJ'); res('HIJACKED_STRIPPED_OBJ'); };
-     for (const k of ['constructor','hasOwnProperty','isPrototypeOf','propertyIsEnumerable','toString','valueOf','toLocaleString','__defineGetter__','__defineSetter__','__lookupGetter__','__lookupSetter__']) {
-       delete Object.prototype[k];
-     }
-     Object.freeze({ intact: true });`,
-    strippedCtx
-  );
+  const strippedForeignObjProto = Object.create(null);
+  strippedForeignObjProto.then = function (res) { record('FOREIGN_STRIPPED_OBJ'); res('HIJACKED_STRIPPED_OBJ'); };
+  const strippedFrozenObj = Object.freeze(Object.setPrototypeOf({ intact: true }, strippedForeignObjProto));
+
+  const foreignArrProto = cloneForeignProto(Array.prototype, { parentProto: foreignObjProto });
+  foreignArrProto.then = function (res) { record('FOREIGN_ARRAY'); res('HIJACKED_CROSS_ARRAY'); };
+  const crossArr = Object.setPrototypeOf([1, 2, 3], foreignArrProto);
+  const crossArrFrozen = Object.freeze(Object.setPrototypeOf([4, 5], foreignArrProto));
+
+  const foreignDateProto = cloneForeignProto(Date.prototype, { dropConstructor: true, parentProto: foreignObjProto });
+  foreignDateProto.then = function (r) { record('FOREIGN_DATE'); r('HIJACKED_DATE'); };
+  const foreignRegExpProto = cloneForeignProto(RegExp.prototype, { parentProto: foreignObjProto });
+  foreignRegExpProto.then = function (r) { record('FOREIGN_REGEXP'); r('HIJACKED_REGEXP'); };
+  const foreignErrorProto = Object.create(foreignObjProto);
+  Object.defineProperty(foreignErrorProto, 'message', { value: '', writable: true, enumerable: false, configurable: true });
+  foreignErrorProto.then = function (r) { record('FOREIGN_ERROR'); r('HIJACKED_ERROR'); };
+  const foreignMapProto = cloneForeignProto(Map.prototype, { dropConstructor: true, parentProto: foreignObjProto });
+  foreignMapProto.then = function (r) { record('FOREIGN_MAP'); r('HIJACKED_MAP'); };
+  const foreignSetProto = cloneForeignProto(Set.prototype, { parentProto: foreignObjProto });
+  foreignSetProto.then = function (r) { record('FOREIGN_SET'); r('HIJACKED_SET'); };
+  const foreignPromiseProto = cloneForeignProto(Promise.prototype, { parentProto: foreignObjProto });
+  foreignPromiseProto.then = function (r) { record('FOREIGN_PROMISE_PROTO'); r('HIJACKED_PROMISE_PROTO'); };
+  const foreignTypedArrayProto = cloneForeignProto(Object.getPrototypeOf(Uint8Array.prototype), { parentProto: foreignObjProto });
+  foreignTypedArrayProto.then = function (r) { record('FOREIGN_TYPED_ARRAY'); r('HIJACKED_TYPED'); };
+  const foreignUint8Proto = cloneForeignProto(Uint8Array.prototype, { parentProto: foreignTypedArrayProto });
+
+  const crossBuiltins = [
+    { value: Object.freeze(Object.setPrototypeOf(new Date(1700000000000), foreignDateProto)), forbidden: 'HIJACKED_DATE', check: (v) => v.getTime() === 1700000000000 },
+    { value: Object.freeze(Object.setPrototypeOf(/abc/, foreignRegExpProto)), forbidden: 'HIJACKED_REGEXP', check: (v) => v.source === 'abc' },
+    { value: Object.freeze(Object.setPrototypeOf(new Error('cross-err'), foreignErrorProto)), forbidden: 'HIJACKED_ERROR', check: (v) => v.message === 'cross-err' },
+    { value: Object.freeze(Object.setPrototypeOf(new Map([['k', 'v']]), foreignMapProto)), forbidden: 'HIJACKED_MAP', check: (v) => v.get('k') === 'v' },
+    { value: Object.freeze(Object.setPrototypeOf(new Set([42]), foreignSetProto)), forbidden: 'HIJACKED_SET', check: (v) => v.has(42) === true },
+    { value: Object.freeze(Object.create(foreignPromiseProto)), forbidden: 'HIJACKED_PROMISE_PROTO', check: (v) => typeof v === 'object' && v !== null },
+    { value: Object.setPrototypeOf(new Uint8Array([1, 2]), foreignUint8Proto), forbidden: 'HIJACKED_TYPED', check: (v) => v[0] === 1 && v[1] === 2 },
+  ];
 
   const resArr = await makeResolvedPromise(crossArr);
   assert.deepEqual([...resArr], [1, 2, 3]);
   const resArrFrozen = await makeResolvedPromise(crossArrFrozen);
   assert.deepEqual([...resArrFrozen], [4, 5]);
-  const resFn = await makeResolvedPromise(crossFn);
-  assert.equal(resFn(), 7);
-  const resFnFrozen = await makeResolvedPromise(crossFnFrozen);
-  assert.equal(resFnFrozen(), 9);
-  const resObj = await makeResolvedPromise(crossFrozenObj);
+  const resObj = await makeResolvedPromise(foreignFrozenObj);
   assert.equal(resObj.safe, 123);
   const resStripped = await makeResolvedPromise(strippedFrozenObj);
   assert.equal(resStripped.intact, true);
 
-  for (const item of crossBuiltins) {
-    const out = await safeResolveAndThen(item, (v) => v);
-    assert.ok(out !== 'HIJACKED_DATE' && out !== 'HIJACKED_REGEXP' && out !== 'HIJACKED_ERROR');
+  const allForbidden = crossBuiltins.map((entry) => entry.forbidden);
+  for (const entry of crossBuiltins) {
+    const out = await safeResolveAndThen(entry.value, (v) => v);
+    assert.equal(allForbidden.includes(out), false, `Forbidden hijack returned: ${String(out)}`);
+    assert.equal(entry.check(out), true, `Built-in value lost semantics for ${entry.forbidden}`);
   }
   assert.equal(observeAsyncValue(crossArr).isAsync, false);
-  assert.equal(observeAsyncValue(crossFn).isAsync, false);
-  assert.equal(observeAsyncValue(crossFrozenObj).isAsync, false);
-  assert.deepEqual(hijacks, [], `Expected 0 cross-realm hijacks, got: ${hijacks.join(', ')}`);
+  assert.equal(observeAsyncValue(foreignFrozenObj).isAsync, false);
+  assert.deepEqual(hijacks, [], `Expected 0 foreign-prototype hijacks, got: ${hijacks.join(', ')}`);
 
-  // Legitimate own-property custom thenable & clean cross-realm Promise continue to resolve
+  // Test poisoned Function.prototype.then in an isolated Node process (real cross-realm V8 check runs in Chromium iframe E2E)
+  const fnRes = await runIsolatedNodeCjs(
+    `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const origPromThen = Promise.prototype.then;
+const ps = require(payload.promiseSafePath);
+const origFnThen = Object.getOwnPropertyDescriptor(Function.prototype, 'then');
+let fnHijacks = 0;
+Function.prototype.then = function(res) { fnHijacks += 1; res('HIJACKED_FUNCTION'); };
+const restore = () => {
+  if (origFnThen) Object.defineProperty(Function.prototype, 'then', origFnThen);
+  else delete Function.prototype.then;
+};
+const sampleFn = function crossFnSample() { return 7; };
+const frozenFn = Object.freeze(function frozenCrossFn() { return 9; });
+const obsAsync = ps.observeAsyncValue(sampleFn).isAsync;
+origPromThen.call(ps.makeResolvedPromise(sampleFn), (r1) => {
+  origPromThen.call(ps.makeResolvedPromise(frozenFn), (r2) => {
+    restore();
+    process.stdout.write(JSON.stringify({ obsAsync, v1: r1(), v2: r2(), fnHijacks }) + '\\n');
+  }, (err) => { restore(); process.stderr.write(String(err) + '\\n'); process.exit(1); });
+}, (err) => { restore(); process.stderr.write(String(err) + '\\n'); process.exit(1); });
+`,
+    { promiseSafePath: path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'promise-safe.js') }
+  );
+  assert.equal(fnRes.obsAsync, false);
+  assert.equal(fnRes.v1, 7);
+  assert.equal(fnRes.v2, 9);
+  assert.equal(fnRes.fnHijacks, 0);
+
+  // Legitimate own-property custom thenable & clean native Promise continue to resolve
   const legit = await makeResolvedPromise({
     then(resolve) {
       resolve('LEGIT_OWN');
@@ -498,10 +553,7 @@ test('promise-safe blocks cross-realm built-in prototype thenable hijacks (Array
     })
   );
   assert.equal(legitNull, 'LEGIT_NULL');
-
-  const cleanCtx = vm.createContext({});
-  const crossNativePromise = vm.runInContext('Promise.resolve("CROSS_PROMISE_OK")', cleanCtx);
-  assert.equal(await makeResolvedPromise(crossNativePromise), 'CROSS_PROMISE_OK');
+  assert.equal(await makeResolvedPromise(Promise.resolve('NATIVE_PROMISE_OK')), 'NATIVE_PROMISE_OK');
 });
 
 test('spoofed shadowless DOM + probe echo listener cannot hijack peerCoexist, abandon drawer, leak sync payloads, or receive invoke events', async () => {
@@ -907,7 +959,7 @@ test('captured crypto survives deletion of globalThis.crypto & win.crypto=null, 
 });
 
 test('Drawer focus trap skips hidden, inert, aria-hidden, and closed details descendants', async () => {
-  const { doc, win } = makeFakeDom();
+  const { doc, win, makeEl } = makeFakeDom();
   const bootstrap = loadFreshRemoteBootstrapIsolated();
   const res = await bootstrap.bootRemoteWebHost({
     doc,
@@ -924,32 +976,92 @@ test('Drawer focus trap skips hidden, inert, aria-hidden, and closed details des
     res.controller.drawerUi.setOpen(true);
     const drawer = sr.querySelector('#rah-drawer-panel');
     const closeBtn = sr.querySelector('[data-rah-close="1"]');
+
+    // Append inert, aria-hidden="true", and closed <details> subtrees with focusable buttons
+    const inertWrap = makeEl('div');
+    inertWrap.inert = true;
+    inertWrap.setAttribute('inert', '');
+    const inertBtn = makeEl('button');
+    inertBtn.setAttribute('data-test-inert', '1');
+    inertBtn.textContent = 'Inert Button';
+    inertWrap.appendChild(inertBtn);
+    drawer.appendChild(inertWrap);
+
+    const ariaHiddenWrap = makeEl('div');
+    ariaHiddenWrap.setAttribute('aria-hidden', 'true');
+    const ariaHiddenBtn = makeEl('button');
+    ariaHiddenBtn.setAttribute('data-test-aria-hidden', '1');
+    ariaHiddenBtn.textContent = 'Aria Hidden Button';
+    ariaHiddenWrap.appendChild(ariaHiddenBtn);
+    drawer.appendChild(ariaHiddenWrap);
+
+    const closedDetails = makeEl('details');
+    closedDetails.open = false;
+    const detailsSummary = makeEl('summary');
+    detailsSummary.setAttribute('data-test-summary', '1');
+    detailsSummary.textContent = 'Toggle Details';
+    const closedDetailsBtn = makeEl('button');
+    closedDetailsBtn.setAttribute('data-test-closed-detail', '1');
+    closedDetailsBtn.textContent = 'Hidden Detail Button';
+    closedDetails.appendChild(detailsSummary);
+    closedDetails.appendChild(closedDetailsBtn);
+    drawer.appendChild(closedDetails);
+
     const selector =
       'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), summary, a[href], [tabindex]:not([tabindex="-1"])';
     const allFocusables = drawer.querySelectorAll(selector);
     const visibleFocusables = allFocusables.filter((el) => {
+      if (el.getAttribute('tabindex') === '-1') return false;
       let cur = el;
+      let prev = null;
       while (cur && cur !== drawer) {
-        if (cur.hidden || cur.hasAttribute('hidden')) return false;
+        if (cur.hidden || cur.inert || cur.hasAttribute('hidden') || cur.hasAttribute('inert')) return false;
+        if (cur.getAttribute('aria-hidden') === 'true') return false;
+        if (cur.style && (cur.style.display === 'none' || cur.style.visibility === 'hidden')) return false;
+        if (cur.tagName === 'DETAILS' && prev && !cur.open && !cur.hasAttribute('open') && prev.tagName !== 'SUMMARY') {
+          return false;
+        }
+        prev = cur;
         cur = cur.parentNode;
       }
       return true;
     });
+    const describeEl = (el) => (el ? `${el.tagName}:${el.textContent || el.getAttribute('data-test-summary') || ''}` : 'null');
     assert.ok(allFocusables.length > visibleFocusables.length, 'Hidden inactive pane focusables must exist in DOM');
+    assert.equal(visibleFocusables.includes(inertBtn), false);
+    assert.equal(visibleFocusables.includes(ariaHiddenBtn), false);
+    assert.equal(visibleFocusables.includes(closedDetailsBtn), false);
+    assert.equal(visibleFocusables.includes(detailsSummary), true);
     const lastVisible = visibleFocusables[visibleFocusables.length - 1];
     const firstVisible = visibleFocusables[0];
     assert.ok(firstVisible && lastVisible);
-    assert.equal(lastVisible.tagName, 'BUTTON');
-    const allButtons = drawer.querySelectorAll('button:not([disabled]):not([hidden])');
-    const visibleButtons = allButtons.filter((b) => {
-      let cur = b;
-      while (cur && cur !== drawer) {
-        if (cur.hidden || cur.hasAttribute('hidden')) return false;
-        cur = cur.parentNode;
-      }
-      return true;
-    });
-    assert.ok(allButtons.length > visibleButtons.length, 'Hidden inactive pane buttons must exist in DOM');
+    assert.ok(lastVisible === detailsSummary, `Expected last visible ${describeEl(detailsSummary)}, got ${describeEl(lastVisible)}`);
+
+    // Walk forward through the entire drawer via Tab and ensure inert, aria-hidden, and closed details buttons are skipped
+    firstVisible.focus();
+    const visitedForward = [sr.activeElement];
+    for (let i = 0; i < visibleFocusables.length; i += 1) {
+      let stepPrevented = false;
+      win.dispatchEvent({
+        type: 'keydown',
+        key: 'Tab',
+        shiftKey: false,
+        isTrusted: true,
+        preventDefault() {
+          stepPrevented = true;
+        },
+      });
+      assert.equal(stepPrevented, true);
+      visitedForward.push(sr.activeElement);
+    }
+    assert.equal(visitedForward.includes(inertBtn), false, 'Tab must skip button inside inert subtree');
+    assert.equal(visitedForward.includes(ariaHiddenBtn), false, 'Tab must skip button inside aria-hidden="true" subtree');
+    assert.equal(visitedForward.includes(closedDetailsBtn), false, 'Tab must skip button inside closed <details>');
+    assert.equal(visitedForward.includes(detailsSummary), true, 'Tab must reach <summary> of closed <details>');
+    assert.ok(
+      visitedForward[visitedForward.length - 1] === firstVisible,
+      `Tab must wrap back to ${describeEl(firstVisible)}, got ${describeEl(visitedForward[visitedForward.length - 1])}`
+    );
 
     // Tab from last visible must wrap to first visible (NOT let focus escape onto hidden tab control or pill)
     lastVisible.focus();
@@ -964,7 +1076,7 @@ test('Drawer focus trap skips hidden, inert, aria-hidden, and closed details des
       },
     });
     assert.equal(prevented, true);
-    assert.equal(sr.activeElement, firstVisible);
+    assert.ok(sr.activeElement === firstVisible, `Expected wrap to ${describeEl(firstVisible)}, got ${describeEl(sr.activeElement)}`);
 
     // Shift+Tab from first visible must wrap back to last visible
     prevented = false;
@@ -978,7 +1090,10 @@ test('Drawer focus trap skips hidden, inert, aria-hidden, and closed details des
       },
     });
     assert.equal(prevented, true);
-    assert.equal(sr.activeElement, lastVisible);
+    assert.ok(sr.activeElement === lastVisible, `Expected Shift+Tab wrap to ${describeEl(lastVisible)}, got ${describeEl(sr.activeElement)}`);
+    assert.notEqual(sr.activeElement, inertBtn);
+    assert.notEqual(sr.activeElement, ariaHiddenBtn);
+    assert.notEqual(sr.activeElement, closedDetailsBtn);
     assert.ok(closeBtn);
   } finally {
     res.controller.dispose();

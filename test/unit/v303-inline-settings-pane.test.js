@@ -387,14 +387,14 @@ test('v3.0.3: Desktop Settings renders Tier-2 schema and Tier-3 canvas plugin pa
   assert.equal(ui.getActivePluginPageKey(), 'antigravity-mcp-manager:mcp-settings');
   assert.equal(coordinator.getActivePageKey(), 'antigravity-mcp-manager:mcp-settings');
   assert.equal(nativePanel.style.display, 'none', 'Native Settings panel must be hidden while inline plugin page is active');
-  assert.equal(mcpBtn.getAttribute('aria-selected'), 'true');
-  assert.equal(koBtn.getAttribute('aria-selected'), 'false');
+  assert.equal(mcpBtn.getAttribute('aria-current'), 'page');
+  assert.equal(koBtn.getAttribute('aria-current'), null);
 
   const inlineHostEl = contentPane.querySelector(`[${PLUGIN_PANE_ATTR}="true"]`);
   assert.ok(inlineHostEl, 'Inline plugin pane host element must be mounted inside contentPane');
   assert.equal(inlineHostEl.style.display, 'block');
   assert.ok(inlineHostEl.shadowRoot.textContent.includes('Inline MCP Canvas Ready'));
-  assert.ok(inlineHostEl.shadowRoot.textContent.includes('Addon: Antigravity MCP Manager'));
+  assert.equal(inlineHostEl.shadowRoot.querySelector('[data-addon-host-attribution]'), null, 'Host attribution badge must be isolated outside the plugin canvas shadowRoot');
   assert.equal(inlineHostEl.shadowRoot.querySelector('h2'), null, 'Canvas inline page should use compact attribution header without duplicating plugin title');
 
   // 2. Click a native tab directly -> MUST close plugin pane and restore native content even though Addon Manager was never opened
@@ -409,7 +409,7 @@ test('v3.0.3: Desktop Settings renders Tier-2 schema and Tier-3 canvas plugin pa
   assert.equal(tier2ModalOpens, 0);
   assert.equal(ui.getActivePluginPageKey(), 'ko-thought-translator:ko-settings');
   assert.equal(nativePanel.style.display, 'none');
-  assert.equal(koBtn.getAttribute('aria-selected'), 'true');
+  assert.equal(koBtn.getAttribute('aria-current'), 'page');
   assert.ok(inlineHostEl.shadowRoot.textContent.includes('한국어 번역 설정'));
   assert.ok(inlineHostEl.shadowRoot.textContent.includes('Engine: Google'));
 
@@ -426,7 +426,7 @@ test('v3.0.3: Desktop Settings renders Tier-2 schema and Tier-3 canvas plugin pa
   assert.equal(ui.isOpen(), true);
   assert.equal(ui.getActivePluginPageKey(), null);
   assert.equal(nativePanel.style.display, 'none');
-  assert.equal(koBtn.getAttribute('aria-selected'), 'false');
+  assert.equal(koBtn.getAttribute('aria-current'), null);
 
   // 5. Switch from Addon Manager directly back to MCP Manager -> closes Addon Manager, mounts MCP inline
   mcpBtn.click();

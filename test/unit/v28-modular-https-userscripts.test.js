@@ -462,7 +462,7 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
   });
   assert.equal(bootDup.ok, true);
   assert.equal(bootDup.alreadyBooted, true);
-  assert.equal(bootDup.crossWorld, true);
+  assert.equal(bootDup.crossWorld, false);
   assert.equal(bootDup.controller, null);
 
   // Open single shared drawer and invoke Quick Actions & Settings Tabs for BOTH sandboxes

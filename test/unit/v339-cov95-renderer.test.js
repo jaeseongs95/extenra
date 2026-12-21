@@ -479,7 +479,16 @@ test('TC-COV95-R01: promise-safe non-extensible species safety, hardened finally
 
   // shadowThenableOnResolvedValue on frozen object
   const frozenObj = Object.freeze({ a: 1 });
-  assert.equal(promiseSafe.shadowThenableOnResolvedValue(frozenObj), frozenObj);
+  const guardedFrozen = promiseSafe.shadowThenableOnResolvedValue(frozenObj);
+  assert.equal(guardedFrozen.a, 1);
+  assert.equal(guardedFrozen.then, undefined);
+  assert.equal(Object.isFrozen(guardedFrozen), true);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(guardedFrozen, 'a'), {
+    value: 1,
+    writable: false,
+    enumerable: true,
+    configurable: false,
+  });
 
   // observeAsyncValue: getter throws (with recovering onRejected, throwing onRejected, no onRejected)
   const getterThrows = {};
@@ -2516,14 +2525,16 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
       port: 19999,
       publicUrl: 'https://new.example',
     });
-    assert.ok(getActionErrorBanner().textContent.includes('CFG_FAIL'));
+    assert.equal(getActionErrorBanner().textContent, '원격 호스트 브리지 설정 저장에 실패했습니다.');
+    assert.equal(getActionErrorBanner().textContent.includes('CFG_FAIL'), false);
 
     configBridgeMode = 'throw';
     sr.querySelector('[data-ah-bridge-toggle="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.configure.length, 2);
     assert.equal(bridgeCalls.configure[1].enabled, false);
-    assert.ok(getActionErrorBanner().textContent.includes('CFG_THROW'));
+    assert.equal(getActionErrorBanner().textContent, '원격 호스트 브리지 설정 저장에 실패했습니다.');
+    assert.equal(getActionErrorBanner().textContent.includes('CFG_THROW'), false);
 
     configBridgeMode = 'ok';
     sr.querySelector('[data-ah-bridge-save="1"]').dispatchEvent({ type: 'click', isTrusted: true });
@@ -2536,13 +2547,15 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
     sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rotate, 1);
-    assert.ok(getActionErrorBanner().textContent.includes('ROT_FAIL'));
+    assert.equal(getActionErrorBanner().textContent, '원격 호스트 브리지 설정 저장에 실패했습니다.');
+    assert.equal(getActionErrorBanner().textContent.includes('ROT_FAIL'), false);
 
     rotateMode = 'throw';
     sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rotate, 2);
-    assert.ok(getActionErrorBanner().textContent.includes('ROT_THROW'));
+    assert.equal(getActionErrorBanner().textContent, '원격 호스트 브리지 설정 저장에 실패했습니다.');
+    assert.equal(getActionErrorBanner().textContent.includes('ROT_THROW'), false);
 
     rotateMode = 'ok';
     sr.querySelector('[data-ah-bridge-rotate-token="1"]').dispatchEvent({ type: 'click', isTrusted: true });
@@ -2555,13 +2568,15 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
     sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rebuild, 1);
-    assert.ok(getActionErrorBanner().textContent.includes('REBUILD_FAIL'));
+    assert.equal(getActionErrorBanner().textContent, '원격 웹 번들 빌드에 실패했습니다.');
+    assert.equal(getActionErrorBanner().textContent.includes('REBUILD_FAIL'), false);
 
     rebuildMode = 'throw';
     sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.rebuild, 2);
-    assert.ok(getActionErrorBanner().textContent.includes('REBUILD_THROW'));
+    assert.equal(getActionErrorBanner().textContent, '원격 웹 번들 빌드에 실패했습니다.');
+    assert.equal(getActionErrorBanner().textContent.includes('REBUILD_THROW'), false);
 
     rebuildMode = 'ok';
     sr.querySelector('[data-ah-action="rebuild-bundle"]').dispatchEvent({ type: 'click', isTrusted: true });
@@ -2575,14 +2590,16 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.toggle.length, 1);
     assert.deepEqual(bridgeCalls.toggle[0], ['p-act', true]);
-    assert.ok(getActionErrorBanner().textContent.includes('TOG_FAIL'));
+    assert.equal(getActionErrorBanner().textContent, '원격 웹 표시 설정 저장에 실패했습니다.');
+    assert.equal(getActionErrorBanner().textContent.includes('TOG_FAIL'), false);
 
     toggleMode = 'throw';
     sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click', isTrusted: true });
     await new Promise((r) => { queueMicrotask(() => queueMicrotask(r)); });
     assert.equal(bridgeCalls.toggle.length, 2);
     assert.deepEqual(bridgeCalls.toggle[1], ['p-act', true]);
-    assert.ok(getActionErrorBanner().textContent.includes('TOG_THROW'));
+    assert.equal(getActionErrorBanner().textContent, '원격 웹 표시 설정 저장에 실패했습니다.');
+    assert.equal(getActionErrorBanner().textContent.includes('TOG_THROW'), false);
 
     toggleMode = 'ok';
     sr.querySelector('[data-remote-toggle="p-act"]').dispatchEvent({ type: 'click', isTrusted: true });
