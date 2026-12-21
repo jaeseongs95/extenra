@@ -9,6 +9,15 @@
  */
 
 // GF(256) with primitive polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11d)
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ArrayIsArray = Array.isArray;
+const _NumberIsInteger = Number.isInteger;
+
+function readOwn(obj, key, defaultVal) {
+  if (!obj || typeof obj !== 'object') return defaultVal;
+  return _ObjectHasOwn(obj, key) && obj[key] !== undefined ? obj[key] : defaultVal;
+}
+
 const GF_EXP = new Uint8Array(512);
 const GF_LOG = new Uint8Array(256);
 (function initGaloisField() {
@@ -341,6 +350,53 @@ function computePenalty(modules) {
     }
   }
 
+  // N3: finder-like 1:1:3:1:1 pattern adjacent to 4 light modules (row & col)
+  function matchesFinderLikePattern(getCell, start) {
+    const p1 =
+      getCell(start) === 1 &&
+      getCell(start + 1) === 0 &&
+      getCell(start + 2) === 1 &&
+      getCell(start + 3) === 1 &&
+      getCell(start + 4) === 1 &&
+      getCell(start + 5) === 0 &&
+      getCell(start + 6) === 1 &&
+      getCell(start + 7) === 0 &&
+      getCell(start + 8) === 0 &&
+      getCell(start + 9) === 0 &&
+      getCell(start + 10) === 0;
+    if (p1) return true;
+    return (
+      getCell(start) === 0 &&
+      getCell(start + 1) === 0 &&
+      getCell(start + 2) === 0 &&
+      getCell(start + 3) === 0 &&
+      getCell(start + 4) === 1 &&
+      getCell(start + 5) === 0 &&
+      getCell(start + 6) === 1 &&
+      getCell(start + 7) === 1 &&
+      getCell(start + 8) === 1 &&
+      getCell(start + 9) === 0 &&
+      getCell(start + 10) === 1
+    );
+  }
+
+  function scoreN3Line(getCell) {
+    let linePenalty = 0;
+    for (let i = 0; i <= size - 11; i += 1) {
+      if (matchesFinderLikePattern(getCell, i)) {
+        linePenalty += 40;
+      }
+    }
+    return linePenalty;
+  }
+
+  for (let r = 0; r < size; r += 1) {
+    penalty += scoreN3Line((idx) => modules[r][idx]);
+  }
+  for (let c = 0; c < size; c += 1) {
+    penalty += scoreN3Line((idx) => modules[idx][c]);
+  }
+
   // N4: dark module balance
   let darkCount = 0;
   for (let r = 0; r < size; r += 1) {
@@ -440,22 +496,28 @@ function encodeQrMatrix(text) {
  * producing a standard high-contrast black-on-white scannable QR code on dark terminals.
  *
  * @param {string} matrixOrText
- * @param {{ quietZone?: number, invert?: boolean }} [options]
+ * @param {{ quietZone?: number, invert?: boolean } | null} [rawOptions=null]
  * @returns {string}
  */
-function renderQrAscii(matrixOrText, { quietZone = 2, invert = false } = {}) {
+function renderQrAscii(matrixOrText, rawOptions = null) {
+  const quietZone = readOwn(rawOptions, 'quietZone', 4);
+  const invert = readOwn(rawOptions, 'invert', false) === true;
   const qr = typeof matrixOrText === 'string' ? encodeQrMatrix(matrixOrText) : matrixOrText;
-  if (!qr || !Array.isArray(qr.modules) || qr.modules.length === 0) {
+  const qrModules = readOwn(qr, 'modules', null);
+  if (!qr || !_ArrayIsArray(qrModules) || qrModules.length === 0) {
     throw new Error('ERR_QR_INVALID_MATRIX');
   }
-  const size = qr.modules.length;
-  const qz = Number.isInteger(quietZone) && quietZone >= 0 && quietZone <= 8 ? quietZone : 2;
+  const size = qrModules.length;
+  const qz = _NumberIsInteger(quietZone) && quietZone >= 0 && quietZone <= 8 ? quietZone : 4;
   const total = size + qz * 2;
 
   function isLightCell(r, c) {
     const mr = r - qz;
     const mc = c - qz;
-    const isDark = mr >= 0 && mc >= 0 && mr < size && mc < size ? qr.modules[mr][mc] === 1 : false;
+    const isDark =
+      mr >= 0 && mc >= 0 && mr < size && mc < size && _ObjectHasOwn(qrModules, mr) && qrModules[mr]
+        ? qrModules[mr][mc] === 1
+        : false;
     return invert ? isDark : !isDark;
   }
 

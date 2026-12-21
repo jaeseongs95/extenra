@@ -29,6 +29,7 @@ const {
   hasUnsafeAncestorDirectoryAsync,
   lstatSafeNoFollow,
   lstatSafeNoFollowAsync,
+  statNlinkExceedsOne,
   readFileBoundedNoFollowSync,
   writeAtomicUtf8FileSafe,
   writeAtomicUtf8FileSafeAsync,
@@ -36,9 +37,9 @@ const {
   isFilesystemCaseInsensitiveAtPath,
   unlinkTempNoFollowSafeAsync,
 } = require('../fs-safety');
+const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
 const { parseSafeJson } = require('../../runtime/shared/safe-json');
 const { ASAR_STATUSES, RECONCILE_ACTIONS } = require('./asar-enums');
-const { ANTIGRAVITY_HOST_PROFILE } = require('../../profiles/antigravity');
 
 const MAX_RECONCILE_STATE_BYTES = 256 * 1024;
 const ASAR_WAIT_REASONS = Object.freeze({
@@ -148,8 +149,8 @@ function isAllowedExternalNodePath(
   }
   if (checkExists) {
     try {
-      const st = lstatSafeNoFollow(candidatePath);
-      if (!st || st.isSymbolicLink() || !st.isFile()) return false;
+      const st = lstatSafeNoFollow(candidatePath, fs, { bigint: true });
+      if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) return false;
     } catch (_err) {
       return false;
     }
@@ -226,6 +227,14 @@ function resolveReconcileStatePath(paths) {
   return base ? path.join(base, 'reconcile-state.json') : null;
 }
 
+function createCorruptReconcileState(error) {
+  return {
+    ...normalizeReconcileState(null),
+    corrupted: true,
+    error: String(error || 'ERR_RECONCILE_STATE_CORRUPTED'),
+  };
+}
+
 /**
  * Reads reconcile state.
  *
@@ -233,20 +242,36 @@ function resolveReconcileStatePath(paths) {
  * @returns {Record<string, unknown>}
  */
 function readReconcileState(statePath) {
-  if (!statePath || typeof statePath !== 'string' || isUnsafePlatformPath(statePath)) {
+  if (!statePath || typeof statePath !== 'string') {
     return normalizeReconcileState(null);
+  }
+  if (isUnsafePlatformPath(statePath)) {
+    return createCorruptReconcileState('ERR_RECONCILE_STATE_UNSAFE_PATH');
   }
   try {
     const readRes = readFileBoundedNoFollowSync(statePath, {
       maxBytes: MAX_RECONCILE_STATE_BYTES,
       encoding: 'utf8',
     });
-    if (!readRes.ok || typeof readRes.text !== 'string') {
-      return normalizeReconcileState(null);
+    if (!readRes.ok) {
+      if (readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+        return normalizeReconcileState(null);
+      }
+      return createCorruptReconcileState(`ERR_RECONCILE_STATE_${readRes.kind || 'READ_FAILED'}`);
     }
-    return normalizeReconcileState(parseSafeJson(readRes.text));
-  } catch (_err) {
-    return normalizeReconcileState(null);
+    if (typeof readRes.text !== 'string') {
+      return createCorruptReconcileState('ERR_RECONCILE_STATE_READ_FAILED');
+    }
+    const parsed = parseSafeJson(readRes.text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return createCorruptReconcileState('ERR_RECONCILE_STATE_INVALID_JSON');
+    }
+    if (parsed.schemaVersion !== undefined && parsed.schemaVersion !== 1) {
+      return createCorruptReconcileState('ERR_RECONCILE_STATE_SCHEMA_INVALID');
+    }
+    return normalizeReconcileState(parsed);
+  } catch (err) {
+    return createCorruptReconcileState(err && err.message ? err.message : 'ERR_RECONCILE_STATE_CORRUPTED');
   }
 }
 
@@ -303,10 +328,22 @@ function reconcileElectronHost(
   const statePath = resolveReconcileStatePath(ctx && ctx.paths);
   const state = readReconcileState(statePath);
   const diag = lifecyclePort.diagnoseHost(ctx);
+  if (state && state.corrupted) {
+    return {
+      ok: false,
+      action: RECONCILE_ACTIONS.FAILED,
+      reason: 'ERR_RECONCILE_STATE_CORRUPTED',
+      error: state.error,
+      asarSha256: (diag && diag.asarSha256) || null,
+      appVersion: (diag && diag.appVersion) || null,
+      statePath,
+      diag,
+    };
+  }
   const resolveDetectOnlyFn =
     ctx?.activeProfile?.updateSurvival?.resolveDetectOnly ||
     ctx?.profile?.updateSurvival?.resolveDetectOnly ||
-    ANTIGRAVITY_HOST_PROFILE.updateSurvival.resolveDetectOnly;
+    null;
   let effectiveDetectOnly = false;
   if (typeof detectOnly === 'boolean') {
     effectiveDetectOnly = detectOnly;
@@ -474,16 +511,20 @@ async function isHandoffCancelledAsync(ackFilePath) {
 }
 
 async function cleanupHandoffSignalsAsync(ackFilePath) {
-  if (typeof ackFilePath !== 'string' || !ackFilePath.trim()) return;
+  const warnings = [];
+  if (typeof ackFilePath !== 'string' || !ackFilePath.trim()) return warnings;
   for (const p of [ackFilePath, `${ackFilePath}.cancel`]) {
     if (isUnsafePlatformPath(p)) continue;
     try {
       if (await hasUnsafeAncestorDirectoryAsync(p)) continue;
       if (isRegularNonSymlinkStat(await lstatSafeNoFollowAsync(p))) await unlinkTempNoFollowSafeAsync(p);
-    } catch (_err) {
-      continue;
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        warnings.push(err && err.code ? err.code : 'ERR_SIGNAL_CLEANUP_FAILED');
+      }
     }
   }
+  return warnings;
 }
 
 async function validateExecutableForRealSpawnAsync(appExecutablePath) {
@@ -491,8 +532,14 @@ async function validateExecutableForRealSpawnAsync(appExecutablePath) {
     return { ok: false, reason: 'ERR_APP_EXECUTABLE_UNSAFE_PATH', error: 'ERR_APP_EXECUTABLE_UNSAFE_PATH' };
   }
   try {
-    const st = await fs.promises.stat(appExecutablePath);
+    if (await hasUnsafeAncestorDirectoryAsync(appExecutablePath)) {
+      return { ok: false, reason: 'ERR_APP_EXECUTABLE_UNSAFE_PATH', error: 'ERR_APP_EXECUTABLE_UNSAFE_PATH' };
+    }
+    const st = await lstatSafeNoFollowAsync(appExecutablePath, fs.promises, { bigint: true });
+    if (!st) return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FOUND', error: 'ERR_APP_EXECUTABLE_NOT_FOUND' };
+    if (st.isSymbolicLink()) return { ok: false, reason: 'ERR_APP_EXECUTABLE_SYMLINK_FORBIDDEN', error: 'ERR_APP_EXECUTABLE_SYMLINK_FORBIDDEN' };
     if (!st.isFile()) return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FILE', error: 'ERR_APP_EXECUTABLE_NOT_FILE' };
+    if (statNlinkExceedsOne(st)) return { ok: false, reason: 'ERR_APP_EXECUTABLE_HARDLINK_FORBIDDEN', error: 'ERR_APP_EXECUTABLE_HARDLINK_FORBIDDEN' };
     await fs.promises.access(appExecutablePath, fs.constants.X_OK);
     return { ok: true };
   } catch (err) {
@@ -505,8 +552,14 @@ function validateExecutableForRealSpawn(appExecutablePath) {
     return { ok: false, reason: 'ERR_APP_EXECUTABLE_UNSAFE_PATH', error: 'ERR_APP_EXECUTABLE_UNSAFE_PATH' };
   }
   try {
-    const st = fs.statSync(appExecutablePath);
+    if (hasUnsafeAncestorDirectory(appExecutablePath)) {
+      return { ok: false, reason: 'ERR_APP_EXECUTABLE_UNSAFE_PATH', error: 'ERR_APP_EXECUTABLE_UNSAFE_PATH' };
+    }
+    const st = lstatSafeNoFollow(appExecutablePath, fs, { bigint: true });
+    if (!st) return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FOUND', error: 'ERR_APP_EXECUTABLE_NOT_FOUND' };
+    if (st.isSymbolicLink()) return { ok: false, reason: 'ERR_APP_EXECUTABLE_SYMLINK_FORBIDDEN', error: 'ERR_APP_EXECUTABLE_SYMLINK_FORBIDDEN' };
     if (!st.isFile()) return { ok: false, reason: 'ERR_APP_EXECUTABLE_NOT_FILE', error: 'ERR_APP_EXECUTABLE_NOT_FILE' };
+    if (statNlinkExceedsOne(st)) return { ok: false, reason: 'ERR_APP_EXECUTABLE_HARDLINK_FORBIDDEN', error: 'ERR_APP_EXECUTABLE_HARDLINK_FORBIDDEN' };
     fs.accessSync(appExecutablePath, fs.constants.X_OK);
     return { ok: true };
   } catch (err) {
@@ -778,6 +831,9 @@ async function runDetachedHandoffReconcile(
               lastCheckedSig = sig;
             }
           }
+        } else {
+          lastSig = null;
+          stableTicks = 0;
         }
         await sleepFn(pollMs);
       }

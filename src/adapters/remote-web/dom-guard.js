@@ -35,10 +35,18 @@ const _ShadowRootModeGet =
 const _WeakMap = WeakMap;
 const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
 const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
+const _WeakSet = WeakSet;
+const _WeakSetAdd = Function.prototype.call.bind(WeakSet.prototype.add);
+const _WeakSetHas = Function.prototype.call.bind(WeakSet.prototype.has);
+const _Map = Map;
+const _MapGet = Function.prototype.call.bind(Map.prototype.get);
+const _MapSet = Function.prototype.call.bind(Map.prototype.set);
+const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _StringSplit = Function.prototype.call.bind(String.prototype.split);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringFromCharCode = String.fromCharCode;
 
@@ -53,7 +61,15 @@ const FORBIDDEN_TAG_MAP = _ObjectFreeze(
 const URL_ATTR_MAP = _ObjectFreeze(
   (() => {
     const m = _ObjectCreate(null);
-    const attrs = ['href', 'src', 'xlink:href', 'formaction', 'action'];
+    const attrs = ['href', 'src', 'xlink:href', 'formaction', 'action', 'poster', 'srcset', 'ping', 'background', 'data'];
+    for (let i = 0; i < attrs.length; i += 1) m[attrs[i]] = true;
+    return m;
+  })()
+);
+const PROTECTED_HOST_ATTR_MAP = _ObjectFreeze(
+  (() => {
+    const m = _ObjectCreate(null);
+    const attrs = ['id', 'translate', 'data-addon-host-ignore', 'data-addon-host-no-translate'];
     for (let i = 0; i < attrs.length; i += 1) m[attrs[i]] = true;
     return m;
   })()
@@ -63,6 +79,8 @@ const SAFE_EXTRA_ATTR_NAME_RE = /^[a-z][a-z0-9-]*$/i;
 const SAFE_TAG_NAME_RE = /^[a-z][a-z0-9-]*$/;
 const closedShadowRootsByHost = new _WeakMap();
 const openShadowRootsByHost = new _WeakMap();
+const trustedShadowRoots = new _WeakSet();
+const collidedHostsByDoc = new _WeakMap();
 
 /**
  * Returns the host-owned closed ShadowRoot previously created by `createShadowContainer`, or `null`
@@ -106,6 +124,45 @@ function hasForbiddenUrlScheme(value) {
   return _RegExpExec(FORBIDDEN_URL_SCHEME_RE, normalized) !== null;
 }
 
+function stripControlCharsKeepSpace(raw) {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = _StringCharCodeAt(raw, i);
+    if (code < 0x20) continue;
+    out += _StringFromCharCode(code);
+  }
+  return out;
+}
+
+function hasForbiddenUrlInSrcset(value) {
+  const raw = _String(value || '');
+  if (hasForbiddenUrlScheme(raw)) return true;
+  const cleaned = stripControlCharsKeepSpace(raw);
+  const candidates = _StringSplit(cleaned, ',');
+  for (let i = 0; i < candidates.length; i += 1) {
+    if (hasForbiddenUrlScheme(candidates[i])) return true;
+  }
+  return false;
+}
+
+function hasForbiddenUrlInPing(value) {
+  const raw = _String(value || '');
+  if (hasForbiddenUrlScheme(raw)) return true;
+  const cleaned = stripControlCharsKeepSpace(raw);
+  const tokens = _StringSplit(cleaned, ' ');
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i] && hasForbiddenUrlScheme(tokens[i])) return true;
+  }
+  return false;
+}
+
+function isForbiddenUrlAttrValue(lowerKey, strVal) {
+  if (lowerKey === 'srcset') return hasForbiddenUrlInSrcset(strVal);
+  if (lowerKey === 'ping') return hasForbiddenUrlInPing(strVal);
+  if (_ObjectHasOwn(URL_ATTR_MAP, lowerKey)) return hasForbiddenUrlScheme(strVal);
+  return false;
+}
+
 /**
  * Checks whether an extra attribute name is syntactically safe and not an inline `on*` event handler.
  *
@@ -116,8 +173,7 @@ function isSafeExtraAttrName(attr) {
   if (typeof attr !== 'string') return false;
   const trimmed = _StringTrim(attr);
   if (!trimmed || _RegExpExec(SAFE_EXTRA_ATTR_NAME_RE, trimmed) === null) return false;
-  if (_StringStartsWith(_StringToLowerCase(trimmed), 'on')) return false;
-  return true;
+  return !_StringStartsWith(_StringToLowerCase(trimmed), 'on');
 }
 
 /**
@@ -150,7 +206,7 @@ function createElementSafe(doc, tagName, attrs = null, text = null) {
         throw new SecurityPolicyError('ERR_FORBIDDEN_INLINE_HANDLER_ATTR', `Forbidden event attribute: ${k}`);
       }
       const strVal = _String(v);
-      if (_ObjectHasOwn(URL_ATTR_MAP, lowerKey) && hasForbiddenUrlScheme(strVal)) {
+      if (isForbiddenUrlAttrValue(lowerKey, strVal)) {
         throw new SecurityPolicyError('ERR_FORBIDDEN_URL_ATTR_SCHEME', `Forbidden URL scheme in attribute ${k}`);
       }
       el.setAttribute(k, strVal);
@@ -170,6 +226,9 @@ function createElementSafe(doc, tagName, attrs = null, text = null) {
  */
 function clearChildrenSafe(el) {
   if (!el) return;
+  if (_ShadowRootProto && _ObjectIsPrototypeOf(_ShadowRootProto, el) && !_WeakSetHas(trustedShadowRoots, el)) {
+    throw new SecurityPolicyError('ERR_UNTRUSTED_SHADOW_ROOT', 'Refusing to clear untrusted ShadowRoot');
+  }
   while (el.firstChild) {
     el.removeChild(el.firstChild);
   }
@@ -251,12 +310,24 @@ function createShadowContainer(doc, hostId, rawOptions = null) {
     } else {
       const existingRoot =
         _WeakMapGet(openShadowRootsByHost, hostEl) ||
-        hostEl.shadowRoot ||
         _WeakMapGet(closedShadowRootsByHost, hostEl) ||
         null;
       if (existingRoot) {
         return { hostEl, shadowRoot: existingRoot, reused: true };
       }
+      collidedUntrustedId = true;
+    }
+  }
+
+  const collidedKey = `${effectiveMode}\0${_String(hostId)}`;
+  if (collidedUntrustedId) {
+    const docCollidedMap = _WeakMapGet(collidedHostsByDoc, doc);
+    const cachedCollided = docCollidedMap ? _MapGet(docCollidedMap, collidedKey) : null;
+    if (cachedCollided && cachedCollided.hostEl && cachedCollided.hostEl.isConnected !== false && cachedCollided.hostEl.parentNode) {
+      return { hostEl: cachedCollided.hostEl, shadowRoot: cachedCollided.shadowRoot, reused: true };
+    }
+    if (docCollidedMap && cachedCollided) {
+      _MapDelete(docCollidedMap, collidedKey);
     }
   }
 
@@ -269,7 +340,12 @@ function createShadowContainer(doc, hostId, rawOptions = null) {
   for (let i = 0; i < noTranslateAttrs.length; i += 1) {
     if (!_ObjectHasOwn(noTranslateAttrs, i)) continue;
     const attr = _StringTrim(_String(noTranslateAttrs[i] || ''));
-    if (isSafeExtraAttrName(attr)) {
+    const lowerAttr = _StringToLowerCase(attr);
+    if (
+      isSafeExtraAttrName(attr) &&
+      !_ObjectHasOwn(PROTECTED_HOST_ATTR_MAP, lowerAttr) &&
+      !_StringStartsWith(lowerAttr, 'data-addon-host-')
+    ) {
       hostEl.setAttribute(attr, 'true');
     }
   }
@@ -347,8 +423,10 @@ function createShadowContainer(doc, hostId, rawOptions = null) {
           );
         }
         _WeakMapSet(closedShadowRootsByHost, hostEl, shadowRoot);
+        _WeakSetAdd(trustedShadowRoots, shadowRoot);
       } else {
         _WeakMapSet(openShadowRootsByHost, hostEl, shadowRoot);
+        _WeakSetAdd(trustedShadowRoots, shadowRoot);
       }
       if (cssText) {
         shadowRoot.appendChild(createStyleElementSafe(doc, cssText));
@@ -369,7 +447,17 @@ function createShadowContainer(doc, hostId, rawOptions = null) {
     hostEl.appendChild(createStyleElementSafe(doc, cssText));
   }
 
-  return { hostEl, shadowRoot: shadowRoot || hostEl, reused: false };
+  const finalShadowRoot = shadowRoot || hostEl;
+  if (collidedUntrustedId) {
+    let docCollidedMap = _WeakMapGet(collidedHostsByDoc, doc);
+    if (!docCollidedMap) {
+      docCollidedMap = new _Map();
+      _WeakMapSet(collidedHostsByDoc, doc, docCollidedMap);
+    }
+    _MapSet(docCollidedMap, collidedKey, { hostEl, shadowRoot: finalShadowRoot });
+  }
+
+  return { hostEl, shadowRoot: finalShadowRoot, reused: false };
 }
 
 const _Set = Set;

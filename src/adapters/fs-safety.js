@@ -710,6 +710,34 @@ function sleepRetryMs(delayMs) {
   });
 }
 
+let syncSleepWaitBuf = null;
+
+/**
+ * Synchronously pauses execution for up to `delayMs` milliseconds without CPU spin-looping.
+ *
+ * @param {number} delayMs
+ * @returns {void}
+ */
+function sleepSyncMs(delayMs) {
+  const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
+  if (ms <= 0) return;
+  if (typeof SharedArrayBuffer === 'function' && typeof Atomics === 'object' && typeof Atomics.wait === 'function') {
+    try {
+      if (!syncSleepWaitBuf) {
+        syncSleepWaitBuf = new Int32Array(new SharedArrayBuffer(4));
+      }
+      Atomics.wait(syncSleepWaitBuf, 0, 0, ms);
+      return;
+    } catch (_err) {
+      // Fall through to bounded clock fallback when SharedArrayBuffer/Atomics.wait is unavailable.
+    }
+  }
+  const end = Date.now() + Math.min(ms, 50);
+  while (Date.now() < end) {
+    // Bounded fallback sleep when Atomics.wait throws or is unavailable.
+  }
+}
+
 /**
  * Synchronously renames `tmpPath` onto `finalTarget`, retrying transient Windows/POSIX lock errors.
  *
@@ -720,6 +748,7 @@ function sleepRetryMs(delayMs) {
  */
 function renameWithTransientRetrySync(tmpPath, finalTarget, { fsImpl = fs, retryCount = 4 } = {}) {
   const maxRetries = normalizeTransientRetryCount(retryCount);
+  const retryDelaysMs = buildTransientRetryDelaysMs(maxRetries);
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
       fsImpl.renameSync(tmpPath, finalTarget);
@@ -728,6 +757,7 @@ function renameWithTransientRetrySync(tmpPath, finalTarget, { fsImpl = fs, retry
       if (!err || !TRANSIENT_RENAME_CODES.has(err.code) || attempt >= maxRetries) {
         throw err;
       }
+      sleepSyncMs(retryDelaysMs[attempt]);
     }
   }
 }
@@ -836,6 +866,17 @@ async function unlinkTempNoFollowSafeAsync(tmpPath, fsImpl = fs) {
   }
 }
 
+const DANGEROUS_SPAWN_ENV_PREFIXES = Object.freeze([
+  'LD_',
+  'DYLD_',
+]);
+
+const DANGEROUS_PROTO_ENV_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
 const DANGEROUS_SPAWN_ENV_KEYS = new Set([
   'ELECTRON_RUN_AS_NODE',
   'NODE_OPTIONS',
@@ -847,33 +888,45 @@ const DANGEROUS_SPAWN_ENV_KEYS = new Set([
   'NODE_DEBUG_NATIVE',
   'NODE_TLS_REJECT_UNAUTHORIZED',
   'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'CURL_CA_BUNDLE',
+  'REQUESTS_CA_BUNDLE',
   'COMSPEC',
   'PATHEXT',
   'GIT_SSH_COMMAND',
+  'GIT_EXEC_PATH',
   'BASH_ENV',
+  'ENV',
+  'SHELLOPTS',
   'JAVA_TOOL_OPTIONS',
+  '_JAVA_OPTIONS',
+  'JDK_JAVA_OPTIONS',
+  'PYTHONHOME',
+  'PYTHONPATH',
   'PYTHONSTARTUP',
+  'RUBYOPT',
+  'RUBYLIB',
   'PERL5OPT',
-  'LD_PRELOAD',
-  'LD_LIBRARY_PATH',
-  'DYLD_INSERT_LIBRARIES',
-  'DYLD_LIBRARY_PATH',
-  'DYLD_FRAMEWORK_PATH',
+  'PERL5LIB',
 ]);
 
 /**
- * Returns a shallow copy of `baseEnv` with dangerous Node/Electron injection variables stripped case-insensitively.
+ * Returns a null-prototype shallow copy of `baseEnv` with dangerous dynamic-loader, runtime,
+ * CA-override, shell-hook, and prototype-pollution environment variables stripped case-insensitively.
  *
  * @param {Record<string, string | undefined> | null | undefined} [baseEnv=process.env]
  * @returns {Record<string, string>}
  */
 function sanitizeChildSpawnEnv(baseEnv = process.env) {
-  const clean = {};
+  const clean = Object.create(null);
   if (!baseEnv || typeof baseEnv !== 'object') return clean;
   for (const key of Object.keys(baseEnv)) {
+    if (DANGEROUS_PROTO_ENV_KEYS.has(key)) continue;
     const val = baseEnv[key];
     if (val === undefined) continue;
-    if (DANGEROUS_SPAWN_ENV_KEYS.has(key.toUpperCase())) continue;
+    const upper = key.toUpperCase();
+    if (DANGEROUS_SPAWN_ENV_KEYS.has(upper)) continue;
+    if (DANGEROUS_SPAWN_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))) continue;
     clean[key] = String(val);
   }
   return clean;
@@ -893,7 +946,15 @@ function isFilesystemCaseInsensitiveAtPath(probePath, fsImpl = fs) {
   let stOrig = null;
   for (let depth = 0; depth < 32; depth += 1) {
     if (isUnsafePlatformPath(current)) return false;
-    stOrig = lstatSafeNoFollow(current, fsImpl, { bigint: true });
+    try {
+      stOrig = lstatSafeNoFollow(current, fsImpl, { bigint: true });
+    } catch (err) {
+      if (err && (err.code === 'ENAMETOOLONG' || err.code === 'ENOTDIR')) {
+        stOrig = null;
+      } else {
+        throw err;
+      }
+    }
     if (stOrig) break;
     const parent = path.dirname(current);
     if (!parent || parent === current) break;
@@ -902,7 +963,13 @@ function isFilesystemCaseInsensitiveAtPath(probePath, fsImpl = fs) {
   if (!stOrig) return false;
   const flipped = flipPathAsciiCase(current);
   if (!flipped) return false;
-  const stFlip = lstatSafeNoFollow(flipped, fsImpl, { bigint: true });
+  let stFlip = null;
+  try {
+    stFlip = lstatSafeNoFollow(flipped, fsImpl, { bigint: true });
+  } catch (err) {
+    if (err && (err.code === 'ENAMETOOLONG' || err.code === 'ENOTDIR')) return false;
+    throw err;
+  }
   if (!stFlip) return false;
   return hasSameFileIdentity(stOrig, stFlip);
 }
@@ -923,7 +990,15 @@ async function isFilesystemCaseInsensitiveAtPathAsync(probePath, fsImpl = fs) {
   let stOrig = null;
   for (let depth = 0; depth < 32; depth += 1) {
     if (isUnsafePlatformPath(current)) return false;
-    stOrig = await lstatSafeNoFollowAsync(current, fsp, { bigint: true });
+    try {
+      stOrig = await lstatSafeNoFollowAsync(current, fsp, { bigint: true });
+    } catch (err) {
+      if (err && (err.code === 'ENAMETOOLONG' || err.code === 'ENOTDIR')) {
+        stOrig = null;
+      } else {
+        throw err;
+      }
+    }
     if (stOrig) break;
     const parent = path.dirname(current);
     if (!parent || parent === current) break;
@@ -932,7 +1007,13 @@ async function isFilesystemCaseInsensitiveAtPathAsync(probePath, fsImpl = fs) {
   if (!stOrig) return false;
   const flipped = flipPathAsciiCase(current);
   if (!flipped) return false;
-  const stFlip = await lstatSafeNoFollowAsync(flipped, fsp, { bigint: true });
+  let stFlip = null;
+  try {
+    stFlip = await lstatSafeNoFollowAsync(flipped, fsp, { bigint: true });
+  } catch (err) {
+    if (err && (err.code === 'ENAMETOOLONG' || err.code === 'ENOTDIR')) return false;
+    throw err;
+  }
   if (!stFlip) return false;
   return hasSameFileIdentity(stOrig, stFlip);
 }
@@ -988,6 +1069,7 @@ function unlinkTempNoFollowSafe(tmpPath, fsImpl = fs) {
 }
 
 module.exports = {
+  WINDOWS_RESERVED_BASE_RE,
   isUnsafePlatformPath,
   hasTrailingDotOrSpaceSegment,
   toBigIntStatField,
@@ -1002,6 +1084,7 @@ module.exports = {
   readFileBoundedNoFollowAsync,
   writeAtomicUtf8FileSafe,
   writeAtomicUtf8FileSafeAsync,
+  sleepSyncMs,
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,

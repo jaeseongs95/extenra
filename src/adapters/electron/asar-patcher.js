@@ -38,6 +38,7 @@ const { parseSafeJson } = require('../../runtime/shared/safe-json');
 
 const MAX_BACKUP_META_BYTES = 2 * 1024 * 1024;
 const MAX_ASAR_ARCHIVE_BYTES = 512 * 1024 * 1024;
+const SHA256_HEX_64_RE = /^[a-f0-9]{64}$/i;
 
 const DEFAULT_BACKUP_RETENTION = 3;
 
@@ -112,6 +113,19 @@ function getBackupIndexPath(backupsDir) {
   return path.join(backupsDir, 'index.json');
 }
 
+function createEmptyBackupIndex(extra = null) {
+  return {
+    schemaVersion: 1,
+    activeOrigSha256: null,
+    activePatchedSha256: null,
+    activeVersion: null,
+    activeBackupPath: null,
+    rolledBackAt: null,
+    pinnedShas: [],
+    ...(extra || {}),
+  };
+}
+
 /**
  * Reads backup index.
  *
@@ -120,21 +134,23 @@ function getBackupIndexPath(backupsDir) {
  */
 function readBackupIndex(backupsDir) {
   const idxPath = getBackupIndexPath(backupsDir);
-  if (!isRegularFileNoFollow(idxPath)) {
-    return {
-      schemaVersion: 1,
-      activeOrigSha256: null,
-      activePatchedSha256: null,
-      activeVersion: null,
-      activeBackupPath: null,
-      rolledBackAt: null,
-      pinnedShas: [],
-    };
-  }
   try {
+    if (isUnsafePlatformPath(idxPath) || hasUnsafeAncestorDirectory(idxPath)) {
+      return createEmptyBackupIndex({ corrupted: true, error: 'ERR_BACKUP_INDEX_UNSAFE_PATH' });
+    }
+    const idxStat = lstatSafeNoFollow(idxPath, fs, { bigint: true });
+    if (!idxStat) {
+      return createEmptyBackupIndex();
+    }
+    if (idxStat.isSymbolicLink() || !idxStat.isFile() || statNlinkExceedsOne(idxStat)) {
+      return createEmptyBackupIndex({ corrupted: true, error: 'ERR_BACKUP_INDEX_NON_REGULAR' });
+    }
     const readRes = readFileBoundedNoFollowSync(idxPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
     if (!readRes.ok || typeof readRes.text !== 'string') throw new Error(`ERR_BACKUP_INDEX_${readRes.kind || BOUNDED_READ_FAILURE_KINDS.READ_FAILED}`);
     const parsed = parseSafeJson(readRes.text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return createEmptyBackupIndex({ corrupted: true, error: 'ERR_BACKUP_INDEX_INVALID_JSON' });
+    }
     return {
       schemaVersion: 1,
       activeOrigSha256: parsed.activeOrigSha256 || null,
@@ -144,16 +160,11 @@ function readBackupIndex(backupsDir) {
       rolledBackAt: parsed.rolledBackAt || null,
       pinnedShas: Array.isArray(parsed.pinnedShas) ? parsed.pinnedShas.filter((s) => typeof s === 'string') : [],
     };
-  } catch (_err) {
-    return {
-      schemaVersion: 1,
-      activeOrigSha256: null,
-      activePatchedSha256: null,
-      activeVersion: null,
-      activeBackupPath: null,
-      rolledBackAt: null,
-      pinnedShas: [],
-    };
+  } catch (err) {
+    return createEmptyBackupIndex({
+      corrupted: true,
+      error: err && err.message ? err.message : 'ERR_BACKUP_INDEX_CORRUPTED',
+    });
   }
 }
 
@@ -222,7 +233,20 @@ function inspectBackupEntryForPrune(backupsDir, name, protectedShas, activeBacku
   const mtimeMs = origStat.mtimeMs;
   let sha = null;
   let metaUnreadable = false;
-  if (isRegularFileNoFollow(metaPath)) {
+  let metaExistsOrUnsafe = false;
+  try {
+    if (hasUnsafeAncestorDirectory(metaPath)) {
+      metaExistsOrUnsafe = true;
+    } else if (lstatSafeNoFollow(metaPath, fs, { bigint: true })) {
+      metaExistsOrUnsafe = true;
+    }
+  } catch (_metaStatErr) {
+    metaUnreadable = true;
+  }
+  if (metaExistsOrUnsafe && !metaUnreadable) {
+    if (!isRegularFileNoFollow(metaPath)) {
+      metaUnreadable = true;
+    } else {
     try {
       const metaRead = readFileBoundedNoFollowSync(metaPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
       if (!metaRead.ok || typeof metaRead.text !== 'string') {
@@ -238,6 +262,7 @@ function inspectBackupEntryForPrune(backupsDir, name, protectedShas, activeBacku
     } catch (_parseErr) {
       // Fail-closed: treat backups with unreadable/corrupt metadata as protected so pinned/active origins are never pruned.
       metaUnreadable = true;
+    }
     }
   }
   const isProtected =
@@ -257,6 +282,7 @@ function inspectBackupEntryForPrune(backupsDir, name, protectedShas, activeBacku
  */
 function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) {
   if (!isRegularDirNoFollow(backupsDir)) return;
+  if (indexObj && indexObj.corrupted) return;
   const protectedShas = new Set(indexObj.pinnedShas || []);
   if (indexObj.activeOrigSha256) protectedShas.add(indexObj.activeOrigSha256);
 
@@ -372,12 +398,16 @@ function verifyAllAsarIntegrity(archive) {
   for (const [relPath, expected] of archive.integrityMap.entries()) {
     const data = archive.fileMap.get(relPath);
     if (!data) return false;
+    if (!expected || typeof expected !== 'object' || Array.isArray(expected)) return false;
+    if (expected.algorithm !== 'SHA256') return false;
+    if (typeof expected.hash !== 'string' || !SHA256_HEX_64_RE.test(expected.hash)) return false;
+    if (!Array.isArray(expected.blocks) || expected.blocks.length === 0) return false;
     const actual = computeIntegrity(data);
-    if (expected.hash && actual.hash !== expected.hash) return false;
-    if (Array.isArray(expected.blocks)) {
-      if (expected.blocks.length !== actual.blocks.length) return false;
-      for (let i = 0; i < expected.blocks.length; i++) {
-        if (expected.blocks[i] !== actual.blocks[i]) return false;
+    if (actual.hash !== expected.hash.toLowerCase()) return false;
+    if (expected.blocks.length !== actual.blocks.length) return false;
+    for (let i = 0; i < expected.blocks.length; i += 1) {
+      if (typeof expected.blocks[i] !== 'string' || expected.blocks[i].toLowerCase() !== actual.blocks[i]) {
+        return false;
       }
     }
   }
@@ -669,7 +699,7 @@ function isPathConfinedToDir(dirPath, candidatePath) {
  * @param {string} safeVer
  * @param {string | null} currentSha256
  * @param {{ preferPatchedMatch?: boolean }} [options]
- * @returns {string | null}
+ * @returns {{ backupPath: string, metaPath: string, source: 'index' | 'backupsDir' } | null}
  */
 function findCandidateBackup(paths, safeVer, currentSha256, { preferPatchedMatch = false } = {}) {
   const backupsDir = resolveBackupsDir(paths);
@@ -981,6 +1011,9 @@ function installAsarAddonHost(paths, profile) {
 
     const backupsDir = resolveBackupsDir(paths);
     const index = readBackupIndex(backupsDir);
+    if (index.corrupted) {
+      return { status: ASAR_STATUSES.ERR_ORIG_META_CORRUPTED, appVersion: initialArchive.appVersion, error: index.error };
+    }
     const safeVer = sanitizeVersionForFilename(initialArchive.appVersion);
     const plan = resolveInstallBackupPlan({
       archive: initialArchive,
@@ -1085,9 +1118,27 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
     return { status: lockRes.code, error: lockRes.error, fsCode: lockRes.fsCode };
   }
   try {
-    const remainingManifests = isRegularDirNoFollow(paths.ADDONS_DIR)
-      ? fs.readdirSync(paths.ADDONS_DIR).filter((f) => f.endsWith('.json'))
-      : [];
+    let remainingManifests = [];
+    if (paths.ADDONS_DIR) {
+      if (isUnsafePlatformPath(paths.ADDONS_DIR) || hasUnsafeAncestorDirectory(paths.ADDONS_DIR)) {
+        return { status: ASAR_STATUSES.ERR_ASAR_SYMLINK_FORBIDDEN };
+      }
+      let addonsStat = null;
+      try {
+        addonsStat = lstatSafeNoFollow(paths.ADDONS_DIR);
+      } catch (addonsStatErr) {
+        return {
+          status: ASAR_STATUSES.ERR_ASAR_SYMLINK_FORBIDDEN,
+          error: addonsStatErr && addonsStatErr.message ? addonsStatErr.message : String(addonsStatErr),
+        };
+      }
+      if (addonsStat && (addonsStat.isSymbolicLink() || !addonsStat.isDirectory())) {
+        return { status: ASAR_STATUSES.ERR_ASAR_SYMLINK_FORBIDDEN };
+      }
+      if (addonsStat) {
+        remainingManifests = fs.readdirSync(paths.ADDONS_DIR).filter((f) => f.endsWith('.json'));
+      }
+    }
     if (remainingManifests.length > 0 && !force) {
       return {
         status: ASAR_STATUSES.BLOCKED_REGISTERED_ADDONS_REMAIN,
@@ -1098,6 +1149,11 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
     const cur = readAsarArchive(paths.ASAR_PATH);
     if (isPureUnpatchedArchive(cur, profile)) {
       return { status: ASAR_PATCH_STATUSES.ALREADY_UNPATCHED, appVersion: cur.appVersion };
+    }
+    const backupsDir = resolveBackupsDir(paths);
+    const index = readBackupIndex(backupsDir);
+    if (index.corrupted) {
+      return { status: ASAR_STATUSES.ERR_ORIG_META_CORRUPTED, appVersion: cur.appVersion, error: index.error };
     }
     const curMarkers = detectArchiveMarkers(cur, profile);
     const curSha256 = sha256Hex(cur.buf);
@@ -1145,8 +1201,6 @@ function rollbackAsarAddonHost(paths, profile, { force = false } = {}) {
       writeAtomicSync(candidate.metaPath, JSON.stringify(cleanedMeta, null, 2) + '\n');
     }
 
-    const backupsDir = resolveBackupsDir(paths);
-    const index = readBackupIndex(backupsDir);
     writeBackupIndex(backupsDir, {
       ...index,
       activePatchedSha256: null,
@@ -1239,6 +1293,7 @@ function diagnoseAsarState(paths, profile) {
     expectedPatchedSha256,
     rolledBackAt: index.rolledBackAt || null,
     updatedUnpatched,
+    ...(index.corrupted ? { backupIndexCorrupted: true, backupIndexError: index.error } : {}),
     status,
     origBuildMismatch,
     patchedShaMismatch,

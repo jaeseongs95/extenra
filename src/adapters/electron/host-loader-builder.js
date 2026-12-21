@@ -356,8 +356,8 @@ function findBestSuffix(sufCounts, xVar) {
   let bestSavings = 0;
   for (const [sfx, count] of sufCounts.entries()) {
     if (count < 2) continue;
-    const encLen = serializeSafeInlineJson(sfx).length - 2;
-    const savings = count * (encLen - (xVar.length + 1)) - (encLen + xVar.length + 4);
+    const encBytes = Buffer.byteLength(serializeSafeInlineJson(sfx), 'utf8') - 2;
+    const savings = count * (encBytes - (xVar.length + 1)) - (encBytes + xVar.length + 4);
     if (savings > bestSavings) {
       bestSavings = savings;
       bestSfx = sfx;
@@ -508,7 +508,7 @@ function unquoteSafeObjectKeys(text) {
 }
 
 function hoistBaseDirWithSeparator(baseDefs, expr, vars) {
-  if (baseDefs.length === 0 || !baseDefs[0].startsWith('_B = ')) return expr;
+  if (baseDefs.length === 0 || !baseDefs[0].startsWith('_B=')) return expr;
   for (const sepTok of ['\\\\', '/']) {
     const needle = `_B+"${sepTok}`;
     const count = expr.split(needle).length - 1;
@@ -521,7 +521,23 @@ function hoistBaseDirWithSeparator(baseDefs, expr, vars) {
   return expr;
 }
 
-function serializeDeduplicatedConfigJs(obj) {
+function resolveRelativeBaseDirExpr(bestPrefix, loaderDir) {
+  if (!loaderDir || typeof loaderDir !== 'string' || typeof bestPrefix !== 'string') return null;
+  const resolvedLoader = path.resolve(loaderDir);
+  const resolvedPrefix = path.resolve(bestPrefix);
+  const rel = path.relative(resolvedLoader, resolvedPrefix);
+  let expr = null;
+  if (rel === '') {
+    expr = '__dirname';
+  } else if (/^\.\.(?:[\\/]\.\.){0,2}$/.test(rel) && path.resolve(resolvedLoader, rel) === resolvedPrefix) {
+    expr = `require('node:path').resolve(__dirname,${serializeSafeInlineJson(rel.replace(/\\/g, '/'))})`;
+  }
+  if (!expr) return null;
+  const literal = serializeSafeInlineJson(bestPrefix);
+  return Buffer.byteLength(expr, 'utf8') < Buffer.byteLength(literal, 'utf8') ? expr : null;
+}
+
+function serializeDeduplicatedConfigJs(obj, { loaderDir = null } = {}) {
   const raw = serializeSafeInlineJson(obj);
   const vars = createShortVarAllocator();
   const arrBindings = [];
@@ -599,13 +615,18 @@ function serializeDeduplicatedConfigJs(obj) {
     }
     let bestPrefix = null;
     let bestSavings = 0;
+    let bestRelExpr = null;
     for (const [prefix, count] of dirPrefixCounts.entries()) {
       if (count < minCount) continue;
-      const encLen = serializeSafeInlineJson(prefix).length - 2;
-      const savings = count * encLen - (encLen + 14);
+      const literal = serializeSafeInlineJson(prefix);
+      const relExpr = pass === 0 ? resolveRelativeBaseDirExpr(prefix, loaderDir) : null;
+      const encBytes = Buffer.byteLength(literal, 'utf8') - 2;
+      const defBytes = Buffer.byteLength(relExpr || literal, 'utf8');
+      const savings = count * encBytes - (defBytes + 12);
       if (savings > bestSavings) {
         bestSavings = savings;
         bestPrefix = prefix;
+        bestRelExpr = relExpr;
       }
     }
     if (!bestPrefix || bestSavings < minSavings) break;
@@ -631,9 +652,10 @@ function serializeDeduplicatedConfigJs(obj) {
       baseDefs.push(`${varName}=_B+${serializeSafeInlineJson(bestPrefix)}`);
       expr = expr.split(`_B+${varName}`).join(varName);
     } else if (pass === 0) {
-      baseDefs.push(`${varName} = ${serializeSafeInlineJson(bestPrefix)}`);
+      baseDefs.push(`${varName}=${bestRelExpr || serializeSafeInlineJson(bestPrefix)}`);
     } else {
-      baseDefs.push(`${varName}=${serializeSafeInlineJson(bestPrefix)}`);
+      const passRelExpr = resolveRelativeBaseDirExpr(bestPrefix, loaderDir);
+      baseDefs.push(`${varName}=${passRelExpr || serializeSafeInlineJson(bestPrefix)}`);
     }
   }
   expr = hoistBaseDirWithSeparator(baseDefs, expr, vars);
@@ -717,8 +739,8 @@ function serializeDeduplicatedConfigJs(obj) {
     let bestValPfxSavings = 0;
     for (const [pfx, count] of prefCounts.entries()) {
       if (count < 2) continue;
-      const encLen = serializeSafeInlineJson(pfx).length - 2;
-      const savings = count * (encLen - (pVar.length + 1)) - (encLen + pVar.length + 5);
+      const encBytes = Buffer.byteLength(serializeSafeInlineJson(pfx), 'utf8') - 2;
+      const savings = count * (encBytes - (pVar.length + 1)) - (encBytes + pVar.length + 5);
       if (savings > bestValPfxSavings) {
         bestValPfxSavings = savings;
         bestValPfx = pfx;
@@ -901,7 +923,7 @@ function buildHostLoaderScriptSource(
     },
   };
 
-  const { defs: cfgDefs, expr: cfgExpr } = serializeDeduplicatedConfigJs(hostCfg);
+  const { defs: cfgDefs, expr: cfgExpr } = serializeDeduplicatedConfigJs(hostCfg, { loaderDir });
   const cfgDecls = cfgDefs.length > 0 ? `${cfgDefs[0].slice(6, -1)},` : '';
   const runtimeLookupExpr = relRuntimeDir
     ? `require('node:path').resolve(__dirname,${serializeSafeInlineJson(relRuntimeDir)})`
@@ -909,7 +931,15 @@ function buildHostLoaderScriptSource(
 
   const header = `// Auto-generated thin v${hostVersion} entry shim.\n`;
   const body = `'use strict';const ${cfgDecls}H=${cfgExpr};const RUNTIME_DIR=${runtimeLookupExpr},R=require(RUNTIME_DIR+'/main/init-main.js');module.exports={HOST_CFG:H,RUNTIME_DIR,initMain:(a,d)=>R.initMain(a,H,d),createHostRuntimeController:d=>R.createHostRuntimeController(H,d),getBuildInfo:()=>({hostVersion:H.hostVersion,buildSha8:H.buildSha8,patchMarker:H.profile.patchMarker})};\n`;
-  return Buffer.byteLength(header + body, 'utf8') < 4096 ? header + body : body;
+  const withHeader = header + body;
+  const out = Buffer.byteLength(withHeader, 'utf8') < 4096 ? withHeader : body;
+  const outBytes = Buffer.byteLength(out, 'utf8');
+  if (outBytes >= 4096) {
+    const err = new Error(`ERR_LOADER_SHIM_SIZE_EXCEEDED:${outBytes}`);
+    err.code = 'ERR_LOADER_SHIM_SIZE_EXCEEDED';
+    throw err;
+  }
+  return out;
 }
 
 module.exports = {

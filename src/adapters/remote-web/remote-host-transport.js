@@ -34,6 +34,8 @@ const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ObjectFreeze = Object.freeze;
+const _ObjectProto = Object.prototype;
+const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ArrayIsArray = Array.isArray;
 const _JsonParse = JSON.parse;
 const _JsonStringify = JSON.stringify;
@@ -55,6 +57,7 @@ const _StringIndexOf = _FunctionCall.bind(String.prototype.indexOf);
 const _StringStartsWith = _FunctionCall.bind(String.prototype.startsWith);
 const _StringEndsWith = _FunctionCall.bind(String.prototype.endsWith);
 const _StringRepeat = _FunctionCall.bind(String.prototype.repeat);
+const _StringCharCodeAt = _FunctionCall.bind(String.prototype.charCodeAt);
 const _Number = Number;
 const _NumberNaN = Number.NaN;
 const _Boolean = Boolean;
@@ -141,6 +144,16 @@ const _capturedGlobalFetch =
 const _Date = Date;
 const _dateToIso = _FunctionCall.bind(Date.prototype.toISOString);
 const _TypeError = TypeError;
+
+function readPropExcludingObjectProto(obj, key) {
+  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
+  let cur = obj;
+  for (let hop = 0; cur && cur !== _ObjectProto && hop < 8; hop += 1) {
+    if (_ObjectHasOwn(cur, key)) return obj[key];
+    cur = _ObjectGetPrototypeOf(cur);
+  }
+  return undefined;
+}
 
 const MAX_JSON_SAFE_DEPTH = 64;
 const MAX_JSON_SAFE_NODES = 16384;
@@ -365,14 +378,33 @@ function parseSafeJsonObject(raw) {
 
 function decodeBase64UrlToUtf8(input) {
   if (typeof input !== 'string' || !input) return null;
+  let padStart = -1;
   let normalized = '';
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i];
+    if (ch === '=') {
+      if (padStart === -1) padStart = i;
+      continue;
+    }
+    if (padStart !== -1) return null;
     if (ch === '-') normalized += '+';
     else if (ch === '_') normalized += '/';
-    else normalized += ch;
+    else {
+      const code = _StringCharCodeAt(ch, 0);
+      const isAlphaNum =
+        (code >= 65 && code <= 90) ||
+        (code >= 97 && code <= 122) ||
+        (code >= 48 && code <= 57);
+      if (!isAlphaNum) return null;
+      normalized += ch;
+    }
   }
+  if (!normalized || normalized.length % 4 === 1) return null;
+  const explicitPadCount = padStart === -1 ? 0 : input.length - padStart;
+  if (explicitPadCount > 2) return null;
+  if (explicitPadCount > 0 && input.length % 4 !== 0) return null;
   const padLen = (4 - (normalized.length % 4)) % 4;
+  if (explicitPadCount > 0 && explicitPadCount !== padLen) return null;
   const padded = normalized + _StringRepeat('=', padLen);
 
   const bytes = [];
@@ -389,6 +421,9 @@ function decodeBase64UrlToUtf8(input) {
       bits -= 8;
       defineOwnDataProp(bytes, bytes.length, (buffer >>> bits) & 0xff);
     }
+  }
+  if (bits > 0 && (buffer & ((1 << bits) - 1)) !== 0) {
+    return null;
   }
   const u8 = new _Uint8Array(bytes.length);
   for (let i = 0; i < bytes.length; i += 1) {
@@ -503,6 +538,7 @@ function createAsyncCachedStorageAdapter(rawOptions = null) {
   const removeKey = readOwnOpt(rawOptions, 'removeKey', null);
   const onStorageError = readOwnOpt(rawOptions, 'onStorageError', null);
   const failClosedWrite = readOwnOpt(rawOptions, 'failClosedWrite', true);
+  const rollbackOnAsyncReject = readOwnOpt(rawOptions, 'rollbackOnAsyncReject', false) === true;
   const cache = new _Map();
   const writeSeqByKey = new _Map();
   let lastStorageError = null;
@@ -560,8 +596,10 @@ function createAsyncCachedStorageAdapter(rawOptions = null) {
       const prevVal = hadPrev ? _MapGet(cache, key) : null;
       const seq = bumpWriteSeq(key);
       _MapSet(cache, key, val);
-      const rollbackIfCurrent = () => {
-        if (!failClosedWrite || (_MapGet(writeSeqByKey, key) || 0) !== seq) return;
+      const rollbackIfCurrent = (isAsyncReject = false) => {
+        if ((!failClosedWrite && !(isAsyncReject && rollbackOnAsyncReject)) || (_MapGet(writeSeqByKey, key) || 0) !== seq) {
+          return;
+        }
         if (hadPrev) _MapSet(cache, key, prevVal);
         else _MapDelete(cache, key);
       };
@@ -569,13 +607,13 @@ function createAsyncCachedStorageAdapter(rawOptions = null) {
         const r = writeKey(key, val);
         if (r && typeof r.then === 'function') {
           void safeResolveAndThen(r, undefined, (err) => {
-            rollbackIfCurrent();
+            rollbackIfCurrent(true);
             reportErr('set_reject', err);
           });
         }
         return true;
       } catch (err) {
-        rollbackIfCurrent();
+        rollbackIfCurrent(false);
         reportErr('set_throw', err);
         return !failClosedWrite;
       }
@@ -586,8 +624,10 @@ function createAsyncCachedStorageAdapter(rawOptions = null) {
       const prevVal = hadPrev ? _MapGet(cache, key) : null;
       const seq = bumpWriteSeq(key);
       _MapDelete(cache, key);
-      const rollbackIfCurrent = () => {
-        if (!failClosedWrite || (_MapGet(writeSeqByKey, key) || 0) !== seq) return;
+      const rollbackIfCurrent = (isAsyncReject = false) => {
+        if ((!failClosedWrite && !(isAsyncReject && rollbackOnAsyncReject)) || (_MapGet(writeSeqByKey, key) || 0) !== seq) {
+          return;
+        }
         if (hadPrev) _MapSet(cache, key, prevVal);
         else _MapDelete(cache, key);
       };
@@ -595,13 +635,13 @@ function createAsyncCachedStorageAdapter(rawOptions = null) {
         const r = removeKey(key);
         if (r && typeof r.then === 'function') {
           void safeResolveAndThen(r, undefined, (err) => {
-            rollbackIfCurrent();
+            rollbackIfCurrent(true);
             reportErr('remove_reject', err);
           });
         }
         return true;
       } catch (err) {
-        rollbackIfCurrent();
+        rollbackIfCurrent(false);
         reportErr('remove_throw', err);
         return !failClosedWrite;
       }
@@ -778,6 +818,7 @@ function createGmAsyncStorageAdapter(gmObj, onStorageError = null) {
   return createAsyncCachedStorageAdapter({
     onStorageError,
     failClosedWrite: false,
+    rollbackOnAsyncReject: true,
     readKey(key) {
       return gmObj.getValue(key, null);
     },
@@ -829,7 +870,13 @@ function resolveBrowserStorage(storage, win, rawOptions = null) {
   if (allowLocalStorage) {
     const ls = tryProbeStorage(
       'localStorage',
-      () => (win && win.localStorage && typeof win.localStorage.getItem === 'function' ? win.localStorage : null),
+      () => {
+        const candidate = readPropExcludingObjectProto(win, 'localStorage');
+        if (!candidate || typeof candidate !== 'object') return null;
+        const getItemFn = readPropExcludingObjectProto(candidate, 'getItem');
+        const setItemFn = readPropExcludingObjectProto(candidate, 'setItem');
+        return typeof getItemFn === 'function' && typeof setItemFn === 'function' ? candidate : null;
+      },
       probeErrors
     );
     if (ls) {
@@ -1037,10 +1084,11 @@ function createRemoteHostTransport(rawOpts) {
       if (extAborted || (extSignal && extSignal.aborted)) {
         return attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null });
       }
+      const errName = err && typeof err === 'object' ? readPropExcludingObjectProto(err, 'name') : null;
       return attachTransportDiagnostic({
         ok: false,
         status: 0,
-        reason: err && err.name === 'AbortError' ? 'ERR_REMOTE_BRIDGE_TIMEOUT' : 'ERR_REMOTE_BRIDGE_UNREACHABLE',
+        reason: errName === 'AbortError' ? 'ERR_REMOTE_BRIDGE_TIMEOUT' : 'ERR_REMOTE_BRIDGE_UNREACHABLE',
         data: null,
       });
     };
@@ -1051,6 +1099,7 @@ function createRemoteHostTransport(rawOpts) {
     defineOwnDataProp(fetchInit, 'body', serializedBody);
     defineOwnDataProp(fetchInit, 'mode', 'cors');
     defineOwnDataProp(fetchInit, 'credentials', 'omit');
+    defineOwnDataProp(fetchInit, 'redirect', 'manual');
     if (controller && controller.signal) {
       defineOwnDataProp(fetchInit, 'signal', controller.signal);
     }
@@ -1065,6 +1114,19 @@ function createRemoteHostTransport(rawOpts) {
             const parsed = parseSafeJsonObject(text);
             const respOk = readSafeResponseOk(resp);
             const status = readSafeResponseStatus(resp);
+            const respType = readPropExcludingObjectProto(resp, 'type');
+            const respRedirected = readPropExcludingObjectProto(resp, 'redirected');
+            if (respType === 'opaqueredirect' || respRedirected === true || (status >= 300 && status <= 399)) {
+              return attachTransportDiagnostic(
+                {
+                  ok: false,
+                  status,
+                  reason: 'ERR_REMOTE_BRIDGE_REDIRECT_BLOCKED',
+                  data: null,
+                },
+                status >= 100 && status <= 599 ? status : null
+              );
+            }
             if (!resp || !respOk) {
               const safeReason = sanitizeTransportReason(
                 parsed && _ObjectHasOwn(parsed, 'reason') ? parsed.reason : null,
@@ -1080,11 +1142,22 @@ function createRemoteHostTransport(rawOpts) {
                 status >= 100 && status <= 599 ? status : null
               );
             }
+            if (!parsed) {
+              return attachTransportDiagnostic(
+                {
+                  ok: false,
+                  status: status || 200,
+                  reason: 'ERR_REMOTE_BRIDGE_INVALID_JSON',
+                  data: null,
+                },
+                status >= 100 && status <= 599 ? status : null
+              );
+            }
             return shadowThenableOnResolvedValue({
               ok: true,
               status: status || 200,
               reason: null,
-              data: parsed || {},
+              data: parsed,
             });
           },
           handleFetchError
@@ -1133,10 +1206,27 @@ function createRemoteHostTransport(rawOpts) {
           defineOwnDataProp(gmOpts, 'headers', headers);
           defineOwnDataProp(gmOpts, 'data', serializedBody);
           defineOwnDataProp(gmOpts, 'anonymous', true);
+          defineOwnDataProp(gmOpts, 'redirect', 'manual');
           defineOwnDataProp(gmOpts, 'timeout', timeoutMs);
           defineOwnDataProp(gmOpts, 'onload', (resp) => {
-            const status = _Number(resp && resp.status) || 0;
-            const parsed = parseSafeJsonObject(_String((resp && resp.responseText) || ''));
+            const status = _Number(readPropExcludingObjectProto(resp, 'status')) || 0;
+            const finalUrl = readPropExcludingObjectProto(resp, 'finalUrl');
+            if ((typeof finalUrl === 'string' && finalUrl && finalUrl !== targetUrl) || (status >= 300 && status <= 399)) {
+              finish(
+                attachTransportDiagnostic(
+                  {
+                    ok: false,
+                    status,
+                    reason: 'ERR_REMOTE_BRIDGE_REDIRECT_BLOCKED',
+                    data: null,
+                  },
+                  status >= 100 && status <= 599 ? status : null
+                )
+              );
+              return;
+            }
+            const rawText = readPropExcludingObjectProto(resp, 'responseText');
+            const parsed = parseSafeJsonObject(rawText === undefined || rawText === null ? '' : _String(rawText));
             if (status < 200 || status >= 300) {
               const safeReason = sanitizeTransportReason(parsed && _ObjectHasOwn(parsed, 'reason') ? parsed.reason : null, status);
               finish(
@@ -1152,7 +1242,21 @@ function createRemoteHostTransport(rawOpts) {
               );
               return;
             }
-            finish({ ok: true, status, reason: null, data: parsed || {} });
+            if (!parsed) {
+              finish(
+                attachTransportDiagnostic(
+                  {
+                    ok: false,
+                    status,
+                    reason: 'ERR_REMOTE_BRIDGE_INVALID_JSON',
+                    data: null,
+                  },
+                  status >= 100 && status <= 599 ? status : null
+                )
+              );
+              return;
+            }
+            finish({ ok: true, status, reason: null, data: parsed });
           });
           defineOwnDataProp(gmOpts, 'onerror', () => {
             finish(attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_BRIDGE_UNREACHABLE', data: null }));
@@ -1169,8 +1273,8 @@ function createRemoteHostTransport(rawOpts) {
   }
 
   function requestJson(method, routePath, bodyObj, overrideCreds = null, extraOpts = {}) {
-    const activeBase = overrideCreds ? overrideCreds.baseUrl : baseUrl;
-    const activeToken = overrideCreds ? overrideCreds.token : token;
+    const activeBase = overrideCreds ? readOwnOpt(overrideCreds, 'baseUrl', '') : baseUrl;
+    const activeToken = overrideCreds ? readOwnOpt(overrideCreds, 'token', '') : token;
     if (!activeBase || !activeToken) {
       return makeResolvedPromise(
         attachTransportDiagnostic({ ok: false, status: 0, reason: 'ERR_REMOTE_HOST_NOT_CONFIGURED', data: null })
@@ -1194,9 +1298,10 @@ function createRemoteHostTransport(rawOpts) {
       try {
         serializedBody = _JsonStringify(toNullProtoJsonSafe(bodyObj || {}));
       } catch (serErr) {
+        const serMsg = serErr && typeof serErr === 'object' ? readPropExcludingObjectProto(serErr, 'message') : null;
         const reason =
-          serErr && typeof serErr.message === 'string' && isStrictDiagnosticCode(serErr.message)
-            ? serErr.message
+          typeof serMsg === 'string' && isStrictDiagnosticCode(serMsg)
+            ? serMsg
             : 'ERR_REMOTE_REQUEST_FAILED';
         return makeResolvedPromise(attachTransportDiagnostic({ ok: false, status: 0, reason, data: null }));
       }
@@ -1233,24 +1338,27 @@ function createRemoteHostTransport(rawOpts) {
       if (!overrideCreds) {
         lastCheckedAt = nowIso;
       }
-      if (res && res.ok && res.data && _ObjectHasOwn(res.data, 'ok') && res.data.ok === true) {
+      const resOk = res && typeof res === 'object' && _ObjectHasOwn(res, 'ok') && res.ok === true;
+      const resData = resOk ? readOwnOpt(res, 'data', null) : null;
+      if (resData && typeof resData === 'object' && _ObjectHasOwn(resData, 'ok') && resData.ok === true) {
         if (!overrideCreds) {
           connected = true;
-          hostVersion = _ObjectHasOwn(res.data, 'hostVersion') && typeof res.data.hostVersion === 'string' ? res.data.hostVersion : null;
-          buildSha8 = _ObjectHasOwn(res.data, 'buildSha8') && typeof res.data.buildSha8 === 'string' ? res.data.buildSha8 : null;
-          activePlugins = _ObjectHasOwn(res.data, 'activePlugins') && _ArrayIsArray(res.data.activePlugins) ? copyArrayOwn(res.data.activePlugins) : [];
+          hostVersion = _ObjectHasOwn(resData, 'hostVersion') && typeof resData.hostVersion === 'string' ? resData.hostVersion : null;
+          buildSha8 = _ObjectHasOwn(resData, 'buildSha8') && typeof resData.buildSha8 === 'string' ? resData.buildSha8 : null;
+          activePlugins = _ObjectHasOwn(resData, 'activePlugins') && _ArrayIsArray(resData.activePlugins) ? copyArrayOwn(resData.activePlugins) : [];
           lastError = null;
           notifyListeners();
         }
-        return shadowThenableOnResolvedValue({ ok: true, reason: null, data: res.data });
+        return shadowThenableOnResolvedValue({ ok: true, reason: null, data: resData });
       }
-      const reason = (res && res.reason) || 'ERR_REMOTE_BRIDGE_PING_FAILED';
+      const reason = (res && typeof res === 'object' && _ObjectHasOwn(res, 'reason') && res.reason) || 'ERR_REMOTE_BRIDGE_PING_FAILED';
+      const diag = res && typeof res === 'object' && _ObjectHasOwn(res, 'diagnostic') ? res.diagnostic : undefined;
       if (!overrideCreds) {
         connected = false;
         lastError = reason;
         notifyListeners();
       }
-      return attachTransportDiagnostic({ ok: false, reason, data: null, diagnostic: res && res.diagnostic });
+      return attachTransportDiagnostic({ ok: false, reason, data: null, diagnostic: diag });
     });
   }
 
@@ -1295,22 +1403,31 @@ function createRemoteHostTransport(rawOpts) {
           status: getStatus(),
         });
       }
-      if (!checkRes || !checkRes.ok) {
-        lastError = (checkRes && checkRes.reason) || 'ERR_REMOTE_BRIDGE_PING_FAILED';
+      const checkOk = checkRes && typeof checkRes === 'object' && _ObjectHasOwn(checkRes, 'ok') && checkRes.ok === true;
+      if (!checkOk) {
+        lastError =
+          (checkRes && typeof checkRes === 'object' && _ObjectHasOwn(checkRes, 'reason') && checkRes.reason) ||
+          'ERR_REMOTE_BRIDGE_PING_FAILED';
+        const checkDiag =
+          checkRes && typeof checkRes === 'object' && _ObjectHasOwn(checkRes, 'diagnostic') ? checkRes.diagnostic : undefined;
         notifyListeners();
         return attachTransportDiagnostic({
           ok: false,
           reason: lastError,
-          diagnostic: checkRes && checkRes.diagnostic,
+          diagnostic: checkDiag,
           status: getStatus(),
         });
       }
+      const checkData = readOwnOpt(checkRes, 'data', null);
+      const rawHostVer = readOwnOpt(checkData, 'hostVersion', null);
+      const rawBuildSha8 = readOwnOpt(checkData, 'buildSha8', null);
+      const rawActivePlugins = readOwnOpt(checkData, 'activePlugins', null);
       baseUrl = urlCheck.baseUrl;
       token = cleanToken;
       connected = true;
-      hostVersion = typeof checkRes.data.hostVersion === 'string' ? checkRes.data.hostVersion : null;
-      buildSha8 = typeof checkRes.data.buildSha8 === 'string' ? checkRes.data.buildSha8 : null;
-      activePlugins = _ArrayIsArray(checkRes.data.activePlugins) ? copyArrayOwn(checkRes.data.activePlugins) : [];
+      hostVersion = typeof rawHostVer === 'string' ? rawHostVer : null;
+      buildSha8 = typeof rawBuildSha8 === 'string' ? rawBuildSha8 : null;
+      activePlugins = _ArrayIsArray(rawActivePlugins) ? copyArrayOwn(rawActivePlugins) : [];
       lastCheckedAt = _dateToIso(new _Date());
       const persisted = persistConfig(baseUrl, token);
       lastError = persisted ? null : 'ERR_REMOTE_STORAGE_WRITE_FAILED';
@@ -1359,12 +1476,18 @@ function createRemoteHostTransport(rawOpts) {
       return makeResolvedPromise(attachTransportDiagnostic(makeFailure('ERR_REMOTE_HOST_NOT_CONNECTED', undefined, true)));
     }
     return safeResolveAndThen(requestJson('POST', routePath, bodyObj, null, extraOpts), (res) => {
-      if (!res || !res.ok || !res.data) {
+      const resOk = res && typeof res === 'object' && _ObjectHasOwn(res, 'ok') && res.ok === true;
+      const resData = resOk ? readOwnOpt(res, 'data', null) : null;
+      if (!resOk || !resData || typeof resData !== 'object') {
+        const resReason =
+          (res && typeof res === 'object' && _ObjectHasOwn(res, 'reason') && res.reason) || fallbackReason;
+        const resDiag =
+          res && typeof res === 'object' && _ObjectHasOwn(res, 'diagnostic') ? res.diagnostic : undefined;
         return attachTransportDiagnostic(
-          makeFailure((res && res.reason) || fallbackReason, res && res.diagnostic, false, res)
+          makeFailure(resReason, resDiag, false, res)
         );
       }
-      return attachTransportDiagnostic(res.data);
+      return attachTransportDiagnostic(resData);
     });
   }
 
@@ -1552,7 +1675,7 @@ function createRemoteHostTransport(rawOpts) {
       (reason, diagnostic, _disc, res) => ({
         ok: false,
         reason,
-        ...(res && res.aborted ? { aborted: true } : {}),
+        ...(res && typeof res === 'object' && _ObjectHasOwn(res, 'aborted') && res.aborted ? { aborted: true } : {}),
         diagnostic,
       }),
       reqExtra

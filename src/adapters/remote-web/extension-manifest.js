@@ -17,6 +17,40 @@ const SAFE_SCRIPT_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MV3_NUMERIC_VERSION_RE = /^\d+(?:\.\d+){0,3}$/;
 const SHA_HEX_RE = /^[a-f0-9]{6,64}$/i;
 
+const _ObjectFreeze = Object.freeze;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ArrayIsArray = Array.isArray;
+const _ArrayFrom = Array.from;
+const _ArraySort = Function.prototype.call.bind(Array.prototype.sort);
+const _Number = Number;
+const _Set = Set;
+const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
+const _SetSize = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
+const _String = String;
+const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
+const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
+const _StringIncludes = Function.prototype.call.bind(String.prototype.includes);
+const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _URL = typeof URL === 'function' ? URL : null;
+const _URLParse = _URL && typeof _URL.parse === 'function' ? _URL.parse : null;
+
+function readOwn(obj, key, defaultVal) {
+  if (!obj || typeof obj !== 'object') return defaultVal;
+  return _ObjectHasOwn(obj, key) && obj[key] !== undefined ? obj[key] : defaultVal;
+}
+
+function parseUrlSafe(raw) {
+  if (_URLParse) return _URLParse(raw);
+  if (!_URL) return null;
+  try {
+    return new _URL(raw);
+  } catch (_err) {
+    return null;
+  }
+}
+
 /**
  * Normalizes mv3 version.
  *
@@ -63,15 +97,16 @@ function normalizeMv3Version(rawVersion) {
  * @returns {string[]}
  */
 function buildExtensionMatchPatterns(allowedOrigins) {
-  if (!Array.isArray(allowedOrigins) || allowedOrigins.length === 0) {
+  if (!_ArrayIsArray(allowedOrigins) || allowedOrigins.length === 0) {
     throw new SecurityPolicyError(
       'ERR_EXTENSION_ALLOWED_ORIGINS_EMPTY',
       'MV3 extension requires at least one allowed HTTPS origin.'
     );
   }
 
-  const patterns = new Set();
+  const patterns = new _Set();
   for (let i = 0; i < allowedOrigins.length; i += 1) {
+    if (!_ObjectHasOwn(allowedOrigins, i)) continue;
     const raw = allowedOrigins[i];
     if (typeof raw !== 'string') {
       throw new SecurityPolicyError(
@@ -79,105 +114,108 @@ function buildExtensionMatchPatterns(allowedOrigins) {
         'MV3 extension allowed origin entry must be a string.'
       );
     }
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.includes('*') || /\s/.test(trimmed)) {
+    const trimmed = _StringTrim(raw);
+    if (!trimmed || _StringIncludes(trimmed, '*') || _RegExpExec(/\s/, trimmed) !== null) {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
-        `Invalid MV3 extension origin entry: ${String(raw)}`
+        `Invalid MV3 extension origin entry: ${_String(raw)}`
       );
     }
 
-    const parsed = URL.parse(trimmed);
+    const parsed = parseUrlSafe(trimmed);
     if (!parsed) {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
-        `Unparseable MV3 extension origin: ${String(raw)}`
+        `Unparseable MV3 extension origin: ${_String(raw)}`
       );
     }
 
-    if (String(parsed.protocol || '').toLowerCase() !== 'https:') {
+    if (_StringToLowerCase(_String(parsed.protocol || '')) !== 'https:') {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
-        `MV3 extension origin must use https: protocol: ${String(raw)}`
+        `MV3 extension origin must use https: protocol: ${_String(raw)}`
       );
     }
     if (parsed.username || parsed.password) {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
-        `MV3 extension origin must not include credentials: ${String(raw)}`
+        `MV3 extension origin must not include credentials: ${_String(raw)}`
       );
     }
     if (parsed.port !== '') {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
-        `MV3 extension match patterns do not allow custom ports: ${String(raw)}`
+        `MV3 extension match patterns do not allow custom ports: ${_String(raw)}`
       );
     }
     if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
-        `MV3 extension origin must not include path, query, or fragment: ${String(raw)}`
+        `MV3 extension origin must not include path, query, or fragment: ${_String(raw)}`
       );
     }
-    const hostname = String(parsed.hostname || '').toLowerCase();
-    if (!hostname || hostname.includes('*') || hostname.startsWith('.') || hostname.endsWith('.')) {
+    const hostname = _StringToLowerCase(_String(parsed.hostname || ''));
+    if (!hostname || _StringIncludes(hostname, '*') || _StringStartsWith(hostname, '.') || _StringEndsWith(hostname, '.')) {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
-        `Invalid MV3 extension hostname: ${String(raw)}`
+        `Invalid MV3 extension hostname: ${_String(raw)}`
       );
     }
 
-    patterns.add(`https://${hostname}/*`);
+    _SetAdd(patterns, `https://${hostname}/*`);
   }
 
-  if (patterns.size === 0) {
+  if (_SetSize(patterns) === 0) {
     throw new SecurityPolicyError(
       'ERR_EXTENSION_ALLOWED_ORIGINS_EMPTY',
       'MV3 extension requires at least one valid HTTPS match pattern.'
     );
   }
-  return Object.freeze(Array.from(patterns).sort((a, b) => (a < b ? -1 : Number(a > b))));
+  const arr = _ArrayFrom(patterns);
+  _ArraySort(arr, (a, b) => (a < b ? -1 : _Number(a > b)));
+  return _ObjectFreeze(arr);
 }
 
 /**
  * Generates a Manifest V3 browser extension `manifest.json` object for the Remote Web bundle.
  *
- * @param {Record<string, unknown>} options
+ * @param {Record<string, unknown> | null} [rawOptions=null]
  * @returns {Record<string, unknown>}
  */
-function buildMv3ExtensionManifest({
-  profile,
-  version,
-  contentSha8 = null,
-  contentScriptFile = EXTENSION_CONTENT_SCRIPT_FILENAME,
-} = {}) {
+function buildMv3ExtensionManifest(rawOptions = null) {
+  const profile = readOwn(rawOptions, 'profile', undefined);
+  const version = readOwn(rawOptions, 'version', undefined);
+  const contentSha8 = readOwn(rawOptions, 'contentSha8', null);
+  const contentScriptFile = readOwn(rawOptions, 'contentScriptFile', EXTENSION_CONTENT_SCRIPT_FILENAME);
   if (!profile || typeof profile !== 'object') {
     throw new SecurityPolicyError('ERR_INVALID_HOST_PROFILE', 'MV3 extension manifest requires a HostProfile object.');
   }
   if (
     typeof contentScriptFile !== 'string' ||
-    !SAFE_SCRIPT_FILENAME_RE.test(contentScriptFile) ||
-    contentScriptFile.includes('..')
+    _RegExpExec(SAFE_SCRIPT_FILENAME_RE, contentScriptFile) === null ||
+    _StringIncludes(contentScriptFile, '..')
   ) {
     throw new SecurityPolicyError(
       'ERR_INVALID_EXTENSION_SCRIPT_FILE',
-      `Invalid MV3 extension content script filename: ${String(contentScriptFile)}`
+      `Invalid MV3 extension content script filename: ${_String(contentScriptFile)}`
     );
   }
 
+  const profileDisplayName = readOwn(profile, 'displayName', null);
+  const profileId = readOwn(profile, 'id', null);
   const rawDisplayName =
-    (typeof profile.displayName === 'string' && profile.displayName.trim()) ||
-    (typeof profile.id === 'string' && profile.id.trim()) ||
+    (typeof profileDisplayName === 'string' && _StringTrim(profileDisplayName)) ||
+    (typeof profileId === 'string' && _StringTrim(profileId)) ||
     'Remote Web';
   const name = `${rawDisplayName} Addon Host`.slice(0, 75);
   const mv3Version = normalizeMv3Version(version);
-  const rawVerClean = String(version).trim().replace(/^v/i, '');
+  const rawVerClean = _StringTrim(_String(version)).replace(/^v/i, '');
   const cleanSha8 =
-    typeof contentSha8 === 'string' && SHA_HEX_RE.test(contentSha8.trim())
-      ? contentSha8.trim().toLowerCase()
+    typeof contentSha8 === 'string' && _RegExpExec(SHA_HEX_RE, _StringTrim(contentSha8)) !== null
+      ? _StringToLowerCase(_StringTrim(contentSha8))
       : null;
   const versionName = cleanSha8 ? `${rawVerClean} (${cleanSha8})` : rawVerClean;
-  const matches = buildExtensionMatchPatterns(profile.allowedOrigins);
+  const matches = buildExtensionMatchPatterns(readOwn(profile, 'allowedOrigins', undefined));
 
   return {
     manifest_version: 3,
@@ -188,7 +226,7 @@ function buildMv3ExtensionManifest({
     permissions: ['storage'],
     content_scripts: [
       {
-        matches: Array.from(matches),
+        matches: _ArrayFrom(matches),
         js: [contentScriptFile],
         run_at: 'document_idle',
         all_frames: false,

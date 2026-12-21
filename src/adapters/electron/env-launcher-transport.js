@@ -19,6 +19,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { sanitizeChildSpawnEnv } = require('../fs-safety');
 
 /**
  * Handles scrub own require from node options within env launcher transport.
@@ -133,16 +134,34 @@ const scrub = ${scrubOwnRequireFromNodeOptions.toString()};
 const nextOpts = scrub(process.env.NODE_OPTIONS || '', __filename);
 if (nextOpts) process.env.NODE_OPTIONS = nextOpts;
 else delete process.env.NODE_OPTIONS;
+function hasUnsafeAncestor(target) {
+  let cur = path.dirname(path.resolve(target));
+  for (let i = 0; i < 256; i += 1) {
+    if (!cur) return true;
+    try {
+      const st = fs.lstatSync(cur);
+      if (st.isSymbolicLink() || !st.isDirectory()) return true;
+    } catch (stErr) {
+      if (!stErr || stErr.code !== 'ENOENT') return true;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+  return true;
+}
 try {
   const electron = require('electron');
   const loaderPath = ${JSON.stringify(absLoader)};
   let loaderStat = null;
-  try { loaderStat = fs.lstatSync(loaderPath); } catch (_stErr) { loaderStat = null; }
-  if (electron && electron.app && loaderStat && !loaderStat.isSymbolicLink() && loaderStat.isFile()) {
+  try { loaderStat = fs.lstatSync(loaderPath, { bigint: true }); } catch (stErr) { if (stErr && stErr.code !== 'ENOENT') throw stErr; }
+  if (electron && electron.app && loaderStat && !loaderStat.isSymbolicLink() && loaderStat.isFile() && loaderStat.nlink <= 1n && !hasUnsafeAncestor(loaderPath)) {
     require(loaderPath).initMain(electron.app);
   }
 } catch (_err) {
-  try { process.stderr.write('[addon-host:env-launcher] ' + (_err && _err.message || _err) + '\\n'); } catch (_i) { /* stderr closed in detached child */ }
+  if (process.stderr && process.stderr.writable && !process.stderr.destroyed) {
+    process.stderr.write('[addon-host:env-launcher] ' + (_err && _err.message || _err) + '\\n');
+  }
 }
 `;
 }
@@ -159,19 +178,16 @@ function createEnvLauncherTransport() {
     buildNodeOptionsWithRequire,
     buildUnpackagedBootstrapSource,
     launchUnpackaged({ electronExecPath, appArgs = [], bootstrapFilePath, env = process.env, cwd = undefined }) {
-      const nextEnv = {};
+      const nextEnv = sanitizeChildSpawnEnv(env);
       let existingNodeOptions = '';
       if (env && typeof env === 'object') {
         for (const [k, v] of Object.entries(env)) {
           const upper = k.toUpperCase();
-          if (upper === 'ELECTRON_RUN_AS_NODE') continue;
           if (upper === 'NODE_OPTIONS') {
             if (typeof v === 'string' && v.trim()) {
               existingNodeOptions = existingNodeOptions ? `${existingNodeOptions} ${v.trim()}` : v.trim();
             }
-            continue;
           }
-          nextEnv[k] = v;
         }
       }
       nextEnv.NODE_OPTIONS = buildNodeOptionsWithRequire(existingNodeOptions, bootstrapFilePath);

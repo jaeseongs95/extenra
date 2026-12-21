@@ -32,6 +32,28 @@ const MIN_TTL_SEC = 5;
 const MAX_TTL_SEC = 3600;
 const MAX_ASSET_BYTES = 8 * 1024 * 1024;
 const SAFE_FILENAME_RE = /^[a-zA-Z0-9._-]+$/;
+const BASELINE_CSP = "frame-ancestors 'none'";
+
+const _ObjectEntries = Object.entries;
+const _ObjectFreeze = Object.freeze;
+const _ObjectKeys = Object.keys;
+const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ArrayIsArray = Array.isArray;
+const _Boolean = Boolean;
+const _Number = Number;
+const _NumberIsFinite = Number.isFinite;
+const _NumberIsInteger = Number.isInteger;
+const _MathMax = Math.max;
+const _MathMin = Math.min;
+const _MathFloor = Math.floor;
+const _String = String;
+const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
+const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
+
+function readOwn(obj, key, defaultVal) {
+  if (!obj || typeof obj !== 'object') return defaultVal;
+  return _ObjectHasOwn(obj, key) && obj[key] !== undefined ? obj[key] : defaultVal;
+}
 
 function escapeHtmlText(value) {
   return String(value || '')
@@ -83,9 +105,9 @@ function pickLanIpv4Address(networkInterfaces = null) {
   const privateCandidates = [];
   const otherCandidates = [];
 
-  for (const [name, entries] of Object.entries(ifaces || {})) {
-    if (!Array.isArray(entries)) continue;
-    const lowerName = String(name || '').toLowerCase();
+  for (const [name, entries] of _ObjectEntries(ifaces || {})) {
+    if (!_ArrayIsArray(entries)) continue;
+    const lowerName = _StringToLowerCase(_String(name || ''));
     const isVirtual =
       lowerName.includes('vethernet') ||
       lowerName.includes('wsl') ||
@@ -95,13 +117,17 @@ function pickLanIpv4Address(networkInterfaces = null) {
       lowerName.includes('tailscale') ||
       lowerName.includes('loopback');
 
-    for (const ent of entries) {
-      if (!ent || ent.internal) continue;
-      const isV4 = ent.family === 'IPv4' || ent.family === 4;
-      if (!isV4 || typeof ent.address !== 'string' || !ent.address) continue;
-      if (ent.address.startsWith('169.254.')) continue; // link-local APIPA
-      const item = { address: ent.address, isVirtual, name };
-      if (isPrivateLanIpv4(ent.address)) {
+    for (let i = 0; i < entries.length; i += 1) {
+      if (!_ObjectHasOwn(entries, i)) continue;
+      const ent = entries[i];
+      if (!ent || typeof ent !== 'object' || readOwn(ent, 'internal', false)) continue;
+      const family = readOwn(ent, 'family', null);
+      const addr = readOwn(ent, 'address', null);
+      const isV4 = family === 'IPv4' || family === 4;
+      if (!isV4 || typeof addr !== 'string' || !addr) continue;
+      if (addr.startsWith('169.254.')) continue; // link-local APIPA
+      const item = { address: addr, isVirtual, name };
+      if (isPrivateLanIpv4(addr)) {
         privateCandidates.push(item);
       } else {
         otherCandidates.push(item);
@@ -144,16 +170,18 @@ function resolveDistAssets(distDir) {
     maxBytes: MAX_ASSET_BYTES,
     encoding: 'utf8',
   });
-  if (manifestRead.ok && typeof manifestRead.text === 'string') {
+  const manifestText = readOwn(manifestRead, 'text', null);
+  if (readOwn(manifestRead, 'ok', false) === true && typeof manifestText === 'string') {
     try {
-      manifest = JSON.parse(manifestRead.text);
+      manifest = JSON.parse(manifestText);
     } catch (_err) {
       manifest = null;
     }
   }
 
+  const manifestFilesObj = readOwn(manifest, 'files', null);
   const manifestFiles =
-    manifest && manifest.files && typeof manifest.files === 'object' ? Object.keys(manifest.files) : [];
+    manifestFilesObj && typeof manifestFilesObj === 'object' ? _ObjectKeys(manifestFilesObj) : [];
   const dirEntries = fs.readdirSync(absDir);
   const candidatePool = Array.from(new Set([...manifestFiles, ...dirEntries])).filter(
     (name) => typeof name === 'string' && !name.includes('/') && !name.includes('\\') && SAFE_FILENAME_RE.test(name)
@@ -174,17 +202,24 @@ function resolveDistAssets(distDir) {
   const meta = findValidBySuffix('.meta.js');
   const hostLib = findValidBySuffix('.lib.js');
 
+  const rawBuildSha8 = readOwn(manifest, 'buildSha8', null);
+  const rawAddonCount = readOwn(manifest, 'addonCount', null);
   return {
     distDir: absDir,
-    buildSha8: manifest && typeof manifest.buildSha8 === 'string' ? manifest.buildSha8 : null,
-    addonCount: manifest && Number.isInteger(manifest.addonCount) ? manifest.addonCount : null,
+    buildSha8: typeof rawBuildSha8 === 'string' ? rawBuildSha8 : null,
+    addonCount: _NumberIsInteger(rawAddonCount) ? rawAddonCount : null,
     userscript,
     meta,
     hostLib,
   };
 }
 
-function buildInstallLandingHtml({ userscriptUrl, userscriptFileName, metaUrl, buildSha8, addonCount }) {
+function buildInstallLandingHtml(rawOptions = null) {
+  const userscriptUrl = readOwn(rawOptions, 'userscriptUrl', '');
+  const userscriptFileName = readOwn(rawOptions, 'userscriptFileName', '');
+  const metaUrl = readOwn(rawOptions, 'metaUrl', null);
+  const buildSha8 = readOwn(rawOptions, 'buildSha8', null);
+  const addonCount = readOwn(rawOptions, 'addonCount', null);
   const safeUrl = escapeHtmlText(userscriptUrl);
   const safeName = escapeHtmlText(userscriptFileName);
   const safeMeta = metaUrl ? escapeHtmlText(metaUrl) : '';
@@ -206,7 +241,8 @@ function buildInstallLandingHtml({ userscriptUrl, userscriptFileName, metaUrl, b
     '.meta{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;font-size:12px;color:#a5d6ff;}',
     '.pill{background:rgba(121,192,255,.14);border-radius:999px;padding:3px 10px;}',
     'a.btn{display:block;text-align:center;min-height:44px;line-height:44px;border-radius:10px;background:#238636;color:#fff;font-weight:600;text-decoration:none;font-size:15px;}',
-    'a.sub{display:block;text-align:center;margin-top:10px;color:#79c0ff;font-size:13px;}',
+    'a.sub{display:flex;align-items:center;justify-content:center;min-height:28px;margin-top:10px;padding:4px 8px;color:#79c0ff;font-size:13px;}',
+    'a.btn:focus-visible,a.sub:focus-visible{outline:2px solid #79c0ff;outline-offset:2px;}',
     'ol{margin:16px 0 0;padding-left:20px;color:#c9d1d9;font-size:13px;}',
     'li{margin-bottom:6px;}',
     '</style>',
@@ -232,32 +268,31 @@ function buildInstallLandingHtml({ userscriptUrl, userscriptFileName, metaUrl, b
 /**
  * Starts an ephemeral, token-gated same-Wi-Fi LAN HTTP helper serving one-time Remote Web Userscript downloads.
  *
- * @param {Record<string, unknown>} options
+ * @param {Record<string, unknown> | null} [rawOptions=null]
  * @returns {Promise<Record<string, unknown>>}
  */
-function startRemoteLanServer({
-  distDir,
-  bindHost = '0.0.0.0',
-  advertiseHost = null,
-  port = 0,
-  ttlSec = DEFAULT_TTL_SEC,
-  once = false,
-  token = null,
-  onDownload = null,
-  onClose = null,
-} = {}) {
+function startRemoteLanServer(rawOptions = null) {
+  const distDir = readOwn(rawOptions, 'distDir', undefined);
+  const bindHost = readOwn(rawOptions, 'bindHost', '0.0.0.0');
+  const advertiseHost = readOwn(rawOptions, 'advertiseHost', null);
+  const port = readOwn(rawOptions, 'port', 0);
+  const ttlSec = readOwn(rawOptions, 'ttlSec', DEFAULT_TTL_SEC);
+  const once = readOwn(rawOptions, 'once', false) === true;
+  const token = readOwn(rawOptions, 'token', null);
+  const onDownload = readOwn(rawOptions, 'onDownload', null);
+  const onClose = readOwn(rawOptions, 'onClose', null);
   const assets = resolveDistAssets(distDir);
   const effectiveToken =
     typeof token === 'string' && /^[a-f0-9]{32,64}$/i.test(token)
-      ? token.toLowerCase()
+      ? _StringToLowerCase(token)
       : crypto.randomBytes(16).toString('hex');
-  const effectiveTtlSec = Number.isFinite(Number(ttlSec))
-    ? Math.max(MIN_TTL_SEC, Math.min(MAX_TTL_SEC, Math.floor(Number(ttlSec))))
+  const effectiveTtlSec = _NumberIsFinite(_Number(ttlSec))
+    ? _MathMax(MIN_TTL_SEC, _MathMin(MAX_TTL_SEC, _MathFloor(_Number(ttlSec))))
     : DEFAULT_TTL_SEC;
 
   let displayHost;
-  if (typeof advertiseHost === 'string' && advertiseHost.trim()) {
-    displayHost = advertiseHost.trim();
+  if (typeof advertiseHost === 'string' && _StringTrim(advertiseHost)) {
+    displayHost = _StringTrim(advertiseHost);
   } else if (bindHost && bindHost !== '0.0.0.0' && bindHost !== '::') {
     displayHost = bindHost;
   } else {
@@ -307,14 +342,17 @@ function startRemoteLanServer({
   let downloadCount = 0;
   let lastCallbackError = null;
 
-  function setSecurityHeaders(res, contentType, extra = {}) {
+  function setSecurityHeaders(res, contentType, extra = null) {
     res.setHeader('Content-Type', contentType);
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
-    for (const [k, v] of Object.entries(extra)) {
-      res.setHeader(k, v);
+    res.setHeader('Content-Security-Policy', BASELINE_CSP);
+    if (extra && typeof extra === 'object') {
+      for (const [k, v] of _ObjectEntries(extra)) {
+        res.setHeader(k, v);
+      }
     }
   }
 
@@ -402,23 +440,27 @@ function startRemoteLanServer({
           releaseOnceSlotOnReadError();
           return;
         }
-        if (!readRes.ok || !readRes.stat || readRes.stat.size <= 0) {
+        const readOk = readOwn(readRes, 'ok', false) === true;
+        const readStat = readOwn(readRes, 'stat', null);
+        const readKind = readOwn(readRes, 'kind', null);
+        const readBuf = readOwn(readRes, 'buffer', null);
+        if (!readOk || !readStat || readStat.size <= 0) {
           releaseOnceSlotOnReadError();
           setSecurityHeaders(res, 'text/plain; charset=utf-8');
           const notFound =
-            readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT ||
-            readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
-            readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
-            readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
-            readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE ||
-            readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH ||
-            (readRes.stat && readRes.stat.size <= 0);
+            readKind === BOUNDED_READ_FAILURE_KINDS.ENOENT ||
+            readKind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+            readKind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+            readKind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+            readKind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE ||
+            readKind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH ||
+            (readStat && readStat.size <= 0);
           res.statusCode = notFound ? 404 : 500;
           res.end(notFound ? 'Not Found\n' : 'Internal Server Error\n');
           return;
         }
 
-        const contentLength = method === 'HEAD' ? readRes.stat.size : readRes.buffer.length;
+        const contentLength = method === 'HEAD' ? readStat.size : readBuf.length;
         setSecurityHeaders(res, assetEntry.contentType, {
           'Content-Length': String(contentLength),
         });
@@ -445,7 +487,7 @@ function startRemoteLanServer({
         }
 
         if (method === 'HEAD') res.end();
-        else res.end(readRes.buffer);
+        else res.end(readBuf);
       })
       .catch(() => {
         releaseOnceSlotOnReadError();
@@ -514,21 +556,21 @@ function startRemoteLanServer({
         const userscriptUrl = `${baseOrigin}${userscriptRoute}`;
         const metaUrl = metaRoute ? `${baseOrigin}${metaRoute}` : null;
         const hostLibUrl = hostLibRoute ? `${baseOrigin}${hostLibRoute}` : null;
-        const qrAscii = renderQrAscii(userscriptUrl, { quietZone: 2 });
+        const qrAscii = renderQrAscii(userscriptUrl, { quietZone: 4 });
 
         ttlTimer = setTimeout(() => {
           void close('ttl_expired');
         }, effectiveTtlSec * 1000);
 
         resolve(
-          Object.freeze({
+          _ObjectFreeze({
             ok: true,
             bindHost,
             advertiseHost: displayHost,
             port: actualPort,
             token: effectiveToken,
             ttlSec: effectiveTtlSec,
-            once: Boolean(once),
+            once: _Boolean(once),
             installUrl,
             userscriptUrl,
             metaUrl,

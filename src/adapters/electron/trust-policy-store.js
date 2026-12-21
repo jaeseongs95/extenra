@@ -120,6 +120,11 @@ function createElectronTrustPolicyPort() {
         return { ok: false, reason: idCheck.reason };
       }
       const { trustPolicyPath, lockPath, pluginsRootDir, addonsDir } = resolveTrustPolicyPaths(ctx);
+      const lockRes = acquireExclusiveLockDetailed(lockPath, 30000);
+      if (!lockRes.ok) {
+        return { ok: false, reason: lockRes.code, error: lockRes.error };
+      }
+      try {
       let activeManifest = manifest;
       if (!activeManifest && addonsDir) {
         const addonsDirEntry = resolveSafeNoFollowEntry(addonsDir, 'dir');
@@ -227,11 +232,6 @@ function createElectronTrustPolicyPort() {
         }
       }
 
-      const lockRes = acquireExclusiveLockDetailed(lockPath, 30000);
-      if (!lockRes.ok) {
-        return { ok: false, reason: lockRes.code, error: lockRes.error };
-      }
-      try {
         const loaded = loadTrustPolicyFile(trustPolicyPath);
         if (!loaded.ok) {
           return { ok: false, reason: loaded.reason, error: loaded.error };
