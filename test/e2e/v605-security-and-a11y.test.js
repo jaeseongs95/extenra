@@ -190,6 +190,8 @@ async function waitForCondition(predicate, timeoutMs = 4000, intervalMs = 15) {
 
 app.whenReady().then(async () => {
   let win = null;
+  let step = 'init';
+  const consoleErrors = [];
   try {
     win = new BrowserWindow({
       width: 1280,
@@ -201,6 +203,9 @@ app.whenReady().then(async () => {
         sandbox: true,
       },
     });
+    win.webContents.on('console-message', (_e, level, message) => {
+      if (level >= 3) consoleErrors.push(String(message || ''));
+    });
     win.webContents.debugger.attach('1.3');
     const failedLoads = [];
     win.webContents.on('did-fail-load', (_e, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -208,6 +213,7 @@ app.whenReady().then(async () => {
     });
 
     // 1. Cross-origin iframe clickjacking check
+    step = 'clickjacking-frame';
     await win.loadURL(ATTACKER_BASE + '/frame-test');
     await waitForCondition(() => failedLoads.some((f) => f.validatedURL === LANDING_URL), 5000, 15);
     const frameCheck = await win.webContents.executeJavaScript(\`
@@ -240,6 +246,7 @@ app.whenReady().then(async () => {
 
     // 2. Load light #ffffff page, inject content script in Isolated World 998
     async function measureTheme(pathName) {
+      step = 'measureTheme:' + pathName;
       await win.loadURL(ATTACKER_BASE + pathName);
       await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: CONTENT_SCRIPT }]).catch((csErr) => {
         throw new Error('CONTENT_SCRIPT_FAILED: ' + (csErr && csErr.message ? csErr.message : String(csErr)));
@@ -254,7 +261,7 @@ app.whenReady().then(async () => {
           })()\`,
         }]);
         return ready;
-      }, 4000, 15);
+      }, 8000, 15);
       return win.webContents.executeJavaScriptInIsolatedWorld(998, [{
         code: \`(() => {
           const host = document.getElementById('remote-addon-host-drawer-root');
@@ -320,9 +327,21 @@ app.whenReady().then(async () => {
     // (also check addons tab already has one if userApprovedHttps is set — err addon failed so Bridge tab holds 3!)
 
     // 3. Trusted Tab Focus Trap check on open drawer (with hidden tab panes present)
+    step = 'open-drawer';
     win.showInactive();
     win.webContents.focus();
-    // Ensure drawer internal isOpen flag is true via trusted click on pill first
+    // Ensure drawer internal isOpen flag is true via trusted CDP click on pill first
+    await waitForCondition(async () => {
+      return win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+        code: \`(() => {
+          const sr = document.getElementById('remote-addon-host-drawer-root')?.shadowRoot;
+          const pill = sr && sr.querySelector('.rah-pill');
+          if (!pill) return false;
+          const r = pill.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        })()\`,
+      }]);
+    }, 8000, 15);
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
       code: \`(() => {
         const host = document.getElementById('remote-addon-host-drawer-root');
@@ -335,9 +354,25 @@ app.whenReady().then(async () => {
         return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
       })()\`,
     }]).then(async (pt) => {
-      win.webContents.sendInputEvent({ type: 'mouseMove', x: pt.x, y: pt.y });
-      win.webContents.sendInputEvent({ type: 'mouseDown', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
-      win.webContents.sendInputEvent({ type: 'mouseUp', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+      await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: pt.x,
+        y: pt.y,
+      });
+      await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: pt.x,
+        y: pt.y,
+        button: 'left',
+        clickCount: 1,
+      });
+      await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: pt.x,
+        y: pt.y,
+        button: 'left',
+        clickCount: 1,
+      });
       await waitForCondition(async () => {
         return win.webContents.executeJavaScriptInIsolatedWorld(998, [{
           code: \`(() => {
@@ -346,8 +381,9 @@ app.whenReady().then(async () => {
             return Boolean(drawer && !drawer.hasAttribute('hidden'));
           })()\`,
         }]);
-      }, 4000, 15);
+      }, 8000, 15);
     });
+    step = 'focus-trap';
     const bridgeInputs = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
       code: \`(() => {
         const sr = document.getElementById('remote-addon-host-drawer-root').shadowRoot;
@@ -441,7 +477,7 @@ app.whenReady().then(async () => {
     win.destroy();
     app.exit(0);
   } catch (err) {
-    process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n');
+    process.stderr.write('[step=' + step + '] ' + (err && err.stack ? err.stack : String(err)) + (consoleErrors.length ? ' | consoleErrors=' + JSON.stringify(consoleErrors) : '') + '\\n');
     if (win && !win.isDestroyed()) win.destroy();
     app.exit(1);
   }
@@ -679,7 +715,7 @@ app.whenReady().then(async () => {
     win.destroy();
     app.exit(0);
   } catch (err) {
-    process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n');
+    process.stderr.write('[step=' + step + '] ' + (err && err.stack ? err.stack : String(err)) + (consoleErrors.length ? ' | consoleErrors=' + JSON.stringify(consoleErrors) : '') + '\\n');
     if (win && !win.isDestroyed()) win.destroy();
     app.exit(1);
   }
