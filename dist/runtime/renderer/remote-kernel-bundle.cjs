@@ -10218,6 +10218,7 @@ const {
   _StringSplit,
   _StringIncludes,
   _NumberIsFinite,
+  _NumberNaN,
   _MathMax,
   _MathMin,
   _MathRound,
@@ -10529,8 +10530,8 @@ function createPlacementEngine(doc, win, options) {
         }
       }
       const readRectField = (obj, prop) => (isHostRect ? obj[prop] : getOwn(obj, prop));
-      const rawLeft = rect ? _Number(readRectField(rect, 'left')) : NaN;
-      const rawTop = rect ? _Number(readRectField(rect, 'top')) : NaN;
+      const rawLeft = rect ? _Number(readRectField(rect, 'left')) : _NumberNaN;
+      const rawTop = rect ? _Number(readRectField(rect, 'top')) : _NumberNaN;
       if (rect && _NumberIsFinite(rawLeft) && _NumberIsFinite(rawTop)) {
         const rawWidth = _Number(readRectField(rect, 'width'));
         const rawHeight = _Number(readRectField(rect, 'height'));
@@ -12084,6 +12085,7 @@ const {
 
 const MAX_SIG_NODES = 4096;
 const DEFAULT_LIST_PAGE_SIZE = 200;
+const _NumberIsNaN = Number.isNaN;
 let moduleFieldAriaSeq = 0;
 
 function cloneStateNullProto(src) {
@@ -12110,7 +12112,7 @@ function encodeValueSignature(val, state, depth) {
   const t = typeof val;
   if (t === 'boolean') return val ? 'T' : 'F';
   if (t === 'number') {
-    if (val !== val) return 'D:NaN';
+    if (_NumberIsNaN(val)) return 'D:NaN';
     if (val === 0 && 1 / val === -Infinity) return 'D:-0';
     return `D:${_String(val)}`;
   }

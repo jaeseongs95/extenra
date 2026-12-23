@@ -12511,7 +12511,7 @@ function applyInPlaceArrayPushOrUnshift(leafRec, all, { callNode = null, state =
           leafRec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
         }
       }
-      return true;
+      return;
     }
   }
   const prevLen = leafRec.arrItems.length;
@@ -12526,7 +12526,6 @@ function applyInPlaceArrayPushOrUnshift(leafRec, all, { callNode = null, state =
       mergeIntoOverflowSlot(leafRec, OVERFLOW_SLOT.ARR, all[i], 0);
     }
   }
-  return true;
 }
 
 function hasTrackedStaticPayloadInRec(rec) {
@@ -12617,18 +12616,20 @@ function applyInPlaceArrayOpToRec(leafRec, props, safeArgs, state, preResolvedAr
   }
   const argRecs = preResolvedArgRecs || expandCallArgRecsBestEffort(safeArgs || [], state, 1);
   if (props.includes('push') && argRecs.length > 0) {
-    return applyInPlaceArrayPushOrUnshift(
+    applyInPlaceArrayPushOrUnshift(
       leafRec,
       leafRec.arrItems.concat(argRecs.map((r) => cloneRec(r))),
       callOpts ? { ...callOpts, state, isUnshift: false } : { state, isUnshift: false }
     );
+    return true;
   }
   if (props.includes('unshift') && argRecs.length > 0) {
-    return applyInPlaceArrayPushOrUnshift(
+    applyInPlaceArrayPushOrUnshift(
       leafRec,
       argRecs.map((r) => cloneRec(r)).concat(leafRec.arrItems),
       callOpts ? { ...callOpts, state, isUnshift: true } : { state, isUnshift: true }
     );
+    return true;
   }
   if (props.includes('splice')) {
     if (leafRec.arrOverflow && !isRecEmpty(leafRec.arrOverflow)) {
