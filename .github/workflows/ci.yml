@@ -9,6 +9,10 @@ on:
   pull_request:
     branches: ['main', 'develop']
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     timeout-minutes: 20
@@ -43,10 +47,26 @@ jobs:
             exit 0
           fi
           base="${NEXUS_MIRROR_URL%/}"
-          if [[ ! "$base" =~ ^https://[^/?#@]+(/[^?#]*)?$ ]]; then
-            echo "NEXUS_MIRROR_URL must be a valid https origin URL without userinfo, query, or fragment." >&2
+          if [[ "$NEXUS_MIRROR_URL" == *[[:space:][:cntrl:]]* ]] || [[ "$NEXUS_MIRROR_URL" == *'\'* ]] || ! LC_ALL=C bash -c '[[ "$1" =~ ^https://[^[:space:][:cntrl:]/?#@\\]+(/[^[:space:][:cntrl:]?#\\]*)?$ ]]' _ "$base"; then
+            echo "NEXUS_MIRROR_URL must be a valid https origin URL without whitespace, control characters, userinfo, query, or fragment." >&2
             exit 1
           fi
+          node -e '
+            const raw = process.env.NEXUS_MIRROR_URL || "";
+            if (!raw || /[\s\x00-\x1f\x7f\x5c]/.test(raw)) {
+              console.error("NEXUS_MIRROR_URL must not contain whitespace, control characters, or backslashes.");
+              process.exit(1);
+            }
+            let u;
+            try { u = new URL(raw); } catch {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL.");
+              process.exit(1);
+            }
+            if (u.protocol !== "https:" || !u.hostname || u.username || u.password || u.search || u.hash) {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL without userinfo, query, or fragment.");
+              process.exit(1);
+            }
+          '
           scheme="${base%%://*}"
           without_scheme="${base#*://}"
           without_query="${without_scheme%%[?#]*}"
@@ -93,7 +113,13 @@ jobs:
           mkdir -p "$TMP_HOST_DIR/host" "$TMP_HOST_DIR/host-prod"
           tar -xzf "$TMP_HOST_DIR/$HOST_TGZ" -C "$TMP_HOST_DIR/host"
           cp package.json package-lock.json "$TMP_HOST_DIR/host-prod/"
-          (cd "$TMP_HOST_DIR/host-prod" && npm ci --omit=dev --ignore-scripts --offline 2>/dev/null || npm ci --omit=dev --ignore-scripts)
+          (
+            cd "$TMP_HOST_DIR/host-prod"
+            if ! npm ci --omit=dev --ignore-scripts --offline; then
+              echo "Offline prod-only npm ci failed; retrying online." >&2
+              npm ci --omit=dev --ignore-scripts
+            fi
+          )
           NODE_PATH="$TMP_HOST_DIR/host-prod/node_modules" node "$TMP_HOST_DIR/host/package/bin/addon-host.js" --version
           NODE_PATH="$TMP_HOST_DIR/host-prod/node_modules" node -e "const api = require(process.argv[1]); if (typeof api.validateAddonManifest !== 'function' || typeof api.createElectronHostLifecyclePort !== 'function') process.exit(1);" "$TMP_HOST_DIR/host/package"
           NODE_PATH="$TMP_HOST_DIR/host-prod/node_modules" node "$TMP_HOST_DIR/host/package/bin/addon-host.js" --build-remote --no-addons --out-dir "$TMP_HOST_DIR/remote-out"

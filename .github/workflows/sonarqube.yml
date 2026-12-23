@@ -47,10 +47,26 @@ jobs:
             exit 0
           fi
           base="${NEXUS_MIRROR_URL%/}"
-          if [[ ! "$base" =~ ^https://[^/?#@]+(/[^?#]*)?$ ]]; then
-            echo "NEXUS_MIRROR_URL must be a valid https origin URL without userinfo, query, or fragment." >&2
+          if [[ "$NEXUS_MIRROR_URL" == *[[:space:][:cntrl:]]* ]] || [[ "$NEXUS_MIRROR_URL" == *'\'* ]] || ! LC_ALL=C bash -c '[[ "$1" =~ ^https://[^[:space:][:cntrl:]/?#@\\]+(/[^[:space:][:cntrl:]?#\\]*)?$ ]]' _ "$base"; then
+            echo "NEXUS_MIRROR_URL must be a valid https origin URL without whitespace, control characters, userinfo, query, or fragment." >&2
             exit 1
           fi
+          node -e '
+            const raw = process.env.NEXUS_MIRROR_URL || "";
+            if (!raw || /[\s\x00-\x1f\x7f\x5c]/.test(raw)) {
+              console.error("NEXUS_MIRROR_URL must not contain whitespace, control characters, or backslashes.");
+              process.exit(1);
+            }
+            let u;
+            try { u = new URL(raw); } catch {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL.");
+              process.exit(1);
+            }
+            if (u.protocol !== "https:" || !u.hostname || u.username || u.password || u.search || u.hash) {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL without userinfo, query, or fragment.");
+              process.exit(1);
+            }
+          '
           scheme="${base%%://*}"
           without_scheme="${base#*://}"
           without_query="${without_scheme%%[?#]*}"
@@ -88,6 +104,37 @@ jobs:
               'version=' + v + '\nsonar_params=' + JSON.stringify({ 'sonar.projectVersion': v }) + '\n'
             );
           "
+
+      - name: Validate SonarQube host URL
+        shell: bash
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SONAR_HOST_URL:-}" ]; then
+            echo "SONAR_HOST_URL must be configured as a valid https URL." >&2
+            exit 1
+          fi
+          if [[ "$SONAR_HOST_URL" == *[[:space:][:cntrl:]]* ]] || [[ "$SONAR_HOST_URL" == *'\'* ]]; then
+            echo "SONAR_HOST_URL must not contain whitespace, control characters, or backslashes." >&2
+            exit 1
+          fi
+          node -e '
+            const raw = process.env.SONAR_HOST_URL || "";
+            if (!raw || /[\s\x00-\x1f\x7f\x5c]/.test(raw)) {
+              console.error("SONAR_HOST_URL must not contain whitespace, control characters, or backslashes.");
+              process.exit(1);
+            }
+            let u;
+            try { u = new URL(raw); } catch {
+              console.error("SONAR_HOST_URL must be a valid https URL.");
+              process.exit(1);
+            }
+            if (u.protocol !== "https:" || !u.hostname || u.username || u.password || u.search || u.hash) {
+              console.error("SONAR_HOST_URL must be a valid https URL without userinfo, query, or fragment.");
+              process.exit(1);
+            }
+          '
 
       - name: Extenra SonarQube
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
