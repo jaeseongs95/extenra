@@ -25,6 +25,7 @@ const {
   _StringSplit,
   _StringIncludes,
   _NumberIsFinite,
+  _NumberNaN,
   _MathMax,
   _MathMin,
   _MathRound,
@@ -336,8 +337,8 @@ function createPlacementEngine(doc, win, options) {
         }
       }
       const readRectField = (obj, prop) => (isHostRect ? obj[prop] : getOwn(obj, prop));
-      const rawLeft = rect ? _Number(readRectField(rect, 'left')) : NaN;
-      const rawTop = rect ? _Number(readRectField(rect, 'top')) : NaN;
+      const rawLeft = rect ? _Number(readRectField(rect, 'left')) : _NumberNaN;
+      const rawTop = rect ? _Number(readRectField(rect, 'top')) : _NumberNaN;
       if (rect && _NumberIsFinite(rawLeft) && _NumberIsFinite(rawTop)) {
         const rawWidth = _Number(readRectField(rect, 'width'));
         const rawHeight = _Number(readRectField(rect, 'height'));

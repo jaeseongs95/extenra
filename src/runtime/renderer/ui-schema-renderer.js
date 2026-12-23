@@ -57,6 +57,7 @@ const {
 
 const MAX_SIG_NODES = 4096;
 const DEFAULT_LIST_PAGE_SIZE = 200;
+const _NumberIsNaN = Number.isNaN;
 let moduleFieldAriaSeq = 0;
 
 function cloneStateNullProto(src) {
@@ -83,7 +84,7 @@ function encodeValueSignature(val, state, depth) {
   const t = typeof val;
   if (t === 'boolean') return val ? 'T' : 'F';
   if (t === 'number') {
-    if (val !== val) return 'D:NaN';
+    if (_NumberIsNaN(val)) return 'D:NaN';
     if (val === 0 && 1 / val === -Infinity) return 'D:-0';
     return `D:${_String(val)}`;
   }
