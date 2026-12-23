@@ -56,7 +56,7 @@ function isExistingDirectoryNoFollow(candidatePath) {
     return Boolean(st && st.isDirectory() && !st.isSymbolicLink());
   } catch (err) {
     if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return false;
-    return false;
+    throw err;
   }
 }
 
@@ -89,11 +89,31 @@ function resolveAntigravityPaths(env = process.env) {
       : path.join(agyDir, 'remote-dist');
   const runtimeDir = path.join(agyDir, 'runtime');
 
+  const rawLocalAppData = typeof env.LOCALAPPDATA === 'string' ? env.LOCALAPPDATA.trim() : '';
+  const hasWinLocalInstall = Boolean(
+    rawLocalAppData &&
+      !rawLocalAppData.includes('\0') &&
+      isExistingDirectoryNoFollow(path.join(rawLocalAppData, 'Programs', 'antigravity'))
+  );
+  const hasMacAppInstall = !hasWinLocalInstall && isExistingDirectoryNoFollow('/Applications/Antigravity.app');
+  const hasLinuxLocalInstall =
+    !hasWinLocalInstall &&
+    !hasMacAppInstall &&
+    isExistingDirectoryNoFollow(path.join(home, '.local', 'share', 'antigravity'));
+  const hasDriveLetterLocalAppData = Boolean(
+    !hasWinLocalInstall &&
+      !hasMacAppInstall &&
+      !hasLinuxLocalInstall &&
+      rawLocalAppData &&
+      /^[A-Za-z]:[\\/]/.test(rawLocalAppData)
+  );
+  const useWindowsPaths = hasWinLocalInstall || hasDriveLetterLocalAppData;
+
   let asarPath = env.AGY_ASAR_PATH || '';
   if (!asarPath) {
-    if (typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) {
-      asarPath = path.join(env.LOCALAPPDATA, 'Programs', 'antigravity', 'resources', 'app.asar');
-    } else if (isExistingDirectoryNoFollow('/Applications/Antigravity.app')) {
+    if (useWindowsPaths) {
+      asarPath = path.join(rawLocalAppData, 'Programs', 'antigravity', 'resources', 'app.asar');
+    } else if (hasMacAppInstall) {
       asarPath = '/Applications/Antigravity.app/Contents/Resources/app.asar';
     } else {
       asarPath = path.join(home, '.local', 'share', 'antigravity', 'resources', 'app.asar');
@@ -102,9 +122,9 @@ function resolveAntigravityPaths(env = process.env) {
 
   let appExecutablePath = env.AGY_EXECUTABLE_PATH || '';
   if (!appExecutablePath) {
-    if (typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) {
-      appExecutablePath = path.join(env.LOCALAPPDATA, 'Programs', 'antigravity', 'Antigravity.exe');
-    } else if (isExistingDirectoryNoFollow('/Applications/Antigravity.app')) {
+    if (useWindowsPaths) {
+      appExecutablePath = path.join(rawLocalAppData, 'Programs', 'antigravity', 'Antigravity.exe');
+    } else if (hasMacAppInstall) {
       appExecutablePath = '/Applications/Antigravity.app/Contents/MacOS/Antigravity';
     } else {
       appExecutablePath = path.join(home, '.local', 'share', 'antigravity', 'antigravity');
