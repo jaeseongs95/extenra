@@ -939,12 +939,19 @@ test('config-bridge skips unreadable plugin dirs in sync/async snapshots and rec
     fs.writeFileSync(path.join(okDir, 'settings.json'), JSON.stringify({ enabled: true }), 'utf8');
     fs.writeFileSync(path.join(failDir, 'settings.json'), JSON.stringify({ enabled: false }), 'utf8');
 
-    const realPluginsRoot = fs.realpathSync(pluginsRoot);
-    const realFailDir = fs.realpathSync(failDir);
+    const pluginsRootName = path.basename(pluginsRoot);
+    const isFailPluginDir = (p) => {
+      const s = path.resolve(String(p));
+      return path.basename(s) === 'beta' && path.basename(path.dirname(s)) === pluginsRootName;
+    };
+    const isPluginsRootDir = (p) => {
+      const s = path.resolve(String(p));
+      return path.basename(s) === pluginsRootName && s.includes(path.basename(tmp));
+    };
     const fsWrap = {
       ...fs,
       lstatSync(p, opts) {
-        if (path.resolve(String(p)) === path.resolve(realFailDir)) {
+        if (isFailPluginDir(p)) {
           throw makeCodedError('EACCES', 'stat-denied');
         }
         return fs.lstatSync(p, opts);
@@ -952,7 +959,7 @@ test('config-bridge skips unreadable plugin dirs in sync/async snapshots and rec
       promises: {
         ...fs.promises,
         async lstat(p, opts) {
-          if (path.resolve(String(p)) === path.resolve(realFailDir)) {
+          if (isFailPluginDir(p)) {
             throw makeCodedError('EACCES', 'stat-denied-async');
           }
           return fs.promises.lstat(p, opts);
@@ -981,13 +988,13 @@ test('config-bridge skips unreadable plugin dirs in sync/async snapshots and rec
     const fsManyWrap = {
       ...fs,
       readdirSync(p) {
-        if (path.resolve(String(p)) === path.resolve(realPluginsRoot)) return manyNames;
+        if (isPluginsRootDir(p)) return manyNames;
         return fs.readdirSync(p);
       },
       promises: {
         ...fs.promises,
         async readdir(p) {
-          if (path.resolve(String(p)) === path.resolve(realPluginsRoot)) return manyNames;
+          if (isPluginsRootDir(p)) return manyNames;
           return fs.promises.readdir(p);
         },
       },

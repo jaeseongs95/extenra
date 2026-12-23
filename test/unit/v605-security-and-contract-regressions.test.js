@@ -630,10 +630,11 @@ test('main runtime guards junctions, short writes, __proto__, cookies, storage p
       req.end();
     });
     assert.equal(badHost === 400 || badHost === 403, true, `Expected 400/403 for bad Host header, got ${badHost}`);
-    const bigBody = JSON.stringify({ data: 'a'.repeat(3 * 1024 * 1024) });
+    const bigBodyBuf = Buffer.from(JSON.stringify({ data: 'a'.repeat(3 * 1024 * 1024) }), 'utf8');
     const tooBigStatus = await new Promise((resolve, reject) => {
       let settled = false;
       let statusCode = null;
+      let offset = 0;
       const done = (fn, val) => {
         if (settled) return;
         settled = true;
@@ -648,25 +649,44 @@ test('main runtime guards junctions, short writes, __proto__, cookies, storage p
           headers: {
             Authorization: `Bearer ${tok}`,
             'Content-Type': 'application/json',
-            'Content-Length': Buffer.byteLength(bigBody),
+            'Content-Length': bigBodyBuf.length,
           },
         },
         (res) => {
           statusCode = res.statusCode;
           res.resume();
+          res.on('error', (err) => {
+            if (err && (err.code === 'ECONNRESET' || err.code === 'EPIPE') && statusCode !== null) {
+              done(resolve, statusCode);
+              return;
+            }
+            done(reject, err);
+          });
           res.on('end', () => done(resolve, res.statusCode));
           res.on('close', () => done(resolve, statusCode));
         }
       );
       req.on('error', (err) => {
-        if (err && (err.code === 'ECONNRESET' || err.code === 'EPIPE') && statusCode !== null) {
-          done(resolve, statusCode);
+        if (err && (err.code === 'ECONNRESET' || err.code === 'EPIPE') && (statusCode !== null || settled)) {
+          if (!settled) done(resolve, statusCode);
           return;
         }
-        if (err && (err.code === 'ECONNRESET' || err.code === 'EPIPE') && settled) return;
         done(reject, err);
       });
-      req.end(bigBody);
+      const writeNext = () => {
+        if (settled || statusCode !== null || req.destroyed) return;
+        while (offset < bigBodyBuf.length) {
+          const end = Math.min(offset + 65536, bigBodyBuf.length);
+          const ok = req.write(bigBodyBuf.subarray(offset, end));
+          offset = end;
+          if (!ok) {
+            req.once('drain', writeNext);
+            return;
+          }
+        }
+        req.end();
+      };
+      writeNext();
     });
     assert.equal(tooBigStatus, 413);
   } finally {
