@@ -46,7 +46,7 @@ const { createMainHookRunner } = require(mainHookRunnerPath);
 const { LIFECYCLE_STATES } = require('../../src/runtime/shared/constants');
 
 function withTempDir(prefix, fn) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   let isPromise = false;
   try {
     const out = fn(dir);
