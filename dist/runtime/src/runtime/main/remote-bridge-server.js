@@ -990,24 +990,54 @@ function createRemoteBridgeServer({
       if (req && typeof req.resume === 'function') {
         req.resume();
       }
-    }
-    res.writeHead(statusCode, headers);
-    if (closeConnection) {
-      const closeTimer = setTimeout(() => {
-        if (req && !req.destroyed && typeof req.destroy === 'function') req.destroy();
-        else if (res.socket && !res.socket.destroyed && typeof res.socket.destroy === 'function') res.socket.destroy();
-      }, 2000);
+      let responseSent = false;
+      let detachReqListeners = () => {};
+      const closeTimer = setTimeout(() => sendAndClose(true), 2000);
       if (typeof closeTimer.unref === 'function') closeTimer.unref();
-      const clearDrainTimer = () => clearTimeout(closeTimer);
+      const clearDrainTimer = () => {
+        clearTimeout(closeTimer);
+        detachReqListeners();
+      };
+      const sendAndClose = (forceDestroyAfter) => {
+        if (responseSent) return;
+        responseSent = true;
+        clearDrainTimer();
+        if (res.writableEnded || res.destroyed) return;
+        res.writeHead(statusCode, headers);
+        res.end(body, () => {
+          if (forceDestroyAfter) {
+            if (req && !req.destroyed && typeof req.destroy === 'function') req.destroy();
+            else if (res.socket && !res.socket.destroyed && typeof res.socket.destroy === 'function') res.socket.destroy();
+          } else if (res.socket && !res.socket.destroyed && typeof res.socket.end === 'function') {
+            res.socket.end();
+          }
+        });
+      };
       if (res.socket && typeof res.socket.once === 'function') res.socket.once('close', clearDrainTimer);
       else if (typeof res.once === 'function') res.once('close', clearDrainTimer);
-      res.end(body, () => {
-        if (res.socket && !res.socket.destroyed && typeof res.socket.end === 'function') {
-          res.socket.end();
-        }
-      });
+      const alreadyDrained =
+        !req ||
+        req.destroyed === true ||
+        req.readableEnded === true ||
+        req.complete === true ||
+        typeof req.once !== 'function';
+      if (alreadyDrained) {
+        sendAndClose(false);
+      } else {
+        const onDrained = () => sendAndClose(false);
+        req.once('end', onDrained);
+        req.once('close', onDrained);
+        req.once('aborted', onDrained);
+        detachReqListeners = () => {
+          if (typeof req.removeListener !== 'function') return;
+          req.removeListener('end', onDrained);
+          req.removeListener('close', onDrained);
+          req.removeListener('aborted', onDrained);
+        };
+      }
       return;
     }
+    res.writeHead(statusCode, headers);
     res.end(body);
   }
 
