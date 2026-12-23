@@ -167,6 +167,63 @@ function buildCuratedAllInOneUserscript({
 }
 
 /**
+ * Calls `fs.lstatSync` and returns `null` only for `ENOENT`/`ENOTDIR`.
+ *
+ * @param {string} filePath
+ * @returns {object | null}
+ */
+function lstatOrNull(filePath) {
+  try {
+    return fs.lstatSync(filePath);
+  } catch (statErr) {
+    if (!statErr || (statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR')) throw statErr;
+    return null;
+  }
+}
+
+function writeFileAtomicLf(filePath, content) {
+  const resolved = path.resolve(filePath);
+  const existing = lstatOrNull(resolved);
+  if (existing && (existing.isSymbolicLink() || !existing.isFile() || existing.nlink > 1)) {
+    throw new Error('ERR_UNSAFE_HUB_OUTPUT_PATH');
+  }
+  const parentDir = path.dirname(resolved);
+  fs.mkdirSync(parentDir, { recursive: true });
+  const data = toLf(content);
+  const tmpPath = path.join(
+    parentDir,
+    `.${path.basename(resolved)}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`
+  );
+  let fd = null;
+  try {
+    const flags = (fs.constants.O_WRONLY || 0) | (fs.constants.O_CREAT || 0) | (fs.constants.O_EXCL || 0);
+    fd = fs.openSync(tmpPath, flags, 0o644);
+    fs.writeFileSync(fd, data, 'utf8');
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmpPath, resolved);
+  } catch (err) {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch (closeErr) {
+        if (closeErr && closeErr.code !== 'EBADF') {
+          process.stderr.write(`[build-hub] cleanup closeSync warning: ${closeErr.message || String(closeErr)}\n`);
+        }
+      }
+    }
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch (unlinkErr) {
+      if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+        process.stderr.write(`[build-hub] cleanup unlinkSync warning: ${unlinkErr.message || String(unlinkErr)}\n`);
+      }
+    }
+    throw err;
+  }
+}
+
+/**
  * Generates deterministic GitHub Pages hub files (`index.html`, `hub.js`, `hub-manifest.json`).
  *
  * @param {{ version?: string, releaseBaseUrl?: string, hostLibSha256?: string | null }} [options]
@@ -178,13 +235,17 @@ function buildHubFiles({
   hostLibSha256 = null,
 } = {}) {
   const safeVersion = validateHubVersion(version);
+  const safeReleaseBaseUrl = normalizeUpdateBaseUrl(releaseBaseUrl);
+  if (!safeReleaseBaseUrl) {
+    throw new Error('ERR_INVALID_HUB_RELEASE_BASE_URL');
+  }
   const resolvedHostLibSha256 =
     typeof hostLibSha256 === 'string' && hostLibSha256.trim()
       ? hostLibSha256.trim()
       : sha256Hex(buildHostLibrarySource());
-  const hostLibUrl = `${releaseBaseUrl}/antigravity-remote-host.lib.js#sha256=${resolvedHostLibSha256}`;
-  const curatedUrl = `${releaseBaseUrl}/antigravity-curated-all-in-one.user.js`;
-  const hostOnlyUrl = `${releaseBaseUrl}/antigravity-remote-host.user.js`;
+  const hostLibUrl = `${safeReleaseBaseUrl}/antigravity-remote-host.lib.js#sha256=${resolvedHostLibSha256}`;
+  const curatedUrl = `${safeReleaseBaseUrl}/antigravity-curated-all-in-one.user.js`;
+  const hostOnlyUrl = `${safeReleaseBaseUrl}/antigravity-remote-host.user.js`;
   const desktopInstallCmd = 'node bin/addon-host.js --install';
   const desktopReconcileCmd = 'node bin/addon-host.js --reconcile --handoff --relaunch';
   const htmlVersion = escapeHtml(safeVersion);
@@ -197,7 +258,7 @@ function buildHubFiles({
   const manifest = {
     schemaVersion: 1,
     hostVersion: safeVersion,
-    releaseBaseUrl,
+    releaseBaseUrl: safeReleaseBaseUrl,
     safariRequiresCuratedBundle: true,
     channels: {
       curatedAllInOne: {
@@ -230,13 +291,7 @@ function buildHubFiles({
     },
   };
 
-  const html = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Extenra — 1-Click Install Hub (v${htmlVersion})</title>
-  <style>
+  const styleCss = toLf(`
     :root {
       color-scheme: dark light;
       --bg: #0d1117;
@@ -271,6 +326,8 @@ function buildHubFiles({
       background: var(--bg);
       color: var(--text);
       line-height: 1.5;
+      word-break: keep-all;
+      overflow-wrap: break-word;
     }
     main { max-width: 840px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
     .card {
@@ -322,6 +379,17 @@ function buildHubFiles({
       color: var(--accent-fg);
       border-color: transparent;
     }
+    a.btn:focus-visible, button.btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
     a.btn[aria-disabled="true"] {
       opacity: 0.45;
       pointer-events: none;
@@ -334,7 +402,18 @@ function buildHubFiles({
       overflow-x: auto;
       font-size: 13px;
     }
-  </style>
+  `);
+  const styleSha256Base64 = crypto.createHash('sha256').update(styleCss, 'utf8').digest('base64');
+  const cspMeta = `default-src 'none'; script-src 'self'; style-src 'sha256-${styleSha256Base64}'; base-uri 'none'; form-action 'none'`;
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="${cspMeta}" />
+  <title>Extenra — 1-Click Install Hub (v${htmlVersion})</title>
+  <style>${styleCss}</style>
 </head>
 <body>
   <main>
@@ -380,6 +459,8 @@ ${htmlDesktopReconcileCmd}</code></pre>
 (function initAddonHub() {
   function detectBrowserEnv(ua) {
     const s = String(ua || '');
+    // iOS Chromium/Firefox/Edge (CriOS/FxiOS/EdgiOS) share WebKit Userscripts constraints,
+    // so they intentionally stay routed to the Safari-safe Curated All-in-One channel.
     const isSafari = /Safari\\//i.test(s) && !/Chrome\\/|Chromium\\/|Edg\\/|Firefox\\/|OPR\\//i.test(s);
     const isMobile = /iPhone|iPad|iPod|Android/i.test(s);
     return { isSafari, isMobile };
@@ -442,7 +523,7 @@ function buildHubToDir(targetDir = DEFAULT_HUB_DIR, opts = {}) {
   const files = buildHubFiles(opts);
   fs.mkdirSync(targetDir, { recursive: true });
   for (const [rel, content] of Object.entries(files)) {
-    fs.writeFileSync(path.join(targetDir, rel), content, 'utf8');
+    writeFileAtomicLf(path.join(targetDir, rel), content);
   }
   return { ok: true, targetDir, files: Object.keys(files).sort((a, b) => (a < b ? -1 : Number(a > b))) };
 }
@@ -482,7 +563,7 @@ function main() {
   }
   fs.mkdirSync(DEFAULT_HUB_DIR, { recursive: true });
   for (const [rel, content] of Object.entries(files)) {
-    fs.writeFileSync(path.join(DEFAULT_HUB_DIR, rel), content, 'utf8');
+    writeFileAtomicLf(path.join(DEFAULT_HUB_DIR, rel), content);
   }
   process.stdout.write(JSON.stringify({ ok: true, mode: BUILD_MODES.BUILD, fileCount: Object.keys(files).length }) + '\n');
 }

@@ -20,7 +20,17 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { buildRendererKernelBundleSource, scanPublicHygiene } = require('./build-runtime');
+
+function lstatOrNull(filePath) {
+  try {
+    return fs.lstatSync(filePath);
+  } catch (statErr) {
+    if (!statErr || (statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR')) throw statErr;
+    return null;
+  }
+}
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_SDK_DIST_DIR = path.join(REPO_ROOT, 'packages', 'sdk', 'dist');
@@ -238,12 +248,50 @@ function buildSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
   if (hygieneViolations.length > 0) {
     throw new Error(`SDK_DIST_PUBLIC_HYGIENE_VIOLATIONS:${JSON.stringify(hygieneViolations)}`);
   }
-  fs.rmSync(targetDir, { recursive: true, force: true });
-  fs.mkdirSync(targetDir, { recursive: true });
+  const resolvedTargetDir = path.resolve(targetDir);
+  const parentDir = path.dirname(resolvedTargetDir);
+  fs.mkdirSync(parentDir, { recursive: true });
+  const suffix = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const siblingStageDir = path.join(parentDir, `.sdk-dist-stage-${suffix}`);
+  const backupDir = path.join(parentDir, `.sdk-dist-bak-${suffix}`);
   const files = Object.keys(fileMap).sort((a, b) => (a < b ? -1 : 1));
-  for (let i = 0; i < files.length; i += 1) {
-    const rel = files[i];
-    writeFileLf(path.join(targetDir, ...rel.split('/')), fileMap[rel]);
+  let backedUp = false;
+  try {
+    fs.mkdirSync(siblingStageDir, { recursive: true });
+    for (let i = 0; i < files.length; i += 1) {
+      const rel = files[i];
+      writeFileLf(path.join(siblingStageDir, ...rel.split('/')), fileMap[rel]);
+    }
+    const existingStat = lstatOrNull(resolvedTargetDir);
+    if (existingStat) {
+      if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
+        throw new Error('ERR_SDK_DIST_UNSAFE_TARGET');
+      }
+      fs.renameSync(resolvedTargetDir, backupDir);
+      backedUp = true;
+    }
+    fs.renameSync(siblingStageDir, resolvedTargetDir);
+  } catch (swapErr) {
+    if (backedUp && !lstatOrNull(resolvedTargetDir) && lstatOrNull(backupDir)) {
+      fs.renameSync(backupDir, resolvedTargetDir);
+    }
+    try {
+      fs.rmSync(siblingStageDir, { recursive: true, force: true });
+    } catch (cleanStageErr) {
+      if (cleanStageErr && cleanStageErr.code !== 'ENOENT') {
+        process.stderr.write(`[build-sdk] stage cleanup warning: ${cleanStageErr.message || String(cleanStageErr)}\n`);
+      }
+    }
+    throw swapErr;
+  }
+  if (backedUp) {
+    try {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    } catch (rmBakErr) {
+      if (rmBakErr && rmBakErr.code !== 'ENOENT') {
+        process.stderr.write(`[build-sdk] backup cleanup warning: ${rmBakErr.message || String(rmBakErr)}\n`);
+      }
+    }
   }
   return { ok: true, targetDir, files };
 }

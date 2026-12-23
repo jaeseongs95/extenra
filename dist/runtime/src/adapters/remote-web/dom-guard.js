@@ -46,6 +46,7 @@ const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _StringSplit = Function.prototype.call.bind(String.prototype.split);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringFromCharCode = String.fromCharCode;
@@ -105,9 +106,25 @@ function isTrustedShadowHost(hostEl) {
   return !!(_WeakMapGet(closedShadowRootsByHost, hostEl) || _WeakMapGet(openShadowRootsByHost, hostEl));
 }
 
+function isUrlWhitespaceOrControlCode(code) {
+  return (
+    code <= 0x20 ||
+    code === 0x7f ||
+    code === 0x00a0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
 /**
  * Returns whether a URL string starts with a dangerous executable scheme (`javascript:`, `vbscript:`, `data:`),
- * ignoring leading ASCII control/whitespace characters without invoking `String.prototype.replace`.
+ * ignoring leading/embedded ASCII control and Unicode whitespace characters without invoking `String.prototype.replace`.
  *
  * @param {unknown} value
  * @returns {boolean}
@@ -117,43 +134,77 @@ function hasForbiddenUrlScheme(value) {
   let normalized = '';
   for (let i = 0; i < raw.length; i += 1) {
     const code = _StringCharCodeAt(raw, i);
-    if (code <= 0x20) continue;
+    if (isUrlWhitespaceOrControlCode(code)) continue;
     normalized += _StringFromCharCode(code);
     if (normalized.length >= 16) break;
   }
   return _RegExpExec(FORBIDDEN_URL_SCHEME_RE, normalized) !== null;
 }
 
-function stripControlCharsKeepSpace(raw) {
-  let out = '';
+function isTokenSeparatorExcludingAsciiCtrl(code) {
+  return (
+    code === 0x20 ||
+    code === 0x00a0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function splitTokensByPredicate(raw, isSep) {
+  const tokens = [];
+  let start = -1;
   for (let i = 0; i < raw.length; i += 1) {
     const code = _StringCharCodeAt(raw, i);
-    if (code < 0x20) continue;
-    out += _StringFromCharCode(code);
+    if (isSep(code)) {
+      if (start !== -1) {
+        tokens[tokens.length] = _StringSlice(raw, start, i);
+        start = -1;
+      }
+    } else if (start === -1) {
+      start = i;
+    }
   }
-  return out;
+  if (start !== -1) {
+    tokens[tokens.length] = _StringSlice(raw, start);
+  }
+  return tokens;
+}
+
+function splitByUrlWhitespaceAndControls(raw) {
+  return splitTokensByPredicate(raw, isUrlWhitespaceOrControlCode);
+}
+
+function hasForbiddenToken(raw) {
+  if (hasForbiddenUrlScheme(raw)) return true;
+  const ctrlSplitTokens = splitByUrlWhitespaceAndControls(raw);
+  for (let i = 0; i < ctrlSplitTokens.length; i += 1) {
+    if (hasForbiddenUrlScheme(ctrlSplitTokens[i])) return true;
+  }
+  const spaceSplitTokens = splitTokensByPredicate(raw, isTokenSeparatorExcludingAsciiCtrl);
+  for (let i = 0; i < spaceSplitTokens.length; i += 1) {
+    if (hasForbiddenUrlScheme(spaceSplitTokens[i])) return true;
+  }
+  return false;
 }
 
 function hasForbiddenUrlInSrcset(value) {
   const raw = _String(value || '');
-  if (hasForbiddenUrlScheme(raw)) return true;
-  const cleaned = stripControlCharsKeepSpace(raw);
-  const candidates = _StringSplit(cleaned, ',');
+  if (hasForbiddenToken(raw)) return true;
+  const candidates = _StringSplit(raw, ',');
   for (let i = 0; i < candidates.length; i += 1) {
-    if (hasForbiddenUrlScheme(candidates[i])) return true;
+    if (hasForbiddenToken(candidates[i])) return true;
   }
   return false;
 }
 
 function hasForbiddenUrlInPing(value) {
-  const raw = _String(value || '');
-  if (hasForbiddenUrlScheme(raw)) return true;
-  const cleaned = stripControlCharsKeepSpace(raw);
-  const tokens = _StringSplit(cleaned, ' ');
-  for (let i = 0; i < tokens.length; i += 1) {
-    if (tokens[i] && hasForbiddenUrlScheme(tokens[i])) return true;
-  }
-  return false;
+  return hasForbiddenToken(_String(value || ''));
 }
 
 function isForbiddenUrlAttrValue(lowerKey, strVal) {

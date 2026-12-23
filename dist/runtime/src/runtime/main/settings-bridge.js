@@ -139,10 +139,19 @@ function buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl = fs, recor
   for (const candidate of candidates) {
     if (typeof candidate !== 'string' || !candidate.trim() || isUnsafePlatformPath(candidate)) continue;
     const resolved = path.resolve(candidate);
-    out.add(normalizePathKey(resolved));
+    let key;
+    try {
+      key = normalizePathKey(resolved, fsImpl);
+    } catch (normErr) {
+      if (typeof recordDiag === 'function') {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_RESERVED_STAT_ERR', toSafeSettingsErrCode(normErr, 'ERR_RESERVED_STAT_FAILED'));
+      }
+      key = normalizePathKey(resolved);
+    }
+    out.add(key);
     try {
       if (lstatSafeNoFollow(resolved, fsImpl)) {
-        out.add(normalizePathKey(fsImpl.realpathSync(resolved)));
+        out.add(normalizePathKey(fsImpl.realpathSync(resolved), fsImpl));
       }
     } catch (err) {
       if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR' && typeof recordDiag === 'function') {

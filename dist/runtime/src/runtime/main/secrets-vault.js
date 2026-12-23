@@ -251,29 +251,32 @@ function createSecretsVault({
     }
 
     const plugins = Object.create(null);
-    if (parsed.plugins && typeof parsed.plugins === 'object' && !Array.isArray(parsed.plugins)) {
-      for (const [pid, entries] of Object.entries(parsed.plugins)) {
-        if (!PLUGIN_ID_RE.test(pid) || !entries || typeof entries !== 'object' || Array.isArray(entries)) {
+    if (!Object.hasOwn(parsed, 'plugins') || !parsed.plugins || typeof parsed.plugins !== 'object' || Array.isArray(parsed.plugins)) {
+      cachedVault = null;
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CORRUPTED', 'ERR_SECRETS_VAULT_INVALID_PLUGINS_ROOT');
+      return { ok: false, reason: 'ERR_SECRETS_VAULT_CORRUPTED', data: null };
+    }
+    for (const [pid, entries] of Object.entries(parsed.plugins)) {
+      if (!PLUGIN_ID_RE.test(pid) || !entries || typeof entries !== 'object' || Array.isArray(entries)) {
+        cachedVault = null;
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CORRUPTED', 'ERR_SECRETS_VAULT_INVALID_PLUGIN_ENTRY');
+        return { ok: false, reason: 'ERR_SECRETS_VAULT_CORRUPTED', data: null };
+      }
+      const cleanEntries = Object.create(null);
+      for (const [k, rec] of Object.entries(entries)) {
+        const kc = validateSecretKey(k);
+        if (!kc.ok || kc.key !== k || !rec || typeof rec !== 'object' || Array.isArray(rec) || typeof rec.enc !== 'string' || !rec.enc) {
           cachedVault = null;
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CORRUPTED', 'ERR_SECRETS_VAULT_INVALID_PLUGIN_ENTRY');
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CORRUPTED', 'ERR_SECRETS_VAULT_INVALID_SECRET_ENTRY');
           return { ok: false, reason: 'ERR_SECRETS_VAULT_CORRUPTED', data: null };
         }
-        const cleanEntries = Object.create(null);
-        for (const [k, rec] of Object.entries(entries)) {
-          const kc = validateSecretKey(k);
-          if (!kc.ok || !rec || typeof rec !== 'object' || Array.isArray(rec) || typeof rec.enc !== 'string' || !rec.enc) {
-            cachedVault = null;
-            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CORRUPTED', 'ERR_SECRETS_VAULT_INVALID_SECRET_ENTRY');
-            return { ok: false, reason: 'ERR_SECRETS_VAULT_CORRUPTED', data: null };
-          }
-          cleanEntries[kc.key] = {
-            enc: rec.enc,
-            byteLen: Number.isInteger(rec.byteLen) && rec.byteLen >= 0 ? rec.byteLen : 0,
-            updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : null,
-          };
-        }
-        plugins[pid] = cleanEntries;
+        cleanEntries[kc.key] = {
+          enc: rec.enc,
+          byteLen: Number.isInteger(rec.byteLen) && rec.byteLen >= 0 ? rec.byteLen : 0,
+          updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : null,
+        };
       }
+      plugins[pid] = cleanEntries;
     }
 
     const resultData = {

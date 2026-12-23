@@ -700,10 +700,19 @@ function validateNumberKeywords(node, data, instancePath, errors) {
   }
 }
 
-function canonicalPrimitiveKey(val) {
+function internCanonicalKey(rawKey, budget) {
+  const existing = budget.internTable.get(rawKey);
+  if (existing !== undefined) return existing;
+  const id = `c:${budget.nextId}`;
+  budget.nextId += 1;
+  budget.internTable.set(rawKey, id);
+  return id;
+}
+
+function canonicalPrimitiveKey(val, budget) {
   if (val === null) return 'n:null';
   const t = typeof val;
-  if (t === 'string') return `s:${val}`;
+  if (t === 'string') return internCanonicalKey(`s:${val}`, budget);
   if (t === 'number') return `d:${Object.is(val, -0) ? '0' : String(val)}`;
   if (t === 'boolean') return val ? 'b:1' : 'b:0';
   if (t === 'undefined') return 'u:';
@@ -713,20 +722,29 @@ function canonicalPrimitiveKey(val) {
 function canonicalContainerKey(val, seen, depth, budget, memo) {
   if (Array.isArray(val)) {
     const parts = [];
-    for (let i = 0; i < val.length; i += 1) parts.push(canonicalItemKey(val[i], seen, depth + 1, budget, memo));
+    for (let i = 0; i < val.length; i += 1) {
+      parts.push(canonicalItemKey(val[i], seen, depth + 1, budget, memo));
+      if (budget.overflow) return '~budget';
+      if (budget.sawCycle) return '~cycle';
+      if (budget.sawDepth) return '~depth';
+    }
     return `a:${val.length}:${parts.join(',')}]`;
   }
   const keys = Object.keys(val).sort((a, b) => (a < b ? -1 : Number(a > b)));
   const parts = [];
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
-    parts.push(`${JSON.stringify(k)}=${canonicalItemKey(val[k], seen, depth + 1, budget, memo)}`);
+    const childKey = canonicalItemKey(val[k], seen, depth + 1, budget, memo);
+    if (budget.overflow) return '~budget';
+    if (budget.sawCycle) return '~cycle';
+    if (budget.sawDepth) return '~depth';
+    parts.push(`${JSON.stringify(k)}=${childKey}`);
   }
   return `o:${keys.length}:${parts.join(',')}}`;
 }
 
 function canonicalItemKey(val, seen, depth, budget, memo) {
-  const prim = canonicalPrimitiveKey(val);
+  const prim = canonicalPrimitiveKey(val, budget);
   if (prim !== null) return prim;
   budget.visits += 1;
   if (budget.visits > MAX_UNIQUE_ITEM_VISITS) {
@@ -748,8 +766,10 @@ function canonicalItemKey(val, seen, depth, budget, memo) {
   budget.sawCycle = false;
   budget.sawDepth = false;
   try {
-    const key = canonicalContainerKey(val, seen, depth, budget, memo);
-    if (!budget.sawCycle && !budget.sawDepth && !budget.overflow) {
+    const rawKey = canonicalContainerKey(val, seen, depth, budget, memo);
+    const unstable = budget.sawCycle || budget.sawDepth || budget.overflow;
+    const key = unstable ? rawKey : internCanonicalKey(rawKey, budget);
+    if (!unstable) {
       memo.set(val, key);
     }
     budget.sawCycle = prevSawCycle || budget.sawCycle;
@@ -780,7 +800,14 @@ function hasDuplicateItems(arr) {
   if (arr.length >= 2 && Object.keys(arr).length < arr.length - 1) return true;
   const seenPrimitives = new Set();
   const seenComplexBuckets = new Map();
-  const budget = { visits: 0, overflow: false, sawCycle: false, sawDepth: false };
+  const budget = {
+    visits: 0,
+    overflow: false,
+    sawCycle: false,
+    sawDepth: false,
+    internTable: new Map(),
+    nextId: 0,
+  };
   const memo = new Map();
   for (let i = 0; i < arr.length; i += 1) {
     const item = arr[i];
@@ -1702,7 +1729,7 @@ const MAX_NET_HEADER_ENTRIES = 256;
 const PUBLIC_FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const NAMED_LOOPBACK_TARGET_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const HEADER_NAME_RE = /^[a-z0-9-]+$/i;
-const HEADER_CTRL_RE = /[\r\n\0]/;
+const HEADER_CTRL_RE = /[\x00-\x08\x0a-\x1f\x7f]/;
 const MAX_HTTPS_REDIRECTS = 3;
 const MAX_LOOPBACK_REDIRECTS = 0;
 
@@ -2904,6 +2931,15 @@ const FORBIDDEN_SECRET_REQUEST_HEADERS = _ObjectFreeze([
   'x-forwarded-for',
   'x-forwarded-host',
   'x-real-ip',
+  'transfer-encoding',
+  'content-length',
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'upgrade',
+  'expect',
 ]);
 const FORBIDDEN_SECRET_REQUEST_HEADER_SET = new _Set(FORBIDDEN_SECRET_REQUEST_HEADERS);
 
@@ -3809,6 +3845,7 @@ function resolveConfinedScriptPath(
   }
   if (
     hasControlChar(relScript) ||
+    relScript !== relScript.normalize('NFC') ||
     hasTrailingDotOrSpaceSegment(relScript) ||
     hasDisallowedEntrySegmentOrColon(relScript) ||
     relScript.startsWith('/') ||
@@ -3817,21 +3854,28 @@ function resolveConfinedScriptPath(
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
 
+  const portable = normalizePortableSegments(relScript);
+  if (
+    portable.isAbs ||
+    !portable.normalized ||
+    portable.normalized === '..' ||
+    portable.normalized.startsWith('../') ||
+    portable.normalized.includes('/../')
+  ) {
+    return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
+  }
+
   if (!fsPort) {
     if (checkExists) return { ok: false, reason: 'ERR_FS_PORT_REQUIRED' };
-    const { isAbs, normalized } = normalizePortableSegments(relScript);
-    if (isAbs || !normalized || normalized === '..' || normalized.startsWith('../') || normalized.includes('/../')) {
-      return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
-    }
     const baseClean = stripTrailingPathSeparators(pluginDir);
-    return { ok: true, resolvedPath: baseClean ? `${baseClean}/${normalized}` : normalized };
+    return { ok: true, resolvedPath: baseClean ? `${baseClean}/${portable.normalized}` : portable.normalized };
   }
 
   const io = assertFileSystemPort(fsPort);
   if (io.isAbsolute(relScript)) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
-  const normalized = io.normalize(relScript);
+  const normalized = io.normalize(portable.normalized);
   if (
     isEscapingRelativePath(normalized, io.sep) ||
     normalized.includes(`${io.sep}..${io.sep}`) ||

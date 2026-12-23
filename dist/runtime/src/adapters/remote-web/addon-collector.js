@@ -37,6 +37,9 @@ const PACKED_SETTINGS_PERSISTENCE = Object.freeze({
   PACKED_INITIAL: 'packed-initial',
 });
 
+const _ReflectApply = Reflect.apply;
+const _ObjectKeys = Object.keys;
+const _ObjectCreate = Object.create;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
 const _Boolean = Boolean;
@@ -54,6 +57,27 @@ function copyOwnArray(src) {
     if (_ObjectHasOwn(src, i)) {
       out[out.length] = src[i];
     }
+  }
+  return out;
+}
+
+function copyOwnValueSafe(val, depth = 0) {
+  if (depth > 8 || val === null || typeof val !== 'object') return val;
+  if (_ArrayIsArray(val)) {
+    const out = [];
+    for (let i = 0; i < val.length; i += 1) {
+      if (_ObjectHasOwn(val, i)) {
+        out[out.length] = copyOwnValueSafe(val[i], depth + 1);
+      }
+    }
+    return out;
+  }
+  const out = _ObjectCreate(null);
+  const keys = _ObjectKeys(val);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    out[k] = copyOwnValueSafe(val[k], depth + 1);
   }
   return out;
 }
@@ -119,9 +143,9 @@ function buildPackedPluginMeta(addon, verified) {
   if (rawPerms) {
     remotePermissions = {};
     const rawUi = readOwn(rawPerms, 'ui', null);
-    if (rawUi && typeof rawUi === 'object') remotePermissions.ui = rawUi;
+    if (rawUi && typeof rawUi === 'object') remotePermissions.ui = copyOwnValueSafe(rawUi);
     const rawStorage = readOwn(rawPerms, 'storage', null);
-    if (rawStorage && typeof rawStorage === 'object') remotePermissions.storage = rawStorage;
+    if (rawStorage && typeof rawStorage === 'object') remotePermissions.storage = copyOwnValueSafe(rawStorage);
     const rawSecrets = readOwn(rawPerms, 'secrets', null);
     if (rawSecrets && typeof rawSecrets === 'object' && effectiveTrustLevel === TRUST_LEVELS.TRUSTED) {
       remotePermissions.secrets = {
@@ -131,9 +155,9 @@ function buildPackedPluginMeta(addon, verified) {
       };
     }
     const rawEvents = readOwn(rawPerms, 'events', null);
-    if (rawEvents && typeof rawEvents === 'object') remotePermissions.events = rawEvents;
+    if (rawEvents && typeof rawEvents === 'object') remotePermissions.events = copyOwnValueSafe(rawEvents);
     const rawServices = readOwn(rawPerms, 'services', null);
-    if (rawServices && typeof rawServices === 'object') remotePermissions.services = rawServices;
+    if (rawServices && typeof rawServices === 'object') remotePermissions.services = copyOwnValueSafe(rawServices);
     const rawNet = readOwn(rawPerms, 'net', null);
     if (rawNet && typeof rawNet === 'object') {
       const rawHttpsHosts = readOwn(rawNet, 'httpsHosts', null);
@@ -180,7 +204,7 @@ function buildPackedPluginMeta(addon, verified) {
       hasConfigBridge,
       configScopes,
       uiSlots: _ArrayIsArray(rawUiSlots) ? copyOwnArray(rawUiSlots) : [],
-      isolation: rawIsolation && typeof rawIsolation === 'object' ? rawIsolation : {},
+      isolation: rawIsolation && typeof rawIsolation === 'object' ? copyOwnValueSafe(rawIsolation) : {},
       skippedCapabilities: _ArrayIsArray(rawSkipped) ? copyOwnArray(rawSkipped) : [],
       ...(remotePermissions ? { permissions: remotePermissions } : {}),
     },
@@ -239,7 +263,7 @@ function collectRemoteWebAddons(rawOptions = null) {
   assertValidHostProfile(profile);
 
   const resolvePathsFn = readOwn(profile, 'resolvePaths', null);
-  const resolvedPathsRaw = typeof resolvePathsFn === 'function' ? resolvePathsFn.call(profile, env) : {};
+  const resolvedPathsRaw = typeof resolvePathsFn === 'function' ? _ReflectApply(resolvePathsFn, profile, [env]) : {};
   const resolvedPaths = resolvedPathsRaw && typeof resolvedPathsRaw === 'object' ? resolvedPathsRaw : {};
   const effectiveAddonsDir = addonsDir || readOwn(resolvedPaths, 'ADDONS_DIR', null);
   const effectivePluginsRoot = pluginsRootDir || readOwn(resolvedPaths, 'PLUGINS_ROOT_DIR', null);
@@ -327,25 +351,25 @@ function collectRemoteWebAddons(rawOptions = null) {
     const pluginId = readOwn(addon, 'pluginId', null);
     const addonManifest = readOwn(addon, 'manifest', null);
     if (excludeOfflineConfigBridge && isOfflineConfigBridgeAddon(addonManifest, profileId)) {
-      rejected.push({
+      rejected[rejected.length] = {
         pluginId,
         reason: 'ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE',
         errors: ['Addon declares desktop-only configBridge scopes without explicit remote-web opt-in'],
-      });
+      };
       continue;
     }
 
     if (!isAddonEnabledInRemotePreferences(remotePrefs, pluginId)) {
-      disabled.push({
+      disabled[disabled.length] = {
         pluginId,
         reason: 'DISABLED_BY_REMOTE_PREFERENCES',
-      });
+      };
       continue;
     }
 
     const skippedCaps = readOwn(addon, 'skippedCapabilities', null);
     if (arrayIncludesOwn(skippedCaps, CAPABILITIES.MAIN_HOOK)) {
-      skippedMainHookPlugins.push(pluginId);
+      skippedMainHookPlugins[skippedMainHookPlugins.length] = pluginId;
     }
 
     const resolvedEntries = readOwn(addon, 'resolvedEntries', null);
@@ -354,11 +378,11 @@ function collectRemoteWebAddons(rawOptions = null) {
     const bundleRoot =
       resolvedEntries && typeof resolvedEntries === 'object' ? readOwn(resolvedEntries, 'rendererBundleRoot', null) : null;
     if (!pluginRootDir || !bundleRoot) {
-      rejected.push({
+      rejected[rejected.length] = {
         pluginId,
         reason: 'ERR_MISSING_RENDERER_ENTRY',
         errors: ['No resolved rendererBundle available for remote web packing'],
-      });
+      };
       continue;
     }
 
@@ -369,11 +393,11 @@ function collectRemoteWebAddons(rawOptions = null) {
     if (!verified || readOwn(verified, 'ok', false) !== true) {
       const vReason = verified ? readOwn(verified, 'reason', null) : 'ERR_TRUST_VERIFICATION_FAILED';
       const vErr = verified ? readOwn(verified, 'error', null) : null;
-      rejected.push({
+      rejected[rejected.length] = {
         pluginId,
         reason: vReason,
         errors: [vErr || vReason],
-      });
+      };
       continue;
     }
 
@@ -381,8 +405,11 @@ function collectRemoteWebAddons(rawOptions = null) {
 
     let initialSettingsSnapshot = null;
     if (includeSettingsSnapshots === true && settingsSpec && effectiveSettingsDir) {
+      const reservedFilePaths = [];
+      if (effectiveTrustPath) reservedFilePaths[reservedFilePaths.length] = effectiveTrustPath;
+      if (effectiveConfigPath) reservedFilePaths[reservedFilePaths.length] = effectiveConfigPath;
       const snap = readSettingsFileSnapshot(effectiveSettingsDir, settingsSpec, {
-        reservedFilePaths: [effectiveTrustPath, effectiveConfigPath].filter(Boolean),
+        reservedFilePaths,
       });
       const snapData = readOwn(snap, 'data', null);
       if (snap && readOwn(snap, 'status', null) === CONFIG_SNAPSHOT_STATUSES.OK && snapData && typeof snapData === 'object') {
@@ -399,14 +426,14 @@ function collectRemoteWebAddons(rawOptions = null) {
     }
 
     const verifiedSnap = readOwn(verified, 'snapshot', null);
-    packed.push({
+    packed[packed.length] = {
       pluginMeta,
       settingsSpec,
       initialSettingsSnapshot,
       rendererBundleSha256: readOwn(verified, 'bundleSha256', null),
       entryKey: verifiedSnap ? readOwn(verifiedSnap, 'entryKey', null) : null,
       bundleSnapshot: verifiedSnap,
-    });
+    };
   }
 
   return {

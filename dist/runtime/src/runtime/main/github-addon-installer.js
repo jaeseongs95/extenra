@@ -54,6 +54,7 @@ const {
   lstatSafeNoFollow,
   lstatSafeNoFollowAsync,
   statNlinkExceedsOne,
+  hasSameFileIdentity,
   hasUnsafeAncestorDirectory,
   hasUnsafeAncestorDirectoryAsync,
   readFileBoundedNoFollowSync,
@@ -92,8 +93,7 @@ async function readManifestsInDirAsync(addonsDir) {
         out.push({ source: full, manifest });
       }
     } catch (err) {
-      // Skip malformed addon manifest JSON during discovery without aborting valid addons.
-      void err;
+      process.stderr.write(`[github-addon-installer] skip invalid manifest: ${toSafeClosedErrorCode(err, 'ERR_MANIFEST_INVALID_JSON')}\n`);
     }
   }
   return out;
@@ -143,9 +143,10 @@ const MAX_REDIRECT_HOPS = 3;
 function isValidGitRef(ref) {
   if (typeof ref !== 'string' || !ref) return false;
   if (!GITHUB_REF_RE.test(ref)) return false;
-  if (ref.startsWith('-') || ref.startsWith('/') || ref.endsWith('/') || ref.includes('..') || ref.includes('//')) {
+  if (ref.startsWith('-') || ref.startsWith('/') || ref.endsWith('/') || ref.endsWith('.') || ref.includes('..') || ref.includes('//')) {
     return false;
   }
+  if (ref.split('/').some((seg) => !seg || seg === '.' || seg === '..')) return false;
   return !CONTROL_CHAR_RE.test(ref);
 }
 
@@ -428,6 +429,7 @@ async function requestGitHubUrl(
 
         const chunks = [];
         let total = 0;
+        let responseEnded = false;
         res.on('data', (chunk) => {
           const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           total += bufChunk.length;
@@ -439,7 +441,17 @@ async function requestGitHubUrl(
           chunks.push(bufChunk);
         });
         res.on('end', () => {
+          responseEnded = true;
+          if (res.complete === false) {
+            done({ ok: false, status, reason: 'ERR_GITHUB_NETWORK_FAILED', buffer: null });
+            return;
+          }
           done({ ok: true, status, reason: null, buffer: Buffer.concat(chunks) });
+        });
+        res.on('close', () => {
+          if (!responseEnded || res.complete === false) {
+            done({ ok: false, status, reason: 'ERR_GITHUB_NETWORK_FAILED', buffer: null });
+          }
         });
         res.on('error', () => {
           done({ ok: false, status, reason: 'ERR_GITHUB_NETWORK_FAILED', buffer: null });
@@ -472,7 +484,7 @@ function readTarString(buf, start, len) {
 function readTarOctal(buf, start, len) {
   const raw = readTarString(buf, start, len).trim();
   if (!raw) return 0;
-  if ((buf[start] & 0x80) !== 0) {
+  if ((buf[start] & 0x80) !== 0 || !/^[0-7]+$/.test(raw)) {
     return Number.NaN;
   }
   const n = Number.parseInt(raw, 8);
@@ -706,13 +718,27 @@ async function extractTarGzSafeAsync(
   if (await hasUnsafeAncestorDirectoryAsync(resolvedTargetDir, { fsPromises })) {
     throw new Error('ERR_ARCHIVE_UNSAFE_PATH');
   }
+  const preTargetStat = await lstatSafeNoFollowAsync(resolvedTargetDir, fsPromises);
+  if (preTargetStat && (preTargetStat.isSymbolicLink() || !preTargetStat.isDirectory())) {
+    throw new Error('ERR_ARCHIVE_UNSAFE_PATH');
+  }
   const tarBuf = await gunzipAsync(gzBuffer, { maxOutputLength: maxTotalBytes + 1024 * 1024 });
   await fsPromises.mkdir(resolvedTargetDir, { recursive: true });
+  const postTargetStat = await lstatSafeNoFollowAsync(resolvedTargetDir, fsPromises);
+  if (
+    !postTargetStat ||
+    postTargetStat.isSymbolicLink() ||
+    !postTargetStat.isDirectory() ||
+    (await hasUnsafeAncestorDirectoryAsync(resolvedTargetDir, { fsPromises }))
+  ) {
+    throw new Error('ERR_ARCHIVE_UNSAFE_PATH');
+  }
   const realTarget = await fsPromises.realpath(resolvedTargetDir);
 
   const parsedEntries = parseTarEntriesFromBuffer(tarBuf, maxFileBytes);
   const rootPrefix = detectCommonRootPrefix(parsedEntries);
   let writtenFiles = 0;
+  let createdDirs = 0;
   let totalWrittenBytes = 0;
 
   for (let i = 0; i < parsedEntries.length; i += 1) {
@@ -724,6 +750,10 @@ async function extractTarGzSafeAsync(
     await assertPathTreeNoSymlinkAsync(realTarget, destPath, fsPromises);
 
     if (ent.isDir) {
+      createdDirs += 1;
+      if (createdDirs > maxFiles) {
+        throw new Error('ERR_ARCHIVE_FILE_LIMIT_EXCEEDED');
+      }
       await fsPromises.mkdir(destPath, { recursive: true });
       continue;
     }
@@ -789,13 +819,27 @@ function extractTarGzSafe(
   if (hasUnsafeAncestorDirectory(resolvedTargetDir)) {
     throw new Error('ERR_ARCHIVE_UNSAFE_PATH');
   }
+  const preTargetStat = lstatSafeNoFollow(resolvedTargetDir);
+  if (preTargetStat && (preTargetStat.isSymbolicLink() || !preTargetStat.isDirectory())) {
+    throw new Error('ERR_ARCHIVE_UNSAFE_PATH');
+  }
   const tarBuf = zlib.gunzipSync(gzBuffer, { maxOutputLength: maxTotalBytes + 1024 * 1024 });
   fs.mkdirSync(resolvedTargetDir, { recursive: true });
+  const postTargetStat = lstatSafeNoFollow(resolvedTargetDir);
+  if (
+    !postTargetStat ||
+    postTargetStat.isSymbolicLink() ||
+    !postTargetStat.isDirectory() ||
+    hasUnsafeAncestorDirectory(resolvedTargetDir)
+  ) {
+    throw new Error('ERR_ARCHIVE_UNSAFE_PATH');
+  }
   const realTarget = fs.realpathSync(resolvedTargetDir);
 
   const parsedEntries = parseTarEntriesFromBuffer(tarBuf, maxFileBytes);
   const rootPrefix = detectCommonRootPrefix(parsedEntries);
   let writtenFiles = 0;
+  let createdDirs = 0;
   let totalWrittenBytes = 0;
 
   for (let i = 0; i < parsedEntries.length; i += 1) {
@@ -807,6 +851,10 @@ function extractTarGzSafe(
     assertPathTreeNoSymlink(realTarget, destPath);
 
     if (ent.isDir) {
+      createdDirs += 1;
+      if (createdDirs > maxFiles) {
+        throw new Error('ERR_ARCHIVE_FILE_LIMIT_EXCEEDED');
+      }
       fs.mkdirSync(destPath, { recursive: true });
       continue;
     }
@@ -972,6 +1020,55 @@ function isPidAlive(pid) {
  * @param {{ fsSync?: unknown, staleMs?: unknown, isPidAliveFn?: unknown, nowFn?: unknown }} [options]
  * @returns {Record<string, unknown>}
  */
+const activePluginSyncLockTokens = new Set();
+
+function parseSyncLockMeta(lockText, fallbackMtimeMs) {
+  let lockPid = null;
+  let lockToken = null;
+  let acquiredAt = Number(fallbackMtimeMs) || 0;
+  if (typeof lockText === 'string' && lockText) {
+    try {
+      const parsed = parseSafeJson(lockText);
+      if (parsed && typeof parsed === 'object') {
+        if (Number.isInteger(parsed.pid)) lockPid = parsed.pid;
+        if (typeof parsed.token === 'string') lockToken = parsed.token;
+        if (typeof parsed.acquiredAt === 'number' && Number.isFinite(parsed.acquiredAt)) {
+          acquiredAt = parsed.acquiredAt;
+        }
+      }
+    } catch (parseErr) {
+      process.stderr.write(`[github-addon-installer] lock metadata parse warning: ${toSafeClosedErrorCode(parseErr, 'ERR_LOCK_PARSE')}\n`);
+    }
+  }
+  return { lockPid, lockToken, acquiredAt };
+}
+
+function isSyncLockMetaReclaimable(meta, staleMs, isPidAliveFn, nowFn) {
+  if (meta.lockToken && activePluginSyncLockTokens.has(meta.lockToken)) return false;
+  const pidDead = Number.isInteger(meta.lockPid) && meta.lockPid > 0 ? !isPidAliveFn(meta.lockPid) : false;
+  const expired = nowFn() - meta.acquiredAt > staleMs;
+  return pidDead || expired;
+}
+
+function isSameSyncLockSnapshot(initialStat, initialMeta, currentStat, currentMeta, staleMs, isPidAliveFn, nowFn) {
+  if (!currentStat || currentStat.isSymbolicLink() || !currentStat.isFile() || statNlinkExceedsOne(currentStat)) {
+    return false;
+  }
+  if (!hasSameFileIdentity(initialStat, currentStat)) return false;
+  if (initialMeta.lockToken !== currentMeta.lockToken) return false;
+  if (initialMeta.lockPid !== currentMeta.lockPid) return false;
+  if (initialMeta.acquiredAt !== currentMeta.acquiredAt) return false;
+  return isSyncLockMetaReclaimable(currentMeta, staleMs, isPidAliveFn, nowFn);
+}
+
+/**
+ * Acquires an exclusive advisory sync lock file for plugin upgrades/installs.
+ *
+ * @param {string} parentDir
+ * @param {string} baseName
+ * @param {{ fsSync?: typeof fs, staleMs?: number, isPidAliveFn?: (pid: number) => boolean, nowFn?: () => number }} [options]
+ * @returns {object}
+ */
 function acquirePluginSyncLock(
   parentDir,
   baseName,
@@ -1011,6 +1108,7 @@ function acquirePluginSyncLock(
         }
       }
       const ownInoExact = readBigIntInoSafe(fsSync, lockPath);
+      activePluginSyncLockTokens.add(token);
       return { lockPath, token, ownIno, ownInoExact, fsSync };
     } catch (err) {
       if (!err || err.code !== 'EEXIST') throw err;
@@ -1019,43 +1117,82 @@ function acquirePluginSyncLock(
       if (st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
         throw new Error('ERR_SYMLINK_NOT_ALLOWED', { cause: err });
       }
-      let lockPid = null;
-      let acquiredAt = Number(st.mtimeMs) || 0;
+      let lockText = null;
       try {
-        const lockText =
+        lockText =
           typeof fsSync.openSync === 'function'
             ? readFileBoundedNoFollowSync(lockPath, { maxBytes: 16 * 1024, encoding: 'utf8', fsImpl: fsSync }).text
             : fsSync.readFileSync(lockPath, 'utf8');
-        const parsed = typeof lockText === 'string' ? parseSafeJson(lockText) : null;
-        if (parsed && typeof parsed === 'object') {
-          if (Number.isInteger(parsed.pid)) lockPid = parsed.pid;
-          if (typeof parsed.acquiredAt === 'number' && Number.isFinite(parsed.acquiredAt)) {
-            acquiredAt = parsed.acquiredAt;
-          }
+      } catch (readErr) {
+        if (readErr && readErr.code !== 'ENOENT') {
+          process.stderr.write(`[github-addon-installer] lock inspect warning: ${toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT')}\n`);
         }
-      } catch (_readErr) {
-        // Fallback to stat mtime when lock metadata is unreadable.
       }
-      const pidDead = Number.isInteger(lockPid) && lockPid > 0 ? !isPidAliveFn(lockPid) : false;
-      const expired = nowFn() - acquiredAt > staleMs;
-      if (!pidDead && !expired) {
+      const meta = parseSyncLockMeta(lockText, st.mtimeMs);
+      if (!isSyncLockMetaReclaimable(meta, staleMs, isPidAliveFn, nowFn)) {
         throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
       }
       if (attempt === 0) {
+        const recheckStat = lstatWithFsSync(fsSync, lockPath);
+        let recheckText = null;
+        if (recheckStat) {
+          try {
+            recheckText =
+              typeof fsSync.openSync === 'function'
+                ? readFileBoundedNoFollowSync(lockPath, { maxBytes: 16 * 1024, encoding: 'utf8', fsImpl: fsSync }).text
+                : fsSync.readFileSync(lockPath, 'utf8');
+          } catch (readErr) {
+            if (readErr && readErr.code !== 'ENOENT') {
+              process.stderr.write(`[github-addon-installer] lock recheck warning: ${toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT')}\n`);
+            }
+          }
+        }
+        const recheckMeta = parseSyncLockMeta(recheckText, recheckStat ? recheckStat.mtimeMs : 0);
+        if (!isSameSyncLockSnapshot(st, meta, recheckStat, recheckMeta, staleMs, isPidAliveFn, nowFn)) {
+          throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
+        }
         try {
           if (typeof fsSync.renameSync === 'function') {
             const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
             fsSync.renameSync(lockPath, staleTmp);
+            let restoreNeeded = false;
+            try {
+              const movedStat = lstatWithFsSync(fsSync, staleTmp);
+              const movedText =
+                movedStat && typeof fsSync.openSync === 'function'
+                  ? readFileBoundedNoFollowSync(staleTmp, { maxBytes: 16 * 1024, encoding: 'utf8', fsImpl: fsSync }).text
+                  : (movedStat ? fsSync.readFileSync(staleTmp, 'utf8') : null);
+              const movedMeta = parseSyncLockMeta(movedText, movedStat ? movedStat.mtimeMs : 0);
+              restoreNeeded = !isSameSyncLockSnapshot(st, meta, movedStat, movedMeta, staleMs, isPidAliveFn, nowFn);
+            } catch (verifyErr) {
+              process.stderr.write(`[github-addon-installer] stale lock verify warning: ${toSafeClosedErrorCode(verifyErr, 'ERR_LOCK_INSPECT')}\n`);
+              restoreNeeded = true;
+            }
+            if (restoreNeeded) {
+              try {
+                if (!lstatWithFsSync(fsSync, lockPath)) {
+                  fsSync.renameSync(staleTmp, lockPath);
+                }
+              } catch (restoreErr) {
+                process.stderr.write(`[github-addon-installer] stale lock restore warning: ${toSafeClosedErrorCode(restoreErr, 'ERR_LOCK_RESTORE')}\n`);
+              }
+              throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
+            }
             try {
               fsSync.unlinkSync(staleTmp);
-            } catch (_rmStaleErr) {
-              // Best-effort stale lock temp cleanup.
+            } catch (rmStaleErr) {
+              if (rmStaleErr && rmStaleErr.code !== 'ENOENT') {
+                process.stderr.write(`[github-addon-installer] stale lock cleanup warning: ${toSafeClosedErrorCode(rmStaleErr, 'ERR_STALE_UNLINK')}\n`);
+              }
             }
           } else {
             fsSync.unlinkSync(lockPath);
           }
-        } catch (_reclaimErr) {
-          // Concurrent reclaim race is handled on next attempt.
+        } catch (reclaimErr) {
+          if (reclaimErr && reclaimErr.message === 'ERR_PLUGIN_SYNC_LOCK_BUSY') throw reclaimErr;
+          if (reclaimErr && reclaimErr.code !== 'ENOENT') {
+            process.stderr.write(`[github-addon-installer] stale lock reclaim warning: ${toSafeClosedErrorCode(reclaimErr, 'ERR_LOCK_RECLAIM')}\n`);
+          }
         }
         continue;
       }
@@ -1113,6 +1250,7 @@ function matchesLockOwnership(handle, lockText, verifiedStat, verifiedExactIno =
  */
 function releasePluginSyncLock(handle) {
   if (!handle || !handle.lockPath) return;
+  if (handle.token) activePluginSyncLockTokens.delete(handle.token);
   const fsSync = handle.fsSync || fs;
   try {
     if (isUnsafePlatformPath(handle.lockPath) || hasUnsafeAncestorDirectory(handle.lockPath, { fsImpl: fsSync })) return;
@@ -1170,6 +1308,7 @@ async function acquirePluginSyncLockAsync(
       } else if (createdStat && typeof createdStat.ino === 'number' && createdStat.ino !== 0) {
         ownIno = createdStat.ino;
       }
+      activePluginSyncLockTokens.add(token);
       return { lockPath, token, ownIno, ownInoExact, fsSync, fsPromises };
     } catch (err) {
       if (!err || err.code !== 'EEXIST') throw err;
@@ -1178,34 +1317,74 @@ async function acquirePluginSyncLockAsync(
       if (st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
         throw new Error('ERR_SYMLINK_NOT_ALLOWED', { cause: err });
       }
-      let lockPid = null;
-      let acquiredAt = Number(st.mtimeMs) || 0;
+      let lockText = null;
       try {
         const readRes = await readFileBoundedNoFollowAsync(lockPath, { maxBytes: 16 * 1024, encoding: 'utf8', fsPromises });
-        const parsed = readRes.ok && typeof readRes.text === 'string' ? parseSafeJson(readRes.text) : null;
-        if (parsed && typeof parsed === 'object') {
-          if (Number.isInteger(parsed.pid)) lockPid = parsed.pid;
-          if (typeof parsed.acquiredAt === 'number' && Number.isFinite(parsed.acquiredAt)) acquiredAt = parsed.acquiredAt;
+        if (readRes.ok && typeof readRes.text === 'string') lockText = readRes.text;
+      } catch (readErr) {
+        if (readErr && readErr.code !== 'ENOENT') {
+          process.stderr.write(`[github-addon-installer] lock inspect warning: ${toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT')}\n`);
         }
-      } catch (_readErr) {
-        // Fallback to stat mtime when lock metadata is unreadable.
       }
-      const pidDead = Number.isInteger(lockPid) && lockPid > 0 ? !isPidAliveFn(lockPid) : false;
-      const expired = nowFn() - acquiredAt > staleMs;
-      if (!pidDead && !expired) {
+      const meta = parseSyncLockMeta(lockText, st.mtimeMs);
+      if (!isSyncLockMetaReclaimable(meta, staleMs, isPidAliveFn, nowFn)) {
         throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
       }
       if (attempt === 0) {
+        const recheckStat = await lstatSafeNoFollowAsync(lockPath, fsPromises, { bigint: true });
+        let recheckText = null;
+        if (recheckStat) {
+          try {
+            const readRes = await readFileBoundedNoFollowAsync(lockPath, { maxBytes: 16 * 1024, encoding: 'utf8', fsPromises });
+            if (readRes.ok && typeof readRes.text === 'string') recheckText = readRes.text;
+          } catch (readErr) {
+            if (readErr && readErr.code !== 'ENOENT') {
+              process.stderr.write(`[github-addon-installer] lock recheck warning: ${toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT')}\n`);
+            }
+          }
+        }
+        const recheckMeta = parseSyncLockMeta(recheckText, recheckStat ? recheckStat.mtimeMs : 0);
+        if (!isSameSyncLockSnapshot(st, meta, recheckStat, recheckMeta, staleMs, isPidAliveFn, nowFn)) {
+          throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
+        }
         try {
           const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
           await fsPromises.rename(lockPath, staleTmp);
+          let restoreNeeded = false;
+          try {
+            const movedStat = await lstatSafeNoFollowAsync(staleTmp, fsPromises, { bigint: true });
+            const movedRead = movedStat
+              ? await readFileBoundedNoFollowAsync(staleTmp, { maxBytes: 16 * 1024, encoding: 'utf8', fsPromises })
+              : null;
+            const movedText = movedRead && movedRead.ok && typeof movedRead.text === 'string' ? movedRead.text : null;
+            const movedMeta = parseSyncLockMeta(movedText, movedStat ? movedStat.mtimeMs : 0);
+            restoreNeeded = !isSameSyncLockSnapshot(st, meta, movedStat, movedMeta, staleMs, isPidAliveFn, nowFn);
+          } catch (verifyErr) {
+            process.stderr.write(`[github-addon-installer] stale lock verify warning: ${toSafeClosedErrorCode(verifyErr, 'ERR_LOCK_INSPECT')}\n`);
+            restoreNeeded = true;
+          }
+          if (restoreNeeded) {
+            try {
+              if (!(await lstatSafeNoFollowAsync(lockPath, fsPromises, { bigint: true }))) {
+                await fsPromises.rename(staleTmp, lockPath);
+              }
+            } catch (restoreErr) {
+              process.stderr.write(`[github-addon-installer] stale lock restore warning: ${toSafeClosedErrorCode(restoreErr, 'ERR_LOCK_RESTORE')}\n`);
+            }
+            throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
+          }
           try {
             await fsPromises.unlink(staleTmp);
-          } catch (_rmStaleErr) {
-            // Best-effort stale lock temp cleanup.
+          } catch (rmStaleErr) {
+            if (rmStaleErr && rmStaleErr.code !== 'ENOENT') {
+              process.stderr.write(`[github-addon-installer] stale lock cleanup warning: ${toSafeClosedErrorCode(rmStaleErr, 'ERR_STALE_UNLINK')}\n`);
+            }
           }
-        } catch (_reclaimErr) {
-          // Concurrent reclaim race is handled on next attempt.
+        } catch (reclaimErr) {
+          if (reclaimErr && reclaimErr.message === 'ERR_PLUGIN_SYNC_LOCK_BUSY') throw reclaimErr;
+          if (reclaimErr && reclaimErr.code !== 'ENOENT') {
+            process.stderr.write(`[github-addon-installer] stale lock reclaim warning: ${toSafeClosedErrorCode(reclaimErr, 'ERR_LOCK_RECLAIM')}\n`);
+          }
         }
         continue;
       }
@@ -1217,6 +1396,7 @@ async function acquirePluginSyncLockAsync(
 
 async function releasePluginSyncLockAsync(handle) {
   if (!handle || !handle.lockPath) return;
+  if (handle.token) activePluginSyncLockTokens.delete(handle.token);
   if (handle.fsSync && handle.fsSync !== fs) {
     releasePluginSyncLock(handle);
     return;
@@ -1269,8 +1449,7 @@ async function unlinkEntryWithRetries(fsPromises, targetPath, stat, retryDelaysM
       await fsPromises.chmod(targetPath, 0o600);
     } catch (chmodErr) {
       if (chmodErr && chmodErr.code !== 'ENOENT' && chmodErr.code !== 'EPERM' && chmodErr.code !== 'ENOTSUP') {
-        // Best-effort read-only reset before unlink; unlink below surfaces hard failures.
-        void chmodErr;
+        process.stderr.write(`[github-addon-installer] chmod before unlink warning: ${toSafeClosedErrorCode(chmodErr, 'ERR_CHMOD_FAILED')}\n`);
       }
     }
   }
@@ -1397,8 +1576,10 @@ async function prepareAtomicCopyDestinationAsync(dstPath, fsPromises) {
   if (typeof fsPromises.chmod === 'function') {
     try {
       await fsPromises.chmod(dstPath, 0o600);
-    } catch (_chmodErr) {
-      // Best-effort writable mode before atomic replacement.
+    } catch (chmodErr) {
+      if (chmodErr && chmodErr.code !== 'ENOENT' && chmodErr.code !== 'EPERM' && chmodErr.code !== 'ENOTSUP') {
+        process.stderr.write(`[github-addon-installer] chmod before replace warning: ${toSafeClosedErrorCode(chmodErr, 'ERR_CHMOD_FAILED')}\n`);
+      }
     }
   }
 }
@@ -1714,8 +1895,7 @@ function resolvePluginSyncTempRoot(parentDir, { fsSync = fs, tempRootDir = null 
         fsSync.rmdirSync(candidateRoot);
       } catch (rmErr) {
         if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
-          // Best-effort cleanup of empty work root created on a different device.
-          void rmErr;
+          process.stderr.write(`[github-addon-installer] work root cleanup warning: ${toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED')}\n`);
         }
       }
     }
@@ -1730,8 +1910,7 @@ function cleanupEmptySyncTempRoot(tempRootDir, parentDir, fsSync) {
     fsSync.rmdirSync(tempRootDir);
   } catch (rmErr) {
     if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
-      // Best-effort cleanup of empty staging root directory.
-      void rmErr;
+      process.stderr.write(`[github-addon-installer] staging root cleanup warning: ${toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED')}\n`);
     }
   }
 }
@@ -1807,8 +1986,10 @@ async function resolvePluginSyncTempRootAsync(parentDir, { fsPromises = fs.promi
   if (!isSameFilesystemDevice(parentStat, workStat)) {
     try {
       await fsPromises.rmdir(candidateRoot);
-    } catch (_rmErr) {
-      // Best-effort cleanup of unused cross-device temp directory.
+    } catch (rmErr) {
+      if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
+        process.stderr.write(`[github-addon-installer] work root cleanup warning: ${toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED')}\n`);
+      }
     }
     return resolvedParent;
   }
@@ -1823,8 +2004,10 @@ async function cleanupEmptySyncTempRootAsync(tempRootDir, parentDir, { fsPromise
   }
   try {
     await fsPromises.rmdir(tempRootDir);
-  } catch (_rmErr) {
-    // Directory is non-empty or already removed.
+  } catch (rmErr) {
+    if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
+      process.stderr.write(`[github-addon-installer] staging root cleanup warning: ${toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED')}\n`);
+    }
   }
 }
 
@@ -1905,7 +2088,13 @@ async function executeFreshPluginSync(stagedDir, stageDir, targetPluginDir, { fs
   }
 }
 
-async function executeExistingPluginSync(stagedDir, targetPluginDir, stageDir, backupDir, { fsPromises, fsSync, recordDiag = null }) {
+async function executeExistingPluginSync(
+  stagedDir,
+  targetPluginDir,
+  stageDir,
+  backupDir,
+  { fsPromises, fsSync, recordDiag = null, deferBackupCleanup = false }
+) {
   const logCleanupErr = (tag) => (cleanupErr) => {
     const code = toSafeClosedErrorCode(cleanupErr, 'ERR_CLEANUP_FAILED');
     if (typeof recordDiag === 'function') recordDiag('warn', tag, code);
@@ -1947,6 +2136,53 @@ async function executeExistingPluginSync(stagedDir, targetPluginDir, stageDir, b
     throw swapErr;
   }
 
+  if (deferBackupCleanup) {
+    let finalized = false;
+    const finalize = async () => {
+      if (finalized) return { backupCleaned: true };
+      finalized = true;
+      let backupCleaned = true;
+      try {
+        await removePathWithRetries(backupDir, { fsPromises });
+      } catch (backupErr) {
+        backupCleaned = false;
+        logCleanupErr('PLUGIN_SYNC_BACKUP_CLEANUP_ERR')(backupErr);
+        try {
+          await neutralizeBackupManifests(backupDir, fsPromises, logCleanupErr('PLUGIN_SYNC_NEUTRALIZE_ERR'));
+        } catch (neutErr) {
+          logCleanupErr('PLUGIN_SYNC_NEUTRALIZE_ERR')(neutErr);
+        }
+      }
+      if (backupCleaned) {
+        await cleanupEmptySyncTempRootAsync(path.dirname(backupDir), path.dirname(targetPluginDir), { fsPromises, fsSync });
+      }
+      return { backupCleaned };
+    };
+    const rollback = async () => {
+      if (finalized) return { ok: false, rollbackErrorCode: 'ERR_PLUGIN_ROLLBACK_ALREADY_FINALIZED' };
+      finalized = true;
+      const failedTmp = `${stageDir}.failed`;
+      try {
+        await renamePathWithRetries(targetPluginDir, failedTmp, { fsPromises });
+      } catch (moveErr) {
+        const rbCode = toSafeClosedErrorCode(moveErr, 'ERR_PLUGIN_ROLLBACK_FAILED');
+        logCleanupErr('PLUGIN_SYNC_ROLLBACK_ERR')(moveErr);
+        return { ok: false, rollbackErrorCode: rbCode };
+      }
+      try {
+        await renamePathWithRetries(backupDir, targetPluginDir, { fsPromises });
+      } catch (restoreErr) {
+        const rbCode = toSafeClosedErrorCode(restoreErr, 'ERR_PLUGIN_ROLLBACK_FAILED');
+        logCleanupErr('PLUGIN_SYNC_ROLLBACK_ERR')(restoreErr);
+        return { ok: false, rollbackErrorCode: rbCode };
+      }
+      await tryRemovePathQuietly(failedTmp, fsPromises, logCleanupErr('PLUGIN_SYNC_CLEANUP_ERR'));
+      await cleanupEmptySyncTempRootAsync(path.dirname(backupDir), path.dirname(targetPluginDir), { fsPromises, fsSync });
+      return { ok: true, rollbackErrorCode: null };
+    };
+    return { mode: 'atomic-swap', backupCleaned: false, backupDir, finalize, rollback };
+  }
+
   let backupCleaned = true;
   try {
     await removePathWithRetries(backupDir, { fsPromises });
@@ -1954,7 +2190,7 @@ async function executeExistingPluginSync(stagedDir, targetPluginDir, stageDir, b
     backupCleaned = false;
     logCleanupErr('PLUGIN_SYNC_BACKUP_CLEANUP_ERR')(backupErr);
     try {
-      await neutralizeBackupManifests(backupDir, fsPromises);
+      await neutralizeBackupManifests(backupDir, fsPromises, logCleanupErr('PLUGIN_SYNC_NEUTRALIZE_ERR'));
     } catch (neutErr) {
       logCleanupErr('PLUGIN_SYNC_NEUTRALIZE_ERR')(neutErr);
     }
@@ -2010,7 +2246,12 @@ async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opt
     if (!existingTargetStat) {
       return await executeFreshPluginSync(stagedDir, stageDir, targetPluginDir, { fsPromises, fsSync, recordDiag });
     }
-    return await executeExistingPluginSync(stagedDir, targetPluginDir, stageDir, backupDir, { fsPromises, fsSync, recordDiag });
+    return await executeExistingPluginSync(stagedDir, targetPluginDir, stageDir, backupDir, {
+      fsPromises,
+      fsSync,
+      recordDiag,
+      deferBackupCleanup: Boolean(opts.deferBackupCleanup),
+    });
   } finally {
     if (stageDir) activeSyncTempPaths.delete(stageDir);
     if (backupDir) activeSyncTempPaths.delete(backupDir);
@@ -2227,13 +2468,20 @@ function collectConfigBridgeExpansions(prevCb, nextCb, details) {
       }
     }
   }
-  const prevActionIds = new Set(
-    (prevCb && Array.isArray(prevCb.actions) ? prevCb.actions : []).map((a) => (a && typeof a.id === 'string' ? a.id : '')).filter(Boolean)
-  );
+  const prevActions = new Map();
+  for (const a of prevCb && Array.isArray(prevCb.actions) ? prevCb.actions : []) {
+    if (a && typeof a.id === 'string' && a.id) {
+      prevActions.set(a.id, typeof a.scopeId === 'string' ? a.scopeId : '');
+    }
+  }
   const nextActions = nextCb && Array.isArray(nextCb.actions) ? nextCb.actions : [];
   for (const a of nextActions) {
-    if (a && typeof a.id === 'string' && !prevActionIds.has(a.id)) {
+    if (!a || typeof a.id !== 'string' || !a.id) continue;
+    const nextScopeId = typeof a.scopeId === 'string' ? a.scopeId : '';
+    if (!prevActions.has(a.id)) {
       details.push(`configBridge.action:${a.id}`);
+    } else if (prevActions.get(a.id) !== nextScopeId) {
+      details.push(`configBridge.actionScope:${a.id}`);
     }
   }
 }
@@ -2634,9 +2882,14 @@ async function verifyDeclaredManifestIntegrityAsync(extractDir, preCheck, plugin
   }
   const declaredMainSha = typeof integrity.mainHookBundleSha256 === 'string' ? integrity.mainHookBundleSha256 : null;
   if (declaredMainSha && entry.mainHookScript) {
-    const mainSnap = await snapshotPluginBundleInMemoryAsync(extractDir);
-    if (mainSnap.bundleSha256 !== declaredMainSha) {
-      return { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
+    try {
+      const mainSnap = await snapshotPluginBundleInMemoryAsync(extractDir);
+      if (mainSnap.bundleSha256 !== declaredMainSha) {
+        return { ok: false, reason: 'ERR_MANIFEST_INTEGRITY_MISMATCH', pluginId };
+      }
+    } catch (snapErr) {
+      const reason = toSafeClosedErrorCode(snapErr, 'ERR_MANIFEST_INTEGRITY_MISMATCH');
+      return { ok: false, reason, pluginId };
     }
   }
   return { ok: true };
@@ -2664,7 +2917,8 @@ async function pruneDuplicateManifestFilesAsync(addonsDir, lockedEntries, plugin
     const dupRel = path.relative(resolvedAddons, path.resolve(existing.source));
     if (dupRel && !dupRel.startsWith('..') && !path.isAbsolute(dupRel) && !dupRel.includes(path.sep)) {
       try {
-        if (await lstatSafeNoFollowAsync(existing.source)) await fs.promises.unlink(existing.source);
+        const dupStat = await lstatSafeNoFollowAsync(existing.source);
+        if (dupStat && !dupStat.isSymbolicLink() && dupStat.isFile()) await fs.promises.unlink(existing.source);
       } catch (rmErr) {
         if (rmErr && rmErr.code !== 'ENOENT') {
           process.stderr.write(`[github-addon-installer] duplicate manifest cleanup warning: ${toSafeClosedErrorCode(rmErr, 'ERR_MANIFEST_PRUNE_FAILED')}\n`);
@@ -2688,8 +2942,13 @@ async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, man
     if (lockedCollisionErr) return lockedCollisionErr;
     const preTargetStat = await lstatSafeNoFollowAsync(targetPluginDir, fs.promises, { bigint: true });
     const wasFreshInstall = !preTargetStat;
+    let syncRes = null;
     try {
-      await syncPluginDirectoryPreservingData(stagedPluginDir, targetPluginDir, { lockHeld: true, recordDiag });
+      syncRes = await syncPluginDirectoryPreservingData(stagedPluginDir, targetPluginDir, {
+        lockHeld: true,
+        recordDiag,
+        deferBackupCleanup: !wasFreshInstall,
+      });
       await assertPathTreeNoSymlinkAsync(pluginsRootDir, targetPluginDir);
     } catch (err) {
       const code = toSafeClosedErrorCode(err, 'ERR_PLUGIN_INSTALL_COPY_FAILED');
@@ -2701,24 +2960,33 @@ async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, man
         ...(err && err.rollbackFailed ? { rollbackFailed: true, rollbackErrorCode: err.rollbackErrorCode } : {}),
       };
     }
-    const addonsDirCheck = await ensureSafeInstallDirAsync(addonsDir, pluginId);
-    if (!addonsDirCheck.ok) {
+    const rollbackCommittedPlugin = async () => {
       if (wasFreshInstall) {
         await tryRemovePathQuietly(targetPluginDir, fs.promises, (rmErr) => {
           process.stderr.write(`[github-addon-installer] fresh install rollback warning: ${toSafeClosedErrorCode(rmErr, 'ERR_ROLLBACK_FAILED')}\n`);
         });
+        return { ok: true, rollbackErrorCode: null };
       }
-      return addonsDirCheck;
+      if (syncRes && typeof syncRes.rollback === 'function') {
+        return await syncRes.rollback();
+      }
+      return { ok: false, rollbackErrorCode: 'ERR_PLUGIN_ROLLBACK_UNAVAILABLE' };
+    };
+    const addonsDirCheck = await ensureSafeInstallDirAsync(addonsDir, pluginId);
+    if (!addonsDirCheck.ok) {
+      const rb = await rollbackCommittedPlugin();
+      return rb.ok ? addonsDirCheck : { ...addonsDirCheck, rollbackFailed: true, rollbackErrorCode: rb.rollbackErrorCode };
     }
     const targetManifestPath = path.join(addonsDir, `${pluginId}.json`);
     const targetManifestRel = path.relative(path.resolve(addonsDir), path.resolve(targetManifestPath));
     if (!targetManifestRel || targetManifestRel.startsWith('..') || path.isAbsolute(targetManifestRel) || targetManifestRel.includes(path.sep)) {
-      if (wasFreshInstall) {
-        await tryRemovePathQuietly(targetPluginDir, fs.promises, (rmErr) => {
-          process.stderr.write(`[github-addon-installer] fresh install rollback warning: ${toSafeClosedErrorCode(rmErr, 'ERR_ROLLBACK_FAILED')}\n`);
-        });
-      }
-      return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, pluginId };
+      const rb = await rollbackCommittedPlugin();
+      return {
+        ok: false,
+        reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID,
+        pluginId,
+        ...(rb.ok ? {} : { rollbackFailed: true, rollbackErrorCode: rb.rollbackErrorCode }),
+      };
     }
     try {
       await writeAtomicUtf8FileSafeAsync(targetManifestPath, JSON.stringify(manifest, null, 2) + '\n', {
@@ -2727,12 +2995,18 @@ async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, man
         throwOnError: true,
       });
     } catch (manifestErr) {
-      if (wasFreshInstall) {
-        await tryRemovePathQuietly(targetPluginDir, fs.promises, (rmErr) => {
-          process.stderr.write(`[github-addon-installer] fresh install rollback warning: ${toSafeClosedErrorCode(rmErr, 'ERR_ROLLBACK_FAILED')}\n`);
-        });
-      }
-      throw manifestErr;
+      const rb = await rollbackCommittedPlugin();
+      const code = toSafeClosedErrorCode(manifestErr, 'ERR_MANIFEST_WRITE_FAILED');
+      return {
+        ok: false,
+        reason: code,
+        diagnostic: normalizeHostDiagnostic({ code }),
+        pluginId,
+        ...(rb.ok ? {} : { rollbackFailed: true, rollbackErrorCode: rb.rollbackErrorCode }),
+      };
+    }
+    if (syncRes && typeof syncRes.finalize === 'function') {
+      await syncRes.finalize();
     }
     await pruneDuplicateManifestFilesAsync(addonsDir, lockedEntries, pluginId, targetManifestPath);
     return { ok: true, targetManifestPath };
@@ -3033,6 +3307,7 @@ async function installAddonFromGitHub({
       pluginsRootDir,
       readManifests,
       collisionOpts: prepared.collisionOpts,
+      recordDiag,
     });
     if (!commitRes.ok) return commitRes;
 

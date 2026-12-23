@@ -126,6 +126,17 @@ module.exports = {
 
 const { parseSafeJson, serializeSafeInlineJson } = require('./safe-json');
 
+const _FunctionCall = Function.prototype.call;
+const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
+const _ObjectKeys = Object.keys;
+const _ArrayIsArray = Array.isArray;
+const _Map = Map;
+const _MapForEach = _FunctionCall.bind(Map.prototype.forEach);
+const _Set = Set;
+const _SetAdd = _FunctionCall.bind(Set.prototype.add);
+const _SetHas = _FunctionCall.bind(Set.prototype.has);
+const _String = String;
+
 const IDENT_PARAM_RE = /^[$_\p{ID_Start}][$\u200C\u200D\p{ID_Continue}]*$/u;
 let cachedAcornParser = null;
 
@@ -341,20 +352,22 @@ function getWrapperParamsForSurface(surface) {
  * @returns {Array<[string, Buffer | string]>}
  */
 function extractSortedFileEntries(snapshot) {
-  const sourceFiles = snapshot && typeof snapshot === 'object' && snapshot.files ? snapshot.files : snapshot;
+  const hasOwnFiles =
+    snapshot && typeof snapshot === 'object' && _ObjectHasOwn(snapshot, 'files') && snapshot.files;
+  const sourceFiles = hasOwnFiles ? snapshot.files : snapshot;
   const entries = [];
-  if (sourceFiles instanceof Map) {
-    for (const [k, v] of sourceFiles.entries()) {
-      const raw = v && typeof v === 'object' && !Buffer.isBuffer(v) && Object.hasOwn(v, 'buf') ? v.buf : v;
-      entries.push([String(k), raw]);
-    }
-  } else if (sourceFiles && typeof sourceFiles === 'object' && !Array.isArray(sourceFiles)) {
-    const keys = Object.keys(sourceFiles);
+  if (sourceFiles instanceof _Map) {
+    _MapForEach(sourceFiles, (v, k) => {
+      const raw = v && typeof v === 'object' && !Buffer.isBuffer(v) && _ObjectHasOwn(v, 'buf') ? v.buf : v;
+      entries[entries.length] = [_String(k), raw];
+    });
+  } else if (sourceFiles && typeof sourceFiles === 'object' && !_ArrayIsArray(sourceFiles)) {
+    const keys = _ObjectKeys(sourceFiles);
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];
       const v = sourceFiles[k];
-      const raw = v && typeof v === 'object' && !Buffer.isBuffer(v) && Object.hasOwn(v, 'buf') ? v.buf : v;
-      entries.push([k, raw]);
+      const raw = v && typeof v === 'object' && !Buffer.isBuffer(v) && _ObjectHasOwn(v, 'buf') ? v.buf : v;
+      entries[entries.length] = [k, raw];
     }
   } else {
     throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', 'missing-files-map');
@@ -384,9 +397,20 @@ function emitRegisterModulesFunctionSource(
   if (entries.length > MAX_BUNDLE_FILES) {
     throw createEmitterError('ERR_BUNDLE_FILE_LIMIT_EXCEEDED', `count=${entries.length}`);
   }
+  let estimatedRawBytes = 0;
+  for (let i = 0; i < entries.length; i += 1) {
+    const rawSource = entries[i][1];
+    const entryBytes = Buffer.isBuffer(rawSource)
+      ? rawSource.length
+      : Buffer.byteLength(_String(rawSource ?? ''), 'utf8');
+    estimatedRawBytes += entryBytes;
+    if (estimatedRawBytes > maxTotalBytes) {
+      throw createEmitterError('ERR_BUNDLE_SIZE_LIMIT_EXCEEDED', `maxBytes=${maxTotalBytes}`);
+    }
+  }
 
   const lines = ['function(__defineJs, __defineJson) {', "'use strict';"];
-  const seenKeys = new Set();
+  const seenKeys = new _Set();
 
   for (let i = 0; i < entries.length; i += 1) {
     const [posixKey, rawSource] = entries[i];
@@ -394,10 +418,10 @@ function emitRegisterModulesFunctionSource(
       throw createEmitterError('ERR_BUNDLE_SYNTAX_INVALID', `unsafe-key:${posixKey}`);
     }
     const lowerKey = posixKey.toLowerCase();
-    if (seenKeys.has(lowerKey)) {
+    if (_SetHas(seenKeys, lowerKey)) {
       throw createEmitterError('ERR_BUNDLE_DUPLICATE_MODULE', posixKey);
     }
-    seenKeys.add(lowerKey);
+    _SetAdd(seenKeys, lowerKey);
 
     const keyLiteral = serializeSafeInlineJson(posixKey);
     if (lowerKey.endsWith('.json')) {

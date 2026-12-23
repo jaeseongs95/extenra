@@ -46,7 +46,13 @@ const GITHUB_OWNER_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
-const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\.|$)/i;
+
+function toBufferView(input) {
+  if (Buffer.isBuffer(input)) return input;
+  if (ArrayBuffer.isView(input)) return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  return null;
+}
 
 const CHECKSUM_ASSET_EXACT_NAMES = new Set([
   'sha256sums.txt',
@@ -783,6 +789,7 @@ function isChecksumAssetName(name) {
  */
 function parseSha256SumsText(text) {
   const map = new Map();
+  const lowerToName = new Map();
   const conflicted = new Set();
   if (typeof text !== 'string' || !text.trim()) return map;
   const lines = text.split(/\r?\n/);
@@ -801,15 +808,19 @@ function parseSha256SumsText(text) {
     if (!cleanName || cleanName.includes('/')) {
       continue;
     }
-    if (WINDOWS_RESERVED_NAME_RE.test(cleanName) || conflicted.has(cleanName)) {
+    const lowerName = cleanName.toLowerCase();
+    if (WINDOWS_RESERVED_NAME_RE.test(cleanName) || conflicted.has(lowerName)) {
       continue;
     }
-    if (map.has(cleanName)) {
-      if (map.get(cleanName) !== hex) {
-        map.delete(cleanName);
-        conflicted.add(cleanName);
+    if (lowerToName.has(lowerName)) {
+      const existingName = lowerToName.get(lowerName);
+      if (map.get(existingName) !== hex || existingName !== cleanName) {
+        map.delete(existingName);
+        lowerToName.delete(lowerName);
+        conflicted.add(lowerName);
       }
     } else {
+      lowerToName.set(lowerName, cleanName);
       map.set(cleanName, hex);
     }
   }
@@ -957,23 +968,25 @@ async function verifyReleaseChecksumsAndSignature({
   }
 
   const csRes = await fetchBufferFn(checksumAsset.browser_download_url);
-  if (!csRes || !csRes.ok || !Buffer.isBuffer(csRes.buffer) || csRes.buffer.length > MAX_CHECKSUM_ASSET_BYTES) {
+  const csBuf = csRes && csRes.ok ? toBufferView(csRes.buffer) : null;
+  if (!csBuf || csBuf.length > MAX_CHECKSUM_ASSET_BYTES) {
     return { ok: false, reason: (csRes && csRes.reason) || 'ERR_ASSET_CHECKSUM_MISSING' };
   }
 
-  const csDigestCheck = checkGitHubAssetDigest(csRes.buffer, checksumAsset);
+  const csDigestCheck = checkGitHubAssetDigest(csBuf, checksumAsset);
   if (!csDigestCheck.ok) {
     return { ok: false, reason: csDigestCheck.reason };
   }
 
-  const checksumsMap = parseSha256SumsText(csRes.buffer.toString('utf8'));
+  const checksumsMap = parseSha256SumsText(csBuf.toString('utf8'));
   let signatureVerified = false;
   if (sigAsset && sourceRule && sourceRule.publicKeyPem) {
     const sigRes = await fetchBufferFn(sigAsset.browser_download_url);
-    if (!sigRes || !sigRes.ok || !Buffer.isBuffer(sigRes.buffer) || sigRes.buffer.length > MAX_SIG_ASSET_BYTES) {
+    const sigBuf = sigRes && sigRes.ok ? toBufferView(sigRes.buffer) : null;
+    if (!sigBuf || sigBuf.length > MAX_SIG_ASSET_BYTES) {
       return { ok: false, reason: 'ERR_ASSET_SIGNATURE_MISSING' };
     }
-    if (!verifyEd25519Signature(csRes.buffer, sigRes.buffer, sourceRule.publicKeyPem)) {
+    if (!verifyEd25519Signature(csBuf, sigBuf, sourceRule.publicKeyPem)) {
       return { ok: false, reason: 'ERR_ASSET_SIGNATURE_INVALID' };
     }
     signatureVerified = true;
@@ -1011,10 +1024,11 @@ function verifyDownloadedAssetIntegrity({
   checksumsMap = null,
   requireInChecksums = false,
 } = {}) {
-  if (!Buffer.isBuffer(buffer)) {
+  const assetBuf = toBufferView(buffer);
+  if (!assetBuf) {
     return { ok: false, reason: 'ERR_ASSET_EMPTY' };
   }
-  const digestRes = checkGitHubAssetDigest(buffer, releaseAsset);
+  const digestRes = checkGitHubAssetDigest(assetBuf, releaseAsset);
   if (!digestRes.ok) {
     return digestRes;
   }

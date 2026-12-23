@@ -18,7 +18,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { BOUNDED_READ_FAILURE_KINDS } = require('../core/domain-enums');
 
-const UNSAFE_PLATFORM_PATH_PREFIX_RE = /^(?:[\\/]{2}|\\\?)/;
+const UNSAFE_PLATFORM_PATH_PREFIX_RE = /^(?:[\\/]{2}|[\\/]\?)/;
 const WINDOWS_DRIVE_RELATIVE_RE = /^[A-Za-z]:(?![\\/])/;
 const WINDOWS_RESERVED_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)$/i;
 const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
@@ -217,15 +217,15 @@ function hasSameFileIdentity(preStat, openStat) {
   if (!preStat || !openStat) return false;
   const preDev = toBigIntStatField(preStat.dev);
   const openDev = toBigIntStatField(openStat.dev);
-  if (preDev !== null && openDev !== null && preDev !== openDev) {
-    return false;
-  }
   const preIno = toBigIntStatField(preStat.ino);
   const openIno = toBigIntStatField(openStat.ino);
-  if (preIno !== null && openIno !== null && (preIno !== 0n || openIno !== 0n) && preIno !== openIno) {
+  if (preDev === null || openDev === null || preIno === null || openIno === null) {
     return false;
   }
-  return true;
+  if (preIno === 0n || openIno === 0n) {
+    return false;
+  }
+  return preDev === openDev && preIno === openIno;
 }
 
 /**
@@ -711,6 +711,7 @@ function sleepRetryMs(delayMs) {
 }
 
 let syncSleepWaitBuf = null;
+let lastSyncSleepFallbackCode = null;
 
 /**
  * Synchronously pauses execution for up to `delayMs` milliseconds without CPU spin-looping.
@@ -728,14 +729,15 @@ function sleepSyncMs(delayMs) {
       }
       Atomics.wait(syncSleepWaitBuf, 0, 0, ms);
       return;
-    } catch (_err) {
-      // Fall through to bounded clock fallback when SharedArrayBuffer/Atomics.wait is unavailable.
+    } catch (waitErr) {
+      lastSyncSleepFallbackCode = waitErr && typeof waitErr.code === 'string' && waitErr.code ? waitErr.code : 'ATOMICS_WAIT_FAILED';
     }
   }
   const end = Date.now() + Math.min(ms, 50);
   while (Date.now() < end) {
     // Bounded fallback sleep when Atomics.wait throws or is unavailable.
   }
+  void lastSyncSleepFallbackCode;
 }
 
 /**
@@ -844,19 +846,25 @@ async function renameWithTransientRetryAsync(
  * @returns {Promise<boolean>}
  */
 async function unlinkTempNoFollowSafeAsync(tmpPath, fsImpl = fs) {
-  if (!tmpPath) return false;
+  if (!tmpPath || typeof tmpPath !== 'string' || isUnsafePlatformPath(tmpPath)) return false;
   const fsp = resolveAsyncFsPromises(fsImpl);
   try {
     if (fsp && typeof fsp.lstat === 'function' && typeof fsp.unlink === 'function') {
+      let st = null;
       try {
-        await fsp.lstat(tmpPath, { bigint: true });
+        st = await fsp.lstat(tmpPath, { bigint: true });
       } catch (_missErr) {
         return false;
       }
+      if (!st) return false;
+      if (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) return false;
+      if (typeof st.isFile === 'function' && !st.isFile()) return false;
+      if (statNlinkExceedsOne(st)) return false;
       await fsp.unlink(tmpPath);
       return true;
     }
-    if (lstatSafeNoFollow(tmpPath, fsImpl)) {
+    const st = lstatSafeNoFollow(tmpPath, fsImpl, { bigint: true });
+    if (st && !(typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) && !(typeof st.isFile === 'function' && !st.isFile()) && !statNlinkExceedsOne(st)) {
       fsImpl.unlinkSync(tmpPath);
       return true;
     }
@@ -869,6 +877,12 @@ async function unlinkTempNoFollowSafeAsync(tmpPath, fsImpl = fs) {
 const DANGEROUS_SPAWN_ENV_PREFIXES = Object.freeze([
   'LD_',
   'DYLD_',
+  'GIT_CONFIG_',
+  'NPM_CONFIG_',
+  'BASH_FUNC_',
+  'CORECLR_',
+  'COMPLUS_',
+  'OPENSSL_',
 ]);
 
 const DANGEROUS_PROTO_ENV_KEYS = new Set([
@@ -879,6 +893,9 @@ const DANGEROUS_PROTO_ENV_KEYS = new Set([
 
 const DANGEROUS_SPAWN_ENV_KEYS = new Set([
   'ELECTRON_RUN_AS_NODE',
+  'ELECTRON_NO_ASAR',
+  'ELECTRON_DISABLE_SANDBOX',
+  'ELECTRON_OVERRIDE_DIST_PATH',
   'NODE_OPTIONS',
   'NODE_PATH',
   'NODE_EXTRA_CA_CERTS',
@@ -887,27 +904,77 @@ const DANGEROUS_SPAWN_ENV_KEYS = new Set([
   'NODE_DEBUG',
   'NODE_DEBUG_NATIVE',
   'NODE_TLS_REJECT_UNAUTHORIZED',
+  'NODE_USE_ENV_PROXY',
+  'NODE_COMPILE_CACHE',
+  'NODE_V8_COVERAGE',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'FTP_PROXY',
+  'NO_PROXY',
   'SSL_CERT_FILE',
   'SSL_CERT_DIR',
+  'SSLKEYLOGFILE',
   'CURL_CA_BUNDLE',
   'REQUESTS_CA_BUNDLE',
+  'GCONV_PATH',
+  'GLIBC_TUNABLES',
+  'HOSTALIASES',
+  'LOCPATH',
+  'NLSPATH',
   'COMSPEC',
   'PATHEXT',
+  'PSMODULEPATH',
+  'APPINIT_DLLS',
+  'UV_THREADPOOL_SIZE',
   'GIT_SSH_COMMAND',
+  'GIT_SSH',
   'GIT_EXEC_PATH',
+  'GIT_PAGER',
+  'GIT_EDITOR',
+  'GIT_ASKPASS',
+  'GIT_EXTERNAL_DIFF',
+  'GIT_PROXY_COMMAND',
+  'GIT_SSL_NO_VERIFY',
+  'GIT_SSL_CAINFO',
+  'GIT_SSL_CAPATH',
+  'GIT_TEMPLATE_DIR',
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_SEQUENCE_EDITOR',
+  'GIT_HOOKS_PATH',
+  'SSH_ASKPASS',
   'BASH_ENV',
   'ENV',
   'SHELLOPTS',
+  'BASHOPTS',
+  'PROMPT_COMMAND',
+  'PS4',
+  'CDPATH',
+  'IFS',
+  'ZDOTDIR',
+  'FPATH',
   'JAVA_TOOL_OPTIONS',
   '_JAVA_OPTIONS',
   'JDK_JAVA_OPTIONS',
+  'CLASSPATH',
+  'DOTNET_STARTUP_HOOKS',
+  'DOTNET_ADDITIONAL_DEPS',
   'PYTHONHOME',
   'PYTHONPATH',
   'PYTHONSTARTUP',
+  'PYTHONUSERBASE',
+  'PYTHONBREAKPOINT',
+  'PYTHONINSPECT',
   'RUBYOPT',
   'RUBYLIB',
+  'GEM_PATH',
+  'GEM_HOME',
   'PERL5OPT',
   'PERL5LIB',
+  'PERL5DB',
+  'PERL5DB_CMD',
+  'PERL5SHELL',
 ]);
 
 /**
@@ -1029,11 +1096,19 @@ async function isFilesystemCaseInsensitiveAtPathAsync(probePath, fsImpl = fs) {
  */
 function arePathsEquivalentOnFs(pathA, pathB, fsImpl = fs) {
   if (typeof pathA !== 'string' || typeof pathB !== 'string' || !pathA || !pathB) return false;
+  if (isUnsafePlatformPath(pathA) || isUnsafePlatformPath(pathB)) return false;
   const resA = path.resolve(pathA);
   const resB = path.resolve(pathB);
+  if (isUnsafePlatformPath(resA) || isUnsafePlatformPath(resB)) return false;
   if (path.relative(resA, resB) === '') return true;
-  const stA = lstatSafeNoFollow(resA, fsImpl, { bigint: true });
-  const stB = lstatSafeNoFollow(resB, fsImpl, { bigint: true });
+  let stA = null;
+  let stB = null;
+  try {
+    stA = lstatSafeNoFollow(resA, fsImpl, { bigint: true });
+    stB = lstatSafeNoFollow(resB, fsImpl, { bigint: true });
+  } catch (_statErr) {
+    return false;
+  }
   if (stA && stB) {
     return hasSameFileIdentity(stA, stB);
   }
@@ -1056,9 +1131,10 @@ function arePathsEquivalentOnFs(pathA, pathB, fsImpl = fs) {
  * @returns {boolean}
  */
 function unlinkTempNoFollowSafe(tmpPath, fsImpl = fs) {
-  if (!tmpPath) return false;
+  if (!tmpPath || typeof tmpPath !== 'string' || isUnsafePlatformPath(tmpPath)) return false;
   try {
-    if (lstatSafeNoFollow(tmpPath, fsImpl)) {
+    const st = lstatSafeNoFollow(tmpPath, fsImpl, { bigint: true });
+    if (st && !(typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) && !(typeof st.isFile === 'function' && !st.isFile()) && !statNlinkExceedsOne(st)) {
       fsImpl.unlinkSync(tmpPath);
       return true;
     }

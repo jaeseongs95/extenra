@@ -17,22 +17,27 @@ const SAFE_SCRIPT_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MV3_NUMERIC_VERSION_RE = /^\d+(?:\.\d+){0,3}$/;
 const SHA_HEX_RE = /^[a-f0-9]{6,64}$/i;
 
+const _FunctionCall = Function.prototype.call;
 const _ObjectFreeze = Object.freeze;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
-const _ArrayFrom = Array.from;
-const _ArraySort = Function.prototype.call.bind(Array.prototype.sort);
+const _ArrayJoin = _FunctionCall.bind(Array.prototype.join);
+const _ArraySort = _FunctionCall.bind(Array.prototype.sort);
 const _Number = Number;
+const _NumberIsInteger = Number.isInteger;
 const _Set = Set;
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetSize = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
+const _SetAdd = _FunctionCall.bind(Set.prototype.add);
+const _SetForEach = _FunctionCall.bind(Set.prototype.forEach);
+const _SetSize = _FunctionCall.bind(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
 const _String = String;
-const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
-const _StringIncludes = Function.prototype.call.bind(String.prototype.includes);
-const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
-const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
-const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+const _StringTrim = _FunctionCall.bind(String.prototype.trim);
+const _StringToLowerCase = _FunctionCall.bind(String.prototype.toLowerCase);
+const _StringIncludes = _FunctionCall.bind(String.prototype.includes);
+const _StringStartsWith = _FunctionCall.bind(String.prototype.startsWith);
+const _StringEndsWith = _FunctionCall.bind(String.prototype.endsWith);
+const _StringReplace = _FunctionCall.bind(String.prototype.replace);
+const _StringSplit = _FunctionCall.bind(String.prototype.split);
+const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
 const _URL = typeof URL === 'function' ? URL : null;
 const _URLParse = _URL && typeof _URL.parse === 'function' ? _URL.parse : null;
 
@@ -58,36 +63,38 @@ function parseUrlSafe(raw) {
  * @returns {string}
  */
 function normalizeMv3Version(rawVersion) {
-  if (typeof rawVersion !== 'string' || !rawVersion.trim()) {
+  if (typeof rawVersion !== 'string' || !_StringTrim(rawVersion)) {
     throw new SecurityPolicyError('ERR_INVALID_EXTENSION_VERSION', 'Extension version must be a non-empty string.');
   }
-  const stripped = rawVersion.trim().replace(/^v/i, '');
-  const numericPart = stripped.split(/[+-]/)[0];
-  if (!MV3_NUMERIC_VERSION_RE.test(numericPart)) {
+  const stripped = _StringReplace(_StringTrim(rawVersion), /^v/i, '');
+  const numericPart = _StringSplit(stripped, /[+-]/)[0];
+  if (_RegExpExec(MV3_NUMERIC_VERSION_RE, numericPart) === null) {
     throw new SecurityPolicyError(
       'ERR_INVALID_EXTENSION_VERSION',
-      `Invalid MV3 extension version: ${String(rawVersion)}`
+      `Invalid MV3 extension version: ${_String(rawVersion)}`
     );
   }
-  const segments = numericPart.split('.').map((part) => Number(part));
+  const rawSegments = _StringSplit(numericPart, '.');
+  const segments = [];
   let hasPositive = false;
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i];
-    if (!Number.isInteger(seg) || seg < 0 || seg > 65535) {
+  for (let i = 0; i < rawSegments.length; i += 1) {
+    const seg = _Number(rawSegments[i]);
+    if (!_NumberIsInteger(seg) || seg < 0 || seg > 65535) {
       throw new SecurityPolicyError(
         'ERR_INVALID_EXTENSION_VERSION',
-        `MV3 extension version segment out of range (0..65535): ${String(rawVersion)}`
+        `MV3 extension version segment out of range (0..65535): ${_String(rawVersion)}`
       );
     }
     if (seg > 0) hasPositive = true;
+    segments[segments.length] = seg;
   }
   if (!hasPositive) {
     throw new SecurityPolicyError(
       'ERR_INVALID_EXTENSION_VERSION',
-      `MV3 extension version must contain at least one positive segment: ${String(rawVersion)}`
+      `MV3 extension version must contain at least one positive segment: ${_String(rawVersion)}`
     );
   }
-  return segments.join('.');
+  return _ArrayJoin(segments, '.');
 }
 
 /**
@@ -171,7 +178,10 @@ function buildExtensionMatchPatterns(allowedOrigins) {
       'MV3 extension requires at least one valid HTTPS match pattern.'
     );
   }
-  const arr = _ArrayFrom(patterns);
+  const arr = [];
+  _SetForEach(patterns, (val) => {
+    arr[arr.length] = val;
+  });
   _ArraySort(arr, (a, b) => (a < b ? -1 : _Number(a > b)));
   return _ObjectFreeze(arr);
 }
@@ -209,13 +219,17 @@ function buildMv3ExtensionManifest(rawOptions = null) {
     'Remote Web';
   const name = `${rawDisplayName} Addon Host`.slice(0, 75);
   const mv3Version = normalizeMv3Version(version);
-  const rawVerClean = _StringTrim(_String(version)).replace(/^v/i, '');
+  const rawVerClean = _StringReplace(_StringTrim(_String(version)), /^v/i, '');
   const cleanSha8 =
     typeof contentSha8 === 'string' && _RegExpExec(SHA_HEX_RE, _StringTrim(contentSha8)) !== null
       ? _StringToLowerCase(_StringTrim(contentSha8))
       : null;
   const versionName = cleanSha8 ? `${rawVerClean} (${cleanSha8})` : rawVerClean;
   const matches = buildExtensionMatchPatterns(readOwn(profile, 'allowedOrigins', undefined));
+  const matchesCopy = [];
+  for (let i = 0; i < matches.length; i += 1) {
+    matchesCopy[matchesCopy.length] = matches[i];
+  }
 
   return {
     manifest_version: 3,
@@ -226,7 +240,7 @@ function buildMv3ExtensionManifest(rawOptions = null) {
     permissions: ['storage'],
     content_scripts: [
       {
-        matches: _ArrayFrom(matches),
+        matches: matchesCopy,
         js: [contentScriptFile],
         run_at: 'document_idle',
         all_frames: false,

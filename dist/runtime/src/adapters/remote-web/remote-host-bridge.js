@@ -66,6 +66,7 @@ const {
 
 // Primordial captures for shared-realm safety (Map/Set/Object/URL/String tampering defense).
 const _FunctionCall = Function.prototype.call;
+const _ReflectApply = Reflect.apply;
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -1125,13 +1126,15 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function writeClipboardText(text) {
-    const navClip = win && win.navigator && win.navigator.clipboard;
-    if (!navClip || typeof navClip.writeText !== 'function') {
+    const nav = readPropExcludingObjectProto(win, 'navigator');
+    const navClip = nav && typeof nav === 'object' ? readPropExcludingObjectProto(nav, 'clipboard') : null;
+    const writeTextFn = navClip && typeof navClip === 'object' ? readPropExcludingObjectProto(navClip, 'writeText') : null;
+    if (!navClip || typeof writeTextFn !== 'function') {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' }));
     }
     const clean = typeof text === 'string' ? text : _String(text || '');
     return invokePromiseSafe(
-      () => navClip.writeText(clean),
+      () => _ReflectApply(writeTextFn, navClip, [clean]),
       () => ({ ok: true, reason: null }),
       () => makeBridgeFailure({ ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' })
     );
@@ -1151,11 +1154,16 @@ function createRemoteHostBridge(rawOptions = null) {
     if (!parsedUrl || _getUrlProtocol(parsedUrl) !== 'https:' || _getUrlUsername(parsedUrl) || _getUrlPassword(parsedUrl)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
     }
-    if (!win || typeof win.open !== 'function') {
+    const winOpenFn = readPropExcludingObjectProto(win, 'open');
+    if (!win || typeof winOpenFn !== 'function') {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_UNAVAILABLE' }));
     }
     try {
-      win.open(`${_getUrlOrigin(parsedUrl)}${_getUrlPathname(parsedUrl)}${_getUrlSearch(parsedUrl)}`, '_blank', 'noopener,noreferrer');
+      _ReflectApply(winOpenFn, win, [
+        `${_getUrlOrigin(parsedUrl)}${_getUrlPathname(parsedUrl)}${_getUrlSearch(parsedUrl)}`,
+        '_blank',
+        'noopener,noreferrer',
+      ]);
       return makeResolvedPromise({ ok: true, reason: null });
     } catch (_err) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' }));

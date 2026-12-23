@@ -505,8 +505,8 @@ function createRendererInjector({
     }
   }
 
-  async function finalizeAddonSettingsBinding(contents, wcId, pluginId, spec, hostToken, trustedSettingsMap) {
-    if (!spec.hasSettingsBridge || !spec.settingsSpec) return;
+  async function finalizeAddonSettingsBinding(contents, wcId, pluginId, spec, hostToken, trustedSettingsMap, isStillCurrent) {
+    if (!spec.hasSettingsBridge || !spec.settingsSpec) return true;
     trustedSettingsMap.set(pluginId, {
       pluginId,
       fileName: spec.settingsSpec.fileName,
@@ -515,14 +515,17 @@ function createRendererInjector({
     });
     setDeliveredSettingsKey(wcId, pluginId, spec.initialSettingsSnapshot);
     const postSnap = await readSettingsSnapshotForAddonAsync(pluginId, spec.settingsSpec);
+    if (typeof isStillCurrent === 'function' && !isStillCurrent()) return false;
     if (postSnap && settingsDeliveryKey(postSnap) !== settingsDeliveryKey(spec.initialSettingsSnapshot)) {
       await execInWorld(
         contents,
         `globalThis.__addonHostKernel && globalThis.__addonHostKernel.pushPluginSettings(${JSON.stringify(pluginId)}, ${serializeSafeInlineJson(postSnap)}, ${JSON.stringify(hostToken)})`,
         `settings-catchup:${pluginId}`
       );
+      if (typeof isStillCurrent === 'function' && !isStillCurrent()) return false;
       setDeliveredSettingsKey(wcId, pluginId, postSnap);
     }
+    return true;
   }
 
   async function disposeInactivePlugins(contents, wcId, injectedSet, activeIds, hostToken, isStillCurrent, clearPluginBindings) {
@@ -610,7 +613,19 @@ function createRendererInjector({
       }
       injectedSet.add(addon.pluginId);
       if (execRes && execRes.ok) {
-        await finalizeAddonSettingsBinding(contents, wcId, addon.pluginId, spec, hostToken, maps.trustedSettingsMap);
+        const stillValid = await finalizeAddonSettingsBinding(
+          contents,
+          wcId,
+          addon.pluginId,
+          spec,
+          hostToken,
+          maps.trustedSettingsMap,
+          isStillCurrent
+        );
+        if (!stillValid || !isStillCurrent()) {
+          maps.clearPluginBindings(addon.pluginId);
+          return false;
+        }
         setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.ACTIVE);
         return true;
       }
@@ -886,6 +901,7 @@ function createRendererInjector({
     }
     if (lifecycleCleanupsByWcId.has(wcId)) {
       detachWebContents(wcId);
+      clearWebContentsState(wcId);
     }
     webContentsByWcId.set(wcId, contents);
 

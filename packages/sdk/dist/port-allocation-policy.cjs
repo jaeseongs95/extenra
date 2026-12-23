@@ -567,7 +567,7 @@ const MAX_NET_HEADER_ENTRIES = 256;
 const PUBLIC_FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const NAMED_LOOPBACK_TARGET_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const HEADER_NAME_RE = /^[a-z0-9-]+$/i;
-const HEADER_CTRL_RE = /[\r\n\0]/;
+const HEADER_CTRL_RE = /[\x00-\x08\x0a-\x1f\x7f]/;
 const MAX_HTTPS_REDIRECTS = 3;
 const MAX_LOOPBACK_REDIRECTS = 0;
 

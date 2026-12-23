@@ -33,7 +33,7 @@ function normalizeHostEntry(h) {
 function isAllowedRendererUrl(rawUrl, opts = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
   const parsed = URL.parse(rawUrl);
-  if (!parsed) return false;
+  if (!parsed || parsed.username || parsed.password) return false;
 
   const excluded = new Set(
     (Array.isArray(opts.excludedUrlProtocols) ? opts.excludedUrlProtocols : DEFAULT_EXCLUDED_PROTOCOLS).map((p) =>

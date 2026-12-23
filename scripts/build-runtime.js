@@ -42,15 +42,27 @@ const acorn = loadAcorn();
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DIST_RUNTIME_DIR = path.join(REPO_ROOT, 'dist', 'runtime');
 
+const FORBIDDEN_BUILTINS = new Set(['vm', 'node:vm']);
+
 const NODE_BUILTINS = new Set(
-  moduleBuiltin.builtinModules.flatMap((m) => {
-    const bare = m.replace(/^node:/, '');
-    return m.startsWith('node:') ? [m] : [bare, `node:${bare}`];
-  })
+  moduleBuiltin.builtinModules
+    .flatMap((m) => {
+      const bare = m.replace(/^node:/, '');
+      return m.startsWith('node:') ? [m] : [bare, `node:${bare}`];
+    })
+    .filter((m) => !FORBIDDEN_BUILTINS.has(m))
 );
 
+const BANNED_CAPABILITY_NAMES = new Set(['createRequire', 'dlopen', 'getBuiltinModule']);
+const BANNED_DYNAMIC_EVAL_NAMES = new Set(['eval', 'Function']);
+const BANNED_PROP_ACCESS_NAMES = new Set([...BANNED_CAPABILITY_NAMES, ...BANNED_DYNAMIC_EVAL_NAMES]);
+const CAPABILITY_EXTRACTOR_PROPS = new Set(['getOwnPropertyDescriptor', 'getOwnPropertyDescriptors']);
+const MAX_FOLDED_STRING_RESULTS = 8;
+const MAX_FOLDED_STRING_LENGTH = 256;
+const MAX_STRING_BINDINGS = 500;
+
 const PUBLIC_HYGIENE_FORBIDDEN_RE =
-  /\b(?:(?:SEC|sec)-(?:\d+|REG)|SEC-(?!FETCH\b|CH\b|WEBSOCKET\b|GPC\b|PURPOSE\b)[A-Z][A-Z0-9]*|[Ww][Aa][Vv][Ee]\s*\d+(?=\b|[A-Z_]|$)|R\d+(?:-(?:BLK|SEC|NB|F)\d+)?|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|D-\d{4}|TC-D\d{4}|I-\d{4}|i0\d{3}|P[1-5]-F\d+|S-\d{4}|T-\d{4})\b|\b(?:[Ss][Oo][Nn][Aa][Rr]|[Ss][Oo][Nn][Aa][Rr][Qq][Uu][Bb][Ee])\.[a-zA-Z0-9-]+\.(?:dev|internal|local|lan)\b/;
+  /\b(?:(?:SEC|sec)-(?:\d+|REG)|SEC-(?!FETCH\b|CH\b|WEBSOCKET\b|GPC\b|PURPOSE\b)[A-Z][A-Z0-9]*|[Ww][Aa][Vv][Ee]\s*\d+(?=\b|[A-Z_]|$)|[Rr]\d+(?:-(?:[Bb][Ll][Kk]|[Ss][Ee][Cc]|[Nn][Bb]|[Ff])\d+)?|[Ss]\d+[A-Za-z]?-[Ff]\d+|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|D-\d{4}|TC-D\d{4}|[Ii]-\d{4}|i0\d{3}|P[1-5]-F\d+|[Ss]-\d{4}|[Tt]-\d{4}|(?:VER|TR)-\d+|[A-Z][A-Z0-9_]{6,}-ADR-\d+)\b|\b(?:[Ss][Oo][Nn][Aa][Rr]|[Ss][Oo][Nn][Aa][Rr][Qq][Uu][Bb][Ee]|[Nn][Ee][Xx][Uu][Ss])\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.(?:dev|internal|local|lan|corp|home|arpa)\b/;
 
 /**
  * Scans public release artifact text for forbidden internal audit/ledger identifiers or internal URLs.
@@ -62,10 +74,15 @@ const PUBLIC_HYGIENE_FORBIDDEN_RE =
 function scanPublicHygiene(text, label = '<input>') {
   const violations = [];
   const lines = String(text || '').split(/\r?\n/);
+  const globalFlags = PUBLIC_HYGIENE_FORBIDDEN_RE.flags.includes('g')
+    ? PUBLIC_HYGIENE_FORBIDDEN_RE.flags
+    : `${PUBLIC_HYGIENE_FORBIDDEN_RE.flags}g`;
   for (let i = 0; i < lines.length; i += 1) {
-    const m = PUBLIC_HYGIENE_FORBIDDEN_RE.exec(lines[i]);
-    if (m) {
+    const scanRe = new RegExp(PUBLIC_HYGIENE_FORBIDDEN_RE.source, globalFlags);
+    let m;
+    while ((m = scanRe.exec(lines[i])) !== null) {
       violations.push({ label, line: i + 1, match: m[0] });
+      if (m[0].length === 0) scanRe.lastIndex += 1;
     }
   }
   return violations;
@@ -311,9 +328,14 @@ function buildDistRuntime(targetDistDir, sourceGenDir) {
     "function scanPublicHygiene(text, label = '<input>') {",
     '  const violations = [];',
     "  const lines = String(text || '').split(/\\r?\\n/);",
+    "  const globalFlags = PUBLIC_HYGIENE_FORBIDDEN_RE.flags.includes('g') ? PUBLIC_HYGIENE_FORBIDDEN_RE.flags : `${PUBLIC_HYGIENE_FORBIDDEN_RE.flags}g`;",
     '  for (let i = 0; i < lines.length; i += 1) {',
-    '    const m = PUBLIC_HYGIENE_FORBIDDEN_RE.exec(lines[i]);',
-    '    if (m) violations.push({ label, line: i + 1, match: m[0] });',
+    '    const scanRe = new RegExp(PUBLIC_HYGIENE_FORBIDDEN_RE.source, globalFlags);',
+    '    let m;',
+    '    while ((m = scanRe.exec(lines[i])) !== null) {',
+    '      violations.push({ label, line: i + 1, match: m[0] });',
+    '      if (m[0].length === 0) scanRe.lastIndex += 1;',
+    '    }',
     '  }',
     '  return violations;',
     '}',
@@ -433,21 +455,241 @@ function collectBundledModuleKeys(ast) {
   return keys;
 }
 
-function extractStaticMemberPropertyName(node) {
+function addUniqueStrings(target, values) {
+  for (const val of values) {
+    if (target.length >= MAX_FOLDED_STRING_RESULTS) break;
+    if (typeof val === 'string' && val.length <= MAX_FOLDED_STRING_LENGTH && !target.includes(val)) {
+      target.push(val);
+    }
+  }
+  return target;
+}
+
+function foldConcatStrings(leftVals, rightVals) {
+  const out = [];
+  for (const l of leftVals) {
+    for (const r of rightVals) {
+      if (out.length >= MAX_FOLDED_STRING_RESULTS) return out;
+      const joined = l + r;
+      if (joined.length <= MAX_FOLDED_STRING_LENGTH && !out.includes(joined)) {
+        out.push(joined);
+      }
+    }
+  }
+  return out;
+}
+
+function foldArrayJoinCall(node, stringValues) {
+  if (
+    node.callee?.type !== 'MemberExpression' ||
+    node.callee.object?.type !== 'ArrayExpression' ||
+    extractStaticMemberPropertyName(node.callee) !== 'join'
+  ) {
+    return [];
+  }
+  const sepVals = node.arguments.length === 0 ? [','] : foldStaticStrings(node.arguments[0], stringValues);
+  if (sepVals.length === 0) return [];
+  let acc = [''];
+  for (let i = 0; i < node.callee.object.elements.length; i += 1) {
+    const el = node.callee.object.elements[i];
+    if (!el || el.type === 'SpreadElement') return [];
+    const elVals = foldStaticStrings(el, stringValues);
+    if (elVals.length === 0) return [];
+    acc = i === 0 ? elVals : foldConcatStrings(foldConcatStrings(acc, sepVals), elVals);
+    if (acc.length === 0) return [];
+  }
+  return acc;
+}
+
+function foldStaticStrings(node, stringValues) {
+  if (!node || typeof node !== 'object') return [];
+  if (node.type === 'Literal' && typeof node.value === 'string') {
+    return node.value.length <= MAX_FOLDED_STRING_LENGTH ? [node.value] : [];
+  }
+  if (node.type === 'Identifier' && stringValues) {
+    const known = stringValues.get(node.name);
+    return known ? [...known] : [];
+  }
+  if (node.type === 'TemplateLiteral') {
+    let acc = [node.quasis[0]?.value?.cooked ?? ''];
+    for (let i = 0; i < node.expressions.length; i += 1) {
+      const exprVals = foldStaticStrings(node.expressions[i], stringValues);
+      if (exprVals.length === 0) return [];
+      const tail = node.quasis[i + 1]?.value?.cooked ?? '';
+      acc = foldConcatStrings(foldConcatStrings(acc, exprVals), [tail]);
+      if (acc.length === 0) return [];
+    }
+    return acc;
+  }
+  if (node.type === 'BinaryExpression' && node.operator === '+') {
+    const leftVals = foldStaticStrings(node.left, stringValues);
+    const rightVals = foldStaticStrings(node.right, stringValues);
+    if (leftVals.length === 0 || rightVals.length === 0) return [];
+    return foldConcatStrings(leftVals, rightVals);
+  }
+  if (node.type === 'ConditionalExpression') {
+    return addUniqueStrings(
+      addUniqueStrings([], foldStaticStrings(node.consequent, stringValues)),
+      foldStaticStrings(node.alternate, stringValues)
+    );
+  }
+  if (node.type === 'LogicalExpression') {
+    if (node.operator === '&&') return foldStaticStrings(node.right, stringValues);
+    return addUniqueStrings(
+      addUniqueStrings([], foldStaticStrings(node.left, stringValues)),
+      foldStaticStrings(node.right, stringValues)
+    );
+  }
+  if (node.type === 'SequenceExpression' && node.expressions.length > 0) {
+    return foldStaticStrings(node.expressions[node.expressions.length - 1], stringValues);
+  }
+  if (node.type === 'CallExpression') {
+    return foldArrayJoinCall(node, stringValues);
+  }
+  return [];
+}
+
+function extractStaticMemberPropertyName(node, stringValues = null) {
   if (!node || !node.property) return null;
   if (!node.computed && node.property.type === 'Identifier') return node.property.name;
-  if (node.computed && node.property.type === 'Literal' && typeof node.property.value === 'string') {
-    return node.property.value;
+  const vals = foldStaticStrings(node.property, stringValues);
+  return vals.length === 1 ? vals[0] : null;
+}
+
+function extractMemberPropertyNames(node, stringValues = null) {
+  if (!node || !node.property) return [];
+  if (!node.computed && node.property.type === 'Identifier') return [node.property.name];
+  return foldStaticStrings(node.property, stringValues);
+}
+
+function extractObjectPatternKeyNames(prop, stringValues = null) {
+  if (!prop || prop.type !== 'Property' || !prop.key) return [];
+  if (!prop.computed && prop.key.type === 'Identifier') return [prop.key.name];
+  return foldStaticStrings(prop.key, stringValues);
+}
+
+function isObjectOrReflectExpr(node, aliases, targetName) {
+  return Boolean(node && node.type === 'Identifier' && (node.name === targetName || aliases.has(node.name)));
+}
+
+function isCapabilityExtractorExpr(node, bindings) {
+  if (!node) return false;
+  if (node.type === 'Identifier') return bindings.extractorAliases.has(node.name);
+  if (node.type === 'MemberExpression') {
+    const names = extractMemberPropertyNames(node, bindings.stringValues);
+    if (isObjectOrReflectExpr(node.object, bindings.reflectAliases, 'Reflect') && names.includes('get')) {
+      return true;
+    }
+    if (
+      isObjectOrReflectExpr(node.object, bindings.objectAliases, 'Object') &&
+      names.some((n) => CAPABILITY_EXTRACTOR_PROPS.has(n))
+    ) {
+      return true;
+    }
   }
-  if (
-    node.computed &&
-    node.property.type === 'TemplateLiteral' &&
-    node.property.expressions.length === 0 &&
-    node.property.quasis.length === 1
-  ) {
-    return node.property.quasis[0].value.cooked;
+  return false;
+}
+
+function recordAliasBinding(targetId, initNode, bindings) {
+  let changed = false;
+  if (targetId?.type === 'Identifier' && initNode) {
+    const name = targetId.name;
+    const strVals = foldStaticStrings(initNode, bindings.stringValues);
+    if (strVals.length > 0 && (bindings.stringValues.has(name) || bindings.stringValues.size < MAX_STRING_BINDINGS)) {
+      let set = bindings.stringValues.get(name);
+      if (!set) {
+        set = new Set();
+        bindings.stringValues.set(name, set);
+      }
+      for (const s of strVals) {
+        if (set.size < MAX_FOLDED_STRING_RESULTS && !set.has(s)) {
+          set.add(s);
+          changed = true;
+        }
+      }
+    }
+    if (isObjectOrReflectExpr(initNode, bindings.reflectAliases, 'Reflect') && !bindings.reflectAliases.has(name)) {
+      bindings.reflectAliases.add(name);
+      changed = true;
+    }
+    if (isObjectOrReflectExpr(initNode, bindings.objectAliases, 'Object') && !bindings.objectAliases.has(name)) {
+      bindings.objectAliases.add(name);
+      changed = true;
+    }
+    if (isCapabilityExtractorExpr(initNode, bindings) && !bindings.extractorAliases.has(name)) {
+      bindings.extractorAliases.add(name);
+      changed = true;
+    }
+  } else if (targetId?.type === 'ObjectPattern' && initNode) {
+    const isReflect = isObjectOrReflectExpr(initNode, bindings.reflectAliases, 'Reflect');
+    const isObject = isObjectOrReflectExpr(initNode, bindings.objectAliases, 'Object');
+    if (isReflect || isObject) {
+      for (const prop of targetId.properties) {
+        if (!prop || prop.type !== 'Property' || prop.value?.type !== 'Identifier') continue;
+        const keys = extractObjectPatternKeyNames(prop, bindings.stringValues);
+        const matchesReflectGet = isReflect && keys.includes('get');
+        const matchesObjectExtractor = isObject && keys.some((k) => CAPABILITY_EXTRACTOR_PROPS.has(k));
+        if ((matchesReflectGet || matchesObjectExtractor) && !bindings.extractorAliases.has(prop.value.name)) {
+          bindings.extractorAliases.add(prop.value.name);
+          changed = true;
+        }
+      }
+    }
   }
-  return null;
+  return changed;
+}
+
+function collectZeroDepBindings(ast) {
+  const bindings = {
+    stringValues: new Map(),
+    reflectAliases: new Set(),
+    objectAliases: new Set(),
+    extractorAliases: new Set(),
+  };
+  function walkCollect(node, state) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'VariableDeclarator') {
+      if (recordAliasBinding(node.id, node.init, bindings)) state.changed = true;
+    } else if (node.type === 'AssignmentExpression' && node.operator === '=') {
+      if (recordAliasBinding(node.left, node.right, bindings)) state.changed = true;
+    }
+    for (const key of Object.keys(node)) {
+      const val = node[key];
+      if (Array.isArray(val)) {
+        for (let i = 0; i < val.length; i += 1) walkCollect(val[i], state);
+      } else if (val && typeof val.type === 'string') {
+        walkCollect(val, state);
+      }
+    }
+  }
+  for (let pass = 0; pass < 4; pass += 1) {
+    const state = { changed: false };
+    walkCollect(ast, state);
+    if (!state.changed) break;
+  }
+  return bindings;
+}
+
+function isTrustVerifierFile(ctx) {
+  if (!ctx.rootDir) return false;
+  const relPosix = path.relative(path.resolve(ctx.rootDir), path.resolve(ctx.filePath)).replace(/\\/g, '/');
+  return relPosix === 'src/runtime/main/trust-verifier.js';
+}
+
+function isNonReferenceIdentifier(parent, parentKey) {
+  if (!parent) return false;
+  if (parent.type === 'MemberExpression' && parentKey === 'property' && !parent.computed) return true;
+  if (parent.type === 'Property' && parentKey === 'key' && !parent.computed) return true;
+  if (parent.type === 'MethodDefinition' && parentKey === 'key' && !parent.computed) return true;
+  if (parent.type === 'PropertyDefinition' && parentKey === 'key' && !parent.computed) return true;
+  if (parent.type === 'VariableDeclarator' && parentKey === 'id') return true;
+  if ((parent.type === 'FunctionDeclaration' || parent.type === 'FunctionExpression') && parentKey === 'id') return true;
+  if ((parent.type === 'ClassDeclaration' || parent.type === 'ClassExpression') && parentKey === 'id') return true;
+  if (parent.type === 'CatchClause' && parentKey === 'param') return true;
+  if ((parent.type === 'LabeledStatement' || parent.type === 'BreakStatement' || parent.type === 'ContinueStatement') && parentKey === 'label') {
+    return true;
+  }
+  return false;
 }
 
 function inspectRelativeRequireSpec(spec, ctx, violations) {
@@ -472,6 +714,10 @@ function inspectRequireCallNode(node, ctx, violations) {
     if (spec !== 'electron') violations.push(`FORBIDDEN_PRELOAD_REQUIRE:${spec}`);
     return;
   }
+  if (FORBIDDEN_BUILTINS.has(spec)) {
+    violations.push(`FORBIDDEN_BUILTIN_MODULE:${spec}`);
+    return;
+  }
   const isRel = spec.startsWith('./') || spec.startsWith('../');
   if (isRel) {
     inspectRelativeRequireSpec(spec, ctx, violations);
@@ -482,48 +728,93 @@ function inspectRequireCallNode(node, ctx, violations) {
   }
 }
 
-function inspectZeroDepAstNode(node, ctx, violations) {
+function inspectZeroDepMemberExpr(node, ctx, violations) {
+  const propNames = extractMemberPropertyNames(node, ctx.bindings.stringValues);
+  for (const propName of propNames) {
+    if (propName === 'createRequire') {
+      // Permit createRequire strictly as a static property access in the main-process trust verifier
+      // to load SHA-256-verified hook modules from an isolated temp dir without dynamic evaluation.
+      const isStaticAccess = !node.computed && node.property?.type === 'Identifier';
+      if (!(isTrustVerifierFile(ctx) && isStaticAccess)) {
+        violations.push(`FORBIDDEN_MEMBER:${propName}`);
+      }
+    } else if (BANNED_PROP_ACCESS_NAMES.has(propName)) {
+      violations.push(`FORBIDDEN_MEMBER:${propName}`);
+    }
+  }
+}
+
+function inspectZeroDepAstNode(node, parent, parentKey, ctx, violations) {
   if (node.type === 'ImportExpression') {
     violations.push('FORBIDDEN_DYNAMIC_IMPORT');
     return;
   }
   if (node.type === 'MemberExpression') {
-    const propName = extractStaticMemberPropertyName(node);
-    if (propName === 'dlopen') {
-      violations.push(`FORBIDDEN_MEMBER:${propName}`);
-    } else if (propName === 'createRequire') {
-      // Permit createRequire strictly in the main-process trust verifier to load
-      // SHA-256-verified hook modules from an isolated temp dir without dynamic evaluation.
-      const relPosix = ctx.rootDir
-        ? path.relative(path.resolve(ctx.rootDir), path.resolve(ctx.filePath)).replace(/\\/g, '/')
-        : '';
-      if (relPosix !== 'src/runtime/main/trust-verifier.js') {
-        violations.push(`FORBIDDEN_MEMBER:${propName}`);
+    inspectZeroDepMemberExpr(node, ctx, violations);
+    return;
+  }
+  if (node.type === 'ObjectPattern') {
+    for (const prop of node.properties) {
+      const keys = extractObjectPatternKeyNames(prop, ctx.bindings.stringValues);
+      for (const k of keys) {
+        if (BANNED_PROP_ACCESS_NAMES.has(k)) {
+          violations.push(`FORBIDDEN_DESTRUCTURE:${k}`);
+        }
       }
     }
     return;
   }
-  if (node.type === 'CallExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'require') {
-    inspectRequireCallNode(node, ctx, violations);
+  if (node.type === 'Identifier') {
+    if (isNonReferenceIdentifier(parent, parentKey)) return;
+    if (node.name === 'eval') {
+      violations.push('FORBIDDEN_DYNAMIC_EVAL:eval');
+    } else if (node.name === 'Function') {
+      const isPrototypeRef =
+        parent?.type === 'MemberExpression' &&
+        parentKey === 'object' &&
+        extractStaticMemberPropertyName(parent, ctx.bindings.stringValues) === 'prototype';
+      if (!isPrototypeRef) {
+        violations.push('FORBIDDEN_DYNAMIC_EVAL:Function');
+      }
+    }
+    return;
+  }
+  if (node.type === 'CallExpression') {
+    if (node.callee?.type === 'Identifier' && node.callee.name === 'require') {
+      inspectRequireCallNode(node, ctx, violations);
+      return;
+    }
+    if (node.callee?.type === 'Identifier' && node.callee.name === 'getBuiltinModule') {
+      violations.push('FORBIDDEN_CALL:getBuiltinModule');
+      return;
+    }
+    if (isCapabilityExtractorExpr(node.callee, ctx.bindings) && node.arguments.length >= 2) {
+      const keyNames = foldStaticStrings(node.arguments[1], ctx.bindings.stringValues);
+      for (const k of keyNames) {
+        if (BANNED_PROP_ACCESS_NAMES.has(k)) {
+          violations.push(`FORBIDDEN_REFLECTIVE_ACCESS:${k}`);
+        }
+      }
+    }
   }
 }
 
-function walkZeroDepAst(node, ctx, violations) {
+function walkZeroDepAst(node, parent, parentKey, ctx, violations) {
   if (!node || typeof node !== 'object') return;
-  inspectZeroDepAstNode(node, ctx, violations);
+  inspectZeroDepAstNode(node, parent, parentKey, ctx, violations);
   for (const key of Object.keys(node)) {
     const val = node[key];
     if (Array.isArray(val)) {
-      for (let i = 0; i < val.length; i += 1) walkZeroDepAst(val[i], ctx, violations);
+      for (let i = 0; i < val.length; i += 1) walkZeroDepAst(val[i], node, key, ctx, violations);
     } else if (val && typeof val.type === 'string') {
-      walkZeroDepAst(val, ctx, violations);
+      walkZeroDepAst(val, node, key, ctx, violations);
     }
   }
 }
 
 /**
  * Parses a single runtime JS/CJS file with Acorn and reports any disallowed external dependency,
- * dynamic loader usage, or broken relative `require()` target outside/missing from `rootDir`.
+ * dynamic loader/eval usage, or broken relative `require()` target outside/missing from `rootDir`.
  *
  * @param {string} filePath
  * @param {{ preloadStrict?: boolean, rootDir?: string | null, isSelfContainedBundle?: boolean }} [options]
@@ -543,8 +834,9 @@ function scanAstZeroDepFile(filePath, { preloadStrict = false, rootDir = null, i
     rootDir,
     isSelfContainedBundle,
     bundleModuleKeys: isSelfContainedBundle ? collectBundledModuleKeys(ast) : null,
+    bindings: collectZeroDepBindings(ast),
   };
-  walkZeroDepAst(ast, ctx, violations);
+  walkZeroDepAst(ast, null, null, ctx, violations);
   return violations;
 }
 

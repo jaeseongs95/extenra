@@ -118,6 +118,11 @@ function createHostRuntimeController(cfg, deps = {}) {
       cachedKernelSource = readRes.text;
       return cachedKernelSource;
     }
+    recordDiag(
+      DIAGNOSTIC_LOG_LEVELS.WARN,
+      'KERNEL_BUNDLE_READ_ERR',
+      typeof readRes.kind === 'string' && readRes.kind ? readRes.kind : 'ERR_KERNEL_BUNDLE_READ_FAILED'
+    );
     return '';
   }
 
@@ -278,6 +283,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     cfg.pluginStorageDir || (settingsDataDir ? path.join(settingsDataDir, 'plugin-storage') : null);
   const pluginStorageStore = createPluginStorageStore({
     storageDir: pluginStorageDir,
+    recordDiag,
   });
 
   let rendererInjectorRef = null;
@@ -919,6 +925,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       if (!binding) return { ok: false, reason: 'ERR_NET_NOT_DECLARED' };
       const secretsBinding = wcId !== null ? rendererInjector.getTrustedSecretsBinding(wcId, pluginId) : null;
       const rawReqId = typeof payload.requestId === 'string' && payload.requestId ? payload.requestId : null;
+      if (rawReqId && rawReqId.length > 128) return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
       const scopedRequestId = wcId !== null && rawReqId ? `${wcId}:${binding.pluginId}:${rawReqId}` : rawReqId || undefined;
       return netFetchBroker.fetchForPlugin(
         { ...binding, secretsBinding },
@@ -940,7 +947,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
       const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
       const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
-      if (wcId === null || !pluginId || !requestId) {
+      if (wcId === null || !pluginId || !requestId || requestId.length > 128) {
         return { ok: false, aborted: false, reason: 'ERR_INVALID_PAYLOAD' };
       }
       const binding = rendererInjector.getPluginNetBinding(wcId, pluginId);

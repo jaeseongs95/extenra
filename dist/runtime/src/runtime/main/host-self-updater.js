@@ -375,7 +375,12 @@ function verifyDistRuntimeTreeIntegrity(runtimeDir) {
   if (!runtimeDir || typeof runtimeDir !== 'string') {
     return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
   }
-  const dirStat = lstatSafeNoFollow(runtimeDir);
+  let dirStat;
+  try {
+    dirStat = lstatSafeNoFollow(runtimeDir);
+  } catch (err) {
+    return { ok: false, reason: toSafeUpdaterErrCode(err, 'ERR_RUNTIME_DIR_UNSAFE_PATH') };
+  }
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
   }
@@ -432,7 +437,12 @@ async function verifyDistRuntimeTreeIntegrityAsync(runtimeDir, fsPromises = fs.p
   if (!runtimeDir || typeof runtimeDir !== 'string') {
     return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
   }
-  const dirStat = await lstatSafeNoFollowAsync(runtimeDir, fsPromises);
+  let dirStat;
+  try {
+    dirStat = await lstatSafeNoFollowAsync(runtimeDir, fsPromises);
+  } catch (err) {
+    return { ok: false, reason: toSafeUpdaterErrCode(err, 'ERR_RUNTIME_DIR_UNSAFE_PATH') };
+  }
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
   }
@@ -830,7 +840,15 @@ async function downloadHostReleaseArchive(hostSource, sourceEval, relMeta, relea
 }
 
 function checkHostVersionUpgradeAllowed(targetVersion, currentHostVersion, allowDowngrade) {
-  if (allowDowngrade || !currentHostVersion) return null;
+  if (allowDowngrade) return null;
+  if (typeof currentHostVersion !== 'string' || !currentHostVersion.trim() || !parseSemver(currentHostVersion)) {
+    return {
+      ok: false,
+      reason: 'ERR_UPDATE_CURRENT_VERSION_INVALID',
+      currentVersion: currentHostVersion || null,
+      candidateVersion: targetVersion,
+    };
+  }
   const cmp = compareSemver(targetVersion, currentHostVersion);
   if (cmp !== null && cmp > 0) return null;
   return {
@@ -884,12 +902,15 @@ async function extractAndVerifyHostRuntimeAsync(archiveBuffer, extractDir, targe
   if (pkgRead.ok && typeof pkgRead.text === 'string') {
     try {
       const extractedPkg = parseSafeJson(pkgRead.text);
-      if (extractedPkg && typeof extractedPkg.version === 'string' && extractedPkg.version.trim() !== targetVersion) {
+      const foundVersion = extractedPkg && typeof extractedPkg === 'object' && typeof extractedPkg.version === 'string'
+        ? extractedPkg.version.trim()
+        : '';
+      if (!foundVersion || !parseSemver(foundVersion) || foundVersion !== targetVersion) {
         return {
           ok: false,
           reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH',
           expectedVersion: targetVersion,
-          foundVersion: extractedPkg.version,
+          foundVersion: foundVersion || null,
         };
       }
     } catch (_pkgErr) {
@@ -1053,7 +1074,6 @@ async function patchAndSwapLoaderShim(effectiveLoaderPath, targetVersion, buildS
     errCodeSymlink: 'ERR_MANIFEST_NON_REGULAR_OR_SYMLINK',
     throwOnError: true,
   });
-  txState.loaderSwapped = true;
   txState.committed = true;
   if (txState.runtimeBackupDir) {
     try {
@@ -1221,7 +1241,6 @@ async function applyHostUpdate({
     createdNewRuntime: false,
     replacedExistingRuntime: false,
     prevLoaderContent: null,
-    loaderSwapped: false,
     committed: false,
   };
   try {

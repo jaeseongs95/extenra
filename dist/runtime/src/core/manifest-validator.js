@@ -346,6 +346,7 @@ function resolveConfinedScriptPath(
   }
   if (
     hasControlChar(relScript) ||
+    relScript !== relScript.normalize('NFC') ||
     hasTrailingDotOrSpaceSegment(relScript) ||
     hasDisallowedEntrySegmentOrColon(relScript) ||
     relScript.startsWith('/') ||
@@ -354,21 +355,28 @@ function resolveConfinedScriptPath(
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
 
+  const portable = normalizePortableSegments(relScript);
+  if (
+    portable.isAbs ||
+    !portable.normalized ||
+    portable.normalized === '..' ||
+    portable.normalized.startsWith('../') ||
+    portable.normalized.includes('/../')
+  ) {
+    return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
+  }
+
   if (!fsPort) {
     if (checkExists) return { ok: false, reason: 'ERR_FS_PORT_REQUIRED' };
-    const { isAbs, normalized } = normalizePortableSegments(relScript);
-    if (isAbs || !normalized || normalized === '..' || normalized.startsWith('../') || normalized.includes('/../')) {
-      return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
-    }
     const baseClean = stripTrailingPathSeparators(pluginDir);
-    return { ok: true, resolvedPath: baseClean ? `${baseClean}/${normalized}` : normalized };
+    return { ok: true, resolvedPath: baseClean ? `${baseClean}/${portable.normalized}` : portable.normalized };
   }
 
   const io = assertFileSystemPort(fsPort);
   if (io.isAbsolute(relScript)) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
-  const normalized = io.normalize(relScript);
+  const normalized = io.normalize(portable.normalized);
   if (
     isEscapingRelativePath(normalized, io.sep) ||
     normalized.includes(`${io.sep}..${io.sep}`) ||

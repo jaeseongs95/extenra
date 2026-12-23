@@ -176,38 +176,58 @@ function createMainHookRunner({
       disposed: false,
       cleanup: typeof loaded.cleanup === 'function' ? loaded.cleanup : null,
     };
-    const netPerm =
-      addon.manifest &&
-      addon.manifest.permissions &&
-      typeof addon.manifest.permissions === 'object' &&
-      addon.manifest.permissions.net &&
-      typeof addon.manifest.permissions.net === 'object'
-        ? addon.manifest.permissions.net
-        : null;
-    const localLoopback = netPerm && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [];
-    const isTrusted = loaded.effectiveTrustLevel
-      ? loaded.effectiveTrustLevel === TRUST_LEVELS.TRUSTED
-      : Boolean(addon.manifest && addon.manifest.trustLevel === TRUST_LEVELS.TRUSTED);
-    const netBinding = {
-      pluginId,
-      allowLoopback: Boolean(isTrusted && localLoopback.length > 0),
-      localLoopback,
-    };
-    const broker = createLeastPrivilegeBroker(pluginId, record, netBinding);
-    const exp = loaded.exports;
     let hookFn = null;
-    if (typeof exp === 'function') {
-      hookFn = exp;
-    } else if (exp && typeof exp.onMainReady === 'function') {
-      hookFn = exp.onMainReady;
-    } else if (exp && typeof exp.activate === 'function') {
-      hookFn = exp.activate;
+    try {
+      const netPerm =
+        addon.manifest &&
+        addon.manifest.permissions &&
+        typeof addon.manifest.permissions === 'object' &&
+        addon.manifest.permissions.net &&
+        typeof addon.manifest.permissions.net === 'object'
+          ? addon.manifest.permissions.net
+          : null;
+      const localLoopback = netPerm && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [];
+      const isTrusted = loaded.effectiveTrustLevel
+        ? loaded.effectiveTrustLevel === TRUST_LEVELS.TRUSTED
+        : Boolean(addon.manifest && addon.manifest.trustLevel === TRUST_LEVELS.TRUSTED);
+      const netBinding = {
+        pluginId,
+        allowLoopback: Boolean(isTrusted && localLoopback.length > 0),
+        localLoopback,
+      };
+      const broker = createLeastPrivilegeBroker(pluginId, record, netBinding);
+      const exp = loaded.exports;
+      if (typeof exp === 'function') {
+        hookFn = exp;
+      } else if (exp && typeof exp.onMainReady === 'function') {
+        hookFn = exp.onMainReady;
+      } else if (exp && typeof exp.activate === 'function') {
+        hookFn = exp.activate;
+      }
+      if (exp && typeof exp.dispose === 'function') {
+        record.dispose = () => exp.dispose(broker);
+      }
+      activeHooks.set(pluginId, record);
+      record.broker = broker;
+    } catch (initErr) {
+      if (typeof record.cleanup === 'function') {
+        try {
+          record.cleanup();
+        } catch (cleanErr) {
+          recordDiag(
+            DIAGNOSTIC_LOG_LEVELS.WARN,
+            'MAIN_HOOK_CLEANUP_ERR',
+            `${pluginId}: ${cleanErr && cleanErr.code ? cleanErr.code : 'ERR_CLEANUP_FAILED'}`
+          );
+        }
+        record.cleanup = null;
+      }
+      lifecycleStates.set(pluginId, LIFECYCLE_STATES.FAILED);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'MAIN_HOOK_ACTIVATE_FAILED', `${pluginId}: ${initErr && initErr.message ? initErr.message : initErr}`);
+      return { ok: false, reason: 'ERR_MAIN_HOOK_ACTIVATE_FAILED', error: initErr && initErr.message ? initErr.message : String(initErr) };
     }
-    if (exp && typeof exp.dispose === 'function') {
-      record.dispose = () => exp.dispose(broker);
-    }
-
-    activeHooks.set(pluginId, record);
+    const broker = record.broker;
+    delete record.broker;
     if (hookFn) {
       let timedOut = false;
       let rawCallPromise = null;
@@ -226,8 +246,18 @@ function createMainHookRunner({
           rawCallPromise.then(
             (lateRet) => {
               try {
-                if (typeof lateRet === 'function') lateRet();
-                else if (lateRet && typeof lateRet.dispose === 'function') lateRet.dispose();
+                let lateOutcome = null;
+                if (typeof lateRet === 'function') lateOutcome = lateRet();
+                else if (lateRet && typeof lateRet.dispose === 'function') lateOutcome = lateRet.dispose();
+                if (lateOutcome && typeof lateOutcome.then === 'function') {
+                  Promise.resolve(lateOutcome).catch((lateAsyncErr) => {
+                    recordDiag(
+                      DIAGNOSTIC_LOG_LEVELS.WARN,
+                      'MAIN_HOOK_LATE_DISPOSE_ERR',
+                      `${pluginId}: ${lateAsyncErr && lateAsyncErr.code ? lateAsyncErr.code : 'ERR_LATE_DISPOSE'}`
+                    );
+                  });
+                }
               } catch (lateErr) {
                 recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_LATE_DISPOSE_ERR', `${pluginId}: ${lateErr && lateErr.code ? lateErr.code : 'ERR_LATE_DISPOSE'}`);
               }

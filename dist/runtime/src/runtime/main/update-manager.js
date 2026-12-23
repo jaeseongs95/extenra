@@ -159,7 +159,7 @@ async function readRegisteredManifestsFallbackAsync(addonsDir, recordDiag = null
   const out = [];
   for (let i = 0; i < files.length; i += 1) {
     const full = path.join(addonsDir, files[i]);
-    const readRes = await readFileBoundedNoFollowAsync(full, { maxBytes: 512 * 1024, encoding: 'utf8' });
+    const readRes = await readFileBoundedNoFollowAsync(full, { maxBytes: MAX_JSON_STORE_BYTES, encoding: 'utf8' });
     if (!readRes.ok || typeof readRes.text !== 'string') continue;
     try {
       const manifest = parseSafeJson(readRes.text);
@@ -509,8 +509,8 @@ function createUpdateManager({
       }
       changed = true;
     }
-    if (changed && persist) {
-      persistUpdateState();
+    if (changed && persist && !persistUpdateState()) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', 'ERR_UPDATE_STATE_WRITE_FAILED');
     }
     return changed;
   }
@@ -529,8 +529,8 @@ function createUpdateManager({
         changed = true;
       }
     }
-    if (changed && persist) {
-      persistUpdateState();
+    if (changed && persist && !persistUpdateState()) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', 'ERR_UPDATE_STATE_WRITE_FAILED');
     }
     return changed;
   }
@@ -762,7 +762,10 @@ function createUpdateManager({
       { onLockError: mapPluginSourcesLockError }
     );
     if (out && out.ok && syncPluginCacheForVersion(pluginId, out.entry && out.entry.version)) {
-      persistUpdateState();
+      if (!persistUpdateState()) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', `${pluginId}: ERR_UPDATE_STATE_WRITE_FAILED`);
+        return { ...out, statePersisted: false };
+      }
     }
     return out;
   }
@@ -783,7 +786,11 @@ function createUpdateManager({
       { onLockError: mapPluginSourcesLockError }
     );
     if (out && out.ok && syncPluginCacheForVersion(pluginId, out.entry && out.entry.version)) {
-      await persistUpdateStateAsync();
+      const persisted = await persistUpdateStateAsync();
+      if (!persisted) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', `${pluginId}: ERR_UPDATE_STATE_WRITE_FAILED`);
+        return { ...out, statePersisted: false };
+      }
     }
     return out;
   }
@@ -1066,6 +1073,7 @@ function createUpdateManager({
   }
 
   async function checkHostUpdateTarget(policy, prevHostAvail) {
+    hostStateEpoch += 1;
     const startEpoch = hostStateEpoch;
     const hostRes = await checkHostUpdate({
       currentHostVersion: hostVersion,
@@ -1107,7 +1115,8 @@ function createUpdateManager({
       const id = targetIds[i];
       const prevPlugin = getOwnPlainRecord(stateCache.plugins, id);
       const prevPluginAvail = Boolean(prevPlugin && prevPlugin.updateAvailable);
-      const startEpoch = pluginStateEpochById.get(id) || 0;
+      const startEpoch = (pluginStateEpochById.get(id) || 0) + 1;
+      pluginStateEpochById.set(id, startEpoch);
       const pRes = await checkSinglePluginUpdate(id, {
         manifest: manifestsById.get(id),
         policy,
@@ -1152,8 +1161,11 @@ function createUpdateManager({
     if (step.disposed || disposed) return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', state: await getCachedStateAsync() };
     stateCache.lastCheckedAt = nowIso;
     if (target === UPDATE_TARGETS.ALL || target === UPDATE_TARGETS.HOST) reconcileStaleHostState({ persist: false });
-    await persistUpdateStateAsync();
+    const persisted = await persistUpdateStateAsync();
     const snapshot = await getCachedStateAsync();
+    if (!persisted) {
+      return makeUpdateFailure({ ok: false, reason: 'ERR_UPDATE_STATE_WRITE_FAILED', state: snapshot });
+    }
     if (step.newlyAvailable && !disposed) emitUpdateNotification({ kind: 'updates-checked', state: snapshot });
     return { ok: true, reason: null, ...snapshot };
   }
@@ -1237,8 +1249,11 @@ function createUpdateManager({
             stagedVersion: res.version,
             stagedBuildSha8: res.buildSha8,
           };
-          await persistUpdateStateAsync();
+          const persisted = await persistUpdateStateAsync();
           const latestState = await getCachedStateAsync();
+          if (!persisted) {
+            return { ...res, ok: false, reason: 'ERR_UPDATE_STATE_WRITE_FAILED', state: latestState };
+          }
           emitUpdateNotification({ kind: 'host-update-staged', result: res, state: latestState });
           return { ...res, state: latestState };
         }

@@ -267,6 +267,9 @@ function syncRemoteDistInPlace(targetDir, fileMap) {
     for (const ent of entries) {
       const full = path.join(dir, ent.name);
       const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+      if (ent.isSymbolicLink()) {
+        throw new Error('ERR_UNSAFE_OUTPUT_PATH:SYMLINK_OR_HARDLINK');
+      }
       if (ent.isDirectory()) {
         pruneStale(full, rel);
         if (!neededDirs.has(rel)) {
@@ -279,6 +282,11 @@ function syncRemoteDistInPlace(targetDir, fileMap) {
           }
         }
       } else if (!desiredRelPaths.has(rel) && rel !== 'build-manifest.json') {
+        const st = lstatSafeNoFollow(full, fs, { bigint: true });
+        if (!st) continue;
+        if (st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
+          throw new Error('ERR_UNSAFE_OUTPUT_PATH:SYMLINK_OR_HARDLINK');
+        }
         try {
           fs.unlinkSync(full);
         } catch (unlinkErr) {
@@ -2200,7 +2208,9 @@ function inspectRemoteMemberExpr(node, ctx) {
     ctx.sawAddonHostRuntimeRef = true;
   }
   if (FORBIDDEN_HTML_SINK_PROPERTIES.has(prop)) ctx.violations.push(`FORBIDDEN_HTML_SINK:${prop}`);
-  if (prop === 'createRequire' || prop === 'dlopen') ctx.violations.push(`FORBIDDEN_NODE_CAPABILITY:${prop}`);
+  if (prop === 'createRequire' || prop === 'dlopen' || prop === 'getBuiltinModule') {
+    ctx.violations.push(`FORBIDDEN_NODE_CAPABILITY:${prop}`);
+  }
 }
 
 function inspectRemoteIdentCall(node, ctx) {
@@ -2306,12 +2316,20 @@ function checkRemoteReflectCall(methodName, args, ctx) {
   if (methodName === 'set' || methodName === 'defineProperty') {
     inspectPropertySinkCall(args[0], args[1], methodName === 'set' ? 'FORBIDDEN_REFLECT_SET_SINK' : 'FORBIDDEN_DEFINE_PROPERTY_SINK', ctx);
   }
+  if (methodName === 'get') {
+    const prop = evalStaticString(args[1], ctx);
+    if (prop === 'createRequire' || prop === 'dlopen' || prop === 'getBuiltinModule') {
+      ctx.violations.push(`FORBIDDEN_NODE_CAPABILITY:${prop}`);
+    }
+  }
   if (methodName === 'getOwnPropertyDescriptor') {
     const prop = evalStaticString(args[1], ctx);
     if (prop && FORBIDDEN_HTML_SINK_PROPERTIES.has(prop)) {
       ctx.violations.push(`FORBIDDEN_HTML_SINK_DESCRIPTOR:${prop}`);
     } else if (prop === 'domain') {
       ctx.violations.push('FORBIDDEN_DOCUMENT_DOMAIN_DESCRIPTOR');
+    } else if (prop === 'createRequire' || prop === 'dlopen' || prop === 'getBuiltinModule') {
+      ctx.violations.push(`FORBIDDEN_NODE_CAPABILITY:${prop}`);
     }
   }
 }
@@ -2331,6 +2349,8 @@ function checkRemoteObjectCall(methodName, args, ctx) {
       ctx.violations.push(`FORBIDDEN_HTML_SINK_DESCRIPTOR:${prop}`);
     } else if (prop === 'domain') {
       ctx.violations.push('FORBIDDEN_DOCUMENT_DOMAIN_DESCRIPTOR');
+    } else if (prop === 'createRequire' || prop === 'dlopen' || prop === 'getBuiltinModule') {
+      ctx.violations.push(`FORBIDDEN_NODE_CAPABILITY:${prop}`);
     }
   }
 }
@@ -2377,6 +2397,8 @@ function inspectRemoteCalleeTagCall(calleeTags, args, ctx) {
       ctx.violations.push(`FORBIDDEN_HTML_SINK_DESCRIPTOR:${prop}`);
     } else if (prop === 'domain') {
       ctx.violations.push('FORBIDDEN_DOCUMENT_DOMAIN_DESCRIPTOR');
+    } else if (prop === 'createRequire' || prop === 'dlopen' || prop === 'getBuiltinModule') {
+      ctx.violations.push(`FORBIDDEN_NODE_CAPABILITY:${prop}`);
     }
   }
 }

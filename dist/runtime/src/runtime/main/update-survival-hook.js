@@ -402,18 +402,32 @@ function createUpdateSurvivalHook({
       if (!acked) {
         // Explicit cancel handshake before fail-open so a slow helper NEVER races NSIS or double-relaunches.
         writeCancelFileSafe(cancelFilePath);
+        if (child && typeof child.once === 'function') {
+          child.once('exit', () => {
+            unlinkRegularFileSafe(cancelFilePath, recordDiag);
+          });
+        }
+        let childExitedImmediately = false;
         try {
           if (child && typeof child.kill === 'function') {
             child.kill();
+            if (child.exitCode !== null && child.exitCode !== undefined) {
+              childExitedImmediately = true;
+            }
           }
         } catch (killErr) {
-          if (!killErr || killErr.code !== 'ESRCH') {
+          if (killErr && killErr.code === 'ESRCH') {
+            childExitedImmediately = true;
+          } else {
             recordDiag(
               DIAGNOSTIC_LOG_LEVELS.WARN,
               'UPDATE_SURVIVAL_KILL_ERR',
               killErr && killErr.code ? String(killErr.code) : 'ERR_KILL_FAILED'
             );
           }
+        }
+        if (childExitedImmediately || (child && (child.killed || (child.exitCode !== null && child.exitCode !== undefined)))) {
+          unlinkRegularFileSafe(cancelFilePath, recordDiag);
         }
         unlinkRegularFileSafe(ackFilePath, recordDiag);
         lastHandoff = { ok: false, failOpen: true, reason: 'ERR_RECONCILE_ACK_TIMEOUT' };

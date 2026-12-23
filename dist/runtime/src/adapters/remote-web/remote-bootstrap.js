@@ -361,7 +361,10 @@ function sanitizeExternalAddonDescriptor(descriptor) {
   const nextMeta = { ...meta, trustLevel: TRUST_LEVELS.RESTRICTED };
   delete nextMeta.configBridge;
   delete nextMeta.settingsBridge;
+  delete nextMeta.hasConfigBridge;
+  delete nextMeta.hasSettingsBridge;
   delete nextMeta.secrets;
+  nextMeta.configScopes = [];
   const ownUiSlots = _ObjectHasOwn(nextMeta, 'uiSlots') ? nextMeta.uiSlots : null;
   if (_ArrayIsArray(ownUiSlots)) {
     const filteredSlots = [];
@@ -1090,6 +1093,7 @@ function applyFallbackDockMode(dockEl, mode, rawOptions = null) {
 const DRAWER_CSS = `
 :host {
   all: initial;
+  color-scheme: dark;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   color: #e6edf3;
   font-size: 13px;
@@ -1418,7 +1422,11 @@ summary:focus-visible {
 }
 .rah-action-btn {
   flex: 1 1 auto;
-  min-width: 110px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .rah-net-box {
   margin-top: 6px;
@@ -1432,6 +1440,12 @@ summary:focus-visible {
   font-size: 11px;
   font-weight: 600;
   color: #9fb3c8;
+}
+summary.rah-net-title {
+  display: list-item;
+  min-height: 24px;
+  line-height: 24px;
+  cursor: pointer;
 }
 .rah-net-chips {
   display: flex;
@@ -1483,7 +1497,7 @@ summary:focus-visible {
   height: 30px;
   padding: 4px 8px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid #64748b;
   background: rgba(13, 17, 23, 0.8);
   color: #e6edf3;
   font-size: 11.5px;
@@ -1989,7 +2003,7 @@ function createAddonNetConsentBoxController(doc, pluginId, netConsent, onAfterAc
   const chipsSlot = createElementSafe(doc, 'div', { 'data-rah-net-chips-slot': '1' });
   const ephemeralEl = createElementSafe(doc, 'div', { class: 'rah-meta', 'data-rah-net-ephemeral': '1', hidden: 'true' }, '');
 
-  const formRow = createElementSafe(doc, 'form', { class: 'rah-net-form' });
+  const formRow = createElementSafe(doc, 'form', { class: 'rah-net-form', novalidate: '' });
   const hostInput = createElementSafe(doc, 'input', {
     type: 'url',
     class: 'rah-net-input',
@@ -2331,7 +2345,7 @@ function createHostBridgePaneController(doc, container, shadowRoot, controls, on
     pairLabelEl = createElementSafe(doc, 'div', { class: 'rah-net-title' }, '');
     card.appendChild(pairLabelEl);
 
-    const pairRow = createElementSafe(doc, 'form', { class: 'rah-net-form' });
+    const pairRow = createElementSafe(doc, 'form', { class: 'rah-net-form', novalidate: '' });
     pairInput = createElementSafe(doc, 'input', {
       type: 'password',
       class: 'rah-net-input',
@@ -2376,7 +2390,7 @@ function createHostBridgePaneController(doc, container, shadowRoot, controls, on
     manualSummaryEl = createElementSafe(doc, 'summary', { class: 'rah-net-title' }, '');
     manualBox.appendChild(manualSummaryEl);
 
-    const manualForm = createElementSafe(doc, 'form', { class: 'rah-manual-form' });
+    const manualForm = createElementSafe(doc, 'form', { class: 'rah-manual-form', novalidate: '' });
     urlInput = createElementSafe(doc, 'input', {
       type: 'url',
       class: 'rah-net-input',
@@ -3387,18 +3401,29 @@ function createHostDrawerUi(rawOptions = null) {
   const DRAWER_FOCUSABLE_SELECTOR =
     'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), summary, a[href], [tabindex]:not([tabindex="-1"])';
 
-  function isDrawerFocusableVisible(el, boundary) {
-    if (!el || el.disabled === true) return false;
-    if (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled')) return false;
-    if (typeof el.getAttribute === 'function' && el.getAttribute('tabindex') === '-1') return false;
-    if (typeof el.closest === 'function') {
+  function matchesFocusableCandidate(el) {
+    if (!el || el.nodeType !== undefined && el.nodeType !== 1) return false;
+    if (typeof el.matches === 'function') {
       try {
-        if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
-      } catch (closestErr) {
-        recordUiDiag('focus_closest', closestErr);
+        return _Boolean(el.matches(DRAWER_FOCUSABLE_SELECTOR));
+      } catch (matchErr) {
+        recordUiDiag('focus_matches', matchErr);
       }
     }
-    let cur = el;
+    const tag = el.tagName ? _StringToUpperCase(_String(el.tagName)) : '';
+    const hasDisabled = el.disabled === true || (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled'));
+    const hasHidden = el.hidden === true || (typeof el.hasAttribute === 'function' && el.hasAttribute('hidden'));
+    if (tag === 'BUTTON' || tag === 'INPUT') return !hasDisabled && !hasHidden;
+    if (tag === 'SUMMARY') return true;
+    if (tag === 'A' && typeof el.hasAttribute === 'function' && el.hasAttribute('href')) return true;
+    if (typeof el.hasAttribute === 'function' && el.hasAttribute('tabindex')) {
+      return el.getAttribute('tabindex') !== '-1';
+    }
+    return false;
+  }
+
+  function isSubtreeVisibleToBoundary(node, boundary) {
+    let cur = node;
     let prev = null;
     let hops = 0;
     while (cur && cur !== boundary && hops < 64) {
@@ -3416,6 +3441,21 @@ function createHostDrawerUi(rawOptions = null) {
       cur = cur.parentElement || cur.parentNode;
       hops += 1;
     }
+    return true;
+  }
+
+  function isDrawerFocusableVisible(el, boundary) {
+    if (!el || el.disabled === true) return false;
+    if (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled')) return false;
+    if (typeof el.getAttribute === 'function' && el.getAttribute('tabindex') === '-1') return false;
+    if (typeof el.closest === 'function') {
+      try {
+        if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+      } catch (closestErr) {
+        recordUiDiag('focus_closest', closestErr);
+      }
+    }
+    if (!isSubtreeVisibleToBoundary(el, boundary)) return false;
     if (win && typeof win.getComputedStyle === 'function') {
       try {
         const cs = win.getComputedStyle(el);
@@ -3435,6 +3475,59 @@ function createHostDrawerUi(rawOptions = null) {
     return true;
   }
 
+  function getSlottedDockElements(slotEl) {
+    if (typeof slotEl.assignedElements === 'function') {
+      try {
+        const assigned = slotEl.assignedElements({ flatten: true });
+        if (assigned && assigned.length > 0) return snapshotArrayLike(assigned);
+      } catch (slotErr) {
+        recordUiDiag('slot_assigned_elements', slotErr);
+      }
+    }
+    const slotName = typeof slotEl.getAttribute === 'function' ? slotEl.getAttribute('name') : null;
+    if (
+      slotName === 'rah-slot-dock' &&
+      dockMode === REMOTE_DOCK_MODES.DRAWER &&
+      fallbackDockEl &&
+      fallbackDockEl.parentNode === hostEl &&
+      (typeof fallbackDockEl.getAttribute !== 'function' || fallbackDockEl.getAttribute('slot') === 'rah-slot-dock')
+    ) {
+      return [fallbackDockEl];
+    }
+    return [];
+  }
+
+  function collectDrawerFocusablesInOrder(container, boundary, out, seen, allowSlots, depth = 0) {
+    if (!container || depth > 32) return;
+    const kids = container.children ? snapshotArrayLike(container.children) : [];
+    for (let i = 0; i < kids.length; i += 1) {
+      const child = kids[i];
+      if (!child) continue;
+      const tag = child.tagName ? _StringToUpperCase(_String(child.tagName)) : '';
+      if (allowSlots && tag === 'SLOT') {
+        if (!isSubtreeVisibleToBoundary(child, boundary)) continue;
+        const assigned = getSlottedDockElements(child);
+        for (let s = 0; s < assigned.length; s += 1) {
+          const slottedRoot = assigned[s];
+          if (!slottedRoot) continue;
+          if (!_SetHas(seen, slottedRoot) && matchesFocusableCandidate(slottedRoot) && isDrawerFocusableVisible(slottedRoot, slottedRoot)) {
+            _SetAdd(seen, slottedRoot);
+            pushOwnSafe(out, slottedRoot);
+          }
+          if (isSubtreeVisibleToBoundary(slottedRoot, slottedRoot)) {
+            collectDrawerFocusablesInOrder(slottedRoot, slottedRoot, out, seen, false, depth + 1);
+          }
+        }
+        continue;
+      }
+      if (!_SetHas(seen, child) && matchesFocusableCandidate(child) && isDrawerFocusableVisible(child, boundary)) {
+        _SetAdd(seen, child);
+        pushOwnSafe(out, child);
+      }
+      collectDrawerFocusablesInOrder(child, boundary, out, seen, allowSlots, depth + 1);
+    }
+  }
+
   const onKeyDown = (ev) => {
     if (drawerDisposed || !isOpen || !ev || ev.isTrusted === false) return;
     if (ev.key === 'Escape' && !isImeComposingKeyEvent(ev)) {
@@ -3443,9 +3536,21 @@ function createHostDrawerUi(rawOptions = null) {
       restoreCloseFocus();
       return;
     }
-    if (ev.key === 'Tab' && typeof drawer.querySelectorAll === 'function') {
-      const rawFocusables = snapshotArrayLike(drawer.querySelectorAll(DRAWER_FOCUSABLE_SELECTOR));
-      const focusables = _ArrayFilter(rawFocusables, (el) => isDrawerFocusableVisible(el, drawer));
+    if (ev.key === 'Tab') {
+      const focusables = [];
+      const seenFocusables = new _Set();
+      if (drawer.children) {
+        collectDrawerFocusablesInOrder(drawer, drawer, focusables, seenFocusables, true, 0);
+      } else if (typeof drawer.querySelectorAll === 'function') {
+        const rawFocusables = snapshotArrayLike(drawer.querySelectorAll(DRAWER_FOCUSABLE_SELECTOR));
+        for (let i = 0; i < rawFocusables.length; i += 1) {
+          const el = rawFocusables[i];
+          if (el && !_SetHas(seenFocusables, el) && isDrawerFocusableVisible(el, drawer)) {
+            _SetAdd(seenFocusables, el);
+            pushOwnSafe(focusables, el);
+          }
+        }
+      }
       if (focusables.length === 0) return;
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
@@ -3836,6 +3941,7 @@ function attachPeerDrawerContributor(rawOptions = null) {
   const getState = readOwnOpt(rawOptions, 'getState', null);
   const onSelectSettingsTab = readOwnOpt(rawOptions, 'onSelectSettingsTab', null);
   const onInvokeHostAction = readOwnOpt(rawOptions, 'onInvokeHostAction', null);
+  const getHostLocale = readOwnOpt(rawOptions, 'getHostLocale', null);
   const netConsent = readOwnOpt(rawOptions, 'netConsent', null);
 
   const effectiveHost = hostEl || (shadowRoot && shadowRoot.host) || null;
@@ -3907,14 +4013,18 @@ function attachPeerDrawerContributor(rawOptions = null) {
     addonsGroup.setAttribute('data-rah-total', _String(state.addons.length));
     addonsGroup.setAttribute('data-rah-errors', _String(errorCount));
 
-    peerAddonsCtrl.render(state.addons, _ArrayIsArray(state.hostActions) ? state.hostActions : [], null);
+    const activeLoc = normalizeHostLocale(typeof getHostLocale === 'function' ? getHostLocale() : HOST_LOCALES.EN);
+    const copy = DRAWER_COPY[activeLoc] || DRAWER_COPY.en;
+
+    peerAddonsCtrl.render(state.addons, _ArrayIsArray(state.hostActions) ? state.hostActions : [], { copy });
     renderSettingsTabCardList(
       doc,
       settingsGroup,
       _ArrayIsArray(state.settingsTabs) ? state.settingsTabs : [],
       onSelectSettingsTab,
       closeSharedDrawer,
-      render
+      render,
+      copy
     );
     renderErrorCardList(doc, errorsGroup, _ArrayIsArray(state.errors) ? state.errors : []);
     syncDrawerShellSummary(shadowRoot);

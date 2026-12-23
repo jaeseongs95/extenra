@@ -15,12 +15,15 @@ const _uncurry = (fn) => _FunctionCall.bind(fn);
 const _ObjectCreate = Object.create;
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
+const _ObjectEntries = Object.entries;
+const _ObjectPrototype = Object.prototype;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const _ObjectGetOwnPropertyNames = Object.getOwnPropertyNames;
 const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ObjectIsExtensible = Object.isExtensible;
 const _ObjectHasOwn = Object.hasOwn;
+const _ObjectIsPrototypeOf = _uncurry(Object.prototype.isPrototypeOf);
 const _ReflectGet = Reflect.get;
 const _ReflectApply = Reflect.apply;
 const _ReflectConstruct = Reflect.construct;
@@ -38,6 +41,8 @@ const _ArraySort = _uncurry(Array.prototype.sort);
 const _ArraySome = _uncurry(Array.prototype.some);
 
 const _String = String;
+const _StringFromCodePoint = String.fromCodePoint;
+const _StringCharCodeAt = _uncurry(String.prototype.charCodeAt);
 const _StringTrim = _uncurry(String.prototype.trim);
 const _StringToLowerCase = _uncurry(String.prototype.toLowerCase);
 const _StringToUpperCase = _uncurry(String.prototype.toUpperCase);
@@ -46,10 +51,12 @@ const _StringStartsWith = _uncurry(String.prototype.startsWith);
 const _StringEndsWith = _uncurry(String.prototype.endsWith);
 const _StringIncludes = _uncurry(String.prototype.includes);
 const _StringIndexOf = _uncurry(String.prototype.indexOf);
+const _StringLastIndexOf = _uncurry(String.prototype.lastIndexOf);
 const _StringPadStart = _uncurry(String.prototype.padStart);
 
 const _Number = Number;
 const _NumberNaN = Number.NaN;
+const _NumberParseInt = Number.parseInt;
 const _NumberToString = _uncurry(Number.prototype.toString);
 const _Boolean = Boolean;
 
@@ -527,6 +534,190 @@ function createSafeAbortController() {
 }
 
 /**
+ * Formats an unknown error value into a safe string without trusting tampered prototypes or throwing getters.
+ *
+ * @param {unknown} err
+ * @returns {string}
+ */
+function safeFormatErrorMessage(err) {
+  if (err === null || err === undefined) return _String(err);
+  if (typeof err === 'object') {
+    if ((_ErrorIsError && _ErrorIsError(err)) || _ObjectHasOwn(err, 'message')) {
+      try {
+        const msg = err.message;
+        if (typeof msg === 'string' && msg) return msg;
+      } catch (_fmtErr) {
+        return 'ERR_UNSERIALIZABLE_ERROR';
+      }
+    }
+  }
+  try {
+    return _String(err);
+  } catch (_strErr) {
+    return 'ERR_UNSERIALIZABLE_ERROR';
+  }
+}
+
+function uncurryProtoMethod(proto, prop) {
+  if (!proto) return null;
+  const fn = proto[prop];
+  return typeof fn === 'function' ? _uncurry(fn) : null;
+}
+
+function uncurryProtoGetterSafe(proto, prop) {
+  if (!proto) return null;
+  const desc = _ObjectGetOwnPropertyDescriptor(proto, prop);
+  return desc && typeof desc.get === 'function' ? _uncurry(desc.get) : null;
+}
+
+function uncurryProtoSetterSafe(proto, prop) {
+  if (!proto) return null;
+  const desc = _ObjectGetOwnPropertyDescriptor(proto, prop);
+  return desc && typeof desc.set === 'function' ? _uncurry(desc.set) : null;
+}
+
+function captureDomPrimordials(scope) {
+  const g = scope && typeof scope === 'object' ? scope : null;
+  const EventCtor = g && typeof g.Event === 'function' ? g.Event : null;
+  const EventTargetCtor = g && typeof g.EventTarget === 'function' ? g.EventTarget : null;
+  const ElementCtor = g && typeof g.Element === 'function' ? g.Element : null;
+  const NodeCtor = g && typeof g.Node === 'function' ? g.Node : null;
+  const DocumentCtor = g && typeof g.Document === 'function' ? g.Document : null;
+  const MutationObserverCtor = g && typeof g.MutationObserver === 'function' ? g.MutationObserver : null;
+
+  const eventProto = EventCtor ? EventCtor.prototype : null;
+  const eventTargetProto = EventTargetCtor ? EventTargetCtor.prototype : null;
+  const elementProto = ElementCtor ? ElementCtor.prototype : null;
+  const nodeProto = NodeCtor ? NodeCtor.prototype : null;
+  const documentProto = DocumentCtor ? DocumentCtor.prototype : null;
+
+  return _ObjectFreeze({
+    hasNativeDom: _Boolean(ElementCtor && EventTargetCtor && EventCtor),
+    MutationObserverCtor,
+    addEventListener: uncurryProtoMethod(eventTargetProto, 'addEventListener'),
+    removeEventListener: uncurryProtoMethod(eventTargetProto, 'removeEventListener'),
+    attachShadow: uncurryProtoMethod(elementProto, 'attachShadow'),
+    createElement: uncurryProtoMethod(documentProto, 'createElement'),
+    createTextNode: uncurryProtoMethod(documentProto, 'createTextNode'),
+    appendChild: uncurryProtoMethod(nodeProto, 'appendChild'),
+    removeChild: uncurryProtoMethod(nodeProto, 'removeChild'),
+    insertBefore: uncurryProtoMethod(nodeProto, 'insertBefore'),
+    setAttribute: uncurryProtoMethod(elementProto, 'setAttribute'),
+    getAttribute: uncurryProtoMethod(elementProto, 'getAttribute'),
+    removeAttribute: uncurryProtoMethod(elementProto, 'removeAttribute'),
+    getBoundingClientRect: uncurryProtoMethod(elementProto, 'getBoundingClientRect'),
+    scrollTopGet: uncurryProtoGetterSafe(elementProto, 'scrollTop'),
+    scrollTopSet: uncurryProtoSetterSafe(elementProto, 'scrollTop'),
+    scrollLeftGet: uncurryProtoGetterSafe(elementProto, 'scrollLeft'),
+    scrollLeftSet: uncurryProtoSetterSafe(elementProto, 'scrollLeft'),
+    eventTypeGet: uncurryProtoGetterSafe(eventProto, 'type'),
+    eventIsTrustedGet: uncurryProtoGetterSafe(eventProto, 'isTrusted'),
+    eventCurrentTargetGet: uncurryProtoGetterSafe(eventProto, 'currentTarget'),
+  });
+}
+
+const MODULE_DOM_PRIMORDIALS = captureDomPrimordials(_rootGlobal);
+
+function isNativeTrustedEvent(ev, expectedTarget, domPrims) {
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  if (!ev || typeof ev !== 'object' || !prims.eventTypeGet) {
+    return false;
+  }
+  try {
+    prims.eventTypeGet(ev);
+  } catch (_err) {
+    return false;
+  }
+  let trusted = false;
+  if (prims.eventIsTrustedGet) {
+    try {
+      trusted = prims.eventIsTrustedGet(ev) === true;
+    } catch (_err) {
+      return false;
+    }
+  } else {
+    const ownDesc = _ObjectGetOwnPropertyDescriptor(ev, 'isTrusted');
+    if (!ownDesc || ownDesc.configurable !== false) {
+      return false;
+    }
+    if (typeof ownDesc.get === 'function') {
+      try {
+        trusted = _ReflectApply(ownDesc.get, ev, []) === true;
+      } catch (_err) {
+        return false;
+      }
+    } else if (ownDesc.writable === false && _ObjectHasOwn(ownDesc, 'value')) {
+      trusted = ownDesc.value === true;
+    } else {
+      return false;
+    }
+  }
+  if (!trusted) return false;
+  if (expectedTarget && prims.eventCurrentTargetGet) {
+    try {
+      return prims.eventCurrentTargetGet(ev) === expectedTarget;
+    } catch (_err) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isTrustedUiEvent(ev, expectedTarget, domPrims) {
+  if (!ev || typeof ev !== 'object') return false;
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  if (prims.hasNativeDom) {
+    return isNativeTrustedEvent(ev, expectedTarget, prims);
+  }
+  if (prims.eventTypeGet && prims.eventIsTrustedGet) {
+    let isNativeEv = false;
+    try {
+      prims.eventTypeGet(ev);
+      isNativeEv = true;
+    } catch (_err) {
+      isNativeEv = false;
+    }
+    if (isNativeEv) {
+      try {
+        return prims.eventIsTrustedGet(ev) === true;
+      } catch (_err) {
+        return false;
+      }
+    }
+  }
+  return _ObjectHasOwn(ev, 'isTrusted') && ev.isTrusted === true;
+}
+
+function getNestedMap(outerMap, keyA, keyB) {
+  const inner = _MapGet(outerMap, keyA);
+  return inner ? _MapGet(inner, keyB) : undefined;
+}
+
+function hasNestedMap(outerMap, keyA, keyB) {
+  const inner = _MapGet(outerMap, keyA);
+  return inner ? _MapHas(inner, keyB) : false;
+}
+
+function setNestedMap(outerMap, keyA, keyB, value) {
+  let inner = _MapGet(outerMap, keyA);
+  if (!inner) {
+    inner = new _Map();
+    _MapSet(outerMap, keyA, inner);
+  }
+  _MapSet(inner, keyB, value);
+}
+
+function deleteNestedMap(outerMap, keyA, keyB) {
+  const inner = _MapGet(outerMap, keyA);
+  if (!inner) return false;
+  const deleted = _MapDelete(inner, keyB);
+  if (_MapSize(inner) === 0) {
+    _MapDelete(outerMap, keyA);
+  }
+  return deleted;
+}
+
+/**
  * Reports an operational warning using boot-captured console.warn without trusting
  * tampered globals or throwing back into caller control flow.
  *
@@ -535,43 +726,32 @@ function createSafeAbortController() {
  * @returns {boolean}
  */
 function reportSafeWarn(tag, err) {
-  let detail;
-  try {
-    detail = err && typeof err.message === 'string' ? err.message : _String(err);
-  } catch (_fmtErr) {
-    detail = 'ERR_UNSERIALIZABLE_ERROR';
-  }
+  const detail = safeFormatErrorMessage(err);
   const msg = `[addon-host] ${tag}: ${detail}`;
-  if (_bootConsoleWarn) {
-    try {
-      _ReflectApply(_bootConsoleWarn, _bootConsole, [msg]);
-      return true;
-    } catch (_warnErr) {
-      return false;
-    }
-  }
-  try {
-    const liveConsole = typeof console === 'object' && console ? console : null;
-    if (liveConsole && typeof liveConsole.warn === 'function') {
-      _ReflectApply(liveConsole.warn, liveConsole, [msg]);
-      return true;
-    }
-  } catch (_liveErr) {
+  if (!_bootConsoleWarn) {
     return false;
   }
-  return false;
+  try {
+    _ReflectApply(_bootConsoleWarn, _bootConsole, [msg]);
+    return true;
+  } catch (_warnErr) {
+    return false;
+  }
 }
 
 const out = _ObjectCreate(null);
 out._ObjectCreate = _ObjectCreate;
 out._ObjectFreeze = _ObjectFreeze;
 out._ObjectKeys = _ObjectKeys;
+out._ObjectEntries = _ObjectEntries;
+out._ObjectPrototype = _ObjectPrototype;
 out._ObjectDefineProperty = _ObjectDefineProperty;
 out._ObjectGetOwnPropertyDescriptor = _ObjectGetOwnPropertyDescriptor;
 out._ObjectGetOwnPropertyNames = _ObjectGetOwnPropertyNames;
 out._ObjectGetPrototypeOf = _ObjectGetPrototypeOf;
 out._ObjectIsExtensible = _ObjectIsExtensible;
 out._ObjectHasOwn = _ObjectHasOwn;
+out._ObjectIsPrototypeOf = _ObjectIsPrototypeOf;
 out._ReflectGet = _ReflectGet;
 out._ReflectApply = _ReflectApply;
 out._Error = _Error;
@@ -586,6 +766,8 @@ out._ArrayFilter = _ArrayFilter;
 out._ArrayMap = _ArrayMap;
 out._ArraySome = _ArraySome;
 out._String = _String;
+out._StringFromCodePoint = _StringFromCodePoint;
+out._StringCharCodeAt = _StringCharCodeAt;
 out._StringTrim = _StringTrim;
 out._StringToLowerCase = _StringToLowerCase;
 out._StringToUpperCase = _StringToUpperCase;
@@ -595,10 +777,12 @@ out._StringStartsWith = _StringStartsWith;
 out._StringEndsWith = _StringEndsWith;
 out._StringIncludes = _StringIncludes;
 out._StringIndexOf = _StringIndexOf;
+out._StringLastIndexOf = _StringLastIndexOf;
 out._StringPadStart = _StringPadStart;
 out._StringReplace = _StringReplace;
 out._Number = _Number;
 out._NumberNaN = _NumberNaN;
+out._NumberParseInt = _NumberParseInt;
 out._NumberToString = _NumberToString;
 out._Boolean = _Boolean;
 out._RegExpExec = _RegExpExec;
@@ -656,6 +840,15 @@ out.freezeNullDict = freezeNullDict;
 out.regexTestSafe = regexTestSafe;
 out.captureSafeTimers = captureSafeTimers;
 out.createSafeAbortController = createSafeAbortController;
+out.safeFormatErrorMessage = safeFormatErrorMessage;
+out.captureDomPrimordials = captureDomPrimordials;
+out.MODULE_DOM_PRIMORDIALS = MODULE_DOM_PRIMORDIALS;
+out.isNativeTrustedEvent = isNativeTrustedEvent;
+out.isTrustedUiEvent = isTrustedUiEvent;
+out.getNestedMap = getNestedMap;
+out.hasNestedMap = hasNestedMap;
+out.setNestedMap = setNestedMap;
+out.deleteNestedMap = deleteNestedMap;
 out.reportSafeWarn = reportSafeWarn;
 
 module.exports = _ObjectFreeze(out);

@@ -45,8 +45,13 @@ const _SetHas = Function.prototype.call.bind(Set.prototype.has);
 const _WeakSet = WeakSet;
 const _WeakSetAdd = Function.prototype.call.bind(WeakSet.prototype.add);
 const _WeakSetHas = Function.prototype.call.bind(WeakSet.prototype.has);
+const _WeakMap = WeakMap;
+const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
+const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
+const _WeakMapHas = Function.prototype.call.bind(WeakMap.prototype.has);
 const _ObjectPrototype = Object.prototype;
 const _ObjectCreate = Object.create;
+const _ObjectFreeze = Object.freeze;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectGetPrototypeOf = Object.getPrototypeOf;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -296,6 +301,19 @@ function isBuiltinPrototype(cur, isStrictProto) {
     return hasNativeBuiltinProtoSignature(cur, true);
   }
   return _ObjectGetPrototypeOf(cur) === null && hasNativeBuiltinProtoSignature(cur, true);
+}
+
+function isDirectBuiltinPrototype(val) {
+  if (val === null || (typeof val !== 'object' && typeof val !== 'function')) {
+    return false;
+  }
+  if (_SetHas(_BUILTIN_PROTOTYPES, val)) {
+    return true;
+  }
+  if (typeof val === 'function' && getNativeCodeString(val) === _OrigFunctionProtoString) {
+    return true;
+  }
+  return hasNativeBuiltinProtoSignature(val, true);
 }
 
 function addBuiltinProtoChain(proto) {
@@ -606,7 +624,7 @@ function pinSafePromiseConstructor(p, errorCode = 'ERR_SERVICE_PROMISE_UNSAFE') 
 }
 
 function inspectBuiltinProtoThen(val) {
-  let cur = _ObjectGetPrototypeOf(val);
+  let cur = isDirectBuiltinPrototype(val) ? val : _ObjectGetPrototypeOf(val);
   let hops = 0;
   while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
     if (isBuiltinPrototype(cur, true) && _ObjectHasOwn(cur, 'then')) {
@@ -774,53 +792,186 @@ function shadowThenableOnResolvedValue(val) {
   return new _Proxy(val, _FROZEN_THENABLE_GUARD_HANDLER);
 }
 
-function shadowThenableDeepInner(val, seen, depth) {
-  if (val === null || typeof val !== 'object') {
+function isPlainObjectOrArrayForClone(val) {
+  if (_ArrayIsArray(val)) return true;
+  if (val === null || typeof val !== 'object') return false;
+  try {
+    const proto = _ObjectGetPrototypeOf(val);
+    return proto === null || proto === _ObjectPrototype;
+  } catch {
+    return false;
+  }
+}
+
+function defineSafeThenShadowIfMissing(obj) {
+  const existing = _ObjectGetOwnPropertyDescriptor(obj, 'then');
+  if (!existing) {
+    _ObjectDefineProperty(obj, 'then', makeDataDesc(undefined, false, false, false));
+  }
+}
+
+function cloneAndShadowPlainTree(val, seenMap, depth, freezeResult) {
+  const isArr = _ArrayIsArray(val);
+  let clone;
+  if (isArr) {
+    clone = [];
+  } else {
+    let proto = _ObjectPrototype;
+    try {
+      proto = _ObjectGetPrototypeOf(val);
+    } catch {
+      proto = null;
+    }
+    clone = proto === null ? _ObjectCreate(null) : {};
+  }
+  _WeakMapSet(seenMap, val, clone);
+  let hasOwnThen = false;
+  const keys = isArr ? _ObjectGetOwnPropertyNames(val) : _ObjectKeys(val);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (isArr && k === 'length') continue;
+    const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
+    if (!propDesc) continue;
+    if (k === 'then') {
+      hasOwnThen = true;
+      if (
+        !_ObjectHasOwn(propDesc, 'get') &&
+        !_ObjectHasOwn(propDesc, 'set') &&
+        typeof propDesc.value !== 'function'
+      ) {
+        _ObjectDefineProperty(
+          clone,
+          'then',
+          makeDataDesc(propDesc.value, false, _Boolean(propDesc.enumerable), false)
+        );
+      } else {
+        _ObjectDefineProperty(clone, 'then', makeDataDesc(undefined, false, false, false));
+      }
+      continue;
+    }
+    if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
+      const clonedAcc = cloneOwnDescriptorSafe(propDesc);
+      if (clonedAcc) _ObjectDefineProperty(clone, k, clonedAcc);
+      continue;
+    }
+    const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
+    _ObjectDefineProperty(
+      clone,
+      k,
+      makeDataDesc(
+        nextVal,
+        _Boolean(propDesc.writable),
+        _Boolean(propDesc.enumerable),
+        _Boolean(propDesc.configurable)
+      )
+    );
+  }
+  if (!hasOwnThen) {
+    defineSafeThenShadowIfMissing(clone);
+  }
+  return freezeResult ? _ObjectFreeze(clone) : clone;
+}
+
+function shadowThenableDeepInner(val, seenMap, depth) {
+  if (val === null || (typeof val !== 'object' && typeof val !== 'function')) {
     return val;
   }
   if (depth > MAX_SHADOW_DEPTH) {
     throw new _Error('ERR_THENABLE_SHADOW_DEPTH');
   }
-  if (_WeakSetHas(seen, val)) {
-    return shadowThenableOnResolvedValue(val);
+  if (_WeakMapHas(seenMap, val)) {
+    return _WeakMapGet(seenMap, val);
   }
-  _WeakSetAdd(seen, val);
+  if (typeof val === 'function') {
+    const guardedFn = shadowThenableOnResolvedValue(val);
+    _WeakMapSet(seenMap, val, guardedFn);
+    const fnKeys = _ObjectKeys(val);
+    for (let i = 0; i < fnKeys.length; i += 1) {
+      const k = fnKeys[i];
+      if (k === 'then') continue;
+      const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
+      if (!propDesc || _ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) continue;
+      const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
+      if (nextVal !== propDesc.value && propDesc.configurable) {
+        _ObjectDefineProperty(
+          val,
+          k,
+          makeDataDesc(nextVal, _Boolean(propDesc.writable), _Boolean(propDesc.enumerable), true)
+        );
+      }
+    }
+    return guardedFn;
+  }
+  let isExt = false;
+  try {
+    isExt = _ObjectIsExtensible(val);
+  } catch {
+    const masked = shadowThenableOnResolvedValue(val);
+    _WeakMapSet(seenMap, val, masked);
+    return masked;
+  }
+  if (!isExt && isPlainObjectOrArrayForClone(val)) {
+    return cloneAndShadowPlainTree(val, seenMap, depth, true);
+  }
+  _WeakMapSet(seenMap, val, val);
+  let needsPlainClone = false;
   if (_ArrayIsArray(val)) {
     for (let i = 0; i < val.length; i += 1) {
       const itemDesc = _ObjectGetOwnPropertyDescriptor(val, i);
       if (!itemDesc || _ObjectHasOwn(itemDesc, 'get') || _ObjectHasOwn(itemDesc, 'set')) continue;
-      const nextItem = shadowThenableDeepInner(itemDesc.value, seen, depth + 1);
-      if (nextItem !== itemDesc.value && itemDesc.configurable) {
-        _ObjectDefineProperty(val, i, makeDataDesc(nextItem, true, true, true));
+      const nextItem = shadowThenableDeepInner(itemDesc.value, seenMap, depth + 1);
+      if (nextItem !== itemDesc.value) {
+        if (itemDesc.configurable) {
+          _ObjectDefineProperty(
+            val,
+            i,
+            makeDataDesc(nextItem, _Boolean(itemDesc.writable), _Boolean(itemDesc.enumerable), true)
+          );
+        } else {
+          needsPlainClone = true;
+        }
       }
     }
-    return shadowThenableOnResolvedValue(val);
-  }
-  const keys = _ObjectKeys(val);
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i];
-    const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
-    if (!propDesc || _ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) continue;
-    const nextVal = shadowThenableDeepInner(propDesc.value, seen, depth + 1);
-    if (nextVal !== propDesc.value && propDesc.configurable) {
-      _ObjectDefineProperty(val, k, makeDataDesc(nextVal, true, true, true));
+  } else {
+    const keys = _ObjectKeys(val);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
+      if (!propDesc || _ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) continue;
+      const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
+      if (nextVal !== propDesc.value) {
+        if (propDesc.configurable) {
+          _ObjectDefineProperty(
+            val,
+            k,
+            makeDataDesc(nextVal, _Boolean(propDesc.writable), _Boolean(propDesc.enumerable), true)
+          );
+        } else {
+          needsPlainClone = true;
+        }
+      }
     }
   }
-  return shadowThenableOnResolvedValue(val);
+  if (needsPlainClone && isPlainObjectOrArrayForClone(val)) {
+    return cloneAndShadowPlainTree(val, seenMap, depth, !isExt);
+  }
+  const guarded = shadowThenableOnResolvedValue(val);
+  _WeakMapSet(seenMap, val, guarded);
+  return guarded;
 }
 
 /**
  * Recursively shadows own non-enumerable `then: undefined` (or Proxy masks) across nested
- * object/array payload trees so awaited nested fields cannot execute poisoned prototype thenables.
+ * object/array/function payload trees so awaited nested fields cannot execute poisoned prototype thenables.
  *
  * @param {unknown} val
  * @returns {unknown}
  */
 function shadowThenableDeep(val) {
-  if (val === null || typeof val !== 'object') {
+  if (val === null || (typeof val !== 'object' && typeof val !== 'function')) {
     return shadowThenableOnResolvedValue(val);
   }
-  return shadowThenableDeepInner(val, new _WeakSet(), 0);
+  return shadowThenableDeepInner(val, new _WeakMap(), 0);
 }
 
 function inheritsNonObjectBuiltinPrototype(startProto, startHops) {
@@ -846,7 +997,7 @@ function readThenableFn(val) {
   let hops = 0;
   let hitBuiltin = false;
   while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
-    if (isBuiltinPrototype(cur, hops > 0)) {
+    if (isBuiltinPrototype(cur, hops > 0) || (hops === 0 && isDirectBuiltinPrototype(cur))) {
       hitBuiltin = true;
       break;
     }
