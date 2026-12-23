@@ -220,6 +220,19 @@ function analyzeTopLevelDeclsAndMutations(ast) {
     }
   }
 
+  function collectSwitchCaseLexicalDecls(body, targetSet) {
+    for (const s of body || []) {
+      if (!s) continue;
+      if (s.type === 'VariableDeclaration' && s.kind !== 'var') {
+        for (const d of s.declarations || []) {
+          for (const n of collectPatternNames(d.id)) targetSet.add(n);
+        }
+      } else if ((s.type === 'FunctionDeclaration' || s.type === 'ClassDeclaration') && s.id?.type === 'Identifier') {
+        targetSet.add(s.id.name);
+      }
+    }
+  }
+
   function walk(node) {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {
@@ -258,6 +271,20 @@ function analyzeTopLevelDeclsAndMutations(ast) {
       node.type === 'ForStatement' ||
       node.type === 'ForInStatement' ||
       node.type === 'ForOfStatement';
+
+    if (node.type === 'SwitchStatement') {
+      if (node.discriminant) walk(node.discriminant);
+      const localSet = new Set();
+      for (const sc of node.cases || []) {
+        collectSwitchCaseLexicalDecls(sc && sc.consequent, localSet);
+      }
+      scopeStack.push(localSet);
+      for (const sc of node.cases || []) {
+        walk(sc);
+      }
+      scopeStack.pop();
+      return;
+    }
 
     if (node.type === 'PropertyDefinition') {
       if (node.key) walk(node.key);
@@ -501,7 +528,72 @@ function assertAcyclicDependencyGraph(depsByFile) {
   }
 }
 
-function collectEsmInputFiles(esmRootDir) {
+function normalizeExcludeDirSet(rawExcludeDirs) {
+  const out = new Set();
+  if (!Array.isArray(rawExcludeDirs)) return out;
+  for (let i = 0; i < rawExcludeDirs.length; i += 1) {
+    const raw = rawExcludeDirs[i];
+    if (typeof raw !== 'string') continue;
+    const norm = raw
+      .replace(/\\/g, '/')
+      .split('/')
+      .filter((seg) => seg && seg !== '.')
+      .join('/')
+      .toLowerCase();
+    if (norm) out.add(norm);
+  }
+  return out;
+}
+
+function isExcludedEsmRelDir(relPosix, excludeLowerSet) {
+  if (excludeLowerSet.size === 0) return false;
+  const low = relPosix.toLowerCase();
+  if (excludeLowerSet.has(low)) return true;
+  for (const ex of excludeLowerSet) {
+    if (low.startsWith(`${ex}/`)) return true;
+  }
+  return false;
+}
+
+const MAX_ESM_JSON_DEPTH = 64;
+
+function validateSafeEsmJson(rawText, relPosix) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (parseErr) {
+    throw createEsmError(`invalid-json:${relPosix}:${parseErr.message}`, parseErr);
+  }
+  const stack = [{ value: parsed, depth: 0 }];
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop();
+    if (!value || typeof value !== 'object') continue;
+    if (depth > MAX_ESM_JSON_DEPTH) {
+      throw createEsmError(`json-max-depth-exceeded:${relPosix}`);
+    }
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        if (value[i] && typeof value[i] === 'object') {
+          stack.push({ value: value[i], depth: depth + 1 });
+        }
+      }
+      continue;
+    }
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (DANGEROUS_BINDING_NAMES.has(k)) {
+        throw createEsmError(`unsafe-json-key:${relPosix}:${k}`);
+      }
+      if (value[k] && typeof value[k] === 'object') {
+        stack.push({ value: value[k], depth: depth + 1 });
+      }
+    }
+  }
+}
+
+function collectEsmInputFiles(esmRootDir, options = {}) {
+  const excludeLowerSet = normalizeExcludeDirSet(options && options.excludeDirs);
   const realRoot = fs.realpathSync(esmRootDir);
   const inputFiles = new Map();
   const outputRelCollisionCheck = new Map();
@@ -522,9 +614,10 @@ function collectEsmInputFiles(esmRootDir) {
       sibLower.add(low);
 
       const full = path.join(dirPath, ent.name);
+      const relPosix = toPosix(path.relative(realRoot, full));
+      if (isExcludedEsmRelDir(relPosix, excludeLowerSet)) continue;
       const st = fs.lstatSync(full, { bigint: true });
       if (st.isSymbolicLink()) throw createEsmError(`symlink-forbidden:${ent.name}`);
-      const relPosix = toPosix(path.relative(realRoot, full));
       if (st.isDirectory()) {
         dirCount += 1;
         if (dirCount > MAX_ESM_DIRS) throw createEsmError('dir-limit-exceeded');
@@ -563,12 +656,26 @@ function lstatOrNull(filePath) {
   }
 }
 
+function hasSameStatIdentity(preStat, openStat) {
+  if (!preStat || !openStat) return false;
+  if (preStat.dev !== openStat.dev) return false;
+  if ((preStat.ino !== 0n || openStat.ino !== 0n) && preStat.ino !== openStat.ino) return false;
+  return true;
+}
+
 function readEsmInputBoundedNoFollow(filePath, relPosix) {
+  const preStat = lstatOrNull(filePath);
+  if (!preStat || preStat.isSymbolicLink() || !preStat.isFile() || preStat.nlink !== 1n) {
+    throw createEsmError(`non-regular-or-hardlink:${relPosix}`);
+  }
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
   const fd = fs.openSync(filePath, openFlags);
+  let primaryErr = null;
+  let closeErr = null;
+  let outBuf = null;
   try {
     const st = fs.fstatSync(fd, { bigint: true });
-    if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n) {
+    if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n || !hasSameStatIdentity(preStat, st)) {
       throw createEsmError(`non-regular-or-hardlink:${relPosix}`);
     }
     if (st.size > BigInt(MAX_ESM_FILE_BYTES)) {
@@ -586,10 +693,19 @@ function readEsmInputBoundedNoFollow(filePath, relPosix) {
       }
       chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
     }
-    return Buffer.concat(chunks, total);
+    outBuf = Buffer.concat(chunks, total);
+  } catch (err) {
+    primaryErr = err;
+    throw err;
   } finally {
-    fs.closeSync(fd);
+    try {
+      fs.closeSync(fd);
+    } catch (err) {
+      closeErr = err;
+    }
   }
+  if (!primaryErr && closeErr) throw closeErr;
+  return outBuf;
 }
 
 function ensureSafeOutputDirSegments(baseDir, relDirSegments) {
@@ -638,12 +754,18 @@ function writeOutputFileNoFollowAtomic(outCjsDir, outRel, buf) {
     primaryErr = err;
     throw err;
   } finally {
-    if (!closed) fs.closeSync(fd);
+    if (!closed) {
+      try {
+        fs.closeSync(fd);
+      } catch (closeErr) {
+        if (!cleanupErr) cleanupErr = closeErr;
+      }
+    }
     if (!committed) {
       try {
         if (lstatOrNull(tmpPath)) fs.unlinkSync(tmpPath);
       } catch (unlinkErr) {
-        if (unlinkErr && unlinkErr.code !== 'ENOENT') cleanupErr = unlinkErr;
+        if (unlinkErr && unlinkErr.code !== 'ENOENT' && !cleanupErr) cleanupErr = unlinkErr;
       }
     }
   }
@@ -655,11 +777,11 @@ function writeOutputFileNoFollowAtomic(outCjsDir, outRel, buf) {
  *
  * @param {string} esmRootDir
  * @param {string} outCjsDir
- * @param {{ acorn: { parse: Function } }} options
+ * @param {{ acorn: { parse: Function }, excludeDirs?: string[] }} options
  * @returns {{ files: Map<string, Buffer> }}
  */
-function transpileEsmTreeToCjsDir(esmRootDir, outCjsDir, { acorn: acornInst }) {
-  const inputFiles = collectEsmInputFiles(esmRootDir);
+function transpileEsmTreeToCjsDir(esmRootDir, outCjsDir, { acorn: acornInst, excludeDirs = [] }) {
+  const inputFiles = collectEsmInputFiles(esmRootDir, { excludeDirs });
   if (inputFiles.size === 0) {
     throw createEsmError('empty-esm-source-dir');
   }
@@ -674,7 +796,7 @@ function transpileEsmTreeToCjsDir(esmRootDir, outCjsDir, { acorn: acornInst }) {
       throw createEsmError('total-size-limit-exceeded');
     }
     if (meta.ext === '.json') {
-      JSON.parse(rawBuf.toString('utf8'));
+      validateSafeEsmJson(rawBuf.toString('utf8'), relPosix);
       outFiles.set(meta.outRel, rawBuf);
       continue;
     }

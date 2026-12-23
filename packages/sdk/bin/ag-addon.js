@@ -20,12 +20,11 @@ function loadMonorepoOrSdkDist(monoRelParts, sdkDistFile) {
   } catch (statErr) {
     if (!statErr || (statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR')) throw statErr;
   }
-  if (st && !st.isSymbolicLink() && st.isFile()) {
-    try {
-      return require(monoPath);
-    } catch (loadErr) {
-      if (!loadErr || loadErr.code !== 'MODULE_NOT_FOUND') throw loadErr;
+  if (st) {
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`Unsafe monorepo module entry: ${monoPath}`);
     }
+    return require(monoPath);
   }
   return require(path.resolve(__dirname, '..', 'dist', sdkDistFile));
 }
@@ -100,12 +99,17 @@ function isHardlinkedStat(st) {
   return typeof st.nlink === 'bigint' ? st.nlink > 1n : st.nlink > 1;
 }
 
+const FORBIDDEN_PATH_CHAR_RE = /[\x00-\x1f\x7f\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/;
+
 function hasControlChar(s) {
-  for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
+  return FORBIDDEN_PATH_CHAR_RE.test(s);
+}
+
+function hasSameStatIdentity(preStat, openStat) {
+  if (!preStat || !openStat) return false;
+  if (preStat.dev !== openStat.dev) return false;
+  if ((preStat.ino !== 0n || openStat.ino !== 0n) && preStat.ino !== openStat.ino) return false;
+  return true;
 }
 
 function makeCodedError(code, message, cause) {
@@ -115,7 +119,8 @@ function makeCodedError(code, message, cause) {
 }
 
 /**
- * Reads a regular non-symlink, non-hardlinked file strictly bounded to `maxBytes` via a single `O_NOFOLLOW` descriptor.
+ * Reads a regular non-symlink, non-hardlinked file strictly bounded to `maxBytes` via a single `O_NOFOLLOW` descriptor
+ * with ancestor symlink inspection and pre-open `lstat` / `fstat` BigInt `(dev, ino)` parity.
  *
  * @param {string} resolvedPath
  * @param {number} maxBytes
@@ -126,6 +131,34 @@ function makeCodedError(code, message, cause) {
 function readBoundedRegularFileNoFollow(resolvedPath, maxBytes, label, opts = {}) {
   const tooLargeCode = opts.tooLargeCode || `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:manifest-too-large:${label}`;
   const readFailedCode = opts.readFailedCode || 'ERR_MANIFEST_READ_FAILED';
+  let preStat;
+  try {
+    if (hasUnsafeSdkAncestorDirectory(resolvedPath)) {
+      throw makeCodedError(
+        SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
+        `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:non-regular:${label}`
+      );
+    }
+    preStat = lstatOrNull(resolvedPath);
+  } catch (statErr) {
+    if (statErr && statErr.code === SDK_CLI_ERROR.INVALID_MANIFEST_PATH) throw statErr;
+    throw makeCodedError(readFailedCode, `${readFailedCode}:${label}: ${statErr.message}`, statErr);
+  }
+  if (!preStat) {
+    throw makeCodedError(readFailedCode, `${readFailedCode}:${label}: ENOENT`);
+  }
+  if (preStat.isSymbolicLink() || !preStat.isFile()) {
+    throw makeCodedError(
+      SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
+      `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:non-regular:${label}`
+    );
+  }
+  if (isHardlinkedStat(preStat)) {
+    throw makeCodedError(
+      SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
+      `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:hardlink:${label}`
+    );
+  }
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
   let fd;
   try {
@@ -133,6 +166,9 @@ function readBoundedRegularFileNoFollow(resolvedPath, maxBytes, label, opts = {}
   } catch (openErr) {
     throw makeCodedError(readFailedCode, `${readFailedCode}:${label}: ${openErr.message}`, openErr);
   }
+  let primaryErr = null;
+  let closeErr = null;
+  let outBuf = null;
   try {
     let st;
     try {
@@ -140,7 +176,7 @@ function readBoundedRegularFileNoFollow(resolvedPath, maxBytes, label, opts = {}
     } catch (statErr) {
       throw makeCodedError(readFailedCode, `${readFailedCode}:${label}: ${statErr.message}`, statErr);
     }
-    if (st.isSymbolicLink() || !st.isFile()) {
+    if (st.isSymbolicLink() || !st.isFile() || !hasSameStatIdentity(preStat, st)) {
       throw makeCodedError(
         SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
         `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:non-regular:${label}`
@@ -172,10 +208,19 @@ function readBoundedRegularFileNoFollow(resolvedPath, maxBytes, label, opts = {}
       }
       chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
     }
-    return Buffer.concat(chunks, totalBytes);
+    outBuf = Buffer.concat(chunks, totalBytes);
+  } catch (err) {
+    primaryErr = err;
+    throw err;
   } finally {
-    fs.closeSync(fd);
+    try {
+      fs.closeSync(fd);
+    } catch (err) {
+      closeErr = err;
+    }
   }
+  if (!primaryErr && closeErr) throw closeErr;
+  return outBuf;
 }
 
 /**
@@ -246,13 +291,6 @@ function checkSdkNodeVersion(versionStr = process.versions.node) {
     minMajor: MIN_SDK_NODE_MAJOR,
     error: `@extenra/sdk requires Node.js >= ${MIN_SDK_NODE_MAJOR}.0.0 (detected: ${display}).`,
   };
-}
-
-function sha256File(filePath) {
-  return crypto.hash('sha256', readBoundedRegularFileNoFollow(filePath, MAX_MAIN_HOOK_BYTES, path.basename(filePath), {
-    tooLargeCode: `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:file-too-large:${path.basename(filePath)}`,
-    readFailedCode: 'ERR_MANIFEST_READ_FAILED',
-  }), 'hex');
 }
 
 function isFilesystemCaseInsensitiveAtPath(probePath) {
@@ -369,23 +407,23 @@ function writeFileAtomicNoFollow(targetPath, data) {
 }
 
 /**
- * Returns `true` when a raw SDK path contains traversal, null bytes, UNC prefixes, drive-relative paths, or reserved Windows names.
+ * Returns `true` when a raw SDK path contains whitespace padding, control/bidi chars, traversal, UNC prefixes, drive-relative paths, or reserved Windows names.
  *
  * @param {string} rawPath
  * @returns {boolean}
  */
 function isUnsafeSdkPath(rawPath) {
-  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) return true;
-  const trimmed = rawPath.trim();
-  if (RAW_UNC_OR_EXTENDED_PREFIX_RE.test(trimmed) || path.win32.normalize(trimmed).startsWith('\\\\')) return true;
-  if (DRIVE_RELATIVE_RE.test(trimmed)) return true;
-  const colonStart = /^[a-zA-Z]:[\\/]/.test(trimmed) ? 2 : 0;
-  if (trimmed.indexOf(':', colonStart) !== -1) return true;
-  const segments = trimmed.split(/[\\/]+/);
+  if (typeof rawPath !== 'string' || !rawPath || rawPath.trim() !== rawPath || hasControlChar(rawPath)) return true;
+  if (RAW_UNC_OR_EXTENDED_PREFIX_RE.test(rawPath) || path.win32.normalize(rawPath).startsWith('\\\\')) return true;
+  if (DRIVE_RELATIVE_RE.test(rawPath)) return true;
+  const colonStart = /^[a-zA-Z]:[\\/]/.test(rawPath) ? 2 : 0;
+  if (rawPath.indexOf(':', colonStart) !== -1) return true;
+  const segments = rawPath.split(/[\\/]+/);
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i];
     if (!seg || (i === 0 && /^[a-zA-Z]:$/.test(seg))) continue;
     if (seg === '..') return true;
+    if (seg !== '.' && (seg.endsWith('.') || seg.endsWith(' '))) return true;
     if (isReservedWinEntrySegment(seg)) return true;
   }
   return false;
@@ -429,7 +467,7 @@ function inspectSafeRootDir(rootDir, label) {
   if (isUnsafeSdkPath(rootDir)) {
     return { ok: false, error: `Forbidden unsafe root directory for ${label}` };
   }
-  const resolvedRoot = path.resolve(rootDir.trim());
+  const resolvedRoot = path.resolve(rootDir);
   try {
     if (hasUnsafeSdkAncestorDirectory(resolvedRoot)) {
       return { ok: false, error: `Symlink ancestor forbidden for ${label} root directory` };
@@ -445,8 +483,8 @@ function inspectSafeRootDir(rootDir, label) {
 }
 
 function validateRelativePosixSegments(rawRelPath, label) {
-  if (typeof rawRelPath !== 'string' || !rawRelPath.trim()) {
-    return { ok: false, error: `Invalid ${label} path: empty` };
+  if (typeof rawRelPath !== 'string' || !rawRelPath || rawRelPath.trim() !== rawRelPath) {
+    return { ok: false, error: `Invalid ${label} path: empty or whitespace-padded` };
   }
   const rel = rawRelPath;
   if (hasControlChar(rel) || rel.includes(':') || rel.includes('\\') || path.isAbsolute(rel)) {
@@ -568,14 +606,30 @@ function tryLoadAcorn() {
   for (const candidate of candidates) {
     if (path.isAbsolute(candidate)) {
       const st = lstatOrNull(candidate);
-      if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+      if (!st) continue;
+      if (st.isSymbolicLink() || (!st.isFile() && !st.isDirectory())) {
+        throw new Error(`Unsafe acorn candidate: ${candidate}`);
+      }
+      if (st.isFile()) {
+        return require(candidate);
+      }
+      let resolvedPkg;
+      try {
+        resolvedPkg = require.resolve(candidate);
+      } catch (resErr) {
+        if (resErr && resErr.code === 'MODULE_NOT_FOUND') continue;
+        throw resErr;
+      }
+      return require(resolvedPkg);
     }
+    let resolvedBare;
     try {
-      return require(candidate);
-    } catch (loadErr) {
-      if (loadErr && loadErr.code === 'MODULE_NOT_FOUND') continue;
-      throw loadErr;
+      resolvedBare = require.resolve(candidate);
+    } catch (resErr) {
+      if (resErr && resErr.code === 'MODULE_NOT_FOUND') continue;
+      throw resErr;
     }
+    return require(resolvedBare);
   }
   return null;
 }
@@ -638,7 +692,7 @@ function cmdInit(targetDir, pluginId = 'my-addon') {
   if (isUnsafeSdkPath(rawDir)) {
     return { ok: false, command: SDK_COMMAND.INIT, errors: ['Forbidden unsafe target directory path'] };
   }
-  const dir = path.resolve(rawDir.trim());
+  const dir = path.resolve(rawDir);
   try {
     if (hasUnsafeSdkAncestorDirectory(dir)) {
       return { ok: false, command: SDK_COMMAND.INIT, errors: ['Symlink ancestor forbidden for init directory'] };
@@ -748,27 +802,30 @@ function runRequiredWorkspaceSchemaCheck(manifest, errors, validatorCandidates =
   for (let i = 0; i < candidates.length; i += 1) {
     const validatorPath = candidates[i];
     const validatorStat = lstatOrNull(validatorPath);
-    if (!validatorStat || validatorStat.isSymbolicLink() || !validatorStat.isFile()) {
+    if (!validatorStat) {
       continue;
+    }
+    if (validatorStat.isSymbolicLink() || !validatorStat.isFile()) {
+      errors.push(`${SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE}: unsafe validator entry`);
+      return { ok: false, reason: SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE };
     }
     let loaded;
     try {
       loaded = require(validatorPath);
     } catch (loadErr) {
-      if (loadErr && loadErr.code === 'MODULE_NOT_FOUND') {
-        continue;
-      }
       errors.push(
         `${SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE}: ${loadErr && loadErr.message ? loadErr.message : String(loadErr)}`
       );
       return { ok: false, reason: SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE };
     }
     const validateAddonManifest = loaded && loaded.validateAddonManifest;
-    if (typeof validateAddonManifest === 'function') {
-      const res = validateAddonManifest(manifest, { checkFilesExist: false });
-      if (!res.ok) errors.push(...(res.errors || [res.reason]));
-      return { ok: true };
+    if (typeof validateAddonManifest !== 'function') {
+      errors.push(`${SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE}: missing validateAddonManifest export`);
+      return { ok: false, reason: SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE };
     }
+    const res = validateAddonManifest(manifest, { checkFilesExist: false });
+    if (!res.ok) errors.push(...(res.errors || [res.reason]));
+    return { ok: true };
   }
   errors.push(SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE);
   return { ok: false, reason: SDK_CLI_ERROR.MANIFEST_VALIDATOR_UNAVAILABLE };
@@ -777,7 +834,7 @@ function runRequiredWorkspaceSchemaCheck(manifest, errors, validatorCandidates =
 function resolveProjectManifest(dir, explicitManifest = null) {
   if (explicitManifest !== null && explicitManifest !== undefined) {
     const rawRel = typeof explicitManifest === 'string' ? explicitManifest : '';
-    if (!rawRel || !rawRel.trim() || hasControlChar(rawRel) || !rawRel.toLowerCase().endsWith('.json')) {
+    if (!rawRel || rawRel.trim() !== rawRel || hasControlChar(rawRel) || !rawRel.toLowerCase().endsWith('.json')) {
       return {
         ok: false,
         reason: SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
@@ -910,7 +967,7 @@ function runCheckInternal(targetDir, options = {}) {
       mainHookBuffer: null,
     };
   }
-  const dir = path.resolve(rawDir.trim());
+  const dir = path.resolve(rawDir);
   let manifestCheck = options && options.preloadedManifestCheck ? options.preloadedManifestCheck : null;
   if (!manifestCheck) {
     const explicitManifest = options && typeof options === 'object' && options.manifest !== undefined ? options.manifest : null;
@@ -1041,31 +1098,15 @@ function writeBufferToStage(stageDir, entryRel, content, label) {
   return { ok: true, normalizedRel: dstCheck.normalizedRel, resolvedPath: dstCheck.resolvedPath };
 }
 
-function copyEntryToStage(srcRootDir, stageDir, entryRel, label) {
-  const srcCheck = resolveContainedRelativePath(srcRootDir, entryRel, { mustExist: true, label });
-  if (!srcCheck.ok) return { ok: false, error: srcCheck.error };
-  let content;
-  try {
-    content = readBoundedRegularFileNoFollow(srcCheck.resolvedPath, MAX_MAIN_HOOK_BYTES, label, {
-      tooLargeCode: `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:file-too-large:${label}`,
-      readFailedCode: 'ERR_MANIFEST_READ_FAILED',
-    });
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
-  return writeBufferToStage(stageDir, entryRel, content, label);
-}
-
 function stripDotSlashAndTrailingSlashes(relPath) {
-  let out = String(relPath || '');
-  if (out.startsWith('./')) {
-    out = out.slice(2);
+  const segs = String(relPath || '').split('/');
+  const out = [];
+  for (let i = 0; i < segs.length; i += 1) {
+    const s = segs[i];
+    if (!s || s === '.') continue;
+    out.push(s);
   }
-  let end = out.length;
-  while (end > 0 && out.charCodeAt(end - 1) === 47) {
-    end -= 1;
-  }
-  return end === out.length ? out : out.slice(0, end);
+  return out.join('/');
 }
 
 function writeStagedBundleFiles(stageDir, rootDirRel, filesMap) {
@@ -1172,7 +1213,7 @@ function pathsOverlapCaseInsensitive(relA, relB) {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
-function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel, options) {
+function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel) {
   const bundleSpec = manifest.entry && manifest.entry.rendererBundle;
   if (!bundleSpec || typeof bundleSpec !== 'object' || bundleSpec.format !== SDK_RENDERER_BUNDLE_FORMATS.CJS) {
     return { ok: false, reason: SDK_CLI_ERROR.ESM_UNSUPPORTED_SYNTAX, errors: ['--from-esm requires AddonManifest.v4 entry.rendererBundle with format: "cjs"'] };
@@ -1193,7 +1234,10 @@ function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel, 
   if (!outBundleDirCheck.ok) return { ok: false, errors: [outBundleDirCheck.error] };
 
   try {
-    loadEsmTranspiler().transpileEsmTreeToCjsDir(esmCheck.resolvedPath, outBundleDirCheck.resolvedDir, { acorn });
+    loadEsmTranspiler().transpileEsmTreeToCjsDir(esmCheck.resolvedPath, outBundleDirCheck.resolvedDir, {
+      acorn,
+      excludeDirs: Array.isArray(bundleSpec.excludeDirs) ? bundleSpec.excludeDirs : [],
+    });
   } catch (esmErr) {
     const msg = esmErr && esmErr.message ? esmErr.message : String(esmErr);
     return { ok: false, reason: SDK_CLI_ERROR.ESM_UNSUPPORTED_SYNTAX, errors: [msg] };
@@ -1203,16 +1247,43 @@ function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel, 
   let copiedMainHookRel = null;
   const mainHookRel = manifest.entry && manifest.entry.mainHookScript;
   if (mainHookRel) {
-    const copiedHook = copyEntryToStage(dir, stageDir, mainHookRel, 'mainHookScript');
-    if (!copiedHook.ok) return { ok: false, errors: [copiedHook.error] };
-    copiedMainHookRel = copiedHook.normalizedRel;
-    mainHookBundleSha256 = sha256File(copiedHook.resolvedPath);
+    const srcCheck = resolveContainedRelativePath(dir, mainHookRel, { mustExist: true, label: 'mainHookScript' });
+    if (!srcCheck.ok) return { ok: false, errors: [srcCheck.error] };
+    let hookBuf;
+    try {
+      hookBuf = readBoundedRegularFileNoFollow(srcCheck.resolvedPath, MAX_MAIN_HOOK_BYTES, 'mainHookScript', {
+        tooLargeCode: `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:main-hook-too-large:mainHookScript`,
+        readFailedCode: 'ERR_MANIFEST_READ_FAILED',
+      });
+    } catch (hookErr) {
+      return { ok: false, errors: [hookErr && hookErr.message ? hookErr.message : String(hookErr)] };
+    }
+    const stagedHook = writeBufferToStage(stageDir, mainHookRel, hookBuf, 'mainHookScript');
+    if (!stagedHook.ok) return { ok: false, errors: [stagedHook.error] };
+    copiedMainHookRel = stagedHook.normalizedRel;
+    mainHookBundleSha256 = crypto.hash('sha256', hookBuf, 'hex');
   }
 
   const { snapshotRendererBundleInMemory } = loadBundleSnapshotModule();
+  const {
+    EMITTER_SURFACES,
+    DESKTOP_WRAPPER_PARAMS,
+    REMOTE_WRAPPER_PARAMS,
+    emitRegisterModulesFunctionSource,
+  } = loadModuleEmitterModule();
   let snap;
   try {
     snap = snapshotRendererBundleInMemory(stageDir, bundleSpec, { mainHookScript: mainHookRel || null });
+    const surface = resolveTargetSurfaceForManifest(manifest, EMITTER_SURFACES);
+    const wrapperParams = surface === EMITTER_SURFACES.DESKTOP ? DESKTOP_WRAPPER_PARAMS : REMOTE_WRAPPER_PARAMS;
+    emitRegisterModulesFunctionSource(snap, { surface });
+    const graphRes = loadSinkAnalyzerModule().analyzeModuleGraph(snap.files, snap.entryKey, { wrapperParams, acorn });
+    if (!graphRes.ok) {
+      return {
+        ok: false,
+        errors: [`Unsafe DOM/eval sink or module error in rendererBundle: ${graphRes.violations.join('; ')}`],
+      };
+    }
   } catch (snapErr) {
     return { ok: false, errors: [snapErr && snapErr.message ? snapErr.message : String(snapErr)] };
   }
@@ -1223,11 +1294,15 @@ function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel, 
     ...(mainHookBundleSha256 ? { mainHookBundleSha256 } : {}),
   };
   const outManifest = { ...manifest, integrity: nextIntegrity };
-  const outManifestPath = writeStagedManifestFile(stageDir, outManifestRel, outManifest);
-  const finalCheck = cmdCheck(stageDir, { ...options, manifest: outManifestRel });
-  if (!finalCheck.ok) {
-    return { ok: false, reason: finalCheck.reason, errors: finalCheck.errors };
+  const outManifestBuf = Buffer.from(JSON.stringify(outManifest, null, 2) + '\n', 'utf8');
+  if (outManifestBuf.length > MAX_MANIFEST_JSON_BYTES) {
+    return {
+      ok: false,
+      reason: SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
+      errors: [`${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:manifest-too-large:${outManifestRel}`],
+    };
   }
+  writeStagedManifestFile(stageDir, outManifestRel, outManifestBuf);
 
   const rootPrefix = stripDotSlashAndTrailingSlashes(bundleSpec.rootDir);
   const checksumEntries = [];
@@ -1237,7 +1312,7 @@ function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel, 
   if (mainHookBundleSha256 && copiedMainHookRel) {
     checksumEntries.push({ rel: copiedMainHookRel, sha256: mainHookBundleSha256 });
   }
-  checksumEntries.push({ rel: outManifestRel, sha256: sha256File(outManifestPath) });
+  checksumEntries.push({ rel: outManifestRel, sha256: crypto.hash('sha256', outManifestBuf, 'hex') });
   writeStagedChecksumsFile(stageDir, checksumEntries);
 
   return {
@@ -1248,7 +1323,7 @@ function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel, 
   };
 }
 
-function writeStagedManifestFile(stageDir, outManifestRel, outManifest) {
+function writeStagedManifestFile(stageDir, outManifestRel, outManifestBuf) {
   if (outManifestRel.includes('/')) {
     const manifestParent = outManifestRel.slice(0, outManifestRel.lastIndexOf('/'));
     const parentCheck = ensureContainedSubdir(stageDir, manifestParent, 'stage manifest dir');
@@ -1259,7 +1334,7 @@ function writeStagedManifestFile(stageDir, outManifestRel, outManifest) {
     label: `stage ${outManifestRel}`,
   });
   if (!outManifestCheck.ok) throw new Error(outManifestCheck.error);
-  writeFileAtomicNoFollow(outManifestCheck.resolvedPath, Buffer.from(JSON.stringify(outManifest, null, 2) + '\n', 'utf8'));
+  writeFileAtomicNoFollow(outManifestCheck.resolvedPath, outManifestBuf);
   return outManifestCheck.resolvedPath;
 }
 
@@ -1292,7 +1367,7 @@ function cmdBuildOrPack(targetDir, mode = SDK_COMMAND.BUILD, options = {}) {
   if (!rootInfo.ok) return { ok: false, command: mode, errors: [rootInfo.error] };
   const dir = rootInfo.rootReal;
 
-  const fromEsm = options && typeof options.fromEsm === 'string' && options.fromEsm.trim() ? options.fromEsm.trim() : null;
+  const fromEsm = options && typeof options.fromEsm === 'string' && options.fromEsm.length > 0 ? options.fromEsm : null;
   const explicitManifest = options && typeof options === 'object' && options.manifest !== undefined ? options.manifest : null;
   const manifestCheck = resolveProjectManifest(dir, explicitManifest);
   if (!manifestCheck.ok) {
@@ -1317,6 +1392,23 @@ function cmdBuildOrPack(targetDir, mode = SDK_COMMAND.BUILD, options = {}) {
   }
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     return { ok: false, command: mode, errors: ['Manifest JSON must be an object'] };
+  }
+
+  const preBundleSpec = manifest.entry && manifest.entry.rendererBundle;
+  if (
+    preBundleSpec &&
+    typeof preBundleSpec === 'object' &&
+    typeof preBundleSpec.rootDir === 'string' &&
+    pathsOverlapCaseInsensitive(manifestCheck.manifestFileName, preBundleSpec.rootDir)
+  ) {
+    return {
+      ok: false,
+      command: mode,
+      reason: SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
+      errors: [
+        `Manifest path (${manifestCheck.manifestFileName}) must not overlap rendererBundle.rootDir (${preBundleSpec.rootDir})`,
+      ],
+    };
   }
 
   const stageName = `.extenra-dist-stage-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
@@ -1442,10 +1534,10 @@ function parseNamedOptionValue(rest, idx, flagName) {
   } else {
     val = tok.slice(`${flagName}=`.length);
   }
-  if (typeof val !== 'string' || !val.trim() || val.trim().startsWith('-')) {
+  if (typeof val !== 'string' || !val || val.trim() !== val || hasControlChar(val) || val.startsWith('-')) {
     return { ok: false, error: `Invalid ${flagName} option value: ${String(val)}`, nextIdx };
   }
-  return { ok: true, value: val.trim(), nextIdx };
+  return { ok: true, value: val, nextIdx };
 }
 
 function parseSdkCliArgs(rest, cmd) {
@@ -1487,7 +1579,7 @@ function parseSdkCliArgs(rest, cmd) {
       i = parsed.nextIdx + 1;
       continue;
     }
-    if (!seenDoubleDash && typeof tok === 'string' && tok.startsWith('-')) {
+    if ((!seenDoubleDash || positional.length === 0) && typeof tok === 'string' && tok.startsWith('-')) {
       return {
         ok: false,
         reason: SDK_CLI_ERROR.INVALID_CLI_OPTION,

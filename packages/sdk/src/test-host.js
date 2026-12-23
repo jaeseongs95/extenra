@@ -18,12 +18,11 @@ function loadMonorepoOrDist(monorepoParts, distFileName) {
   } catch (statErr) {
     if (!statErr || (statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR')) throw statErr;
   }
-  if (st && !st.isSymbolicLink() && st.isFile()) {
-    try {
-      return require(monoPath);
-    } catch (loadErr) {
-      if (!loadErr || loadErr.code !== 'MODULE_NOT_FOUND') throw loadErr;
+  if (st) {
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`Unsafe monorepo module entry: ${monoPath}`);
     }
+    return require(monoPath);
   }
   return require(path.resolve(__dirname, '..', 'dist', distFileName));
 }
@@ -71,6 +70,19 @@ const { EMITTER_SURFACES, emitRegisterModulesFunctionSource } = loadMonorepoOrDi
 const FORBIDDEN_SERVER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const DANGEROUS_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const AUTO_MANIFEST_CANDIDATES = Object.freeze(['addon-manifest.v4.json', 'addon-manifest.json']);
+const WIN_RESERVED_ID_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[1-9]|LPT[1-9])$/i;
+
+function canonicalizeConfigBridgeScopes(rawBridge) {
+  return rawBridge.scopes
+    .filter((sc) => sc && typeof sc === 'object' && typeof sc.scopeId === 'string')
+    .map((sc) => ({
+      scopeId: sc.scopeId,
+      access: sc.access === TEST_HOST_ACCESS_MODES.READ_WRITE ? TEST_HOST_ACCESS_MODES.READ_WRITE : TEST_HOST_ACCESS_MODES.READ_ONLY,
+      maxBytes:
+        Number.isInteger(sc.maxBytes) && sc.maxBytes >= 1024 && sc.maxBytes <= 262144 ? sc.maxBytes : 262144,
+    }))
+    .sort((a, b) => (a.scopeId < b.scopeId ? -1 : Number(a.scopeId > b.scopeId)));
+}
 
 function lstatOrNullBigInt(filePath) {
   try {
@@ -458,6 +470,32 @@ function createMockDocumentAndWindow({
   return { doc, win };
 }
 
+function getSafeRegisterModuleFileName(pluginId) {
+  const rawSafeId = String(pluginId || 'plugin').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'plugin';
+  const basePart = rawSafeId.split('.')[0].replace(/[. ]+$/, '');
+  const safeFileId = WIN_RESERVED_ID_RE.test(basePart) ? `addon_${rawSafeId}` : rawSafeId;
+  return `${safeFileId}.register-modules.cjs`;
+}
+
+function writeRegisterModuleTempFile(tmpFile, content) {
+  const fd = fs.openSync(tmpFile, 'wx', 0o600);
+  let fdPrimaryErr = null;
+  let fdCloseErr = null;
+  try {
+    fs.writeFileSync(fd, content, 'utf8');
+  } catch (writeErr) {
+    fdPrimaryErr = writeErr;
+    throw writeErr;
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch (closeErr) {
+      fdCloseErr = closeErr;
+    }
+  }
+  if (!fdPrimaryErr && fdCloseErr) throw fdCloseErr;
+}
+
 /**
  * Creates a real-kernel Desktop/Remote Web parity test host for verifying `AddonManifest.v4` plugins without Electron.
  *
@@ -635,6 +673,13 @@ function createTestHost({
           reason: TEST_HOST_ERROR.CONFIG_SCOPE_READ_ONLY,
         });
       }
+      if (!scopeStore.has(scopeId)) {
+        return withTestDiagnostic({
+          ok: false,
+          scopeId,
+          reason: TEST_HOST_ERROR.CONFIG_SCOPE_NOT_FOUND,
+        });
+      }
       let data;
       try {
         data = JSON.parse(rawJson);
@@ -678,7 +723,7 @@ function createTestHost({
         const serializedPrev = JSON.stringify(prev.data, null, 2);
         list.unshift({
           fileName: backupFileName,
-          sizeBytes: serializedPrev.length,
+          sizeBytes: Buffer.byteLength(serializedPrev, 'utf8'),
           modifiedAt: new Date().toISOString(),
           data: JSON.parse(serializedPrev),
         });
@@ -1083,10 +1128,30 @@ function createTestHost({
     const pluginId = manifest.pluginId;
     pluginVersions.set(pluginId, manifest.version || '1.0.0');
     const isTrusted = manifest.trustLevel === TEST_HOST_TRUST_LEVELS.TRUSTED;
+    const topConfigBridge =
+      manifest.configBridge && typeof manifest.configBridge === 'object' ? manifest.configBridge : null;
+    const permsConfigBridge =
+      manifest.permissions &&
+      typeof manifest.permissions === 'object' &&
+      manifest.permissions.configBridge &&
+      typeof manifest.permissions.configBridge === 'object'
+        ? manifest.permissions.configBridge
+        : null;
+    if (
+      topConfigBridge &&
+      Array.isArray(topConfigBridge.scopes) &&
+      permsConfigBridge &&
+      Array.isArray(permsConfigBridge.scopes)
+    ) {
+      const topCanon = canonicalizeConfigBridgeScopes(topConfigBridge);
+      const permsCanon = canonicalizeConfigBridgeScopes(permsConfigBridge);
+      if (JSON.stringify(topCanon) !== JSON.stringify(permsCanon)) {
+        throw new Error(`${TEST_HOST_ERROR.MANIFEST_SCHEMA_INVALID}:Conflicting configBridge and permissions.configBridge`);
+      }
+    }
+    const resolvedConfigBridge = topConfigBridge || permsConfigBridge;
     const cbScopes =
-      (manifest.permissions && manifest.permissions.configBridge && manifest.permissions.configBridge.scopes) ||
-      (manifest.configBridge && manifest.configBridge.scopes) ||
-      [];
+      resolvedConfigBridge && Array.isArray(resolvedConfigBridge.scopes) ? resolvedConfigBridge.scopes : [];
     const scopeAccessMap = new Map();
     let resolvedConfigScopes = [];
     if ((effectiveSurface === TEST_HOST_SURFACE.DESKTOP || hasLiveRemoteBridge) && isTrusted) {
@@ -1158,26 +1223,30 @@ function createTestHost({
       effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB ? EMITTER_SURFACES.REMOTE : EMITTER_SURFACES.DESKTOP;
     const registerModulesSource = emitRegisterModulesFunctionSource(bundleInput, { surface: emitterSurface });
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-test-host-'));
-    const safeFileId = String(pluginId || 'plugin').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'plugin';
-    const tmpFile = path.join(tmpDir, `${safeFileId}.register-modules.cjs`);
+    const tmpFile = path.join(tmpDir, getSafeRegisterModuleFileName(pluginId));
     let resolvedTmpFile = null;
     let registerFn;
+    let primaryErr = null;
+    let cleanupErr = null;
     try {
       fs.chmodSync(tmpDir, 0o700);
-      const fd = fs.openSync(tmpFile, 'wx', 0o600);
-      try {
-        fs.writeFileSync(fd, `'use strict';\nmodule.exports = (${registerModulesSource});\n`, 'utf8');
-      } finally {
-        fs.closeSync(fd);
-      }
+      writeRegisterModuleTempFile(tmpFile, `'use strict';\nmodule.exports = (${registerModulesSource});\n`);
       resolvedTmpFile = require.resolve(tmpFile);
       registerFn = require(resolvedTmpFile);
+    } catch (err) {
+      primaryErr = err;
+      throw err;
     } finally {
       if (resolvedTmpFile && Object.hasOwn(require.cache, resolvedTmpFile)) {
-        delete require.cache[resolvedTmpFile];
+        Reflect.deleteProperty(require.cache, resolvedTmpFile);
       }
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch (rmErr) {
+        cleanupErr = rmErr;
+      }
     }
+    if (!primaryErr && cleanupErr) throw cleanupErr;
     if (typeof registerFn !== 'function') {
       throw new Error(TEST_HOST_ERROR.PLUGIN_EXEC);
     }
@@ -1217,7 +1286,7 @@ function createTestHost({
     }
     if (explicitManifest !== null && explicitManifest !== undefined) {
       const rawRel = typeof explicitManifest === 'string' ? explicitManifest : '';
-      if (!rawRel || !rawRel.trim() || !rawRel.toLowerCase().endsWith('.json') || isUnsafeSdkPath(rawRel)) {
+      if (!rawRel || rawRel.trim() !== rawRel || !rawRel.toLowerCase().endsWith('.json') || isUnsafeSdkPath(rawRel)) {
         throw new Error(`ERR_INVALID_MANIFEST_PATH:${String(explicitManifest)}`);
       }
       const check = resolveContainedRelativePath(rawDir, rawRel, { mustExist: true, label: rawRel });
@@ -1255,7 +1324,7 @@ function createTestHost({
     if (!bundleSpec) {
       throw new Error(TEST_HOST_ERROR.MISSING_RENDERER_ENTRY);
     }
-    const snap = snapshotRendererBundleInMemory(path.resolve(String(pluginDir).trim()), bundleSpec, {
+    const snap = snapshotRendererBundleInMemory(path.resolve(String(pluginDir)), bundleSpec, {
       mainHookScript: validation.manifest.entry.mainHookScript || null,
     });
     const declaredSha = validation.manifest.integrity && validation.manifest.integrity.rendererBundleSha256;
