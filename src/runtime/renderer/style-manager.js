@@ -138,8 +138,16 @@ const HOST_CONTEXT_SELECTOR_RE = /:\s*host-context\s*\(/i;
 const ROOT_SELECTOR_PREFIX_RE = /^(?:html|body|:root)(?![a-z0-9_-])/i;
 const FORBIDDEN_NESTING_RE = /&[^&;{}]*[+~]|:\s*has\s*\(/i;
 const SAFE_LOCAL_FRAGMENT_URL_RE = /^#[a-zA-Z0-9._:-]+$/;
-const IMAGE_SET_QUOTED_URL_RE = /image-set\s*\([^)]*["']/i;
+const SAFE_IMAGE_TYPE_MIME_RE = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i;
 const URL_CALL_RE = /url\(/i;
+const IMAGE_FN_NAME_MAP = createLookupMap([
+  'image-set',
+  '-webkit-image-set',
+  '-moz-image-set',
+  '-o-image-set',
+  'image',
+  'src',
+]);
 const KEYFRAMES_NAME_RE = /^@-?(?:webkit-)?keyframes\s+([a-zA-Z0-9_-]+)/i;
 const ANIM_DECL_RE = /(^|[;{])(\s*animation(?:-name)?\s*:)([^;}]+)/gi;
 const IDENT_TOKEN_RE = /[a-zA-Z0-9_-]+/g;
@@ -706,6 +714,147 @@ function extractUrlCallTarget(str, openParenIdx) {
   return { valid: true, target: raw, endIdx: i };
 }
 
+function findMatchingCloseParen(str, openParenIdx) {
+  let depth = 1;
+  let quote = null;
+  for (let i = openParenIdx + 1; i < str.length; i += 1) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function readQuotedStringToken(str, startIdx) {
+  const quote = str[startIdx];
+  let raw = '';
+  let i = startIdx + 1;
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === '\\' && i + 1 < str.length) {
+      raw += ch + str[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === quote) {
+      return { valid: true, raw, endIdx: i };
+    }
+    raw += ch;
+    i += 1;
+  }
+  return { valid: false, raw: '', endIdx: str.length };
+}
+
+function isDisallowedTypeCall(str, openParenIdx, closeParenIdx) {
+  const inner = _StringTrim(_StringSlice(str, openParenIdx + 1, closeParenIdx));
+  if (!inner) return true;
+  const first = inner[0];
+  if (first !== '"' && first !== "'") return true;
+  const tok = readQuotedStringToken(inner, 0);
+  if (!tok.valid) return true;
+  if (_StringTrim(_StringSlice(inner, tok.endIdx + 1)) !== '') return true;
+  const decodedMime = _StringTrim(decodeCssEscapesRaw(tok.raw));
+  return !testRegexSafe(SAFE_IMAGE_TYPE_MIME_RE, decodedMime);
+}
+
+function hasDisallowedImageFunctionArgs(str, openParenIdx, closeParenIdx, allowTypeCall) {
+  let i = openParenIdx + 1;
+  while (i < closeParenIdx) {
+    const ch = str[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      // Quoted strings inside image-set/image/src are forbidden outside validated type("mime").
+      return true;
+    }
+    if (ch === ':' || (ch === '/' && i + 1 < closeParenIdx && str[i + 1] === '/')) {
+      return true;
+    }
+    if (allowTypeCall && (ch === 't' || ch === 'T') && (i === openParenIdx + 1 || !isAsciiIdentChar(str[i - 1]))) {
+      const maybeType = _StringToLowerCase(_StringSlice(str, i, i + 5));
+      if (maybeType === 'type(') {
+        const typeClose = findMatchingCloseParen(str, i + 4);
+        if (typeClose === -1 || typeClose >= closeParenIdx) return true;
+        if (isDisallowedTypeCall(str, i + 4, typeClose)) return true;
+        i = typeClose + 1;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return false;
+}
+
+function hasDisallowedOwnerImageFunction(str) {
+  let quote = null;
+  let i = 0;
+  while (i < str.length) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (isAsciiIdentChar(ch) && (i === 0 || !isAsciiIdentChar(str[i - 1]))) {
+      let end = i + 1;
+      while (end < str.length && isAsciiIdentChar(str[end])) end += 1;
+      let wsEnd = end;
+      while (wsEnd < str.length && isWhitespaceChar(str[wsEnd])) wsEnd += 1;
+      if (wsEnd < str.length && str[wsEnd] === '(') {
+        const fnName = _StringToLowerCase(_StringSlice(str, i, end));
+        if (_ObjectHasOwn(IMAGE_FN_NAME_MAP, fnName)) {
+          const closeIdx = findMatchingCloseParen(str, wsEnd);
+          if (closeIdx === -1) return true;
+          const allowTypeCall = fnName !== 'image' && fnName !== 'src';
+          if (hasDisallowedImageFunctionArgs(str, wsEnd, closeIdx, allowTypeCall)) {
+            return true;
+          }
+          i = wsEnd + 1;
+          continue;
+        }
+      }
+      i = end;
+      continue;
+    }
+    i += 1;
+  }
+  return false;
+}
+
 function hasDisallowedOwnerUrl(str) {
   let quote = null;
   let i = 0;
@@ -905,7 +1054,6 @@ function validateSafeCssText(cssText, opts) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SELECTOR' };
     }
     const strippedQuotes = stripCssQuotedStrings(decoded);
-    const strippedSpaceNoQuotes = stripCssQuotedStrings(strippedSpace);
     if (
       testRegexSafe(FORBIDDEN_NESTING_RE, strippedQuotes) ||
       hasForbiddenOwnerNesting(strippedSpace) ||
@@ -913,12 +1061,18 @@ function validateSafeCssText(cssText, opts) {
     ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_NESTING' };
     }
+    const identDecodedCollapsed =
+      strippedCollapsed === normalized ? identDecoded : decodeIdentEscapesForUrlCheck(strippedCollapsed);
     if (
       hasDisallowedOwnerUrl(strippedSpace) ||
       (decoded !== strippedSpace && hasDisallowedOwnerUrl(decoded)) ||
       (identDecoded !== strippedSpace && hasDisallowedOwnerUrl(identDecoded)) ||
-      testRegexSafe(IMAGE_SET_QUOTED_URL_RE, strippedSpaceNoQuotes) ||
-      testRegexSafe(IMAGE_SET_QUOTED_URL_RE, strippedQuotes)
+      hasDisallowedOwnerImageFunction(strippedSpace) ||
+      (strippedCollapsed !== strippedSpace && hasDisallowedOwnerImageFunction(strippedCollapsed)) ||
+      (identDecoded !== strippedSpace && hasDisallowedOwnerImageFunction(identDecoded)) ||
+      (identDecodedCollapsed !== identDecoded &&
+        identDecodedCollapsed !== strippedCollapsed &&
+        hasDisallowedOwnerImageFunction(identDecodedCollapsed))
     ) {
       return { ok: false, reason: 'ERR_UNSAFE_CSS_CONSTRUCT' };
     }

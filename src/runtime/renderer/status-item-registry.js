@@ -25,13 +25,11 @@ const {
   _StringTrim,
   _ObjectCreate,
   _ObjectFreeze,
+  _ObjectHasOwn,
   _ArrayIsArray,
   _ReflectApply,
   _Map,
   _MapGet,
-  _MapSet,
-  _MapHas,
-  _MapDelete,
   _MapClear,
   _MapForEach,
   _Set,
@@ -42,6 +40,11 @@ const {
   defineSafeDataProp,
   pushSafeOwn: pushSafe,
   getOwn,
+  getNestedMap,
+  hasNestedMap,
+  setNestedMap,
+  deleteNestedMap,
+  isTrustedUiEvent,
   reportSafeWarn,
 } = require('./primordials');
 
@@ -111,8 +114,8 @@ function createStatusItemRegistry(doc, _win, options) {
   const rawOnError = getOwn(options, 'onError');
   const onError = typeof rawOnError === 'function' ? rawOnError : null;
   const allowFallbackBar = surface === HOST_SURFACES.REMOTE_WEB;
-  const itemsByKey = new _Map(); // `${pluginId}:${itemId}` -> itemRecord
-  const delegatedByKey = new _Map(); // `${pluginId}:${itemId}` -> { unregister }
+  const itemsByPlugin = new _Map(); // pluginId -> Map<itemId, itemRecord>
+  const delegatedByPlugin = new _Map(); // pluginId -> Map<itemId, { unregister }>
   let fallbackHostEl = null;
   let fallbackBarEl = null;
   let fallbackStyleEl = null;
@@ -133,8 +136,8 @@ function createStatusItemRegistry(doc, _win, options) {
   }
 
   function releaseDelegatedItem(key, pluginId, id, errorPrefix) {
-    const del = _MapGet(delegatedByKey, key);
-    _MapDelete(delegatedByKey, key);
+    const del = getNestedMap(delegatedByPlugin, pluginId, id);
+    deleteNestedMap(delegatedByPlugin, pluginId, id);
     const disposeFn = getOwn(del, 'dispose');
     if (typeof disposeFn === 'function') {
       try {
@@ -225,6 +228,7 @@ function createStatusItemRegistry(doc, _win, options) {
     fallbackHostEl.setAttribute('translate', 'no');
     fallbackHostEl.setAttribute('data-addon-host-no-translate', 'true');
     for (let i = 0; i < extraNoTranslateAttributes.length; i += 1) {
+      if (!_ObjectHasOwn(extraNoTranslateAttributes, i)) continue;
       fallbackHostEl.setAttribute(extraNoTranslateAttributes[i], 'true');
     }
     if (typeof fallbackHostEl.attachShadow === 'function') {
@@ -286,8 +290,10 @@ function createStatusItemRegistry(doc, _win, options) {
     }
 
     const sorted = [];
-    _MapForEach(itemsByKey, (rec) => {
-      pushSafe(sorted, rec);
+    _MapForEach(itemsByPlugin, (itemMap) => {
+      _MapForEach(itemMap, (rec) => {
+        pushSafe(sorted, rec);
+      });
     });
     // Local insertion sort using defineSafeDataProp — avoids prototype array mutators.
     for (let i = 1; i < sorted.length; i += 1) {
@@ -334,7 +340,7 @@ function createStatusItemRegistry(doc, _win, options) {
         btn.appendChild(badgeSpan);
       }
       btn.addEventListener('click', (ev) => {
-        if (ev && ev.isTrusted === false) return;
+        if (!isTrustedUiEvent(ev, btn)) return;
         if (typeof rec.onClick === 'function') {
           try {
             rec.onClick(buildClickPayload(rec, ev, btn));
@@ -351,34 +357,36 @@ function createStatusItemRegistry(doc, _win, options) {
     const svc = getDelegatedService();
     if (!svc) {
       // Clear any stale delegation handles and fall back to host bar
-      _MapClear(delegatedByKey);
+      _MapClear(delegatedByPlugin);
       renderFallbackItems();
       return;
     }
     // Delegate every active item that is not yet delegated
-    _MapForEach(itemsByKey, (rec, key) => {
-      if (!_MapHas(delegatedByKey, key)) {
-        try {
-          const res = svc.registerItem({
-            pluginId: rec.pluginId,
-            id: rec.id,
-            label: rec.label,
-            icon: rec.icon,
-            tooltip: rec.tooltip,
-            badge: rec.badge,
-            align: rec.align,
-            priority: rec.priority,
-            onClick: (ev) => {
-              if (typeof rec.onClick === 'function') {
-                rec.onClick(buildClickPayload(rec, ev, ev && ev.anchorEl ? ev.anchorEl : null));
-              }
-            },
-          });
-          _MapSet(delegatedByKey, key, res || { delegated: true });
-        } catch (err) {
-          reportStatusError(`delegate_register_failed:${key}`, err);
+    _MapForEach(itemsByPlugin, (itemMap) => {
+      _MapForEach(itemMap, (rec) => {
+        if (!hasNestedMap(delegatedByPlugin, rec.pluginId, rec.id)) {
+          try {
+            const res = svc.registerItem({
+              pluginId: rec.pluginId,
+              id: rec.id,
+              label: rec.label,
+              icon: rec.icon,
+              tooltip: rec.tooltip,
+              badge: rec.badge,
+              align: rec.align,
+              priority: rec.priority,
+              onClick: (ev) => {
+                if (typeof rec.onClick === 'function') {
+                  rec.onClick(buildClickPayload(rec, ev, ev && ev.anchorEl ? ev.anchorEl : null));
+                }
+              },
+            });
+            setNestedMap(delegatedByPlugin, rec.pluginId, rec.id, res || { delegated: true });
+          } catch (err) {
+            reportStatusError(`delegate_register_failed:${rec.key}`, err);
+          }
         }
-      }
+      });
     });
     renderFallbackItems();
   }
@@ -393,6 +401,7 @@ function createStatusItemRegistry(doc, _win, options) {
     if (_ArrayIsArray(rawSurfaces) && rawSurfaces.length > 0) {
       let allowedOnSurface = false;
       for (let i = 0; i < rawSurfaces.length; i += 1) {
+        if (!_ObjectHasOwn(rawSurfaces, i)) continue;
         if (rawSurfaces[i] === surface) {
           allowedOnSurface = true;
           break;
@@ -434,10 +443,10 @@ function createStatusItemRegistry(doc, _win, options) {
     record.tooltip = typeof rawTooltip === 'string' ? rawTooltip : '';
     record.badge = rawBadge !== undefined && rawBadge !== null ? _String(rawBadge) : '';
     record.align = rawAlign === PLACEMENT_SIDES.LEFT ? PLACEMENT_SIDES.LEFT : PLACEMENT_SIDES.RIGHT;
-    record.priority = rawPriority !== undefined && _NumberIsFinite(parsedPriority) ? parsedPriority : 100;
+    record.priority = rawPriority !== undefined && rawPriority !== null && _NumberIsFinite(parsedPriority) ? parsedPriority : 100;
     record.onClick = typeof rawOnClick === 'function' ? rawOnClick : null;
     record.unsubLocale = null;
-    const prevRecord = _MapGet(itemsByKey, key);
+    const prevRecord = getNestedMap(itemsByPlugin, pluginId, id);
     if (prevRecord) {
       if (typeof prevRecord.unsubLocale === 'function') {
         try {
@@ -449,11 +458,11 @@ function createStatusItemRegistry(doc, _win, options) {
       }
       releaseDelegatedItem(key, pluginId, id, 'replace_delegate');
     }
-    _MapSet(itemsByKey, key, record);
+    setNestedMap(itemsByPlugin, pluginId, id, record);
 
     const pushItemPatch = () => {
-      if (_MapGet(itemsByKey, key) !== record) return;
-      const del = _MapGet(delegatedByKey, key);
+      if (getNestedMap(itemsByPlugin, pluginId, id) !== record) return;
+      const del = getNestedMap(delegatedByPlugin, pluginId, id);
       const delUpdateFn = getOwn(del, 'update');
       const patchObj = _ObjectCreate(null);
       defineSafeDataProp(patchObj, 'label', record.label);
@@ -489,7 +498,7 @@ function createStatusItemRegistry(doc, _win, options) {
     if (record.getLabel && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
       try {
         record.unsubLocale = themeAndI18n.onLocaleDidChange(() => {
-          if (_MapGet(itemsByKey, key) !== record || !record.getLabel) return;
+          if (getNestedMap(itemsByPlugin, pluginId, id) !== record || !record.getLabel) return;
           try {
             const next = record.getLabel();
             if (typeof next === 'string' && _StringTrim(next) && next !== record.label) {
@@ -525,7 +534,7 @@ function createStatusItemRegistry(doc, _win, options) {
             }
           },
         });
-        _MapSet(delegatedByKey, key, res || { delegated: true });
+        setNestedMap(delegatedByPlugin, pluginId, id, res || { delegated: true });
       } catch (err) {
         reportStatusError(`delegate_initial_register_failed:${key}`, err);
       }
@@ -536,7 +545,7 @@ function createStatusItemRegistry(doc, _win, options) {
     return _ObjectFreeze({
       id,
       update(patch) {
-        if (_MapGet(itemsByKey, key) !== record || !patch || typeof patch !== 'object') return;
+        if (getNestedMap(itemsByPlugin, pluginId, id) !== record || !patch || typeof patch !== 'object') return;
         const pLabel = getOwn(patch, 'label');
         const pIcon = getOwn(patch, 'icon');
         const pTooltip = getOwn(patch, 'tooltip');
@@ -546,14 +555,14 @@ function createStatusItemRegistry(doc, _win, options) {
         if (pIcon !== undefined) record.icon = _String(pIcon || '');
         if (pTooltip !== undefined) record.tooltip = _String(pTooltip || '');
         if (pBadge !== undefined) record.badge = pBadge === null ? '' : _String(pBadge);
-        if (pPriority !== undefined && _NumberIsFinite(_Number(pPriority))) {
+        if (pPriority !== undefined && pPriority !== null && _NumberIsFinite(_Number(pPriority))) {
           record.priority = _Number(pPriority);
         }
         pushItemPatch();
       },
       dispose() {
-        if (_MapGet(itemsByKey, key) !== record) return;
-        _MapDelete(itemsByKey, key);
+        if (getNestedMap(itemsByPlugin, pluginId, id) !== record) return;
+        deleteNestedMap(itemsByPlugin, pluginId, id);
         if (typeof record.unsubLocale === 'function') {
           try {
             record.unsubLocale();
@@ -570,27 +579,29 @@ function createStatusItemRegistry(doc, _win, options) {
 
   function listStatusItems() {
     const out = [];
-    _MapForEach(itemsByKey, (r) => {
-      pushSafe(
-        out,
-        _ObjectFreeze({
-          pluginId: r.pluginId,
-          id: r.id,
-          label: r.label,
-          icon: r.icon,
-          tooltip: r.tooltip,
-          badge: r.badge,
-          align: r.align,
-          priority: r.priority,
-          delegated: _MapHas(delegatedByKey, r.key),
-        })
-      );
+    _MapForEach(itemsByPlugin, (itemMap) => {
+      _MapForEach(itemMap, (r) => {
+        pushSafe(
+          out,
+          _ObjectFreeze({
+            pluginId: r.pluginId,
+            id: r.id,
+            label: r.label,
+            icon: r.icon,
+            tooltip: r.tooltip,
+            badge: r.badge,
+            align: r.align,
+            priority: r.priority,
+            delegated: hasNestedMap(delegatedByPlugin, r.pluginId, r.id),
+          })
+        );
+      });
     });
     return out;
   }
 
   function invokeStatusItem(pluginId, itemId, clickEvent) {
-    const rec = _MapGet(itemsByKey, `${pluginId}:${itemId}`);
+    const rec = getNestedMap(itemsByPlugin, pluginId, itemId);
     if (!rec || typeof rec.onClick !== 'function') {
       return { ok: false, reason: 'ERR_STATUS_ITEM_NOT_FOUND' };
     }
@@ -605,31 +616,32 @@ function createStatusItemRegistry(doc, _win, options) {
   }
 
   function disposePlugin(pluginId) {
+    const itemMap = _MapGet(itemsByPlugin, pluginId);
+    if (!itemMap) return;
     const toRemove = [];
-    _MapForEach(itemsByKey, (rec, key) => {
-      if (rec.pluginId === pluginId) pushSafe(toRemove, key);
+    _MapForEach(itemMap, (rec, itemId) => {
+      pushSafe(toRemove, { itemId, rec });
     });
     for (let i = 0; i < toRemove.length; i += 1) {
-      const key = toRemove[i];
-      const rec = _MapGet(itemsByKey, key);
-      _MapDelete(itemsByKey, key);
+      const { itemId, rec } = toRemove[i];
+      deleteNestedMap(itemsByPlugin, pluginId, itemId);
       if (rec && typeof rec.unsubLocale === 'function') {
         try {
           rec.unsubLocale();
         } catch (err) {
-          reportStatusError(`dispose_plugin_unsub_locale_failed:${key}`, err);
+          reportStatusError(`dispose_plugin_unsub_locale_failed:${rec.key}`, err);
         }
         rec.unsubLocale = null;
       }
-      releaseDelegatedItem(key, pluginId, rec ? rec.id : '', 'dispose_plugin_delegate');
+      releaseDelegatedItem(rec ? rec.key : `${pluginId}:${itemId}`, pluginId, itemId, 'dispose_plugin_delegate');
     }
     renderFallbackItems();
   }
 
   function dispose() {
     const pluginIds = new _Set();
-    _MapForEach(itemsByKey, (rec) => {
-      if (rec && typeof rec.pluginId === 'string') _SetAdd(pluginIds, rec.pluginId);
+    _MapForEach(itemsByPlugin, (_itemMap, pluginId) => {
+      if (typeof pluginId === 'string') _SetAdd(pluginIds, pluginId);
     });
     _SetForEach(pluginIds, (pluginId) => {
       disposePlugin(pluginId);

@@ -36,6 +36,7 @@ const {
   _ArrayJoin,
   _ObjectCreate,
   _ObjectFreeze,
+  _ObjectKeys,
   _ObjectHasOwn,
   _Error,
   _String,
@@ -49,18 +50,85 @@ const {
   defineSafeDataProp,
   pushSafeOwn,
   getOwn,
+  isTrustedUiEvent,
   reportSafeWarn,
   _Boolean,
 } = require('./primordials');
 
+const MAX_SIG_NODES = 4096;
+const DEFAULT_LIST_PAGE_SIZE = 200;
+let moduleFieldAriaSeq = 0;
+
+function cloneStateNullProto(src) {
+  const out = _ObjectCreate(null);
+  if (src && typeof src === 'object') {
+    const keys = _ObjectKeys(src);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      defineSafeDataProp(out, k, src[k]);
+    }
+  }
+  return out;
+}
+
+function encodeValueSignature(val, state, depth) {
+  state.nodes += 1;
+  if (state.nodes > MAX_SIG_NODES || depth > 32) {
+    state.overflow = true;
+    return '';
+  }
+  if (val === undefined) return 'U';
+  if (val === null) return 'N';
+  const t = typeof val;
+  if (t === 'boolean') return val ? 'T' : 'F';
+  if (t === 'number') {
+    if (val !== val) return 'D:NaN';
+    if (val === 0 && 1 / val === -Infinity) return 'D:-0';
+    return `D:${_String(val)}`;
+  }
+  if (t === 'string') {
+    return `S:${val.length}:${val}`;
+  }
+  if (t !== 'object') return `O:${t}`;
+  if (_ArrayIsArray(val)) {
+    const parts = [];
+    const len = val.length;
+    if (len > MAX_SIG_NODES - state.nodes) {
+      state.overflow = true;
+      return '';
+    }
+    for (let i = 0; i < len; i += 1) {
+      if (!_ObjectHasOwn(val, i)) {
+        pushSafeOwn(parts, 'H');
+      } else {
+        pushSafeOwn(parts, encodeValueSignature(val[i], state, depth + 1));
+      }
+      if (state.overflow) return '';
+    }
+    return `A[${len}](${_ArrayJoin(parts, ',')})`;
+  }
+  const keys = _ObjectKeys(val);
+  if (keys.length > MAX_SIG_NODES - state.nodes) {
+    state.overflow = true;
+    return '';
+  }
+  const parts = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    pushSafeOwn(parts, `${k.length}:${k}=${encodeValueSignature(getOwn(val, k), state, depth + 1)}`);
+    if (state.overflow) return '';
+  }
+  return `O{${_ArrayJoin(parts, ',')}}`;
+}
+
 function safeSignature(val) {
-  try {
-    const res = safeJsonStringify(val);
-    return typeof res === 'string' ? res : null;
-  } catch (_err) {
-    reportSafeWarn('ui-schema-renderer:safeSignature', _err);
+  const state = { nodes: 0, overflow: false };
+  const sig = encodeValueSignature(val, state, 0);
+  if (state.overflow) {
     return null;
   }
+  return sig;
 }
 
 function isKoreanLocale(themeAndI18n) {
@@ -221,7 +289,7 @@ const SCHEMA_UI_CSS = `
   color: var(--ag-text, #f1f5f9);
 }
 .ag-ui-close:focus-visible {
-  outline: 2px solid var(--ag-primary, #2563eb);
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 2px;
 }
 .ag-ui-body {
@@ -350,7 +418,7 @@ const SCHEMA_UI_CSS = `
   border-color: rgba(148, 163, 184, 0.34);
 }
 .ag-btn:focus-visible {
-  outline: 2px solid var(--ag-primary, #2563eb);
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 2px;
 }
 .ag-btn[data-variant="primary"] {
@@ -405,12 +473,12 @@ const SCHEMA_UI_CSS = `
   appearance: none;
   -webkit-appearance: none;
   position: relative;
-  width: 38px;
-  height: 22px;
+  width: 42px;
+  height: 24px;
   margin: 0;
   border-radius: 999px;
-  border: 1px solid var(--ag-border-strong, rgba(255, 255, 255, 0.16));
-  background: rgba(148, 163, 184, 0.28);
+  border: 1px solid var(--ag-toggle-off-border, #64748b);
+  background: var(--ag-toggle-off-bg, #64748b);
   cursor: pointer;
   flex-shrink: 0;
   transition: background-color 150ms ease, border-color 150ms ease;
@@ -420,8 +488,8 @@ const SCHEMA_UI_CSS = `
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: #ffffff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
@@ -429,18 +497,27 @@ const SCHEMA_UI_CSS = `
 }
 .ag-toggle-row input[type="checkbox"]:checked {
   background: var(--ag-primary, #2563eb);
-  border-color: transparent;
+  border-color: var(--ag-primary, #2563eb);
 }
 .ag-toggle-row input[type="checkbox"]:checked::before {
-  transform: translateX(16px);
+  transform: translateX(18px);
 }
 .ag-toggle-row input[type="checkbox"]:focus-visible {
-  outline: 2px solid var(--ag-primary, #2563eb);
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 2px;
 }
 .ag-toggle-row input[type="checkbox"]:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+.ag-field input[type="range"] {
+  min-height: 24px;
+  width: 100%;
+  cursor: pointer;
+}
+.ag-field input[type="range"]:focus-visible {
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
+  outline-offset: 2px;
 }
 .ag-input, .ag-textarea, .ag-select {
   width: 100%;
@@ -457,7 +534,7 @@ const SCHEMA_UI_CSS = `
 .ag-input:hover:not(:disabled),
 .ag-textarea:hover:not(:disabled),
 .ag-select:hover:not(:disabled) {
-  border-color: rgba(148, 163, 184, 0.36);
+  border-color: var(--ag-focus-ring-solid, #60a5fa);
 }
 .ag-input:focus,
 .ag-textarea:focus,
@@ -531,7 +608,7 @@ const SCHEMA_UI_CSS = `
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
 }
 .ag-segmented-btn:focus-visible {
-  outline: 2px solid var(--ag-primary, #2563eb);
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 1px;
 }
 .ag-segmented-btn:disabled {
@@ -573,7 +650,7 @@ const SCHEMA_UI_CSS = `
   font-weight: 600;
 }
 .ag-tab-btn:focus-visible {
-  outline: 2px solid var(--ag-primary, #2563eb);
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 2px;
 }
 .ag-field-error {
@@ -697,8 +774,9 @@ function createSchemaUiController(doc, containerEl, options) {
   }
 
   let currentTree = tree;
-  let currentState = rawState && typeof rawState === 'object' ? { ...rawState } : {};
+  let currentState = rawState && typeof rawState === 'object' ? cloneStateNullProto(rawState) : _ObjectCreate(null);
   let lastUpdateSignature = null;
+  let disposed = false;
   const elementsById = new _Map(); // nodeId -> { nodeType, wrapperEl, controlEl, labelEl }
   const refsByNode = new _WeakMap(); // nodeObj -> ref (supports state sync even without node.id)
 
@@ -721,7 +799,7 @@ function createSchemaUiController(doc, containerEl, options) {
     lastUpdateSignature = null;
     if (typeof onChange === 'function') {
       try {
-        onChange({ field, value, state: { ...currentState } });
+        onChange({ field, value, state: cloneStateNullProto(currentState) });
       } catch (err) {
         reportCallbackError('onChange', err);
       }
@@ -733,7 +811,7 @@ function createSchemaUiController(doc, containerEl, options) {
   function emitAction(actionId, payload) {
     if (typeof onAction === 'function') {
       try {
-        onAction({ actionId, payload, state: { ...currentState } });
+        onAction({ actionId, payload, state: cloneStateNullProto(currentState) });
       } catch (err) {
         reportCallbackError('onAction', err);
       }
@@ -770,10 +848,28 @@ function createSchemaUiController(doc, containerEl, options) {
         controlEl.setAttribute('aria-disabled', disabled ? 'true' : 'false');
       }
       const kids = controlEl.childNodes || [];
+      const isTabsControl = controlEl.getAttribute('data-ag-tabs') === '1';
+      let rovingTab = null;
       for (let i = 0; i < kids.length; i += 1) {
         const kid = kids[i];
         if (kid && 'disabled' in kid) {
           kid.disabled = disabled;
+        }
+        if (isTabsControl && kid && typeof kid.setAttribute === 'function') {
+          if (disabled) {
+            kid.setAttribute('tabindex', '-1');
+          } else if (!rovingTab && typeof kid.getAttribute === 'function' && kid.getAttribute('aria-selected') === 'true') {
+            rovingTab = kid;
+          }
+        }
+      }
+      if (isTabsControl && !disabled) {
+        if (!rovingTab && kids.length > 0) rovingTab = kids[0];
+        for (let i = 0; i < kids.length; i += 1) {
+          const kid = kids[i];
+          if (kid && typeof kid.setAttribute === 'function') {
+            kid.setAttribute('tabindex', kid === rovingTab ? '0' : '-1');
+          }
         }
       }
     }
@@ -827,24 +923,30 @@ function createSchemaUiController(doc, containerEl, options) {
       if (cfg.role !== 'tab') return;
       const kids = targetEl.childNodes || [];
       let matched = null;
-      if (selectedBtn && typeof selectedBtn.setAttribute === 'function') {
+      if (selectedBtn && !selectedBtn.disabled && typeof selectedBtn.setAttribute === 'function') {
         matched = selectedBtn;
       } else {
         for (let j = 0; j < kids.length; j += 1) {
           const kid = kids[j];
-          if (kid && typeof kid.getAttribute === 'function' && kid.getAttribute(cfg.activeAttr) === 'true') {
+          if (kid && !kid.disabled && typeof kid.getAttribute === 'function' && kid.getAttribute(cfg.activeAttr) === 'true') {
             matched = kid;
             break;
           }
         }
-        if (!matched && kids.length > 0) {
-          matched = kids[0];
+        if (!matched) {
+          for (let j = 0; j < kids.length; j += 1) {
+            const kid = kids[j];
+            if (kid && !kid.disabled) {
+              matched = kid;
+              break;
+            }
+          }
         }
       }
       for (let j = 0; j < kids.length; j += 1) {
         const kid = kids[j];
         if (kid && typeof kid.setAttribute === 'function') {
-          kid.setAttribute('tabindex', kid === matched ? '0' : '-1');
+          kid.setAttribute('tabindex', kid === matched && !kid.disabled ? '0' : '-1');
         }
       }
     };
@@ -886,12 +988,12 @@ function createSchemaUiController(doc, containerEl, options) {
       const entry = { btn, optVal };
       pushSafeOwn(btnEntries, entry);
       btn.addEventListener('click', (ev) => {
-        if (ev && ev.isTrusted === false) return;
+        if (!isTrustedUiEvent(ev, btn)) return;
         activateEntry(entry);
       });
       if (cfg.role === 'tab') {
         btn.addEventListener('keydown', (ev) => {
-          if (!ev || ev.isTrusted === false) return;
+          if (!isTrustedUiEvent(ev, btn)) return;
           const target = resolveTablistTargetEntry(btnEntries, entry, ev.key);
           if (!target) return;
           if (typeof ev.preventDefault === 'function') ev.preventDefault();
@@ -920,35 +1022,54 @@ function createSchemaUiController(doc, containerEl, options) {
     if (badgeEl.textContent) parentEl.appendChild(badgeEl);
   }
 
-  function appendListActionButton(parentEl, act, defaultPayload) {
+  function appendListActionButton(parentEl, act, defaultPayload, focusMeta) {
     const actId = getOwn(act, 'actionId');
-    if (!act || !actId) return;
+    if (!act || !actId) return null;
     const btn = doc.createElement('button');
     btn.type = 'button';
     btn.className = 'ag-btn';
     const actVariant = getOwn(act, 'variant');
     if (actVariant) btn.setAttribute('data-variant', _String(actVariant));
     if (getOwn(act, 'disabled')) btn.disabled = true;
+    if (focusMeta && focusMeta.itemId !== null && focusMeta.itemId !== undefined) {
+      btn.setAttribute('data-ag-item-id', focusMeta.itemId);
+    }
+    btn.setAttribute('data-ag-action-id', _String(actId));
+    if (focusMeta && focusMeta.actionIdx !== undefined) {
+      btn.setAttribute('data-ag-action-idx', _String(focusMeta.actionIdx));
+    }
     btn.textContent = _String(getOwn(act, 'label') || getOwn(act, 'actionLabel') || 'Open');
     const actPayload = getOwn(act, 'payload');
     btn.addEventListener('click', (ev) => {
-      if (ev && ev.isTrusted === false) return;
+      if (!isTrustedUiEvent(ev, btn)) return;
       emitAction(actId, actPayload !== undefined ? actPayload : defaultPayload);
     });
     parentEl.appendChild(btn);
+    return btn;
   }
 
-  function populateListItems(listEl, rawItems) {
+  function populateListItems(listEl, rawItems, listState) {
     let focusedItemId = null;
+    let focusedActionId = null;
+    let focusedActionIdx = null;
     const listRoot = typeof listEl.getRootNode === 'function' ? listEl.getRootNode() : null;
     const activeEl = (listRoot && listRoot.activeElement) || doc.activeElement;
     if (activeEl && typeof activeEl.getAttribute === 'function') {
       focusedItemId = activeEl.getAttribute('data-ag-item-id');
+      focusedActionId = activeEl.getAttribute('data-ag-action-id');
+      focusedActionIdx = activeEl.getAttribute('data-ag-action-idx');
     }
     while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
     const items = _ArrayIsArray(rawItems) ? rawItems : [];
+    const pageLimit =
+      listState && _NumberIsInteger(listState.limit) && listState.limit > 0
+        ? listState.limit
+        : DEFAULT_LIST_PAGE_SIZE;
+    const renderCount = items.length > pageLimit ? pageLimit : items.length;
     let restoreFocusEl = null;
-    for (let i = 0; i < items.length; i += 1) {
+    let restoreFallbackBtn = null;
+    let restoreFallbackLi = null;
+    for (let i = 0; i < renderCount; i += 1) {
       if (!_ObjectHasOwn(items, i)) continue;
       const item = items[i];
       const li = doc.createElement('li');
@@ -993,35 +1114,93 @@ function createSchemaUiController(doc, containerEl, options) {
       const liItemId = itemId !== undefined && itemId !== null ? _String(itemId) : null;
       if (liItemId) li.setAttribute('data-ag-item-id', liItemId);
       const itemActionId = isObj ? getOwn(item, 'actionId') : undefined;
+      const isFocusedRow = _Boolean(focusedItemId && liItemId === focusedItemId);
       if (actions && actions.length > 0) {
         const actionsWrap = doc.createElement('div');
         actionsWrap.className = 'ag-list-actions';
         for (let a = 0; a < actions.length; a += 1) {
-          if (_ObjectHasOwn(actions, a)) appendListActionButton(actionsWrap, actions[a], itemId);
+          if (!_ObjectHasOwn(actions, a)) continue;
+          const actObj = actions[a];
+          const actBtn = appendListActionButton(actionsWrap, actObj, itemId, {
+            itemId: liItemId,
+            actionIdx: a,
+          });
+          if (isFocusedRow && actBtn) {
+            if (!restoreFallbackBtn) restoreFallbackBtn = actBtn;
+            const actIdStr = _String(getOwn(actObj, 'actionId') || '');
+            if (focusedActionId && actIdStr === focusedActionId) {
+              restoreFocusEl = actBtn;
+            } else if (!restoreFocusEl && focusedActionIdx !== null && _String(a) === focusedActionIdx) {
+              restoreFocusEl = actBtn;
+            }
+          }
         }
         li.appendChild(actionsWrap);
       } else if (isObj && itemActionId) {
-        appendListActionButton(
+        const singleBtn = appendListActionButton(
           li,
           { actionId: itemActionId, label: getOwn(item, 'actionLabel') || 'Open', payload: getOwn(item, 'payload') },
-          itemId
+          itemId,
+          { itemId: liItemId, actionIdx: 0 }
         );
+        if (isFocusedRow && singleBtn) {
+          if (!restoreFallbackBtn) restoreFallbackBtn = singleBtn;
+          if (focusedActionId && _String(itemActionId) === focusedActionId) {
+            restoreFocusEl = singleBtn;
+          }
+        }
       }
-      if (focusedItemId && liItemId === focusedItemId) {
-        restoreFocusEl = li;
+      if (isFocusedRow) {
+        restoreFallbackLi = li;
       }
       listEl.appendChild(li);
     }
-    if (restoreFocusEl && typeof restoreFocusEl.focus === 'function') {
+    if (items.length > renderCount) {
+      const remaining = items.length - renderCount;
+      const moreRow = doc.createElement('li');
+      moreRow.className = 'ag-list-item';
+      const moreBtn = doc.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'ag-btn';
+      moreBtn.setAttribute('data-ag-list-show-more', '1');
+      moreBtn.textContent = isKoreanLocale(themeAndI18n)
+        ? `더 보기 (${remaining}개 남음)`
+        : `Show more (${remaining} more)`;
+      moreBtn.addEventListener('click', (ev) => {
+        if (!isTrustedUiEvent(ev, moreBtn)) return;
+        const nextState = listState || { limit: pageLimit };
+        nextState.limit = pageLimit + DEFAULT_LIST_PAGE_SIZE;
+        populateListItems(listEl, rawItems, nextState);
+      });
+      moreRow.appendChild(moreBtn);
+      listEl.appendChild(moreRow);
+    }
+    const targetFocus = restoreFocusEl || restoreFallbackBtn || restoreFallbackLi;
+    if (targetFocus && typeof targetFocus.focus === 'function') {
+      if (targetFocus === restoreFallbackLi && typeof targetFocus.setAttribute === 'function') {
+        targetFocus.setAttribute('tabindex', '-1');
+      }
       try {
-        restoreFocusEl.focus();
+        targetFocus.focus();
       } catch (focusErr) {
         reportSafeWarn('ui-schema-renderer:restoreListFocus', focusErr);
       }
     }
   }
 
-  let fieldAriaSeq = 0;
+  function listWindowSignature(rawItems, limit) {
+    const items = _ArrayIsArray(rawItems) ? rawItems : [];
+    const cap = items.length > limit ? limit : items.length;
+    const state = { nodes: 0, overflow: false };
+    const parts = [];
+    for (let i = 0; i < cap; i += 1) {
+      if (!_ObjectHasOwn(items, i)) pushSafeOwn(parts, 'H');
+      else pushSafeOwn(parts, encodeValueSignature(items[i], state, 1));
+      if (state.overflow) return null;
+    }
+    return `L:${items.length}:${cap}:${_ArrayJoin(parts, ',')}`;
+  }
+
   function syncFieldErrorEl(wrapperEl, ref, errorMsg) {
     const clean = typeof errorMsg === 'string' && _StringTrim(errorMsg) ? _StringTrim(errorMsg) : '';
     if (clean) {
@@ -1029,8 +1208,8 @@ function createSchemaUiController(doc, containerEl, options) {
         ref.errorEl = doc.createElement('span');
         ref.errorEl.className = 'ag-field-error';
         ref.errorEl.setAttribute('role', 'alert');
-        fieldAriaSeq += 1;
-        ref.errorId = `ag-field-err-${fieldAriaSeq}`;
+        moduleFieldAriaSeq += 1;
+        ref.errorId = `ag-field-err-${moduleFieldAriaSeq}`;
         ref.errorEl.setAttribute('id', ref.errorId);
         wrapperEl.appendChild(ref.errorEl);
       }
@@ -1074,12 +1253,12 @@ function createSchemaUiController(doc, containerEl, options) {
     }
   }
 
-  function createFieldContainer(tagName, labelText) {
+  function createFieldContainer(tagName, labelText, labelTagName = 'span') {
     const wrapperEl = doc.createElement(tagName);
     wrapperEl.className = 'ag-field';
     let labelEl = null;
     if (labelText) {
-      labelEl = doc.createElement(tagName === 'div' ? 'label' : 'span');
+      labelEl = doc.createElement(labelTagName);
       labelEl.className = 'ag-field-label';
       labelEl.textContent = _String(labelText);
       wrapperEl.appendChild(labelEl);
@@ -1140,6 +1319,7 @@ function createSchemaUiController(doc, containerEl, options) {
       case UI_NODE_TYPE.TOGGLE:
         syncLabelEl(ref, nodeLabel, 'span', 'ag-field-label');
         if (ref.controlEl) ref.controlEl.checked = _Boolean(val);
+        syncFieldErrorEl(ref.wrapperEl, ref, getOwn(node, 'error'));
         return true;
       case UI_NODE_TYPE.INPUT:
       case UI_NODE_TYPE.TEXTAREA: {
@@ -1212,6 +1392,7 @@ function createSchemaUiController(doc, containerEl, options) {
           }
           if (val !== undefined && val !== null) ref.controlEl.value = _String(val);
         }
+        syncFieldErrorEl(ref.wrapperEl, ref, getOwn(node, 'error'));
         return true;
       case UI_NODE_TYPE.SEGMENTED:
       case UI_NODE_TYPE.TABS: {
@@ -1275,6 +1456,7 @@ function createSchemaUiController(doc, containerEl, options) {
             ref.controlEl.value = _String(val);
           }
         }
+        syncFieldErrorEl(ref.wrapperEl, ref, getOwn(node, 'error'));
         return true;
       }
       case UI_NODE_TYPE.PROGRESS: {
@@ -1298,9 +1480,10 @@ function createSchemaUiController(doc, containerEl, options) {
       }
       case UI_NODE_TYPE.LIST: {
         const nodeItems = getOwn(node, 'items');
-        const listSig = safeSignature(nodeItems || []);
+        if (!ref.listState) ref.listState = { limit: DEFAULT_LIST_PAGE_SIZE };
+        const listSig = listWindowSignature(nodeItems || [], ref.listState.limit);
         if ((listSig === null || ref.optSig !== listSig) && ref.wrapperEl) {
-          populateListItems(ref.wrapperEl, nodeItems);
+          populateListItems(ref.wrapperEl, nodeItems, ref.listState);
           ref.optSig = listSig;
         }
         return true;
@@ -1320,6 +1503,7 @@ function createSchemaUiController(doc, containerEl, options) {
     let errorId = null;
     let childrenMountEl = null;
     let optSig = null;
+    let listState = null;
     const nodeType = getOwn(node, 'type');
     const nodeId = getOwn(node, 'id');
     const nodeField = getOwn(node, 'field');
@@ -1398,7 +1582,7 @@ function createSchemaUiController(doc, containerEl, options) {
         if (nodeVariant) controlEl.setAttribute('data-variant', _String(nodeVariant));
         controlEl.textContent = _String(nodeLabel || nodeText || 'Action');
         controlEl.addEventListener('click', (ev) => {
-          if (ev && ev.isTrusted === false) return;
+          if (!isTrustedUiEvent(ev, controlEl)) return;
           const cur = liveSpec.current || node;
           emitAction(getOwn(cur, 'actionId') || getOwn(cur, 'id') || 'action', getOwn(cur, 'payload'));
         });
@@ -1415,7 +1599,7 @@ function createSchemaUiController(doc, containerEl, options) {
         controlEl.type = 'checkbox';
         controlEl.checked = _Boolean(stateVal);
         controlEl.addEventListener('change', (ev) => {
-          if (ev && ev.isTrusted === false) return;
+          if (!isTrustedUiEvent(ev, controlEl)) return;
           const cur = liveSpec.current || node;
           emitChange(getOwn(cur, 'field') || getOwn(cur, 'id'), _Boolean(controlEl.checked));
         });
@@ -1424,10 +1608,10 @@ function createSchemaUiController(doc, containerEl, options) {
         break;
       }
       case UI_NODE_TYPE.INPUT: {
-        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel));
+        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel, 'label'));
         controlEl = doc.createElement('input');
-        fieldAriaSeq += 1;
-        const inputControlId = `ag-ctrl-${fieldAriaSeq}`;
+        moduleFieldAriaSeq += 1;
+        const inputControlId = `ag-ctrl-${moduleFieldAriaSeq}`;
         controlEl.setAttribute('id', inputControlId);
         if (labelEl) labelEl.setAttribute('for', inputControlId);
         const nodeInputType = getOwn(node, 'inputType');
@@ -1443,14 +1627,14 @@ function createSchemaUiController(doc, containerEl, options) {
         if (nodePlaceholder) controlEl.setAttribute('placeholder', _String(nodePlaceholder));
         controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : '';
         controlEl.addEventListener('input', (ev) => {
-          if (ev && ev.isTrusted === false) return;
+          if (!isTrustedUiEvent(ev, controlEl)) return;
           const cur = liveSpec.current || node;
           const v = controlEl.type === 'number' && controlEl.value !== '' ? _Number(controlEl.value) : controlEl.value;
           emitChange(getOwn(cur, 'field') || getOwn(cur, 'id'), v);
         });
         controlEl.addEventListener('keydown', (ev) => {
           if (!ev || ev.key !== 'Enter') return;
-          if (ev.isComposing || ev.keyCode === 229 || ev.isTrusted === false) return;
+          if (ev.isComposing || ev.keyCode === 229 || !isTrustedUiEvent(ev, controlEl)) return;
           const cur = liveSpec.current || node;
           const submitActionId = getOwn(cur, 'submitActionId');
           if (submitActionId) {
@@ -1462,8 +1646,8 @@ function createSchemaUiController(doc, containerEl, options) {
           errorEl = doc.createElement('span');
           errorEl.className = 'ag-field-error';
           errorEl.setAttribute('role', 'alert');
-          fieldAriaSeq += 1;
-          errorId = `ag-field-err-${fieldAriaSeq}`;
+          moduleFieldAriaSeq += 1;
+          errorId = `ag-field-err-${moduleFieldAriaSeq}`;
           errorEl.setAttribute('id', errorId);
           errorEl.textContent = _StringTrim(nodeError);
           controlEl.setAttribute('aria-invalid', 'true');
@@ -1473,10 +1657,10 @@ function createSchemaUiController(doc, containerEl, options) {
         break;
       }
       case UI_NODE_TYPE.TEXTAREA: {
-        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel));
+        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel, 'label'));
         controlEl = doc.createElement('textarea');
-        fieldAriaSeq += 1;
-        const taControlId = `ag-ctrl-${fieldAriaSeq}`;
+        moduleFieldAriaSeq += 1;
+        const taControlId = `ag-ctrl-${moduleFieldAriaSeq}`;
         controlEl.setAttribute('id', taControlId);
         if (labelEl) labelEl.setAttribute('for', taControlId);
         controlEl.className = 'ag-textarea';
@@ -1487,7 +1671,7 @@ function createSchemaUiController(doc, containerEl, options) {
         if (nodePlaceholder) controlEl.setAttribute('placeholder', _String(nodePlaceholder));
         controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : '';
         controlEl.addEventListener('input', (ev) => {
-          if (ev && ev.isTrusted === false) return;
+          if (!isTrustedUiEvent(ev, controlEl)) return;
           const cur = liveSpec.current || node;
           emitChange(getOwn(cur, 'field') || getOwn(cur, 'id'), controlEl.value);
         });
@@ -1496,8 +1680,8 @@ function createSchemaUiController(doc, containerEl, options) {
           errorEl = doc.createElement('span');
           errorEl.className = 'ag-field-error';
           errorEl.setAttribute('role', 'alert');
-          fieldAriaSeq += 1;
-          errorId = `ag-field-err-${fieldAriaSeq}`;
+          moduleFieldAriaSeq += 1;
+          errorId = `ag-field-err-${moduleFieldAriaSeq}`;
           errorEl.setAttribute('id', errorId);
           errorEl.textContent = _StringTrim(nodeError);
           controlEl.setAttribute('aria-invalid', 'true');
@@ -1507,7 +1691,7 @@ function createSchemaUiController(doc, containerEl, options) {
         break;
       }
       case UI_NODE_TYPE.SELECT: {
-        ({ wrapperEl, labelEl } = createFieldContainer('label', nodeLabel));
+        ({ wrapperEl, labelEl } = createFieldContainer('label', nodeLabel, 'span'));
         controlEl = doc.createElement('select');
         controlEl.className = 'ag-select';
         const rawOptions = getOwn(node, 'options');
@@ -1525,7 +1709,7 @@ function createSchemaUiController(doc, containerEl, options) {
         }
         if (stateVal !== undefined && stateVal !== null) controlEl.value = _String(stateVal);
         controlEl.addEventListener('change', (ev) => {
-          if (ev && ev.isTrusted === false) return;
+          if (!isTrustedUiEvent(ev, controlEl)) return;
           const cur = liveSpec.current || node;
           emitChange(getOwn(cur, 'field') || getOwn(cur, 'id'), controlEl.value);
         });
@@ -1535,7 +1719,7 @@ function createSchemaUiController(doc, containerEl, options) {
       case UI_NODE_TYPE.SEGMENTED:
       case UI_NODE_TYPE.TABS: {
         const isTabs = nodeType === UI_NODE_TYPE.TABS;
-        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel));
+        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel, 'span'));
         controlEl = doc.createElement('div');
         controlEl.className = isTabs ? 'ag-tabs' : 'ag-segmented';
         controlEl.setAttribute('role', isTabs ? 'tablist' : 'group');
@@ -1558,7 +1742,7 @@ function createSchemaUiController(doc, containerEl, options) {
         break;
       }
       case UI_NODE_TYPE.SLIDER: {
-        ({ wrapperEl, labelEl } = createFieldContainer('label', nodeLabel));
+        ({ wrapperEl, labelEl } = createFieldContainer('label', nodeLabel, 'span'));
         controlEl = doc.createElement('input');
         controlEl.type = 'range';
         const nodeMin = getOwn(node, 'min');
@@ -1569,7 +1753,7 @@ function createSchemaUiController(doc, containerEl, options) {
         if (nodeStep !== undefined) controlEl.setAttribute('step', _String(nodeStep));
         controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : _String(nodeMin || 0);
         controlEl.addEventListener('input', (ev) => {
-          if (ev && ev.isTrusted === false) return;
+          if (!isTrustedUiEvent(ev, controlEl)) return;
           const cur = liveSpec.current || node;
           emitChange(getOwn(cur, 'field') || getOwn(cur, 'id'), _Number(controlEl.value));
         });
@@ -1577,7 +1761,7 @@ function createSchemaUiController(doc, containerEl, options) {
         break;
       }
       case UI_NODE_TYPE.PROGRESS: {
-        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel));
+        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel, 'span'));
         controlEl = doc.createElement('progress');
         controlEl.className = 'ag-progress';
         controlEl.setAttribute('aria-label', _String(nodeLabel || nodeId || resolveDefaultProgressLabel(themeAndI18n)));
@@ -1593,8 +1777,9 @@ function createSchemaUiController(doc, containerEl, options) {
         wrapperEl = doc.createElement('ul');
         wrapperEl.className = 'ag-list';
         const nodeItems = getOwn(node, 'items');
-        populateListItems(wrapperEl, nodeItems);
-        optSig = safeSignature(nodeItems || []);
+        listState = { limit: DEFAULT_LIST_PAGE_SIZE };
+        populateListItems(wrapperEl, nodeItems, listState);
+        optSig = listWindowSignature(nodeItems || [], listState.limit);
         break;
       }
       default:
@@ -1610,8 +1795,17 @@ function createSchemaUiController(doc, containerEl, options) {
       errorId,
       childrenMountEl,
       optSig,
+      listState,
+      childRefs: [],
       liveSpec,
     };
+    if (
+      nodeType === UI_NODE_TYPE.TOGGLE ||
+      nodeType === UI_NODE_TYPE.SELECT ||
+      nodeType === UI_NODE_TYPE.SLIDER
+    ) {
+      syncFieldErrorEl(wrapperEl, nodeRef, getOwn(node, 'error'));
+    }
     _WeakMapSet(refsByNode, node, nodeRef);
     if (nodeId) {
       wrapperEl.setAttribute('data-ag-node-id', nodeId);
@@ -1623,7 +1817,10 @@ function createSchemaUiController(doc, containerEl, options) {
     if (childrenMountEl && _ArrayIsArray(nodeChildren)) {
       for (let i = 0; i < nodeChildren.length; i += 1) {
         if (_ObjectHasOwn(nodeChildren, i)) {
-          childrenMountEl.appendChild(buildNodeElement(nodeChildren[i]));
+          const childNode = nodeChildren[i];
+          const childEl = buildNodeElement(childNode);
+          childrenMountEl.appendChild(childEl);
+          pushSafeOwn(nodeRef.childRefs, _WeakMapGet(refsByNode, childNode) || null);
         }
       }
     }
@@ -1637,18 +1834,26 @@ function createSchemaUiController(doc, containerEl, options) {
     patchExistingNode(ref, node);
     const nodeChildren = getOwn(node, 'children');
     if (ref.childrenMountEl && _ArrayIsArray(nodeChildren)) {
+      const prevChildRefs = ref.childRefs || [];
+      const nextChildRefs = [];
       const desiredChildren = [];
       for (let i = 0; i < nodeChildren.length; i += 1) {
         if (_ObjectHasOwn(nodeChildren, i)) {
-          pushSafeOwn(desiredChildren, reconcileNode(nodeChildren[i], nextSeenIds, false));
+          const childNode = nodeChildren[i];
+          const childId = getOwn(childNode, 'id');
+          const fallbackRef = !childId && i < prevChildRefs.length ? prevChildRefs[i] : null;
+          const childEl = reconcileNode(childNode, nextSeenIds, false, fallbackRef);
+          pushSafeOwn(desiredChildren, childEl);
+          pushSafeOwn(nextChildRefs, _WeakMapGet(refsByNode, childNode) || null);
         }
       }
+      ref.childRefs = nextChildRefs;
       syncChildOrder(ref.childrenMountEl, desiredChildren, ref.labelEl);
     }
     return ref.wrapperEl;
   }
 
-  function reconcileNode(node, nextSeenIds, isRoot = false) {
+  function reconcileNode(node, nextSeenIds, isRoot = false, fallbackRef = null) {
     const nodeId = getOwn(node, 'id');
     const nodeType = getOwn(node, 'type');
     if (nodeId && _MapHas(elementsById, nodeId)) {
@@ -1657,6 +1862,8 @@ function createSchemaUiController(doc, containerEl, options) {
         _SetAdd(nextSeenIds, nodeId);
         return patchAndReconcileChildren(ref, node, nextSeenIds);
       }
+    } else if (!nodeId && fallbackRef && fallbackRef.nodeType === nodeType && !getOwn(fallbackRef.liveSpec && fallbackRef.liveSpec.current, 'id')) {
+      return patchAndReconcileChildren(fallbackRef, node, nextSeenIds);
     } else if (isRoot && !nodeId && currentRootRef && currentRootRef.nodeType === nodeType) {
       return patchAndReconcileChildren(currentRootRef, node, nextSeenIds);
     }
@@ -1719,13 +1926,14 @@ function createSchemaUiController(doc, containerEl, options) {
   lastUpdateSignature = safeSignature({ tree: currentTree, state: currentState });
 
   function update(nextTree, nextState) {
+    if (disposed) return;
     if (nextTree) {
       const check = validateUiTree(nextTree);
       if (!check.ok) {
         throw new _Error(`${check.reason}: ${_ArrayJoin(check.errors || [], '; ')}`);
       }
     }
-    const resolvedState = nextState && typeof nextState === 'object' ? { ...nextState } : currentState;
+    const resolvedState = nextState && typeof nextState === 'object' ? cloneStateNullProto(nextState) : currentState;
     const resolvedTree = nextTree || currentTree;
     const nextSignature = safeSignature({ tree: resolvedTree, state: resolvedState });
     if (nextSignature !== null && nextSignature === lastUpdateSignature) {
@@ -1754,7 +1962,7 @@ function createSchemaUiController(doc, containerEl, options) {
   }
 
   function getState() {
-    return { ...currentState };
+    return cloneStateNullProto(currentState);
   }
 
   function getElementById(nodeId) {
@@ -1762,10 +1970,25 @@ function createSchemaUiController(doc, containerEl, options) {
     return ref ? ref.controlEl || ref.wrapperEl : null;
   }
 
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    const oldIds = [];
+    _MapForEach(elementsById, (_el, id) => { pushSafeOwn(oldIds, id); });
+    for (let i = 0; i < oldIds.length; i += 1) {
+      _MapDelete(elementsById, oldIds[i]);
+    }
+    currentRootRef = null;
+    if (containerEl) {
+      while (containerEl.firstChild) containerEl.removeChild(containerEl.firstChild);
+    }
+  }
+
   return _ObjectFreeze({
     update,
     getState,
     getElementById,
+    dispose,
   });
 }
 
@@ -1811,9 +2034,10 @@ function createHeaderLocaleSwitch(doc, themeAndI18n) {
     btn.type = 'button';
     btn.className = 'ag-ui-lang-btn';
     btn.setAttribute('data-addon-host-lang', def.code);
+    btn.setAttribute('lang', def.code);
     btn.textContent = def.label;
     btn.addEventListener('click', (ev) => {
-      if (ev && ev.isTrusted === false) return;
+      if (!isTrustedUiEvent(ev, btn)) return;
       if (themeAndI18n && typeof themeAndI18n.setLocale === 'function') {
         themeAndI18n.setLocale(def.code);
         sync();
@@ -1951,7 +2175,7 @@ function buildOverlayChrome(doc, shadowRoot, options) {
     }
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', (ev) => {
-      if (ev && ev.isTrusted === false) return;
+      if (!isTrustedUiEvent(ev, closeBtn)) return;
       if (typeof onClose === 'function') onClose();
     });
     actionsWrap.appendChild(closeBtn);
@@ -1981,6 +2205,8 @@ function buildOverlayChrome(doc, shadowRoot, options) {
     }
     if (titleEl) {
       titleEl.textContent = text;
+      if (text) titleEl.setAttribute('title', text);
+      else if (typeof titleEl.removeAttribute === 'function') titleEl.removeAttribute('title');
     }
   };
 

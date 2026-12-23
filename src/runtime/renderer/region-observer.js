@@ -28,6 +28,7 @@ const {
   _NumberIsFinite,
   _MathFloor,
   _MathMax,
+  _MathMin,
   pushSafeOwn,
   defineSafeDataProp,
   getOwn,
@@ -155,14 +156,35 @@ function createRegionObserver(doc, win, options) {
 
   function observeRegion(pluginId, selector, callback, opts) {
     if (typeof callback !== 'function') throw new _Error('ERR_OBSERVER_CALLBACK_REQUIRED');
+    const MAX_TIMER_DELAY_MS = 2147483647;
     const rawDebounce = getOwn(opts, 'debounceMs');
-    const debounceMs = typeof rawDebounce === 'number' && _NumberIsFinite(rawDebounce) && rawDebounce >= 0 ? rawDebounce : 50;
+    const debounceMs =
+      typeof rawDebounce === 'number' && _NumberIsFinite(rawDebounce) && rawDebounce >= 0
+        ? _MathMin(MAX_TIMER_DELAY_MS, rawDebounce)
+        : 50;
+    const rawMaxWait = getOwn(opts, 'maxWaitMs');
+    const effectiveMaxWaitMs =
+      typeof rawMaxWait === 'number' && _NumberIsFinite(rawMaxWait) && rawMaxWait > 0
+        ? _MathMin(MAX_TIMER_DELAY_MS, _MathFloor(rawMaxWait))
+        : _MathMin(MAX_TIMER_DELAY_MS, _MathMax(debounceMs * 4, 250));
     let timer = null;
+    let maxWaitTimer = null;
     let disconnected = false;
     let lastMatch = null;
 
+    const clearRegionTimers = () => {
+      if (timer) {
+        if (timers.clearTimeout) timers.clearTimeout(timer);
+        timer = null;
+      }
+      if (maxWaitTimer) {
+        if (timers.clearTimeout) timers.clearTimeout(maxWaitTimer);
+        maxWaitTimer = null;
+      }
+    };
+
     const checkNow = () => {
-      timer = null;
+      clearRegionTimers();
       if (disconnected) return;
       let el = null;
       try {
@@ -183,33 +205,35 @@ function createRegionObserver(doc, win, options) {
       }
     };
 
-    checkNow();
-
     const entry = {
       scheduleCheck() {
         if (disconnected) return;
         if (timer && timers.clearTimeout) timers.clearTimeout(timer);
         timer = timers.setTimeout ? timers.setTimeout(checkNow, debounceMs) : null;
+        if (!maxWaitTimer && timers.setTimeout) {
+          maxWaitTimer = timers.setTimeout(checkNow, effectiveMaxWaitMs);
+        }
       },
     };
-    _SetAdd(sharedRegionEntries, entry);
-    ensureSharedRegionObserver();
 
     const handle = _ObjectFreeze({
       disconnect() {
         disconnected = true;
         lastMatch = null;
-        if (timer) {
-          if (timers.clearTimeout) timers.clearTimeout(timer);
-          timer = null;
-        }
+        clearRegionTimers();
         _SetDelete(sharedRegionEntries, entry);
         releaseSharedRegionObserverIfIdle();
         untrackHandle(pluginId, handle);
       },
     });
 
-    return trackHandle(pluginId, handle);
+    _SetAdd(sharedRegionEntries, entry);
+    trackHandle(pluginId, handle);
+    checkNow();
+    if (!disconnected) {
+      ensureSharedRegionObserver();
+    }
+    return handle;
   }
 
   function observeMutations(
@@ -227,8 +251,12 @@ function createRegionObserver(doc, win, options) {
     const rawAttrFilter = getOwn(rawOpts, 'attributeFilter');
     const attributeFilter = _ArrayIsArray(rawAttrFilter) ? _ArraySlice(rawAttrFilter) : null;
     const characterData = _Boolean(getOwn(rawOpts, 'characterData'));
+    const MAX_TIMER_DELAY_MS = 2147483647;
     const rawDebounceMs = getOwn(rawOpts, 'debounceMs');
-    const debounceMs = typeof rawDebounceMs === 'number' && _NumberIsFinite(rawDebounceMs) ? rawDebounceMs : 16;
+    const debounceMs =
+      typeof rawDebounceMs === 'number' && _NumberIsFinite(rawDebounceMs)
+        ? _MathMin(MAX_TIMER_DELAY_MS, _MathMax(0, rawDebounceMs))
+        : 16;
     const rawMaxPending = getOwn(rawOpts, 'maxPendingRecords');
     const maxPendingRecords = rawMaxPending !== undefined ? rawMaxPending : 1000;
     const rawMaxWaitMs = getOwn(rawOpts, 'maxWaitMs');
@@ -246,9 +274,9 @@ function createRegionObserver(doc, win, options) {
         : 1000;
     let effectiveMaxWaitMs = 250;
     if (maxWaitMs !== null && maxWaitMs !== undefined && _NumberIsFinite(_Number(maxWaitMs)) && _Number(maxWaitMs) > 0) {
-      effectiveMaxWaitMs = _MathFloor(_Number(maxWaitMs));
+      effectiveMaxWaitMs = _MathMin(MAX_TIMER_DELAY_MS, _MathFloor(_Number(maxWaitMs)));
     } else if (debounceMs > 0) {
-      effectiveMaxWaitMs = _MathMax(debounceMs * 4, 250);
+      effectiveMaxWaitMs = _MathMin(MAX_TIMER_DELAY_MS, _MathMax(debounceMs * 4, 250));
     }
     let targetEl = null;
     if (typeof targetOrSelector === 'string') {

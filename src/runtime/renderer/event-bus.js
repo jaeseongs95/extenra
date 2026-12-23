@@ -29,6 +29,7 @@ const {
   pushSafeOwn: pushOwnSafe,
   getOwn,
   ONCE_LISTENER_OPTIONS,
+  safeFormatErrorMessage,
   reportSafeWarn,
 } = require('./primordials');
 
@@ -133,11 +134,11 @@ function createEventBus(options) {
           safeMeta
         );
         observeAsyncValue(ret, undefined, (err) => {
-          safeReportError(entry.pluginId, err && err.message ? err.message : _String(err));
+          safeReportError(entry.pluginId, safeFormatErrorMessage(err));
           return undefined;
         });
       } catch (err) {
-        safeReportError(entry.pluginId, err && err.message ? err.message : _String(err));
+        safeReportError(entry.pluginId, safeFormatErrorMessage(err));
       }
     }
     if (_setSizeGet(set) === 0) _mapDelete(listenersByTopic, cleanTopic);

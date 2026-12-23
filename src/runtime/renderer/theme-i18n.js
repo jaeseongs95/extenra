@@ -140,8 +140,10 @@ const DARK_TOKENS = freezeNullDict({
   '--ag-hover-bg': 'rgba(255, 255, 255, 0.08)',
   '--ag-input-bg': 'rgba(9, 12, 18, 0.78)',
   '--ag-border': 'rgba(255, 255, 255, 0.09)',
-  '--ag-border-strong': 'rgba(255, 255, 255, 0.16)',
+  '--ag-border-strong': '#64748b',
   '--ag-input-border': '#64748b',
+  '--ag-toggle-off-bg': '#64748b',
+  '--ag-toggle-off-border': '#94a3b8',
   '--ag-text': '#f1f5f9',
   '--ag-text-muted': '#94a3b8',
   '--ag-accent': '#38bdf8',
@@ -177,8 +179,10 @@ const LIGHT_TOKENS = freezeNullDict({
   '--ag-hover-bg': 'rgba(15, 23, 42, 0.06)',
   '--ag-input-bg': '#ffffff',
   '--ag-border': 'rgba(15, 23, 42, 0.11)',
-  '--ag-border-strong': 'rgba(15, 23, 42, 0.2)',
+  '--ag-border-strong': '#64748b',
   '--ag-input-border': '#64748b',
+  '--ag-toggle-off-bg': '#64748b',
+  '--ag-toggle-off-border': '#475569',
   '--ag-text': '#0f172a',
   '--ag-text-muted': '#475569',
   '--ag-accent': '#0369a1',
@@ -464,8 +468,12 @@ function createThemeAndI18n(doc, win, opts) {
     let template = _String(key || '');
     let vars = params;
     if (dictOrParams && typeof dictOrParams === 'object' && !_ArrayIsArray(dictOrParams)) {
+      const matchesKeyValue =
+        (_ObjectHasOwn(dictOrParams, locale) && dictOrParams[locale] === template) ||
+        (_ObjectHasOwn(dictOrParams, shortLocale) && dictOrParams[shortLocale] === template) ||
+        (_ObjectHasOwn(dictOrParams, 'en') && dictOrParams.en === template);
       let matchesTemplateVar = false;
-      if (params === null && _TEMPLATE_VAR_RE) {
+      if (params === null && !matchesKeyValue && _TEMPLATE_VAR_RE) {
         _TEMPLATE_VAR_RE.lastIndex = 0;
         let vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
         while (vm !== null) {

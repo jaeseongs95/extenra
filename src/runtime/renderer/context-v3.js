@@ -199,6 +199,8 @@ function decorateNetResponse(res) {
     const v = getOwn(res, k);
     if (k === 'diagnostic' && v && typeof v === 'object') {
       defineSafeDataProp(out, k, deepFreezeDiagnostic(v));
+    } else if (v !== null && (typeof v === 'object' || typeof v === 'function')) {
+      defineSafeDataProp(out, k, shadowThenableDeep(v));
     } else {
       defineSafeDataProp(out, k, v);
     }
@@ -601,6 +603,7 @@ function createAddonContextV3(rawOptions) {
     const sr = typeof shadowHost.attachShadow === 'function' ? shadowHost.attachShadow(shadowInit) : shadowHost;
 
     let closed = false;
+    let isOverlayMounted = false;
     let modalEntry = null;
     let parentModalEntry = null;
     let tracker = null;
@@ -716,7 +719,7 @@ function createAddonContextV3(rawOptions) {
         }
       }
       const optOnClose = getOwn(opts, 'onClose');
-      if (typeof optOnClose === 'function') {
+      if (isOverlayMounted && typeof optOnClose === 'function') {
         try {
           _ReflectApply(optOnClose, opts, []);
         } catch (err) {
@@ -802,108 +805,114 @@ function createAddonContextV3(rawOptions) {
       });
     }
 
-    if (kind === OVERLAY_KINDS.POPUP) {
-      parentModalEntry = findActiveModalHostForPopup(doc, pluginId);
-    }
-    const parent = (parentModalEntry && parentModalEntry.el) || doc.body || doc.documentElement;
-    if (parent && typeof parent.appendChild === 'function') {
-      parent.appendChild(el);
-    }
-    if (isModal) {
-      modalEntry = _ObjectCreate(null);
-      modalEntry.doc = doc;
-      modalEntry.pluginId = pluginId;
-      modalEntry.el = el;
-      modalEntry.closing = false;
-      modalEntry.children = [];
-      pushSafe(v3ActiveModals, modalEntry);
-    } else if (parentModalEntry) {
-      pushSafe(parentModalEntry.children, close);
-    }
-
-    if (isModal && typeof el.showModal === 'function') {
-      try {
-        el.showModal();
-      } catch (err) {
-        reportNonFatal('overlay_show_modal_failed', err);
+    try {
+      if (kind === OVERLAY_KINDS.POPUP) {
+        parentModalEntry = findActiveModalHostForPopup(doc, pluginId);
       }
-    } else if (!isModal && typeof el.showPopover === 'function') {
-      try {
-        el.showPopover();
-      } catch (err) {
-        reportNonFatal('overlay_show_popover_failed', err);
+      const parent = (parentModalEntry && parentModalEntry.el) || doc.body || doc.documentElement;
+      if (parent && typeof parent.appendChild === 'function') {
+        parent.appendChild(el);
       }
-    }
-
-    let defaultZone = PLACEMENT_ZONES.ANCHOR;
-    if (kind === OVERLAY_KINDS.PANEL) {
-      defaultZone = PLACEMENT_ZONES.DRAWER;
-    } else if (kind === OVERLAY_KINDS.MODAL) {
-      defaultZone = PLACEMENT_ZONES.SURFACE_CENTER;
-    }
-    const placementSpec = _ObjectCreate(null);
-    defineSafeDataProp(placementSpec, 'zone', defaultZone);
-    const optPlacement = getOwn(opts, 'placement');
-    if (optPlacement && typeof optPlacement === 'object') {
-      const placementKeys = _ObjectKeys(optPlacement);
-      for (let i = 0; i < placementKeys.length; i += 1) {
-        const pk = placementKeys[i];
-        defineSafeDataProp(placementSpec, pk, getOwn(optPlacement, pk));
+      if (isModal) {
+        modalEntry = _ObjectCreate(null);
+        modalEntry.doc = doc;
+        modalEntry.pluginId = pluginId;
+        modalEntry.el = el;
+        modalEntry.closing = false;
+        modalEntry.children = [];
+        pushSafe(v3ActiveModals, modalEntry);
+      } else if (parentModalEntry) {
+        pushSafe(parentModalEntry.children, close);
       }
-    }
-    tracker = placementEngine.trackElementPlacement(el, placementSpec);
 
-    if (isModal && typeof el.addEventListener === 'function') {
-      el.addEventListener('cancel', (ev) => {
-        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-        close();
-      });
-    }
-
-    if (!isModal && getOwn(opts, 'closeOnOutsideClick') !== false && doc && typeof doc.addEventListener === 'function') {
-      const onPointerDown = (ev) => {
-        if (closed) return;
-        const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
-        if (arrayIncludesSafe(path, el)) return;
-        const anchor = getOwn(placementSpec, 'anchorEl');
-        if (anchor && (arrayIncludesSafe(path, anchor) || (typeof anchor.contains === 'function' && anchor.contains(ev.target)))) {
-          return;
+      if (isModal && typeof el.showModal === 'function') {
+        try {
+          el.showModal();
+        } catch (err) {
+          reportNonFatal('overlay_show_modal_failed', err);
         }
-        close();
-      };
-      doc.addEventListener('pointerdown', onPointerDown, true);
-      outsideCleanup = () => doc.removeEventListener('pointerdown', onPointerDown, true);
-    }
+      } else if (!isModal && typeof el.showPopover === 'function') {
+        try {
+          el.showPopover();
+        } catch (err) {
+          reportNonFatal('overlay_show_popover_failed', err);
+        }
+      }
 
-    if (win && typeof win.addEventListener === 'function') {
-      const onKeyDown = (ev) => {
-        if (closed || !ev || ev.key !== 'Escape') return;
-        if (v3EscapeStack.length > 0 && v3EscapeStack[v3EscapeStack.length - 1] !== close) return;
-        if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
-        if (ev.isTrusted === false) return;
-        if (escapeHandlers.length > 0) {
-          const topHandler = escapeHandlers[escapeHandlers.length - 1];
-          escapeHandlers.length -= 1;
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
-          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-          try {
-            if (topHandler() !== false) return;
-          } catch (err) {
-            reportNonFatal('overlay_escape_handler_failed', err, true);
+      let defaultZone = PLACEMENT_ZONES.ANCHOR;
+      if (kind === OVERLAY_KINDS.PANEL) {
+        defaultZone = PLACEMENT_ZONES.DRAWER;
+      } else if (kind === OVERLAY_KINDS.MODAL) {
+        defaultZone = PLACEMENT_ZONES.SURFACE_CENTER;
+      }
+      const placementSpec = _ObjectCreate(null);
+      defineSafeDataProp(placementSpec, 'zone', defaultZone);
+      const optPlacement = getOwn(opts, 'placement');
+      if (optPlacement && typeof optPlacement === 'object') {
+        const placementKeys = _ObjectKeys(optPlacement);
+        for (let i = 0; i < placementKeys.length; i += 1) {
+          const pk = placementKeys[i];
+          defineSafeDataProp(placementSpec, pk, getOwn(optPlacement, pk));
+        }
+      }
+      tracker = placementEngine.trackElementPlacement(el, placementSpec);
+
+      if (isModal && typeof el.addEventListener === 'function') {
+        el.addEventListener('cancel', (ev) => {
+          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          close();
+        });
+      }
+
+      if (!isModal && getOwn(opts, 'closeOnOutsideClick') !== false && doc && typeof doc.addEventListener === 'function') {
+        const onPointerDown = (ev) => {
+          if (closed) return;
+          const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
+          if (arrayIncludesSafe(path, el)) return;
+          const anchor = getOwn(placementSpec, 'anchorEl');
+          if (anchor && (arrayIncludesSafe(path, anchor) || (typeof anchor.contains === 'function' && anchor.contains(ev.target)))) {
             return;
           }
-        }
-        if (typeof ev.preventDefault === 'function') ev.preventDefault();
-        if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-        close();
-      };
-      win.addEventListener('keydown', onKeyDown, true);
-      escCleanup = () => win.removeEventListener('keydown', onKeyDown, true);
-    }
+          close();
+        };
+        doc.addEventListener('pointerdown', onPointerDown, true);
+        outsideCleanup = () => doc.removeEventListener('pointerdown', onPointerDown, true);
+      }
 
-    pushSafe(v3EscapeStack, close);
-    notifyPortalClaim(true);
-    _SetAdd(activeOverlays, close);
+      if (win && typeof win.addEventListener === 'function') {
+        const onKeyDown = (ev) => {
+          if (closed || !ev || ev.key !== 'Escape') return;
+          if (v3EscapeStack.length > 0 && v3EscapeStack[v3EscapeStack.length - 1] !== close) return;
+          if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
+          if (ev.isTrusted === false) return;
+          if (escapeHandlers.length > 0) {
+            const topHandler = escapeHandlers[escapeHandlers.length - 1];
+            escapeHandlers.length -= 1;
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+            try {
+              if (topHandler() !== false) return;
+            } catch (err) {
+              reportNonFatal('overlay_escape_handler_failed', err, true);
+              return;
+            }
+          }
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+          close();
+        };
+        win.addEventListener('keydown', onKeyDown, true);
+        escCleanup = () => win.removeEventListener('keydown', onKeyDown, true);
+      }
+
+      pushSafe(v3EscapeStack, close);
+      notifyPortalClaim(true);
+      _SetAdd(activeOverlays, close);
+      isOverlayMounted = true;
+    } catch (mountErr) {
+      close();
+      throw mountErr;
+    }
 
     return _ObjectFreeze({
       kind,
@@ -1078,7 +1087,7 @@ function createAddonContextV3(rawOptions) {
     onRemoteBridgeChange(cb) {
       assertActive();
       if (typeof cb !== 'function') throw new _Error('ERR_INVALID_REMOTE_BRIDGE_LISTENER');
-      const unsub = eventBus.on(pluginId, 'host:remote-bridge-changed', (payload) => {
+      const rawUnsub = eventBus.on(pluginId, 'host:remote-bridge-changed', (payload) => {
         const rawBaseUrl = getOwn(payload, 'baseUrl');
         cb(
           _ObjectFreeze({
@@ -1088,6 +1097,10 @@ function createAddonContextV3(rawOptions) {
           })
         );
       });
+      const unsub = () => {
+        removeDisposer(unsub);
+        rawUnsub();
+      };
       addDisposer(unsub);
       return unsub;
     },
@@ -1242,18 +1255,27 @@ function createAddonContextV3(rawOptions) {
     maxBytes: getOwn(storagePerm, 'maxBytes') || 65536,
     assertActive,
     registerDisposer: addDisposer,
+    unregisterDisposer: removeDisposer,
   });
 
   const events = _ObjectFreeze({
     on(topic, handler) {
       assertActive();
-      const unsub = eventBus.on(pluginId, topic, handler);
+      const rawUnsub = eventBus.on(pluginId, topic, handler);
+      const unsub = () => {
+        removeDisposer(unsub);
+        rawUnsub();
+      };
       addDisposer(unsub);
       return unsub;
     },
     once(topic, handler) {
       assertActive();
-      const unsub = eventBus.once(pluginId, topic, handler);
+      const rawUnsub = eventBus.once(pluginId, topic, handler);
+      const unsub = () => {
+        removeDisposer(unsub);
+        rawUnsub();
+      };
       addDisposer(unsub);
       return unsub;
     },
@@ -1267,8 +1289,16 @@ function createAddonContextV3(rawOptions) {
     provide(serviceName, impl, opts) {
       assertActive();
       const handle = serviceBus.provide(pluginMeta, serviceName, impl, opts);
-      addDisposer(() => handle.dispose());
-      return handle;
+      const origDispose = handle.dispose;
+      const disposer = () => origDispose();
+      addDisposer(disposer);
+      return _ObjectFreeze({
+        name: handle.name,
+        dispose() {
+          removeDisposer(disposer);
+          return origDispose();
+        },
+      });
     },
     has(serviceName) {
       assertActive();
@@ -1293,7 +1323,11 @@ function createAddonContextV3(rawOptions) {
       if (!serviceBus || typeof serviceBus.onDidChange !== 'function') {
         return () => {};
       }
-      const unsub = serviceBus.onDidChange(pluginId, serviceName, cb);
+      const rawUnsub = serviceBus.onDidChange(pluginId, serviceName, cb);
+      const unsub = () => {
+        removeDisposer(unsub);
+        rawUnsub();
+      };
       addDisposer(unsub);
       return unsub;
     },

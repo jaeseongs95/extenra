@@ -4,8 +4,6 @@ const { PLACEMENT_ZONES, SETTINGS_PAGE_KINDS } = require('../../core/domain-enum
 const {
   _Map,
   _MapGet,
-  _MapSet,
-  _MapDelete,
   _MapForEach,
   _Set,
   _SetAdd,
@@ -20,6 +18,9 @@ const {
   _NumberIsFinite,
   pushSafeOwn,
   getOwn,
+  getNestedMap,
+  setNestedMap,
+  deleteNestedMap,
   reportSafeWarn,
   _Boolean,
   _Number,
@@ -47,10 +48,11 @@ function createSettingsPageCoordinator(options) {
   const settingsTabs = getOwn(options, 'settingsTabs') || null;
   const openTier2Modal = getOwn(options, 'openTier2Modal') || null;
   const openTier3Modal = getOwn(options, 'openTier3Modal') || null;
-  const pagesByKey = new _Map(); // `${pluginId}:${pageId}` -> record
+  const pagesByPlugin = new _Map(); // pluginId -> Map<pageId, record>
   const changeListeners = new _Set();
   let inlineHost = null;
-  let activePageKey = null;
+  let activePluginId = null;
+  let activePageId = null;
   let activePageHandle = null;
 
   function notifyChange() {
@@ -68,7 +70,8 @@ function createSettingsPageCoordinator(options) {
   function closeActiveHandle() {
     const prev = activePageHandle;
     activePageHandle = null;
-    activePageKey = null;
+    activePluginId = null;
+    activePageId = null;
     if (prev && typeof prev.close === 'function') {
       try {
         prev.close();
@@ -76,6 +79,10 @@ function createSettingsPageCoordinator(options) {
         reportSafeWarn('settings-page-coordinator.closeActiveHandle', closeErr);
       }
     }
+  }
+
+  function isSameActivePage(pluginId, pageId) {
+    return activePluginId === pluginId && activePageId === pageId;
   }
 
   function setInlineHost(host) {
@@ -120,19 +127,26 @@ function createSettingsPageCoordinator(options) {
     }
     let currentSchema = initialSchema && typeof initialSchema === 'object' ? initialSchema : undefined;
     let currentState = initialState && typeof initialState === 'object' ? initialState : undefined;
+    const bindSpecMethod = (prop) => {
+      const fn = getOwn(spec, prop);
+      if (typeof fn !== 'function') return fn;
+      return function boundSpecMethod() {
+        return _ReflectApply(fn, spec, arguments);
+      };
+    };
     const pageSpecSnapshot = {
       get schema() { return currentSchema; },
-      get getSchema() { return getOwn(spec, 'getSchema'); },
+      get getSchema() { return bindSpecMethod('getSchema'); },
       get state() { return currentState; },
-      get getState() { return getOwn(spec, 'getState'); },
-      get onChange() { return getOwn(spec, 'onChange'); },
-      get onAction() { return getOwn(spec, 'onAction'); },
-      get onClose() { return getOwn(spec, 'onClose'); },
-      get getTitle() { return getOwn(spec, 'getTitle'); },
+      get getState() { return bindSpecMethod('getState'); },
+      get onChange() { return bindSpecMethod('onChange'); },
+      get onAction() { return bindSpecMethod('onAction'); },
+      get onClose() { return bindSpecMethod('onClose'); },
+      get getTitle() { return bindSpecMethod('getTitle'); },
       get title() { return getOwn(spec, 'title'); },
       get label() { return getOwn(spec, 'label'); },
       get width() { return getOwn(spec, 'width'); },
-      get render() { return getOwn(spec, 'render'); },
+      get render() { return bindSpecMethod('render'); },
     };
 
     const openPage = () => {
@@ -143,7 +157,8 @@ function createSettingsPageCoordinator(options) {
       const onClosed = () => {
         if (activePageHandle === openedHandle) {
           activePageHandle = null;
-          activePageKey = null;
+          activePluginId = null;
+          activePageId = null;
         }
       };
 
@@ -160,7 +175,8 @@ function createSettingsPageCoordinator(options) {
         });
         if (openedHandle) {
           activePageHandle = openedHandle;
-          activePageKey = key;
+          activePluginId = pluginId;
+          activePageId = pageId;
           return openedHandle;
         }
       }
@@ -191,7 +207,8 @@ function createSettingsPageCoordinator(options) {
         });
         if (openedHandle) {
           activePageHandle = openedHandle;
-          activePageKey = key;
+          activePluginId = pluginId;
+          activePageId = pageId;
         }
         return openedHandle;
       }
@@ -211,10 +228,24 @@ function createSettingsPageCoordinator(options) {
         });
         if (openedHandle) {
           activePageHandle = openedHandle;
-          activePageKey = key;
+          activePluginId = pluginId;
+          activePageId = pageId;
           const curRender = getOwn(spec, 'render');
           if (openedHandle.bodyEl && typeof curRender === 'function') {
-            _ReflectApply(curRender, spec, [openedHandle.bodyEl, openedHandle]);
+            try {
+              _ReflectApply(curRender, spec, [openedHandle.bodyEl, openedHandle]);
+            } catch (renderErr) {
+              const wasActive = activePageHandle === openedHandle;
+              closeActiveHandle();
+              if (!wasActive && typeof openedHandle.close === 'function') {
+                try {
+                  openedHandle.close();
+                } catch (closeErr) {
+                  reportSafeWarn(`settings-page-coordinator:tier3Rollback(${key})`, closeErr);
+                }
+              }
+              throw renderErr;
+            }
           }
         }
         return openedHandle;
@@ -226,16 +257,22 @@ function createSettingsPageCoordinator(options) {
     if (settingsTabs && typeof settingsTabs.registerSettingsTab === 'function') {
       tabHandle = settingsTabs.registerSettingsTab(pluginId, pageId, {
         label: resolveTitle(),
+        getLabel: resolveTitle,
         onSelect: () => openPage(),
       });
     }
 
-    const prevRecord = _MapGet(pagesByKey, key);
-    if (prevRecord && prevRecord.tabHandle && typeof prevRecord.tabHandle.unregister === 'function') {
-      try {
-        prevRecord.tabHandle.unregister();
-      } catch (err) {
-        reportSafeWarn(`settings-page-coordinator:replaceTab(${key})`, err);
+    const prevRecord = getNestedMap(pagesByPlugin, pluginId, pageId);
+    if (prevRecord) {
+      if (isSameActivePage(pluginId, pageId)) {
+        closeActiveHandle();
+      }
+      if (prevRecord.tabHandle && typeof prevRecord.tabHandle.unregister === 'function') {
+        try {
+          prevRecord.tabHandle.unregister();
+        } catch (err) {
+          reportSafeWarn(`settings-page-coordinator:replaceTab(${key})`, err);
+        }
       }
     }
 
@@ -246,28 +283,28 @@ function createSettingsPageCoordinator(options) {
       id: pageId,
       resolveTitle,
       showLocaleSwitch,
-      order: _NumberIsFinite(_Number(rawOrder)) ? _Number(rawOrder) : 100,
+      order: rawOrder !== undefined && rawOrder !== null && _NumberIsFinite(_Number(rawOrder)) ? _Number(rawOrder) : 100,
       kind: hasSchema ? SETTINGS_PAGE_KINDS.SCHEMA : SETTINGS_PAGE_KINDS.CANVAS,
       openPage,
       tabHandle,
     };
-    _MapSet(pagesByKey, key, record);
+    setNestedMap(pagesByPlugin, pluginId, pageId, record);
     notifyChange();
 
     return _ObjectFreeze({
       id: pageId,
       open: openPage,
       update(nextSchema, nextState) {
-        if (_MapGet(pagesByKey, key) !== record) return;
+        if (getNestedMap(pagesByPlugin, pluginId, pageId) !== record) return;
         if (nextSchema && typeof nextSchema === 'object') currentSchema = nextSchema;
         if (nextState && typeof nextState === 'object') currentState = nextState;
-        if (activePageKey === key && activePageHandle && typeof activePageHandle.update === 'function') {
+        if (isSameActivePage(pluginId, pageId) && activePageHandle && typeof activePageHandle.update === 'function') {
           activePageHandle.update(nextSchema || currentSchema, nextState);
         }
       },
       dispose() {
-        if (_MapGet(pagesByKey, key) !== record) return;
-        if (activePageKey === key) {
+        if (getNestedMap(pagesByPlugin, pluginId, pageId) !== record) return;
+        if (isSameActivePage(pluginId, pageId)) {
           closeActiveHandle();
         }
         if (tabHandle && typeof tabHandle.unregister === 'function') {
@@ -277,7 +314,7 @@ function createSettingsPageCoordinator(options) {
             reportSafeWarn(`settings-page-coordinator:unregisterTab(${key})`, err);
           }
         }
-        const deleted = _MapDelete(pagesByKey, key);
+        const deleted = deleteNestedMap(pagesByPlugin, pluginId, pageId);
         if (deleted) notifyChange();
       },
     });
@@ -285,10 +322,14 @@ function createSettingsPageCoordinator(options) {
 
   function listSettingsPages() {
     const records = [];
-    _MapForEach(pagesByKey, (rec) => { pushSafeOwn(records, rec); });
+    _MapForEach(pagesByPlugin, (pageMap) => {
+      _MapForEach(pageMap, (rec) => {
+        pushSafeOwn(records, rec);
+      });
+    });
     _ArraySort(records, (a, b) => {
       if (a.order !== b.order) return a.order - b.order;
-      return a.key < b.key ? -1 : 1;
+      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
     });
     const out = [];
     for (let i = 0; i < records.length; i += 1) {
@@ -306,31 +347,32 @@ function createSettingsPageCoordinator(options) {
   }
 
   function openSettingsPage(pluginId, pageId) {
-    const rec = _MapGet(pagesByKey, `${pluginId}:${pageId}`);
+    const rec = getNestedMap(pagesByPlugin, pluginId, pageId);
     if (!rec) return { ok: false, reason: 'ERR_SETTINGS_PAGE_NOT_FOUND' };
     const handle = rec.openPage();
     return { ok: true, handle };
   }
 
   function disposePlugin(pluginId) {
+    const pageMap = _MapGet(pagesByPlugin, pluginId);
+    if (!pageMap) return;
     let removed = false;
     const entries = [];
-    _MapForEach(pagesByKey, (rec, key) => { pushSafeOwn(entries, { key, rec }); });
+    _MapForEach(pageMap, (rec, pId) => { pushSafeOwn(entries, { pId, rec }); });
     for (let i = 0; i < entries.length; i += 1) {
-      const key = entries[i].key;
+      const pId = entries[i].pId;
       const rec = entries[i].rec;
-      if (rec.pluginId !== pluginId) continue;
-      if (activePageKey === key) {
+      if (isSameActivePage(pluginId, pId)) {
         closeActiveHandle();
       }
       if (rec.tabHandle && typeof rec.tabHandle.unregister === 'function') {
         try {
           rec.tabHandle.unregister();
         } catch (err) {
-          reportSafeWarn(`settings-page-coordinator:disposeTab(${key})`, err);
+          reportSafeWarn(`settings-page-coordinator:disposeTab(${rec.key})`, err);
         }
       }
-      if (_MapDelete(pagesByKey, key)) removed = true;
+      if (deleteNestedMap(pagesByPlugin, pluginId, pId)) removed = true;
     }
     if (removed) notifyChange();
   }
@@ -348,7 +390,7 @@ function createSettingsPageCoordinator(options) {
     listSettingsPages,
     openSettingsPage,
     setInlineHost,
-    getActivePageKey: () => activePageKey,
+    getActivePageKey: () => (activePluginId !== null && activePageId !== null ? `${activePluginId}:${activePageId}` : null),
     disposePlugin,
     onChange,
   });

@@ -149,17 +149,25 @@ function buildUiGridMergeCss(uiGridMerges) {
   for (let i = 0; i < uiGridMerges.length; i += 1) {
     const spec = uiGridMerges[i];
     if (!spec || typeof spec !== 'object' || _ArrayIsArray(spec)) continue;
-    const s = typeof spec.section === 'string' ? _StringTrim(spec.section) : '';
-    const t = typeof spec.secondary === 'string' ? _StringTrim(spec.secondary) : '';
+    const rawSection = getOwn(spec, 'section');
+    const rawSecondary = getOwn(spec, 'secondary');
+    const s = typeof rawSection === 'string' ? _StringTrim(rawSection) : '';
+    const t = typeof rawSecondary === 'string' ? _StringTrim(rawSecondary) : '';
     if (!isSafeGridMergeSelector(s) || !isSafeGridMergeSelector(t)) continue;
     // SOLID #0: Read structural wrapper/grid selectors declaratively from HostProfile (zero vendor/Tailwind literals in kernel)
-    const rawWrap = typeof spec.wrapperSelector === 'string' ? _StringTrim(spec.wrapperSelector) : '[data-grid-wrapper]';
-    const rawGrid = typeof spec.gridSelector === 'string' ? _StringTrim(spec.gridSelector) : '[data-grid]';
+    const rawWrapVal = getOwn(spec, 'wrapperSelector');
+    const rawGridVal = getOwn(spec, 'gridSelector');
+    const rawWrap = typeof rawWrapVal === 'string' ? _StringTrim(rawWrapVal) : '[data-grid-wrapper]';
+    const rawGrid = typeof rawGridVal === 'string' ? _StringTrim(rawGridVal) : '[data-grid]';
     if (!isSafeGridMergeSelector(rawWrap) || !isSafeGridMergeSelector(rawGrid)) continue;
-    const minW = _NumberIsFinite(spec.minWidthPx) && spec.minWidthPx >= 0 ? _MathRound(spec.minWidthPx) : 640;
-    const cols = _NumberIsFinite(spec.columns) && spec.columns >= 2 && spec.columns <= 12 ? _MathRound(spec.columns) : 2;
-    const gap = _NumberIsFinite(spec.gapPx) && spec.gapPx >= 0 ? _MathRound(spec.gapPx) : 8;
-    const hdrGap = _NumberIsFinite(spec.headerGapPx) && spec.headerGapPx >= 0 ? _MathRound(spec.headerGapPx) : 4;
+    const specMinW = getOwn(spec, 'minWidthPx');
+    const specCols = getOwn(spec, 'columns');
+    const specGap = getOwn(spec, 'gapPx');
+    const specHdrGap = getOwn(spec, 'headerGapPx');
+    const minW = _NumberIsFinite(specMinW) && specMinW >= 0 ? _MathRound(specMinW) : 640;
+    const cols = _NumberIsFinite(specCols) && specCols >= 2 && specCols <= 12 ? _MathRound(specCols) : 2;
+    const gap = _NumberIsFinite(specGap) && specGap >= 0 ? _MathRound(specGap) : 8;
+    const hdrGap = _NumberIsFinite(specHdrGap) && specHdrGap >= 0 ? _MathRound(specHdrGap) : 4;
     const sel = `${s}:has(> ${rawWrap} > ${rawGrid}):has(> ${t})`;
     const rule =
       `@media (min-width: ${minW}px) {` +
@@ -232,7 +240,8 @@ function deepFreezeClone(value, seen = new _WeakMap(), depth = 0) {
     const out = [];
     _WeakMapSet(seen, value, out);
     for (let i = 0; i < value.length; i++) {
-      defineSafeOwnProp(out, i, deepFreezeClone(value[i], seen, depth + 1));
+      const elem = _ObjectHasOwn(value, i) ? value[i] : undefined;
+      defineSafeOwnProp(out, i, deepFreezeClone(elem, seen, depth + 1));
     }
     return _ObjectFreeze(shadowThenableOnResolvedValue(out));
   }
@@ -1337,6 +1346,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       _SetAdd(subs, callback);
       const unsub = () => {
+        removePluginDisposer(pluginId, unsub);
         _SetDelete(subs, callback);
       };
       addPluginDisposer(pluginId, unsub);
@@ -1372,6 +1382,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       _SetAdd(subs, callback);
       const unsub = () => {
+        removePluginDisposer(pluginId, unsub);
         _SetDelete(subs, callback);
       };
       addPluginDisposer(pluginId, unsub);
@@ -1430,7 +1441,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         }
       };
       target.addEventListener(type, safeListener, opts);
+      let removed = false;
       const remove = () => {
+        if (removed) return;
+        removed = true;
+        removePluginDisposer(pluginId, remove);
         if (typeof target.removeEventListener === 'function') {
           try {
             target.removeEventListener(type, safeListener, opts);
@@ -1490,6 +1505,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       _SetAdd(subs, callback);
       const unsub = () => {
+        removePluginDisposer(pluginId, unsub);
         _SetDelete(subs, callback);
       };
       addPluginDisposer(pluginId, unsub);
@@ -1599,6 +1615,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
 
   function stagePluginHandle(pluginMeta, token, initialSettingsSnapshot = null, initialStorageSnapshot = null) {
     assertHostToken(token);
+    if (!booted) {
+      throw new _Error('ERR_KERNEL_NOT_BOOTED');
+    }
     if (
       storageV3 &&
       typeof storageV3.hydrateBucket === 'function' &&

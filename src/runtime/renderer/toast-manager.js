@@ -22,6 +22,7 @@ const {
   _SetAdd,
   _SetDelete,
   _SetForEach,
+  _SetSize,
   _ArrayIsArray,
   _ObjectCreate,
   _ObjectFreeze,
@@ -36,12 +37,14 @@ const {
   defineSafeDataProp,
   pushSafeOwn,
   getOwn,
+  isTrustedUiEvent,
   captureSafeTimers,
   reportSafeWarn,
 } = require('./primordials');
 
 const MAX_TIMEOUT_MS = 2147483647;
 const MAX_VISIBLE_TOASTS = 5;
+const MAX_OPEN_DIALOGS = 5;
 
 const TOAST_CSS = `
 @keyframes ag-toast-in {
@@ -171,10 +174,12 @@ const TOAST_CSS = `
 .ag-toast-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 3px; }
 .ag-toast-btn {
   appearance: none;
-  border: 1px solid var(--ag-border-strong, rgba(255, 255, 255, 0.16));
+  border: 1px solid var(--ag-border-strong, #64748b);
   background: var(--ag-surface-elevated, rgba(255, 255, 255, 0.06));
   color: var(--ag-text, #f1f5f9);
   border-radius: 7px;
+  min-width: 24px;
+  min-height: 24px;
   padding: 4px 10px;
   font-size: 11.5px;
   font-weight: 500;
@@ -183,6 +188,10 @@ const TOAST_CSS = `
 }
 .ag-toast-btn:hover {
   background: var(--ag-surface-hover, rgba(255, 255, 255, 0.11));
+}
+.ag-toast-btn:focus-visible {
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
+  outline-offset: 2px;
 }
 .ag-dialog-details {
   margin: 0;
@@ -276,6 +285,7 @@ function createToastAndDialogManager(doc, win, options) {
     el.setAttribute('data-addon-host-no-translate', 'true');
     el.setAttribute('data-addon-host-ignore', 'true');
     for (let i = 0; i < extraNoTranslateAttributes.length; i += 1) {
+      if (!_ObjectHasOwn(extraNoTranslateAttributes, i)) continue;
       el.setAttribute(extraNoTranslateAttributes[i], 'true');
     }
   }
@@ -293,7 +303,7 @@ function createToastAndDialogManager(doc, win, options) {
       const th = themeAndI18n.createThemeHandle();
       if (th && typeof th.onDidChange === 'function') {
         unsubToastTheme = th.onDidChange((snap) => {
-          updateToastThemeCss(snap && snap.mode ? snap.mode : null);
+          updateToastThemeCss(getOwn(snap, 'mode') || null);
         });
       }
     } catch (err) {
@@ -308,7 +318,7 @@ function createToastAndDialogManager(doc, win, options) {
     applyNoTranslate(toastHostEl);
     if (typeof toastHostEl.attachShadow === 'function') {
       const srInit = _ObjectCreate(null);
-      defineSafeDataProp(srInit, 'mode', SHADOW_MODES.OPEN);
+      defineSafeDataProp(srInit, 'mode', SHADOW_MODES.CLOSED);
       toastShadowRoot = toastHostEl.attachShadow(srInit);
       toastStyleEl = doc.createElement('style');
       updateToastThemeCss();
@@ -400,20 +410,23 @@ function createToastAndDialogManager(doc, win, options) {
         cancelTimer(timer);
         timer = null;
       }
-      if (card.parentNode && typeof card.parentNode.removeChild === 'function') {
-        card.parentNode.removeChild(card);
-      }
-      for (let i = activeToastHandles.length - 1; i >= 0; i -= 1) {
-        if (activeToastHandles[i] === handle) {
-          for (let j = i; j < activeToastHandles.length - 1; j += 1) {
-            defineSafeDataProp(activeToastHandles, j, activeToastHandles[j + 1]);
-          }
-          activeToastHandles.length -= 1;
-          break;
+      try {
+        if (card.parentNode && typeof card.parentNode.removeChild === 'function') {
+          card.parentNode.removeChild(card);
         }
+      } finally {
+        for (let i = activeToastHandles.length - 1; i >= 0; i -= 1) {
+          if (activeToastHandles[i] === handle) {
+            for (let j = i; j < activeToastHandles.length - 1; j += 1) {
+              defineSafeDataProp(activeToastHandles, j, activeToastHandles[j + 1]);
+            }
+            activeToastHandles.length -= 1;
+            break;
+          }
+        }
+        const set = _MapGet(toastsByPlugin, ownerPluginId);
+        if (set) _SetDelete(set, handle);
       }
-      const set = _MapGet(toastsByPlugin, ownerPluginId);
-      if (set) _SetDelete(set, handle);
     };
 
     const headRight = doc.createElement('div');
@@ -428,7 +441,7 @@ function createToastAndDialogManager(doc, win, options) {
     closeBtn.setAttribute('aria-label', localize(DIALOG_STRINGS.close));
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', (ev) => {
-      if (ev && ev.isTrusted === false) return;
+      if (!isTrustedUiEvent(ev, closeBtn)) return;
       dismiss();
     });
     headRight.appendChild(badgeEl);
@@ -451,7 +464,7 @@ function createToastAndDialogManager(doc, win, options) {
       actBtn.className = 'ag-toast-btn';
       actBtn.textContent = spec.action.label;
       actBtn.addEventListener('click', (ev) => {
-        if (ev && ev.isTrusted === false) return;
+        if (!isTrustedUiEvent(ev, actBtn)) return;
         try {
           spec.action.onClick();
         } catch (err) {
@@ -519,17 +532,37 @@ function createToastAndDialogManager(doc, win, options) {
     _SetAdd(set, handle);
     pushSafeOwn(activeToastHandles, handle);
     while (activeToastHandles.length > MAX_VISIBLE_TOASTS) {
+      const prevLen = activeToastHandles.length;
       const oldest = activeToastHandles[0];
       if (oldest && typeof oldest.dismiss === 'function') {
-        oldest.dismiss();
-      } else {
-        break;
+        try {
+          oldest.dismiss();
+        } catch (evictErr) {
+          reportSafeWarn('toast-manager:evictToast', evictErr);
+        }
+      }
+      if (activeToastHandles.length >= prevLen) {
+        for (let j = 0; j < activeToastHandles.length - 1; j += 1) {
+          defineSafeDataProp(activeToastHandles, j, activeToastHandles[j + 1]);
+        }
+        activeToastHandles.length -= 1;
       }
     }
     return handle;
   }
 
+  function countOpenDialogs() {
+    let total = 0;
+    _MapForEach(dialogsByPlugin, (dSet) => {
+      total += _SetSize(dSet);
+    });
+    return total;
+  }
+
   function openSimpleDialog(pluginMeta, mode, rawOpts) {
+    if (countOpenDialogs() >= MAX_OPEN_DIALOGS) {
+      return new _Promise((resolve) => resolve(mode === DIALOG_MODES.PROMPT ? null : false));
+    }
     const ownerPluginId = _String(getOwn(pluginMeta, 'pluginId') || '');
     const ownerDisplayName = _String(getOwn(pluginMeta, 'displayName') || ownerPluginId);
     const opts = _ObjectCreate(null);
@@ -570,7 +603,7 @@ function createToastAndDialogManager(doc, win, options) {
       const wrap = doc.createElement('div');
       dlg.appendChild(wrap);
       const dlgSrInit = _ObjectCreate(null);
-      defineSafeDataProp(dlgSrInit, 'mode', SHADOW_MODES.OPEN);
+      defineSafeDataProp(dlgSrInit, 'mode', SHADOW_MODES.CLOSED);
       const sr = typeof wrap.attachShadow === 'function' ? wrap.attachShadow(dlgSrInit) : wrap;
       const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
 
@@ -635,7 +668,8 @@ function createToastAndDialogManager(doc, win, options) {
           if (th && typeof th.onDidChange === 'function') {
             unsubDialogTheme = th.onDidChange((snap) => {
               if (settled || !chrome.styleEl) return;
-              const nextTokenCss = themeAndI18n.buildTokenCss(snap && snap.mode ? snap.mode : themeAndI18n.getSnapshot().mode);
+              const snapMode = getOwn(snap, 'mode');
+              const nextTokenCss = themeAndI18n.buildTokenCss(snapMode || themeAndI18n.getSnapshot().mode);
               if (typeof chrome.updateTokenCss === 'function') {
                 chrome.updateTokenCss(nextTokenCss);
               }
@@ -657,6 +691,7 @@ function createToastAndDialogManager(doc, win, options) {
         const detailItems = _ArrayIsArray(opts.details) ? opts.details : [_String(opts.details)];
         const filtered = [];
         for (let i = 0; i < detailItems.length; i += 1) {
+          if (!_ObjectHasOwn(detailItems, i)) continue;
           const item = _StringTrim(_String(detailItems[i] || ''));
           if (item) pushSafeOwn(filtered, item);
         }
@@ -690,9 +725,26 @@ function createToastAndDialogManager(doc, win, options) {
         inputEl.setAttribute('spellcheck', 'false');
         inputEl.value = opts.defaultValue !== undefined && opts.defaultValue !== null ? _String(opts.defaultValue) : '';
         if (opts.placeholder) inputEl.setAttribute('placeholder', _String(opts.placeholder));
+        let isPromptComposing = false;
+        let promptCompositionEndAt = 0;
+        inputEl.addEventListener('compositionstart', () => {
+          isPromptComposing = true;
+        });
+        inputEl.addEventListener('compositionend', () => {
+          isPromptComposing = false;
+          promptCompositionEndAt = _DateNow();
+        });
         inputEl.addEventListener('keydown', (ev) => {
           if (!ev || ev.key !== 'Enter') return;
-          if (ev.isComposing || ev.keyCode === 229 || ev.isTrusted === false) return;
+          if (
+            isPromptComposing ||
+            ev.isComposing ||
+            ev.keyCode === 229 ||
+            _DateNow() - promptCompositionEndAt < 50 ||
+            !isTrustedUiEvent(ev, inputEl)
+          ) {
+            return;
+          }
           finish(inputEl.value);
         });
         body.appendChild(inputEl);
@@ -708,7 +760,7 @@ function createToastAndDialogManager(doc, win, options) {
       cancelBtn.setAttribute('data-ag-dialog-cancel', '1');
       cancelBtn.textContent = _String(opts.cancelLabel || localize(DIALOG_STRINGS.cancel));
       cancelBtn.addEventListener('click', (ev) => {
-        if (ev && ev.isTrusted === false) return;
+        if (!isTrustedUiEvent(ev, cancelBtn)) return;
         finish(mode === DIALOG_MODES.PROMPT ? null : false);
       });
 
@@ -725,7 +777,7 @@ function createToastAndDialogManager(doc, win, options) {
       confirmBtn.setAttribute('data-variant', confirmVariant);
       confirmBtn.textContent = _String(opts.confirmLabel || localize(DIALOG_STRINGS.ok));
       confirmBtn.addEventListener('click', (ev) => {
-        if (ev && ev.isTrusted === false) return;
+        if (!isTrustedUiEvent(ev, confirmBtn)) return;
         const promptValue = inputEl ? inputEl.value : '';
         finish(mode === DIALOG_MODES.PROMPT ? promptValue : true);
       });

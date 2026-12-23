@@ -64,6 +64,7 @@ function normalizeStringList(list) {
   if (!_ArrayIsArray(list)) return [];
   const out = [];
   for (let i = 0; i < list.length; i += 1) {
+    if (!_ObjectHasOwn(list, i)) continue;
     const s = list[i];
     if (typeof s === 'string' && _StringTrim(s)) {
       pushSafeOwn(out, _StringTrim(s));

@@ -57,6 +57,7 @@ const {
   _Promise,
   _PromiseThen,
   isNativePromise,
+  observeAsyncValue,
   pinSafePromiseConstructor,
   shadowThenableOnResolvedValue,
   shadowThenableDeep,
@@ -118,7 +119,7 @@ function createServiceBus(options) {
       const available = !!(rec && isCallerAllowed(rec.providerPluginId, entry.callerPluginId, rec.allowedCallers));
       if (!available && action === SERVICE_BUS_ACTIONS.PROVIDE) continue;
       try {
-        entry.cb(
+        const ret = entry.cb(
           _ObjectFreeze(
             shadowThenableOnResolvedValue({
               serviceName,
@@ -127,6 +128,10 @@ function createServiceBus(options) {
             })
           )
         );
+        observeAsyncValue(ret, undefined, (err) => {
+          reportBusError(`listener:${entry.callerPluginId}:${serviceName}`, err);
+          return undefined;
+        });
       } catch (err) {
         reportBusError(`listener:${entry.callerPluginId}:${serviceName}`, err);
       }
@@ -216,7 +221,7 @@ function createServiceBus(options) {
       name: serviceName,
       dispose() {
         const cur = _MapGet(services, serviceName);
-        if (cur && cur.providerPluginId === pluginId) {
+        if (cur === record) {
           _MapDelete(services, serviceName);
           notifyChange(serviceName, SERVICE_BUS_ACTIONS.DISPOSE);
         }

@@ -627,6 +627,7 @@ function createSectionActionRegistry(doc, win, options) {
     if (!_ArrayIsArray(mutations) || mutations.length === 0) return false;
     const unmountedExcludeLists = buildUnmountedExcludeLists();
     for (let i = 0; i < mutations.length; i += 1) {
+      if (!_ObjectHasOwn(mutations, i)) continue;
       const m = mutations[i];
       if (!m || !m.target || !isMutationIgnoredWithPrecomputed(m.target, unmountedExcludeLists)) return false;
     }

@@ -113,12 +113,17 @@ function isElementInsideIgnored(nodeOrEvent, options) {
   if (!isDomNode && typeof nodeOrEvent === 'object' && (_ObjectHasOwn(nodeOrEvent, 'target') || typeof nodeOrEvent.composedPath === 'function')) {
     let pathNodes = [];
     if (typeof nodeOrEvent.composedPath === 'function') {
-      pathNodes = nodeOrEvent.composedPath();
+      const rawPath = nodeOrEvent.composedPath();
+      pathNodes =
+        _ArrayIsArray(rawPath) || (rawPath && typeof rawPath === 'object' && typeof rawPath.length === 'number')
+          ? rawPath
+          : [];
     } else if (_ObjectHasOwn(nodeOrEvent, 'target') && nodeOrEvent.target) {
       pathNodes = [nodeOrEvent.target];
     }
     const visited = new _Set();
     for (let i = 0; i < pathNodes.length; i += 1) {
+      if (!_ObjectHasOwn(pathNodes, i)) continue;
       const n = pathNodes[i];
       if (!n) continue;
       if (walkAncestorsIgnored(n, extraAttrs, ignoreSet, visited)) return true;

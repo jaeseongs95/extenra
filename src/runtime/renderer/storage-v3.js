@@ -15,7 +15,7 @@
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
 const { STORAGE_PERSISTENCE_MODES } = require('../../core/domain-enums');
 const { safeJsonStringify } = require('../../core/primordial-json');
-const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen, shadowThenableOnResolvedValue, shadowThenableDeep } = require('./promise-safe');
+const { makeResolvedPromise, makeRejectedPromise, observeAsyncValue, safeResolveAndThen, shadowThenableOnResolvedValue, shadowThenableDeep } = require('./promise-safe');
 const {
   _ObjectFreeze,
   _ObjectCreate,
@@ -23,6 +23,7 @@ const {
   _ArrayIsArray,
   _DateNow,
   _Number,
+  _NumberNaN,
   _NumberIsFinite,
   _Error,
   _JSONParse,
@@ -30,6 +31,7 @@ const {
   defineSafeDataProp,
   pushSafeOwn: pushSafe,
   getOwn,
+  safeFormatErrorMessage,
   reportSafeWarn,
 } = require('./primordials');
 const _ObjectEntries = Object.entries;
@@ -137,8 +139,11 @@ function populateMapFromObject(map, parsed) {
     const rec = entries[i][1];
     if (_SetHas(FORBIDDEN_KEYS, k) || !rec || typeof rec !== 'object' || _ArrayIsArray(rec)) continue;
     const rawExp = getOwn(rec, 'exp');
-    if (typeof rawExp === 'number' && (!_NumberIsFinite(rawExp) || rawExp <= now)) continue;
-    const safeExp = typeof rawExp === 'number' && _NumberIsFinite(rawExp) ? rawExp : null;
+    let safeExp = null;
+    if (rawExp !== undefined && rawExp !== null) {
+      if (typeof rawExp !== 'number' || !_NumberIsFinite(rawExp) || rawExp <= now) continue;
+      safeExp = rawExp;
+    }
     _MapSet(map, k, makeStorageRecord(sanitizeBusPayload(getOwn(rec, 'v')), safeExp));
   }
 }
@@ -281,7 +286,13 @@ function createStorageV3(win, options) {
         return returnValue;
       });
     }
-    persistRawJsonLocal(pluginId, bucket, rawJson);
+    const store = resolveBackingStore();
+    if (!store) {
+      return makeResolvedPromise(returnValue);
+    }
+    if (!persistRawJsonLocal(pluginId, bucket, rawJson)) {
+      return makeRejectedPromise(new _Error('ERR_STORAGE_WRITE_FAILED'));
+    }
     return makeResolvedPromise(returnValue);
   }
 
@@ -323,10 +334,16 @@ function createStorageV3(win, options) {
     });
     for (let i = 0; i < cbs.length; i += 1) {
       try {
-        cbs[i](change);
+        const ret = cbs[i](change);
+        observeAsyncValue(ret, undefined, (err) => {
+          if (typeof onError === 'function') {
+            onError(bucket.storageKey, `storage_listener_failed: ${safeFormatErrorMessage(err)}`);
+          }
+          return undefined;
+        });
       } catch (err) {
         if (typeof onError === 'function') {
-          onError(bucket.storageKey, `storage_listener_failed: ${safeFormatErrorText(err)}`);
+          onError(bucket.storageKey, `storage_listener_failed: ${safeFormatErrorMessage(err)}`);
         }
       }
     }
@@ -341,6 +358,8 @@ function createStorageV3(win, options) {
     const assertActive = typeof rawAssertActive === 'function' ? rawAssertActive : () => {};
     const rawRegisterDisposer = getOwn(opts, 'registerDisposer');
     const registerDisposer = typeof rawRegisterDisposer === 'function' ? rawRegisterDisposer : () => {};
+    const rawUnregisterDisposer = getOwn(opts, 'unregisterDisposer');
+    const unregisterDisposer = typeof rawUnregisterDisposer === 'function' ? rawUnregisterDisposer : () => {};
     const bucket = getBucket(pluginId, namespace);
 
     function runStorageOp(fn) {
@@ -386,7 +405,8 @@ function createStorageV3(win, options) {
 
     function applyBatchWriteCore(rawEntries, opts = {}) {
       const rawTtl = getOwn(opts, 'ttlMs');
-      const ttlMs = _NumberIsFinite(_Number(rawTtl)) && _Number(rawTtl) > 0 ? _Number(rawTtl) : null;
+      const coercedTtl = rawTtl === undefined || rawTtl === null ? _NumberNaN : _Number(rawTtl);
+      const ttlMs = _NumberIsFinite(coercedTtl) && coercedTtl > 0 ? coercedTtl : null;
       const now = _DateNow();
       const exp = ttlMs ? now + ttlMs : null;
       const normalized = [];
@@ -625,7 +645,10 @@ function createStorageV3(win, options) {
         assertActive();
         if (typeof cb !== 'function') throw new _Error('ERR_INVALID_STORAGE_LISTENER');
         _SetAdd(bucket.listeners, cb);
-        const unsub = () => _SetDelete(bucket.listeners, cb);
+        const unsub = () => {
+          _SetDelete(bucket.listeners, cb);
+          unregisterDisposer(unsub);
+        };
         registerDisposer(unsub);
         return unsub;
       },

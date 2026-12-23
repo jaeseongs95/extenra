@@ -321,27 +321,37 @@ function createPlacementEngine(doc, win, options) {
 
     if (requestedZone === PLACEMENT_ZONES.ANCHOR) {
       let rect = null;
+      let isHostRect = false;
       if (anchorEl) {
         try {
           rect = anchorEl.getBoundingClientRect();
+          isHostRect = true;
         } catch (err) {
           reportSafeWarn('placement-engine:anchorRect', err);
         }
-      } else if (getOwn(spec, 'anchorRect') && typeof getOwn(spec, 'anchorRect') === 'object') {
-        rect = getOwn(spec, 'anchorRect');
+      } else {
+        const rawAnchorRect = getOwn(spec, 'anchorRect');
+        if (rawAnchorRect && typeof rawAnchorRect === 'object') {
+          rect = rawAnchorRect;
+        }
       }
-      if (
-        rect &&
-        _NumberIsFinite(_Number(rect.left)) &&
-        _NumberIsFinite(_Number(rect.top))
-      ) {
+      const readRectField = (obj, prop) => (isHostRect ? obj[prop] : getOwn(obj, prop));
+      const rawLeft = rect ? _Number(readRectField(rect, 'left')) : NaN;
+      const rawTop = rect ? _Number(readRectField(rect, 'top')) : NaN;
+      if (rect && _NumberIsFinite(rawLeft) && _NumberIsFinite(rawTop)) {
+        const rawWidth = _Number(readRectField(rect, 'width'));
+        const rawHeight = _Number(readRectField(rect, 'height'));
+        const width = _MathMax(0, _NumberIsFinite(rawWidth) ? rawWidth : 0);
+        const height = _MathMax(0, _NumberIsFinite(rawHeight) ? rawHeight : 0);
+        const rawRight = _Number(readRectField(rect, 'right'));
+        const rawBottom = _Number(readRectField(rect, 'bottom'));
         const anchorRect = {
-          left: _Number(rect.left),
-          top: _Number(rect.top),
-          width: _MathMax(0, _Number(rect.width) || 0),
-          height: _MathMax(0, _Number(rect.height) || 0),
-          right: _NumberIsFinite(_Number(rect.right)) ? _Number(rect.right) : _Number(rect.left) + (_MathMax(0, _Number(rect.width) || 0)),
-          bottom: _NumberIsFinite(_Number(rect.bottom)) ? _Number(rect.bottom) : _Number(rect.top) + (_MathMax(0, _Number(rect.height) || 0)),
+          left: rawLeft,
+          top: rawTop,
+          width,
+          height,
+          right: _NumberIsFinite(rawRight) ? rawRight : rawLeft + width,
+          bottom: _NumberIsFinite(rawBottom) ? rawBottom : rawTop + height,
         };
         const pos = computeAnchoredPosition({
           anchorRect,

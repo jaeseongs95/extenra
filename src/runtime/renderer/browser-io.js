@@ -822,6 +822,10 @@ function createBrowserIo(doc, win, options) {
               finish({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_FAILED' });
               return;
             }
+            if (rawSignal.aborted) {
+              finish({ ok: false, cancelled: true, reason: 'ERR_FILE_IMPORT_CANCELLED' });
+              return;
+            }
           }
         }
 
