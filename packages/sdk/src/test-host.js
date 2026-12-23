@@ -472,7 +472,10 @@ function createMockDocumentAndWindow({
 
 function getSafeRegisterModuleFileName(pluginId) {
   const rawSafeId = String(pluginId || 'plugin').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'plugin';
-  const basePart = rawSafeId.split('.')[0].replace(/[. ]+$/, '');
+  const rawBase = rawSafeId.split('.')[0];
+  let end = rawBase.length;
+  while (end > 0 && (rawBase[end - 1] === '.' || rawBase[end - 1] === ' ')) end -= 1;
+  const basePart = rawBase.slice(0, end);
   const safeFileId = WIN_RESERVED_ID_RE.test(basePart) ? `addon_${rawSafeId}` : rawSafeId;
   return `${safeFileId}.register-modules.cjs`;
 }

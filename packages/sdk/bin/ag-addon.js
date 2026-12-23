@@ -1434,7 +1434,7 @@ function cmdBuildOrPack(targetDir, mode = SDK_COMMAND.BUILD, options = {}) {
           errors: schemaErrors,
         };
       }
-      buildMeta = buildStageFromEsm(dir, stageDir, manifest, manifestCheck.manifestFileName, fromEsm, options);
+      buildMeta = buildStageFromEsm(dir, stageDir, manifest, manifestCheck.manifestFileName, fromEsm);
       if (!buildMeta.ok) return { ok: false, command: mode, ...(buildMeta.reason ? { reason: buildMeta.reason } : {}), errors: buildMeta.errors };
     } else {
       const checked = runCheckInternal(dir, {
