@@ -1,6 +1,6 @@
 # Extenra v6.0.4 Release Notes
 
-**English** | [한국어](#한국어) · [Release Archive](https://github.com/jaeseongs95/extenra/blob/main/docs/releases/README.md)
+**English** | [한국어](#한국어) · [Release Archive](https://github.com/jaeseongs95/extenra/blob/v6.0.4/docs/releases/README.md)
 
 - **Version**: `6.0.4`
 - **Release Date**: `2026-12-16`
@@ -38,7 +38,7 @@ Extenra `v6.0.4` delivers the complete in-app Host Self-Updater compatibility fi
 
 # 한국어
 
-[English](#extenra-v604-release-notes) | **한국어** · [릴리즈 목록](https://github.com/jaeseongs95/extenra/blob/main/docs/releases/README.ko.md)
+[English](#extenra-v604-release-notes) | **한국어** · [릴리즈 목록](https://github.com/jaeseongs95/extenra/blob/v6.0.4/docs/releases/README.ko.md)
 
 - **버전**: `6.0.4`
 - **배포일**: `2026-12-16`

@@ -22,7 +22,7 @@ Extenra는 임의 동적 코드 실행, 산재한 OS 분기, 기발행 이력 �
 ### 1. `node:vm` 전면 제거 및 SHA-256 검증 메인 훅·테스트 하네스의 제한적 적재
 
 - **`node:vm` 제로 기준**: 모든 런타임 모듈, SDK 도구, 테스트 스위트에서 `node:vm`을 완전히 제거합니다(런타임·테스트 내 `node:vm` 사용 파일 0건).
-- **메인 프로세스 신뢰 훅 (`src/runtime/main/trust-verifier.js`)**: 사용자가 `trust-policy.json`에서 SHA-256 다이제스트로 명시 승인한 `trusted` 애드온 번들은 신뢰 검증기가 검증된 스냅샷을 비공개 임시 디렉터리에 기록한 뒤 해당 파일에만 허용된 `module.createRequire`로 적재합니다. 빌드 시점 AST 게이트(`scripts/build-runtime.js`)는 `src/runtime/main/trust-verifier.js` 외의 모든 파일에서 `createRequire`를 계속 차단하고, `dlopen`·동적 `require()`·동적 `import()`는 전 파일에서 계속 금지합니다.
+- **메인 프로세스 신뢰 훅 (`src/runtime/main/trust-verifier.js`)**: 사용자가 `trust-policy.json`에서 SHA-256 다이제스트로 명시 승인한 `trusted` 애드온 번들은 신뢰 검증기가 검증된 스냅샷을 비공개 임시 디렉터리에 기록한 뒤 해당 파일에만 허용된 `module.createRequire`로 적재합니다. 빌드 시점 AST 게이트(`scripts/build-runtime.js`)는 `src/runtime/main/trust-verifier.js`의 정적 `createRequire` 속성 접근만 허용하고, 그 외의 모든 파일에서 `createRequire`와 함께 `node:vm`/`vm`·`getBuiltinModule`·`eval`·`Function`·`dlopen`·동적 `require()`·동적 `import()`를 금지합니다.
 - **비실행 번들 구문 검증 (`plugin-module-emitter.js`)**: 공유 모듈 방출기는 번들된 Acorn 파서를 이용해 렌더러 모듈 본문을 코드 실행 및 `node:vm` 없이 비실행 방식으로 검증합니다.
 - **SDK 격리 테스트 호스트 하네스 (`packages/sdk/src/test-host.js`)**: `createTestHost()`는 생성된 번들 팩토리를 비공개 임시 디렉터리(`0o700`/`0o600`)에 기록하고 표준 `require()`로 적재한 뒤 `require.cache` 항목 삭제와 임시 디렉터리 제거를 `finally`에서 수행합니다.
 - **엄격한 경계**: 임의의 비신뢰 네트워크 문자열이나 미검증 사용자 입력은 어떤 경우에도 동적으로 평가하지 않습니다. `src/runtime/main/trust-verifier.js` 외의 파일로 `createRequire` 허용을 확대하려면 새 ADR 승인이 필요합니다.
