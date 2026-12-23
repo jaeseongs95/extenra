@@ -630,12 +630,45 @@ test('main runtime guards junctions, short writes, __proto__, cookies, storage p
       req.end();
     });
     assert.equal(badHost === 400 || badHost === 403, true, `Expected 400/403 for bad Host header, got ${badHost}`);
-    const tooBig = await fetch(`http://127.0.0.1:${s1.port}/api/plugins/p/storage`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: 'a'.repeat(3 * 1024 * 1024) }),
+    const bigBody = JSON.stringify({ data: 'a'.repeat(3 * 1024 * 1024) });
+    const tooBigStatus = await new Promise((resolve, reject) => {
+      let settled = false;
+      let statusCode = null;
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        fn(val);
+      };
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port: s1.port,
+          method: 'POST',
+          path: '/api/plugins/p/storage',
+          headers: {
+            Authorization: `Bearer ${tok}`,
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(bigBody),
+          },
+        },
+        (res) => {
+          statusCode = res.statusCode;
+          res.resume();
+          res.on('end', () => done(resolve, res.statusCode));
+          res.on('close', () => done(resolve, statusCode));
+        }
+      );
+      req.on('error', (err) => {
+        if (err && (err.code === 'ECONNRESET' || err.code === 'EPIPE') && statusCode !== null) {
+          done(resolve, statusCode);
+          return;
+        }
+        if (err && (err.code === 'ECONNRESET' || err.code === 'EPIPE') && settled) return;
+        done(reject, err);
+      });
+      req.end(bigBody);
     });
-    assert.equal(tooBig.status, 413);
+    assert.equal(tooBigStatus, 413);
   } finally {
     await rbs.dispose();
   }

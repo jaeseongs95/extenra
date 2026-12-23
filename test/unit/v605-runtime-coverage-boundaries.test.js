@@ -1034,7 +1034,7 @@ test('host-self-updater applyHostUpdate covers pre-inspect errors, async unliste
         runtimeBaseDir: rtBase,
         currentHostVersion: '6.0.0',
         repo: 'org/repo',
-        fetchers: makeFetchMock(),
+        ...makeFetchMock(),
         fsPromises: fsp,
       });
       assert.equal(res.ok, false);
@@ -1075,7 +1075,7 @@ test('host-self-updater applyHostUpdate covers pre-inspect errors, async unliste
         runtimeBaseDir: rtBase,
         currentHostVersion: '6.0.0',
         repo: 'org/repo',
-        fetchers: makeFetchMock(),
+        ...makeFetchMock(),
         fsPromises: fsp,
       });
       assert.equal(res.ok, false);
