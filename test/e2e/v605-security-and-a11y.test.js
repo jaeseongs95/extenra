@@ -454,18 +454,28 @@ app.whenReady().then(async () => {
     step = 'open-drawer';
     win.showInactive();
     win.webContents.focus();
-    await waitForCondition(async () => {
+    const pillPt = await waitForCondition(async () => {
       return win.webContents.executeJavaScriptInIsolatedWorld(998, [{
         code: \`(() => {
-          const sr = document.getElementById('remote-addon-host-drawer-root')?.shadowRoot;
+          const host = document.getElementById('remote-addon-host-drawer-root');
+          const sr = host && host.shadowRoot;
           const pill = sr && sr.querySelector('.rah-pill');
-          if (!pill) return false;
+          if (!pill) return null;
           const r = pill.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
+          if (!(r.width > 0 && r.height > 0)) return null;
+          const x = Math.round(r.left + r.width / 2);
+          const y = Math.round(r.top + r.height / 2);
+          const hit = document.elementFromPoint(x, y);
+          if (!hit || hit !== host) return null;
+          return { x, y };
         })()\`,
       }]);
     }, 8000, 15);
-    const pillPt = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+    if (!pillPt) throw new Error('PILL_NOT_HIT_TESTABLE');
+    await win.webContents.executeJavaScript(
+      'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
+    );
+    const pillPtStable = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
       code: \`(() => {
         const sr = document.getElementById('remote-addon-host-drawer-root').shadowRoot;
         const pill = sr.querySelector('.rah-pill');
@@ -473,8 +483,11 @@ app.whenReady().then(async () => {
         return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
       })()\`,
     }]);
-    await sendCdpClick(win.webContents, pillPt);
-    await waitForCondition(async () => {
+    win.webContents.focus();
+    win.webContents.sendInputEvent({ type: 'mouseMove', x: pillPtStable.x, y: pillPtStable.y });
+    win.webContents.sendInputEvent({ type: 'mouseDown', x: pillPtStable.x, y: pillPtStable.y, button: 'left', clickCount: 1 });
+    win.webContents.sendInputEvent({ type: 'mouseUp', x: pillPtStable.x, y: pillPtStable.y, button: 'left', clickCount: 1 });
+    const drawerOpened = await waitForCondition(async () => {
       return win.webContents.executeJavaScriptInIsolatedWorld(998, [{
         code: \`(() => {
           const sr = document.getElementById('remote-addon-host-drawer-root')?.shadowRoot;
@@ -483,6 +496,9 @@ app.whenReady().then(async () => {
         })()\`,
       }]);
     }, 8000, 15);
+    if (!drawerOpened) {
+      throw new Error('OPEN_DRAWER_FAILED:' + JSON.stringify(pillPtStable));
+    }
 
     // Measure Addons tab .rah-action-btn wrapping and any .rah-net-input present on Addons tab
     step = 'measure-addons-tab';
