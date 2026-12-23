@@ -25,6 +25,7 @@ const https = require('node:https');
 const {
   isPrivateOrReservedIp,
   evaluateNetRequest,
+  FORBIDDEN_REQUEST_HEADERS,
 } = require('../../core/net-policy');
 const { NET_CHANNELS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 const {
@@ -68,28 +69,79 @@ const FORBIDDEN_REQUEST_HEADER_NAMES = new Set([
   'te',
   'trailer',
   'upgrade',
+  'expect',
 ]);
+const FORBIDDEN_SECRET_HEADER_NAMES = new Set([
+  ...FORBIDDEN_REQUEST_HEADERS,
+  ...FORBIDDEN_REQUEST_HEADER_NAMES,
+]);
+const MAX_REQUEST_ID_LENGTH = 512;
 
 function readOwnProp(obj, key) {
   return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
+function setOwnHeader(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function createSanitizedPluginBinding(rawBinding) {
+  const safe = Object.create(null);
+  const pluginId = readOwnProp(rawBinding, 'pluginId');
+  const httpsHosts = readOwnProp(rawBinding, 'httpsHosts');
+  const localLoopback = readOwnProp(rawBinding, 'localLoopback');
+  const allowLoopback = readOwnProp(rawBinding, 'allowLoopback');
+  const userApprovedHttps = readOwnProp(rawBinding, 'userApprovedHttps');
+  const secretsBinding = readOwnProp(rawBinding, 'secretsBinding');
+  setOwnHeader(safe, 'pluginId', typeof pluginId === 'string' ? pluginId : null);
+  setOwnHeader(safe, 'httpsHosts', Array.isArray(httpsHosts) ? httpsHosts.slice() : []);
+  setOwnHeader(safe, 'localLoopback', Array.isArray(localLoopback) ? localLoopback.slice() : []);
+  setOwnHeader(safe, 'allowLoopback', allowLoopback === true);
+  setOwnHeader(safe, 'userApprovedHttps', userApprovedHttps === true);
+  setOwnHeader(safe, 'secretsBinding', secretsBinding && typeof secretsBinding === 'object' ? secretsBinding : null);
+  return safe;
+}
+
 function copyOwnHeaders(rawHeaders) {
   const out = Object.create(null);
-  if (!rawHeaders || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) return out;
+  if (!rawHeaders || typeof rawHeaders !== 'object') return out;
+  if (Array.isArray(rawHeaders)) {
+    for (let i = 0; i < rawHeaders.length; i += 1) {
+      const pair = rawHeaders[i];
+      if (!Array.isArray(pair) || pair.length < 2 || typeof pair[0] !== 'string') continue;
+      const k = pair[0].trim();
+      if (!k) continue;
+      setOwnHeader(out, k, pair[1]);
+    }
+    return out;
+  }
+  if (typeof Headers === 'function' && rawHeaders instanceof Headers) {
+    rawHeaders.forEach((v, k) => {
+      const cleanKey = typeof k === 'string' ? k.trim() : '';
+      if (cleanKey) setOwnHeader(out, cleanKey, v);
+    });
+    return out;
+  }
   const keys = Object.keys(rawHeaders);
   for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i];
-    out[k] = rawHeaders[k];
+    const rawKey = keys[i];
+    const cleanKey = rawKey.trim();
+    if (!cleanKey) continue;
+    setOwnHeader(out, cleanKey, rawHeaders[rawKey]);
   }
   return out;
 }
 
-function hasForbiddenRequestHeader(headersObj) {
+function hasForbiddenRequestHeader(headersObj, blockSet = FORBIDDEN_REQUEST_HEADER_NAMES) {
   if (!headersObj || typeof headersObj !== 'object') return false;
   const keys = Object.keys(headersObj);
   for (let i = 0; i < keys.length; i += 1) {
-    if (FORBIDDEN_REQUEST_HEADER_NAMES.has(keys[i].toLowerCase())) {
+    if (blockSet.has(keys[i].trim().toLowerCase())) {
       return true;
     }
   }
@@ -97,7 +149,7 @@ function hasForbiddenRequestHeader(headersObj) {
 }
 
 function normalizeRequestId(raw) {
-  return typeof raw === 'string' && raw ? raw.slice(0, 128) : null;
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_REQUEST_ID_LENGTH ? raw : null;
 }
 
 /**
@@ -188,42 +240,43 @@ function createNetFetchBroker({
   }
 
   function applyLoopbackTrustHeaders(reqHeaders, plan, pluginId, leaseHeaders) {
-    reqHeaders.Host = `127.0.0.1:${plan.port}`;
-    reqHeaders.Origin = `${plan.protocol}//127.0.0.1:${plan.port}`;
-    reqHeaders['X-Addon-Host-Broker'] = '1';
-    if (typeof pluginId === 'string' && pluginId.trim()) reqHeaders['X-Addon-Host-Plugin'] = pluginId.trim();
+    setOwnHeader(reqHeaders, 'Host', `127.0.0.1:${plan.port}`);
+    setOwnHeader(reqHeaders, 'Origin', `${plan.protocol}//127.0.0.1:${plan.port}`);
+    setOwnHeader(reqHeaders, 'X-Addon-Host-Broker', '1');
+    if (typeof pluginId === 'string' && pluginId.trim()) setOwnHeader(reqHeaders, 'X-Addon-Host-Plugin', pluginId.trim());
     if (!leaseHeaders || typeof leaseHeaders !== 'object') return;
     for (const [hk, hv] of Object.entries(leaseHeaders)) {
-      if (typeof hv === 'string' && hv) reqHeaders[hk] = hv;
+      if (typeof hv === 'string' && hv) setOwnHeader(reqHeaders, hk, hv);
     }
   }
 
   function buildHopHeadersAndBody(plan, body, pluginId, leaseHeaders) {
     const reqHeaders = copyOwnHeaders(plan.headers);
     for (const k of Object.keys(reqHeaders)) {
-      if (FORBIDDEN_REQUEST_HEADER_NAMES.has(k.toLowerCase())) {
+      if (FORBIDDEN_REQUEST_HEADER_NAMES.has(k.trim().toLowerCase())) {
         delete reqHeaders[k];
       }
     }
     if (plan.channel === NET_CHANNELS.HTTPS) {
-      reqHeaders.Host = plan.hostname;
+      setOwnHeader(reqHeaders, 'Host', plan.hostname);
     } else {
       applyLoopbackTrustHeaders(reqHeaders, plan, pluginId, leaseHeaders);
     }
     const canSendBody = plan.method !== 'GET' && plan.method !== 'HEAD';
     const bodyBuf = canSendBody && typeof body === 'string' && body.length > 0 ? Buffer.from(body, 'utf8') : null;
     if (bodyBuf && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'content-length')) {
-      reqHeaders['Content-Length'] = String(bodyBuf.length);
+      setOwnHeader(reqHeaders, 'Content-Length', String(bodyBuf.length));
     }
     return { reqHeaders, bodyBuf };
   }
 
   function collectSafeResponseHeaders(rawHeaders) {
-    const respHeaders = {};
+    const respHeaders = Object.create(null);
     if (!rawHeaders || typeof rawHeaders !== 'object') return respHeaders;
     for (const [k, v] of Object.entries(rawHeaders)) {
-      if (k.toLowerCase() === 'set-cookie') continue;
-      respHeaders[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v);
+      const lower = k.toLowerCase();
+      if (lower === 'set-cookie' || lower === 'set-cookie2') continue;
+      setOwnHeader(respHeaders, lower, Array.isArray(v) ? v.join(', ') : String(v));
     }
     return respHeaders;
   }
@@ -238,6 +291,7 @@ function createNetFetchBroker({
     }
     const chunks = [];
     let total = 0;
+    let ended = false;
     res.on('data', (chunk) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
@@ -249,6 +303,11 @@ function createNetFetchBroker({
       chunks.push(buf);
     });
     res.on('end', () => {
+      ended = true;
+      if (res.complete === false) {
+        done(makeNetFailure('ERR_NET_RESPONSE_ERROR'));
+        return;
+      }
       done({
         ok: true,
         redirect: false,
@@ -258,6 +317,11 @@ function createNetFetchBroker({
         bodyText: Buffer.concat(chunks).toString('utf8'),
         url: plan.url,
       });
+    });
+    res.on('close', () => {
+      if (!ended || res.complete === false) {
+        done(makeNetFailure('ERR_NET_RESPONSE_ERROR'));
+      }
     });
     res.on('error', () => {
       done(makeNetFailure('ERR_NET_RESPONSE_ERROR'));
@@ -310,14 +374,27 @@ function createNetFetchBroker({
       detachAbort = abortHandle.detach;
       if (abortHandle.abortedEarly) return;
 
-      req = transport.request(reqOpts, (res) => bindHopResponseHandlers(req, res, plan, maxResponseBytes, done));
-      req.setTimeout(remainingMs, () => {
-        req.destroy();
-        done(makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT));
-      });
-      req.on('error', () => done(makeNetFailure(CORE_ERROR_CODES.NET_REQUEST_FAILED)));
-      if (bodyBuf && plan.method !== 'GET' && plan.method !== 'HEAD') req.write(bodyBuf);
-      req.end();
+      try {
+        req = transport.request(reqOpts, (res) => bindHopResponseHandlers(req, res, plan, maxResponseBytes, done));
+        req.setTimeout(remainingMs, () => {
+          req.destroy();
+          done(makeNetFailure(CORE_ERROR_CODES.NET_TIMEOUT));
+        });
+        req.on('error', () => done(makeNetFailure(CORE_ERROR_CODES.NET_REQUEST_FAILED)));
+        if (bodyBuf && plan.method !== 'GET' && plan.method !== 'HEAD') req.write(bodyBuf);
+        req.end();
+      } catch (reqErr) {
+        const code = reqErr && typeof reqErr.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(reqErr.code)
+          ? reqErr.code
+          : CORE_ERROR_CODES.NET_REQUEST_FAILED;
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_REQUEST_THROW_ERR', code);
+        try {
+          if (req && typeof req.destroy === 'function') req.destroy();
+        } catch (destroyErr) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_ABORT_DESTROY_ERR', destroyErr && destroyErr.code ? String(destroyErr.code) : 'ERR_DESTROY_FAILED');
+        }
+        done(makeNetFailure(CORE_ERROR_CODES.NET_REQUEST_FAILED));
+      }
     });
   }
 
@@ -414,6 +491,14 @@ function createNetFetchBroker({
   }
 
   async function injectSecretHeadersForHopAsync(rawSecretHeaders, pluginBinding, currentHeaders, injectedSecretHeaderLowerNames) {
+    if (
+      rawSecretHeaders &&
+      typeof rawSecretHeaders === 'object' &&
+      !Array.isArray(rawSecretHeaders) &&
+      hasForbiddenRequestHeader(rawSecretHeaders, FORBIDDEN_SECRET_HEADER_NAMES)
+    ) {
+      return { ok: false, failure: makeNetFailure('ERR_NET_FORBIDDEN_HEADER'), headers: currentHeaders, changed: false };
+    }
     let lookupFnForPlugin = null;
     if (typeof resolvePluginSecret === 'function' && typeof pluginBinding.pluginId === 'string' && pluginBinding.pluginId) {
       const prefetched = new Map();
@@ -448,20 +533,22 @@ function createNetFetchBroker({
     for (let i = 0; i < secretRes.injectedHeaderNames.length; i += 1) {
       injectedSecretHeaderLowerNames.add(secretRes.injectedHeaderNames[i]);
     }
-    const mergedHeaders = {};
+    const mergedHeaders = Object.create(null);
     for (const [k, v] of Object.entries(currentHeaders)) {
-      if (!injectedSecretHeaderLowerNames.has(k.toLowerCase())) mergedHeaders[k] = v;
+      if (!injectedSecretHeaderLowerNames.has(k.trim().toLowerCase())) setOwnHeader(mergedHeaders, k, v);
     }
-    Object.assign(mergedHeaders, secretRes.headers);
+    for (const [k, v] of Object.entries(secretRes.headers)) {
+      setOwnHeader(mergedHeaders, k, v);
+    }
     return { ok: true, failure: null, headers: mergedHeaders, changed: true };
   }
 
   function stripCrossOriginRedirectHeaders(currentHeaders, injectedSecretHeaderLowerNames) {
-    const filtered = {};
+    const filtered = Object.create(null);
     for (const [k, v] of Object.entries(currentHeaders)) {
-      const lower = k.toLowerCase();
+      const lower = k.trim().toLowerCase();
       if (!SENSITIVE_REDIRECT_STRIP_HEADERS.includes(lower) && !injectedSecretHeaderLowerNames.has(lower)) {
-        filtered[k] = v;
+        setOwnHeader(filtered, k, v);
       }
     }
     return filtered;
@@ -486,9 +573,9 @@ function createNetFetchBroker({
     if (shouldDowngradeToGet) {
       nextMethod = 'GET';
       nextBody = null;
-      const stripped = {};
+      const stripped = Object.create(null);
       for (const [k, v] of Object.entries(nextHeaders)) {
-        if (!BODY_RELATED_HEADER_NAMES.has(k.toLowerCase())) stripped[k] = v;
+        if (!BODY_RELATED_HEADER_NAMES.has(k.trim().toLowerCase())) setOwnHeader(stripped, k, v);
       }
       nextHeaders = stripped;
     }
@@ -661,6 +748,7 @@ function createNetFetchBroker({
 
   async function fetchForPlugin(pluginBinding, rawUrl, init = {}) {
     if (!pluginBinding || typeof pluginBinding !== 'object') return makeNetFailure('ERR_NET_NOT_DECLARED');
+    const safeBinding = createSanitizedPluginBinding(pluginBinding);
     const safeInit = init && typeof init === 'object' ? init : {};
     const timeoutMs = clampBrokerNumericOption(readOwnProp(safeInit, 'timeoutMs'), 500, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS);
     const maxResponseBytes = clampBrokerNumericOption(
@@ -684,8 +772,15 @@ function createNetFetchBroker({
       return makeNetFailure('ERR_NET_FORBIDDEN_HEADER');
     }
     const rawMethod = readOwnProp(safeInit, 'method');
+    if (rawMethod !== undefined && rawMethod !== null && typeof rawMethod !== 'string') {
+      return makeNetFailure('ERR_NET_INVALID_METHOD');
+    }
+    const rawRequestId = readOwnProp(safeInit, 'requestId');
+    if (rawRequestId !== undefined && rawRequestId !== null && (typeof rawRequestId !== 'string' || rawRequestId.length > MAX_REQUEST_ID_LENGTH)) {
+      return makeNetFailure('ERR_INVALID_PAYLOAD');
+    }
     const rawSecretHeaders = readOwnProp(safeInit, 'secretHeaders');
-    const sigCtx = createRequestSignalContext(safeInit, timeoutMs, normalizeRequestId(readOwnProp(safeInit, 'requestId')));
+    const sigCtx = createRequestSignalContext(safeInit, timeoutMs, normalizeRequestId(rawRequestId));
     if (!sigCtx.ok) return sigCtx.failure;
 
     const state = {
@@ -703,8 +798,8 @@ function createNetFetchBroker({
       sigCtx,
     };
     try {
-      const policy = await resolveDynamicBindingPolicyAsync(pluginBinding);
-      return await runRedirectHopLoop(state, policy, pluginBinding);
+      const policy = await resolveDynamicBindingPolicyAsync(safeBinding);
+      return await runRedirectHopLoop(state, policy, safeBinding);
     } finally {
       sigCtx.cleanup();
     }

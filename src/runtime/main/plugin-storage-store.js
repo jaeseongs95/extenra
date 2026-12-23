@@ -31,7 +31,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DANGEROUS_KEYS, parseSafeJson: parseSharedSafeJson, isUnsafeProtoKeyError } = require('../shared/safe-json');
+const { validatePluginId } = require('../../core/manifest-validator');
 const FORBIDDEN_KEYS = new Set(DANGEROUS_KEYS);
+const SYNC_SLEEP_BUFFER = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+
+function sleepSyncMs(delayMs) {
+  const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
+  if (ms <= 0 || !SYNC_SLEEP_BUFFER || typeof Atomics === 'undefined' || typeof Atomics.wait !== 'function') return;
+  try {
+    Atomics.wait(SYNC_SLEEP_BUFFER, 0, 0, ms);
+  } catch (err) {
+    process.stderr.write(`[plugin-storage-store] sync sleep fallback: ${safeStorageErrCode(err, 'ERR_SLEEP_UNSUPPORTED')}\n`);
+  }
+}
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
@@ -98,7 +110,7 @@ function validateStorageFileStat(st) {
 }
 
 function validateResolvePluginFileArgs(storageDir, pluginId) {
-  if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+  if (typeof pluginId !== 'string' || !validatePluginId(pluginId).ok) {
     return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, filePath: null, realDir: null };
   }
   if (!storageDir || typeof storageDir !== 'string') {
@@ -300,14 +312,15 @@ function normalizeBucketObject(parsed) {
     return null;
   }
   const now = Date.now();
-  const out = {};
+  const out = Object.create(null);
   const keys = Object.keys(parsed);
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
     if (FORBIDDEN_KEYS.has(k)) continue;
     const rec = parsed[k];
     if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
-    const exp = typeof rec.exp === 'number' && Number.isFinite(rec.exp) ? rec.exp : null;
+    const rawExp = Object.hasOwn(rec, 'exp') ? rec.exp : null;
+    const exp = typeof rawExp === 'number' && Number.isFinite(rawExp) ? rawExp : null;
     if (exp !== null && exp <= now) continue;
     if (!Object.hasOwn(rec, 'v')) continue;
     out[k] = { v: rec.v, exp };
@@ -366,6 +379,7 @@ function createPluginStorageStore({ storageDir = null, fsImpl = fs, recordDiag =
           break;
         } catch (renErr) {
           if (attempt === 2 || !isTransientRenameError(renErr)) throw renErr;
+          sleepSyncMs(20 * (attempt + 1));
         }
       }
       if (!renamed) {

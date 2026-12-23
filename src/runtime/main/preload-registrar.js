@@ -70,6 +70,10 @@ function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = P
         ? existing.find((p) => p && (p.id === preloadId || (p.filePath && path.resolve(p.filePath) === path.resolve(preloadPath))))
         : null;
       if (found) {
+        if (found.id === preloadId && found.filePath && path.resolve(found.filePath) !== path.resolve(preloadPath)) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_ID_CONFLICT', String(preloadId));
+          return { ok: false, reason: 'ERR_PRELOAD_ID_CONFLICT' };
+        }
         registeredId = found.id || preloadId;
         return { ok: true, id: registeredId, alreadyRegistered: true };
       }
@@ -110,7 +114,7 @@ function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = P
   }
 
   function unregister() {
-    if (!registeredId || !app || !app.isReady()) return false;
+    if (!registeredId || !app || typeof app.isReady !== 'function' || !app.isReady()) return false;
     const defaultSes = sessionModule && sessionModule.defaultSession;
     if (!defaultSes || typeof defaultSes.unregisterPreloadScript !== 'function') return false;
     try {

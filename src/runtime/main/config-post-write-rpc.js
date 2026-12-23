@@ -12,6 +12,7 @@ const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
 const { parseSafeJson } = require('../shared/safe-json');
+const { FORBIDDEN_REQUEST_HEADERS, validateRawUrlSyntax } = require('../../core/net-policy');
 
 const DEFAULT_TIMEOUT_MS = 8000;
 const MIN_TIMEOUT_MS = 500;
@@ -22,24 +23,12 @@ const SAFE_HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
 const SAFE_RPC_PATH_RE = /^\/[A-Za-z0-9._/-]+$/;
 const SAFE_RPC_METHOD_RE = /^[A-Za-z0-9_]+$/;
 const FORBIDDEN_CSRF_HEADERS = new Set([
-  'host',
-  'content-length',
-  'transfer-encoding',
+  ...FORBIDDEN_REQUEST_HEADERS,
   'content-type',
-  'connection',
-  'keep-alive',
-  'proxy-connection',
-  'te',
-  'trailer',
-  'upgrade',
-  'cookie',
-  'authorization',
-  'proxy-authorization',
   'expect',
   'accept-encoding',
-  'origin',
-  'referer',
   'connect-protocol-version',
+  'x-addon-host-internal',
 ]);
 
 function toClosedErrCode(err, fallback) {
@@ -98,8 +87,9 @@ function normalizeLoopbackHost(raw) {
  */
 function parseLoopbackBaseUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return null;
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return null;
+  const syntax = validateRawUrlSyntax(rawUrl);
+  if (!syntax.ok) return null;
+  const trimmed = syntax.url;
   const parsed = URL.parse(trimmed);
   if (!parsed) return null;
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
@@ -143,6 +133,7 @@ function validatePostWriteRpcSpec(spec) {
   if (
     !SAFE_RPC_PATH_RE.test(rpcPath) ||
     rpcPath.includes('..') ||
+    rpcPath.includes('//') ||
     !SAFE_HEADER_NAME_RE.test(csrfHeader) ||
     FORBIDDEN_CSRF_HEADERS.has(csrfHeader)
   ) {
@@ -298,7 +289,13 @@ function parseJsonResponseChunks(chunks, totalBytes, recordDiag) {
     const raw = Buffer.concat(chunks, totalBytes).toString('utf8').trim();
     if (!raw) return {};
     const parsed = parseSafeJson(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      if (typeof recordDiag === 'function') {
+        recordDiag('warn', 'POST_WRITE_RPC_JSON_ERR', 'ERR_HOST_RPC_INVALID_JSON');
+      }
+      return null;
+    }
+    return parsed;
   } catch (err) {
     if (typeof recordDiag === 'function') {
       recordDiag('warn', 'POST_WRITE_RPC_JSON_ERR', toClosedErrCode(err, 'ERR_HOST_RPC_INVALID_JSON'));
@@ -308,14 +305,16 @@ function parseJsonResponseChunks(chunks, totalBytes, recordDiag) {
 }
 
 function attachResponseHandlers(res, settle, destroyStreams, collectJson, recordDiag) {
+  let ended = false;
   res.on('error', () => settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED', null));
   res.on('close', () => {
-    if (res.complete === false) {
+    if (!ended || res.complete === false) {
       settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED', null);
     }
   });
   const statusCode = Number(res.statusCode) || 0;
   if (statusCode !== 200) {
+    ended = true;
     res.resume();
     settle(false, `ERR_HOST_REFRESH_HTTP_${statusCode}`, null);
     return;
@@ -333,6 +332,7 @@ function attachResponseHandlers(res, settle, destroyStreams, collectJson, record
     if (collectJson) chunks.push(buf);
   });
   res.on('end', () => {
+    ended = true;
     if (res.complete === false) {
       settle(false, 'ERR_HOST_REFRESH_REQUEST_FAILED', null);
       return;

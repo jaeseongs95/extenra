@@ -378,6 +378,8 @@ function chmodBestEffort(targetPath, mode) {
   }
 }
 
+const WINDOWS_RESERVED_SNAPSHOT_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
+
 function validateSnapshotRelativePosixKey(posixKey) {
   if (typeof posixKey !== 'string' || !posixKey) {
     throw new Error('ERR_MAIN_HOOK_INVALID_SNAPSHOT_KEY');
@@ -388,7 +390,7 @@ function validateSnapshotRelativePosixKey(posixKey) {
   const segments = posixKey.split('/');
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i];
-    if (!seg || seg === '.' || seg === '..') {
+    if (!seg || seg === '.' || seg === '..' || seg.endsWith('.') || seg.endsWith(' ') || WINDOWS_RESERVED_SNAPSHOT_NAME_RE.test(seg) || isUnsafePlatformPath(seg)) {
       throw new Error('ERR_MAIN_HOOK_INVALID_SNAPSHOT_KEY');
     }
   }
@@ -398,9 +400,12 @@ function validateSnapshotRelativePosixKey(posixKey) {
   return segments;
 }
 
-function writeFullBufferExclusive(filePath, buf) {
+function writeFullBufferExclusive(filePath, buf, onCreated = null) {
   const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
   const fd = fs.openSync(filePath, flags, 0o600);
+  if (typeof onCreated === 'function') {
+    onCreated(filePath);
+  }
   try {
     let offset = 0;
     while (offset < buf.length) {
@@ -481,7 +486,15 @@ function createMaterializedCleanupFn(tempDirReal, writtenFiles, createdDirs, onC
     try {
       const rootStat = lstatSafeNoFollow(tempDirReal, fs, { bigint: true });
       if (rootStat && !rootStat.isSymbolicLink() && rootStat.isDirectory()) {
-        fs.rmdirSync(tempDirReal);
+        try {
+          fs.rmdirSync(tempDirReal);
+        } catch (rmDirErr) {
+          if (rmDirErr && rmDirErr.code === 'ENOTEMPTY' && typeof fs.rmSync === 'function') {
+            fs.rmSync(tempDirReal, { recursive: true, force: true });
+          } else if (rmDirErr && rmDirErr.code !== 'ENOENT') {
+            throw rmDirErr;
+          }
+        }
       }
     } catch (err) {
       if (err && err.code !== 'ENOENT' && typeof onCleanupError === 'function') {
@@ -515,8 +528,7 @@ function materializeVerifiedSnapshotFiles(tempDirReal, filesMap, writtenFiles, c
     if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
       throw new Error('ERR_MAIN_HOOK_MATERIALIZE_ESCAPE');
     }
-    writeFullBufferExclusive(targetPath, buf);
-    writtenFiles.push(targetPath);
+    writeFullBufferExclusive(targetPath, buf, (createdPath) => writtenFiles.push(createdPath));
     const writtenStat = lstatSafeNoFollow(targetPath, fs, { bigint: true });
     if (
       !writtenStat ||
@@ -552,19 +564,24 @@ function executeVerifiedMainHookBundle(snapshot, entryRelPosix, { onCleanupError
   }
   validateSnapshotRelativePosixKey(entryRelPosix);
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-mh-'));
-  chmodBestEffort(tempDir, 0o700);
-  const rootStat = lstatSafeNoFollow(tempDir, fs, { bigint: true });
-  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    throw new Error('ERR_MAIN_HOOK_TEMP_DIR_INVALID');
-  }
-  const tempDirReal = fs.realpathSync(tempDir);
   const writtenFiles = [];
   const createdDirs = [];
-  const cleanup = createMaterializedCleanupFn(tempDirReal, writtenFiles, createdDirs, onCleanupError);
+  let cleanup = createMaterializedCleanupFn(tempDir, writtenFiles, createdDirs, onCleanupError);
   activeMaterializedCleanups.add(cleanup);
   ensureExitCleanupRegistered();
 
   try {
+    chmodBestEffort(tempDir, 0o700);
+    const rootStat = lstatSafeNoFollow(tempDir, fs, { bigint: true });
+    if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      throw new Error('ERR_MAIN_HOOK_TEMP_DIR_INVALID');
+    }
+    const tempDirReal = fs.realpathSync(tempDir);
+    if (tempDirReal !== tempDir) {
+      activeMaterializedCleanups.delete(cleanup);
+      cleanup = createMaterializedCleanupFn(tempDirReal, writtenFiles, createdDirs, onCleanupError);
+      activeMaterializedCleanups.add(cleanup);
+    }
     const materializedByKey = materializeVerifiedSnapshotFiles(tempDirReal, snapshot.files, writtenFiles, createdDirs);
     const entryRealPath = materializedByKey.get(entryRelPosix);
     if (!entryRealPath) {
@@ -777,7 +794,11 @@ function finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, stric
   }
 
   try {
-    const loaded = executeVerifiedMainHookBundle(snapshot, entryPosix);
+    const loaded = executeVerifiedMainHookBundle(snapshot, entryPosix, {
+      onCleanupError: (code) => {
+        process.stderr.write(`[trust-verifier] mainHook cleanup warning: ${code}\n`);
+      },
+    });
     return {
       ok: true,
       exports: loaded.exports,

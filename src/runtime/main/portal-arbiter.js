@@ -31,7 +31,9 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
   let capturedNativeHandler = null;
   let wrappedInstalled = false;
   let origHandle = null;
+  let rawOrigHandle = null;
   let origRemoveHandler = null;
+  let rawOrigRemoveHandler = null;
 
   function getOrCreate(wcId, contents = null) {
     let entry = stateByWcId.get(wcId);
@@ -76,8 +78,10 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
       return { ok: true, mode };
     }
 
+    rawOrigHandle = ipcMain.handle;
     origHandle = ipcMain.handle.bind(ipcMain);
-    origRemoveHandler = typeof ipcMain.removeHandler === 'function' ? ipcMain.removeHandler.bind(ipcMain) : null;
+    rawOrigRemoveHandler = typeof ipcMain.removeHandler === 'function' ? ipcMain.removeHandler : null;
+    origRemoveHandler = rawOrigRemoveHandler ? rawOrigRemoveHandler.bind(ipcMain) : null;
 
     ipcMain.handle = function wrappedPortalHandle(ch, listener) {
       if (ch !== channel) {
@@ -122,16 +126,26 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
     return { ok: true, mode };
   }
 
+  const MAX_CLAIMS_PER_WINDOW = 256;
+
   function setPluginClaim(contents, claimId, active) {
-    if (!contents || typeof contents.id !== 'number') {
+    if (!contents || typeof contents.id !== 'number' || !Number.isInteger(contents.id)) {
+      return { ok: false, mode, effective: false };
+    }
+    if (typeof contents.isDestroyed === 'function' && contents.isDestroyed()) {
       return { ok: false, mode, effective: false };
     }
     const id = String(claimId || 'default');
-    const entry = getOrCreate(contents.id, contents);
-    if (active) {
-      entry.pluginClaims.add(id);
-    } else {
+    let entry = stateByWcId.get(contents.id);
+    if (!active) {
+      if (!entry) return { ok: true, mode, effective: false, claimCount: 0 };
       entry.pluginClaims.delete(id);
+    } else {
+      entry = getOrCreate(contents.id, contents);
+      if (!entry.pluginClaims.has(id) && entry.pluginClaims.size >= MAX_CLAIMS_PER_WINDOW) {
+        return { ok: false, mode, effective: Boolean(entry.nativeOpen || entry.pluginClaims.size > 0), claimCount: entry.pluginClaims.size };
+      }
+      entry.pluginClaims.add(id);
     }
     const effective = Boolean(entry.nativeOpen || entry.pluginClaims.size > 0);
     if (mode === PORTAL_ARBITER_MODES.ACTIVE_ARBITER && capturedNativeHandler) {
@@ -146,7 +160,7 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
 
   function revokeAllPluginClaims(contentsOrWcId, { resetNative = false } = {}) {
     const wcId = typeof contentsOrWcId === 'number' ? contentsOrWcId : contentsOrWcId && contentsOrWcId.id;
-    if (typeof wcId !== 'number') return { ok: false, effective: false };
+    if (typeof wcId !== 'number' || !Number.isInteger(wcId)) return { ok: false, effective: false };
     const entry = stateByWcId.get(wcId);
     if (!entry) return { ok: true, mode, effective: false };
     const hadOpen = entry.pluginClaims.size > 0 || (resetNative && entry.nativeOpen);
@@ -171,7 +185,9 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
   function attachWebContentsLifecycle(contents) {
     if (!contents || typeof contents.on !== 'function') return;
     const wcId = contents.id;
-    if (typeof wcId === 'number' && lifecycleCleanupsByWcId.has(wcId)) {
+    if (typeof wcId !== 'number' || !Number.isInteger(wcId)) return;
+    if (typeof contents.isDestroyed === 'function' && contents.isDestroyed()) return;
+    if (lifecycleCleanupsByWcId.has(wcId)) {
       return;
     }
     // R-1: Revoke on committed main-frame navigation (NOT pre-commit did-start-navigation)
@@ -221,6 +237,16 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
       revokeAllPluginClaims(wcId);
     }
     stateByWcId.clear();
+    if (wrappedInstalled && ipcMain) {
+      if (rawOrigHandle) ipcMain.handle = rawOrigHandle;
+      if (rawOrigRemoveHandler) ipcMain.removeHandler = rawOrigRemoveHandler;
+      wrappedInstalled = false;
+      capturedNativeHandler = null;
+      origHandle = null;
+      rawOrigHandle = null;
+      origRemoveHandler = null;
+      rawOrigRemoveHandler = null;
+    }
   }
 
   return Object.freeze({

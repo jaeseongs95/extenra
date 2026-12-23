@@ -436,8 +436,11 @@ function createLoopbackPortAllocator({
     if (isUnsafePlatformPath(cleanHostDataDir) || hasUnsafeAncestorDirectory(cleanHostDataDir)) return;
     const hostDirStat = lstatSafeNoFollow(cleanHostDataDir);
     if (!hostDirStat || hostDirStat.isSymbolicLink() || !hostDirStat.isDirectory()) return;
-    const { publicJson, allocWriteOpts } = buildSnapshotPayloads(true);
-    writeAtomicUtf8FileSafe(allocationsFilePath, publicJson, allocWriteOpts);
+    const allocStat = lstatSafeNoFollow(allocationsFilePath);
+    if (allocStat || leasesByKey.size > 0) {
+      const { publicJson, allocWriteOpts } = buildSnapshotPayloads(true);
+      writeAtomicUtf8FileSafe(allocationsFilePath, publicJson, allocWriteOpts);
+    }
     const leasesDirStat = lstatSafeNoFollow(portLeasesDir);
     if (!leasesDirStat || leasesDirStat.isSymbolicLink() || !leasesDirStat.isDirectory()) return;
     for (const name of fs.readdirSync(portLeasesDir)) {
@@ -469,8 +472,13 @@ function createLoopbackPortAllocator({
         return { ok: false, reason: 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK' };
       }
       return { ok: true, reason: null };
-    } catch (_dirStatErr) {
-      return { ok: false, reason: 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK' };
+    } catch (dirStatErr) {
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'PORT_ALLOC_DIR_STAT_ERR',
+        dirStatErr && dirStatErr.code ? String(dirStatErr.code) : 'ERR_PORT_ALLOC_STAT_FAILED'
+      );
+      return { ok: false, reason: 'ERR_PORT_ALLOC_STAT_FAILED' };
     }
   }
 
@@ -536,7 +544,7 @@ function createLoopbackPortAllocator({
   async function allocateUnsafe(
     pluginBinding,
     targetName,
-    { forceRotate = false, includeToken = false, deferPersist = false } = {}
+    { forceRotate = false, includeToken = false, deferPersist = false, stagedLeases = null, stagedRotates = null } = {}
   ) {
     if (disposed) {
       return { ok: false, reason: 'ERR_PORT_ALLOCATOR_DISPOSED' };
@@ -547,32 +555,38 @@ function createLoopbackPortAllocator({
     }
     const { pluginId, target } = auth;
     const key = makeLeaseKey(pluginId, target);
-    const existing = leasesByKey.get(key) || null;
+    const activeLeases = stagedLeases || leasesByKey;
+    const activeRotates = stagedRotates || lastRotateAtByKey;
+    const existing = activeLeases.get(key) || null;
 
     if (existing && !forceRotate) {
       return formatLeaseResult(existing, { includeToken });
     }
 
     const nowMs = nowFn();
-    if (effectiveRotateCooldown > 0 && lastRotateAtByKey.has(key)) {
-      const lastRotate = lastRotateAtByKey.get(key);
+    if (effectiveRotateCooldown > 0 && activeRotates.has(key)) {
+      const lastRotate = activeRotates.get(key);
       if (nowMs - lastRotate < effectiveRotateCooldown) {
         return { ok: false, reason: 'ERR_PORT_ROTATE_RATE_LIMITED' };
       }
     }
 
     if (!existing) {
-      if (countPluginLeases(pluginId) >= effectiveMaxPerPlugin) {
+      let pluginCount = 0;
+      for (const l of activeLeases.values()) {
+        if (l && l.pluginId === pluginId) pluginCount += 1;
+      }
+      if (pluginCount >= effectiveMaxPerPlugin) {
         return { ok: false, reason: 'ERR_PORT_PLUGIN_QUOTA_EXCEEDED' };
       }
-      if (leasesByKey.size >= effectiveMaxGlobal) {
+      if (activeLeases.size >= effectiveMaxGlobal) {
         return { ok: false, reason: 'ERR_PORT_GLOBAL_QUOTA_EXCEEDED' };
       }
     }
 
     const preferredPort = existing && forceRotate ? null : getPreferredPortForTarget(target);
-    const deniedPorts = buildDeniedPortSet(existing && forceRotate ? existing.port : null);
-    const acquired = await acquireFreePort({ preferredPort, deniedPorts, probePortFn });
+    const deniedPorts = buildDeniedPortSet(existing && forceRotate && isValidPortNumber(existing.port) ? existing.port : null);
+    const acquired = await acquireFreePort({ preferredPort, deniedPorts, probePortFn, recordDiag });
     if (disposed) {
       return { ok: false, reason: 'ERR_PORT_ALLOCATOR_DISPOSED' };
     }
@@ -592,16 +606,20 @@ function createLoopbackPortAllocator({
       hostPid,
     };
     if (!deferPersist) {
-      const stagedLeases = new Map(leasesByKey);
-      stagedLeases.set(key, lease);
-      const persisted = await persistSnapshotAsync(stagedLeases);
+      const nextLeases = new Map(activeLeases);
+      nextLeases.set(key, lease);
+      const persisted = await persistSnapshotAsync(nextLeases);
       if (!persisted || !persisted.ok) {
         return { ok: false, reason: (persisted && persisted.reason) || 'ERR_PORT_ALLOC_WRITE_FAILED' };
       }
     }
-    leasesByKey.set(key, lease);
+    activeLeases.set(key, lease);
     if (existing && forceRotate) {
-      recordRotateCooldown(key, nowMs);
+      if (stagedRotates) {
+        stagedRotates.set(key, nowMs);
+      } else {
+        recordRotateCooldown(key, nowMs);
+      }
     }
     recordDiag(
       DIAGNOSTIC_LOG_LEVELS.INFO,
@@ -839,39 +857,28 @@ function createLoopbackPortAllocator({
         }
       }
 
-      const prevLeases = new Map(leasesByKey);
-      const prevRotates = new Map(lastRotateAtByKey);
-      function restoreReconcileState() {
-        leasesByKey.clear();
-        for (const [pk, pv] of prevLeases.entries()) {
-          leasesByKey.set(pk, pv);
-        }
-        lastRotateAtByKey.clear();
-        for (const [rk, rv] of prevRotates.entries()) {
-          lastRotateAtByKey.set(rk, rv);
-        }
-      }
+      const stagedLeases = new Map(leasesByKey);
+      const stagedRotates = new Map(lastRotateAtByKey);
 
       let changed = false;
-      const reconcileTs = nowFn();
-      for (const k of Array.from(leasesByKey.keys())) {
+      for (const k of Array.from(stagedLeases.keys())) {
         if (!wantedKeys.has(k)) {
-          leasesByKey.delete(k);
-          recordRotateCooldown(k, reconcileTs);
+          stagedLeases.delete(k);
           changed = true;
         }
       }
 
       for (const item of wantedBindings) {
         const key = makeLeaseKey(item.binding.pluginId, item.target);
-        if (!leasesByKey.has(key)) {
+        if (!stagedLeases.has(key)) {
           const allocRes = await allocateUnsafe(item.binding, item.target, {
             forceRotate: false,
             includeToken: false,
             deferPersist: true,
+            stagedLeases,
+            stagedRotates,
           });
           if (!allocRes || !allocRes.ok) {
-            restoreReconcileState();
             const failReason =
               (allocRes && allocRes.reason) ||
               (disposed ? 'ERR_PORT_ALLOCATOR_DISPOSED' : 'ERR_PORT_ALLOC_FAILED');
@@ -883,9 +890,8 @@ function createLoopbackPortAllocator({
               leaseCount: leasesByKey.size,
               reason: failReason,
             };
-          } else {
-            changed = true;
           }
+          changed = true;
         }
       }
 
@@ -893,8 +899,12 @@ function createLoopbackPortAllocator({
       if (!changed && wantedBindings.length === 0 && allocationsFilePath) {
         try {
           needsClearPersist = Boolean(await lstatSafeNoFollowAsync(allocationsFilePath, fs.promises, { bigint: true }));
-        } catch (_statErr) {
-          restoreReconcileState();
+        } catch (statErr) {
+          recordDiag(
+            DIAGNOSTIC_LOG_LEVELS.WARN,
+            'PORT_ALLOC_STAT_ERR',
+            statErr && statErr.code ? String(statErr.code) : 'ERR_PORT_ALLOC_STAT_FAILED'
+          );
           return {
             ok: false,
             leaseCount: leasesByKey.size,
@@ -903,14 +913,28 @@ function createLoopbackPortAllocator({
         }
       }
       if (changed || needsClearPersist) {
-        const persisted = await persistSnapshotAsync();
+        const persisted = await persistSnapshotAsync(stagedLeases);
         if (!persisted || !persisted.ok) {
-          restoreReconcileState();
           return {
             ok: false,
             leaseCount: leasesByKey.size,
             reason: (persisted && persisted.reason) || 'ERR_PORT_ALLOC_WRITE_FAILED',
           };
+        }
+        if (disposed) {
+          return {
+            ok: false,
+            leaseCount: leasesByKey.size,
+            reason: 'ERR_PORT_ALLOCATOR_DISPOSED',
+          };
+        }
+        leasesByKey.clear();
+        for (const [sk, sv] of stagedLeases.entries()) {
+          leasesByKey.set(sk, sv);
+        }
+        lastRotateAtByKey.clear();
+        for (const [rk, rv] of stagedRotates.entries()) {
+          lastRotateAtByKey.set(rk, rv);
         }
       }
       return { ok: true, leaseCount: leasesByKey.size };

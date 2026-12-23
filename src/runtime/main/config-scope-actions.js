@@ -107,7 +107,7 @@ function projectStateMap(rawData) {
   }
   return {
     isLoading: Boolean(rawData && rawData.isLoading),
-    servers: { ...servers },
+    servers,
   };
 }
 
@@ -116,7 +116,8 @@ function extractFallbackAuthUrl(rawData, serverName) {
   for (const entry of states) {
     if (!entry || typeof entry !== 'object') continue;
     const spec = entry.spec && typeof entry.spec === 'object' ? entry.spec : null;
-    if (spec && spec.serverName === serverName && typeof entry.authUrl === 'string' && entry.authUrl.trim()) {
+    const entryName = spec && typeof spec.serverName === 'string' ? spec.serverName.trim() : '';
+    if (entryName === serverName && typeof entry.authUrl === 'string' && entry.authUrl.trim()) {
       return entry.authUrl.trim();
     }
   }
@@ -513,6 +514,8 @@ async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSp
   }
 }
 
+const ALLOWED_ACTION_KINDS = new Set(Object.values(CONFIG_ACTION_KINDS));
+
 const COMPACT_ACTION_KIND_MAP = freezeEnum({
   s: CONFIG_ACTION_KINDS.STATE_MAP,
   a: CONFIG_ACTION_KINDS.OAUTH_START,
@@ -535,14 +538,14 @@ function normalizeScopeActionSpec(raw) {
     if (parts[0] === ACCESS_MODES.READ_ONLY || parts[0] === ACCESS_MODES.READ_WRITE) {
       access = parts[0];
       idx = 1;
-    } else if (parts.length >= 3 && parts[0] && !Object.hasOwn(COMPACT_ACTION_KIND_MAP, parts[0]) && !Object.values(CONFIG_ACTION_KINDS).includes(parts[0])) {
+    } else if (parts.length >= 3 && parts[0] && !Object.hasOwn(COMPACT_ACTION_KIND_MAP, parts[0]) && !ALLOWED_ACTION_KINDS.has(parts[0])) {
       return null;
     }
     const rawKind = parts[idx] || '';
-    const kind = COMPACT_ACTION_KIND_MAP[rawKind] || rawKind;
+    const kind = Object.hasOwn(COMPACT_ACTION_KIND_MAP, rawKind) ? COMPACT_ACTION_KIND_MAP[rawKind] : rawKind;
     const method = parts[idx + 1] || '';
     const fallback = parts[idx + 2] || '';
-    if (!kind || (!method && kind !== CONFIG_ACTION_KINDS.SERVER_REFRESH)) return null;
+    if (!ALLOWED_ACTION_KINDS.has(kind) || (!method && kind !== CONFIG_ACTION_KINDS.SERVER_REFRESH)) return null;
     return {
       access,
       kind,
@@ -552,7 +555,7 @@ function normalizeScopeActionSpec(raw) {
     };
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  if (typeof raw.kind !== 'string' || !raw.kind) return null;
+  if (typeof raw.kind !== 'string' || !ALLOWED_ACTION_KINDS.has(raw.kind)) return null;
   const method = typeof raw.method === 'string' ? raw.method : '';
   if (!method && raw.kind !== CONFIG_ACTION_KINDS.SERVER_REFRESH) return null;
   let access = ACCESS_MODES.READ_WRITE;
