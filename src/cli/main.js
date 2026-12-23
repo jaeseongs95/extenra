@@ -274,14 +274,46 @@ function createCliApp({
     return out;
   }
 
+  const CLI_VALUE_FLAGS = new Set([
+    '--profile',
+    '--validate',
+    '--register',
+    '--unregister',
+    '--install-github',
+    '--ref',
+    '--plugin',
+    '--pubkey',
+    '--plugin-ids',
+    '--parent-pid',
+    '--wait-timeout',
+    '--prev-bundle-sha',
+    '--ack-file',
+  ]);
+
+  function findCliFlagIndex(args, flag) {
+    for (let i = 0; i < args.length; i += 1) {
+      const tok = args[i];
+      if (tok === '--') return -1;
+      if (tok === flag) return i;
+      if (CLI_VALUE_FLAGS.has(tok)) {
+        i += 1;
+      }
+    }
+    return -1;
+  }
+
+  function hasCliFlag(args, flag) {
+    return findCliFlagIndex(args, flag) !== -1;
+  }
+
   function readCliFlagVal(args, flag) {
-    const idx = args.indexOf(flag);
+    const idx = findCliFlagIndex(args, flag);
     return idx !== -1 && args[idx + 1] && !args[idx + 1].startsWith('-') ? args[idx + 1] : null;
   }
 
   function resolveUpdateTarget(args) {
-    if (args.includes('--host')) return UPDATE_TARGETS.HOST;
-    if (args.includes('--plugins')) return UPDATE_TARGETS.PLUGINS;
+    if (hasCliFlag(args, '--host')) return UPDATE_TARGETS.HOST;
+    if (hasCliFlag(args, '--plugins')) return UPDATE_TARGETS.PLUGINS;
     return UPDATE_TARGETS.ALL;
   }
 
@@ -411,32 +443,32 @@ function createCliApp({
   }
 
   function dispatchManifestFlags(ctx, args) {
-    const valIdx = args.indexOf('--validate');
+    const valIdx = findCliFlagIndex(args, '--validate');
     if (valIdx !== -1) return { handled: true, out: validateAddonManifestFileFromCtx(ctx, args[valIdx + 1]) };
-    const regIdx = args.indexOf('--register');
+    const regIdx = findCliFlagIndex(args, '--register');
     if (regIdx !== -1) return { handled: true, out: registerAddonManifestFileFromCtx(ctx, args[regIdx + 1]) };
-    const unregIdx = args.indexOf('--unregister');
+    const unregIdx = findCliFlagIndex(args, '--unregister');
     if (unregIdx !== -1) return { handled: true, out: unregisterAddonManifestFromCtx(ctx, args[unregIdx + 1]) };
     return { handled: false, out: null };
   }
 
   async function dispatchLifecycleFlags(ctx, args) {
-    if (args.includes('--upgrade')) {
+    if (hasCliFlag(args, '--upgrade')) {
       if (typeof lifecycle.upgradeHost !== 'function') return { handled: true, out: { ok: false, reason: 'ERR_UPGRADE_UNSUPPORTED' } };
-      return { handled: true, out: lifecycle.upgradeHost(ctx, { refreshOrig: args.includes('--refresh-orig'), hostVersion }) };
+      return { handled: true, out: lifecycle.upgradeHost(ctx, { refreshOrig: hasCliFlag(args, '--refresh-orig'), hostVersion }) };
     }
-    if (args.includes('--install')) {
-      return { handled: true, out: lifecycle.installHost(ctx, { refreshOrig: args.includes('--refresh-orig'), hostVersion }) };
+    if (hasCliFlag(args, '--install')) {
+      return { handled: true, out: lifecycle.installHost(ctx, { refreshOrig: hasCliFlag(args, '--refresh-orig'), hostVersion }) };
     }
-    if (args.includes('--reconcile')) {
+    if (hasCliFlag(args, '--reconcile')) {
       return { handled: true, out: await executeReconcileFlag(ctx, args) };
     }
-    if (args.includes('--launch')) {
+    if (hasCliFlag(args, '--launch')) {
       if (typeof lifecycle.launchHost !== 'function') return { handled: true, out: { ok: false, reason: 'ERR_LAUNCH_UNSUPPORTED' } };
-      return { handled: true, out: await lifecycle.launchHost(ctx, { hostVersion, forceMacAutoRepatch: args.includes('--force-macos') }) };
+      return { handled: true, out: await lifecycle.launchHost(ctx, { hostVersion, forceMacAutoRepatch: hasCliFlag(args, '--force-macos') }) };
     }
-    if (args.includes('--rollback')) {
-      return { handled: true, out: lifecycle.rollbackHost(ctx, { force: args.includes('--force') }) };
+    if (hasCliFlag(args, '--rollback')) {
+      return { handled: true, out: lifecycle.rollbackHost(ctx, { force: hasCliFlag(args, '--force') }) };
     }
     return { handled: false, out: null };
   }
@@ -450,7 +482,7 @@ function createCliApp({
 
   function extractProfileFromArgs(args, fallbackProfile) {
     let effectiveProfile = fallbackProfile || baseProfile;
-    const profIdx = args.indexOf('--profile');
+    const profIdx = findCliFlagIndex(args, '--profile');
     if (profIdx !== -1) {
       const profileFile = args[profIdx + 1];
       if (!profileFile || profileFile.startsWith('-')) {
@@ -464,12 +496,12 @@ function createCliApp({
 
   async function runCli(argv = process.argv.slice(2), overrides = null, profile = baseProfile) {
     const args = Array.isArray(argv) ? argv.slice() : [];
-    if (args.includes('--help') || args.includes('-h')) {
+    if (hasCliFlag(args, '--help') || hasCliFlag(args, '-h')) {
       const text = getHelpText();
       process.stdout.write(text + '\n');
       return { ok: true, help: text };
     }
-    if (args.includes('--version') || args.includes('-v')) {
+    if (hasCliFlag(args, '--version') || hasCliFlag(args, '-v')) {
       process.stdout.write(hostVersion + '\n');
       return { ok: true, version: hostVersion };
     }
@@ -481,17 +513,17 @@ function createCliApp({
     const sub = await dispatchNamedSubcommands(ctx, args);
     if (sub.handled) return emitCliJson(sub.out);
 
-    if (args.includes('--status') || args.length === 0) {
+    if (hasCliFlag(args, '--status') || args.length === 0) {
       return emitCliJson(buildStatusReportFromCtx(ctx, effectiveProfile), false);
     }
-    if (args.includes('--doctor')) {
+    if (hasCliFlag(args, '--doctor')) {
       return emitCliJson(buildDoctorReportFromCtx(ctx, effectiveProfile), false);
     }
 
     const manifestRes = dispatchManifestFlags(ctx, args);
     if (manifestRes.handled) return emitCliJson(manifestRes.out);
 
-    const ghIdx = args.indexOf('--install-github');
+    const ghIdx = findCliFlagIndex(args, '--install-github');
     if (ghIdx !== -1) return emitCliJson(await executeInstallGitHubFlag(ctx, args, ghIdx));
 
     const lifeRes = await dispatchLifecycleFlags(ctx, args);

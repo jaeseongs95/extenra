@@ -382,8 +382,9 @@ function computePenalty(modules) {
 
   function scoreN3Line(getCell) {
     let linePenalty = 0;
-    for (let i = 0; i <= size - 11; i += 1) {
-      if (matchesFinderLikePattern(getCell, i)) {
+    const readWithQuietZone = (idx) => (idx < 0 || idx >= size ? 0 : getCell(idx));
+    for (let i = -4; i <= size - 7; i += 1) {
+      if (matchesFinderLikePattern(readWithQuietZone, i)) {
         linePenalty += 40;
       }
     }
@@ -515,7 +516,13 @@ function renderQrAscii(matrixOrText, rawOptions = null) {
     const mr = r - qz;
     const mc = c - qz;
     const isDark =
-      mr >= 0 && mc >= 0 && mr < size && mc < size && _ObjectHasOwn(qrModules, mr) && qrModules[mr]
+      mr >= 0 &&
+      mc >= 0 &&
+      mr < size &&
+      mc < size &&
+      _ObjectHasOwn(qrModules, mr) &&
+      qrModules[mr] &&
+      _ObjectHasOwn(qrModules[mr], mc)
         ? qrModules[mr][mc] === 1
         : false;
     return invert ? isDark : !isDark;

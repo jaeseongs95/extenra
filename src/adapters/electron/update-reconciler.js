@@ -42,6 +42,50 @@ const { parseSafeJson } = require('../../runtime/shared/safe-json');
 const { ASAR_STATUSES, RECONCILE_ACTIONS } = require('./asar-enums');
 
 const MAX_RECONCILE_STATE_BYTES = 256 * 1024;
+const SHA256_HEX_64_RE = /^[a-f0-9]{64}$/i;
+
+function isValidNullableStringField(obj, key) {
+  if (!Object.hasOwn(obj, key) || obj[key] === null || obj[key] === undefined) return true;
+  return typeof obj[key] === 'string';
+}
+
+function isValidReconcileStateSchema(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  if (Object.hasOwn(parsed, 'schemaVersion') && parsed.schemaVersion !== undefined && parsed.schemaVersion !== 1) {
+    return false;
+  }
+  if (Object.hasOwn(parsed, 'failedBySha256') && parsed.failedBySha256 !== undefined) {
+    const failed = parsed.failedBySha256;
+    if (!failed || typeof failed !== 'object' || Array.isArray(failed)) {
+      return false;
+    }
+    for (const [sha, entry] of Object.entries(failed)) {
+      if (!SHA256_HEX_64_RE.test(sha)) return false;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+      if (!Number.isInteger(entry.count) || entry.count <= 0) return false;
+      if (
+        !isValidNullableStringField(entry, 'reason') ||
+        !isValidNullableStringField(entry, 'appVersion') ||
+        !isValidNullableStringField(entry, 'lastAttemptAt')
+      ) {
+        return false;
+      }
+    }
+  }
+  if (Object.hasOwn(parsed, 'lastSuccess') && parsed.lastSuccess !== null && parsed.lastSuccess !== undefined) {
+    const ls = parsed.lastSuccess;
+    if (!ls || typeof ls !== 'object' || Array.isArray(ls)) return false;
+    if (
+      !isValidNullableStringField(ls, 'asarSha256') ||
+      !isValidNullableStringField(ls, 'appVersion') ||
+      !isValidNullableStringField(ls, 'at')
+    ) {
+      return false;
+    }
+  }
+  if (!isValidNullableStringField(parsed, 'lastRunAt')) return false;
+  return true;
+}
 const ASAR_WAIT_REASONS = Object.freeze({
   WAITING_FOR_ASAR_CHANGE: 'WAITING_FOR_ASAR_CHANGE',
   WAITING_FOR_ASAR_INTEGRITY: 'WAITING_FOR_ASAR_INTEGRITY',
@@ -266,7 +310,7 @@ function readReconcileState(statePath) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return createCorruptReconcileState('ERR_RECONCILE_STATE_INVALID_JSON');
     }
-    if (parsed.schemaVersion !== undefined && parsed.schemaVersion !== 1) {
+    if (!isValidReconcileStateSchema(parsed)) {
       return createCorruptReconcileState('ERR_RECONCILE_STATE_SCHEMA_INVALID');
     }
     return normalizeReconcileState(parsed);
@@ -729,15 +773,24 @@ async function runDetachedHandoffReconcile(
   const appExecutablePath = ctx && ctx.paths ? ctx.paths.APP_EXECUTABLE_PATH : null;
   const asarPath = ctx && ctx.paths ? ctx.paths.ASAR_PATH : null;
 
+  const cleanupWarnings = [];
+  const appendCleanupWarnings = (list) => {
+    if (!Array.isArray(list)) return;
+    for (let i = 0; i < list.length; i += 1) {
+      if (list[i]) cleanupWarnings.push(list[i]);
+    }
+  };
+
   // If parent already timed out and wrote the cancel sentinel, exit cleanly without reconciling or relaunching.
   if (await isHandoffCancelledAsync(ackFilePath)) {
-    await cleanupHandoffSignalsAsync(ackFilePath);
+    appendCleanupWarnings(await cleanupHandoffSignalsAsync(ackFilePath));
     return {
       ok: false,
       handoff: true,
       cancelled: true,
       reconcile: null,
       relaunch: null,
+      ...(cleanupWarnings.length > 0 ? { cleanupWarnings } : {}),
       error: null,
     };
   }
@@ -761,13 +814,14 @@ async function runDetachedHandoffReconcile(
 
   // Re-check cancel right after emitting ACK in case parent timed out concurrently.
   if (await isHandoffCancelledAsync(ackFilePath)) {
-    await cleanupHandoffSignalsAsync(ackFilePath);
+    appendCleanupWarnings(await cleanupHandoffSignalsAsync(ackFilePath));
     return {
       ok: false,
       handoff: true,
       cancelled: true,
       reconcile: null,
       relaunch: null,
+      ...(cleanupWarnings.length > 0 ? { cleanupWarnings } : {}),
       error: null,
     };
   }
@@ -878,7 +932,7 @@ async function runDetachedHandoffReconcile(
   } finally {
     if (cancelled || (await isHandoffCancelledAsync(ackFilePath))) {
       cancelled = true;
-      await cleanupHandoffSignalsAsync(ackFilePath);
+      appendCleanupWarnings(await cleanupHandoffSignalsAsync(ackFilePath));
     } else if (relaunch && appExecutablePath) {
       // 5. UNCONDITIONAL FAIL-OPEN RELAUNCH: never leave target app unlaunched after an active handoff.
       try {
@@ -899,6 +953,7 @@ async function runDetachedHandoffReconcile(
     reconcile: result,
     relaunch: relaunchResult,
     ackError,
+    ...(cleanupWarnings.length > 0 ? { cleanupWarnings } : {}),
     error: thrownErr ? (thrownErr.message || String(thrownErr)) : null,
   };
 }

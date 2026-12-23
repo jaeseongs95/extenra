@@ -34,11 +34,16 @@ const MAX_ASSET_BYTES = 8 * 1024 * 1024;
 const SAFE_FILENAME_RE = /^[a-zA-Z0-9._-]+$/;
 const BASELINE_CSP = "frame-ancestors 'none'";
 
+const _FunctionCall = Function.prototype.call;
 const _ObjectEntries = Object.entries;
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
+const _ArraySort = _FunctionCall.bind(Array.prototype.sort);
+const _Set = Set;
+const _SetAdd = _FunctionCall.bind(Set.prototype.add);
+const _SetHas = _FunctionCall.bind(Set.prototype.has);
 const _Boolean = Boolean;
 const _Number = Number;
 const _NumberIsFinite = Number.isFinite;
@@ -47,8 +52,11 @@ const _MathMax = Math.max;
 const _MathMin = Math.min;
 const _MathFloor = Math.floor;
 const _String = String;
-const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
+const _StringTrim = _FunctionCall.bind(String.prototype.trim);
+const _StringToLowerCase = _FunctionCall.bind(String.prototype.toLowerCase);
+const _StringIncludes = _FunctionCall.bind(String.prototype.includes);
+const _StringEndsWith = _FunctionCall.bind(String.prototype.endsWith);
+const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
 
 function readOwn(obj, key, defaultVal) {
   if (!obj || typeof obj !== 'object') return defaultVal;
@@ -128,15 +136,15 @@ function pickLanIpv4Address(networkInterfaces = null) {
       if (addr.startsWith('169.254.')) continue; // link-local APIPA
       const item = { address: addr, isVirtual, name };
       if (isPrivateLanIpv4(addr)) {
-        privateCandidates.push(item);
+        privateCandidates[privateCandidates.length] = item;
       } else {
-        otherCandidates.push(item);
+        otherCandidates[otherCandidates.length] = item;
       }
     }
   }
 
-  privateCandidates.sort((a, b) => Number(a.isVirtual) - Number(b.isVirtual));
-  otherCandidates.sort((a, b) => Number(a.isVirtual) - Number(b.isVirtual));
+  _ArraySort(privateCandidates, (a, b) => _Number(a.isVirtual) - _Number(b.isVirtual));
+  _ArraySort(otherCandidates, (a, b) => _Number(a.isVirtual) - _Number(b.isVirtual));
 
   if (privateCandidates.length > 0) return privateCandidates[0].address;
   if (otherCandidates.length > 0) return otherCandidates[0].address;
@@ -183,12 +191,36 @@ function resolveDistAssets(distDir) {
   const manifestFiles =
     manifestFilesObj && typeof manifestFilesObj === 'object' ? _ObjectKeys(manifestFilesObj) : [];
   const dirEntries = fs.readdirSync(absDir);
-  const candidatePool = Array.from(new Set([...manifestFiles, ...dirEntries])).filter(
-    (name) => typeof name === 'string' && !name.includes('/') && !name.includes('\\') && SAFE_FILENAME_RE.test(name)
-  );
+  const seenCandidates = new _Set();
+  const candidatePool = [];
+  const appendCandidates = (list) => {
+    for (let i = 0; i < list.length; i += 1) {
+      if (!_ObjectHasOwn(list, i)) continue;
+      const name = list[i];
+      if (
+        typeof name !== 'string' ||
+        _StringIncludes(name, '/') ||
+        _StringIncludes(name, '\\') ||
+        _RegExpExec(SAFE_FILENAME_RE, name) === null ||
+        _SetHas(seenCandidates, name)
+      ) {
+        continue;
+      }
+      _SetAdd(seenCandidates, name);
+      candidatePool[candidatePool.length] = name;
+    }
+  };
+  appendCandidates(manifestFiles);
+  appendCandidates(dirEntries);
 
   function findValidBySuffix(suffix) {
-    const name = candidatePool.find((n) => n.endsWith(suffix));
+    let name = null;
+    for (let i = 0; i < candidatePool.length; i += 1) {
+      if (_StringEndsWith(candidatePool[i], suffix)) {
+        name = candidatePool[i];
+        break;
+      }
+    }
     if (!name) return null;
     const full = path.join(absDir, name);
     if (!isRegularNonSymlinkFile(full)) return null;
@@ -245,6 +277,7 @@ function buildInstallLandingHtml(rawOptions = null) {
     'a.btn:focus-visible,a.sub:focus-visible{outline:2px solid #79c0ff;outline-offset:2px;}',
     'ol{margin:16px 0 0;padding-left:20px;color:#c9d1d9;font-size:13px;}',
     'li{margin-bottom:6px;}',
+    '@media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:0.01ms!important;transition-duration:0.01ms!important;scroll-behavior:auto!important;}}',
     '</style>',
     '</head>',
     '<body>',

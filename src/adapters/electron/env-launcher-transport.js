@@ -19,7 +19,94 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { sanitizeChildSpawnEnv } = require('../fs-safety');
+const { sanitizeChildSpawnEnv, isUnsafePlatformPath } = require('../fs-safety');
+
+const SAFE_NODE_OPTION_FLAGS = new Set([
+  '--no-deprecation',
+  '--trace-warnings',
+  '--pending-deprecation',
+  '--no-warnings',
+  '--enable-source-maps',
+  '--throw-deprecation',
+  '--trace-deprecation',
+  '--no-experimental-fetch',
+  '--zero-fill-buffers',
+  '--disable-proto=throw',
+  '--disable-proto=delete',
+]);
+
+const SAFE_NODE_OPTION_VALUE_RE =
+  /^--(?:max-old-space-size=\d{1,7}|max-semi-space-size=\d{1,6}|max-http-header-size=\d{1,7}|stack-size=\d{1,6})$/;
+
+const VALUE_TAKING_NODE_OPTIONS = new Set([
+  '--require',
+  '-r',
+  '--import',
+  '--loader',
+  '--experimental-loader',
+  '--env-file',
+  '--env-file-if-exists',
+  '--conditions',
+  '-C',
+  '--title',
+  '--redirect-warnings',
+  '--diagnostic-dir',
+  '--report-dir',
+  '--report-filename',
+  '--v8-pool-size',
+  '--openssl-config',
+  '--input-type',
+  '--allow-fs-read',
+  '--allow-fs-write',
+  '--experimental-specifier-resolution',
+]);
+
+/**
+ * Filters `NODE_OPTIONS` down to an allowlist of safe diagnostic/memory flags.
+ *
+ * @param {string | null | undefined} rawNodeOptions
+ * @returns {string}
+ */
+function filterSafeNodeOptions(rawNodeOptions) {
+  const input = String(rawNodeOptions || '').trim();
+  if (!input) return '';
+  const tokens = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) {
+        tokens.push(cur);
+        cur = '';
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) tokens.push(cur);
+  // Drop malformed unclosed-quote input completely.
+  if (quote) return '';
+
+  const safeTokens = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (VALUE_TAKING_NODE_OPTIONS.has(t)) {
+      i += 1;
+      continue;
+    }
+    if (SAFE_NODE_OPTION_FLAGS.has(t) || SAFE_NODE_OPTION_VALUE_RE.test(t)) {
+      safeTokens.push(t);
+    }
+  }
+  return safeTokens.join(' ');
+}
 
 /**
  * Handles scrub own require from node options within env launcher transport.
@@ -109,7 +196,13 @@ function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
  */
 function buildNodeOptionsWithRequire(existingNodeOptions, bootstrapFilePath) {
   const raw = String(bootstrapFilePath || '');
+  if (isUnsafePlatformPath(raw)) {
+    throw new Error('ERR_UNSAFE_BOOTSTRAP_PATH');
+  }
   const absPath = /^[A-Za-z]:[\\/]/.test(raw) ? path.win32.normalize(raw) : path.resolve(raw);
+  if (isUnsafePlatformPath(absPath)) {
+    throw new Error('ERR_UNSAFE_BOOTSTRAP_PATH');
+  }
   if (/["\r\n\0]/.test(absPath)) {
     throw new Error('ERR_INVALID_BOOTSTRAP_PATH_CHARS');
   }
@@ -190,7 +283,8 @@ function createEnvLauncherTransport() {
           }
         }
       }
-      nextEnv.NODE_OPTIONS = buildNodeOptionsWithRequire(existingNodeOptions, bootstrapFilePath);
+      const safeExistingNodeOptions = filterSafeNodeOptions(existingNodeOptions);
+      nextEnv.NODE_OPTIONS = buildNodeOptionsWithRequire(safeExistingNodeOptions, bootstrapFilePath);
       return spawn(electronExecPath, appArgs, {
         cwd,
         env: nextEnv,
@@ -202,6 +296,7 @@ function createEnvLauncherTransport() {
 }
 
 module.exports = {
+  filterSafeNodeOptions,
   scrubOwnRequireFromNodeOptions,
   buildNodeOptionsWithRequire,
   buildUnpackagedBootstrapSource,

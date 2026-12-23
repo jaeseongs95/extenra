@@ -754,21 +754,19 @@ function getOwnObj(obj, key) {
 }
 
 function detectSyncGmApi(win, capturedGm = null) {
+  const g = typeof globalThis !== 'undefined' ? globalThis : null;
   const getFn =
     getOwnFn(capturedGm, 'GM_getValue') ||
     getOwnFn(win, 'GM_getValue') ||
-    (typeof globalThis !== 'undefined' ? getOwnFn(globalThis, 'GM_getValue') : null) ||
-    (typeof GM_getValue === 'function' ? GM_getValue : null);
+    getOwnFn(g, 'GM_getValue');
   const setFn =
     getOwnFn(capturedGm, 'GM_setValue') ||
     getOwnFn(win, 'GM_setValue') ||
-    (typeof globalThis !== 'undefined' ? getOwnFn(globalThis, 'GM_setValue') : null) ||
-    (typeof GM_setValue === 'function' ? GM_setValue : null);
+    getOwnFn(g, 'GM_setValue');
   const delFn =
     getOwnFn(capturedGm, 'GM_deleteValue') ||
     getOwnFn(win, 'GM_deleteValue') ||
-    (typeof globalThis !== 'undefined' ? getOwnFn(globalThis, 'GM_deleteValue') : null) ||
-    (typeof GM_deleteValue === 'function' ? GM_deleteValue : null);
+    getOwnFn(g, 'GM_deleteValue');
   if (typeof getFn === 'function' && typeof setFn === 'function') {
     return { getFn, setFn, delFn };
   }
@@ -776,11 +774,11 @@ function detectSyncGmApi(win, capturedGm = null) {
 }
 
 function detectAsyncGmApi(win, capturedGm = null) {
+  const g = typeof globalThis !== 'undefined' ? globalThis : null;
   const gmObj =
     getOwnObj(capturedGm, 'GM') ||
     getOwnObj(win, 'GM') ||
-    (typeof globalThis !== 'undefined' ? getOwnObj(globalThis, 'GM') : null) ||
-    (typeof GM !== 'undefined' && GM && typeof GM === 'object' ? GM : null);
+    getOwnObj(g, 'GM');
   if (gmObj && getOwnFn(gmObj, 'getValue') && getOwnFn(gmObj, 'setValue')) {
     return gmObj;
   }
@@ -817,7 +815,7 @@ function createGmSyncStorageAdapter(rawOptions = null) {
 function createGmAsyncStorageAdapter(gmObj, onStorageError = null) {
   return createAsyncCachedStorageAdapter({
     onStorageError,
-    failClosedWrite: false,
+    failClosedWrite: true,
     rollbackOnAsyncReject: true,
     readKey(key) {
       return gmObj.getValue(key, null);
@@ -923,7 +921,8 @@ function createRemoteHostTransport(rawOpts) {
   const listeners = new _Set();
   const capturedWinFetch =
     win && win !== globalThis && getOwnFn(win, 'fetch') ? _bindFn(win.fetch, win) : null;
-  const globalFetchPresentAtInit = typeof globalThis !== 'undefined' && typeof globalThis.fetch === 'function';
+  const globalFetchPresentAtInit =
+    typeof globalThis !== 'undefined' && typeof readPropExcludingObjectProto(globalThis, 'fetch') === 'function';
   const capturedFallbackFetch = globalFetchPresentAtInit
     ? _capturedGlobalFetch || _bindFn(globalThis.fetch, globalThis)
     : null;

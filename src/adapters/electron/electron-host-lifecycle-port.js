@@ -61,13 +61,19 @@ function writeHostCliMetaIfAvailable(hostDataDir, cliEntryPath, paths = null, as
   }
   try {
     const resolvedCli = path.resolve(cliEntryPath);
-    const cliStat = lstatSafeNoFollow(resolvedCli);
-    if (!cliStat || cliStat.isSymbolicLink() || !cliStat.isFile()) {
+    if (isUnsafePlatformPath(resolvedCli) || hasUnsafeAncestorDirectory(resolvedCli)) {
+      return { ok: false, path: null, warning: 'HOST_CLI_META_CLI_MISSING_OR_UNSAFE' };
+    }
+    const cliStat = lstatSafeNoFollow(resolvedCli, fs, { bigint: true });
+    if (!cliStat || cliStat.isSymbolicLink() || !cliStat.isFile() || statNlinkExceedsOne(cliStat)) {
       return { ok: false, path: null, warning: 'HOST_CLI_META_CLI_MISSING_OR_UNSAFE' };
     }
     const metaPath = path.join(hostDataDir, HOST_CLI_META_FILENAME);
-    const metaStat = lstatSafeNoFollow(metaPath);
-    if (metaStat && (metaStat.isSymbolicLink() || !metaStat.isFile())) {
+    if (isUnsafePlatformPath(metaPath) || hasUnsafeAncestorDirectory(metaPath)) {
+      return { ok: false, path: null, warning: 'HOST_CLI_META_TARGET_UNSAFE' };
+    }
+    const metaStat = lstatSafeNoFollow(metaPath, fs, { bigint: true });
+    if (metaStat && (metaStat.isSymbolicLink() || !metaStat.isFile() || statNlinkExceedsOne(metaStat))) {
       return { ok: false, path: null, warning: 'HOST_CLI_META_TARGET_UNSAFE' };
     }
     const appExecutablePath = paths && typeof paths.APP_EXECUTABLE_PATH === 'string' ? paths.APP_EXECUTABLE_PATH : null;
@@ -244,13 +250,17 @@ function inspectInstalledLoader(loaderScriptPath, runtimeBaseDir) {
     }
     stagedRuntimeDir = path.resolve(loaderDir, rawRel);
   } else {
-    const absMatch = src.match(/(?:const|,)\s+RUNTIME_DIR\s*=\s*"([^"]+)"/);
+    const absMatch = src.match(/(?:const|,)\s+RUNTIME_DIR\s*=\s*(?:"([^"]+)"|'([^']+)')/);
     if (absMatch) {
-      try {
-        const parsedAbs = parseSafeJson(`"${absMatch[1]}"`);
-        stagedRuntimeDir = typeof parsedAbs === 'string' ? parsedAbs : absMatch[1];
-      } catch (_e) {
-        stagedRuntimeDir = absMatch[1];
+      if (absMatch[1] !== undefined) {
+        try {
+          const parsedAbs = parseSafeJson(`"${absMatch[1]}"`);
+          stagedRuntimeDir = typeof parsedAbs === 'string' ? parsedAbs : absMatch[1];
+        } catch (_e) {
+          stagedRuntimeDir = absMatch[1];
+        }
+      } else {
+        stagedRuntimeDir = absMatch[2].replace(/\\'/g, "'").replace(/\\\\/g, '\\');
       }
     } else if (installedBuildSha8 && runtimeBaseDir) {
       stagedRuntimeDir = path.join(runtimeBaseDir, installedBuildSha8);
@@ -381,16 +391,26 @@ function createElectronHostLifecyclePort({
         try {
           if (hadPrevLoader && prevLoaderContent !== null) {
             writeAtomicSync(paths.LOADER_SCRIPT_PATH, prevLoaderContent);
-          } else if (lstatSafeNoFollow(paths.LOADER_SCRIPT_PATH)) {
-            fs.unlinkSync(paths.LOADER_SCRIPT_PATH);
+          } else {
+            const loaderSt = lstatSafeNoFollow(paths.LOADER_SCRIPT_PATH, fs, { bigint: true });
+            if (loaderSt && !loaderSt.isSymbolicLink() && loaderSt.isFile() && !statNlinkExceedsOne(loaderSt)) {
+              fs.unlinkSync(paths.LOADER_SCRIPT_PATH);
+            } else if (loaderSt) {
+              ok = false;
+            }
           }
         } catch (_compErr) {
           ok = false;
         }
       }
-      if (createdNewRuntimeDir && stagedRuntimeDir && lstatSafeNoFollow(stagedRuntimeDir)) {
+      if (createdNewRuntimeDir && stagedRuntimeDir) {
         try {
-          fs.rmSync(stagedRuntimeDir, { recursive: true, force: true });
+          const stagedSt = lstatSafeNoFollow(stagedRuntimeDir);
+          if (stagedSt && !stagedSt.isSymbolicLink() && stagedSt.isDirectory()) {
+            fs.rmSync(stagedRuntimeDir, { recursive: true, force: true });
+          } else if (stagedSt) {
+            ok = false;
+          }
         } catch (_rmErr) {
           ok = false;
         }

@@ -29,8 +29,9 @@ function isSafeExistingDirectory(dirPath) {
     if (hasUnsafeAncestorDirectory(dirPath)) return false;
     const st = lstatSafeNoFollow(dirPath);
     return Boolean(st && !st.isSymbolicLink() && st.isDirectory());
-  } catch (_err) {
-    return false;
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return false;
+    throw err;
   }
 }
 function loadHostProfilePort() {
@@ -157,8 +158,69 @@ function createRemoteWebHostLifecyclePort() {
   });
 }
 
+const VALUE_TAKING_CLI_FLAGS = new Set([
+  '--profile',
+  '--out-dir',
+  '--bind',
+  '--host',
+  '--port',
+  '--ttl',
+  '--validate',
+  '--register',
+  '--unregister',
+  '--install-github',
+  '--ref',
+  '--plugin',
+  '--pubkey',
+  '--plugin-ids',
+  '--parent-pid',
+  '--wait-timeout',
+  '--prev-bundle-sha',
+  '--ack-file',
+  '--manifest',
+]);
+
+const BUILTIN_PROFILE_ALIASES = new Set([
+  HOST_SURFACES.REMOTE_WEB,
+  'antigravity-remote-web',
+  HOST_SURFACES.DESKTOP,
+  'antigravity-desktop',
+]);
+
+function makeInvalidCliOptionError(message) {
+  const err = new Error(message);
+  err.code = 'ERR_INVALID_CLI_OPTION';
+  return err;
+}
+
+function findFlagIndexBeforeDoubleDash(args, targetFlags) {
+  const targets = new Set(targetFlags);
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a === '--') return -1;
+    if (targets.has(a)) return i;
+    if (VALUE_TAKING_CLI_FLAGS.has(a)) {
+      i += 1;
+    }
+  }
+  return -1;
+}
+
 function runBuildRemoteCommand(rawArgs) {
-  const forwardArgs = rawArgs.filter((arg) => arg !== '--build-remote');
+  const forwardArgs = [];
+  let seenDoubleDash = false;
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    const arg = rawArgs[i];
+    if (!seenDoubleDash && arg === '--') {
+      seenDoubleDash = true;
+      forwardArgs.push(arg);
+      continue;
+    }
+    if (!seenDoubleDash && arg === '--build-remote') {
+      continue;
+    }
+    forwardArgs.push(arg);
+  }
   const scriptPath = path.resolve(__dirname, '..', 'scripts', 'build-remote.js');
   const res = spawnSync(process.execPath, [scriptPath, ...forwardArgs], {
     stdio: 'inherit',
@@ -174,6 +236,28 @@ function runBuildRemoteCommand(rawArgs) {
   return { ok: res.status === 0, exitCode: res.status };
 }
 
+function requireServeRemoteFlagValue(args, idx, flag) {
+  if (idx + 1 >= args.length) {
+    throw makeInvalidCliOptionError(`Missing value for ${flag}`);
+  }
+  const val = args[idx + 1];
+  if (typeof val !== 'string' || !val || val.startsWith('-')) {
+    throw makeInvalidCliOptionError(`Invalid value for ${flag}: ${String(val)}`);
+  }
+  return val;
+}
+
+function parseStrictServeRemoteInt(rawVal, flag, min, max) {
+  if (!/^\d+$/.test(rawVal)) {
+    throw makeInvalidCliOptionError(`Invalid integer for ${flag}: ${rawVal}`);
+  }
+  const num = Number.parseInt(rawVal, 10);
+  if (!Number.isSafeInteger(num) || num < min || num > max) {
+    throw makeInvalidCliOptionError(`Out-of-range value for ${flag} (${min}..${max}): ${rawVal}`);
+  }
+  return num;
+}
+
 function parseServeRemoteArgs(rawArgs) {
   const defaultPaths = loadRemoteWebProfile().resolvePaths(process.env);
   const opts = {
@@ -185,15 +269,39 @@ function parseServeRemoteArgs(rawArgs) {
     once: false,
     json: false,
   };
+  let seenServeRemote = false;
   for (let i = 0; i < rawArgs.length; i += 1) {
     const a = rawArgs[i];
-    if (a === '--out-dir' && rawArgs[i + 1]) opts.distDir = path.resolve(rawArgs[++i]);
-    else if (a === '--bind' && rawArgs[i + 1]) opts.bindHost = rawArgs[++i];
-    else if (a === '--host' && rawArgs[i + 1]) opts.advertiseHost = rawArgs[++i];
-    else if (a === '--port' && rawArgs[i + 1]) opts.port = Number(rawArgs[++i]) || 0;
-    else if (a === '--ttl' && rawArgs[i + 1]) opts.ttlSec = Number(rawArgs[++i]) || 300;
-    else if (a === '--once') opts.once = true;
-    else if (a === '--json') opts.json = true;
+    if (a === '--') {
+      if (i + 1 < rawArgs.length) {
+        throw makeInvalidCliOptionError(`Unexpected positional argument for --serve-remote: ${rawArgs[i + 1]}`);
+      }
+      break;
+    }
+    if (a === '--serve-remote' && !seenServeRemote) {
+      seenServeRemote = true;
+    } else if (a === '--out-dir') {
+      opts.distDir = path.resolve(requireServeRemoteFlagValue(rawArgs, i, a));
+      i += 1;
+    } else if (a === '--bind') {
+      opts.bindHost = requireServeRemoteFlagValue(rawArgs, i, a);
+      i += 1;
+    } else if (a === '--host') {
+      opts.advertiseHost = requireServeRemoteFlagValue(rawArgs, i, a);
+      i += 1;
+    } else if (a === '--port') {
+      opts.port = parseStrictServeRemoteInt(requireServeRemoteFlagValue(rawArgs, i, a), a, 0, 65535);
+      i += 1;
+    } else if (a === '--ttl') {
+      opts.ttlSec = parseStrictServeRemoteInt(requireServeRemoteFlagValue(rawArgs, i, a), a, 5, 3600);
+      i += 1;
+    } else if (a === '--once') {
+      opts.once = true;
+    } else if (a === '--json') {
+      opts.json = true;
+    } else {
+      throw makeInvalidCliOptionError(`Unknown or invalid option for --serve-remote: ${String(a)}`);
+    }
   }
   return opts;
 }
@@ -253,13 +361,15 @@ async function runServeRemoteCommand(rawArgs) {
     );
   }
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let poll = null;
     const onSig = () => {
       if (poll) clearInterval(poll);
       process.removeListener('SIGINT', onSig);
       process.removeListener('SIGTERM', onSig);
-      handle.close('signal').then(resolve);
+      Promise.resolve()
+        .then(() => handle.close('signal'))
+        .then(resolve, reject);
     };
     process.once('SIGINT', onSig);
     process.once('SIGTERM', onSig);
@@ -286,26 +396,30 @@ async function main(argv = process.argv.slice(2), options = {}) {
   assertSupportedNodeVersion(options.nodeVersion);
   const args = Array.isArray(argv) ? argv.slice() : [];
 
-  if (args.includes('--build-remote') || args.includes('--build-addon-userscript')) {
+  if (findFlagIndexBeforeDoubleDash(args, ['--build-remote', '--build-addon-userscript']) !== -1) {
     return runBuildRemoteCommand(args);
   }
-  if (args.includes('--serve-remote')) {
+  if (findFlagIndexBeforeDoubleDash(args, ['--serve-remote']) !== -1) {
     return runServeRemoteCommand(args);
   }
 
   let selectedProfileAlias = null;
-  const profIdx = args.indexOf('--profile');
+  const profIdx = findFlagIndexBeforeDoubleDash(args, ['--profile']);
   if (profIdx !== -1) {
     const candidate = args[profIdx + 1];
-    if (
-      candidate === HOST_SURFACES.REMOTE_WEB ||
-      candidate === 'antigravity-remote-web' ||
-      candidate === HOST_SURFACES.DESKTOP ||
-      candidate === 'antigravity-desktop'
-    ) {
+    if (BUILTIN_PROFILE_ALIASES.has(candidate)) {
       selectedProfileAlias = candidate;
       args.splice(profIdx, 2);
     }
+  }
+
+  const hasVersion = findFlagIndexBeforeDoubleDash(args, ['--version', '-v']) !== -1;
+  const hasHelp = findFlagIndexBeforeDoubleDash(args, ['--help', '-h']) !== -1;
+  const hasCustomProfile = findFlagIndexBeforeDoubleDash(args, ['--profile']) !== -1;
+  if (hasVersion && !hasHelp && !hasCustomProfile) {
+    const hostVersion = require('../package.json').version;
+    process.stdout.write(hostVersion + '\n');
+    return { ok: true, version: hostVersion };
   }
 
   const isRemoteWeb =
@@ -323,9 +437,8 @@ async function main(argv = process.argv.slice(2), options = {}) {
     defaultProfile: isRemoteWeb ? loadRemoteWebProfile() : loadDesktopProfile(),
   });
 
-  const isHelp = args.includes('--help') || args.includes('-h');
   const result = await cliApp.runCli(args);
-  if (isHelp) {
+  if (hasHelp) {
     process.stdout.write(
       [
         '  --build-remote [options]               Build/verify universal Remote Web Userscript, host library & extension bundle',
