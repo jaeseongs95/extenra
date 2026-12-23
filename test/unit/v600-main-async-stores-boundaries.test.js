@@ -1233,14 +1233,14 @@ test('remote-bridge-server: concurrent sync rotateToken during in-flight configu
     const cfgA = await bridge.configure({ enabled: false, allowedOrigins: ['https://after-one.example.test'] });
     fs.promises.writeFile = origWriteFile;
     assert.equal(cfgA.ok, true);
-    assert.equal(rotatedOnce.ok, true);
+    assert.equal(rotatedOnce.ok, false);
+    assert.equal(rotatedOnce.reason, 'ERR_REMOTE_BRIDGE_CONFIG_LOCK_BUSY');
     const diskA = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    assert.equal(diskA.token, rotatedOnce.status.token);
-    assert.equal(diskA.bundleToken, rotatedOnce.status.bundleToken);
     assert.deepEqual(diskA.allowedOrigins, ['https://after-one.example.test']);
-    assert.equal(cfgA.status.token, rotatedOnce.status.token);
+    assert.equal(cfgA.status.token, diskA.token);
+    assert.equal(cfgA.status.bundleToken, diskA.bundleToken);
 
-    // Case B: 4 consecutive rotateToken calls during configure exhaust retry loop and hit final write fallback
+    // Case B: concurrent sync rotateToken calls during configure fail closed without mutating in-memory tokens
     let rotations = 0;
     let lastRot = null;
     fs.promises.writeFile = async function patchedWriteFour(target, data, options) {
@@ -1259,10 +1259,11 @@ test('remote-bridge-server: concurrent sync rotateToken during in-flight configu
     const cfgB = await bridge.configure({ enabled: false, allowedOrigins: ['https://after-four.example.test'] });
     fs.promises.writeFile = origWriteFile;
     assert.equal(cfgB.ok, true);
-    assert.equal(rotations, 4);
-    assert.equal(lastRot.ok, true);
+    assert.ok(rotations >= 1);
+    assert.equal(lastRot.ok, false);
+    assert.equal(lastRot.reason, 'ERR_REMOTE_BRIDGE_CONFIG_LOCK_BUSY');
     const diskB = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    assert.equal(diskB.token, lastRot.status.token);
+    assert.equal(diskB.token, cfgB.status.token);
     assert.equal(diskB.bundleToken, lastRot.status.bundleToken);
     assert.deepEqual(diskB.allowedOrigins, ['https://after-four.example.test']);
     assert.equal(cfgB.status.token, lastRot.status.token);
@@ -1342,7 +1343,8 @@ test('plugin-storage-store: readBucketAsync maps TOCTOU symlink, hardlink, non-r
     assert.equal(writeSyncFallback.ok, true);
     const readSyncFallback = await syncStore.readBucketAsync(pluginId);
     assert.equal(readSyncFallback.ok, true);
-    assert.deepEqual(readSyncFallback.data, { a: { v: 1, exp: null } });
+    assert.equal(Object.getPrototypeOf(readSyncFallback.data), null);
+    assert.deepEqual({ ...readSyncFallback.data }, { a: { v: 1, exp: null } });
 
     // Helper: pass first lstat (resolvePluginFileAsync) as regular file, swap second lstat (readFileBoundedNoFollowAsync)
     async function runToctouRead(secondStatOrErr) {
@@ -1532,7 +1534,8 @@ test('plugin-storage-store: writeBucketAsync enforces post-normalization quota, 
     );
     const afterRead = await store.readBucketAsync(pluginId);
     assert.equal(afterRead.ok, true);
-    assert.deepEqual(afterRead.data, { keep: { v: 'original', exp: null } });
+    assert.equal(Object.getPrototypeOf(afterRead.data), null);
+    assert.deepEqual({ ...afterRead.data }, { keep: { v: 'original', exp: null } });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

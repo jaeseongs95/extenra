@@ -19,21 +19,54 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const Module = require('node:module');
 
-function loadCjsSourceAsFn(src) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
-  const file = path.join(dir, 'wrapped.cjs');
-  const wrapped =
-    "'use strict';\n" +
-    'module.exports = function(require, module, exports, __filename, __dirname) {\n' +
-    src +
-    '\n};\n';
+function withInterceptedRequire(modulePath, interceptFn, runFn, { hideBundledAcornFile = false } = {}) {
+  const resolved = require.resolve(modulePath);
+  const sinkAnalyzerResolved = require.resolve(path.join(REPO_ROOT, 'packages', 'sdk', 'src', 'js-sink-analyzer.js'));
+  const bundledAcornPath = path.resolve(REPO_ROOT, 'packages', 'sdk', 'dist', 'acorn.cjs');
+  const savedCache = new Map();
+  for (const key of [resolved, sinkAnalyzerResolved, bundledAcornPath]) {
+    if (require.cache[key]) savedCache.set(key, require.cache[key]);
+    delete require.cache[key];
+  }
+  const origLoad = Module._load;
+  const origLstat = fs.lstatSync;
+  const origResolveFilename = Module._resolveFilename;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    const handled = interceptFn(request, parent, isMain);
+    if (handled && handled.override) return handled.value;
+    return origLoad.call(this, request, parent, isMain);
+  };
+  if (hideBundledAcornFile) {
+    fs.lstatSync = function patchedLstat(p, opts) {
+      if (typeof p === 'string' && path.resolve(p).toLowerCase().includes('acorn')) {
+        const err = new Error(`ENOENT: ${p}`);
+        err.code = 'ENOENT';
+        throw err;
+      }
+      return origLstat.call(this, p, opts);
+    };
+    Module._resolveFilename = function patchedResolve(request, parent, isMain, options) {
+      if (String(request).toLowerCase().includes('acorn')) {
+        const err = new Error(`Cannot find module '${request}'`);
+        err.code = 'MODULE_NOT_FOUND';
+        throw err;
+      }
+      return origResolveFilename.call(this, request, parent, isMain, options);
+    };
+  }
   try {
-    fs.writeFileSync(file, wrapped, 'utf8');
-    return require(file);
+    const modExports = require(resolved);
+    return runFn(modExports);
   } finally {
-    delete require.cache[file];
-    fs.rmSync(dir, { recursive: true, force: true });
+    Module._load = origLoad;
+    fs.lstatSync = origLstat;
+    Module._resolveFilename = origResolveFilename;
+    for (const key of [resolved, sinkAnalyzerResolved, bundledAcornPath]) {
+      if (savedCache.has(key)) require.cache[key] = savedCache.get(key);
+      else delete require.cache[key];
+    }
   }
 }
 
@@ -396,28 +429,20 @@ test('TC-V500-06: SDK bundles Acorn AST parser with zero fallback parser and fai
   );
 
   // Bundled dist/acorn.cjs MUST be preferred over an ambient/broken 'acorn' package in node_modules
-  const agAddonSrc = fs
-    .readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'bin', 'ag-addon.js'), 'utf8')
-    .replace(/^#!.*\r?\n/, '');
+  const agAddonFile = path.join(REPO_ROOT, 'packages', 'sdk', 'bin', 'ag-addon.js');
   let ambientAcornRequested = false;
-  const preferMod = { exports: {} };
-  const preferRequire = (spec) => {
-    if (spec === 'acorn') {
-      ambientAcornRequested = true;
-      return { parse() { throw new Error('AMBIENT_ACORN_MUST_NOT_WIN'); } };
-    }
-    if (spec.startsWith('node:')) return require(spec);
-    if (spec.startsWith('../') || path.isAbsolute(spec)) return require(path.resolve(REPO_ROOT, 'packages', 'sdk', 'bin', spec));
-    return require(spec);
-  };
-  loadCjsSourceAsFn(agAddonSrc)(
-    preferRequire,
-    preferMod,
-    preferMod.exports,
-    path.join(REPO_ROOT, 'packages', 'sdk', 'bin', 'ag-addon.js'),
-    path.join(REPO_ROOT, 'packages', 'sdk', 'bin')
+  const preferRes = withInterceptedRequire(
+    agAddonFile,
+    (spec) => {
+      if (spec === 'acorn') {
+        ambientAcornRequested = true;
+        return { override: true, value: { parse() { throw new Error('AMBIENT_ACORN_MUST_NOT_WIN'); } } };
+      }
+      return null;
+    },
+    (exp) => exp.scanUnsafeSinksAst('const ok = 1;')
   );
-  assert.equal(preferMod.exports.scanUnsafeSinksAst('const ok = 1;').ok, true);
+  assert.equal(preferRes.ok, true);
   assert.equal(ambientAcornRequested, false, 'tryLoadAcorn must prefer bundled dist/acorn.cjs over ambient acorn');
 
   // Direct Acorn AST verification catches unsafe sinks & syntax errors cleanly
@@ -429,27 +454,19 @@ test('TC-V500-06: SDK bundles Acorn AST parser with zero fallback parser and fai
   assert.ok(syntaxBad.violations.some((v) => v.includes('Syntax error')));
 
   // Fail-closed ERR_SDK_ACORN_UNAVAILABLE when neither dist/acorn.cjs nor acorn package can be resolved
-  const mod = { exports: {} };
-  const fakeRequire = (spec) => {
-    if (String(spec).toLowerCase().includes('acorn')) {
-      const err = new Error(`Cannot find module '${spec}'`);
-      err.code = 'MODULE_NOT_FOUND';
-      throw err;
-    }
-    if (spec.startsWith('node:')) return require(spec);
-    if (spec.startsWith('../')) return require(path.resolve(REPO_ROOT, 'packages', 'sdk', 'bin', spec));
-    return require(spec);
-  };
-  const agAddonFile = path.join(REPO_ROOT, 'packages', 'sdk', 'bin', 'ag-addon.js');
-  const fn = loadCjsSourceAsFn(agAddonSrc);
-  fn(
-    fakeRequire,
-    mod,
-    mod.exports,
+  const noAcornRes = withInterceptedRequire(
     agAddonFile,
-    path.join(REPO_ROOT, 'packages', 'sdk', 'bin')
+    (spec) => {
+      if (String(spec).toLowerCase().includes('acorn')) {
+        const err = new Error(`Cannot find module '${spec}'`);
+        err.code = 'MODULE_NOT_FOUND';
+        throw err;
+      }
+      return null;
+    },
+    (exp) => exp.scanUnsafeSinksAst('const ok = 1;'),
+    { hideBundledAcornFile: true }
   );
-  const noAcornRes = mod.exports.scanUnsafeSinksAst('const ok = 1;');
   assert.equal(noAcornRes.ok, false);
   assert.deepEqual(noAcornRes.violations, ['ERR_SDK_ACORN_UNAVAILABLE']);
 });

@@ -152,7 +152,7 @@ test('TC-V396-01: writeAtomicUtf8FileSafe and loopback-port-allocator return fai
       fs.promises.lstat = origLstatAsync;
     }
     assert.equal(statFailRes.ok, false);
-    assert.equal(statFailRes.reason, 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK');
+    assert.equal(statFailRes.reason, 'ERR_PORT_ALLOC_STAT_FAILED');
     assert.equal(allocator.getStatus().leaseCount, 0);
     await allocator.dispose();
   } finally {

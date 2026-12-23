@@ -21,6 +21,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { CI_ELECTRON_FLAGS } = require('./electron-flags.cjs');
 
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
@@ -419,7 +420,7 @@ test(
       const env = { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: 'true' };
       delete env.ELECTRON_RUN_AS_NODE;
 
-      const stdout = execFileSync(ELECTRON_BIN, ['--no-sandbox', '--disable-gpu', appScript], {
+      const stdout = execFileSync(ELECTRON_BIN, [...CI_ELECTRON_FLAGS, appScript], {
         encoding: 'utf8',
         env,
         timeout: 60000,
@@ -651,7 +652,7 @@ test(
       const env = { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: 'true' };
       delete env.ELECTRON_RUN_AS_NODE;
 
-      const stdout = execFileSync(ELECTRON_BIN, ['--no-sandbox', '--disable-gpu', appScript], {
+      const stdout = execFileSync(ELECTRON_BIN, [...CI_ELECTRON_FLAGS, appScript], {
         encoding: 'utf8',
         env,
         timeout: 60000,

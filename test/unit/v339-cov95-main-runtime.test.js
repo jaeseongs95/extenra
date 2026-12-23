@@ -731,18 +731,37 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
     };
     assert.equal(readFileScopeSnapshot('s1', { path: dataFile }, 4096, { fsImpl: fstatNonFileFs }).reason, 'ERR_CONFIG_NOT_REGULAR_FILE');
 
+    const realDataFd = fs.openSync(dataFile, 'r');
+    let realDataStat;
+    try {
+      realDataStat = fs.fstatSync(realDataFd, { bigint: true });
+    } finally {
+      fs.closeSync(realDataFd);
+    }
     const fstatTooLargeFs = {
       ...fs,
-      fstatSync() {
-        return { isFile: () => true, size: 999999 };
+      fstatSync(_fd, opts) {
+        return {
+          isFile: () => true,
+          dev: opts && opts.bigint ? realDataStat.dev : Number(realDataStat.dev),
+          ino: opts && opts.bigint ? realDataStat.ino : Number(realDataStat.ino),
+          nlink: opts && opts.bigint ? 1n : 1,
+          size: opts && opts.bigint ? 999999n : 999999,
+        };
       },
     };
     assert.equal(readFileScopeSnapshot('s1', { path: dataFile }, 1024, { fsImpl: fstatTooLargeFs }).reason, 'ERR_CONFIG_FILE_TOO_LARGE');
 
     const readOverflowFs = {
       ...fs,
-      fstatSync() {
-        return { isFile: () => true, size: 10 };
+      fstatSync(_fd, opts) {
+        return {
+          isFile: () => true,
+          dev: opts && opts.bigint ? realDataStat.dev : Number(realDataStat.dev),
+          ino: opts && opts.bigint ? realDataStat.ino : Number(realDataStat.ino),
+          nlink: opts && opts.bigint ? 1n : 1,
+          size: opts && opts.bigint ? 10n : 10,
+        };
       },
       readSync(_fd, buf, offset, len) {
         buf.fill(65, offset, offset + len);
@@ -984,7 +1003,7 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
       const retryWriteFs = {
         ...fs,
         fsyncSync() {
-          throw new Error('FSYNC_UNSUPPORTED');
+          throw Object.assign(new Error('FSYNC_UNSUPPORTED'), { code: 'ENOSYS' });
         },
         renameSync(src, dst) {
           renameAttempt += 1;
@@ -2185,9 +2204,19 @@ test('TC-COV95-SB-01: settings-bridge FS/TOCTOU faults, rename retry, debounce, 
       }).reason,
       'ERR_SETTINGS_NOT_REGULAR_FILE'
     );
+    const realAppStat = fs.lstatSync(filePath, { bigint: true });
     assert.equal(
       readSettingsFileSnapshot(tmpDir, { fileName: 'app-settings.json', maxBytes: 1024 }, {
-        fsImpl: { ...fs, fstatSync: () => ({ isFile: () => true, size: 2048 }) },
+        fsImpl: {
+          ...fs,
+          fstatSync: (_fd, opts) => ({
+            isFile: () => true,
+            dev: opts && opts.bigint ? realAppStat.dev : Number(realAppStat.dev),
+            ino: opts && opts.bigint ? realAppStat.ino : Number(realAppStat.ino),
+            nlink: opts && opts.bigint ? 1n : 1,
+            size: opts && opts.bigint ? 2048n : 2048,
+          }),
+        },
       }).reason,
       'ERR_SETTINGS_FILE_TOO_LARGE'
     );
@@ -2195,7 +2224,13 @@ test('TC-COV95-SB-01: settings-bridge FS/TOCTOU faults, rename retry, debounce, 
       readSettingsFileSnapshot(tmpDir, { fileName: 'app-settings.json', maxBytes: 1024 }, {
         fsImpl: {
           ...fs,
-          fstatSync: () => ({ isFile: () => true, size: 10 }),
+          fstatSync: (_fd, opts) => ({
+            isFile: () => true,
+            dev: opts && opts.bigint ? realAppStat.dev : Number(realAppStat.dev),
+            ino: opts && opts.bigint ? realAppStat.ino : Number(realAppStat.ino),
+            nlink: opts && opts.bigint ? 1n : 1,
+            size: opts && opts.bigint ? 10n : 10,
+          }),
           readSync(_fd, buf, off, len) {
             buf.fill(65, off, off + len);
             return len;

@@ -580,9 +580,15 @@ test('TC-V501-04: pure Node 24 fs-lock-atomic & fs-safety enforce device names, 
     const staleLockPath = path.join(tmpDir, 'stale.lock');
     const owner1 = acquireExclusiveLockDetailed(staleLockPath, 2000);
     assert.equal(owner1.ok, true);
+    const deadChild = require('node:child_process').spawnSync(process.execPath, ['--version'], { stdio: 'ignore' });
+    const deadPid = Number.isInteger(deadChild.pid) && deadChild.pid > 0 ? deadChild.pid : 999999;
+    const ownerJsonPath = path.join(staleLockPath, 'owner.json');
+    const owner1Rec = JSON.parse(fs.readFileSync(ownerJsonPath, 'utf8'));
+    owner1Rec.pid = deadPid;
+    fs.writeFileSync(ownerJsonPath, JSON.stringify(owner1Rec), 'utf8');
     const oldTime = new Date(Date.now() - 10000);
     fs.utimesSync(staleLockPath, oldTime, oldTime);
-    fs.utimesSync(path.join(staleLockPath, 'owner.json'), oldTime, oldTime);
+    fs.utimesSync(ownerJsonPath, oldTime, oldTime);
 
     const owner2 = acquireExclusiveLockDetailed(staleLockPath, 2000);
     assert.equal(owner2.ok, true, 'Stale lock must be reclaimed atomically');
@@ -1072,14 +1078,17 @@ test('TC-V501-08: packRuntimeRelease emits all 6 Hub-aligned assets with verifie
   const bootTmp = makeTmpDir('extenra-v501-envlaunch-');
   try {
     const bootFile = path.join(bootTmp, 'boot.cjs');
+    const probeFile = path.join(bootTmp, 'env-probe.cjs');
     fs.writeFileSync(bootFile, "'use strict';\n", 'utf8');
+    fs.writeFileSync(
+      probeFile,
+      "'use strict';\nprocess.stdout.write(JSON.stringify({ runAsNode: process.env.ELECTRON_RUN_AS_NODE || null, keep: process.env.KEEP_ME || null, nodeOpts: process.env.NODE_OPTIONS || null }));\n",
+      'utf8'
+    );
     const launcher = createEnvLauncherTransport();
     const child = launcher.launchUnpackaged({
       electronExecPath: process.execPath,
-      appArgs: [
-        '-e',
-        'process.stdout.write(JSON.stringify({ runAsNode: process.env.ELECTRON_RUN_AS_NODE || null, keep: process.env.KEEP_ME || null, nodeOpts: process.env.NODE_OPTIONS || null }));',
-      ],
+      appArgs: [probeFile],
       bootstrapFilePath: bootFile,
       env: {
         ELECTRON_RUN_AS_NODE: '1',

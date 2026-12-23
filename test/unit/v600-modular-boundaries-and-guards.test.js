@@ -3231,7 +3231,7 @@ const kernelMod = require(payload.kernelBundlePath);
   );
   const psLocal = s3Local.createPluginStorage('com.ex.s3local', { maxBytes: 4096 });
   assert.equal(psLocal.getPersistenceMode(), 'local-storage');
-  await psLocal.set('k', 'v');
+  await assert.rejects(() => psLocal.set('k', 'v'), /ERR_STORAGE_WRITE_FAILED/);
   assert.equal(storageErrors.some((e) => e.msg.includes('RAW_GET_ERR')), true);
   assert.equal(storageErrors.some((e) => e.msg.includes('RAW_SET_ERR')), true);
 
@@ -3830,10 +3830,18 @@ test('TC-V600-42: reconcileElectronHost honors real ctx.activeProfile detectOnly
 
   const tmpDir = makeTempDir('extenra-v600-42-');
   try {
-    const baseCtx = resolveElectronPaths(ANTIGRAVITY_HOST_PROFILE, {
-      appDir: path.join(tmpDir, 'app'),
-      hostDataDir: path.join(tmpDir, 'data'),
-    });
+    const fakeHome = path.join(tmpDir, 'home');
+    const fakeLocal = path.join(tmpDir, 'local');
+    const fakeData = path.join(tmpDir, 'data');
+    const baseCtx = resolveElectronPaths(
+      ANTIGRAVITY_HOST_PROFILE,
+      { USERPROFILE: fakeHome, HOME: fakeHome, LOCALAPPDATA: fakeLocal },
+      {
+        appDir: path.join(tmpDir, 'app'),
+        hostDataDir: fakeData,
+        RECONCILE_STATE_PATH: path.join(fakeData, 'reconcile-state.json'),
+      }
+    );
     assert.ok(baseCtx.activeProfile, 'real ctx must expose activeProfile');
     assert.equal(typeof baseCtx.activeProfile.updateSurvival.resolveDetectOnly, 'function');
 
@@ -4427,20 +4435,28 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
       timeout: 15000,
     }).trim();
     assert.equal(cliVer, rootPkg.version, 'packed bin/addon-host.js --version must match package.json');
-    const entryCheck = execFileSync(
-      process.execPath,
-      [
-        '-e',
-        'const m = require(process.argv[1]); if (typeof m.validateAddonManifest !== "function" || typeof m.createElectronHostLifecyclePort !== "function") process.exit(2); console.log("PACK_ENTRY_OK");',
-        path.join(extractDir, 'package'),
-      ],
-      {
-        cwd: extractDir,
-        env: { ...process.env, NODE_PATH: path.join(repoRoot, 'node_modules') },
-        encoding: 'utf8',
-        timeout: 15000,
-      }
-    ).trim();
+    const entryProbeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-pack-probe-'));
+    const entryProbeFile = path.join(entryProbeDir, 'check-entry.cjs');
+    let entryCheck;
+    try {
+      fs.writeFileSync(
+        entryProbeFile,
+        "'use strict';\nconst m = require(process.argv[2]);\nif (typeof m.validateAddonManifest !== 'function' || typeof m.createElectronHostLifecyclePort !== 'function') process.exit(2);\nconsole.log('PACK_ENTRY_OK');\n",
+        'utf8'
+      );
+      entryCheck = execFileSync(
+        process.execPath,
+        [entryProbeFile, path.join(extractDir, 'package')],
+        {
+          cwd: extractDir,
+          env: { ...process.env, NODE_PATH: path.join(repoRoot, 'node_modules') },
+          encoding: 'utf8',
+          timeout: 15000,
+        }
+      ).trim();
+    } finally {
+      fs.rmSync(entryProbeDir, { recursive: true, force: true });
+    }
     assert.equal(entryCheck, 'PACK_ENTRY_OK', 'packed @extenra/host package entry must load cleanly');
     const remoteOutCli = path.join(packDir, 'remote-out-cli');
     execFileSync(
@@ -5362,7 +5378,15 @@ test('TC-V600-50: pre-realpath UNC rejection (0 realpath calls), concurrent writ
         console.log('CHILD_DONE:' + JSON.stringify(r));
       });
     `;
-    const child = spawnSync(process.execPath, ['-e', childScript], { encoding: 'utf8', timeout: 10000 });
+    const childDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-retry-probe-'));
+    const childFile = path.join(childDir, 'retry.cjs');
+    let child;
+    try {
+      fs.writeFileSync(childFile, childScript, 'utf8');
+      child = spawnSync(process.execPath, [childFile], { encoding: 'utf8', timeout: 10000 });
+    } finally {
+      fs.rmSync(childDir, { recursive: true, force: true });
+    }
     assert.equal(child.status, 0, `Child process failed: ${child.stderr}`);
     assert.match(child.stdout, /CHILD_DONE:\{"ok":true/);
     assert.equal(fs.readFileSync(retryTarget, 'utf8'), '{"ok":true}\n');

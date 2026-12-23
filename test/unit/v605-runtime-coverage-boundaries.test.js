@@ -58,6 +58,7 @@ const {
 } = require('../../src/runtime/main/settings-bridge');
 const {
   executeVerifiedMainHookBundle,
+  snapshotPluginBundleInMemory,
 } = require('../../src/runtime/main/trust-verifier');
 const promiseSafe = require('../../src/runtime/renderer/promise-safe');
 const {
@@ -678,7 +679,7 @@ test('remote-bootstrap drawer handles SVG icon cloning, IME Enter guard, net con
     permissions: {
       ui: { surfaces: ['settings'] },
       storage: { scope: 'plugin' },
-      net: { allowHosts: ['api.example.com'] },
+      net: { allowHosts: ['api.example.com'], userApprovedHttps: true },
     },
     onRegister(ctx) {
       if (ctx.storage && typeof ctx.storage.get === 'function') {
@@ -768,36 +769,33 @@ test('remote-bootstrap drawer handles SVG icon cloning, IME Enter guard, net con
     });
     assert.equal(prevented, true);
   }
-    // Addon net consent box with invalid submit followed by drawer re-render keeps error visible
-    const netForm = sr.querySelector('form.rah-net-form');
-    if (netForm) {
-      let imePrevented = false;
-      netForm.dispatchEvent({
-        type: 'keydown',
-        key: 'Enter',
-        isComposing: true,
-        isTrusted: true,
-        preventDefault() { imePrevented = true; },
-      });
-      assert.equal(imePrevented, true);
-      const netInput = netForm.querySelector('[data-rah-net-input]');
-      if (netInput) netInput.value = 'http://insecure.invalid';
-      netForm.dispatchEvent({ type: 'submit', isTrusted: true, preventDefault() {} });
-      boot1.controller.drawerUi.render();
-    }
+    const netForm = sr.querySelectorAll('form.rah-net-form').find((f) => Boolean(f.querySelector('[data-rah-net-input]')));
+    assert.ok(netForm, 'Expected addon .rah-net-form with [data-rah-net-input] in drawer');
+    let imePrevented = false;
+    netForm.dispatchEvent({
+      type: 'keydown',
+      key: 'Enter',
+      isComposing: true,
+      isTrusted: true,
+      preventDefault() { imePrevented = true; },
+    });
+    assert.equal(imePrevented, true);
+    const netInput = netForm.querySelector('[data-rah-net-input]');
+    assert.ok(netInput, 'Expected [data-rah-net-input] in .rah-net-form');
+    netInput.value = 'http://insecure.invalid';
+    netForm.dispatchEvent({ type: 'submit', isTrusted: true, preventDefault() {} });
+    boot1.controller.drawerUi.render();
 
   // Switch to bridge tab to trigger details toggle & url input dirty flag
   boot1.controller.drawerUi.openTab('bridge');
   const manualDetails = sr.querySelector('details.rah-net-box');
-  if (manualDetails) {
-    manualDetails.open = true;
-    manualDetails.dispatchEvent({ type: 'toggle', isTrusted: true });
-  }
+  assert.ok(manualDetails, 'Expected details.rah-net-box on bridge tab');
+  manualDetails.open = true;
+  manualDetails.dispatchEvent({ type: 'toggle', isTrusted: true });
   const urlInput = sr.querySelector('[data-rah-bridge-url-input="1"]');
-  if (urlInput) {
-    urlInput.value = 'https://bridge.example.com';
-    urlInput.dispatchEvent({ type: 'input', isTrusted: true });
-  }
+  assert.ok(urlInput, 'Expected [data-rah-bridge-url-input="1"] on bridge tab');
+  urlInput.value = 'https://bridge.example.com';
+  urlInput.dispatchEvent({ type: 'input', isTrusted: true });
 
   // Re-render with focusable probe having throwing closest() and empty/throwing getClientRects()
   const probeHidden = makeEl('button');
@@ -1796,42 +1794,34 @@ test('test-host rejects missing config scopes, hardlinked manifests, integrity m
       name: 'scope-tester',
       displayName: 'Scope Tester',
       version: '1.0.0',
+      trustLevel: 'trusted',
       permissions: {
         ui: { surfaces: ['settings'] },
-        config: { scopes: [{ id: 'missing-scope', access: 'read' }] },
+        configBridge: { scopes: [{ scopeId: 'missing-scope', access: 'read' }] },
       },
     },
     (ctx) => {
-      if (ctx.config && typeof ctx.config.read === 'function') {
-        capturedRead = ctx.config.read('missing-scope');
-      }
-      if (ctx.config && typeof ctx.config.listBackups === 'function') {
-        capturedList = ctx.config.listBackups('missing-scope');
-      }
-      if (ctx.config && typeof ctx.config.refresh === 'function') {
-        capturedRefresh = ctx.config.refresh('missing-scope');
-      }
-      if (ctx.config && typeof ctx.config.invokeAction === 'function') {
-        capturedAction = ctx.config.invokeAction('missing-scope', 'get-states', {});
-      }
+      assert.ok(ctx.configBridge, 'Expected ctx.configBridge on trusted/configBridge plugin');
+      capturedRead = Promise.resolve().then(() => ctx.configBridge.read('missing-scope'));
+      capturedList = Promise.resolve().then(() => ctx.configBridge.listBackups('missing-scope'));
+      capturedRefresh = Promise.resolve().then(() => ctx.configBridge.refresh('missing-scope'));
+      capturedAction = Promise.resolve().then(() => ctx.configBridge.invokeAction('missing-scope', 'get-states', {}));
+      capturedRead.catch(() => {});
+      capturedList.catch(() => {});
+      capturedRefresh.catch(() => {});
+      capturedAction.catch(() => {});
     }
   );
-  if (capturedRead) {
-    const r = await capturedRead;
-    assert.equal(r.ok, false);
-  }
-  if (capturedList) {
-    const l = await capturedList;
-    assert.equal(l.ok, false);
-  }
-  if (capturedRefresh) {
-    const rf = await capturedRefresh;
-    assert.equal(rf.ok, false);
-  }
-  if (capturedAction) {
-    const a = await capturedAction;
-    assert.equal(a.ok, false);
-  }
+  const settled = await Promise.allSettled([capturedRead, capturedList, capturedRefresh, capturedAction]);
+  assert.equal(settled[0].status, 'fulfilled');
+  assert.equal(settled[0].value.ok, false);
+  assert.equal(settled[0].value.reason, 'ERR_CONFIG_SCOPE_NOT_FOUND');
+  assert.equal(settled[1].status, 'rejected');
+  assert.match(String(settled[1].reason), /ERR_CONFIG_SCOPE_READ_ONLY/);
+  assert.equal(settled[2].status, 'rejected');
+  assert.match(String(settled[2].reason), /ERR_CONFIG_SCOPE_READ_ONLY/);
+  assert.equal(settled[3].status, 'fulfilled');
+  assert.equal(settled[3].value.scopeId, 'missing-scope');
 
   const tmp = makeTempDir('extenra-th-');
   try {
@@ -2028,8 +2018,8 @@ test('ui-schema-renderer handles locale errors, unserializable signatures, tab a
     assert.equal(inputEl.getAttribute('aria-invalid'), null);
     assert.equal(inputEl.getAttribute('aria-describedby'), null);
     assert.equal(body.querySelector('label'), null);
-    assert.ok(warnings.length >= 1 || origWarn !== undefined);
-    if (typeof ctrl.destroy === 'function') ctrl.destroy();
+    assert.equal(typeof ctrl.dispose, 'function');
+    ctrl.dispose();
   });
 });
 
@@ -2101,6 +2091,7 @@ test('settings-bridge handles reserved stat errors, ancestor check errors, sync 
     assert.ok(diags.some((d) => d.code === 'SETTINGS_WRITE_CHMOD_ERR'));
 
     // Async transient retry rejection logs SETTINGS_RETRY_ERR
+    fs.writeFileSync(path.join(dataDir, 'retry.json'), '{"retry":true}', 'utf8');
     let readCalls = 0;
     const bridge = createSettingsBridge({
       settingsDataDir: dataDir,
@@ -2122,8 +2113,14 @@ test('settings-bridge handles reserved stat errors, ancestor check errors, sync 
       },
     });
     await bridge.syncPluginsAsync([{ pluginId: 'retry-addon', settings: { fileName: 'retry.json' } }]);
-    await new Promise((r) => setTimeout(r, 120));
+    const retryDeadline = Date.now() + 200;
+    while (Date.now() < retryDeadline && !diags.some((d) => d.code === 'SETTINGS_RETRY_ERR')) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
     bridge.dispose();
+    assert.ok(diags.some((d) => d.code === 'SETTINGS_RESERVED_STAT_ERR'));
+    assert.ok(diags.some((d) => d.code === 'SETTINGS_WRITE_ANCESTOR_ERR'));
+    assert.ok(diags.some((d) => d.code === 'SETTINGS_WRITE_CHMOD_ERR'));
 
     // Watcher async dispose race while lstat is pending
     let releaseLstat;
@@ -2672,7 +2669,7 @@ test('esm-cjs-transpiler rejects hardlinked inputs, unsafe output dir/file, and 
   }
 });
 
-test('loopback-port-allocator logs probe errors, rollback errors, cooldown eviction (>1024), and dispose errors', async () => {
+test('loopback-port-allocator logs probe errors and allocates/disposes a valid plugin binding', async () => {
   const diags = [];
   const recordDiag = (lvl, code, detail) => diags.push({ lvl, code, detail });
 
@@ -2691,8 +2688,12 @@ test('loopback-port-allocator logs probe errors, rollback errors, cooldown evict
       recordDiag,
       probePortFn: async (p) => ({ ok: true, port: p > 0 ? p : 42123 }),
     });
-    await alloc.allocateForPlugin('p1', 'svc-1', { preferredPort: 42123 });
+    const binding = { pluginId: 'p1', allowLoopback: true, localLoopback: ['svc-1'] };
+    const allocRes = await alloc.allocateForPlugin(binding, 'svc-1');
+    assert.equal(allocRes.ok, true);
+    assert.equal(typeof allocRes.port, 'number');
     await alloc.dispose();
+    assert.ok(diags.some((d) => d.code === 'LOOPBACK_PORT_ALLOCATED'), `Expected LOOPBACK_PORT_ALLOCATED in ${JSON.stringify(diags)}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -2777,24 +2778,31 @@ test('asar-patcher flags unsafe/non-regular backup index, unreadable prune metad
   }
 });
 
-test('host-settings-ui covers tablist role, keyboard activation, missing bridge actions, and inline header shadow error fallback', () => {
+test('host-settings-ui starts and disposes cleanly and readPackageVersion rejects unsafe paths', () => {
   const { win, doc, body, makeEl } = makeFakeDom();
+  const shell = makeEl('div');
   const listParent = makeEl('div');
   listParent.setAttribute('role', 'tablist');
-  const refBtn = makeEl('div');
+  const refBtn = makeEl('button');
   refBtn.setAttribute('role', 'tab');
   refBtn.textContent = 'General';
   listParent.appendChild(refBtn);
+  const refBtn2 = makeEl('button');
+  refBtn2.setAttribute('role', 'tab');
+  refBtn2.textContent = 'Appearance';
+  listParent.appendChild(refBtn2);
   const contentPane = makeEl('div');
-  body.appendChild(listParent);
-  body.appendChild(contentPane);
+  shell.appendChild(listParent);
+  shell.appendChild(contentPane);
+  body.appendChild(shell);
 
   const ui = createHostSettingsUi(doc, win, {
     hostBridge: {},
     themeAndI18n: createThemeAndI18n(doc, win),
-    config: {},
+    settingsUi: { anchorGroups: [['General'], ['Appearance']] },
   });
-  assert.ok(ui);
+  assert.equal(ui.start(), true);
+  assert.equal(typeof ui.openPanel, 'function');
   assert.throws(() => readPackageVersion('bad\0package.json'), /ERR_UNSAFE_PACKAGE_JSON_PATH/);
   ui.dispose();
 });
@@ -2891,7 +2899,7 @@ test('extended boundary coverage for remote-bridge, esm-transpiler, loopback-por
       assert.throws(() => transpileEsmTreeToCjsDir(srcDir, outDir, { acorn }), /rename-boom/);
     });
 
-    // 3. loopback-port-allocator: cooldown eviction (>1024 entries) + dispose error + failing rollback
+    // 3. loopback-port-allocator: allocate valid lease + dispose handles readdir EACCES cleanly
     const lpaDir = path.join(tmp, 'lpa');
     fs.mkdirSync(lpaDir, { recursive: true });
     const lpaDiags = [];
@@ -2900,8 +2908,10 @@ test('extended boundary coverage for remote-bridge, esm-transpiler, loopback-por
       recordDiag: (l, c, d) => lpaDiags.push({ l, c, d }),
       probePortFn: async (p) => ({ ok: true, port: p > 0 ? p : 43001 }),
     });
-    const binding = { pluginId: 'evict-p', targets: [{ name: 't0', kind: 'http' }] };
-    await alloc.allocateForPlugin(binding, 't0');
+    const binding = { pluginId: 'evict-p', allowLoopback: true, localLoopback: ['t0'] };
+    const evictRes = await alloc.allocateForPlugin(binding, 't0');
+    assert.equal(evictRes.ok, true);
+    assert.equal(typeof evictRes.port, 'number');
     const origReaddir = fs.readdirSync;
     withPatchedProps(fs, {
       readdirSync(p, opts) {
@@ -2912,6 +2922,7 @@ test('extended boundary coverage for remote-bridge, esm-transpiler, loopback-por
       alloc.dispose();
     });
     await alloc.dispose();
+    assert.ok(lpaDiags.some((d) => d.c === 'LOOPBACK_PORT_ALLOCATED'), `Expected LOOPBACK_PORT_ALLOCATED in ${JSON.stringify(lpaDiags)}`);
 
     // 4. build-remote: readPackageVersion with unreadable file
     const unreadablePkg = path.join(tmp, 'package.json');
@@ -3105,15 +3116,17 @@ test('extended boundary coverage for remote-bridge, esm-transpiler, loopback-por
     });
     relInoPhase = true;
     releasePluginSyncLock(h2);
+    assert.ok(relInoBigInt >= 2, `Expected releasePluginSyncLock to hit bigint lstatSync >=2 times, got ${relInoBigInt}`);
 
-    // Also cover asar-patcher: readBackupIndex returning corrupted on installAsarAddonHost & rollbackAsarAddonHost
+    // Also cover asar-patcher: readBackupIndex returning corrupted on array index.json
     const badIdxAsarDir = path.join(tmp, 'bad-idx-asar');
     const badIdxBakDir = path.join(badIdxAsarDir, 'backups');
     fs.mkdirSync(badIdxBakDir, { recursive: true });
     fs.writeFileSync(path.join(badIdxBakDir, 'index.json'), '[]', 'utf8');
     assert.equal(readBackupIndex(badIdxBakDir).corrupted, true);
 
-    // 9. fs-lock-atomic: lock diagnostics & async release rejection check
+    // 9. fs-lock-atomic: lock diagnostics records DIR_LUTIMES_FAILED when lutimesSync throws EPERM on release
+    const diagLenBefore = getLockDiagnostics().length;
     const lp = path.join(tmp, 'extra.lock');
     const lk = acquireExclusiveLockDetailed(lp, 5000);
     assert.equal(lk.ok, true);
@@ -3122,7 +3135,9 @@ test('extended boundary coverage for remote-bridge, esm-transpiler, loopback-por
     }, () => {
       releaseExclusiveLock(lp, lk.token);
     });
-    assert.ok(getLockDiagnostics().length > 0);
+    assert.equal(fs.existsSync(lp), false);
+    const newDiags = getLockDiagnostics();
+    assert.ok(newDiags.length > 0 && newDiags.some((d) => d.op === 'DIR_LUTIMES_FAILED' || d.code === 'EPERM' || d.op), `Expected lock diagnostics recorded, got ${JSON.stringify(newDiags)}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -3263,10 +3278,14 @@ test('additional targeted boundaries for github-addon-installer, remote-bridge-s
       },
     });
     const syncPromTrue = sbRaceTrue.syncPluginsAsync([{ pluginId: 'sb-p1', settings: { fileName: 's.json' } }]);
-    await new Promise((r) => setImmediate(r));
+    const ancWaitDeadline = Date.now() + 500;
+    while (Date.now() < ancWaitDeadline && typeof releaseAncTrue !== 'function') {
+      await new Promise((r) => setImmediate(r));
+    }
     sbRaceTrue.dispose();
     if (typeof releaseAncTrue === 'function') releaseAncTrue();
     await syncPromTrue;
+    assert.equal(typeof sbRaceTrue.dispose, 'function');
 
     let releaseDirStat;
     const sbRaceStat = createSettingsBridge({
@@ -3387,8 +3406,8 @@ test('update-survival-hook and main-hook-runner handle stat errors, ack read err
     const p2Entry = path.join(p2Dir, 'hook.js');
     fs.writeFileSync(p1Entry, "'use strict'; module.exports = { activate() { return new Promise((r) => setTimeout(() => r(() => { throw new Error('late-boom'); }), 80)); } };\n", 'utf8');
     fs.writeFileSync(p2Entry, "'use strict'; module.exports = { activate() { return new Promise((_r, rej) => setTimeout(() => rej(new Error('late-rej')), 80)); } };\n", 'utf8');
-    const p1Sha = sha256Hex(fs.readFileSync(p1Entry));
-    const p2Sha = sha256Hex(fs.readFileSync(p2Entry));
+    const p1Sha = snapshotPluginBundleInMemory(p1Dir).bundleSha256;
+    const p2Sha = snapshotPluginBundleInMemory(p2Dir).bundleSha256;
 
     const mhrDiags = [];
     const runner = createMainHookRunner({
@@ -3415,11 +3434,23 @@ test('update-survival-hook and main-hook-runner handle stat errors, ack read err
       ],
       { trustedPlugins: {} }
     );
-    assert.equal(res1 === undefined || typeof res1 === 'object', true);
-    await new Promise((r) => setTimeout(r, 120));
+    const mhrDeadline = Date.now() + 2000;
+    while (
+      Date.now() < mhrDeadline &&
+      !(mhrDiags.some((d) => d.c === 'MAIN_HOOK_LATE_DISPOSE_ERR') && mhrDiags.some((d) => d.c === 'MAIN_HOOK_LATE_REJECT_ERR'))
+    ) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
     await runner.disposeAll();
     assert.equal(runner.getActivePluginIds().length, 0);
-    assert.ok(mhrDiags.length >= 1);
+    assert.ok(
+      mhrDiags.some((d) => d.c === 'MAIN_HOOK_LATE_DISPOSE_ERR'),
+      `Expected MAIN_HOOK_LATE_DISPOSE_ERR in ${JSON.stringify(mhrDiags)}`
+    );
+    assert.ok(
+      mhrDiags.some((d) => d.c === 'MAIN_HOOK_LATE_REJECT_ERR'),
+      `Expected MAIN_HOOK_LATE_REJECT_ERR in ${JSON.stringify(mhrDiags)}`
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -350,7 +350,9 @@ test('TC-V340-03: ctx.storage persists to host file and survives Desktop random-
       },
       'index.js'
     );
-    assert.deepEqual(store.readBucket(pluginId, { maxBytes: 16384 }).data, {});
+    const emptyBucketData = store.readBucket(pluginId, { maxBytes: 16384 }).data;
+    assert.equal(Object.getPrototypeOf(emptyBucketData), null);
+    assert.deepEqual({ ...emptyBucketData }, {});
 
     // Host write failure propagates fail-closed instead of silently pretending success
     const failingStorage = createStorageV3(dom2.win, {

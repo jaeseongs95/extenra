@@ -846,10 +846,26 @@ test('TC-V372-CTX-02: context-v3 overlays (modal/panel/popup), escape stack, out
     assert.ok(spHandle);
     spHandle.dispose();
 
+    const closedShadowRoots = new WeakMap();
+    const origCreateElForPrompt = doc.createElement.bind(doc);
+    doc.createElement = (tag) => {
+      const el = origCreateElForPrompt(tag);
+      if (el && typeof el.attachShadow === 'function') {
+        const origAttachShadow = el.attachShadow.bind(el);
+        el.attachShadow = (init) => {
+          const sr = origAttachShadow(init);
+          closedShadowRoots.set(el, sr);
+          return sr;
+        };
+      }
+      return el;
+    };
     const promptP = ctx.ui.prompt({ title: 'Name', message: 'Enter name', defaultValue: 'abc' });
+    doc.createElement = origCreateElForPrompt;
     const dialogs = doc.body.querySelectorAll('dialog');
     const promptDlg = dialogs[dialogs.length - 1];
-    const pSr = (promptDlg.firstChild && promptDlg.firstChild.shadowRoot) || promptDlg.shadowRoot || promptDlg;
+    assert.equal(promptDlg.firstChild.shadowRoot, null, 'Prompt dialog shadowRoot must be closed');
+    const pSr = closedShadowRoots.get(promptDlg.firstChild) || promptDlg.shadowRoot || promptDlg;
     const pOk = pSr.querySelector('[data-ag-dialog-confirm="1"]');
     pOk.dispatchEvent({ type: 'click', isTrusted: true, stopPropagation() {} });
     assert.equal(await promptP, 'abc');

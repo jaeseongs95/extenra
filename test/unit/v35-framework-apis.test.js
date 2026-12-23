@@ -637,6 +637,20 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     }
 
     // toast confirm with details, codeBlock, variant via ctx.ui.confirm
+    const closedShadowRoots = new WeakMap();
+    const origCreateElForDialog = host.doc.createElement.bind(host.doc);
+    host.doc.createElement = (tag) => {
+      const el = origCreateElForDialog(tag);
+      if (el && typeof el.attachShadow === 'function') {
+        const origAttachShadow = el.attachShadow.bind(el);
+        el.attachShadow = (init) => {
+          const sr = origAttachShadow(init);
+          closedShadowRoots.set(el, sr);
+          return sr;
+        };
+      }
+      return el;
+    };
     const confirmP = ctx.ui.confirm({
       title: 'Danger',
       message: 'Proceed?',
@@ -644,9 +658,11 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
       codeBlock: 'DELETE /scope',
       variant: 'danger',
     });
+    host.doc.createElement = origCreateElForDialog;
     const dialogs = host.doc.body.querySelectorAll('dialog');
     const lastDlg = dialogs[dialogs.length - 1];
-    const sr = (lastDlg.firstChild && lastDlg.firstChild.shadowRoot) || lastDlg.shadowRoot || lastDlg;
+    assert.equal(lastDlg.firstChild.shadowRoot, null, 'Confirm dialog shadowRoot must be closed');
+    const sr = closedShadowRoots.get(lastDlg.firstChild) || lastDlg.shadowRoot || lastDlg;
     const okBtn = sr.querySelector('[data-ag-dialog-confirm="1"]');
     assert.equal(okBtn.getAttribute('data-variant'), 'danger');
     okBtn.dispatchEvent({ type: 'click', isTrusted: true, stopPropagation() {} });

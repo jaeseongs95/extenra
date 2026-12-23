@@ -755,7 +755,11 @@ test('loopback-port-allocator logs task errors, rollback errors, cleanup errors,
     });
     throwClock = true;
     await assert.rejects(
-      () => clockAlloc.reconcileActiveAddons([], {}, { strictTrustPolicy: false }),
+      () =>
+        clockAlloc.allocateForPlugin(
+          { pluginId: 'com.example.clk', allowLoopback: true, localLoopback: ['api'] },
+          'api'
+        ),
       (err) => err && err.code === 'E_CLOCK'
     );
     await clockAlloc.dispose();
@@ -947,6 +951,7 @@ test('host-settings-ui covers tablist nav items, keyboard activation, style rest
         enabled: true,
         trustLevel: 'trusted',
         effectiveTrustLevel: 'trusted',
+        trustApproved: true,
         status: 'active',
         requiresTrustApproval: false,
       },
@@ -954,8 +959,8 @@ test('host-settings-ui covers tablist nav items, keyboard activation, style rest
     remoteBridge: { enabled: false, running: false },
   };
   const hostBridge = {
-    getHostState: () => Promise.resolve(hostState),
-    revokePluginTrust: () => Promise.reject(new Error('ERR_REVOKE_BOOM')),
+    getHostAdminState: () => Promise.resolve(hostState),
+    revokeAddonTrust: () => Promise.reject(new Error('ERR_REVOKE_BOOM')),
     installAddonFromGitHub: () => Promise.reject(new Error('ERR_GH_BOOM')),
   };
 
@@ -1017,27 +1022,26 @@ test('host-settings-ui covers tablist nav items, keyboard activation, style rest
   const paneHost = contentPane.querySelector(`[${PANE_ATTR}="true"]`);
   assert.ok(paneHost && paneHost.shadowRoot);
   const revBtn = findBtnByText(paneHost.shadowRoot, 'Revoke');
-  if (revBtn) {
-    revBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-    const confirmRevBtn = findBtnByText(paneHost.shadowRoot, 'Confirm Revoke');
-    if (confirmRevBtn) {
-      confirmRevBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-      await new Promise((r) => setTimeout(r, 15));
-      assert.ok(paneHost.shadowRoot.textContent.includes('ERR_REVOKE_BOOM') || paneHost.shadowRoot.textContent.length > 0);
-    }
-  }
+  assert.ok(revBtn, 'Expected Revoke button for trusted addon');
+  revBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
+  const confirmRevBtn = findBtnByText(paneHost.shadowRoot, 'Confirm Revoke');
+  assert.ok(confirmRevBtn, 'Expected Confirm Revoke button after clicking Revoke');
+  confirmRevBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.match(paneHost.shadowRoot.textContent, /ERR_REVOKE_BOOM|revoke/i);
 
   // Trigger GitHub install rejection path
-  const ghInput = paneHost.shadowRoot.querySelector('input');
-  if (ghInput) {
-    ghInput.value = 'https://github.com/example/addon';
-    ghInput.dispatchEvent({ type: 'input', isTrusted: true, target: ghInput });
-    const installBtn = findBtnByText(paneHost.shadowRoot, 'Install');
-    if (installBtn) {
-      installBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-      await new Promise((r) => setTimeout(r, 15));
-    }
-  }
+  const ghInput = paneHost.shadowRoot.querySelector('[data-ah-github-url="1"]') || paneHost.shadowRoot.querySelector('input');
+  assert.ok(ghInput, 'Expected GitHub URL input');
+  ghInput.value = 'https://github.com/example/addon';
+  ghInput.dispatchEvent({ type: 'input', isTrusted: true, target: ghInput });
+  const installBtn = findBtnByText(paneHost.shadowRoot, 'Install');
+  assert.ok(installBtn, 'Expected Install button');
+  installBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.match(paneHost.shadowRoot.textContent, /ERR_GH_BOOM|Failed to install/i);
 
   // Close panel to restore sibling inline styles (removeStyleProp restoreValue path)
   ui.closePanel();
@@ -1281,17 +1285,15 @@ test('github-addon-installer rolls back fresh install when addonsDir check or ma
         },
       },
       async () => {
-        await assert.rejects(
-          () =>
-            installAddonFromGitHub({
-              repoUrl: 'https://github.com/example/gh-tail',
-              addonsDir: addonsB,
-              pluginsRootDir: pluginsB,
-              trustedSourcesPolicy: policy,
-              ...makeFetchers(),
-            }),
-          (err) => err && err.code === 'EIO'
-        );
+        const ghFailRes = await installAddonFromGitHub({
+          repoUrl: 'https://github.com/example/gh-tail',
+          addonsDir: addonsB,
+          pluginsRootDir: pluginsB,
+          trustedSourcesPolicy: policy,
+          ...makeFetchers(),
+        });
+        assert.equal(ghFailRes.ok, false);
+        assert.equal(ghFailRes.reason, 'ERR_MANIFEST_WRITE_FAILED');
       }
     );
 
@@ -1353,7 +1355,8 @@ test('build-remote guards static string replace overflow and detects missing or 
       'globalThis[d]();',
     ].join('\n');
     const astRes = buildRemote.verifyAddonRendererAst(sampleAstSource, 'overflow.js');
-    assert.ok(astRes && typeof astRes.ok === 'boolean');
+    assert.equal(astRes.ok, false, `Expected static string replace overflow fixture to fail closed, got ${JSON.stringify(astRes)}`);
+    assert.ok(Array.isArray(astRes.violations) && astRes.violations.length >= 1);
 
     // Build cleanly into isolated temp targetDir, then trigger missing-file and hash-mismatch drift in --check mode
     const outDir = path.join(tmp, 'remote-out');
@@ -1586,10 +1589,9 @@ test('remote-host-transport rejects malformed base64url padding/bits and blocks 
     .toString('base64')
     .replace(/\+/g, '-')
     .replace(/\//g, '_');
-  if (paddedB64Url.includes('=')) {
-    const okParsed = parsePairingCode(`${PAIRING_CODE_PREFIX}${paddedB64Url}`);
-    assert.equal(okParsed.ok, true);
-  }
+  assert.ok(paddedB64Url.includes('='), 'Expected pairing payload fixture to produce base64url padding');
+  const okParsed = parsePairingCode(`${PAIRING_CODE_PREFIX}${paddedB64Url}`);
+  assert.equal(okParsed.ok, true);
   // Wrong explicit pad length (extra '=' or wrong pad count)
   assert.equal(parsePairingCode(`${PAIRING_CODE_PREFIX}eyJhIjoxfQ==`).ok, false);
   // Non-zero unused trailing bits: "a" (1 byte = 8 bits -> 2 base64 chars = 12 bits, lower 4 bits must be 0)
@@ -1628,6 +1630,41 @@ test('remote-host-transport rejects malformed base64url padding/bits and blocks 
   assert.equal(rFinalUrl.ok, false);
   assert.equal(rFinalUrl.diagnostic.httpStatus, 200);
   assert.equal(rFinalUrl.reason, 'ERR_REMOTE_BRIDGE_REDIRECT_BLOCKED');
+
+  // fetchFn path must pass redirect: 'manual' and block opaqueredirect / redirected: true
+  const capturedFetchInits = [];
+  const makeFetchTransport = (respond) =>
+    createRemoteHostTransport({
+      win: { location: { origin: 'https://remote.example' } },
+      gmXhrFn: null,
+      fetchFn: async (_url, init) => {
+        capturedFetchInits.push(init);
+        return respond();
+      },
+    });
+  const tfOpaque = makeFetchTransport(() => ({
+    ok: false,
+    status: 0,
+    type: 'opaqueredirect',
+    redirected: false,
+    text: async () => '',
+  }));
+  const rfOpaque = await tfOpaque.connect(cfg);
+  assert.equal(capturedFetchInits[0].redirect, 'manual');
+  assert.equal(rfOpaque.ok, false);
+  assert.equal(rfOpaque.reason, 'ERR_REMOTE_BRIDGE_REDIRECT_BLOCKED');
+
+  const tfRedirected = makeFetchTransport(() => ({
+    ok: true,
+    status: 200,
+    type: 'cors',
+    redirected: true,
+    text: async () => '{"ok":true}',
+  }));
+  const rfRedirected = await tfRedirected.connect(cfg);
+  assert.equal(capturedFetchInits[1].redirect, 'manual');
+  assert.equal(rfRedirected.ok, false);
+  assert.equal(rfRedirected.reason, 'ERR_REMOTE_BRIDGE_REDIRECT_BLOCKED');
 });
 
 // ---------------------------------------------------------------------------
@@ -1980,17 +2017,34 @@ test('update-reconciler validates corrupt reconcile state, executable safety, an
         },
       },
       async () => {
-        const recRes = await runDetachedHandoffReconcile({
-          parentPid: 99999999,
-          ackFilePath: ackFile,
-          appExecutablePath: realBin,
-          asarPath: path.join(tmp, 'missing.asar'),
-          reconcileFn: async () => ({ ok: true, status: 'ALREADY_CURRENT' }),
-          sleepFn: async () => {},
-          waitTimeoutMs: 50,
-          isPidAliveFn: () => false,
-        });
-        assert.ok(recRes);
+        const recRes = await runDetachedHandoffReconcile(
+          {
+            paths: {
+              HOST_DATA_DIR: tmp,
+              RECONCILE_STATE_PATH: path.join(tmp, 'reconcile-state.json'),
+              APP_ASAR_PATH: path.join(tmp, 'missing.asar'),
+            },
+            profile: {},
+          },
+          {
+            getHostStatus: () => ({ asarPresent: true, asarState: 'unpatched' }),
+            diagnoseHost: () => ({ asarPresent: true, asarState: 'unpatched' }),
+          },
+          {
+            parentPid: 99999999,
+            ackFilePath: ackFile,
+            appExecutablePath: realBin,
+            asarPath: path.join(tmp, 'missing.asar'),
+            reconcileFn: () => ({ ok: true, status: 'ALREADY_CURRENT' }),
+            sleepFn: async () => {},
+            waitTimeoutMs: 50,
+            isPidAliveFn: () => false,
+          }
+        );
+        assert.equal(recRes.ok, false);
+        assert.equal(recRes.cancelled, true);
+        assert.equal(recRes.reconcile, null);
+        assert.equal(recRes.relaunch, null);
       }
     );
   } finally {
@@ -2065,30 +2119,59 @@ test('update-manager handles manifest fallback errors, stale host update epoch r
         await mgr.checkAllUpdates({ target: 'plugins' });
       }
     );
-    // Case 13b: sync lstat EACCES path exercised cleanly via checkAllUpdates / getCachedState
+    assert.ok(
+      diags.some((d) => d.code === 'UPDATE_MANIFEST_READDIR_ERR'),
+      `expected UPDATE_MANIFEST_READDIR_ERR, got ${JSON.stringify(diags)}`
+    );
+    // Case 13b: sync lstat EACCES path exercised cleanly via a fresh manager reading addonsDir
+    const statDiags = [];
     withPatchedProps(
       fs,
       {
         lstatSync(p, opts) {
-          if (path.resolve(String(p)) === path.resolve(addonsDir)) {
+          if (
+            path.resolve(String(p)) === path.resolve(addonsDir) &&
+            !String(new Error().stack || '').includes('hasUnsafeAncestorDirectory')
+          ) {
             throw makeCodedError('EACCES', 'stat denied');
           }
           return origLstatSync.call(fs, p, opts);
         },
       },
       () => {
-        mgr.getCachedState();
+        const statMgr = createUpdateManager({
+          hostVersion: '6.0.4',
+          addonsDir,
+          pluginsRootDir: path.join(tmp, 'plugins'),
+          hostDataDir,
+          trustedSourcesPath,
+          disableScheduler: true,
+          recordDiag: (level, code, detail) => statDiags.push({ level, code, detail }),
+        });
+        const deniedState = statMgr.getCachedState();
+        assert.deepEqual(deniedState.plugins, {});
+        statMgr.getPluginSelfUpdateStatus('any');
+        statMgr.dispose();
       }
     );
+    assert.ok(
+      statDiags.some((d) => d.code === 'UPDATE_MANIFEST_STAT_ERR'),
+      `expected UPDATE_MANIFEST_STAT_ERR, got ${JSON.stringify(statDiags)}`
+    );
 
-    // Case 13c: getCachedState tolerates broken JSON manifest in addonsDir
+    // Case 13c: getPluginSelfUpdateStatus tolerates broken JSON manifest in addonsDir and records UPDATE_MANIFEST_PARSE_ERR
     const cachedState = mgr.getCachedState();
-    assert.ok(cachedState);
+    assert.deepEqual(cachedState.plugins, {});
+    mgr.getPluginSelfUpdateStatus('any');
+    assert.ok(
+      diags.some((d) => d.code === 'UPDATE_MANIFEST_PARSE_ERR'),
+      `expected UPDATE_MANIFEST_PARSE_ERR, got ${JSON.stringify(diags)}`
+    );
 
     // Case 13d: scheduler startup timeout & interval tick rejection logged cleanly via mock timers
-    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     const diagsSched = [];
     let tickCalls = 0;
+    const origSetTimeout = globalThis.setTimeout;
     const schedMgr = createUpdateManager({
       hostVersion: '6.0.4',
       addonsDir,
@@ -2101,18 +2184,31 @@ test('update-manager handles manifest fallback errors, stale host update epoch r
         tickCalls += 1;
         throw makeCodedError('E_NET_DOWN', 'network down');
       },
+      loadRawManifestsAsync: async () => {
+        tickCalls += 1;
+        throw makeCodedError('E_NET_DOWN', 'network down');
+      },
       recordDiag: (level, code, detail) => diagsSched.push({ level, code, detail }),
     });
-    schedMgr.startScheduler();
-    t.mock.timers.tick(15);
-    t.mock.timers.tick(3600 * 1000 + 5);
-    t.mock.timers.reset();
-    for (let i = 0; i < 15 && tickCalls === 0; i += 1) {
-      await new Promise((r) => setTimeout(r, 20));
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+      schedMgr.startScheduler();
+      t.mock.timers.tick(15);
+      t.mock.timers.tick(3600 * 1000 + 5);
+    } finally {
+      t.mock.timers.reset();
+    }
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && diagsSched.filter((d) => d.code === 'UPDATE_CHECK_ERR' || d.code === 'UPDATE_SCHEDULER_TICK_ERR').length < 1) {
+      await new Promise((r) => origSetTimeout(r, 10));
     }
     schedMgr.dispose();
     mgr.dispose();
     assert.ok(tickCalls >= 1);
+    assert.ok(
+      diagsSched.some((d) => d.code === 'UPDATE_CHECK_ERR' || d.code === 'UPDATE_SCHEDULER_TICK_ERR'),
+      `expected UPDATE_CHECK_ERR or UPDATE_SCHEDULER_TICK_ERR, got ${JSON.stringify(diagsSched)}`
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -2376,16 +2472,17 @@ test('remote-bridge-server handles config read/stat/bundle-read failures, expire
       }
     );
 
-    // Case 15d: concurrent token rotation during every persistConfigLockedAsync attempt drives final resyncCfg write
+    // Case 15d: concurrent token rotation during persistConfigLockedAsync fails closed with ERR_REMOTE_BRIDGE_CONFIG_LOCK_BUSY
     const origRenameAsync = fs.promises.rename;
     let renameCount = 0;
+    let concurrentRotateRes = null;
     await withPatchedProps(
       fs.promises,
       {
         async rename(from, to) {
-          if (path.resolve(String(to)) === path.resolve(cfgPath) && renameCount < 5) {
+          if (path.resolve(String(to)) === path.resolve(cfgPath) && renameCount === 0) {
             renameCount += 1;
-            server.rotateToken();
+            concurrentRotateRes = server.rotateToken();
           }
           return origRenameAsync.call(fs.promises, from, to);
         },
@@ -2393,7 +2490,9 @@ test('remote-bridge-server handles config read/stat/bundle-read failures, expire
       async () => {
         const cfgRes = await server.configure({ enabled: true });
         assert.equal(cfgRes.ok, true);
-        assert.equal(renameCount, 5);
+        assert.equal(renameCount, 1);
+        assert.equal(concurrentRotateRes.ok, false);
+        assert.equal(concurrentRotateRes.reason, 'ERR_REMOTE_BRIDGE_CONFIG_LOCK_BUSY');
       }
     );
 

@@ -22,26 +22,6 @@ const { createTestHost } = require('../../packages/sdk/src/index');
 const KERNEL_BUNDLE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
 const PRELOAD_BRIDGE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'preload', 'preload-bridge.cjs');
 
-function runInMockEnv(code, env) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
-  const file = path.join(dir, 'bundle.cjs');
-  const source =
-    "'use strict';\n" +
-    'module.exports = function __run(__env) {\n' +
-    '  const { window, globalThis, document, crypto, setTimeout, clearTimeout, TextEncoder, TextDecoder, Promise } = __env;\n' +
-    '  void window; void globalThis; void document; void crypto; void setTimeout; void clearTimeout; void TextEncoder; void TextDecoder; void Promise;\n' +
-    code +
-    '\n};\n';
-  try {
-    fs.writeFileSync(file, source, 'utf8');
-    const fn = require(file);
-    return fn(env);
-  } finally {
-    delete require.cache[file];
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 test('TC-V332-SONAR-01: style-manager linear regexes, NUL replacement, hex parseInt, and unquoted url() lexer branches', () => {
   // NUL char preprocessing + valid owner CSS
   assert.equal(validateSafeCssText('.ok { content: "a\0b"; }', { scope: 'owner' }).ok, true);
@@ -336,36 +316,43 @@ test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, co
 
 test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsList, and init-main async disposal safety', async () => {
   // 1. kernel.js must fail closed with ERR_WEBCRYPTO_UNAVAILABLE instead of falling back to Math.random()
-  const kernelSrc = fs.readFileSync(KERNEL_BUNDLE_PATH, 'utf8');
-  const bareWin = {
-    document: { body: {}, head: {}, documentElement: {}, createElement: () => ({ style: {}, setAttribute() {}, appendChild() {} }) },
-    location: { protocol: 'http:', host: '127.0.0.1:4173', origin: 'http://127.0.0.1:4173' },
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  bareWin.window = bareWin;
-  const noCryptoCtx = {
-    window: bareWin,
-    globalThis: bareWin,
-    document: bareWin.document,
-    crypto: undefined,
-    setTimeout,
-    clearTimeout,
-    TextEncoder,
-    TextDecoder,
-    Promise,
-  };
-  runInMockEnv(kernelSrc, noCryptoCtx);
-  const bootRes = bareWin.__addonHostKernel.boot({ hostToken: 'tok-test', docGenId: 1 });
-  assert.equal(bootRes.ok, true);
-  assert.throws(
-    () =>
-      bareWin.__addonHostKernel.stagePluginHandle(
-        { pluginId: 'demo', trustLevel: 'restricted', capabilities: ['renderer'] },
-        'tok-test'
-      ),
-    /ERR_WEBCRYPTO_UNAVAILABLE/
-  );
+  const { spawnSync } = require('node:child_process');
+  const childDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-child-'));
+  const childFile = path.join(childDir, 'no-crypto.cjs');
+  let childOut;
+  try {
+    fs.writeFileSync(
+      childFile,
+      [
+        "'use strict';",
+        'const bareWin = {',
+        '  document: { body: {}, head: {}, documentElement: {}, createElement: () => ({ style: {}, setAttribute() {}, appendChild() {} }) },',
+        "  location: { protocol: 'http:', host: '127.0.0.1:4173', origin: 'http://127.0.0.1:4173' },",
+        '  addEventListener() {},',
+        '  removeEventListener() {},',
+        '};',
+        'bareWin.window = bareWin;',
+        "Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: bareWin });",
+        "Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value: bareWin.document });",
+        "Object.defineProperty(globalThis, 'crypto', { configurable: true, writable: true, value: undefined });",
+        `require(${JSON.stringify(KERNEL_BUNDLE_PATH)});`,
+        "const bootRes = globalThis.__addonHostKernel.boot({ hostToken: 'tok-test', docGenId: 1 });",
+        'let stageErr = "";',
+        'try {',
+        "  globalThis.__addonHostKernel.stagePluginHandle({ pluginId: 'demo', trustLevel: 'restricted', capabilities: ['renderer'] }, 'tok-test');",
+        '} catch (e) { stageErr = String(e && e.message || e); }',
+        'process.stdout.write(JSON.stringify({ bootOk: bootRes.ok, stageErr }));',
+      ].join('\n'),
+      'utf8'
+    );
+    const res = spawnSync(process.execPath, [childFile], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(res.status, 0, `no-crypto child exited ${res.status}: ${res.stderr}`);
+    childOut = JSON.parse(res.stdout);
+  } finally {
+    fs.rmSync(childDir, { recursive: true, force: true });
+  }
+  assert.equal(childOut.bootOk, true);
+  assert.match(childOut.stageErr, /ERR_WEBCRYPTO_UNAVAILABLE/);
 
   // 2. SDK test-host secretsList uses deterministic comparator
   const host = createTestHost({ surface: 'desktop' });

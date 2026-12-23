@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const { createLoopbackPortAllocator } = require('../../src/runtime/main/loopback-port-allocator');
 const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
@@ -32,23 +33,33 @@ function rmSafe(dirPath) {
   }
 }
 
-function runProbeInTempModule(code, env) {
-  const dir = makeTmpDir('extenra-t-');
+function runProbeInIsolatedProcess(code) {
+  const dir = makeTmpDir('extenra-probe-');
   const file = path.join(dir, 'probe.cjs');
-  const source =
-    "'use strict';\n" +
-    'module.exports = function __run(__env) {\n' +
-    '  const { el, p, x, y, Reflect, Object, String, atob, setTimeout, document } = __env;\n' +
-    '  void el; void p; void x; void y; void Reflect; void Object; void String; void atob; void setTimeout; void document;\n' +
-    '  {\n' +
-    code +
-    '\n  }\n};\n';
+  const source = [
+    "'use strict';",
+    'let hit = false;',
+    'const el = {',
+    "  setAttribute(name) { const n = String(name).toLowerCase(); if (n.startsWith('on') || n === 'srcdoc') hit = true; },",
+    '};',
+    "Object.defineProperty(el, 'innerHTML', { configurable: true, set() { hit = true; } });",
+    'const p = "<b>x</b>";',
+    'const x = "<b>x</b>";',
+    'const y = "<b>x</b>";',
+    'const atob = (s) => Buffer.from(s, "base64").toString("latin1");',
+    'const setTimeout = (cb) => { if (typeof cb === "string") hit = true; };',
+    'const document = { write() { hit = true; }, createElement(t) { if (String(t).toLowerCase() === "script") hit = true; return el; } };',
+    '{',
+    code,
+    '}',
+    'process.stdout.write(JSON.stringify({ hit }));',
+  ].join('\n');
   try {
     fs.writeFileSync(file, source, 'utf8');
-    const fn = require(file);
-    return fn(env);
+    const res = spawnSync(process.execPath, [file], { encoding: 'utf8', timeout: 5000 });
+    if (res.status !== 0) throw new Error(`Probe exited ${res.status}: ${res.stderr}`);
+    return Boolean(JSON.parse(res.stdout).hit);
   } finally {
-    delete require.cache[file];
     rmSafe(dir);
   }
 }
@@ -380,40 +391,7 @@ test('TC-V3102-03: ag-addon CLI rejects UNC/reserved paths before fs.* and class
 // ============================================================================
 test('TC-V3102-04: scanner enforces fixed-point loops, structured destructuring/iterators, StaticBlock, deferred PropertyDefinition, and zero ES2022 class false positives', () => {
   // Runtime cross-check helper confirming payloads actually reach innerHTML / eval sink in V8
-  const runSinkProbe = (code) => {
-    let hit = false;
-    const el = {};
-    Object.defineProperty(el, 'innerHTML', {
-      configurable: true,
-      set() {
-        hit = true;
-      },
-    });
-    const ctx = {
-      el,
-      p: '<b>x</b>',
-      x: '<b>x</b>',
-      y: '<b>x</b>',
-      Reflect,
-      Object,
-      String,
-      atob: (s) => Buffer.from(s, 'base64').toString('latin1'),
-      setTimeout: (cb) => {
-        if (typeof cb === 'string') hit = true;
-      },
-      document: {
-        write: () => {
-          hit = true;
-        },
-        createElement: (t) => {
-          if (String(t).toLowerCase() === 'script') hit = true;
-          return el;
-        },
-      },
-    };
-    runProbeInTempModule(code, ctx);
-    return hit;
-  };
+  const runSinkProbe = (code) => runProbeInIsolatedProcess(code);
 
   const mustBlockAndReach = [
     {

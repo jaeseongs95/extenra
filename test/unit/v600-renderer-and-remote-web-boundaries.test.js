@@ -1740,14 +1740,15 @@ test('remote-host-transport: GM and Chrome storage adapters enforce writeSeqByKe
   await waitForCondition(() => gmErrors.length > gmErrsBeforeRem, 'gm stale remove rejection');
   assert.equal(gmAdapter.getItem('cfg'), null);
 
-  // Synchronous throw on GM adapter (failClosedWrite: false) records lastError + cb_failed without failing closed
+  // Synchronous throw on GM adapter (failClosedWrite: true) fails closed, rolls back cache, and records lastError + cb_failed
   throwOnErrCb = true;
-  assert.equal(gmAdapter.setItem('cfg', 'will-throw'), true);
-  assert.equal(gmAdapter.getItem('cfg'), 'will-throw');
+  assert.equal(gmAdapter.setItem('cfg', 'will-throw'), false);
+  assert.equal(gmAdapter.getItem('cfg'), null);
   assert.match(gmAdapter.getLastError(), /set_throw:GM_SYNC_SET_FAIL:cb_failed/);
   throwOnErrCb = false;
 
-  assert.equal(gmAdapter.removeItem('cfg'), true);
+  assert.equal(gmAdapter.removeItem('cfg'), false);
+  assert.equal(gmAdapter.getItem('cfg'), null);
   assert.match(gmAdapter.getLastError(), /remove_throw:GM_SYNC_DEL_FAIL/);
   assert.ok(gmErrors.length >= 4);
 

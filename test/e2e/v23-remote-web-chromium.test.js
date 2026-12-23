@@ -23,6 +23,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
+const { CI_ELECTRON_FLAGS } = require('./electron-flags.cjs');
 
 const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
 const { buildDistRemote, buildAddonUserscript } = require('../../scripts/build-remote');
@@ -523,10 +524,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
 
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
@@ -829,10 +827,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
         encoding: 'utf8',
@@ -1166,10 +1161,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
         encoding: 'utf8',
@@ -1458,10 +1450,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
         encoding: 'utf8',
@@ -1727,10 +1716,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
         encoding: 'utf8',
@@ -1997,10 +1983,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
         encoding: 'utf8',
@@ -2284,10 +2267,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
         encoding: 'utf8',

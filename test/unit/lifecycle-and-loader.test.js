@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { Worker } = require('node:worker_threads');
+const { spawn } = require('node:child_process');
 const acorn = require('../../packages/sdk/dist/acorn.cjs');
 
 const { planAddonExecution } = require('../../src/core/lifecycle-coordinator');
@@ -21,57 +21,16 @@ const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
 const KERNEL_BUNDLE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
 const PRELOAD_BRIDGE_PATH = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'preload', 'preload-bridge.cjs');
 
-function runInMockEnv(code, env) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
-  const file = path.join(dir, 'chunk.cjs');
-  const trimmed = String(code || '').trim();
-  let body = code;
-  if (
-    (trimmed.startsWith('(() =>') || trimmed.startsWith('(async () =>') || trimmed.startsWith('(function')) &&
-    (trimmed.endsWith('})()') || trimmed.endsWith('})();'))
-  ) {
-    body = `return (\n${trimmed.replace(/;+$/, '')}\n);`;
-  } else if (trimmed.length < 65536) {
-    try {
-      const ast = acorn.parse(code, { ecmaVersion: 'latest' });
-      if (ast.body.length === 1 && ast.body[0].type === 'ExpressionStatement') {
-        const expr = ast.body[0].expression;
-        body = `return (\n${code.slice(expr.start, expr.end)}\n);`;
-      }
-    } catch (_err) {
-      // Leave body as-is so Node reports the exact syntax error if malformed.
-    }
-  }
-  const source =
-    "'use strict';\n" +
-    'module.exports = function __run(__env) {\n' +
-    '  const module = undefined;\n' +
-    '  const exports = undefined;\n' +
-    '  const { window, globalThis, document, crypto, TextEncoder, TextDecoder, setTimeout, clearTimeout } = __env;\n' +
-    '  void module; void exports; void window; void globalThis; void document; void crypto; void TextEncoder; void TextDecoder; void setTimeout; void clearTimeout;\n' +
-    body +
-    '\n};\n';
-  try {
-    fs.writeFileSync(file, source, 'utf8');
-    const fn = require(file);
-    return fn(env);
-  } finally {
-    delete require.cache[file];
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-function createIsolatedWorldWorker({ anchors = {} } = {}) {
-  const workerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-w998-'));
-  const workerFile = path.join(workerDir, 'world998-worker.cjs');
-  const workerSrc = [
+function createIsolatedWorldProcess({ url = 'http://127.0.0.1:4173/home', anchors = {}, initTc025 = false } = {}) {
+  const procDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-child-w998-'));
+  const procFile = path.join(procDir, 'world998-proc.cjs');
+  const procSrc = [
     "'use strict';",
     "const fs = require('node:fs');",
-    "const os = require('node:os');",
     "const path = require('node:path');",
-    "const { parentPort, workerData } = require('node:worker_threads');",
     "const { types } = require('node:util');",
-    'const acorn = require(workerData.acornPath);',
+    "const { webcrypto } = require('node:crypto');",
+    `const acorn = require(${JSON.stringify(path.resolve(__dirname, '..', '..', 'packages', 'sdk', 'dist', 'acorn.cjs'))});`,
     'const _OrigPromiseThen = Function.prototype.call.bind(Promise.prototype.then);',
     'const _JSONStringify = JSON.stringify;',
     'const _JSONParse = JSON.parse;',
@@ -84,100 +43,199 @@ function createIsolatedWorldWorker({ anchors = {} } = {}) {
     "process.on('unhandledRejection', (reason) => {",
     '  unhandled.push(reason && reason.message ? _String(reason.message) : _String(reason));',
     '});',
-    runInMockEnv.toString(),
+    'let seq = 0;',
+    'function runChunk(code, envCtx) {',
+    '  const trimmed = _String(code || "").trim();',
+    '  let body = code;',
+    '  if ((trimmed.startsWith("(() =>") || trimmed.startsWith("(async () =>") || trimmed.startsWith("(function")) && (trimmed.endsWith("})()") || trimmed.endsWith("})();"))) {',
+    '    body = "return (\\n" + trimmed.replace(/;+$/, "") + "\\n);";',
+    '  } else if (trimmed.length < 65536) {',
+    '    try {',
+    '      const ast = acorn.parse(code, { ecmaVersion: "latest" });',
+    '      if (ast.body.length === 1 && ast.body[0].type === "ExpressionStatement") {',
+    '        const expr = ast.body[0].expression;',
+    '        body = "return (\\n" + code.slice(expr.start, expr.end) + "\\n);";',
+    '      }',
+    '    } catch (_err) {}',
+    '  }',
+    '  seq += 1;',
+    '  const file = path.join(__dirname, "chunk-" + seq + ".cjs");',
+    '  const source =',
+    '    "\'use strict\';\\n" +',
+    '    "module.exports = function __run(__env) {\\n" +',
+    '    "  const module = undefined; const exports = undefined;\\n" +',
+    '    "  const { window, globalThis, document, crypto, TextEncoder, TextDecoder, setTimeout, clearTimeout } = __env;\\n" +',
+    '    "  void module; void exports; void window; void globalThis; void document; void crypto; void TextEncoder; void TextDecoder; void setTimeout; void clearTimeout;\\n" +',
+    '    body + "\\n};\\n";',
+    '  fs.writeFileSync(file, source, "utf8");',
+    '  try {',
+    '    const fn = require(file);',
+    '    return fn(envCtx);',
+    '  } finally {',
+    '    delete require.cache[file];',
+    '    fs.rmSync(file, { force: true });',
+    '  }',
+    '}',
     createFakeDomEnv.toString(),
-    'const env = createFakeDomEnv({ anchors: workerData.anchors });',
+    `const env = createFakeDomEnv({ url: ${JSON.stringify(url)}, anchors: ${JSON.stringify(anchors)} });`,
+    'env.ctx.crypto = webcrypto;',
+    'env.win.crypto = webcrypto;',
     'const poisonListeners = new Set();',
     'env.win.__POISON_TARGET__ = {',
     '  addEventListener(_ev, fn) { poisonListeners.add(fn); },',
     '  removeEventListener(_ev, fn) { poisonListeners.delete(fn); },',
     '  emit() { for (const fn of _ArrayFrom(poisonListeners)) fn(); },',
     '};',
+    'const fakeTargetListeners = new Set();',
+    'env.win.__FAKE_TARGET__ = {',
+    '  addEventListener(_ev, fn) { fakeTargetListeners.add(fn); },',
+    '  removeEventListener(_ev, fn) { fakeTargetListeners.delete(fn); },',
+    '  emit() { for (const fn of _ArrayFrom(fakeTargetListeners)) fn(); },',
+    '};',
+    initTc025
+      ? 'const tc025Btn = env.makeNode("button"); env.body.appendChild(tc025Btn); env.doc.activeElement = tc025Btn;'
+      : 'const tc025Btn = null;',
     'function toPlain(value) {',
     '  if (value === undefined) return undefined;',
-    '  try {',
-    '    const json = _JSONStringify(value);',
-    '    return json === undefined ? undefined : _JSONParse(json);',
-    '  } catch (_err) {',
-    '    return undefined;',
-    '  }',
+    '  try { const json = _JSONStringify(value); return json === undefined ? undefined : _JSONParse(json); } catch (_err) { return undefined; }',
     '}',
-    'function replyOk(id, value) {',
-    '  parentPort.postMessage({ id, ok: true, value: toPlain(value) });',
-    '}',
-    'function replyErr(id, err) {',
-    '  parentPort.postMessage({ id, ok: false, error: err && err.message ? _String(err.message) : _String(err) });',
-    '}',
-    "parentPort.on('message', (msg) => {",
+    'function replyOk(id, value) { if (process.connected) process.send({ id, ok: true, value: toPlain(value) }); }',
+    'function replyErr(id, err) { if (process.connected) process.send({ id, ok: false, error: err && err.message ? _String(err.message) : _String(err) }); }',
+    "process.on('message', (msg) => {",
     '  try {',
     "    if (msg.op === 'exec') {",
-    '      const res = runInMockEnv(msg.code, env.ctx);',
-    '      if (types.isPromise(res)) {',
-    '        _OrigPromiseThen(res, (v) => replyOk(msg.id, v), (e) => replyErr(msg.id, e));',
-    '      } else {',
-    '        replyOk(msg.id, res);',
-    '      }',
+    '      const res = runChunk(msg.code, env.ctx);',
+    '      if (types.isPromise(res)) _OrigPromiseThen(res, (v) => replyOk(msg.id, v), (e) => replyErr(msg.id, e));',
+    '      else replyOk(msg.id, res);',
     '      return;',
     "    } else if (msg.op === 'emitPoison') {",
     '      env.win.__POISON_TARGET__.emit();',
     '      replyOk(msg.id, true);',
     '      return;',
+    "    } else if (msg.op === 'emitFakeTarget') {",
+    '      env.win.__FAKE_TARGET__.emit();',
+    '      replyOk(msg.id, true);',
+    '      return;',
+    "    } else if (msg.op === 'tc025OverlayCheck') {",
+    '      let modalClosed = 0; let popClosed = 0;',
+    '      const modal = env.win.__KO_HANDLE__.ui.openModal({ title: "Test Modal", tree: { type: "text", text: "Modal Body" }, onClose: () => { modalClosed += 1; } });',
+    '      const pop = env.win.__KO_HANDLE__.ui.openPopup({ title: "Test Popup", placement: { anchorEl: tc025Btn }, tree: { type: "text", text: "Popup Body" }, onClose: () => { popClosed += 1; } });',
+    '      env.doc.dispatch("pointerdown", { target: tc025Btn, composedPath: () => [tc025Btn, env.body] });',
+    '      const popAfterInsideClick = popClosed;',
+    '      env.win.dispatch("keydown", { key: "Escape", preventDefault() {}, stopImmediatePropagation() {} });',
+    '      const popAfterFirstEsc = popClosed; const modalAfterFirstEsc = modalClosed;',
+    '      tc025Btn.focused = false;',
+    '      env.win.dispatch("keydown", { key: "Escape", preventDefault() {}, stopImmediatePropagation() {} });',
+    '      replyOk(msg.id, {',
+    '        hasModalClose: Boolean(modal && typeof modal.close === "function"),',
+    '        hasPopClose: Boolean(pop && typeof pop.close === "function"),',
+    '        popAfterInsideClick, popAfterFirstEsc, modalAfterFirstEsc,',
+    '        modalAfterSecondEsc: modalClosed, triggerFocused: Boolean(tc025Btn.focused),',
+    '        anchorChildrenLen: env.anchorNodes[\'[data-testid="automation-view"]\'].children.length,',
+    '      });',
+    '      return;',
     "    } else if (msg.op === 'snapshot') {",
-    '      const owners = _ArrayPrototypeMap(env.body.children, (c) => c.getAttribute(\'data-addon-host-owner\'));',
+    '      const owners = _ArrayPrototypeMap(env.body.children, (c) => c.getAttribute("data-addon-host-owner"));',
     '      const out = _ObjectCreate(null);',
     '      out.cssBlocked = env.win.__TC024_CSS_BLOCKED__;',
     '      out.afterHangRan = Boolean(env.win.__AFTER_HANG_RAN__);',
     '      out.kernelErrors = env.win.__addonHostKernel ? env.win.__addonHostKernel.getErrors() : [];',
     '      out.bodyOwners = owners;',
     '      out.unhandledRejections = _ArrayPrototypeSlice(unhandled);',
+    '      out.fakeTargetSize = fakeTargetListeners.size;',
+    '      out.order = env.win.__ORDER__ ? _ArrayFrom(env.win.__ORDER__) : undefined;',
+    '      out.evilRan = env.win.__EVIL_RAN__;',
+    '      out.boomRunCount = env.win.__BOOM_RUN_COUNT__;',
+    '      out.styleRemoved = env.win.__STYLE_REMOVED__;',
+    '      out.slotUnmounted = env.win.__SLOT_UNMOUNTED__;',
+    '      out.undeclaredAllowed = env.win.__UNDECLARED_ALLOWED__;',
+    '      out.undeclaredErr = env.win.__UNDECLARED_ERR__ === undefined ? undefined : _String(env.win.__UNDECLARED_ERR__);',
+    '      out.crossUnmountAllowed = env.win.__CROSS_UNMOUNT_ALLOWED__;',
+    '      out.crossUnmountErr = env.win.__CROSS_UNMOUNT_ERR__ === undefined ? undefined : _String(env.win.__CROSS_UNMOUNT_ERR__);',
+    '      out.secondDisposed = env.win.__SECOND_DISPOSED__;',
+    '      out.p1Ran = env.win.__P1_RAN__;',
+    '      out.p2Ran = env.win.__P2_RAN__;',
+    '      out.customRuns = env.win.__CUSTOM_RUNS__;',
+    '      out.rootIsShadowChild = env.win.__ROOT_IS_SHADOW_CHILD__;',
+    '      out.rootTag = env.win.__ROOT_TAG__;',
+    '      out.styleInShadow = env.win.__STYLE_IN_SHADOW__;',
+    '      out.scopedAttr = env.win.__SCOPED_ATTR__;',
+    '      out.scopedCss = env.win.__SCOPED_CSS__;',
+    '      out.cssErrors = env.win.__CSS_ERRORS__;',
+    '      out.globalScope = env.win.__GLOBAL_SCOPE__;',
+    '      out.globalCss = env.win.__GLOBAL_CSS__;',
+    '      out.globalImportErr = env.win.__GLOBAL_IMPORT_ERR__;',
+    '      out.pingCount = env.win.__PING_COUNT__;',
+    '      out.actionResult = env.win.__ACTION_RESULT__;',
+    '      out.actionArg = env.win.__ACTION_ARG__;',
+    '      out.hasKoHandle = Boolean(env.win.__KO_HANDLE__);',
+    '      out.missingAnchor = env.win.__MISSING_ANCHOR__;',
     '      replyOk(msg.id, out);',
     '      return;',
     '    }',
-    "    replyErr(msg.id, new Error('UNKNOWN_WORKER_OP'));",
-    '  } catch (err) {',
-    '    replyErr(msg.id, err);',
-    '  }',
+    "    replyErr(msg.id, new Error('UNKNOWN_PROC_OP'));",
+    '  } catch (err) { replyErr(msg.id, err); }',
     '});',
   ].join('\n');
-  fs.writeFileSync(workerFile, workerSrc, 'utf8');
-  const worker = new Worker(workerFile, {
-    workerData: {
-      acornPath: path.resolve(__dirname, '..', '..', 'packages', 'sdk', 'dist', 'acorn.cjs'),
-      anchors,
-    },
-  });
+  fs.writeFileSync(procFile, procSrc, 'utf8');
+  const child = spawn(process.execPath, [procFile], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   let nextId = 1;
   const pending = new Map();
-  worker.on('message', (msg) => {
+  let stderrBuf = '';
+  child.stderr.on('data', (d) => { stderrBuf += d.toString('utf8'); });
+  child.on('message', (msg) => {
     const entry = pending.get(msg.id);
     if (!entry) return;
     pending.delete(msg.id);
     if (msg.ok) entry.resolve(msg.value);
     else entry.reject(new Error(msg.error));
   });
-  worker.on('error', (err) => {
-    for (const entry of pending.values()) entry.reject(err);
+  child.on('exit', (code) => {
+    for (const entry of pending.values()) entry.reject(new Error(`Isolated child exited ${code}: ${stderrBuf}`));
     pending.clear();
   });
+  let closed = false;
   const call = (op, extra = {}) =>
     new Promise((resolve, reject) => {
+      if (closed || !child.connected) {
+        resolve(undefined);
+        return;
+      }
       const id = nextId;
       nextId += 1;
       pending.set(id, { resolve, reject });
-      worker.postMessage({ id, op, ...extra });
+      child.send({ id, op, ...extra }, (err) => {
+        if (err) {
+          pending.delete(id);
+          if (closed) resolve(undefined);
+          else reject(err);
+        }
+      });
     });
   return {
     exec: (code) => call('exec', { code }),
     emitPoison: () => call('emitPoison'),
+    emitFakeTarget: () => call('emitFakeTarget'),
+    tc025OverlayCheck: () => call('tc025OverlayCheck'),
     snapshot: () => call('snapshot'),
     async terminate() {
+      closed = true;
       try {
-        await worker.terminate();
+        if (child.exitCode === null) {
+          await new Promise((resolve) => {
+            child.once('exit', resolve);
+            child.kill();
+          });
+        }
       } finally {
-        fs.rmSync(workerDir, { recursive: true, force: true });
+        fs.rmSync(procDir, { recursive: true, force: true });
       }
     },
   };
+}
+
+function createIsolatedWorldWorker(opts = {}) {
+  return createIsolatedWorldProcess(opts);
 }
 
 async function waitUntil(pred, timeoutMs = 10000) {
@@ -427,7 +485,8 @@ function createMockWebContents({ id = 1, url = 'http://127.0.0.1:4173/home', ses
       assert.equal(worldId, 998, 'v2.0.0 must execute in isolated World 998 (never 0 or 999)');
       const code = sources[0].code;
       if (onExec) return onExec(code, ctx);
-      return runInMockEnv(code, ctx);
+      if (ctx && typeof ctx.exec === 'function') return ctx.exec(code);
+      throw new Error('Mock webContents requires isolated world process or onExec handler');
     },
   };
   return wc;
@@ -704,7 +763,7 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
     fs.writeFileSync(configPath, JSON.stringify({ plugins: {} }), 'utf8');
 
     const deps = createFakeElectronDeps();
-    const env = createFakeDomEnv({
+    const wProc = createIsolatedWorldProcess({
       anchors: { '[data-testid="status-bar"]': 'div' },
     });
     const controller = createHostRuntimeController(
@@ -722,70 +781,83 @@ test('TC-008 (v2 Runtime): blocks traversal pluginId, isolates crashing peer wit
     controller.start();
     await controller.reconcileMainHooks();
 
-    const wc = createMockWebContents({ id: 1, session: deps.defaultSession, ctx: env.ctx });
-    controller.attachWebContents(wc);
+    try {
+      const wc = createMockWebContents({ id: 1, session: deps.defaultSession, ctx: wProc });
+      controller.attachWebContents(wc);
 
-    // Concurrent dom-ready + did-finish-load serialize cleanly and inject once in loadOrder
-    wc.emit('dom-ready');
-    wc.emit('did-finish-load');
-    await waitUntil(() => Array.isArray(env.win.__ORDER__) && env.win.__ORDER__.length >= 2 && env.win.__BOOM_RUN_COUNT__ === 1);
+      // Concurrent dom-ready + did-finish-load serialize cleanly and inject once in loadOrder
+      wc.emit('dom-ready');
+      wc.emit('did-finish-load');
+      let snap1 = await wProc.snapshot();
+      for (let i = 0; i < 400 && !(Array.isArray(snap1.order) && snap1.order.length >= 2 && snap1.boomRunCount === 1); i += 1) {
+        await new Promise((r) => setTimeout(r, 15));
+        snap1 = await wProc.snapshot();
+      }
 
-    assert.equal(env.win.__EVIL_RAN__, undefined);
-    assert.deepEqual(Array.from(env.win.__ORDER__), ['first', 'second']);
-    assert.equal(env.win.__BOOM_RUN_COUNT__, 1);
-    assert.equal(
-      env.body.children.some((c) => c.getAttribute('data-addon-host-owner') === 'plugin-boom'),
-      false,
-      'Crashing plugin partial DOM must be cleaned up immediately'
-    );
-    assert.equal(env.win.__STYLE_REMOVED__, true);
-    assert.equal(env.win.__SLOT_UNMOUNTED__, true);
-    assert.equal(env.win.__UNDECLARED_ALLOWED__, undefined);
-    assert.match(String(env.win.__UNDECLARED_ERR__), /ERR_UNDECLARED_SLOT/);
-    assert.equal(env.win.__CROSS_UNMOUNT_ALLOWED__, undefined);
-    assert.match(String(env.win.__CROSS_UNMOUNT_ERR__), /ERR_FORBIDDEN_CROSS_PLUGIN_UNMOUNT/);
+      assert.equal(snap1.evilRan, undefined);
+      assert.deepEqual(snap1.order, ['first', 'second']);
+      assert.equal(snap1.boomRunCount, 1);
+      assert.equal(
+        snap1.bodyOwners.includes('plugin-boom'),
+        false,
+        'Crashing plugin partial DOM must be cleaned up immediately'
+      );
+      assert.equal(snap1.styleRemoved, true);
+      assert.equal(snap1.slotUnmounted, true);
+      assert.equal(snap1.undeclaredAllowed, undefined);
+      assert.match(String(snap1.undeclaredErr), /ERR_UNDECLARED_SLOT/);
+      assert.equal(snap1.crossUnmountAllowed, undefined);
+      assert.match(String(snap1.crossUnmountErr), /ERR_FORBIDDEN_CROSS_PLUGIN_UNMOUNT/);
 
-    // SPA in-page navigation does NOT re-inject
-    wc.setURL('http://127.0.0.1:4173/settings');
-    wc.emit('did-navigate-in-page');
-    await new Promise((r) => setTimeout(r, 40));
-    assert.deepEqual(Array.from(env.win.__ORDER__), ['first', 'second']);
+      // SPA in-page navigation does NOT re-inject
+      wc.setURL('http://127.0.0.1:4173/settings');
+      wc.emit('did-navigate-in-page');
+      await new Promise((r) => setTimeout(r, 40));
+      snap1 = await wProc.snapshot();
+      assert.deepEqual(snap1.order, ['first', 'second']);
 
-    // Disable plugin-second -> disposes BOTH mainHook and renderer handle cleanly
-    assert.equal(globalThis.__TC008_HOOK_STATE__.brokerFrozen, true);
-    assert.equal(globalThis.__TC008_HOOK_STATE__.hasQuit, false);
-    assert.equal(globalThis.__TC008_HOOK_STATE__.disposed, 0);
+      // Disable plugin-second -> disposes BOTH mainHook and renderer handle cleanly
+      assert.equal(globalThis.__TC008_HOOK_STATE__.brokerFrozen, true);
+      assert.equal(globalThis.__TC008_HOOK_STATE__.hasQuit, false);
+      assert.equal(globalThis.__TC008_HOOK_STATE__.disposed, 0);
 
-    fs.writeFileSync(configPath, JSON.stringify({ plugins: { 'plugin-second': { enabled: false } } }), 'utf8');
-    await controller.reconcileMainHooks();
-    wc.emit('did-finish-load');
-    await waitUntil(() => env.win.__SECOND_DISPOSED__ === true);
+      fs.writeFileSync(configPath, JSON.stringify({ plugins: { 'plugin-second': { enabled: false } } }), 'utf8');
+      await controller.reconcileMainHooks();
+      wc.emit('did-finish-load');
+      snap1 = await wProc.snapshot();
+      for (let i = 0; i < 400 && snap1.secondDisposed !== true; i += 1) {
+        await new Promise((r) => setTimeout(r, 15));
+        snap1 = await wProc.snapshot();
+      }
 
-    assert.equal(env.win.__BOOM_RUN_COUNT__, 1);
-    assert.equal(globalThis.__TC008_HOOK_STATE__.disposed, 1);
-    assert.equal(env.win.__SECOND_DISPOSED__, true);
-    assert.equal(
-      env.body.children.some((c) => c.getAttribute('data-addon-host-owner') === 'plugin-second'),
-      false
-    );
-    assert.ok(controller.collectRendererErrors().some((e) => e.pluginId === 'plugin-boom' && e.detail.includes('BOOM_PEER')));
+      assert.equal(snap1.boomRunCount, 1);
+      assert.equal(globalThis.__TC008_HOOK_STATE__.disposed, 1);
+      assert.equal(snap1.secondDisposed, true);
+      assert.equal(
+        snap1.bodyOwners.includes('plugin-second'),
+        false
+      );
+      assert.ok(controller.collectRendererErrors().some((e) => e.pluginId === 'plugin-boom' && e.detail.includes('BOOM_PEER')));
 
-    // Thin shim smoke check
-    const shimSrc = buildHostLoaderScriptSource(
-      {
-        LOADER_SCRIPT_PATH: path.join(dir, 'addon-host-loader.js'),
-        ADDONS_DIR: addonsDir,
-        PLUGINS_ROOT_DIR: pluginsRoot,
-        CONFIG_JSON_PATH: configPath,
-        TRUST_POLICY_PATH: trustPath,
-      },
-      ANTIGRAVITY_HOST_PROFILE,
-      { runtimeEntryDir: path.join(dir, 'runtime', 'testsha8') }
-    );
-    assert.match(shimSrc, /initMain/);
-    assert.equal(shimSrc.length < 4096, true, 'v2.0.0 loader must be a thin shim, not a 1100-line monolith');
+      // Thin shim smoke check
+      const shimSrc = buildHostLoaderScriptSource(
+        {
+          LOADER_SCRIPT_PATH: path.join(dir, 'addon-host-loader.js'),
+          ADDONS_DIR: addonsDir,
+          PLUGINS_ROOT_DIR: pluginsRoot,
+          CONFIG_JSON_PATH: configPath,
+          TRUST_POLICY_PATH: trustPath,
+        },
+        ANTIGRAVITY_HOST_PROFILE,
+        { runtimeEntryDir: path.join(dir, 'runtime', 'testsha8') }
+      );
+      assert.match(shimSrc, /initMain/);
+      assert.equal(shimSrc.length < 4096, true, 'v2.0.0 loader must be a thin shim, not a 1100-line monolith');
 
-    await controller.dispose();
+      await controller.dispose();
+    } finally {
+      await wProc.terminate();
+    }
   } finally {
     delete globalThis.__TC008_HOOK_STATE__;
     fs.rmSync(dir, { recursive: true, force: true });
@@ -823,42 +895,50 @@ test('TC-015 (TOCTOU Navigation Guard): mid-loop redirect to disallowed origin a
     fs.writeFileSync(configPath, JSON.stringify({ plugins: {} }), 'utf8');
 
     const deps = createFakeElectronDeps();
-    const env = createFakeDomEnv();
-    const controller = createHostRuntimeController(
-      {
-        addonsDir,
-        pluginsRootDir: pluginsRoot,
-        configJsonPath: configPath,
-        profile: ANTIGRAVITY_HOST_PROFILE,
-        preloadBridgePath: PRELOAD_BRIDGE_PATH,
-        kernelBundlePath: KERNEL_BUNDLE_PATH,
-      },
-      deps
-    );
-    controller.start();
+    const wProc = createIsolatedWorldProcess();
+    try {
+      const controller = createHostRuntimeController(
+        {
+          addonsDir,
+          pluginsRootDir: pluginsRoot,
+          configJsonPath: configPath,
+          profile: ANTIGRAVITY_HOST_PROFILE,
+          preloadBridgePath: PRELOAD_BRIDGE_PATH,
+          kernelBundlePath: KERNEL_BUNDLE_PATH,
+        },
+        deps
+      );
+      controller.start();
 
-    let wc = null;
-    wc = createMockWebContents({
-      id: 2,
-      session: deps.defaultSession,
-      ctx: env.ctx,
-      onExec(code, ctx) {
-        const res = runInMockEnv(code, ctx);
-        if (code.includes('window.__P1_RAN__')) {
-          wc.setURL('https://evil.example.com/phish');
-          wc.emit('did-start-navigation', {}, 'https://evil.example.com/phish', false, true);
-        }
-        return res;
-      },
-    });
-    controller.attachWebContents(wc);
-    wc.emit('dom-ready');
-    await waitUntil(() => env.win.__P1_RAN__ === true);
-    await new Promise((r) => setTimeout(r, 40));
+      let wc = null;
+      wc = createMockWebContents({
+        id: 2,
+        session: deps.defaultSession,
+        onExec(code) {
+          const p = wProc.exec(code);
+          if (code.includes('window.__P1_RAN__')) {
+            wc.setURL('https://evil.example.com/phish');
+            wc.emit('did-start-navigation', {}, 'https://evil.example.com/phish', false, true);
+          }
+          return p;
+        },
+      });
+      controller.attachWebContents(wc);
+      wc.emit('dom-ready');
+      let snap = await wProc.snapshot();
+      for (let i = 0; i < 400 && snap.p1Ran !== true; i += 1) {
+        await new Promise((r) => setTimeout(r, 15));
+        snap = await wProc.snapshot();
+      }
+      await new Promise((r) => setTimeout(r, 40));
+      snap = await wProc.snapshot();
 
-    assert.equal(env.win.__P1_RAN__, true);
-    assert.equal(env.win.__P2_RAN__, undefined, 'p-two MUST NOT execute after navigation to disallowed origin');
-    await controller.dispose();
+      assert.equal(snap.p1Ran, true);
+      assert.equal(snap.p2Ran, undefined, 'p-two MUST NOT execute after navigation to disallowed origin');
+      await controller.dispose();
+    } finally {
+      await wProc.terminate();
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -910,32 +990,48 @@ test('TC-017 (Custom Protocol & Document Generation Rotation): custom scheme pas
     controller.start();
 
     // 1) Allowed custom scheme succeeds
-    const envOk = createFakeDomEnv({ url: 'app://internal.local/main' });
-    const wcOk = createMockWebContents({ id: 10, url: 'app://internal.local/main', session: deps.defaultSession, ctx: envOk.ctx });
-    controller.attachWebContents(wcOk);
-    wcOk.emit('dom-ready');
-    await waitUntil(() => envOk.win.__CUSTOM_RUNS__ === 1);
-    assert.equal(envOk.win.__CUSTOM_RUNS__, 1);
+    const wOk = createIsolatedWorldProcess({ url: 'app://internal.local/main' });
+    const wNext = createIsolatedWorldProcess({ url: 'app://internal.local/next' });
+    const badProcs = [];
+    try {
+      const wcOk = createMockWebContents({ id: 10, url: 'app://internal.local/main', session: deps.defaultSession, ctx: wOk });
+      controller.attachWebContents(wcOk);
+      wcOk.emit('dom-ready');
+      let okSnap = await wOk.snapshot();
+      for (let i = 0; i < 400 && okSnap.customRuns !== 1; i += 1) {
+        await new Promise((r) => setTimeout(r, 15));
+        okSnap = await wOk.snapshot();
+      }
+      assert.equal(okSnap.customRuns, 1);
 
-    // 2) Disallowed custom host & about:blank fail closed
-    for (const badUrl of ['about:blank', 'app://evil.local/main']) {
-      const envBad = createFakeDomEnv({ url: 'http://127.0.0.1:4173/' });
-      const wcBad = createMockWebContents({ id: 11, url: badUrl, session: deps.defaultSession, ctx: envBad.ctx });
-      controller.attachWebContents(wcBad);
-      wcBad.emit('dom-ready');
-      await new Promise((r) => setTimeout(r, 30));
-      assert.equal(envBad.win.__CUSTOM_RUNS__, undefined);
+      // 2) Disallowed custom host & about:blank fail closed
+      for (const badUrl of ['about:blank', 'app://evil.local/main']) {
+        const wBad = createIsolatedWorldProcess({ url: 'http://127.0.0.1:4173/' });
+        badProcs.push(wBad);
+        const wcBad = createMockWebContents({ id: 11, url: badUrl, session: deps.defaultSession, ctx: wBad });
+        controller.attachWebContents(wcBad);
+        wcBad.emit('dom-ready');
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal((await wBad.snapshot()).customRuns, undefined);
+      }
+
+      // 3) Committed navigation (`did-navigate`) rotates docGenId and injects cleanly on fresh document
+      const wcNext = createMockWebContents({ id: 12, url: 'app://internal.local/main', session: deps.defaultSession, ctx: wNext });
+      controller.attachWebContents(wcNext);
+      wcNext.setURL('app://internal.local/next');
+      wcNext.emit('did-navigate', {}, 'app://internal.local/next');
+      wcNext.emit('dom-ready');
+      let nextSnap = await wNext.snapshot();
+      for (let i = 0; i < 400 && nextSnap.customRuns !== 1; i += 1) {
+        await new Promise((r) => setTimeout(r, 15));
+        nextSnap = await wNext.snapshot();
+      }
+      assert.equal(nextSnap.customRuns, 1);
+    } finally {
+      await wOk.terminate();
+      await wNext.terminate();
+      for (const bp of badProcs) await bp.terminate();
     }
-
-    // 3) Committed navigation (`did-navigate`) rotates docGenId and injects cleanly on fresh document
-    const envNext = createFakeDomEnv({ url: 'app://internal.local/next' });
-    const wcNext = createMockWebContents({ id: 12, url: 'app://internal.local/main', session: deps.defaultSession, ctx: envNext.ctx });
-    controller.attachWebContents(wcNext);
-    wcNext.setURL('app://internal.local/next');
-    wcNext.emit('did-navigate', {}, 'app://internal.local/next');
-    wcNext.emit('dom-ready');
-    await waitUntil(() => envNext.win.__CUSTOM_RUNS__ === 1);
-    assert.equal(envNext.win.__CUSTOM_RUNS__, 1);
 
     await controller.dispose();
   } finally {
@@ -1125,41 +1221,49 @@ test('TC-021 (Option B2 Shadow DOM & CSS Isolation + Trust Policy): v2 mountSlot
     fs.writeFileSync(configPath, JSON.stringify({ plugins: {} }), 'utf8');
 
     const deps = createFakeElectronDeps();
-    const env = createFakeDomEnv();
-    const controller = createHostRuntimeController(
-      {
-        addonsDir,
-        pluginsRootDir: pluginsRoot,
-        configJsonPath: configPath,
-        trustPolicyPath: trustPath,
-        profile: ANTIGRAVITY_HOST_PROFILE,
-        preloadBridgePath: PRELOAD_BRIDGE_PATH,
-        kernelBundlePath: KERNEL_BUNDLE_PATH,
-      },
-      deps
-    );
-    controller.start();
+    const wProc = createIsolatedWorldProcess();
+    try {
+      const controller = createHostRuntimeController(
+        {
+          addonsDir,
+          pluginsRootDir: pluginsRoot,
+          configJsonPath: configPath,
+          trustPolicyPath: trustPath,
+          profile: ANTIGRAVITY_HOST_PROFILE,
+          preloadBridgePath: PRELOAD_BRIDGE_PATH,
+          kernelBundlePath: KERNEL_BUNDLE_PATH,
+        },
+        deps
+      );
+      controller.start();
 
-    const wc = createMockWebContents({ id: 21, session: deps.defaultSession, ctx: env.ctx });
-    controller.attachWebContents(wc);
-    wc.emit('dom-ready');
-    await waitUntil(() => env.win.__ROOT_IS_SHADOW_CHILD__ === true && env.win.__GLOBAL_SCOPE__ === 'global');
+      const wc = createMockWebContents({ id: 21, session: deps.defaultSession, ctx: wProc });
+      controller.attachWebContents(wc);
+      wc.emit('dom-ready');
+      let snap = await wProc.snapshot();
+      for (let i = 0; i < 400 && !(snap.rootIsShadowChild === true && snap.globalScope === 'global'); i += 1) {
+        await new Promise((r) => setTimeout(r, 15));
+        snap = await wProc.snapshot();
+      }
 
-    assert.equal(env.win.__ROOT_IS_SHADOW_CHILD__, true, 'Option B2: rootEl.getRootNode() must be ShadowRoot');
-    assert.equal(env.win.__ROOT_TAG__, 'DIV', 'Option B2: returned mountSlot value is inner HTMLElement');
-    assert.equal(env.win.__STYLE_IN_SHADOW__, true, 'Targeted slotId style routes directly into ShadowRoot');
-    assert.equal(env.win.__SCOPED_ATTR__, 'owner');
-    assert.match(env.win.__SCOPED_CSS__, /\[data-addon-host-owner="restricted-ui"\]\s*\{\s*margin: 0\s*\}/);
-    assert.equal(env.win.__CSS_ERRORS__.import, 'ERR_UNSAFE_CSS_CONSTRUCT');
-    assert.equal(env.win.__CSS_ERRORS__.jsUrl, 'ERR_UNSAFE_CSS_CONSTRUCT');
-    assert.equal(env.win.__CSS_ERRORS__.expr, 'ERR_UNSAFE_CSS_CONSTRUCT');
-    assert.equal(env.win.__CSS_ERRORS__.globalDenied, 'ERR_RESTRICTED_GLOBAL_CSS_FORBIDDEN');
+      assert.equal(snap.rootIsShadowChild, true, 'Option B2: rootEl.getRootNode() must be ShadowRoot');
+      assert.equal(snap.rootTag, 'DIV', 'Option B2: returned mountSlot value is inner HTMLElement');
+      assert.equal(snap.styleInShadow, true, 'Targeted slotId style routes directly into ShadowRoot');
+      assert.equal(snap.scopedAttr, 'owner');
+      assert.match(snap.scopedCss, /\[data-addon-host-owner="restricted-ui"\]\s*\{\s*margin: 0\s*\}/);
+      assert.equal(snap.cssErrors.import, 'ERR_UNSAFE_CSS_CONSTRUCT');
+      assert.equal(snap.cssErrors.jsUrl, 'ERR_UNSAFE_CSS_CONSTRUCT');
+      assert.equal(snap.cssErrors.expr, 'ERR_UNSAFE_CSS_CONSTRUCT');
+      assert.equal(snap.cssErrors.globalDenied, 'ERR_RESTRICTED_GLOBAL_CSS_FORBIDDEN');
 
-    assert.equal(env.win.__GLOBAL_SCOPE__, 'global');
-    assert.match(env.win.__GLOBAL_CSS__, /\.cursor-edit/);
-    assert.equal(env.win.__GLOBAL_IMPORT_ERR__, 'ERR_UNSAFE_CSS_CONSTRUCT');
+      assert.equal(snap.globalScope, 'global');
+      assert.match(snap.globalCss, /\.cursor-edit/);
+      assert.equal(snap.globalImportErr, 'ERR_UNSAFE_CSS_CONSTRUCT');
 
-    await controller.dispose();
+      await controller.dispose();
+    } finally {
+      await wProc.terminate();
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1298,68 +1402,67 @@ test('TC-022 (Async Fault Isolation): async rejecting/hanging mainHooks, async f
     fs.writeFileSync(configPath, JSON.stringify({ plugins: {} }), 'utf8');
 
     const deps = createFakeElectronDeps();
-    const env = createFakeDomEnv({
+    const wProc = createIsolatedWorldProcess({
       anchors: { '[data-testid="status-bar"]': 'div' },
     });
-    const targetListeners = new Set();
-    env.win.__FAKE_TARGET__ = {
-      addEventListener(_ev, fn) { targetListeners.add(fn); },
-      removeEventListener(_ev, fn) { targetListeners.delete(fn); },
-      emit() { for (const fn of Array.from(targetListeners)) fn(); },
-    };
+    try {
+      const controller = createHostRuntimeController(
+        {
+          addonsDir,
+          pluginsRootDir: pluginsRoot,
+          configJsonPath: configPath,
+          trustPolicyPath: trustPath,
+          profile: ANTIGRAVITY_HOST_PROFILE,
+          preloadBridgePath: PRELOAD_BRIDGE_PATH,
+          kernelBundlePath: KERNEL_BUNDLE_PATH,
+          mainHookTimeoutMs: 120,
+        },
+        deps
+      );
+      controller.start();
+      await controller.reconcileMainHooks();
 
-    const controller = createHostRuntimeController(
-      {
-        addonsDir,
-        pluginsRootDir: pluginsRoot,
-        configJsonPath: configPath,
-        trustPolicyPath: trustPath,
-        profile: ANTIGRAVITY_HOST_PROFILE,
-        preloadBridgePath: PRELOAD_BRIDGE_PATH,
-        kernelBundlePath: KERNEL_BUNDLE_PATH,
-        mainHookTimeoutMs: 120,
-      },
-      deps
-    );
-    controller.start();
-    await controller.reconcileMainHooks();
+      const wc = createMockWebContents({ id: 22, session: deps.defaultSession, ctx: wProc });
+      controller.attachWebContents(wc);
+      wc.emit('dom-ready');
+      await waitUntil(() => {
+        const st = controller.getAddonLifecycleStates();
+        return st['healthy-peer'] === 'ACTIVE' && st['async-fail-renderer'] === 'FAILED';
+      });
 
-    const wc = createMockWebContents({ id: 22, session: deps.defaultSession, ctx: env.ctx });
-    controller.attachWebContents(wc);
-    wc.emit('dom-ready');
-    await waitUntil(() => {
-      const st = controller.getAddonLifecycleStates();
-      return st['healthy-peer'] === 'ACTIVE' && st['async-fail-renderer'] === 'FAILED';
-    });
+      const states = controller.getAddonLifecycleStates();
+      assert.equal(globalThis.__TC022_HOOK_RUNS__, 1, 'startup whenReady must not double-reconcile after explicit reconcileMainHooks');
+      assert.equal(states['async-reject-hook'], 'FAILED');
+      assert.equal(states['async-timeout-hook'], 'FAILED');
+      assert.equal(globalThis.__TC022_REJECT_CLEANED__, 1);
+      assert.equal(globalThis.__TC022_TIMEOUT_CLEANED__, true);
 
-    const states = controller.getAddonLifecycleStates();
-    assert.equal(globalThis.__TC022_HOOK_RUNS__, 1, 'startup whenReady must not double-reconcile after explicit reconcileMainHooks');
-    assert.equal(states['async-reject-hook'], 'FAILED');
-    assert.equal(states['async-timeout-hook'], 'FAILED');
-    assert.equal(globalThis.__TC022_REJECT_CLEANED__, 1);
-    assert.equal(globalThis.__TC022_TIMEOUT_CLEANED__, true);
+      let snap = await wProc.snapshot();
+      assert.equal(states['async-fail-renderer'], 'FAILED');
+      assert.equal(
+        snap.bodyOwners.includes('async-fail-renderer'),
+        false,
+        'Async-failing renderer partial DOM must be cleaned up'
+      );
 
-    assert.equal(states['async-fail-renderer'], 'FAILED');
-    assert.equal(
-      env.body.children.some((c) => c.getAttribute('data-addon-host-owner') === 'async-fail-renderer'),
-      false,
-      'Async-failing renderer partial DOM must be cleaned up'
-    );
+      assert.equal(states['healthy-peer'], 'ACTIVE');
+      assert.equal(snap.fakeTargetSize, 1);
+      await wProc.emitFakeTarget();
+      await new Promise((r) => setTimeout(r, 20));
+      snap = await wProc.snapshot();
+      assert.equal(snap.pingCount, 1);
 
-    assert.equal(states['healthy-peer'], 'ACTIVE');
-    assert.equal(targetListeners.size, 1);
-    env.win.__FAKE_TARGET__.emit();
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(env.win.__PING_COUNT__, 1);
-
-    // Disable healthy-peer -> managed listener auto-detached & state DISPOSED
-    fs.writeFileSync(configPath, JSON.stringify({ plugins: { 'healthy-peer': { enabled: false } } }), 'utf8');
-    wc.emit('did-finish-load');
-    await waitUntil(() => controller.getAddonLifecycleStates()['healthy-peer'] === 'DISPOSED');
-    assert.equal(targetListeners.size, 0);
-    assert.equal(controller.getAddonLifecycleStates()['healthy-peer'], 'DISPOSED');
-
-    await controller.dispose();
+      // Disable healthy-peer -> managed listener auto-detached & state DISPOSED
+      fs.writeFileSync(configPath, JSON.stringify({ plugins: { 'healthy-peer': { enabled: false } } }), 'utf8');
+      wc.emit('did-finish-load');
+      await waitUntil(() => controller.getAddonLifecycleStates()['healthy-peer'] === 'DISPOSED');
+      snap = await wProc.snapshot();
+      assert.equal(snap.fakeTargetSize, 0);
+      assert.equal(controller.getAddonLifecycleStates()['healthy-peer'], 'DISPOSED');
+      await controller.dispose();
+    } finally {
+      await wProc.terminate();
+    }
   } finally {
     delete globalThis.__TC022_HOOK_RUNS__;
     delete globalThis.__TC022_REJECT_CLEANED__;
@@ -1721,70 +1824,52 @@ test('TC-025 (Framework UI Standard v2): anchor miss returns null (never auto-op
     fs.writeFileSync(configPath, JSON.stringify({ plugins: {} }), 'utf8');
 
     const deps = createFakeElectronDeps();
-    const env = createFakeDomEnv({
+    const wProc = createIsolatedWorldProcess({
       anchors: { '[data-testid="automation-view"]': 'div' },
+      initTc025: true,
     });
-    const triggerBtn = env.makeNode('button');
-    env.body.appendChild(triggerBtn);
-    env.doc.activeElement = triggerBtn;
+    try {
+      const controller = createHostRuntimeController(
+        {
+          addonsDir,
+          pluginsRootDir: pluginsRoot,
+          configJsonPath: configPath,
+          profile: ANTIGRAVITY_HOST_PROFILE,
+          preloadBridgePath: PRELOAD_BRIDGE_PATH,
+          kernelBundlePath: KERNEL_BUNDLE_PATH,
+        },
+        deps
+      );
+      controller.start();
 
-    const controller = createHostRuntimeController(
-      {
-        addonsDir,
-        pluginsRootDir: pluginsRoot,
-        configJsonPath: configPath,
-        profile: ANTIGRAVITY_HOST_PROFILE,
-        preloadBridgePath: PRELOAD_BRIDGE_PATH,
-        kernelBundlePath: KERNEL_BUNDLE_PATH,
-      },
-      deps
-    );
-    controller.start();
+      const wc = createMockWebContents({ id: 25, session: deps.defaultSession, ctx: wProc });
+      controller.attachWebContents(wc);
+      wc.emit('dom-ready');
+      let snap = await wProc.snapshot();
+      for (let i = 0; i < 400 && !(snap.actionResult === 'RAN_OK' && snap.hasKoHandle); i += 1) {
+        await new Promise((r) => setTimeout(r, 15));
+        snap = await wProc.snapshot();
+      }
 
-    const wc = createMockWebContents({ id: 25, session: deps.defaultSession, ctx: env.ctx });
-    controller.attachWebContents(wc);
-    wc.emit('dom-ready');
-    await waitUntil(() => env.win.__ACTION_RESULT__ === 'RAN_OK' && env.win.__KO_HANDLE__);
+      // Anchor miss returns null cleanly (never falls back to modal)
+      assert.equal(snap.missingAnchor, null);
+      assert.equal(snap.actionResult, 'RAN_OK');
+      assert.equal(snap.actionArg, 'hello');
 
-    // Anchor miss returns null cleanly (never falls back to modal)
-    assert.equal(env.win.__MISSING_ANCHOR__, null);
-    assert.equal(env.anchorNodes['[data-testid="automation-view"]'].children.length, 2);
-    assert.equal(env.win.__ACTION_RESULT__, 'RAN_OK');
-    assert.equal(env.win.__ACTION_ARG__, 'hello');
+      const ov = await wProc.tc025OverlayCheck();
+      assert.equal(ov.anchorChildrenLen, 2);
+      assert.equal(ov.hasModalClose, true);
+      assert.equal(ov.hasPopClose, true);
+      assert.equal(ov.popAfterInsideClick, 0);
+      assert.equal(ov.popAfterFirstEsc, 1);
+      assert.equal(ov.modalAfterFirstEsc, 0);
+      assert.equal(ov.modalAfterSecondEsc, 1);
+      assert.equal(ov.triggerFocused, true);
 
-    // v3 overlay modal + popover LIFO Escape stack & composedPath outside-click guard
-    let modalClosed = 0;
-    let popClosed = 0;
-    const modal = env.win.__KO_HANDLE__.ui.openModal({
-      title: 'Test Modal',
-      tree: { type: 'text', text: 'Modal Body' },
-      onClose: () => { modalClosed++; },
-    });
-    const pop = env.win.__KO_HANDLE__.ui.openPopup({
-      title: 'Test Popup',
-      placement: { anchorEl: triggerBtn },
-      tree: { type: 'text', text: 'Popup Body' },
-      onClose: () => { popClosed++; },
-    });
-    assert.ok(modal && typeof modal.close === 'function');
-    assert.ok(pop && typeof pop.close === 'function');
-
-    // Pointerdown inside anchor triggerBtn via composedPath does NOT dismiss popover
-    env.doc.dispatch('pointerdown', { target: triggerBtn, composedPath: () => [triggerBtn, env.body] });
-    assert.equal(popClosed, 0);
-
-    // First Escape closes popover only; modal stays open
-    env.win.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
-    assert.equal(popClosed, 1);
-    assert.equal(modalClosed, 0);
-
-    // Second Escape closes modal and restores focus to triggerBtn
-    triggerBtn.focused = false;
-    env.win.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
-    assert.equal(modalClosed, 1);
-    assert.equal(triggerBtn.focused, true);
-
-    await controller.dispose();
+      await controller.dispose();
+    } finally {
+      await wProc.terminate();
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

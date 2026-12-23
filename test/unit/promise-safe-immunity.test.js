@@ -434,7 +434,7 @@ origThenCall(
                   return ebErrors.some((e) => e.pid === 'p-evt' && e.detail.includes('EVT_POISON_BOOM')) &&
                     errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('SETTINGS_CB_POISON')) &&
                     errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('ACTION_POISON')) &&
-                    errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('TAB_POISON'));
+                    errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('ERR_SETTINGS_TAB_SELECT_FAILED'));
                 }, 500),
                 res,
                 rej
@@ -487,7 +487,7 @@ origThenCall(
   assert.match(res.badRunError, /ERR_PLUGIN_RUNNER_REQUIRED/);
   assert.ok(res.errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('SETTINGS_CB_POISON')));
   assert.ok(res.errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('ACTION_POISON')));
-  assert.ok(res.errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('TAB_POISON')));
+  assert.ok(res.errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('ERR_SETTINGS_TAB_SELECT_FAILED')));
   assert.equal(res.unhandledCount, 0);
 });
 
@@ -1271,6 +1271,6 @@ test('TC-PROMISE-SAFE-COV: promise-safe edge paths (recursion depth cap, frozen 
   });
   const refreshRes = await ui.refresh();
   assert.equal(refreshRes.ok, false);
-  assert.match(refreshRes.reason, /SYNC_ADMIN_THROW/);
+  assert.equal(refreshRes.reason, 'ERR_HOST_ADMIN_REFRESH_FAILED');
   ui.dispose();
 });

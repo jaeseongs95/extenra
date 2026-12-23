@@ -8,22 +8,80 @@ const path = require('node:path');
 const http = require('node:http');
 const { EventEmitter } = require('node:events');
 
-function loadShimInTempModule(shimSrc, bindings) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
-  const file = path.join(dir, 'shim.cjs');
-  const source =
-    "'use strict';\n" +
-    'module.exports = function __loadShim(require, module, exports, __dirname) {\n' +
-    shimSrc +
-    '\n};\n';
-  try {
-    fs.writeFileSync(file, source, 'utf8');
-    const fn = require(file);
-    fn(bindings.require, bindings.module, bindings.exports, bindings.__dirname);
-  } finally {
-    delete require.cache[file];
-    fs.rmSync(dir, { recursive: true, force: true });
+function extractHostCfgFromShimAst(shimSrc, shimDir = '') {
+  const ast = acorn.parse(shimSrc, { ecmaVersion: 'latest', sourceType: 'script' });
+  const env = new Map();
+  const evalNode = (node) => {
+    if (!node) return undefined;
+    switch (node.type) {
+      case 'Literal':
+        return node.value;
+      case 'Identifier':
+        if (node.name === 'undefined') return undefined;
+        if (node.name === '__dirname') return shimDir;
+        if (env.has(node.name)) return env.get(node.name);
+        throw new Error(`Unexpected identifier in shim AST: ${node.name}`);
+      case 'CallExpression':
+        if (
+          node.callee &&
+          node.callee.type === 'MemberExpression' &&
+          node.callee.property &&
+          (node.callee.property.name === 'join' || node.callee.property.name === 'resolve')
+        ) {
+          const fn = node.callee.property.name === 'resolve' ? path.resolve : path.join;
+          return fn(...node.arguments.map((a) => String(evalNode(a))));
+        }
+        if (node.callee && node.callee.type === 'Identifier' && node.callee.name === 'require') {
+          return null;
+        }
+        throw new Error(`Unexpected call expression in shim AST`);
+      case 'UnaryExpression':
+        if (node.operator === '!') return !evalNode(node.argument);
+        if (node.operator === '-') return -evalNode(node.argument);
+        if (node.operator === '+') return +evalNode(node.argument);
+        if (node.operator === 'void') {
+          evalNode(node.argument);
+          return undefined;
+        }
+        throw new Error(`Unexpected unary op in shim AST: ${node.operator}`);
+      case 'BinaryExpression':
+        if (node.operator === '+') return evalNode(node.left) + evalNode(node.right);
+        throw new Error(`Unexpected binary op in shim AST: ${node.operator}`);
+      case 'ArrayExpression':
+        return node.elements.map((el) => (el && el.type === 'SpreadElement' ? evalNode(el.argument) : evalNode(el))).flat();
+      case 'ObjectExpression': {
+        const obj = {};
+        for (const prop of node.properties) {
+          if (prop.type === 'SpreadElement') {
+            Object.assign(obj, evalNode(prop.argument));
+          } else {
+            const key = prop.computed
+              ? String(evalNode(prop.key))
+              : prop.key.type === 'Identifier'
+                ? prop.key.name
+                : String(prop.key.value);
+            obj[key] = evalNode(prop.value);
+          }
+        }
+        return obj;
+      }
+      default:
+        throw new Error(`Unexpected node type in shim AST: ${node.type}`);
+    }
+  };
+  for (const stmt of ast.body) {
+    if (stmt.type === 'VariableDeclaration') {
+      for (const decl of stmt.declarations) {
+        if (decl.id && decl.id.type === 'Identifier') {
+          if (decl.id.name === 'R') continue;
+          const val = evalNode(decl.init);
+          env.set(decl.id.name, val);
+          if (decl.id.name === 'H') return val;
+        }
+      }
+    }
   }
+  return env.get('H');
 }
 
 const {
@@ -359,17 +417,11 @@ test('TC-V602-03: ANTIGRAVITY_HOST_PROFILE aligns WINDOW_ORIGIN to http://127.0.
       buildSha8: '01234567',
       runtimeEntryDir: path.join(paths.RUNTIME_DIR, '01234567'),
     });
-    const fakeMod = { exports: {} };
-    loadShimInTempModule(shimSrc, {
-      require: (id) => (id === 'node:path' ? path : { initMain: () => {}, createHostRuntimeController: () => ({}) }),
-      module: fakeMod,
-      exports: fakeMod.exports,
-      __dirname: path.dirname(paths.LOADER_SCRIPT_PATH),
-    });
-    const shimRpc = fakeMod.exports.HOST_CFG.configScopes['antigravity:mcp-config'].postWriteRpc;
+    const hostCfg = extractHostCfgFromShimAst(shimSrc, path.dirname(paths.LOADER_SCRIPT_PATH));
+    const shimRpc = hostCfg.configScopes['antigravity:mcp-config'].postWriteRpc;
     assert.deepEqual(Array.from(shimRpc.baseUrlFns), ['getLsBaseUrl', 'getActiveLsBaseUrl']);
     assert.deepEqual(Array.from(shimRpc.portFns), ['getLsPort', 'getActiveLsPort']);
-    assert.equal(fakeMod.exports.HOST_CFG.profile.windowOrigin, 'http://127.0.0.1');
+    assert.equal(hostCfg.profile.windowOrigin, 'http://127.0.0.1');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

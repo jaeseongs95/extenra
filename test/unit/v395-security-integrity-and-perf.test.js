@@ -229,7 +229,7 @@ test('TC-V395-01: storage-v3.js resists Object.prototype setter traps and Object
 
   // Numeric indices 0/1 & Object.prototype.then checks in clean subprocess (avoids node:test runner async_hooks triggering '0')
   const probeScript = [
-    "const { createStorageV3 } = require('./src/runtime/renderer/storage-v3');",
+    `const { createStorageV3 } = require(${JSON.stringify(path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'storage-v3'))});`,
     'const api = createStorageV3(null, { getHostBridge: () => ({ writePluginStorage: () => ({ ok: true }) }) });',
     "const store = api.createPluginStorage('sec-plug', { maxBytes: 4096 });",
     'let hits = 0; let thenGets = 0;',
@@ -242,11 +242,21 @@ test('TC-V395-01: storage-v3.js resists Object.prototype setter traps and Object
     "  console.log('OK:0');",
     '});',
   ].join('\n');
-  const subOut = require('node:child_process').execFileSync(process.execPath, ['-e', probeScript], {
-    cwd: path.join(__dirname, '..', '..'),
-    encoding: 'utf8',
-    timeout: 5000,
-  });
+  const runIsolatedProbe = (src, timeout = 5000) => {
+    const pDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-probe-'));
+    const pFile = path.join(pDir, 'probe.cjs');
+    try {
+      fs.writeFileSync(pFile, src, 'utf8');
+      return require('node:child_process').execFileSync(process.execPath, [pFile], {
+        cwd: path.join(__dirname, '..', '..'),
+        encoding: 'utf8',
+        timeout,
+      });
+    } finally {
+      fs.rmSync(pDir, { recursive: true, force: true });
+    }
+  };
+  const subOut = runIsolatedProbe(probeScript, 5000);
   assert.match(subOut, /OK:0/);
 });
 
@@ -324,7 +334,7 @@ test('TC-V395-02: storage-v3.js uses UTF-8 byte quota, rolls back cleanly on wri
 
   // 5. Primordial TextEncoder UTF-8 byte calculation stays immune even if globalThis.TextEncoder is tampered after load
   const primordialEncScript = [
-    "const { createStorageV3 } = require('./src/runtime/renderer/storage-v3');",
+    `const { createStorageV3 } = require(${JSON.stringify(path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'storage-v3'))});`,
     'const origTE = globalThis.TextEncoder; globalThis.TextEncoder = function() { throw new Error("TAMPERED"); };',
     "const api = createStorageV3(null, { getHostBridge: () => ({ writePluginStorage: () => ({ ok: true }) }) });",
     "const s = api.createPluginStorage('fb', { maxBytes: 128 });",
@@ -335,11 +345,19 @@ test('TC-V395-02: storage-v3.js uses UTF-8 byte quota, rolls back cleanly on wri
     '  console.log("OK:TE:" + q.usedBytes);',
     '});',
   ].join('\n');
-  const fbOut = require('node:child_process').execFileSync(process.execPath, ['-e', primordialEncScript], {
-    cwd: path.join(__dirname, '..', '..'),
-    encoding: 'utf8',
-    timeout: 5000,
-  });
+  const fbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-probe-'));
+  const fbFile = path.join(fbDir, 'probe.cjs');
+  let fbOut;
+  try {
+    fs.writeFileSync(fbFile, primordialEncScript, 'utf8');
+    fbOut = require('node:child_process').execFileSync(process.execPath, [fbFile], {
+      cwd: path.join(__dirname, '..', '..'),
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+  } finally {
+    fs.rmSync(fbDir, { recursive: true, force: true });
+  }
   assert.match(fbOut, /OK:TE:\d+/);
 });
 
@@ -434,7 +452,7 @@ test('TC-V395-03: context-v3.js ctx.secrets.* & overlay resist Array.prototype.s
 
   // Isolate Object.prototype.then check in clean subprocess (avoids node:test runner async hooks observing prototype)
   const thenProbeScript = [
-    "const { createRendererKernel } = require('./src/runtime/renderer/kernel');",
+    `const { createRendererKernel } = require(${JSON.stringify(path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'kernel'))});`,
     'const k = createRendererKernel();',
     "k.boot({ docGenId: 1, hostToken: 't', hostVersion: '3.9.5', hostProfileId: 'test', surface: 'desktop', hostBridge: { docGenId: 1, setPortalClaim: () => ({ ok: true }), saveSettings: async () => ({ ok: true }), reportError() {}, ping: async () => ({ ok: true }), secretsSet: (_p, key) => Object.freeze({ ok: true, key }), secretsList: () => ({ ok: true, keys: ['a', 'b'] }), secretsHas: () => ({ ok: true, exists: true }), secretsDelete: () => ({ ok: true, deleted: true }), secretsGet: () => ({ ok: true, exists: true, value: 'v' }) } });",
     "const ctx = k.createPluginHandle({ pluginId: 'p', displayName: 'P', version: '1.0.0', apiVersion: 3, sourceSchemaVersion: 3, trustLevel: 'trusted', permissions: { secrets: { maxKeys: 10, maxBytes: 4096, allowRead: true } } }, 't', null);",
@@ -451,11 +469,19 @@ test('TC-V395-03: context-v3.js ctx.secrets.* & overlay resist Array.prototype.s
     "  console.log('OK:THEN:0');",
     '})();',
   ].join('\n');
-  const thenOut = require('node:child_process').execFileSync(process.execPath, ['-e', thenProbeScript], {
-    cwd: path.join(__dirname, '..', '..'),
-    encoding: 'utf8',
-    timeout: 5000,
-  });
+  const thenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-probe-'));
+  const thenFile = path.join(thenDir, 'probe.cjs');
+  let thenOut;
+  try {
+    fs.writeFileSync(thenFile, thenProbeScript, 'utf8');
+    thenOut = require('node:child_process').execFileSync(process.execPath, [thenFile], {
+      cwd: path.join(__dirname, '..', '..'),
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+  } finally {
+    fs.rmSync(thenDir, { recursive: true, force: true });
+  }
   assert.match(thenOut, /OK:THEN:0/);
 });
 

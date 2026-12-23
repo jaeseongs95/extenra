@@ -88,6 +88,7 @@ function createSimpleDom() {
         sr.mode = mode;
         sr.host = this;
         this.shadowRoot = mode === 'open' ? sr : null;
+        closedShadowRoots.set(this, sr);
         return sr;
       },
       showModal() {
@@ -144,6 +145,7 @@ function createSimpleDom() {
     return node;
   }
 
+  const closedShadowRoots = new WeakMap();
   const body = makeNode('body');
   const head = makeNode('head');
   const docEl = makeNode('html');
@@ -156,6 +158,7 @@ function createSimpleDom() {
     documentElement: docEl,
     activeElement: null,
     createElement: makeNode,
+    _getShadowRoot: (el) => closedShadowRoots.get(el) || null,
     createTextNode: (t) => ({ nodeType: 3, textContent: String(t), parentNode: null }),
     getElementById(id) {
       const find = (n) => {
@@ -604,7 +607,11 @@ test('TC-BR-03: host-settings-ui exercises all action buttons and toast-manager 
       danger: true,
     }
   );
-  const confirmBtns = tDom.doc.querySelectorAll('button');
+  const confirmDlg = tDom.doc.querySelector('dialog');
+  assert.ok(confirmDlg && confirmDlg.firstChild);
+  assert.equal(confirmDlg.firstChild.shadowRoot, null, 'Confirm dialog shadowRoot must be closed');
+  const confirmSr = tDom.doc._getShadowRoot(confirmDlg.firstChild);
+  const confirmBtns = confirmSr.querySelectorAll('button');
   const confirmBtn = confirmBtns.find((b) => b.className && b.className.includes('primary')) || confirmBtns[confirmBtns.length - 1];
   assert.ok(confirmBtn);
   confirmBtn.dispatch('click', { isTrusted: true });
@@ -618,10 +625,14 @@ test('TC-BR-03: host-settings-ui exercises all action buttons and toast-manager 
       placeholder: 'name',
     }
   );
-  const promptInput = tDom.doc.querySelector('input');
+  const promptDlg = tDom.doc.querySelector('dialog');
+  assert.ok(promptDlg && promptDlg.firstChild);
+  assert.equal(promptDlg.firstChild.shadowRoot, null, 'Prompt dialog shadowRoot must be closed');
+  const promptSr = tDom.doc._getShadowRoot(promptDlg.firstChild);
+  const promptInput = promptSr.querySelector('input');
   assert.ok(promptInput);
   promptInput.value = 'world';
-  const promptBtns = tDom.doc.querySelectorAll('button');
+  const promptBtns = promptSr.querySelectorAll('button');
   const promptOkBtn = promptBtns.find((b) => b.className && b.className.includes('primary')) || promptBtns[promptBtns.length - 1];
   promptOkBtn.dispatch('click', { isTrusted: true });
   assert.equal(await promptP, 'world');

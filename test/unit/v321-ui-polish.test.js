@@ -70,17 +70,24 @@ test('TC-V321-03: Tier-1 Toast uses locale-aware default title, compact header c
           if (!this.listeners.has(type)) this.listeners.set(type, []);
           this.listeners.get(type).push(fn);
         },
-        attachShadow() {
-          this.shadowRoot = createEl('#shadow-root');
-          return this.shadowRoot;
+        attachShadow(init) {
+          const mode = init && init.mode === 'closed' ? 'closed' : 'open';
+          const sr = createEl('#shadow-root');
+          sr.mode = mode;
+          sr.host = this;
+          this.shadowRoot = mode === 'open' ? sr : null;
+          shadowRoots.set(this, sr);
+          return sr;
         },
       };
       return node;
     };
+    const shadowRoots = new WeakMap();
     const doc = {
       documentElement: createEl('html'),
       body: createEl('body'),
       createElement: createEl,
+      _getShadowRoot: (el) => shadowRoots.get(el) || null,
     };
     doc.documentElement.lang = lang;
     return doc;
@@ -105,7 +112,8 @@ test('TC-V321-03: Tier-1 Toast uses locale-aware default title, compact header c
     { pluginId: 'statusbar', displayName: 'Antigravity Statusbar' },
     { message: '컴팩션 요청됨', variant: 'success', durationMs: 0 }
   );
-  const toastRoot = koDoc.body.children[0].shadowRoot;
+  assert.equal(koDoc.body.children[0].shadowRoot, null, 'Toast host shadowRoot must be closed');
+  const toastRoot = koDoc._getShadowRoot(koDoc.body.children[0]);
   const titleEl = findByClass(toastRoot, 'ag-toast-title')[0];
   const badgeEl = findByClass(toastRoot, 'ag-toast-badge')[0];
   const closeBtn = findByClass(toastRoot, 'ag-toast-close')[0];
@@ -135,7 +143,8 @@ test('TC-V321-03: Tier-1 Toast uses locale-aware default title, compact header c
       action: { label: 'Undo', onClick: () => { actionClicked += 1; } },
     }
   );
-  const enRoot = enDoc.body.children[0].shadowRoot;
+  assert.equal(enDoc.body.children[0].shadowRoot, null, 'Toast host shadowRoot must be closed');
+  const enRoot = enDoc._getShadowRoot(enDoc.body.children[0]);
   assert.equal(findByClass(enRoot, 'ag-toast-title')[0].textContent, 'Success');
   assert.equal(findByClass(enRoot, 'ag-toast-actions').length, 1);
   findByClass(enRoot, 'ag-toast-btn')[0].listeners.get('click')[0]({ isTrusted: true });

@@ -387,11 +387,11 @@ test('TC-V2-004: AsarPatcher handles V1->V2 idempotent upgrade, BACKUPS_DIR N=3 
     for (let i = 1; i <= 5; i++) {
       const f = path.join(pruneDir, `app.asar.v2.3${i}.0.orig`);
       fs.writeFileSync(f, `v${i}`, 'utf8');
-      fs.writeFileSync(`${f}.json`, JSON.stringify({ appVersion: `2.3${i}.0`, sha256: `sha-${i}` }), 'utf8');
+      fs.writeFileSync(`${f}.json`, JSON.stringify({ appVersion: `2.3${i}.0`, sha256: `${i}`.repeat(64) }), 'utf8');
       const t = new Date(Date.now() - (10 - i) * 10000);
       fs.utimesSync(f, t, t);
     }
-    pruneBackups(pruneDir, { activeOrigSha256: 'sha-1', pinnedShas: [] }, 3);
+    pruneBackups(pruneDir, { activeOrigSha256: '1'.repeat(64), pinnedShas: [] }, 3);
     const remainingOrigs = fs.readdirSync(pruneDir).filter((n) => n.endsWith('.orig')).sort();
     assert.equal(remainingOrigs.length, 3);
     assert.ok(remainingOrigs.includes('app.asar.v2.31.0.orig'), 'Protected activeOrigSha256 must NEVER be pruned');

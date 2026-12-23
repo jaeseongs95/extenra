@@ -1167,9 +1167,9 @@ test('asar-patcher: covers backup index/pruning, exact-size errors, strict orig 
       const f = path.join(pruneDir, `app.asar.v1.0.0.0000000${i}.orig`);
       fs.writeFileSync(f, `data-${i}`, 'utf8');
       if (i === 0) fs.writeFileSync(`${f}.json`, '{corrupt-meta', 'utf8');
-      else fs.writeFileSync(`${f}.json`, JSON.stringify({ sha256: `sha-${i}` }), 'utf8');
+      else fs.writeFileSync(`${f}.json`, JSON.stringify({ sha256: `${i}`.repeat(64) }), 'utf8');
     }
-    asarPatcher.pruneBackups(pruneDir, { activeOrigSha256: 'sha-1' }, 2);
+    asarPatcher.pruneBackups(pruneDir, { activeOrigSha256: '1'.repeat(64) }, 2);
     const remainingOrig = fs.readdirSync(pruneDir).filter((n) => n.endsWith('.orig'));
     assert.equal(remainingOrig.length, 2);
 

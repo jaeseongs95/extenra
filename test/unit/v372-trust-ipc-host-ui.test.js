@@ -1387,7 +1387,8 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
     assert.equal(writeSt.ok, true);
     const readSt = await ipcHandle.get(IPC_CHANNELS.STORAGE_READ)(ev, { docGenId, pluginId: 'active-ui' });
     assert.equal(readSt.ok, true);
-    assert.deepEqual(readSt.data, { counter: { v: 7, exp: null } });
+    assert.equal(Object.getPrototypeOf(readSt.data), null);
+    assert.deepEqual({ ...readSt.data }, { counter: { v: 7, exp: null } });
 
     // 7. CLIPBOARD_WRITE, OPEN_EXTERNAL, NET_FETCH_ABORT, CONFIG_REFRESH/ACTION/LIST_BACKUPS/RESTORE_BACKUP, PING, REPORT_ERROR
     assert.equal((await ipcHandle.get(IPC_CHANNELS.CLIPBOARD_WRITE)(ev, null)).reason, 'ERR_INVALID_PAYLOAD');

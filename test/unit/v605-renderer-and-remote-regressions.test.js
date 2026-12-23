@@ -412,7 +412,9 @@ function runIsolatedNodeCjs(scriptSource, payload = {}) {
       (err, stdout, stderr) => {
         try {
           fs.rmSync(tmpDir, { recursive: true, force: true });
-        } catch (_rmErr) {}
+        } catch (rmErr) {
+          process.stderr.write(`[test-cleanup-warn] ${rmErr && rmErr.message ? rmErr.message : String(rmErr)}\n`);
+        }
         if (err) {
           err.stdout = stdout;
           err.stderr = stderr;

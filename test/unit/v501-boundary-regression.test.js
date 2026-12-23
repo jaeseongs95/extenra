@@ -1157,21 +1157,28 @@ test('config-bridge: exercises postWriteRpcRunner refresh success/failure, unsup
   }
 });
 
-function loadModuleInMockEnv(src, bindings) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
-  const file = path.join(dir, 'mod.cjs');
-  const wrapped =
-    "'use strict';\n" +
-    'module.exports = function __load(module, exports, require, URL, Node) {\n' +
-    src +
-    '\n};\n';
+function loadFreshWithGlobalOverrides(modulePath, overrides) {
+  const resolved = require.resolve(modulePath);
+  const savedDescs = new Map();
+  const prevCached = require.cache[resolved];
+  delete require.cache[resolved];
   try {
-    fs.writeFileSync(file, wrapped, 'utf8');
-    const fn = require(file);
-    fn(bindings.module, bindings.exports, bindings.require, bindings.URL, bindings.Node);
+    for (const [key, val] of Object.entries(overrides)) {
+      savedDescs.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+      if (val === undefined) {
+        Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: undefined });
+      } else {
+        Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: val });
+      }
+    }
+    return require(resolved);
   } finally {
-    delete require.cache[file];
-    fs.rmSync(dir, { recursive: true, force: true });
+    for (const [key, desc] of savedDescs.entries()) {
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else delete globalThis[key];
+    }
+    if (prevCached) require.cache[resolved] = prevCached;
+    else delete require.cache[resolved];
   }
 }
 
@@ -1472,20 +1479,12 @@ test('net-fetch-broker: supports mid-flight abortRequest cancellation and redire
 test('origin-guard & service-bus-policy: pre-Chrome-126 URL fallback and genuine DOM Node.prototype.nodeType getter detection', () => {
   // 1. origin-guard without URL.parse (pre-Chrome-126 / older runtimes)
   const originGuardPath = path.join(REPO_ROOT, 'src', 'adapters', 'remote-web', 'origin-guard.js');
-  const originGuardSrc = fs.readFileSync(originGuardPath, 'utf8');
+  const OrigUrl = URL;
   function LegacyUrl(raw) {
-    return new URL(raw);
+    return new OrigUrl(raw);
   }
-  LegacyUrl.prototype = URL.prototype;
-  const ogSandbox = {
-    module: { exports: {} },
-    exports: {},
-    require: (id) => require(path.resolve(path.dirname(originGuardPath), id)),
-    URL: LegacyUrl,
-  };
-  ogSandbox.exports = ogSandbox.module.exports;
-  loadModuleInMockEnv(originGuardSrc, ogSandbox);
-  const legacyGuard = ogSandbox.module.exports;
+  LegacyUrl.prototype = OrigUrl.prototype;
+  const legacyGuard = loadFreshWithGlobalOverrides(originGuardPath, { URL: LegacyUrl });
   assert.equal(legacyGuard.normalizeOrigin('https://example.com/a'), 'https://example.com');
   assert.equal(legacyGuard.normalizeOrigin(':::not-a-url:::'), null);
   assert.equal(
@@ -1495,7 +1494,6 @@ test('origin-guard & service-bus-policy: pre-Chrome-126 URL fallback and genuine
 
   // 2. service-bus-policy with genuine Node.prototype.nodeType getter
   const sbpPath = path.join(REPO_ROOT, 'src', 'core', 'service-bus-policy.js');
-  const sbpSrc = fs.readFileSync(sbpPath, 'utf8');
   const realNodes = new WeakSet();
   function FakeDomNode() {
     realNodes.add(this);
@@ -1507,14 +1505,7 @@ test('origin-guard & service-bus-policy: pre-Chrome-126 URL fallback and genuine
     },
     configurable: true,
   });
-  const sbpSandbox = {
-    module: { exports: {} },
-    exports: {},
-    Node: FakeDomNode,
-  };
-  sbpSandbox.exports = sbpSandbox.module.exports;
-  loadModuleInMockEnv(sbpSrc, sbpSandbox);
-  const domSbp = sbpSandbox.module.exports;
+  const domSbp = loadFreshWithGlobalOverrides(sbpPath, { Node: FakeDomNode });
   assert.throws(
     () => domSbp.sanitizeBusPayload(new FakeDomNode()),
     /ERR_BUS_PAYLOAD_DOM_NODE_FORBIDDEN/
@@ -2633,20 +2624,12 @@ test('net-policy & net-fetch-broker DNS abort & origin-guard degraded URL & asar
 
   // 3. origin-guard: degraded runtimes where URL is absent or URL.parse throws or URL.prototype lacks accessor getters
   const originGuardPath = path.join(REPO_ROOT, 'src', 'adapters', 'remote-web', 'origin-guard.js');
-  const originGuardSrc = fs.readFileSync(originGuardPath, 'utf8');
+  const noUrlGuard = loadFreshWithGlobalOverrides(originGuardPath, { URL: undefined });
+  assert.equal(noUrlGuard.normalizeOrigin('https://example.com'), null);
 
-  const noUrlSandbox = {
-    module: { exports: {} },
-    exports: {},
-    require: (id) => require(path.resolve(path.dirname(originGuardPath), id)),
-    URL: undefined,
-  };
-  noUrlSandbox.exports = noUrlSandbox.module.exports;
-  loadModuleInMockEnv(originGuardSrc, noUrlSandbox);
-  assert.equal(noUrlSandbox.module.exports.normalizeOrigin('https://example.com'), null);
-
+  const OrigUrlForPlain = URL;
   function PlainUrl(raw) {
-    const u = new URL(raw);
+    const u = new OrigUrlForPlain(raw);
     return {
       protocol: u.protocol,
       hostname: u.hostname,
@@ -2659,16 +2642,9 @@ test('net-policy & net-fetch-broker DNS abort & origin-guard degraded URL & asar
     if (raw.includes('boom')) throw new Error('parse boom');
     return new PlainUrl(raw);
   };
-  const plainUrlSandbox = {
-    module: { exports: {} },
-    exports: {},
-    require: (id) => require(path.resolve(path.dirname(originGuardPath), id)),
-    URL: PlainUrl,
-  };
-  plainUrlSandbox.exports = plainUrlSandbox.module.exports;
-  loadModuleInMockEnv(originGuardSrc, plainUrlSandbox);
-  assert.equal(plainUrlSandbox.module.exports.normalizeOrigin('https://example.com/ok'), 'https://example.com');
-  assert.equal(plainUrlSandbox.module.exports.normalizeOrigin('https://boom.example.com'), null);
+  const plainUrlGuard = loadFreshWithGlobalOverrides(originGuardPath, { URL: PlainUrl });
+  assert.equal(plainUrlGuard.normalizeOrigin('https://example.com/ok'), 'https://example.com');
+  assert.equal(plainUrlGuard.normalizeOrigin('https://boom.example.com'), null);
 
   // 4. asar-patcher: missing ASAR_PATH handled gracefully without throwing
   const missInstall = installAsarAddonHost({}, ANTIGRAVITY_HOST_PROFILE);
@@ -2681,6 +2657,20 @@ test('net-policy & net-fetch-broker DNS abort & origin-guard degraded URL & asar
 
 test('sdk test-host: exercises string-shorthand confirm/prompt dialogs and live theme mode sync', async () => {
   const host = createTestHost({ surface: TEST_HOST_SURFACE.DESKTOP, themeMode: 'dark' });
+  const closedShadowRoots = new WeakMap();
+  const origCreateEl = host.doc.createElement.bind(host.doc);
+  host.doc.createElement = (tag) => {
+    const el = origCreateEl(tag);
+    if (el && typeof el.attachShadow === 'function') {
+      const origAttach = el.attachShadow.bind(el);
+      el.attachShadow = (init) => {
+        const sr = origAttach(init);
+        closedShadowRoots.set(el, sr);
+        return sr;
+      };
+    }
+    return el;
+  };
   let ctxRef = null;
   await host.mountPlugin(
     {
@@ -2706,7 +2696,8 @@ test('sdk test-host: exercises string-shorthand confirm/prompt dialogs and live 
     const walk = (n) => {
       if (!n) return;
       if (n.tagName === 'BUTTON') out.push(n);
-      if (n.shadowRoot) walk(n.shadowRoot);
+      const sr = n.shadowRoot || closedShadowRoots.get(n);
+      if (sr) walk(sr);
       for (const c of n.children || n.childNodes || []) walk(c);
     };
     walk(root);

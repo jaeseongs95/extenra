@@ -30,22 +30,81 @@ function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function loadShimInTempModule(shimSrc, bindings) {
-  const dir = makeTempDir('extenra-t-');
-  const file = path.join(dir, 'shim.cjs');
-  const source =
-    "'use strict';\n" +
-    'module.exports = function __loadShim(require, module, exports, __dirname) {\n' +
-    shimSrc +
-    '\n};\n';
-  try {
-    fs.writeFileSync(file, source, 'utf8');
-    const fn = require(file);
-    fn(bindings.require, bindings.module, bindings.exports, bindings.__dirname);
-  } finally {
-    delete require.cache[file];
-    fs.rmSync(dir, { recursive: true, force: true });
+function extractHostCfgFromShimAst(shimSrc, shimDir = '') {
+  const acorn = require('acorn');
+  const ast = acorn.parse(shimSrc, { ecmaVersion: 'latest', sourceType: 'script' });
+  const env = new Map();
+  const evalNode = (node) => {
+    if (!node) return undefined;
+    switch (node.type) {
+      case 'Literal':
+        return node.value;
+      case 'Identifier':
+        if (node.name === 'undefined') return undefined;
+        if (node.name === '__dirname') return shimDir;
+        if (env.has(node.name)) return env.get(node.name);
+        throw new Error(`Unexpected identifier in shim AST: ${node.name}`);
+      case 'CallExpression':
+        if (
+          node.callee &&
+          node.callee.type === 'MemberExpression' &&
+          node.callee.property &&
+          (node.callee.property.name === 'join' || node.callee.property.name === 'resolve')
+        ) {
+          const fn = node.callee.property.name === 'resolve' ? path.resolve : path.join;
+          return fn(...node.arguments.map((a) => String(evalNode(a))));
+        }
+        if (node.callee && node.callee.type === 'Identifier' && node.callee.name === 'require') {
+          return null;
+        }
+        throw new Error(`Unexpected call expression in shim AST`);
+      case 'UnaryExpression':
+        if (node.operator === '!') return !evalNode(node.argument);
+        if (node.operator === '-') return -evalNode(node.argument);
+        if (node.operator === '+') return +evalNode(node.argument);
+        if (node.operator === 'void') {
+          evalNode(node.argument);
+          return undefined;
+        }
+        throw new Error(`Unexpected unary op in shim AST: ${node.operator}`);
+      case 'BinaryExpression':
+        if (node.operator === '+') return evalNode(node.left) + evalNode(node.right);
+        throw new Error(`Unexpected binary op in shim AST: ${node.operator}`);
+      case 'ArrayExpression':
+        return node.elements.map((el) => (el && el.type === 'SpreadElement' ? evalNode(el.argument) : evalNode(el))).flat();
+      case 'ObjectExpression': {
+        const obj = {};
+        for (const prop of node.properties) {
+          if (prop.type === 'SpreadElement') {
+            Object.assign(obj, evalNode(prop.argument));
+          } else {
+            const key = prop.computed
+              ? String(evalNode(prop.key))
+              : prop.key.type === 'Identifier'
+                ? prop.key.name
+                : String(prop.key.value);
+            obj[key] = evalNode(prop.value);
+          }
+        }
+        return obj;
+      }
+      default:
+        throw new Error(`Unexpected node type in shim AST: ${node.type}`);
+    }
+  };
+  for (const stmt of ast.body) {
+    if (stmt.type === 'VariableDeclaration') {
+      for (const decl of stmt.declarations) {
+        if (decl.id && decl.id.type === 'Identifier') {
+          if (decl.id.name === 'R') continue;
+          const val = evalNode(decl.init);
+          env.set(decl.id.name, val);
+          if (decl.id.name === 'H') return val;
+        }
+      }
+    }
   }
+  return env.get('H');
 }
 
 function startMockLsServer(handler) {
@@ -694,17 +753,8 @@ test('TC-V3312-06: ANTIGRAVITY_HOST_PROFILE scopeActions compact into thin shim 
     });
     assert.ok(Buffer.byteLength(shimSrc, 'utf8') < 4096, `Thin shim must stay <4096B (got ${Buffer.byteLength(shimSrc, 'utf8')})`);
 
-    const sandboxMod = { exports: {} };
-    loadShimInTempModule(shimSrc, {
-      module: sandboxMod,
-      exports: sandboxMod.exports,
-      __dirname: path.dirname(paths.LOADER_SCRIPT_PATH),
-      require: (id) => {
-        if (id === 'node:path') return path;
-        return { initMain: () => {}, createHostRuntimeController: () => {} };
-      },
-    });
-    const actions = sandboxMod.exports.HOST_CFG.configScopes['antigravity:mcp-config'].scopeActions;
+    const hostCfg = extractHostCfgFromShimAst(shimSrc, path.dirname(paths.LOADER_SCRIPT_PATH));
+    const actions = hostCfg.configScopes['antigravity:mcp-config'].scopeActions;
     assert.deepEqual(normalizeScopeActionSpec(actions['get-states']), {
       access: 'ro',
       kind: 'state-map',
@@ -1254,24 +1304,18 @@ test('TC-V3100-02: refresh-server contract boundaries across action normalizatio
     customProfile,
     { hostVersion: '3.10.0', buildSha8: 'b3100000', runtimeEntryDir: `${posixBase}/runtime/b3100000` }
   );
-  const mod = { exports: {} };
-  loadShimInTempModule(shimSrc, {
-    module: mod,
-    exports: mod.exports,
-    __dirname: posixBase,
-    require: (spec) => (spec.includes('init-main') ? { initMain: () => {}, createHostRuntimeController: () => ({}) } : require(spec)),
-  });
+  const hostCfg = extractHostCfgFromShimAst(shimSrc, posixBase);
   assert.deepEqual(
-    JSON.parse(JSON.stringify(mod.exports.HOST_CFG.configScopes['custom:mixed'].scopeActions)),
+    JSON.parse(JSON.stringify(hostCfg.configScopes['custom:mixed'].scopeActions)),
     {
       'pre-compact': 'r',
       'omitted-method': 'r',
       'custom-sibling': 'r:RefreshSingleServer',
     }
   );
-  assert.equal(mod.exports.HOST_CFG.configScopes['custom:all-invalid'].scopeActions, undefined);
-  assert.equal(mod.exports.HOST_CFG.configJsonPath, `${posixBase}/config.json`);
-  assert.equal(mod.exports.HOST_CFG.remoteDistDir, `${posixBase}/remote-dist`);
+  assert.equal(hostCfg.configScopes['custom:all-invalid'].scopeActions, undefined);
+  assert.equal(hostCfg.configJsonPath, `${posixBase}/config.json`);
+  assert.equal(hostCfg.remoteDistDir, `${posixBase}/remote-dist`);
 
   // 3. @extenra/sdk createTestHost validation & default fallback boundaries
   const boundaryHost = createTestHost({

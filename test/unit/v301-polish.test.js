@@ -400,7 +400,9 @@ test('v3.0.1: Desktop HostSettingsUi mounts ui.registerSettingsPage in left side
   assert.equal(ui.getActivePluginPageKey(), 'sample-mcp:mcp-manager');
   assert.equal(nativePanel.style.display, 'none');
   const { pluginShadowRoot } = ui.getElements();
-  assert.ok(pluginShadowRoot && pluginShadowRoot.textContent.includes('MCP Settings Rendered'));
+  assert.ok(pluginShadowRoot);
+  const canvasHost = pluginShadowRoot.querySelector('[data-addon-host-canvas-host="1"]');
+  assert.ok(canvasHost && canvasHost.shadowRoot && canvasHost.shadowRoot.textContent.includes('MCP Settings Rendered'));
 
   // Opening Addon Manager panel also shows a Settings button on the addon card, which switches cleanly to the inline plugin pane
   ui.openPanel();

@@ -418,6 +418,27 @@ test('build-remote fails fast on unknown CLI flags, drops dead helpers, and spli
   // U+2028 / U+2029 rejected in userscript header fields and split in userscriptPrefix check
   assert.throws(() => buildRemote.sanitizeUserscriptHeaderValue('ok\u2028//evil', 'namespace'), /header|control|line/i);
   assert.throws(() => buildRemote.sanitizeUserscriptHeaderValue('ok\u2029//evil', 'namespace'), /header|control|line/i);
+  // Direct buildDistRemote verification: generated userscript header prefix contains zero bare non-comment lines when split on U+2028/U+2029
+  const builtSrc = buildRemote.buildUserscriptSource('/* body */', {
+    version: '1.0.0',
+    profile: { displayName: 'Demo', allowedOrigins: ['https://example.com'] },
+  });
+  const extBody = '/* body */';
+  const bodyIdx = builtSrc.indexOf(extBody);
+  const userscriptPrefix = bodyIdx > 0 ? builtSrc.slice(0, bodyIdx) : null;
+  assert.ok(userscriptPrefix !== null && userscriptPrefix.length > 0, 'Expected non-empty userscriptPrefix');
+  assert.equal(
+    userscriptPrefix.split(/\r\n|\r|\n|\u2028|\u2029/).every((line) => line.trim() === '' || line.trim().startsWith('//')),
+    true
+  );
+  // Direct negative proof that splitting on U+2028/U+2029 catches smuggled code in a synthetic prefix
+  for (const sep of ['\u2028', '\u2029']) {
+    const smuggledPrefix = `// @name Demo${sep}globalThis.evil = 1;\n`;
+    assert.equal(
+      smuggledPrefix.split(/\r\n|\r|\n|\u2028|\u2029/).every((line) => line.trim() === '' || line.trim().startsWith('//')),
+      false
+    );
+  }
   for (const sep of ['\u2028', '\u2029']) {
     assert.throws(
       () => buildRemote.sanitizeUserscriptHeaderValue(`ok${sep}//evil`, 'version'),
@@ -457,25 +478,36 @@ test('build-remote fails fast on unknown CLI flags, drops dead helpers, and spli
 });
 
 test('build-runtime loads bundled acorn.cjs even when bare acorn cannot be resolved', () => {
-  const probeScript = [
-    "const Module = require('node:module');",
-    'const origResolve = Module._resolveFilename;',
-    'Module._resolveFilename = function(request, parent, isMain, options) {',
-    "  if (request === 'acorn') {",
-    "    const err = new Error(\"Cannot find module 'acorn'\");",
-    "    err.code = 'MODULE_NOT_FOUND';",
-    '    throw err;',
-    '  }',
-    '  return origResolve.call(this, request, parent, isMain, options);',
-    '};',
-    `const buildRuntime = require(${JSON.stringify(path.join(REPO_ROOT, 'scripts', 'build-runtime.js'))});`,
-    `const viols = buildRuntime.scanAstZeroDepFile(${JSON.stringify(path.join(REPO_ROOT, 'src', 'runtime', 'shared', 'plugin-module-emitter.js'))}, { rootDir: ${JSON.stringify(REPO_ROOT)} });`,
-    'process.stdout.write(JSON.stringify({ ok: true, viols }));',
-  ].join('\n');
-  const out = execFileSync(process.execPath, ['-e', probeScript], { encoding: 'utf8' });
-  const parsed = JSON.parse(out);
-  assert.equal(parsed.ok, true);
-  assert.deepEqual(parsed.viols, []);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-acorn-probe-'));
+  const probePath = path.join(tmpDir, 'probe.cjs');
+  try {
+    fs.writeFileSync(
+      probePath,
+      [
+        "'use strict';",
+        "const Module = require('node:module');",
+        'const origResolve = Module._resolveFilename;',
+        'Module._resolveFilename = function(request, parent, isMain, options) {',
+        "  if (request === 'acorn') {",
+        '    const err = new Error("Cannot find module \'acorn\'");',
+        "    err.code = 'MODULE_NOT_FOUND';",
+        '    throw err;',
+        '  }',
+        '  return origResolve.call(this, request, parent, isMain, options);',
+        '};',
+        `const buildRuntime = require(${JSON.stringify(path.join(REPO_ROOT, 'scripts', 'build-runtime.js'))});`,
+        `const viols = buildRuntime.scanAstZeroDepFile(${JSON.stringify(path.join(REPO_ROOT, 'src', 'runtime', 'shared', 'plugin-module-emitter.js'))}, { rootDir: ${JSON.stringify(REPO_ROOT)} });`,
+        'process.stdout.write(JSON.stringify({ ok: true, viols }));',
+      ].join('\n'),
+      'utf8'
+    );
+    const out = execFileSync(process.execPath, [probePath], { encoding: 'utf8' });
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.ok, true);
+    assert.deepEqual(parsed.viols, []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('browser.h keeps prototype-pollution key filtering intact', () => {

@@ -1387,7 +1387,7 @@ test('BRIDGE: helpers, utf8ByteLength fallbacks, storage adapters, Map bindings,
   await gmAsyncBridge.hydrateSettings('p-1');
   await gmAsyncBridge.hydrateUserAllowedHttpsHosts();
   gmAsyncBridge.bindSettingsPlugin('p-1', { revision: 2 });
-  assert.equal((await gmAsyncBridge.port.saveSettings('p-1', '{"x":1}')).ok, true); // cache kept coherent
+  assert.equal((await gmAsyncBridge.port.saveSettings('p-1', '{"x":1}')).ok, false); // failClosedWrite: sync throw fails closed
 
   const memBridge = remoteBridgeMod.createRemoteHostBridge({
     win: {

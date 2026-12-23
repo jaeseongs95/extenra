@@ -407,8 +407,11 @@ test('resolveAntigravityPaths uses LOCALAPPDATA capability without process.platf
   const posixPaths = resolveAntigravityPaths({
     HOME: '/home/demo',
   });
-  assert.equal(typeof posixPaths.ASAR_PATH, 'string');
-  assert.ok(posixPaths.ASAR_PATH.length > 0);
-  assert.equal(typeof posixPaths.APP_EXECUTABLE_PATH, 'string');
-  assert.ok(posixPaths.APP_EXECUTABLE_PATH.length > 0);
+  const normAsar = posixPaths.ASAR_PATH.replace(/\\/g, '/');
+  const normExec = posixPaths.APP_EXECUTABLE_PATH.replace(/\\/g, '/');
+  const normData = posixPaths.HOST_DATA_DIR.replace(/\\/g, '/');
+  assert.ok(normAsar.includes('/home/demo/') && normAsar.endsWith('/resources/app.asar'), `Expected POSIX ASAR_PATH under /home/demo, got ${posixPaths.ASAR_PATH}`);
+  assert.ok(!posixPaths.ASAR_PATH.includes('AppData'), `POSIX ASAR_PATH must not contain AppData: ${posixPaths.ASAR_PATH}`);
+  assert.ok(!normExec.includes('.exe') && normExec.includes('antigravity'), `Expected POSIX APP_EXECUTABLE_PATH, got ${posixPaths.APP_EXECUTABLE_PATH}`);
+  assert.ok(normData.includes('/home/demo/'), `Expected HOST_DATA_DIR under /home/demo, got ${posixPaths.HOST_DATA_DIR}`);
 });

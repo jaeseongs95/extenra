@@ -74,6 +74,14 @@ test(
 
           // Boot kernel & create V3 context strictly inside Isolated World 998
           const bootAndToast = await runWorld(win, \`(() => {
+            const closedShadows = new WeakMap();
+            const origAttachShadow = Element.prototype.attachShadow;
+            Element.prototype.attachShadow = function (init) {
+              const sr = origAttachShadow.call(this, init);
+              closedShadows.set(this, sr);
+              return sr;
+            };
+            globalThis.__getTestShadowRoot = (el) => (el ? (el.shadowRoot || closedShadows.get(el) || null) : null);
             \${kernelSrc}
             const k = globalThis.__addonHostKernel;
             const tok = 'e2e-v30-host-token-0123456789abcdef';
@@ -110,9 +118,11 @@ test(
               durationMs: 0,
             });
             const toastHost = document.querySelector('[data-addon-host-toast-root="1"]');
-            const toastSr = toastHost && toastHost.shadowRoot;
+            const toastClosed = toastHost ? toastHost.shadowRoot === null : false;
+            const toastSr = globalThis.__getTestShadowRoot(toastHost);
             const toastCard = toastSr && toastSr.querySelector('.ag-toast[data-addon-host-owner="e2e-v3-plugin"]');
             const toastInfo = {
+              closed: toastClosed,
               rendered: Boolean(toastCard),
               variant: toastCard ? toastCard.getAttribute('data-variant') : null,
               title: toastCard ? toastCard.querySelector('.ag-toast-title').textContent : null,
@@ -146,7 +156,7 @@ test(
               globalThis.__v3ConfirmState = { settled: true, value: val };
             });
             const dlg = document.querySelector('dialog[data-addon-host-modal-dialog="1"]');
-            const sr = dlg && dlg.firstElementChild && dlg.firstElementChild.shadowRoot;
+            const sr = globalThis.__getTestShadowRoot(dlg && dlg.firstElementChild);
             const confirmBtn = sr && sr.querySelector('[data-ag-dialog-confirm="1"]');
             const badge = sr && sr.querySelector('[data-addon-host-attribution="1"]');
             confirmBtn.click();
@@ -180,7 +190,7 @@ test(
               globalThis.__v3PromptState = { settled: true, value: val };
             });
             const dlg = document.querySelector('dialog[data-addon-host-modal-dialog="1"]');
-            const sr = dlg && dlg.firstElementChild && dlg.firstElementChild.shadowRoot;
+            const sr = globalThis.__getTestShadowRoot(dlg && dlg.firstElementChild);
             const inp = sr && sr.querySelector('input.ag-input');
             const confirmBtn = sr && sr.querySelector('[data-ag-dialog-confirm="1"]');
             const badge = sr && sr.querySelector('[data-addon-host-attribution="1"]');
@@ -305,6 +315,7 @@ test(
       assert.equal(parsed.bootAndToast.hasConfigBridge, false);
 
       // Tier 1a: showToast
+      assert.equal(parsed.bootAndToast.toastInfo.closed, true, 'Toast host ShadowRoot must remain closed');
       assert.equal(parsed.bootAndToast.toastInfo.rendered, true);
       assert.equal(parsed.bootAndToast.toastInfo.variant, 'success');
       assert.equal(parsed.bootAndToast.toastInfo.title, 'E2E Notice');

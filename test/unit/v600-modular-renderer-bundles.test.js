@@ -5,7 +5,22 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
+
+function runIsolatedNodeScript(source, timeout = 10000) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-child-'));
+  const file = path.join(dir, 'run.cjs');
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const res = spawnSync(process.execPath, [file], { encoding: 'utf8', timeout });
+    if (res.status !== 0) {
+      throw new Error(`Isolated child exited ${res.status}: ${res.stderr || res.stdout}`);
+    }
+    return res.stdout;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 const acorn = require('acorn');
 const { validateAddonManifest } = require('../../src/core/manifest-validator');
@@ -154,53 +169,41 @@ test('TC-V600-01: plugin-module-emitter blocks closure breakout and shadows GM_*
     assert.ok(remoteSrc.includes(param), `Expected remote wrapper to shadow ${param}`);
   }
 
-  // Execute via a temporary CommonJS wrapper where GM_* & __addonHostRemoteRuntime exist in outer scope
-  const sandbox = {
-    GM_xmlhttpRequest: () => 'LEAKED_XHR',
-    GM_getValue: () => 'LEAKED_GET',
-    GM_setValue: () => 'LEAKED_SET',
-    GM_deleteValue: () => 'LEAKED_DEL',
-    GM: { xmlHttpRequest: () => 'LEAKED_GM' },
-    unsafeWindow: { secret: true },
-    __addonHostRemoteRuntime: { secret: true },
-  };
-  const runTmpDir = makeTempDir('extenra-t-');
-  let registerFn;
-  try {
-    const regFile = path.join(runTmpDir, 'reg.cjs');
-    fs.writeFileSync(
-      regFile,
-      `'use strict';
-module.exports = function(GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_deleteValue, GM, unsafeWindow, __addonHostRemoteRuntime) {
+  // Execute via an isolated child Node process where GM_* & __addonHostRemoteRuntime exist in outer scope
+  const remoteOut = JSON.parse(runIsolatedNodeScript(`'use strict';
+const sandbox = {
+  GM_xmlhttpRequest: () => 'LEAKED_XHR',
+  GM_getValue: () => 'LEAKED_GET',
+  GM_setValue: () => 'LEAKED_SET',
+  GM_deleteValue: () => 'LEAKED_DEL',
+  GM: { xmlHttpRequest: () => 'LEAKED_GM' },
+  unsafeWindow: { secret: true },
+  __addonHostRemoteRuntime: { secret: true },
+};
+const factory = function(GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_deleteValue, GM, unsafeWindow, __addonHostRemoteRuntime) {
   return (${remoteSrc});
 };
-`,
-      'utf8'
-    );
-    const factory = require(regFile);
-    delete require.cache[regFile];
-    registerFn = factory(
-      sandbox.GM_xmlhttpRequest,
-      sandbox.GM_getValue,
-      sandbox.GM_setValue,
-      sandbox.GM_deleteValue,
-      sandbox.GM,
-      sandbox.unsafeWindow,
-      sandbox.__addonHostRemoteRuntime
-    );
-  } finally {
-    fs.rmSync(runTmpDir, { recursive: true, force: true });
-  }
-  const mods = new Map();
-  registerFn(
-    (k, fn) => mods.set(k, fn),
-    () => {}
-  );
-  const entryFn = mods.get('index.js');
-  assert.equal(typeof entryFn, 'function');
-  const modObj = { exports: {} };
-  entryFn(modObj, modObj.exports, () => {});
-  const out = modObj.exports({ meta: { pluginId: 'iso-test' } });
+const registerFn = factory(
+  sandbox.GM_xmlhttpRequest,
+  sandbox.GM_getValue,
+  sandbox.GM_setValue,
+  sandbox.GM_deleteValue,
+  sandbox.GM,
+  sandbox.unsafeWindow,
+  sandbox.__addonHostRemoteRuntime
+);
+const mods = new Map();
+registerFn((k, fn) => mods.set(k, fn), () => {});
+const entryFn = mods.get('index.js');
+const modObj = { exports: {} };
+entryFn(modObj, modObj.exports, () => {});
+process.stdout.write(JSON.stringify({
+  entryIsFn: typeof entryFn === 'function',
+  out: modObj.exports({ meta: { pluginId: 'iso-test' } }),
+}));
+`));
+  assert.equal(remoteOut.entryIsFn, true);
+  const out = remoteOut.out;
   assert.equal(out.gmXhr, 'undefined');
   assert.equal(out.gmGet, 'undefined');
   assert.equal(out.gmSet, 'undefined');
@@ -239,63 +242,55 @@ module.exports = function(GM_xmlhttpRequest, GM_getValue, GM_setValue, GM_delete
       },
     ],
   });
-  const modBox = { exports: {} };
-  const bundleSandbox = {
-    module: modBox,
-    exports: modBox.exports,
-    GM_xmlhttpRequest: () => 'LEAKED',
-    TextEncoder,
-    TextDecoder,
-    URL,
-    AbortController,
-    crypto: globalThis.crypto,
-    console,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    globalThis: {},
-  };
-  bundleSandbox.globalThis = bundleSandbox;
-  const bundleTmpDir = makeTempDir('extenra-t-');
-  try {
-    const bundleFile = path.join(bundleTmpDir, 'bundle.cjs');
-    fs.writeFileSync(
-      bundleFile,
-      `'use strict';
-module.exports = function(module, exports, globalThis, GM_xmlhttpRequest, TextEncoder, TextDecoder, URL, AbortController, crypto, console, setTimeout, clearTimeout, setInterval, clearInterval) {
-${bundleSrc}
+  const bundleOut = JSON.parse(runIsolatedNodeScript(`'use strict';
+const { webcrypto } = require('node:crypto');
+const modBox = { exports: {} };
+const bundleSandbox = {
+  module: modBox,
+  exports: modBox.exports,
+  GM_xmlhttpRequest: () => 'LEAKED',
+  TextEncoder,
+  TextDecoder,
+  URL,
+  AbortController,
+  crypto: webcrypto,
+  console,
+  setTimeout,
+  clearTimeout,
+  setInterval,
+  clearInterval,
+  globalThis: {},
 };
-`,
-      'utf8'
-    );
-    const runBundle = require(bundleFile);
-    delete require.cache[bundleFile];
-    runBundle(
-      bundleSandbox.module,
-      bundleSandbox.exports,
-      bundleSandbox.globalThis,
-      bundleSandbox.GM_xmlhttpRequest,
-      bundleSandbox.TextEncoder,
-      bundleSandbox.TextDecoder,
-      bundleSandbox.URL,
-      bundleSandbox.AbortController,
-      bundleSandbox.crypto,
-      bundleSandbox.console,
-      bundleSandbox.setTimeout,
-      bundleSandbox.clearTimeout,
-      bundleSandbox.setInterval,
-      bundleSandbox.clearInterval
-    );
-  } finally {
-    fs.rmSync(bundleTmpDir, { recursive: true, force: true });
-  }
-  assert.equal(modBox.exports.PACKED_ADDONS.length, 1);
-  const capturedMods = new Map();
-  modBox.exports.PACKED_ADDONS[0].registerModules((k, fn) => capturedMods.set(k, fn), () => {});
-  const m = { exports: {} };
-  capturedMods.get('index.js')(m, m.exports, () => {});
-  assert.deepEqual({ ...m.exports() }, { gm: 'undefined', cap: 'undefined', req: 'undefined' });
+bundleSandbox.globalThis = bundleSandbox;
+(function(module, exports, globalThis, GM_xmlhttpRequest, TextEncoder, TextDecoder, URL, AbortController, crypto, console, setTimeout, clearTimeout, setInterval, clearInterval) {
+${bundleSrc}
+})(
+  bundleSandbox.module,
+  bundleSandbox.exports,
+  bundleSandbox.globalThis,
+  bundleSandbox.GM_xmlhttpRequest,
+  bundleSandbox.TextEncoder,
+  bundleSandbox.TextDecoder,
+  bundleSandbox.URL,
+  bundleSandbox.AbortController,
+  bundleSandbox.crypto,
+  bundleSandbox.console,
+  bundleSandbox.setTimeout,
+  bundleSandbox.clearTimeout,
+  bundleSandbox.setInterval,
+  bundleSandbox.clearInterval
+);
+const capturedMods = new Map();
+modBox.exports.PACKED_ADDONS[0].registerModules((k, fn) => capturedMods.set(k, fn), () => {});
+const m = { exports: {} };
+capturedMods.get('index.js')(m, m.exports, () => {});
+process.stdout.write(JSON.stringify({
+  packedLen: modBox.exports.PACKED_ADDONS.length,
+  exportsOut: { ...m.exports() },
+}));
+`));
+  assert.equal(bundleOut.packedLen, 1);
+  assert.deepEqual(bundleOut.exportsOut, { gm: 'undefined', cap: 'undefined', req: 'undefined' });
 });
 
 // ============================================================================
@@ -526,38 +521,56 @@ test('TC-V600-03: kernel.runStagedModuleBundle is prototype-immune, seals regist
     },
     { surface: EMITTER_SURFACES.DESKTOP }
   );
-  const regTmpDir = makeTempDir('extenra-t-');
-  let compiledReg;
-  try {
-    const regPath = path.join(regTmpDir, 'register.cjs');
-    fs.writeFileSync(regPath, `'use strict';\nmodule.exports = (${registerSrc});\n`, 'utf8');
-    compiledReg = require(regPath);
-    delete require.cache[regPath];
-  } finally {
-    fs.rmSync(regTmpDir, { recursive: true, force: true });
-  }
-
-  // Warm up Node's lazy webcrypto loader before polluting Array.prototype[Symbol.iterator]
-  globalThis.crypto.getRandomValues(new Uint8Array(1));
-
-  // Pollute prototypes BEFORE running bundle (simulating hostile prior peer in shared World 998)
-  const origArrayIter = Array.prototype[Symbol.iterator];
-  const origMapGet = Map.prototype.get;
-  Object.defineProperty(Object.prototype, 'exports', { configurable: true, writable: true, value: { hijacked: true } });
-  Object.defineProperty(Object.prototype, '0', { configurable: true, writable: true, value: 'POLLUTED_ZERO' });
-  Object.defineProperty(Array.prototype, '0', { configurable: true, writable: true, value: 'POLLUTED_ARR_ZERO' });
-  Array.prototype[Symbol.iterator] = function poisonedIter() {
-    throw new Error('POISONED_ITERATOR');
-  };
-  Map.prototype.get = function poisonedMapGet() {
-    throw new Error('POISONED_MAP_GET');
-  };
-
+  const kernelChildOut = JSON.parse(runIsolatedNodeScript(`'use strict';
+const { createRendererKernel } = require(${JSON.stringify(path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'kernel.js'))});
+const compiledReg = (${registerSrc});
+globalThis.crypto.getRandomValues(new Uint8Array(1));
+const doc = {
+  head: { appendChild() {} },
+  body: { appendChild() {} },
+  documentElement: null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  createElement: () => ({
+    style: {},
+    setAttribute() {},
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    appendChild() {},
+    remove() {},
+    addEventListener() {},
+    removeEventListener() {},
+  }),
+};
+const kernel = createRendererKernel(doc, globalThis);
+const hostToken = '0123456789abcdef0123456789abcdef';
+kernel.boot({
+  docGenId: 1,
+  hostToken,
+  hostProfileId: 'test-desktop',
+  surface: 'desktop',
+  hostBridge: {
+    docGenId: 1,
+    profileId: 'test-desktop',
+    setPortalClaim: () => ({ ok: true }),
+    saveSettings: async () => ({ ok: true }),
+    reportError() {},
+    ping: async () => ({ ok: true }),
+  },
+});
+const origArrayIter = Array.prototype[Symbol.iterator];
+const origMapGet = Map.prototype.get;
+Object.defineProperty(Object.prototype, 'exports', { configurable: true, writable: true, value: { hijacked: true } });
+Object.defineProperty(Object.prototype, '0', { configurable: true, writable: true, value: 'POLLUTED_ZERO' });
+Object.defineProperty(Array.prototype, '0', { configurable: true, writable: true, value: 'POLLUTED_ARR_ZERO' });
+Array.prototype[Symbol.iterator] = function poisonedIter() { throw new Error('POISONED_ITERATOR'); };
+Map.prototype.get = function poisonedMapGet() { throw new Error('POISONED_MAP_GET'); };
+(async () => {
+  let savedDefineJs = null;
   let execRes = null;
   let capturedResult = null;
-  let sealedErr = null;
+  let sealedErrMsg = null;
   try {
-    let savedDefineJs = null;
     const stageRes = kernel.stagePluginHandle(
       {
         pluginId: 'proto-safe-mod',
@@ -572,33 +585,31 @@ test('TC-V600-03: kernel.runStagedModuleBundle is prototype-immune, seals regist
       null
     );
     if (!stageRes || stageRes.ok !== true) throw new Error('STAGE_FAILED');
-
     const wrappedReg = (defineJs, defineJson) => {
       savedDefineJs = defineJs;
       compiledReg(defineJs, defineJson);
     };
-
     execRes = await kernel.runStagedModuleBundle(stageRes.runNonce, wrappedReg, 'index.js');
     capturedResult = globalThis.__v600KernelOut;
-
-    // Registry MUST be permanently sealed after registration phase
-    try {
-      savedDefineJs('late.js', () => {});
-    } catch (err) {
-      sealedErr = err;
-    }
+    try { savedDefineJs('late.js', () => {}); } catch (err) { sealedErrMsg = String(err.message); }
   } finally {
     delete Object.prototype.exports;
     delete Object.prototype[0];
     delete Array.prototype[0];
     Array.prototype[Symbol.iterator] = origArrayIter;
     Map.prototype.get = origMapGet;
-    delete globalThis.__v600FlakyCalls;
-    delete globalThis.__v600KernelOut;
   }
+  process.stdout.write(JSON.stringify({
+    execOk: Boolean(execRes && execRes.ok),
+    execError: execRes && execRes.error ? String(execRes.error) : null,
+    capturedResult,
+    sealedErrMsg,
+  }));
+})().catch((err) => { process.stderr.write(err && err.stack ? err.stack : String(err)); process.exit(1); });
+`));
 
-  assert.equal(execRes && execRes.ok, true, `Expected bundle execution to succeed under prototype pollution: ${execRes && execRes.error}`);
-  assert.deepEqual(capturedResult, {
+  assert.equal(kernelChildOut.execOk, true, `Expected bundle execution to succeed under prototype pollution: ${kernelChildOut.execError}`);
+  assert.deepEqual(kernelChildOut.capturedResult, {
     pluginId: 'proto-safe-mod',
     thisMatchesExports: true,
     flag: 'immutable',
@@ -606,7 +617,7 @@ test('TC-V600-03: kernel.runStagedModuleBundle is prototype-immune, seals regist
     recovered: true,
     jsonFrozenThrew: true,
   });
-  assert.ok(sealedErr && /ERR_BUNDLE_REGISTRY_SEALED/.test(String(sealedErr.message)));
+  assert.ok(kernelChildOut.sealedErrMsg && /ERR_BUNDLE_REGISTRY_SEALED/.test(kernelChildOut.sealedErrMsg));
 });
 
 // ============================================================================

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
 const { loadRawManifestsFromDir } = require('../../src/runtime/main/init-main');
@@ -30,28 +30,47 @@ function rmSafe(dirPath) {
   }
 }
 
-function runProbeInTempModule(code, env) {
-  const dir = makeTmpDir('extenra-t-');
+function runProbeInIsolatedProcess(code) {
+  const dir = makeTmpDir('extenra-probe-');
   const file = path.join(dir, 'probe.cjs');
-  const source =
-    'module.exports = function __run(__env) {\n' +
-    '  var el = __env.el, x = __env.x, d = __env.d, cond = __env.cond, ' +
-    'Reflect = __env.Reflect, Object = __env.Object, String = __env.String, Array = __env.Array, ' +
-    'JSON = __env.JSON, RegExp = __env.RegExp, decodeURIComponent = __env.decodeURIComponent, ' +
-    'decodeURI = __env.decodeURI, unescape = __env.unescape, Document = __env.Document, ' +
-    'HTMLDocument = __env.HTMLDocument, Element = __env.Element, document = __env.document, ' +
-    'atob = __env.atob, setTimeout = __env.setTimeout, globalThis = __env.globalThis, ' +
-    'window = __env.window, frames = __env.frames, top = __env.top, parent = __env.parent, ' +
-    'Function = __env.Function, eval = __env.eval;\n' +
-    '  {\n' +
-    code +
-    '\n  }\n};\n';
+  const source = [
+    'var hit = false;',
+    'var el = {',
+    "  setAttribute(name) { var n = String(name).toLowerCase(); if (n.startsWith('on') || n === 'srcdoc') hit = true; },",
+    '};',
+    "Object.defineProperty(el, 'innerHTML', { configurable: true, set() { hit = true; } });",
+    'var doc = {',
+    '  write() { hit = true; },',
+    '  createElement(tag) { if (String(tag).toLowerCase() === "script") hit = true; return el; },',
+    '};',
+    'var DocumentCtor = function Document() {};',
+    'DocumentCtor.prototype.write = doc.write;',
+    'var HTMLDocumentCtor = function HTMLDocument() {};',
+    'HTMLDocumentCtor.prototype.write = doc.write;',
+    'var ElementCtor = function Element() {};',
+    "Object.defineProperty(ElementCtor.prototype, 'innerHTML', { configurable: true, set() { hit = true; } });",
+    'var x = "<b>x</b>", d = { value: "<b>x</b>" }, cond = true;',
+    'var Document = DocumentCtor, HTMLDocument = HTMLDocumentCtor, Element = ElementCtor, document = doc;',
+    'var atob = (s) => Buffer.from(String(s), "base64").toString("latin1");',
+    'var setTimeout = (cb) => { if (typeof cb === "string" || (Array.isArray(cb) && typeof cb[0] === "string")) hit = true; };',
+    'var __eval = () => { hit = true; };',
+    'function FakeFunction() { hit = true; return () => {}; }',
+    'FakeFunction.prototype = Function.prototype;',
+    'var __env = { el, x, d, cond, Reflect, Object, String, Array, JSON, RegExp, decodeURIComponent, decodeURI, unescape, Document, HTMLDocument, Element, document, atob, setTimeout, Function: FakeFunction, eval: __eval };',
+    '__env.globalThis = __env; __env.window = __env; __env.frames = __env; __env.top = __env; __env.parent = __env;',
+    '(function(el, x, d, cond, Reflect, Object, String, Array, JSON, RegExp, decodeURIComponent, decodeURI, unescape, Document, HTMLDocument, Element, document, atob, setTimeout, globalThis, window, frames, top, parent, Function, eval) {',
+    '  {',
+    code,
+    '  }',
+    '})(__env.el, __env.x, __env.d, __env.cond, __env.Reflect, __env.Object, __env.String, __env.Array, __env.JSON, __env.RegExp, __env.decodeURIComponent, __env.decodeURI, __env.unescape, __env.Document, __env.HTMLDocument, __env.Element, __env.document, __env.atob, __env.setTimeout, __env.globalThis, __env.window, __env.frames, __env.top, __env.parent, __env.Function, __env.eval);',
+    'process.stdout.write(JSON.stringify({ hit }));',
+  ].join('\n');
   try {
     fs.writeFileSync(file, source, 'utf8');
-    const fn = require(file);
-    return fn(env);
+    const res = spawnSync(process.execPath, [file], { encoding: 'utf8', timeout: 5000 });
+    if (res.status !== 0) throw new Error(`Probe exited ${res.status}: ${res.stderr}`);
+    return Boolean(JSON.parse(res.stdout).hit);
   } finally {
-    delete require.cache[file];
     rmSafe(dir);
   }
 }
@@ -63,74 +82,7 @@ function assertBothModes(code, expectedOk, label) {
 }
 
 function createV8ProbeRunner() {
-  return (code) => {
-    let hit = false;
-    const el = {
-      setAttribute(name) {
-        if (String(name).toLowerCase().startsWith('on') || String(name).toLowerCase() === 'srcdoc') hit = true;
-      },
-    };
-    Object.defineProperty(el, 'innerHTML', {
-      configurable: true,
-      set() {
-        hit = true;
-      },
-    });
-    const doc = {
-      write() {
-        hit = true;
-      },
-      createElement(tag) {
-        if (String(tag).toLowerCase() === 'script') hit = true;
-        return el;
-      },
-    };
-    const DocumentCtor = function Document() {};
-    DocumentCtor.prototype.write = doc.write;
-    const HTMLDocumentCtor = function HTMLDocument() {};
-    HTMLDocumentCtor.prototype.write = doc.write;
-    const ElementCtor = function Element() {};
-    Object.defineProperty(ElementCtor.prototype, 'innerHTML', { configurable: true, set() { hit = true; } });
-    const ctx = {
-      el,
-      x: '<b>x</b>',
-      d: { value: '<b>x</b>' },
-      cond: true,
-      Reflect,
-      Object,
-      String,
-      Array,
-      JSON,
-      RegExp,
-      decodeURIComponent,
-      decodeURI,
-      unescape,
-      Document: DocumentCtor,
-      HTMLDocument: HTMLDocumentCtor,
-      Element: ElementCtor,
-      document: doc,
-      atob: (s) => Buffer.from(String(s), 'base64').toString('latin1'),
-      setTimeout: (cb) => {
-        if (typeof cb === 'string' || (Array.isArray(cb) && typeof cb[0] === 'string')) hit = true;
-      },
-    };
-    ctx.globalThis = ctx;
-    ctx.window = ctx;
-    ctx.frames = ctx;
-    ctx.top = ctx;
-    ctx.parent = ctx;
-    ctx.eval = () => {
-      hit = true;
-    };
-    function FakeFunction() {
-      hit = true;
-      return () => {};
-    }
-    FakeFunction.prototype = Function.prototype;
-    ctx.Function = FakeFunction;
-    runProbeInTempModule(code, ctx);
-    return hit;
-  };
+  return (code) => runProbeInIsolatedProcess(code);
 }
 
 // ============================================================================

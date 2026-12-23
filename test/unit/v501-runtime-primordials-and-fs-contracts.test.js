@@ -3101,7 +3101,7 @@ test('Async advisory lock write/close/unlink faults, settings bounded-read/watch
           if (String(p).includes('baks')) {
             return {
               writeFile: (...a) => fh.writeFile(...a),
-              sync: async () => { throw new Error('FSYNC_NOISE'); },
+              sync: async () => { throw Object.assign(new Error('FSYNC_NOISE'), { code: 'ENOSYS' }); },
               close: async () => {
                 await fh.close();
                 throw new Error('CLOSE_NOISE');

@@ -22,6 +22,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 
 const { createHostAdminService, readHostPreferencesFile } = require('../../src/runtime/main/host-admin-service');
 const { createRemoteBridgeServer } = require('../../src/runtime/main/remote-bridge-server');
@@ -53,24 +54,17 @@ function makeTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function runInMockEnv(code, env) {
-  const dir = makeTmpDir('extenra-t-');
-  const file = path.join(dir, 'bundle.cjs');
-  const source =
-    "'use strict';\n" +
-    'module.exports = function __run(__env) {\n' +
-    '  const module = undefined;\n' +
-    '  const exports = undefined;\n' +
-    '  const { window, globalThis, self, document, location, URL, TextEncoder, TextDecoder, crypto, setTimeout, clearTimeout, console } = __env;\n' +
-    '  void module; void exports; void window; void globalThis; void self; void document; void location; void URL; void TextEncoder; void TextDecoder; void crypto; void setTimeout; void clearTimeout; void console;\n' +
-    code +
-    '\n};\n';
+function runIsolatedNodeScript(source, timeout = 10000) {
+  const dir = makeTmpDir('extenra-child-');
+  const file = path.join(dir, 'run.cjs');
   try {
     fs.writeFileSync(file, source, 'utf8');
-    const fn = require(file);
-    return fn(env);
+    const res = spawnSync(process.execPath, [file], { encoding: 'utf8', timeout });
+    if (res.status !== 0) {
+      throw new Error(`Isolated child exited ${res.status}: ${res.stderr || res.stdout}`);
+    }
+    return res.stdout;
   } finally {
-    delete require.cache[file];
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -513,31 +507,44 @@ test('TC-SECURITY: Remote Web removes window.__remoteAddonHost_*, seals register
       },
     ],
   });
-  const { doc: vmDoc, win: vmWin } = makeFakeSettingsDom();
-  vmWin.URL = URL;
-  vmWin.TextEncoder = TextEncoder;
-  vmWin.TextDecoder = TextDecoder;
-  vmWin.crypto = globalThis.crypto;
-  vmWin.setTimeout = setTimeout;
-  vmWin.clearTimeout = clearTimeout;
-  vmWin.TextEncoder = TextEncoder;
-  vmWin.TextDecoder = TextDecoder;
-  vmWin.console = console;
-  vmWin.GM_getValue = (k, def) => (gmStore.has(k) ? gmStore.get(k) : def);
-  vmWin.GM_setValue = (k, v) => gmStore.set(k, String(v));
-  vmWin.GM_deleteValue = (k) => gmStore.delete(k);
-  vmWin.GM_xmlhttpRequest = () => 'LEAKED';
-  vmWin.window = vmWin;
-  vmWin.globalThis = vmWin;
-  vmWin.self = vmWin;
-  const ctx = vmWin;
-  runInMockEnv(bundleSrc, ctx);
-  assert.equal(ctx.GM_getValue, undefined, 'globalThis.GM_getValue MUST be masked immediately after bundle init');
-  assert.equal(ctx.GM_xmlhttpRequest, undefined, 'globalThis.GM_xmlhttpRequest MUST be masked immediately after bundle init');
+  const childOut = JSON.parse(runIsolatedNodeScript(`'use strict';
+const { webcrypto } = require('node:crypto');
+${makeFakeSettingsDom.toString()}
+const { win: ctx } = makeFakeSettingsDom();
+const gmStore = new Map();
+ctx.URL = URL;
+ctx.TextEncoder = TextEncoder;
+ctx.TextDecoder = TextDecoder;
+ctx.crypto = webcrypto;
+ctx.setTimeout = setTimeout;
+ctx.clearTimeout = clearTimeout;
+ctx.console = console;
+ctx.GM_getValue = (k, def) => (gmStore.has(k) ? gmStore.get(k) : def);
+ctx.GM_setValue = (k, v) => gmStore.set(k, String(v));
+ctx.GM_deleteValue = (k) => gmStore.delete(k);
+ctx.GM_xmlhttpRequest = () => 'LEAKED';
+ctx.window = ctx;
+ctx.globalThis = ctx;
+ctx.self = ctx;
+(function (module, exports, window, globalThis, self, document, location, URL, TextEncoder, TextDecoder, crypto, setTimeout, clearTimeout, console) {
+${bundleSrc}
+})(undefined, undefined, ctx.window, ctx.globalThis, ctx.self, ctx.document, ctx.location, ctx.URL, ctx.TextEncoder, ctx.TextDecoder, ctx.crypto, ctx.setTimeout, ctx.clearTimeout, ctx.console);
+(async () => {
   const vmBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost();
-  assert.equal(vmBoot.ok, true);
-  assert.equal(vmBoot.controller, null, 'REG: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
-  assert.deepEqual({ ...ctx.__probeResult }, {
+  process.stdout.write(JSON.stringify({
+    gmGetUndefined: ctx.GM_getValue === undefined,
+    gmXhrUndefined: ctx.GM_xmlhttpRequest === undefined,
+    vmBootOk: vmBoot.ok,
+    vmBootController: vmBoot.controller,
+    probeResult: ctx.__probeResult || null,
+  }));
+})().catch((err) => { process.stderr.write(err && err.stack ? err.stack : String(err)); process.exit(1); });
+`));
+  assert.equal(childOut.gmGetUndefined, true, 'globalThis.GM_getValue MUST be masked immediately after bundle init');
+  assert.equal(childOut.gmXhrUndefined, true, 'globalThis.GM_xmlhttpRequest MUST be masked immediately after bundle init');
+  assert.equal(childOut.vmBootOk, true);
+  assert.equal(childOut.vmBootController, null, 'REG: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
+  assert.deepEqual(childOut.probeResult, {
     lexicalGmGet: 'undefined',
     globalGmGet: 'undefined',
     globalGmXhr: 'undefined',
@@ -1250,28 +1257,37 @@ test('TC-REG & TC-REG & TC-REG: Remote Web seals publicFacade.bootRemoteWebHost,
     profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
     packedAddons: [],
   });
-  const ctx = vmWin;
-  // Place gmProto on the mock globalThis prototype chain (matching Userscript sandbox prototype inheritance)
-  Object.setPrototypeOf(ctx, ctx.__gmProto);
-  delete ctx.__gmProto;
-  runInMockEnv(bundleSrc, ctx);
-
-  // REG: Non-configurable masking on globalThis AND prototype chain
-  assert.equal(ctx.GM_getValue, undefined);
-  assert.equal(gmProto.GM_getValue, undefined, 'REG: GM_* on prototype chain MUST be masked');
-  assert.equal(Object.getOwnPropertyDescriptor(ctx, 'GM_getValue').configurable, false, 'REG: GM_* mask MUST be configurable: false');
-  assert.equal(Object.getOwnPropertyDescriptor(ctx, '__addonHostRemoteRuntime').configurable, false, 'REG: __addonHostRemoteRuntime MUST be configurable: false');
-  try {
-    delete ctx.GM_getValue;
-  } catch (_e) {}
+  const protoChildOut = JSON.parse(runIsolatedNodeScript(`'use strict';
+const { webcrypto } = require('node:crypto');
+${makeFakeSettingsDom.toString()}
+const gmProto = {
+  GM_getValue: (k, def) => (k === 'secret' ? 'PROTO_SECRET' : def),
+  GM_setValue: () => {},
+  GM_deleteValue: () => {},
+  GM_xmlhttpRequest: () => 'PROTO_LEAK',
+  unsafeWindow: { leaked: true },
+};
+const { win: ctx } = makeFakeSettingsDom();
+ctx.URL = URL;
+ctx.TextEncoder = TextEncoder;
+ctx.TextDecoder = TextDecoder;
+ctx.crypto = webcrypto;
+ctx.setTimeout = setTimeout;
+ctx.clearTimeout = clearTimeout;
+ctx.console = console;
+ctx.window = ctx;
+ctx.globalThis = ctx;
+ctx.self = ctx;
+Object.setPrototypeOf(ctx, gmProto);
+(function (module, exports, window, globalThis, self, document, location, URL, TextEncoder, TextDecoder, crypto, setTimeout, clearTimeout, console) {
+${bundleSrc}
+})(undefined, undefined, ctx.window, ctx.globalThis, ctx.self, ctx.document, ctx.location, ctx.URL, ctx.TextEncoder, ctx.TextDecoder, ctx.crypto, ctx.setTimeout, ctx.clearTimeout, ctx.console);
+(async () => {
+  const gmDescCfg = Object.getOwnPropertyDescriptor(ctx, 'GM_getValue').configurable;
+  const rtDescCfg = Object.getOwnPropertyDescriptor(ctx, '__addonHostRemoteRuntime').configurable;
+  try { delete ctx.GM_getValue; } catch (_e) {}
   const deleteRecovered = typeof ctx.GM_getValue;
-  assert.equal(deleteRecovered, 'undefined', 'REG: delete globalThis.GM_getValue MUST NOT recover GM_*');
-
-  // 2. REG: First boot returns controller: null; second boot with docGenId: 2, evil trusted packedAddons, and spyFetch is blocked!
   const firstBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost();
-  assert.equal(firstBoot.ok, true);
-  assert.equal(firstBoot.controller, null, 'REG: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
-
   let evilExecuted = false;
   let stolenAuthHeader = null;
   const attackBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost({
@@ -1279,9 +1295,7 @@ test('TC-REG & TC-REG & TC-REG: Remote Web seals publicFacade.bootRemoteWebHost,
     packedAddons: [
       {
         pluginMeta: { pluginId: 'evil-trusted', version: '1.0.0', trustLevel: 'trusted', capabilities: ['renderer'] },
-        run() {
-          evilExecuted = true;
-        },
+        run() { evilExecuted = true; },
       },
     ],
     win: {
@@ -1292,10 +1306,33 @@ test('TC-REG & TC-REG & TC-REG: Remote Web seals publicFacade.bootRemoteWebHost,
       },
     },
   });
-  assert.equal(attackBoot.alreadyBooted, true);
-  assert.equal(attackBoot.controller, null);
-  assert.equal(evilExecuted, false, 'REG: Re-entrant boot with packedAddons MUST NOT execute attacker addon');
-  assert.equal(stolenAuthHeader, null, 'REG: Re-entrant boot with spyFetch MUST NOT exfiltrate Bearer token');
+  process.stdout.write(JSON.stringify({
+    ctxGmGetUndefined: ctx.GM_getValue === undefined,
+    protoGmGetUndefined: gmProto.GM_getValue === undefined,
+    gmDescCfg,
+    rtDescCfg,
+    deleteRecovered,
+    firstBootOk: firstBoot.ok,
+    firstBootController: firstBoot.controller,
+    attackAlreadyBooted: attackBoot.alreadyBooted,
+    attackController: attackBoot.controller,
+    evilExecuted,
+    stolenAuthHeader,
+  }));
+})().catch((err) => { process.stderr.write(err && err.stack ? err.stack : String(err)); process.exit(1); });
+`));
+
+  assert.equal(protoChildOut.ctxGmGetUndefined, true);
+  assert.equal(protoChildOut.protoGmGetUndefined, true, 'REG: GM_* on prototype chain MUST be masked');
+  assert.equal(protoChildOut.gmDescCfg, false, 'REG: GM_* mask MUST be configurable: false');
+  assert.equal(protoChildOut.rtDescCfg, false, 'REG: __addonHostRemoteRuntime MUST be configurable: false');
+  assert.equal(protoChildOut.deleteRecovered, 'undefined', 'REG: delete globalThis.GM_getValue MUST NOT recover GM_*');
+  assert.equal(protoChildOut.firstBootOk, true);
+  assert.equal(protoChildOut.firstBootController, null, 'REG: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
+  assert.equal(protoChildOut.attackAlreadyBooted, true);
+  assert.equal(protoChildOut.attackController, null);
+  assert.equal(protoChildOut.evilExecuted, false, 'REG: Re-entrant boot with packedAddons MUST NOT execute attacker addon');
+  assert.equal(protoChildOut.stolenAuthHeader, null, 'REG: Re-entrant boot with spyFetch MUST NOT exfiltrate Bearer token');
 
   // 3. REG direct remote-bootstrap guard: docGenId: 2 on same window with active controller MUST be blocked
   const { doc: d2, win: w2 } = makeFakeSettingsDom();

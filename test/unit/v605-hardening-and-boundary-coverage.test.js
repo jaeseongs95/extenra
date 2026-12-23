@@ -642,27 +642,29 @@ test('build-runtime hygiene regex distinguishes standalone tags from valid heade
   assert.equal(deniedViolations.includes('FORBIDDEN_MEMBER:createRequire'), true);
 });
 
-test('build-remote rejects option-like --out-dir, non-regular pkgPath, and bounds static string expansion', (t) => {
+test('build-remote rejects option-like --out-dir, non-regular pkgPath, and bounds static string expansion', async (t) => {
   assert.throws(() => buildRemote.parseCliArgs(['--out-dir', '--no-addons']));
 
   const dir = makeTempDir(t, 'extenra-brem-');
   assert.throws(() => buildRemote.readPackageVersion(dir), /ERR_UNSAFE_PACKAGE_JSON_PATH/);
 
-  const symPath = path.join(dir, 'pkg-link.json');
-  const targetPath = path.join(dir, 'real-pkg.json');
-  fs.writeFileSync(targetPath, '{"version":"6.0.4"}');
-  let symlinkCreated = false;
-  try {
-    fs.symlinkSync(targetPath, symPath, 'file');
-    symlinkCreated = true;
-  } catch (err) {
-    if (!err || (err.code !== 'EPERM' && err.code !== 'EACCES')) throw err;
-  }
-  if (symlinkCreated) {
+  await t.test('rejects symlink pkgPath', (st) => {
+    const symPath = path.join(dir, 'pkg-link.json');
+    const targetPath = path.join(dir, 'real-pkg.json');
+    fs.writeFileSync(targetPath, '{"version":"6.0.4"}');
+    try {
+      fs.symlinkSync(targetPath, symPath, 'file');
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        st.skip(`Unprivileged file symlink unavailable (${err.code})`);
+        return;
+      }
+      throw err;
+    }
     assert.throws(() => buildRemote.readPackageVersion(symPath), /ERR_UNSAFE_PACKAGE_JSON_PATH/);
-  }
+  });
 
-  // Chained replaceAll expansion stays bounded without crashing or hanging
+  // Chained replaceAll expansion stays bounded and fails closed rather than hanging
   const src = `'use strict';
 let s = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 s = s.replaceAll("a", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
@@ -671,7 +673,8 @@ s = s.replaceAll("c", "dddddddddddddddddddddddddddddddd");
 module.exports = function () { return s; };
 `;
   const astRes = buildRemote.verifyAddonRendererAst(src, 'bounded.js');
-  assert.equal(typeof astRes.ok, 'boolean');
+  assert.equal(astRes.ok, true, `Expected safe literal string replace chain to stay bounded and return ok:true, got ${JSON.stringify(astRes)}`);
+  assert.deepEqual(astRes.violations, []);
 });
 
 // ============================================================================
@@ -1270,14 +1273,19 @@ test('update-manager round-trips 728 KB state file and guards concurrent checks 
   assert.equal(Object.keys(cached.plugins).length, 65);
 
   const slowPromise = um.checkAllUpdates();
-  await Promise.race([
-    enteredSlowCheck,
-    new Promise((resolve) => setTimeout(resolve, 250)),
+  const timedOut = await Promise.race([
+    enteredSlowCheck.then(() => false),
+    new Promise((resolve) => setTimeout(() => resolve(true), 2000)),
   ]);
+  assert.equal(timedOut, false, 'Expected slow check to enter fetchJson');
   const midState = um.getCachedState();
   assert.equal(Object.keys(midState.plugins).length, 65);
-  if (releaseSlowCheck) releaseSlowCheck();
-  await slowPromise;
+  assert.equal(typeof releaseSlowCheck, 'function', 'Expected releaseSlowCheck callback to be captured');
+  releaseSlowCheck();
+  const slowRes = await slowPromise;
+  assert.equal(slowRes.ok, true);
+  assert.equal(fetchCount, 1);
+  assert.deepEqual(um.getCachedState().plugins, {});
   um.dispose();
 });
 
@@ -1352,13 +1360,17 @@ test('trusted-asset-verifier rejects conflicting duplicate sums, non-string PEM,
 test('update-survival-hook omits invalid prevAsarSha and restores _load only when still current', (t) => {
   const dir = makeTempDir(t, 'extenra-ush-');
   const cliEntry = path.join(dir, 'addon-host.js');
-  const metaPath = path.join(dir, 'host-cli-meta.json');
+  const metaPath = path.join(dir, 'host-cli.json');
+  const extNodeDir = path.join(dir, 'bin');
+  const extNodeBin = path.join(extNodeDir, process.platform === 'win32' ? 'node.exe' : 'node');
+  fs.mkdirSync(extNodeDir, { recursive: true });
+  fs.writeFileSync(extNodeBin, 'stub-node-binary\n');
   fs.writeFileSync(cliEntry, "'use strict';\n");
   fs.writeFileSync(
     metaPath,
     JSON.stringify({
       cliEntryPath: cliEntry,
-      nodeExecPath: process.execPath,
+      nodeExecPath: extNodeBin,
       lastPatchedAsarSha256: 'not-a-valid-sha256',
     })
   );
@@ -1370,10 +1382,15 @@ test('update-survival-hook omits invalid prevAsarSha and restores _load only whe
     hostDataDir: dir,
     platform: 'linux',
     moduleApi: fakeModuleApi,
-    updateSurvival: { updaterModule: 'fake-updater', method: 'quitAndInstall', platforms: ['linux'] },
+    sleepSyncFn: () => {},
+    updateSurvival: { updaterModule: 'fake-updater', method: 'quitAndInstall', platforms: ['linux'], ackTimeoutMs: 5 },
     spawnFn: (cmd, args) => {
       spawned.push({ cmd, args });
-      return { unref() {}, on() {} };
+      const ackIdx = args.indexOf('--ack-file');
+      if (ackIdx >= 0 && args[ackIdx + 1]) {
+        fs.writeFileSync(args[ackIdx + 1], 'READY:ok\n', 'utf8');
+      }
+      return { unref() {}, on() {}, once() {} };
     },
   });
   assert.equal(hook.install(), true);
@@ -1383,9 +1400,13 @@ test('update-survival-hook omits invalid prevAsarSha and restores _load only whe
   hook.dispose();
   assert.equal(fakeModuleApi._load, foreignLoad);
 
-  hook.trySpawnHandoffHelper();
-  if (spawned.length > 0) {
-    assert.equal(spawned[0].args.includes('--prev-bundle-sha'), false);
+  const spawnedOk = hook.trySpawnHandoffHelper();
+  assert.equal(spawnedOk, true);
+  assert.equal(spawned.length, 1, 'Expected handoff helper spawn');
+  assert.equal(spawned[0].args.includes('--prev-bundle-sha'), false);
+  const ackIdx = spawned[0].args.indexOf('--ack-file');
+  if (ackIdx >= 0 && spawned[0].args[ackIdx + 1]) {
+    fs.rmSync(spawned[0].args[ackIdx + 1], { force: true });
   }
 });
 
@@ -1508,14 +1529,21 @@ test('fs-lock-atomic releases non-normalized paths, runs enqueueLockPathOp async
   }
   assert.deepEqual(syncCalls, []);
 
-  // Live owner metadata prevents stale reclaim
+  // Backdated owner.json with live PID prevents stale reclaim; dead PID allows reclaim
   fs.mkdirSync(lockPath);
-  fs.writeFileSync(path.join(lockPath, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'stay-alive', createdAtMs: Date.now() - 120000 }));
+  const ownerFile = path.join(lockPath, 'owner.json');
   const old = new Date(Date.now() - 120000);
+  fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, token: 'stay-alive', createdAtMs: Date.now() - 120000 }));
+  fs.utimesSync(ownerFile, old, old);
   fs.utimesSync(lockPath, old, old);
   const blocked = acquireExclusiveLockDetailed(lockPath, 10, { retryDelaysMs: [1] });
   assert.equal(blocked.ok, false);
-  fs.rmSync(lockPath, { recursive: true, force: true });
+  fs.writeFileSync(ownerFile, JSON.stringify({ pid: 99999999, token: 'dead-owner', createdAtMs: Date.now() - 120000 }));
+  fs.utimesSync(ownerFile, old, old);
+  fs.utimesSync(lockPath, old, old);
+  const reclaimed = acquireExclusiveLockDetailed(lockPath, 10, { retryDelaysMs: [1] });
+  assert.equal(reclaimed.ok, true);
+  releaseExclusiveLock(lockPath, reclaimed.token);
 
   // Diagnostics ring buffer returns snapshot array
   const badRes = acquireExclusiveLockDetailed('C:relative.lock', 1000);
@@ -1576,7 +1604,12 @@ test('electron-host-lifecycle-port parses relative custom-rt/buildSha RUNTIME_DI
   const dir = makeTempDir(t, 'extenra-ehl-');
   const runtimeDir = path.join(dir, 'custom-rt', 'abcd1234');
   fs.mkdirSync(path.join(runtimeDir, 'main'), { recursive: true });
+  fs.mkdirSync(path.join(runtimeDir, 'preload'), { recursive: true });
+  fs.mkdirSync(path.join(runtimeDir, 'renderer'), { recursive: true });
+  fs.writeFileSync(path.join(runtimeDir, 'build-manifest.json'), JSON.stringify({ buildSha8: 'abcd1234', files: {} }));
   fs.writeFileSync(path.join(runtimeDir, 'main', 'init-main.js'), "'use strict';\n");
+  fs.writeFileSync(path.join(runtimeDir, 'preload', 'preload-bridge.cjs'), "'use strict';\n");
+  fs.writeFileSync(path.join(runtimeDir, 'renderer', 'kernel-bundle.cjs'), "'use strict';\n");
   const loaderPath = path.join(dir, 'loader.cjs');
   fs.writeFileSync(
     loaderPath,
@@ -1594,10 +1627,10 @@ test('electron-host-lifecycle-port parses relative custom-rt/buildSha RUNTIME_DI
   });
   assert.equal(diag.installedBuildSha8, 'abcd1234');
   assert.equal(diag.loaderScriptPresent, true);
-  assert.equal(typeof diag.stagedRuntimePresent, 'boolean');
+  assert.equal(diag.stagedRuntimePresent, true);
 });
 
-test('asar-patcher rejects empty/MD5 integrity, fails closed on null index.json, and does not unlink hardlinked orig metadata', (t) => {
+test('asar-patcher rejects empty/MD5 integrity, fails closed on null index.json, and does not unlink hardlinked orig metadata', async (t) => {
   const emptyCheck = verifyAllAsarIntegrity({
     integrityMap: new Map([['a.js', {}]]),
     fileMap: new Map([['a.js', Buffer.from('abc')]]),
@@ -1618,48 +1651,51 @@ test('asar-patcher rejects empty/MD5 integrity, fails closed on null index.json,
   assert.equal(idx.corrupted, true);
 
   // Hardlinked .orig.json must not be unlinked during pruneBackups
-  const origFile = path.join(backupsDir, 'v1.orig');
-  const origMeta = path.join(backupsDir, 'v1.orig.json');
-  const hardlinkPeer = path.join(dir, 'peer.orig.json');
-  fs.writeFileSync(origFile, 'orig-bytes-1');
-  fs.writeFileSync(origMeta, JSON.stringify({ sha256: 'a'.repeat(64) }));
-  const origFile2 = path.join(backupsDir, 'v2.orig');
-  fs.writeFileSync(origFile2, 'orig-bytes-2');
-  fs.writeFileSync(path.join(backupsDir, 'v2.orig.json'), JSON.stringify({ sha256: 'b'.repeat(64) }));
-  let linked = false;
-  try {
-    fs.linkSync(origMeta, hardlinkPeer);
-    linked = true;
-  } catch (err) {
-    if (!err || (err.code !== 'EPERM' && err.code !== 'EACCES')) throw err;
-  }
-  if (linked) {
+  await t.test('preserves hardlinked orig metadata during pruneBackups', (st) => {
+    const origFile = path.join(backupsDir, 'v1.orig');
+    const origMeta = path.join(backupsDir, 'v1.orig.json');
+    const hardlinkPeer = path.join(dir, 'peer.orig.json');
+    fs.writeFileSync(origFile, 'orig-bytes-1');
+    fs.writeFileSync(origMeta, JSON.stringify({ sha256: 'a'.repeat(64) }));
+    const origFile2 = path.join(backupsDir, 'v2.orig');
+    fs.writeFileSync(origFile2, 'orig-bytes-2');
+    fs.writeFileSync(path.join(backupsDir, 'v2.orig.json'), JSON.stringify({ sha256: 'b'.repeat(64) }));
+    try {
+      fs.linkSync(origMeta, hardlinkPeer);
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        st.skip(`Hardlink unavailable (${err.code})`);
+        return;
+      }
+      throw err;
+    }
     pruneBackups(backupsDir, { pinnedShas: [], activeOrigSha256: null, activeBackupPath: null }, 1);
     assert.equal(fs.existsSync(origMeta), true);
-  }
+  });
 });
 
-test('update-reconciler rejects hardlinked node binary, fails closed on corrupt state, and stays decoupled from concrete profile', (t) => {
+test('update-reconciler rejects hardlinked node binary, fails closed on corrupt state, and stays decoupled from concrete profile', async (t) => {
   const dir = makeTempDir(t, 'extenra-ur-');
-  const nodeBin = path.join(dir, 'node.exe');
-  const nodePeer = path.join(dir, 'node-peer.exe');
-  fs.writeFileSync(nodeBin, 'binary-stub');
-  let linked = false;
-  try {
-    fs.linkSync(nodeBin, nodePeer);
-    linked = true;
-  } catch (err) {
-    if (!err || (err.code !== 'EPERM' && err.code !== 'EACCES')) throw err;
-  }
-  if (linked) {
+  await t.test('rejects hardlinked preferredNodePath', (st) => {
+    const nodeBin = path.join(dir, 'node.exe');
+    const nodePeer = path.join(dir, 'node-peer.exe');
+    fs.writeFileSync(nodeBin, 'binary-stub');
+    try {
+      fs.linkSync(nodeBin, nodePeer);
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        st.skip(`Hardlink unavailable (${err.code})`);
+        return;
+      }
+      throw err;
+    }
     const found = resolveExternalNodeExecutable({
-      preferredPaths: [nodeBin],
-      pathEnv: '',
+      preferredNodePath: nodeBin,
       appExecutablePath: path.join(dir, 'app', 'app.exe'),
       asarPath: path.join(dir, 'app', 'resources', 'app.asar'),
     });
     assert.notEqual(found.nodePath, nodeBin);
-  }
+  });
 
   const statePath = path.join(dir, 'reconcile-state.json');
   fs.writeFileSync(statePath, '{ broken');
@@ -1684,11 +1720,41 @@ test('update-reconciler rejects hardlinked node binary, fails closed on corrupt 
   assert.equal(urSrc.includes('ANTIGRAVITY_HOST_PROFILE'), false);
 });
 
-test('env-launcher-transport sanitizes dangerous vars from spawned child environment', () => {
+test('env-launcher-transport sanitizes dangerous vars from spawned child environment', async (t) => {
+  const dir = makeTempDir(t, 'extenra-elt-');
+  const echoScript = path.join(dir, 'echo-env.cjs');
+  const bootScript = path.join(dir, 'boot.cjs');
+  fs.writeFileSync(bootScript, "'use strict';\n", 'utf8');
+  fs.writeFileSync(echoScript, "'use strict'; process.stdout.write(JSON.stringify(process.env));\n", 'utf8');
   const transport = createEnvLauncherTransport();
   assert.equal(typeof transport.scrubOwnRequireFromNodeOptions, 'function');
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'adapters', 'electron', 'env-launcher-transport.js'), 'utf8');
-  assert.equal(src.includes('sanitizeChildSpawnEnv(env)'), true);
+  const child = transport.launchUnpackaged({
+    electronExecPath: process.execPath,
+    appArgs: [echoScript],
+    bootstrapFilePath: bootScript,
+    env: {
+      PATH: process.env.PATH || '',
+      LD_AUDIT: '/tmp/evil.so',
+      COMSPEC: 'C:\\evil.exe',
+      NODE_OPTIONS: '--require /tmp/evil.cjs --no-deprecation',
+      KEEP_ME: 'yes',
+    },
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => { stdout += String(d); });
+  child.stderr.on('data', (d) => { stderr += String(d); });
+  const exitCode = await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  assert.equal(exitCode, 0, `Child failed: ${stderr}`);
+  const childEnv = JSON.parse(stdout);
+  assert.equal(childEnv.KEEP_ME, 'yes');
+  assert.equal(childEnv.LD_AUDIT, undefined);
+  assert.equal(childEnv.COMSPEC, undefined);
+  assert.equal(String(childEnv.NODE_OPTIONS || '').includes('/tmp/evil.cjs'), false);
+  assert.equal(String(childEnv.NODE_OPTIONS || '').includes('--no-deprecation'), true);
 });
 
 test('antigravity profile anchor fits byte headroom without existsSync or empty catch blocks', () => {
@@ -2024,31 +2090,39 @@ test('host-settings-ui exposes read-only attributionBadge facade and rejects out
 
 test('addon-collector ignores Object.prototype.strictTrustPolicy pollution', (t) => {
   const dir = makeTempDir(t, 'extenra-ac-');
-  const addonDir = path.join(dir, 'trusted-addon');
-  writeFiles(addonDir, {
+  const pluginsRootDir = path.join(dir, 'plugins');
+  const addonsDir = path.join(dir, 'addons.d');
+  const trustPolicyPath = path.join(dir, 'trust-policy.json');
+  fs.mkdirSync(addonsDir, { recursive: true });
+  writeFiles(path.join(pluginsRootDir, 'com.example.unapproved'), {
     'src/index.js': "'use strict'; module.exports = function setup() {};\n",
   });
   fs.writeFileSync(
-    path.join(dir, 'trusted-addon.json'),
+    path.join(addonsDir, 'trusted-addon.json'),
     JSON.stringify(
       baseManifest({
         pluginId: 'com.example.unapproved',
         trustLevel: 'trusted',
-        entry: { rendererBundle: { rootDir: 'trusted-addon/src', entryFile: 'index.js', format: 'cjs' } },
+        compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '2.0.0' },
+        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
       }),
       null,
       2
     )
   );
+  fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 1, approvedPlugins: {} }), 'utf8');
   const res = withPatchedObjectProto('strictTrustPolicy', { value: false }, () =>
     collectRemoteWebAddons({
       profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
-      addonsDir: dir,
-      trustPolicy: { schemaVersion: 2, approved: {} },
+      addonsDir,
+      pluginsRootDir,
+      trustPolicyPath,
+      configJsonPath: null,
     })
   );
   assert.equal(res.addons.length, 0);
-  assert.ok(res.rejected.length >= 1);
+  assert.equal(res.rejected.length, 1);
+  assert.equal(res.rejected[0].reason, 'ERR_TRUST_POLICY_NOT_APPROVED');
 });
 
 test('dom-guard blocks unsafe URLs on media/link attrs and rejects foreign shadowRoot in clearChildrenSafe', () => {

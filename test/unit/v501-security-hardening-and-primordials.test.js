@@ -1114,8 +1114,8 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
   assert.equal(tabs[1].getAttribute('tabindex'), '-1');
   assert.equal(tabs[2].getAttribute('tabindex'), '-1');
 
-  tabs[0].dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {} });
-  assert.equal(focusedEl, tabs[1], 'ArrowRight must focus next tab');
+  tabs[0].dispatchEvent({ type: 'keydown', key: 'ArrowRight', isTrusted: true, preventDefault() {} });
+  assert.ok(focusedEl === tabs[1], 'ArrowRight must focus next tab');
   assert.equal(tabs[1].getAttribute('tabindex'), '0', 'Focused active tab must have tabindex=0');
   assert.equal(tabs[0].getAttribute('tabindex'), '-1', 'Previous tab must revert to tabindex=-1');
 
@@ -1123,17 +1123,17 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
   const tab1RefBeforeUpdate = tabs[1];
   ctrl.update(tabsTree, { activeTab: 't2' });
   const tabsAfterUpdate = tabHost.querySelectorAll('[role="tab"]');
-  assert.equal(tabsAfterUpdate[1], tab1RefBeforeUpdate, 'Controlled update() must preserve tab button DOM node identity and focus');
+  assert.ok(tabsAfterUpdate[1] === tab1RefBeforeUpdate, 'Controlled update() must preserve tab button DOM node identity and focus');
   assert.equal(tabsAfterUpdate[1].getAttribute('aria-selected'), 'true');
   assert.equal(tabsAfterUpdate[1].getAttribute('tabindex'), '0');
   assert.equal(tabsAfterUpdate[0].getAttribute('tabindex'), '-1');
 
-  tabsAfterUpdate[1].dispatchEvent({ type: 'keydown', key: 'End', preventDefault() {} });
-  assert.equal(focusedEl, tabsAfterUpdate[2], 'End must focus last tab');
-  tabsAfterUpdate[2].dispatchEvent({ type: 'keydown', key: 'Home', preventDefault() {} });
-  assert.equal(focusedEl, tabsAfterUpdate[0], 'Home must focus first tab');
-  tabsAfterUpdate[0].dispatchEvent({ type: 'keydown', key: 'ArrowLeft', preventDefault() {} });
-  assert.equal(focusedEl, tabsAfterUpdate[2], 'ArrowLeft from first tab must wrap to last tab');
+  tabsAfterUpdate[1].dispatchEvent({ type: 'keydown', key: 'End', isTrusted: true, preventDefault() {} });
+  assert.ok(focusedEl === tabsAfterUpdate[2], 'End must focus last tab');
+  tabsAfterUpdate[2].dispatchEvent({ type: 'keydown', key: 'Home', isTrusted: true, preventDefault() {} });
+  assert.ok(focusedEl === tabsAfterUpdate[0], 'Home must focus first tab');
+  tabsAfterUpdate[0].dispatchEvent({ type: 'keydown', key: 'ArrowLeft', isTrusted: true, preventDefault() {} });
+  assert.ok(focusedEl === tabsAfterUpdate[2], 'ArrowLeft from first tab must wrap to last tab');
   assert.ok(tabChanges.length >= 4);
 
   // 3. toast-manager destructive confirm dialog focuses cancelBtn first (both destructive: true and variant: 'danger')
@@ -2320,19 +2320,31 @@ test('ag-addon CLI enforces reserved pluginId rejection, non-dir ancestor checks
     }
 
     // 6. scanUnsafeSinksAst fails closed with ERR_SDK_ACORN_UNAVAILABLE if Acorn cannot be loaded
-    const origLoad = Module._load;
+    const origResolveFilename = Module._resolveFilename;
+    const origLstat = fs.lstatSync;
     try {
-      Module._load = function patchedLoad(request, parent, isMain) {
-        if (request === 'acorn' || String(request).endsWith('acorn.cjs') || String(request).endsWith(`${path.sep}acorn`)) {
+      fs.lstatSync = function patchedLstat(p, opts) {
+        if (String(p).endsWith('acorn.cjs')) {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        }
+        return origLstat.call(fs, p, opts);
+      };
+      Module._resolveFilename = function patchedResolve(request, parent, isMain, options) {
+        if (
+          request === 'acorn' ||
+          String(request).endsWith('acorn.cjs') ||
+          String(request).endsWith(`${path.sep}acorn`)
+        ) {
           throw Object.assign(new Error('SIMULATED_MISSING_ACORN'), { code: 'MODULE_NOT_FOUND' });
         }
-        return origLoad.apply(this, arguments);
+        return origResolveFilename.call(this, request, parent, isMain, options);
       };
       const noAcorn = agAddonCli.scanUnsafeSinksAst('const x = 1;');
       assert.equal(noAcorn.ok, false);
       assert.deepEqual(noAcorn.violations, [agAddonCli.SDK_CLI_ERROR.ACORN_UNAVAILABLE]);
     } finally {
-      Module._load = origLoad;
+      Module._resolveFilename = origResolveFilename;
+      fs.lstatSync = origLstat;
     }
   } finally {
     rmSafe(tmp);
@@ -2346,6 +2358,7 @@ test('SDK test-host enforces settings JSON validation, read-only config scopes, 
     updateState: null,
     configScopes: {
       'cfg.ro': { data: { k: 1 }, sha256: 'sha-ro-1', supportsRefresh: false, supportsBackups: true, actions: ['reload'] },
+      'cfg.fresh': { data: {}, sha256: 'sha-fresh-0', supportsRefresh: false, supportsBackups: true, actions: [] },
     },
   });
 
@@ -2389,7 +2402,7 @@ test('SDK test-host enforces settings JSON validation, read-only config scopes, 
   await assert.rejects(() => ctxRo.configBridge.write('cfg.ro', { k: 2 }), /ERR_CONFIG_SCOPE_READ_ONLY/);
   await assert.rejects(() => ctxRo.configBridge.restoreBackup('cfg.ro'), /ERR_CONFIG_SCOPE_READ_ONLY/);
 
-  // Fresh rw scope (not pre-seeded in configScopes) creates state and reports empty backups cleanly
+  // Declared empty rw scope reports empty backups cleanly and accepts valid writes
   const emptyBackups = await ctxRo.configBridge.listBackups('cfg.fresh');
   assert.equal(emptyBackups.ok, true);
   assert.deepEqual(emptyBackups.backups, []);

@@ -129,14 +129,16 @@ function rmSafe(dir) {
 function createHardlinkFsStub(baseFs = fs, nlink = 2) {
   return {
     ...baseFs,
-    fstatSync(fd) {
-      const real = baseFs.fstatSync(fd);
+    fstatSync(fd, opts) {
+      const real = baseFs.fstatSync(fd, opts);
       return {
         isFile: () => real.isFile(),
         isDirectory: () => real.isDirectory(),
         isSymbolicLink: () => false,
+        dev: real.dev,
+        ino: real.ino,
         size: real.size,
-        nlink,
+        nlink: opts && opts.bigint ? BigInt(nlink) : nlink,
         mtimeMs: real.mtimeMs,
       };
     },

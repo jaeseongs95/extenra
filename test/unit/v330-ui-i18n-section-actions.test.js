@@ -476,6 +476,20 @@ test('TC-V331-SECURITY: Desktop host-loader serializes uiSectionTargets and sect
 test('TC-V332-HEADER-LOCALE-06: Settings Page header renders host [한국어|EN] switcher in Desktop inline & modal/Remote Web, syncs global locale + Addon Manager + getTitle, and honors showLocaleSwitch:false', async () => {
   const baseHost = createTestHost({ locale: 'en' });
   const { doc, win } = baseHost;
+  const closedShadowRoots = new WeakMap();
+  const origCreateElement = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const el = origCreateElement(tag);
+    if (el && typeof el.attachShadow === 'function') {
+      const origAttachShadow = el.attachShadow.bind(el);
+      el.attachShadow = (init) => {
+        const sr = origAttachShadow(init);
+        closedShadowRoots.set(el, sr);
+        return sr;
+      };
+    }
+    return el;
+  };
   const storage = new Map();
   win.localStorage = {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
@@ -555,7 +569,8 @@ test('TC-V332-HEADER-LOCALE-06: Settings Page header renders host [한국어|EN]
   const inlineOpen = pageHandle.open();
   assert.ok(inlineOpen);
   assert.equal(inlineOpen.kind, 'inline-settings');
-  const sr = inlineOpen.element.shadowRoot;
+  assert.equal(inlineOpen.element.shadowRoot, null, 'Inline settings page header shadowRoot must be closed');
+  const sr = closedShadowRoots.get(inlineOpen.element);
   assert.ok(sr);
   // v3.3.4 regression guard: .ag-inline-header must reserve 36px on the right (matching .ah-header)
   // so the right-aligned [한국어|EN] switcher never overlaps Antigravity's native Settings close (×) button.
@@ -566,13 +581,18 @@ test('TC-V332-HEADER-LOCALE-06: Settings Page header renders host [한국어|EN]
     inlineHeaderRuleMatch && /padding-right\s*:\s*36px\b/.test(inlineHeaderRuleMatch[0]),
     'Inline Settings .ag-inline-header must include padding-right: 36px clearance for native close button'
   );
-  const langGroup = sr.querySelector('[data-addon-host-control="locale-switch"]');
+  const headerHost = sr.querySelector('[data-addon-host-attribution-host="1"]');
+  assert.ok(headerHost, 'Inline Settings must mount closed header host');
+  assert.equal(headerHost.shadowRoot, null, 'Inline Settings header shadowRoot must be closed');
+  const headerSr = closedShadowRoots.get(headerHost);
+  assert.ok(headerSr, 'Captured inline header shadowRoot must exist');
+  const langGroup = headerSr.querySelector('[data-addon-host-control="locale-switch"]');
   assert.ok(langGroup, 'Inline Settings header must render host locale switch by default');
-  const koBtn = sr.querySelector('[data-addon-host-lang="ko"]');
-  const enBtn = sr.querySelector('[data-addon-host-lang="en"]');
+  const koBtn = headerSr.querySelector('[data-addon-host-lang="ko"]');
+  const enBtn = headerSr.querySelector('[data-addon-host-lang="en"]');
   assert.ok(koBtn && enBtn);
   assert.equal(enBtn.getAttribute('aria-pressed'), 'true');
-  assert.equal(sr.querySelector('h2').textContent, 'Statusbar Settings');
+  assert.equal(headerSr.querySelector('h2').textContent, 'Statusbar Settings');
 
   // Clicking [한국어] updates global host locale storage, fires ctx.i18n.onDidChange, and updates dynamic getTitle()
   koBtn.click({ isTrusted: true });
@@ -581,7 +601,7 @@ test('TC-V332-HEADER-LOCALE-06: Settings Page header renders host [한국어|EN]
   assert.deepEqual(seenLocales, ['ko']);
   assert.equal(koBtn.getAttribute('aria-pressed'), 'true');
   assert.equal(enBtn.getAttribute('aria-pressed'), 'false');
-  assert.equal(sr.querySelector('h2').textContent, '상태바 설정');
+  assert.equal(headerSr.querySelector('h2').textContent, '상태바 설정');
 
   // Untrusted synthetic click is ignored
   enBtn.click({ isTrusted: false });
@@ -598,7 +618,11 @@ test('TC-V332-HEADER-LOCALE-06: Settings Page header renders host [한국어|EN]
     schema: { type: 'text', id: 'q-txt', text: 'quiet' },
   });
   const quietOpen = quietPage.open();
-  assert.equal(quietOpen.element.shadowRoot.querySelector('[data-addon-host-control="locale-switch"]'), null);
+  assert.equal(quietOpen.element.shadowRoot, null);
+  const quietSr = closedShadowRoots.get(quietOpen.element);
+  const quietHeaderHost = quietSr.querySelector('[data-addon-host-attribution-host="1"]');
+  assert.ok(quietHeaderHost && quietHeaderHost.shadowRoot === null);
+  assert.equal(closedShadowRoots.get(quietHeaderHost).querySelector('[data-addon-host-control="locale-switch"]'), null);
   quietOpen.close();
 
   // 3. Modal / Remote Web Settings Page (.ag-ui-header) also mounts [한국어|EN] switch and syncs global locale

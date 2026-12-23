@@ -76,6 +76,7 @@ function matchSingleSelector(el, sel) {
 
 function createFullMockDom({ withShadow = true, withStyleMethods = true } = {}) {
   const docRef = { current: null };
+  const shadowRoots = new WeakMap();
 
   function makeStyle() {
     const st = {};
@@ -310,7 +311,8 @@ function createFullMockDom({ withShadow = true, withStyleMethods = true } = {}) 
         sr.mode = mode;
         sr.host = el;
         sr.activeElement = null;
-        shadowRootRef = sr;
+        shadowRootRef = mode === 'open' ? sr : null;
+        shadowRoots.set(el, sr);
         return sr;
       };
     }
@@ -332,6 +334,7 @@ function createFullMockDom({ withShadow = true, withStyleMethods = true } = {}) 
     readyState: 'complete',
     createElement: makeEl,
     createTextNode: makeTextNode,
+    _getShadowRoot: (el) => shadowRoots.get(el) || null,
     querySelector: (sel) => html.querySelector(sel),
     querySelectorAll: (sel) => html.querySelectorAll(sel),
     addEventListener(type, fn) {
@@ -982,8 +985,10 @@ test('TC-COV95-R05: toast-manager covers shadow toast actions/close, confirm & p
     }
   );
   const toastHost = body.querySelector('[data-addon-host-toast-root="1"]');
-  const closeBtn = toastHost.shadowRoot.querySelector('.ag-toast-close');
-  const actBtn = toastHost.shadowRoot.querySelector('.ag-toast-btn');
+  assert.equal(toastHost.shadowRoot, null, 'Toast host shadowRoot must be closed');
+  const toastSr = doc._getShadowRoot(toastHost);
+  const closeBtn = toastSr.querySelector('.ag-toast-close');
+  const actBtn = toastSr.querySelector('.ag-toast-btn');
   closeBtn.dispatchEvent({ type: 'click', isTrusted: false });
   actBtn.dispatchEvent({ type: 'click', isTrusted: false });
   assert.equal(actCalled, 0);
@@ -1001,7 +1006,8 @@ test('TC-COV95-R05: toast-manager covers shadow toast actions/close, confirm & p
   const confirmPromise = tm.confirm({ pluginId: 'p-t' }, 'Confirm this?');
   const dlg1 = body.querySelector('dialog[data-addon-host-modal-dialog="1"]');
   assert.ok(dlg1);
-  const sr1 = dlg1.firstChild.shadowRoot;
+  assert.equal(dlg1.firstChild.shadowRoot, null, 'Confirm dialog shadowRoot must be closed');
+  const sr1 = doc._getShadowRoot(dlg1.firstChild);
   const confirmBtn1 = sr1.querySelector('[data-ag-dialog-confirm="1"]');
   confirmBtn1.dispatchEvent({ type: 'click', isTrusted: false });
   confirmBtn1.dispatchEvent({ type: 'click', isTrusted: true });
@@ -1011,7 +1017,8 @@ test('TC-COV95-R05: toast-manager covers shadow toast actions/close, confirm & p
   // Confirm dialog cancelled via cancel button + destructive flag
   const confirmPromise2 = tm.confirm({ pluginId: 'p-t', displayName: 'DP' }, { message: 'Delete?', destructive: true });
   const dlg2 = body.querySelector('dialog[data-addon-host-modal-dialog="1"]');
-  const sr2 = dlg2.firstChild.shadowRoot;
+  assert.equal(dlg2.firstChild.shadowRoot, null);
+  const sr2 = doc._getShadowRoot(dlg2.firstChild);
   const cancelBtn2 = sr2.querySelector('[data-ag-dialog-cancel="1"]');
   cancelBtn2.dispatchEvent({ type: 'click', isTrusted: false });
   cancelBtn2.dispatchEvent({ type: 'click', isTrusted: true });
@@ -1023,7 +1030,8 @@ test('TC-COV95-R05: toast-manager covers shadow toast actions/close, confirm & p
     { title: 'Secret', message: 'Enter key', inputType: 'password', defaultValue: 'init', placeholder: 'key...' }
   );
   const dlg3 = body.querySelector('dialog[data-addon-host-modal-dialog="1"]');
-  const sr3 = dlg3.firstChild.shadowRoot;
+  assert.equal(dlg3.firstChild.shadowRoot, null);
+  const sr3 = doc._getShadowRoot(dlg3.firstChild);
   const input3 = sr3.querySelector('input');
   input3.value = 'typed-secret';
   input3.dispatchEvent({ type: 'keydown', key: 'a', isTrusted: true });
@@ -1314,18 +1322,18 @@ test('TC-COV95-R09: ui-schema-renderer covers nested state fields, proto guards,
   // Nested state write & proto guard
   const nestedIn = ctrl.getElementById('nested-in');
   nestedIn.value = 'deep';
-  nestedIn.dispatchEvent({ type: 'input' });
+  nestedIn.dispatchEvent({ type: 'input', isTrusted: true });
   assert.equal(ctrl.getState().a.b.c, 'deep');
 
   const protoIn = ctrl.getElementById('proto-in');
   protoIn.value = 'hack';
-  protoIn.dispatchEvent({ type: 'input' });
+  protoIn.dispatchEvent({ type: 'input', isTrusted: true });
   assert.equal(({}).x, undefined);
 
   // Fallback to node.id when field omitted + untrusted event guards
   const noFieldIn = ctrl.getElementById('no-field-in');
   noFieldIn.value = 'v';
-  noFieldIn.dispatchEvent({ type: 'input' });
+  noFieldIn.dispatchEvent({ type: 'input', isTrusted: true });
   assert.equal(ctrl.getState()['no-field-in'], 'v');
   noFieldIn.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
   assert.equal(ctrl.getState()['no-field-in'], 'v');
@@ -1339,7 +1347,7 @@ test('TC-COV95-R09: ui-schema-renderer covers nested state fields, proto guards,
 
   const ta = ctrl.getElementById('no-field-ta');
   ta.value = 'ta-v';
-  ta.dispatchEvent({ type: 'input' });
+  ta.dispatchEvent({ type: 'input', isTrusted: true });
   assert.equal(ctrl.getState()['no-field-ta'], 'ta-v');
 
   const sl = ctrl.getElementById('no-field-sl');
@@ -1351,7 +1359,7 @@ test('TC-COV95-R09: ui-schema-renderer covers nested state fields, proto guards,
 
   const sd = ctrl.getElementById('no-field-sd');
   sd.value = '42';
-  sd.dispatchEvent({ type: 'input' });
+  sd.dispatchEvent({ type: 'input', isTrusted: true });
   assert.equal(ctrl.getState()['no-field-sd'], 42);
 
   const btn = ctrl.getElementById('no-act-btn');
@@ -1890,12 +1898,14 @@ test('TC-COV95-REN-02: context-v3 covers layoutModes, remote bridge secrets pers
   // ui.confirm & ui.prompt via context-v3
   const cP = ctx.ui.confirm('Proceed?');
   const cDlg = body.querySelector('dialog[data-addon-host-modal-dialog="1"]');
-  cDlg.firstChild.shadowRoot.querySelector('[data-ag-dialog-confirm="1"]').dispatchEvent({ type: 'click', isTrusted: true });
+  assert.equal(cDlg.firstChild.shadowRoot, null, 'confirm dialog shadowRoot must be closed');
+  doc._getShadowRoot(cDlg.firstChild).querySelector('[data-ag-dialog-confirm="1"]').dispatchEvent({ type: 'click', isTrusted: true });
   assert.equal(await cP, true);
 
   const pP = ctx.ui.prompt('Value?');
   const pDlg = body.querySelector('dialog[data-addon-host-modal-dialog="1"]');
-  pDlg.firstChild.shadowRoot.querySelector('[data-ag-dialog-cancel="1"]').dispatchEvent({ type: 'click', isTrusted: true });
+  assert.equal(pDlg.firstChild.shadowRoot, null, 'prompt dialog shadowRoot must be closed');
+  doc._getShadowRoot(pDlg.firstChild).querySelector('[data-ag-dialog-cancel="1"]').dispatchEvent({ type: 'click', isTrusted: true });
   assert.equal(await pP, null);
 
   // mountCanvas injects --ag-* token style into shadowRoot
@@ -1928,7 +1938,8 @@ test('TC-COV95-REN-02: context-v3 covers layoutModes, remote bridge secrets pers
   });
   assert.equal(modalOv.element.getAttribute('data-v3-nt'), 'true');
   assert.ok(modalOv.getPlacement());
-  assert.deepEqual(modalOv.getState(), { a: 1 });
+  assert.equal(Object.getPrototypeOf(modalOv.getState()), null);
+  assert.deepEqual({ ...modalOv.getState() }, { a: 1 });
   assert.ok(modalOv.getElementById('tx'));
   modalOv.update({ type: 'stack', id: 's', children: [{ type: 'text', id: 'tx', text: 'Updated' }] }, { a: 2 });
   themeAndI18n.setLocale('ko');
@@ -2509,9 +2520,18 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
       if (typeof mo.cb === 'function') mo.cb([]);
     }
 
-    const getActionErrorBanner = () =>
-      sr.querySelectorAll('.ah-banner--error').find((el) => el.textContent !== 'Previous warning') || null;
-    assert.ok(sr.querySelectorAll('[role="alert"]').some((el) => el.textContent === 'Previous warning'));
+    const getBridgeErrorBanner = () => {
+      const card = sr.querySelector('[data-ah-section="remote-bridge"]');
+      return card ? card.querySelector('.ah-banner--error') : null;
+    };
+    const getActionErrorBanner = () => {
+      const bridgeErr = getBridgeErrorBanner();
+      return sr.querySelectorAll('.ah-banner--error').find((el) => el !== bridgeErr) || null;
+    };
+    const initialBridgeErr = getBridgeErrorBanner();
+    assert.ok(initialBridgeErr, 'Sanitized bridge error banner must be rendered');
+    assert.equal(initialBridgeErr.textContent, '원격 호스트 브리지 설정 저장에 실패했습니다.');
+    assert.equal(sr.querySelectorAll('[role="alert"]').some((el) => el.textContent.includes('Previous warning')), false);
 
     // Exercise failure, throw, and success for configureRemoteBridge, rotateRemoteBridgeToken, rebuildRemoteBundle, setRemoteAddonPreference
     const saveBridgeBtn = sr.querySelector('[data-ah-bridge-save="1"]');
@@ -2633,8 +2653,8 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
     // Clicking navElement / pluginNavElement inside sidebar while open -> ignored by listClickHandler (lines 2795-2803)
     const navEl = ui.getElements().navElement;
     const pNavEls = ui.getElements().pluginNavElements;
-    sidebarCol.dispatchEvent({ type: 'click', target: navEl });
-    if (pNavEls[0]) sidebarCol.dispatchEvent({ type: 'click', target: pNavEls[0] });
+    sidebarCol.dispatchEvent({ type: 'click', target: navEl, isTrusted: true });
+    if (pNavEls[0]) sidebarCol.dispatchEvent({ type: 'click', target: pNavEls[0], isTrusted: true });
 
     // Open canvas page (replaces schema page & reuses pluginPaneHostElement)
     const inlineCanvasHandle = spc.openSettingsPage('orphan-plugin', 'extra-pg').handle;
@@ -2642,7 +2662,7 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
     assert.equal(canvasMountCount, 1);
 
     // Click native sidebar item -> closes inline pane & restores native content
-    sidebarCol.dispatchEvent({ type: 'click', target: navGeneral });
+    sidebarCol.dispatchEvent({ type: 'click', target: navGeneral, isTrusted: true });
     assert.equal(ui.getActivePluginPageKey(), null);
     assert.equal(inlineCanvasHandle.close(), false);
 

@@ -1056,29 +1056,33 @@ test('fs-lock-atomic logs heartbeat lutimes/close failures, release failures, an
   // Heartbeat with effectiveStaleMs=2000 (intervalMs=666): tick(700) triggers DIR_LUTIMES_FAILED and OWNER_FD_CLOSE_FAILED.
   const lockHb = path.join(tmp, 'hb.lock');
   const origCloseSync = fs.closeSync;
+  let acq = null;
   t.mock.timers.enable({ apis: ['setInterval'] });
-  const acq = acquireExclusiveLockDetailed(lockHb, 1500);
-  assert.equal(acq.ok, true);
-  withPatchedProps(
-    fs,
-    {
-      lutimesSync() {
-        throw makeCodedError('EPERM', 'lutimes denied');
+  try {
+    acq = acquireExclusiveLockDetailed(lockHb, 1500);
+    assert.equal(acq.ok, true);
+    withPatchedProps(
+      fs,
+      {
+        lutimesSync() {
+          throw makeCodedError('EPERM', 'lutimes denied');
+        },
+        closeSync(fd) {
+          const stack = new Error().stack || '';
+          const ret = origCloseSync.call(fs, fd);
+          if (stack.includes('refreshOwnedLockActivitySafe')) {
+            throw makeCodedError('EIO', 'close failed');
+          }
+          return ret;
+        },
       },
-      closeSync(fd) {
-        const stack = new Error().stack || '';
-        const ret = origCloseSync.call(fs, fd);
-        if (stack.includes('refreshOwnedLockActivitySafe')) {
-          throw makeCodedError('EIO', 'close failed');
-        }
-        return ret;
-      },
-    },
-    () => {
-      t.mock.timers.tick(700);
-    }
-  );
-  t.mock.timers.reset();
+      () => {
+        t.mock.timers.tick(700);
+      }
+    );
+  } finally {
+    t.mock.timers.reset();
+  }
   let ops = getLockDiagnostics().map((d) => d.op);
   assert.ok(ops.includes('DIR_LUTIMES_FAILED'), `expected DIR_LUTIMES_FAILED in ${JSON.stringify(ops)}`);
   assert.ok(ops.includes('OWNER_FD_CLOSE_FAILED'), `expected OWNER_FD_CLOSE_FAILED in ${JSON.stringify(ops)}`);
@@ -1243,13 +1247,17 @@ test('update-manager fallback manifest readers survive readdir/lstat/JSON errors
   assert.equal(cachedAfterParse.plugins['valid-p'].updateAvailable, false);
   await mgrParse.dispose();
 
-  // Sync fallback handles non-ENOENT lstatSync error on addonsDir (lines 186-188).
+  // Sync fallback handles non-ENOENT lstatSync error on addonsDir (lines 186-188) and records UPDATE_MANIFEST_STAT_ERR.
   const origLstatSync = fs.lstatSync;
+  const statDiags = [];
   withPatchedProps(
     fs,
     {
       lstatSync(p, opts) {
-        if (path.resolve(String(p)) === path.resolve(fx.addonsDir)) {
+        if (
+          path.resolve(String(p)) === path.resolve(fx.addonsDir) &&
+          !String(new Error().stack || '').includes('hasUnsafeAncestorDirectory')
+        ) {
           throw makeCodedError('EACCES', 'addons dir denied');
         }
         return origLstatSync.call(fs, p, opts);
@@ -1268,10 +1276,15 @@ test('update-manager fallback manifest readers survive readdir/lstat/JSON errors
         updateStatePath: fx.updateStatePath,
         trustedSourcesPath: fx.trustedPath,
         disableScheduler: true,
+        recordDiag: (level, code, detail) => statDiags.push({ level, code, detail }),
       });
       assert.ok(mgrStat.getCachedState().plugins['valid-p']);
       return mgrStat.dispose();
     }
+  );
+  assert.ok(
+    statDiags.some((d) => d.code === 'UPDATE_MANIFEST_STAT_ERR'),
+    `expected UPDATE_MANIFEST_STAT_ERR, got ${JSON.stringify(statDiags)}`
   );
 
   // Async fallback handles non-ENOENT readdir rejection on addonsDir (lines 155-156).
@@ -1291,6 +1304,7 @@ test('update-manager fallback manifest readers survive readdir/lstat/JSON errors
   );
 
   const origReaddir = fs.promises.readdir;
+  const readdirDiags = [];
   const mgrReaddir = createUpdateManager({
     hostVersion: '3.6.0',
     buildSha8: 'old12345',
@@ -1303,6 +1317,7 @@ test('update-manager fallback manifest readers survive readdir/lstat/JSON errors
     updateStatePath: fx.updateStatePath,
     trustedSourcesPath: fx.trustedPath,
     disableScheduler: true,
+    recordDiag: (level, code, detail) => readdirDiags.push({ level, code, detail }),
   });
   await withPatchedProps(
     fs.promises,
@@ -1315,9 +1330,19 @@ test('update-manager fallback manifest readers survive readdir/lstat/JSON errors
       },
     },
     async () => {
+      // Explicit contract: fallback readdir EACCES records UPDATE_MANIFEST_READDIR_ERR and yields empty plugin check list without crashing.
       const chk = await mgrReaddir.checkAllUpdates({ target: 'plugins' });
       assert.equal(chk.ok, true);
+      assert.deepEqual(chk.plugins, {});
     }
+  );
+  assert.ok(
+    readdirDiags.some((d) => d.code === 'UPDATE_MANIFEST_READDIR_ERR'),
+    `expected UPDATE_MANIFEST_READDIR_ERR, got ${JSON.stringify(readdirDiags)}`
+  );
+  assert.ok(
+    diags.some((d) => d.code === 'UPDATE_MANIFEST_PARSE_ERR'),
+    `expected UPDATE_MANIFEST_PARSE_ERR in diags, got ${JSON.stringify(diags)}`
   );
   await mgrReaddir.dispose();
 
@@ -1430,11 +1455,14 @@ test('update-manager fallback manifest readers survive readdir/lstat/JSON errors
     }
   };
   mgrSched.startScheduler();
-  t.mock.timers.tick(50);
-  await waitForTickErrs(1);
-  t.mock.timers.tick(3600 * 1000);
-  await waitForTickErrs(2);
-  t.mock.timers.reset();
+  try {
+    t.mock.timers.tick(50);
+    await waitForTickErrs(1);
+    t.mock.timers.tick(3600 * 1000);
+    await waitForTickErrs(2);
+  } finally {
+    t.mock.timers.reset();
+  }
   await mgrSched.dispose();
   const tickErrs = schedDiags.filter((d) => d.code === 'UPDATE_SCHEDULER_TICK_ERR' && d.detail === 'E_TICK_FAIL');
   assert.equal(tickErrs.length, 2, `expected 2 tick errors, got ${JSON.stringify(schedDiags)}`);

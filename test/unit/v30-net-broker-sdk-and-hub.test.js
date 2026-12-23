@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 
 const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
 const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
@@ -14,24 +15,17 @@ const { defineAddon, h, createTestHost } = require('../../packages/sdk/src');
 const { cmdInit, cmdCheck, cmdBuildOrPack } = require('../../packages/sdk/bin/ag-addon');
 const { buildCuratedAllInOneUserscript, buildHubFiles } = require('../../scripts/build-hub');
 
-function runInMockEnv(code, env) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
-  const file = path.join(dir, 'chunk.cjs');
-  const source =
-    "'use strict';\n" +
-    'module.exports = function __run(__env) {\n' +
-    '  const module = undefined;\n' +
-    '  const exports = undefined;\n' +
-    '  const { window, globalThis, self, document, location, navigator, crypto, URL, TextEncoder, TextDecoder, console, localStorage, setTimeout, clearTimeout, addEventListener, removeEventListener } = __env;\n' +
-    '  void module; void exports; void window; void globalThis; void self; void document; void location; void navigator; void crypto; void URL; void TextEncoder; void TextDecoder; void console; void localStorage; void setTimeout; void clearTimeout; void addEventListener; void removeEventListener;\n' +
-    code +
-    '\n};\n';
+function runIsolatedNodeScript(source, timeout = 10000) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-child-'));
+  const file = path.join(dir, 'run.cjs');
   try {
     fs.writeFileSync(file, source, 'utf8');
-    const fn = require(file);
-    return fn(env);
+    const res = spawnSync(process.execPath, [file], { encoding: 'utf8', timeout });
+    if (res.status !== 0) {
+      throw new Error(`Isolated child exited ${res.status}: ${res.stderr || res.stdout}`);
+    }
+    return res.stdout;
   } finally {
-    delete require.cache[file];
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -471,61 +465,180 @@ test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Sh
   vmWin.globalThis = vmWin;
   vmWin.self = vmWin;
 
-  const sandbox = vmWin;
-  runInMockEnv(curated, sandbox);
-  // Wait for auto-boot snippet promise chain to settle
-  await new Promise((r) => setTimeout(r, 60));
-
+  const childOutRaw = runIsolatedNodeScript(`'use strict';
+const { webcrypto } = require('node:crypto');
+const elementsById = new Map();
+const attachShadowCalls = [];
+function makeVmNode(tag) {
+  const attrs = new Map();
+  const listeners = Object.create(null);
+  const node = {
+    nodeType: 1,
+    tagName: String(tag || 'div').toUpperCase(),
+    className: '',
+    textContent: '',
+    style: { setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; } },
+    children: [],
+    childNodes: [],
+    parentNode: null,
+    parentElement: null,
+    shadowRoot: null,
+    isConnected: true,
+    setAttribute(k, v) {
+      const ks = String(k);
+      const vs = String(v);
+      attrs.set(ks, vs);
+      if (ks === 'id') elementsById.set(vs, node);
+    },
+    getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
+    hasAttribute(k) { return attrs.has(String(k)); },
+    removeAttribute(k) { attrs.delete(String(k)); },
+    appendChild(ch) {
+      if (ch.parentNode && ch.parentNode.removeChild) ch.parentNode.removeChild(ch);
+      ch.parentNode = this;
+      ch.parentElement = this.nodeType === 1 ? this : null;
+      this.children.push(ch);
+      this.childNodes.push(ch);
+      return ch;
+    },
+    removeChild(ch) {
+      this.children = this.children.filter((c) => c !== ch);
+      this.childNodes = this.childNodes.filter((c) => c !== ch);
+      ch.parentNode = null;
+      ch.parentElement = null;
+      return ch;
+    },
+    remove() {
+      if (this.parentNode && typeof this.parentNode.removeChild === 'function') this.parentNode.removeChild(this);
+    },
+    attachShadow(init) {
+      const mode = init && init.mode ? String(init.mode) : 'open';
+      const sr = makeVmNode('#shadow-root');
+      sr.host = this;
+      sr.mode = mode;
+      attachShadowCalls.push({ id: this.getAttribute('id'), mode, hostEl: this });
+      this.shadowRoot = mode === 'open' ? sr : null;
+      return sr;
+    },
+    addEventListener(ev, fn) { if (!listeners[ev]) listeners[ev] = []; listeners[ev].push(fn); },
+    removeEventListener(ev, fn) { if (listeners[ev]) listeners[ev] = listeners[ev].filter((f) => f !== fn); },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    focus() { this.focused = true; },
+  };
+  return node;
+}
+const vmDocEl = makeVmNode('html');
+const vmHead = makeVmNode('head');
+const vmBody = makeVmNode('body');
+vmDocEl.appendChild(vmHead);
+vmDocEl.appendChild(vmBody);
+const vmDoc = {
+  documentElement: vmDocEl,
+  head: vmHead,
+  body: vmBody,
+  activeElement: null,
+  createElement: (tag) => makeVmNode(tag),
+  getElementById: (id) => elementsById.get(id) || null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener(ev, fn) { vmDocEl.addEventListener(ev, fn); },
+  removeEventListener(ev, fn) { vmDocEl.removeEventListener(ev, fn); },
+};
+const vmStorageMap = new Map();
+const vmLocalStorage = {
+  getItem: (k) => (vmStorageMap.has(k) ? vmStorageMap.get(k) : null),
+  setItem: (k, v) => vmStorageMap.set(k, String(v)),
+  removeItem: (k) => vmStorageMap.delete(k),
+};
+const vmBootWarnings = [];
+const winListeners = Object.create(null);
+const sandbox = {
+  document: vmDoc,
+  location: { href: 'https://antigravity.google.com/workspace', origin: 'https://antigravity.google.com', protocol: 'https:', hostname: 'antigravity.google.com' },
+  navigator: { language: 'en-US' },
+  crypto: webcrypto,
+  URL,
+  TextEncoder,
+  TextDecoder,
+  console: {
+    warn(...args) { vmBootWarnings.push(args.join(' ')); },
+    error(...args) { vmBootWarnings.push(args.join(' ')); },
+  },
+  localStorage: vmLocalStorage,
+  setTimeout,
+  clearTimeout,
+  addEventListener(ev, fn) { if (!winListeners[ev]) winListeners[ev] = []; winListeners[ev].push(fn); },
+  removeEventListener(ev, fn) { if (winListeners[ev]) winListeners[ev] = winListeners[ev].filter((f) => f !== fn); },
+  GM: { xmlHttpRequest: () => 'LEAKED' },
+  GM_xmlhttpRequest: () => 'LEAKED',
+  GM_getValue: () => 'LEAKED',
+  GM_setValue: () => 'LEAKED',
+  GM_deleteValue: () => 'LEAKED',
+  GM_addStyle: () => 'LEAKED',
+  GM_info: { script: { name: 'LEAKED' } },
+  GM_openInTab: () => 'LEAKED',
+  GM_registerMenuCommand: () => 'LEAKED',
+  GM_notification: () => 'LEAKED',
+  GM_download: () => 'LEAKED',
+  GM_cookie: () => 'LEAKED',
+  unsafeWindow: { leaked: true },
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+sandbox.self = sandbox;
+(function (module, exports, window, globalThis, self, document, location, navigator, crypto, URL, TextEncoder, TextDecoder, console, localStorage, setTimeout, clearTimeout, addEventListener, removeEventListener) {
+${curated}
+})(undefined, undefined, sandbox.window, sandbox.globalThis, sandbox.self, sandbox.document, sandbox.location, sandbox.navigator, sandbox.crypto, sandbox.URL, sandbox.TextEncoder, sandbox.TextDecoder, sandbox.console, sandbox.localStorage, sandbox.setTimeout, sandbox.clearTimeout, sandbox.addEventListener, sandbox.removeEventListener);
+setTimeout(() => {
   try {
-    // 1. Auto-boot MUST have booted runtime and mounted closed Shadow DOM drawer
-    assert.deepEqual(vmBootWarnings, [], `Auto-boot emitted warnings: ${vmBootWarnings.join('; ')}`);
-    assert.ok(sandbox.__addonHostRemoteRuntime, 'Curated bundle must initialize __addonHostRemoteRuntime');
-    const drawerAttach = attachShadowCalls.find((c) => c.id === 'remote-addon-host-drawer-root');
-    assert.ok(drawerAttach, 'Auto-boot must mount the host drawer shadow container');
-    assert.equal(drawerAttach.mode, 'closed', 'Curated bundle drawer MUST attach Shadow DOM with mode: "closed"');
-    assert.equal(
-      drawerAttach.hostEl.shadowRoot,
-      null,
-      'Closed Shadow DOM hostEl.shadowRoot MUST remain null to page/addon scripts'
-    );
-
-    // 2. SECURITY: Bootstrap captures GM_* into private closure and masks globalThis.GM_* so neither lexical nor globalThis access leaks
-    assert.equal(sandbox.GM_xmlhttpRequest, undefined, 'Bootstrap MUST mask globalThis.GM_xmlhttpRequest to undefined (SECURITY)');
-    assert.equal(sandbox.GM_getValue, undefined, 'Bootstrap MUST mask globalThis.GM_getValue to undefined (SECURITY)');
-    assert.equal(
-      sandbox['__remoteAddonHost_antigravity-remote-web'],
-      undefined,
-      'Remote Web bootstrap MUST NOT expose window.__remoteAddonHost_* global (SECURITY)'
-    );
+    const drawerAttach = attachShadowCalls.find((c) => c.id === 'remote-addon-host-drawer-root') || null;
     const probeRaw = vmDocEl.getAttribute('data-gm-probe');
-    assert.ok(probeRaw, 'Packed addon must execute during auto-boot and record GM_* probe');
-    const gmProbe = JSON.parse(probeRaw);
-    for (const key of [
-      'GM',
-      'GM_xmlhttpRequest',
-      'GM_getValue',
-      'GM_setValue',
-      'GM_deleteValue',
-      'GM_addStyle',
-      'GM_info',
-      'GM_openInTab',
-      'GM_registerMenuCommand',
-      'GM_notification',
-      'GM_download',
-      'GM_cookie',
-      'unsafeWindow',
-    ]) {
-      assert.equal(
-        gmProbe[key],
-        'undefined',
-        `Packed addon closure MUST shadow ${key} to undefined (observed: ${gmProbe[key]})`
-      );
-    }
+    process.stdout.write(JSON.stringify({
+      vmBootWarnings,
+      hasRuntime: Boolean(sandbox.__addonHostRemoteRuntime),
+      drawerAttach: drawerAttach ? { mode: drawerAttach.mode, shadowRootIsNull: drawerAttach.hostEl.shadowRoot === null } : null,
+      gmXhrIsUndefined: sandbox.GM_xmlhttpRequest === undefined,
+      gmGetIsUndefined: sandbox.GM_getValue === undefined,
+      hostGlobalIsUndefined: sandbox['__remoteAddonHost_antigravity-remote-web'] === undefined,
+      probeRaw,
+    }));
   } finally {
     const ctrlKey = '__remoteAddonHost_antigravity-remote-web';
-    if (sandbox[ctrlKey] && typeof sandbox[ctrlKey].dispose === 'function') {
-      sandbox[ctrlKey].dispose();
-    }
+    if (sandbox[ctrlKey] && typeof sandbox[ctrlKey].dispose === 'function') sandbox[ctrlKey].dispose();
+  }
+}, 60);
+`);
+  const childOut = JSON.parse(childOutRaw);
+  // 1. Auto-boot MUST have booted runtime and mounted closed Shadow DOM drawer
+  assert.deepEqual(childOut.vmBootWarnings, [], `Auto-boot emitted warnings: ${childOut.vmBootWarnings.join('; ')}`);
+  assert.ok(childOut.hasRuntime, 'Curated bundle must initialize __addonHostRemoteRuntime');
+  assert.ok(childOut.drawerAttach, 'Auto-boot must mount the host drawer shadow container');
+  assert.equal(childOut.drawerAttach.mode, 'closed', 'Curated bundle drawer MUST attach Shadow DOM with mode: "closed"');
+  assert.equal(childOut.drawerAttach.shadowRootIsNull, true, 'Closed Shadow DOM hostEl.shadowRoot MUST remain null to page/addon scripts');
+
+  // 2. SECURITY: Bootstrap captures GM_* into private closure and masks globalThis.GM_* so neither lexical nor globalThis access leaks
+  assert.equal(childOut.gmXhrIsUndefined, true, 'Bootstrap MUST mask globalThis.GM_xmlhttpRequest to undefined (SECURITY)');
+  assert.equal(childOut.gmGetIsUndefined, true, 'Bootstrap MUST mask globalThis.GM_getValue to undefined (SECURITY)');
+  assert.equal(childOut.hostGlobalIsUndefined, true, 'Remote Web bootstrap MUST NOT expose window.__remoteAddonHost_* global (SECURITY)');
+  assert.ok(childOut.probeRaw, 'Packed addon must execute during auto-boot and record GM_* probe');
+  const gmProbe = JSON.parse(childOut.probeRaw);
+  for (const key of [
+    'GM',
+    'GM_xmlhttpRequest',
+    'GM_getValue',
+    'GM_setValue',
+    'GM_deleteValue',
+    'GM_addStyle',
+    'GM_info',
+    'GM_openInTab',
+    'GM_registerMenuCommand',
+    'GM_notification',
+    'GM_download',
+    'GM_cookie',
+    'unsafeWindow',
+  ]) {
+    assert.equal(gmProbe[key], 'undefined', `Packed addon closure MUST shadow ${key} to undefined (observed: ${gmProbe[key]})`);
   }
 
   // REG: Remote Web collector forwards v3 apiVersion & sanitized permissions (stripping localLoopback)

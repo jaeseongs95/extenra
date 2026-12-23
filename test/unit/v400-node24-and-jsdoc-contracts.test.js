@@ -35,22 +35,13 @@ const { buildDeterministicTarGz } = require('../../scripts/pack-runtime-release'
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
-function runInMockEnv(code, env) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
-  const file = path.join(dir, 'host-lib.cjs');
-  const source =
-    "'use strict';\n" +
-    'module.exports = function __run(__env) {\n' +
-    '  const { window, globalThis, self, TextEncoder, TextDecoder } = __env;\n' +
-    '  void window; void globalThis; void self; void TextEncoder; void TextDecoder;\n' +
-    code +
-    '\n};\n';
+function runInIsolatedNodeChild(code, opts = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-child-'));
+  const file = path.join(dir, 'run.cjs');
   try {
-    fs.writeFileSync(file, source, 'utf8');
-    const fn = require(file);
-    return fn(env);
+    fs.writeFileSync(file, code, 'utf8');
+    return spawnSync(process.execPath, [file], { encoding: 'utf8', timeout: 10000, ...opts });
   } finally {
-    delete require.cache[file];
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -379,7 +370,7 @@ test('TC-V400-01: node-version-guard and host/SDK CLIs enforce Node.js >= 24.0.0
     `  process.exitCode = 1;`,
     `});`,
   ].join('\n');
-  const hostProc = spawnSync(process.execPath, ['-e', hostChildCode], { encoding: 'utf8' });
+  const hostProc = runInIsolatedNodeChild(hostChildCode);
   assert.equal(hostProc.status, 1);
   assert.match(hostProc.stderr, /ERR_UNSUPPORTED_NODE_VERSION/);
   assert.match(hostProc.stderr, /Node\.js >= 24\.0\.0/);
@@ -394,15 +385,12 @@ test('TC-V400-01: node-version-guard and host/SDK CLIs enforce Node.js >= 24.0.0
     );
   }
 
-  // Also test direct bin/addon-host.js execution as require.main === module via -r preload shim
-  const hostDirectProc = spawnSync(
-    process.execPath,
-    [
-      '-e',
-      `Object.defineProperty(process.versions, 'node', { value: '22.18.0', configurable: true }); process.argv = [process.execPath, ${JSON.stringify(path.join(REPO_ROOT, 'bin', 'addon-host.js'))}, '--help']; require('node:module')._load(${JSON.stringify(path.join(REPO_ROOT, 'bin', 'addon-host.js'))}, null, true);`,
-    ],
-    { encoding: 'utf8' }
-  );
+  // Also test direct bin/addon-host.js execution as require.main === module via isolated child script
+  const hostDirectCode =
+    `Object.defineProperty(process.versions, 'node', { value: '22.18.0', configurable: true });\n` +
+    `process.argv = [process.execPath, ${JSON.stringify(path.join(REPO_ROOT, 'bin', 'addon-host.js'))}, '--help'];\n` +
+    `require('node:module')._load(${JSON.stringify(path.join(REPO_ROOT, 'bin', 'addon-host.js'))}, null, true);\n`;
+  const hostDirectProc = runInIsolatedNodeChild(hostDirectCode);
   assert.equal(hostDirectProc.status, 1);
   assert.match(hostDirectProc.stderr, /ERR_UNSUPPORTED_NODE_VERSION/);
 
@@ -415,7 +403,7 @@ test('TC-V400-01: node-version-guard and host/SDK CLIs enforce Node.js >= 24.0.0
     `process.stdout.write(JSON.stringify({ res, loaded }));`,
     `if (!res.ok) process.exitCode = 1;`,
   ].join('\n');
-  const sdkProc = spawnSync(process.execPath, ['-e', sdkChildCode], { encoding: 'utf8' });
+  const sdkProc = runInIsolatedNodeChild(sdkChildCode);
   assert.equal(sdkProc.status, 1);
   const sdkOut = JSON.parse(sdkProc.stdout);
   assert.equal(sdkOut.res.ok, false);
@@ -959,25 +947,20 @@ test('TC-V400-04: World 998 net-policy, ui-schema-validator, native overlays, an
   assert.doesNotMatch(hostLibSrc, /\.toReversed\s*\(/, 'Remote Web host library must not call uncaptured toReversed()');
 
   for (const mode of ['missing', 'poisoned']) {
-    const gmProto = {
-      GM_xmlhttpRequest() {
-        return 'SECRET_GM';
-      },
-      unsafeWindow: { secret: 1 },
-    };
-    const fakeWin = Object.create(gmProto);
-    const origHasOwnDesc = Object.getOwnPropertyDescriptor(Object, 'hasOwn');
-    try {
-      if (mode === 'missing') {
-        delete Object.hasOwn;
-      } else {
-        Object.hasOwn = () => false;
-      }
-      runInMockEnv(hostLibSrc, { window: fakeWin, globalThis: fakeWin, self: fakeWin, TextEncoder, TextDecoder });
-    } finally {
-      if (origHasOwnDesc) Object.defineProperty(Object, 'hasOwn', origHasOwnDesc);
-    }
-    assert.equal(gmProto.GM_xmlhttpRequest, undefined, `GM_xmlhttpRequest on prototype must be masked when Object.hasOwn is ${mode}`);
-    assert.equal(gmProto.unsafeWindow, undefined, `unsafeWindow on prototype must be masked when Object.hasOwn is ${mode}`);
+    const childCode = [
+      "'use strict';",
+      'const gmProto = { GM_xmlhttpRequest() { return "SECRET_GM"; }, unsafeWindow: { secret: 1 } };',
+      'const fakeWin = Object.create(gmProto);',
+      mode === 'missing' ? 'delete Object.hasOwn;' : 'Object.hasOwn = () => false;',
+      '(function(window, globalThis, self, TextEncoder, TextDecoder) {',
+      hostLibSrc,
+      '})(fakeWin, fakeWin, fakeWin, TextEncoder, TextDecoder);',
+      'process.stdout.write(JSON.stringify({ gmXhr: typeof gmProto.GM_xmlhttpRequest, unsafeWin: typeof gmProto.unsafeWindow }));',
+    ].join('\n');
+    const childRes = runInIsolatedNodeChild(childCode);
+    assert.equal(childRes.status, 0, `Isolated host-lib check failed (${mode}): ${childRes.stderr}`);
+    const out = JSON.parse(childRes.stdout);
+    assert.equal(out.gmXhr, 'undefined', `GM_xmlhttpRequest on prototype must be masked when Object.hasOwn is ${mode}`);
+    assert.equal(out.unsafeWin, 'undefined', `unsafeWindow on prototype must be masked when Object.hasOwn is ${mode}`);
   }
 });

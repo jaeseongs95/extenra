@@ -298,13 +298,13 @@ test('TC-COV90-R01: ui-schema-renderer builds, interacts with, and patches all 1
 
   const numInput = mounted.getElementById('in1');
   numInput.value = '4040';
-  numInput.dispatchEvent({ type: 'input' });
+  numInput.dispatchEvent({ type: 'input', isTrusted: true });
   numInput.dispatchEvent({ type: 'keydown', key: 'Enter', isComposing: true, isTrusted: true });
   numInput.dispatchEvent({ type: 'keydown', key: 'Enter', isComposing: false, isTrusted: true });
 
   const taEl = mounted.getElementById('ta1');
   taEl.value = 'updated note';
-  taEl.dispatchEvent({ type: 'input' });
+  taEl.dispatchEvent({ type: 'input', isTrusted: true });
 
   const selEl = mounted.getElementById('sl1');
   selEl.value = 'b';
@@ -317,7 +317,7 @@ test('TC-COV90-R01: ui-schema-renderer builds, interacts with, and patches all 1
 
   const sliderEl = mounted.getElementById('sd1');
   sliderEl.value = '75';
-  sliderEl.dispatchEvent({ type: 'input' });
+  sliderEl.dispatchEvent({ type: 'input', isTrusted: true });
 
   const listWrap = mounted.getElementById('ls1');
   const listBtn = listWrap.querySelector('button');
