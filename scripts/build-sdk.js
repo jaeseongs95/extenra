@@ -178,6 +178,17 @@ function buildSdkDistFileMap() {
     'Auto-generated @extenra/sdk standalone plugin-module-emitter bundle (Acorn parser via sibling ./acorn.cjs, zero Node builtins).'
   );
 
+  const testHarnessBrowserBundle = `'use strict';
+// Auto-generated @extenra/sdk browser TestHarnessV1 IIFE bundle (zero Node dependencies).
+(function(globalObj) {
+  const __mod = { exports: {} };
+  (function(module, exports) {
+${readLf(path.join(REPO_ROOT, 'packages', 'sdk', 'src', 'test-harness-browser.js'))}
+  })(__mod, __mod.exports);
+  globalObj.ExtenraTestHarness = Object.freeze(__mod.exports);
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+`;
+
   const acornDistPath = require.resolve('acorn');
   const acornPkgDir = path.resolve(path.dirname(acornDistPath), '..');
   const acornPkg = JSON.parse(readLf(path.join(acornPkgDir, 'package.json')));
@@ -212,6 +223,7 @@ function buildSdkDistFileMap() {
     'manifest-validator.cjs': manifestValidatorBundle,
     'renderer-bundle-snapshot.cjs': rendererBundleSnapshotBundle,
     'plugin-module-emitter.cjs': pluginModuleEmitterBundle,
+    'test-harness-browser.js': testHarnessBrowserBundle,
     'schemas/addon-manifest.v4.schema.json': readLf(path.join(schemasDir, 'addon-manifest.v4.schema.json')),
   };
 }

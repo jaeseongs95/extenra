@@ -789,10 +789,224 @@ export interface MountedPluginDirResult extends MountedBundleResult {
   readonly fileCount: number;
 }
 
-export interface TestHostHandle {
+export interface ToastSnapshot {
+  readonly id: string;
+  readonly pluginId: string;
+  readonly variant: 'info' | 'success' | 'warning' | 'error';
+  readonly title: string;
+  readonly message: string;
+  readonly role: 'status' | 'alert';
+  readonly ariaLive: 'polite' | 'assertive';
+  readonly attributionText: string;
+  readonly durationMs: number;
+  readonly paused: boolean;
+  readonly hasAction: boolean;
+  readonly actionLabel: string | null;
+}
+
+export interface DialogSnapshot {
+  readonly id: string;
+  readonly pluginId: string;
+  readonly mode: 'confirm' | 'prompt';
+  readonly role: 'dialog' | 'alertdialog';
+  readonly title: string;
+  readonly message: string;
+  readonly details: readonly string[];
+  readonly codeBlock: string | null;
+  readonly confirmVariant: 'primary' | 'warning' | 'danger';
+  readonly destructive: boolean;
+  readonly confirmLabel: string;
+  readonly cancelLabel: string;
+  readonly inputType: 'text' | 'password' | null;
+  readonly defaultValue: string | null;
+  readonly value: string | null;
+  readonly placeholder: string | null;
+  readonly focusedControl: 'confirm' | 'cancel' | 'input' | 'other';
+}
+
+export interface LocaleSwitchSnapshot {
+  readonly visible: boolean;
+  readonly locale: string;
+  readonly koPressed: boolean;
+  readonly enPressed: boolean;
+  readonly koLabel: string;
+  readonly enLabel: string;
+}
+
+export interface OverlayPlacementSnapshot {
+  readonly zone: string | null;
+  readonly requestedZone: string | null;
+  readonly autoMobileSheet: boolean;
+  readonly left: number | null;
+  readonly top: number | null;
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly side: string | null;
+  readonly corner: string | null;
+  readonly flipped: boolean;
+}
+
+export interface OverlaySnapshot {
+  readonly id: string;
+  readonly pluginId: string;
+  readonly kind: 'popup' | 'modal' | 'panel' | 'inline-settings';
+  readonly surfaceMode: 'popup' | 'modal' | 'panel' | 'inline-settings';
+  readonly role: string | null;
+  readonly title: string;
+  readonly attributionText: string;
+  readonly placement: OverlayPlacementSnapshot | null;
+  readonly locale: string;
+  readonly localeSwitch: LocaleSwitchSnapshot | null;
+  readonly hasCanvasBody: boolean;
+  readonly nodeIds: readonly string[];
+  readonly focusedNodeId: string | null;
+  readonly hasStyleElement: boolean;
+  readonly borderRadius: string | null;
+  readonly open: boolean;
+}
+
+export type OverlayTargetSelector =
+  | string
+  | {
+      readonly nodeId?: string;
+      readonly itemId?: string;
+      readonly actionId?: string;
+      readonly optionValue?: string;
+      readonly listShowMore?: boolean;
+      readonly headerControl?: 'locale-ko' | 'locale-en' | 'close';
+    };
+
+export interface OverlayNodeSnapshot {
+  readonly exists: boolean;
+  readonly tagName: string | null;
+  readonly role: string | null;
+  readonly textContent: string;
+  readonly value: string | null;
+  readonly checked: boolean | null;
+  readonly disabled: boolean;
+  readonly hidden: boolean;
+  readonly placeholder: string | null;
+  readonly title: string | null;
+  readonly tabIndex: number | null;
+  readonly variant: string | null;
+  readonly focused: boolean;
+  readonly aria: Readonly<Record<string, string | null>>;
+}
+
+export interface HarnessEventSpec {
+  readonly type:
+    | 'click'
+    | 'input'
+    | 'change'
+    | 'keydown'
+    | 'keyup'
+    | 'focus'
+    | 'blur'
+    | 'compositionstart'
+    | 'compositionend'
+    | 'pointerdown'
+    | 'mouseenter'
+    | 'mouseleave';
+  readonly value?: unknown;
+  readonly key?: string;
+  readonly keyCode?: number;
+  readonly isComposing?: boolean;
+  readonly shiftKey?: boolean;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly altKey?: boolean;
+  readonly trusted?: boolean;
+}
+
+export interface MountedArtifactSummary {
+  readonly pluginId: string;
+  readonly ownerNodeCount: number;
+  readonly slotCount: number;
+  readonly overlayCount: number;
+  readonly toastCount: number;
+  readonly dialogCount: number;
+  readonly statusItemCount: number;
+  readonly sectionActionCount: number;
+  readonly settingsPageCount: number;
+  readonly styleCount: number;
+  readonly sharedStyleCount: number;
+  readonly activeObserverCount: number;
+  readonly activeListenerCount: number;
+  readonly activeTimerCount: number;
+}
+
+export interface SettingsUiStateSnapshot {
+  readonly isOpen: boolean;
+  readonly activePluginPageKey: string | null;
+  readonly activeNativeTabLabel: string | null;
+  readonly nativePanelVisible: boolean;
+  readonly inlineOverlayId: string | null;
+}
+
+export interface TestHarnessSnapshotApiV1 {
+  readonly testHarnessVersion: 1;
+  getToasts(filter?: { pluginId?: string; variant?: ToastSnapshot['variant'] }): readonly ToastSnapshot[];
+  getDialogs(filter?: { pluginId?: string; mode?: 'confirm' | 'prompt' }): readonly DialogSnapshot[];
+  getOverlays(filter?: { pluginId?: string; kind?: OverlaySnapshot['kind'] }): readonly OverlaySnapshot[];
+  getOverlayState(overlayId: string): Record<string, unknown> | null;
+  getOverlayNode(overlayId: string, target: OverlayTargetSelector): OverlayNodeSnapshot | null;
+  getOverlayPlacement(overlayId: string): OverlayPlacementSnapshot | null;
+  repositionOverlay(overlayId: string): OverlayPlacementSnapshot | null;
+  getOverlayStyleText(overlayId: string): string | null;
+  getTargetViewportBox(
+    scope:
+      | { readonly kind: 'toast-close' | 'toast-action'; readonly toastId: string }
+      | { readonly kind: 'dialog-confirm' | 'dialog-cancel' | 'dialog-input'; readonly dialogId: string }
+      | { readonly kind: 'overlay'; readonly overlayId: string; readonly target: OverlayTargetSelector }
+      | { readonly kind: 'fallback-status-item'; readonly pluginId: string; readonly itemId: string }
+  ): { x: number; y: number; width: number; height: number } | null;
+  getStatusItems(filter?: { pluginId?: string }): readonly Record<string, unknown>[];
+  invokeStatusItem(pluginId: string, itemId: string, clickEv?: Partial<StatusItemClickEvent>): { ok: boolean; reason: string | null };
+  getSectionActions(filter?: { pluginId?: string; target?: string }): readonly Record<string, unknown>[];
+  invokeSectionAction(pluginId: string, actionId: string, clickEv?: Partial<SectionActionClickEvent>): { ok: boolean; reason: string | null };
+  getSettingsPages(filter?: { pluginId?: string }): readonly Record<string, unknown>[];
+  openSettingsPage(pluginId: string, pageId: string): { ok: boolean; reason: string | null; overlayId?: string | null };
+  getSettingsUiState(): SettingsUiStateSnapshot | null;
+  getCommands(filter?: { pluginId?: string }): readonly { pluginId: string; actionId: string; label: string; runnable: boolean }[];
+  invokeCommand(
+    pluginId: string,
+    actionId: string,
+    ...args: unknown[]
+  ): Promise<{ ok: boolean; reason: string | null; error?: string; result?: unknown }>;
+  getHostLocale(): string;
+  setLocale(locale: string, opts?: { persist?: boolean }): string;
+  getErrors(filter?: { pluginId?: string }): readonly { pluginId: string; detail: string }[];
+  getMountedArtifactSummary(pluginId: string): MountedArtifactSummary;
+  emitHostEvent(topic: string, payload?: unknown): number;
+  emitUpdateStatus(pluginId: string, status: Partial<PluginUpdateStatus>): void;
+  disposePlugin(pluginId: string): boolean;
+}
+
+export interface TestHarnessDomActionsV1 extends TestHarnessSnapshotApiV1 {
+  dismissToast(toastId: string, opts?: { trusted?: boolean }): boolean;
+  triggerToastAction(toastId: string, opts?: { trusted?: boolean }): { ok: boolean; reason: string | null };
+  respondDialog(
+    dialogId: string,
+    response: { action: 'confirm' | 'cancel' | 'escape'; value?: string; trusted?: boolean }
+  ): { ok: boolean; reason: string | null };
+  triggerOverlayNode(
+    overlayId: string,
+    target: OverlayTargetSelector,
+    eventSpec: HarnessEventSpec
+  ): { ok: boolean; reason: string | null };
+  closeOverlay(overlayId: string, opts?: { trusted?: boolean }): boolean;
+  getOverlayCanvas(overlayId: string): Element | null;
+  markHostIgnored(el: Element): Element;
+  markSiblingAddonFixture(el: Element, pluginId: string, slotId: string): Element;
+}
+
+export interface TestHostHandle extends TestHarnessDomActionsV1 {
   readonly surface: SurfaceKind;
+  /** @deprecated Prefer `TestHarnessV1` snapshot and action helpers. */
   readonly kernel: Record<string, unknown>;
+  /** @deprecated Prefer `TestHarnessV1` snapshot and action helpers. */
   readonly doc: Record<string, unknown>;
+  /** @deprecated Prefer `TestHarnessV1` snapshot and action helpers. */
   readonly win: Record<string, unknown>;
   mountPlugin(manifest: AddonManifestV4, setupFn: (ctx: AddonContextV3) => unknown): Promise<AddonContextV3>;
   mountPlugin(
@@ -800,15 +1014,11 @@ export interface TestHostHandle {
     bundle: { files: Map<string, string | Buffer> | Record<string, string | Buffer>; entryKey?: string } | Record<string, string | Buffer>
   ): Promise<MountedBundleResult>;
   mountPluginDir(pluginDir: string, opts?: { manifest?: string }): Promise<MountedPluginDirResult>;
-  disposePlugin(pluginId: string): boolean;
   setViewport(width: number, height: number): void;
-  setLocale(locale: string): string;
-  getStatusItems(): readonly Record<string, unknown>[];
-  getSectionActions(): readonly Record<string, unknown>[];
-  invokeSectionAction(pluginId: string, actionId: string, clickEv?: Partial<SectionActionClickEvent>): { ok: boolean; reason: string | null };
-  getSettingsPages(): readonly Record<string, unknown>[];
-  emitUpdateStatus(pluginId: string, status: Partial<PluginUpdateStatus>): void;
 }
+
+export const TEST_HARNESS_VERSION: 1;
+export function createKernelTestHarness(kernel: Record<string, unknown>, hostToken: string): TestHarnessSnapshotApiV1;
 
 export const TEST_HOST_SURFACE: Readonly<{
   readonly DESKTOP: 'desktop';

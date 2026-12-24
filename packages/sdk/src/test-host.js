@@ -37,6 +37,7 @@ const {
   SECRETS_PERSISTENCE_MODES: TEST_HOST_SECRETS_PERSISTENCE_MODES,
 } = loadMonorepoOrDist(['..', '..', '..', 'src', 'core', 'domain-enums.js'], 'domain-enums.cjs');
 const { TEST_HOST_ERROR } = require('./index');
+const { TEST_HARNESS_VERSION, createKernelTestHarness } = require('./test-harness-browser');
 
 const { createRendererKernel } = loadMonorepoOrDist(['..', '..', '..', 'src', 'runtime', 'renderer', 'kernel.js'], 'kernel-bundle.cjs');
 const {
@@ -203,7 +204,7 @@ async function handleDefaultRefreshServerAction({
   return { ok: true, scopeId, actionId, serverName, hostRefreshed: true, hostRefreshReason: null, reason: null };
 }
 
-function createMockElement(tagName, ownerDocument) {
+function createMockElement(tagName, ownerDocument, closedMockShadows = null) {
   const attrs = new Map();
   const listeners = new Map();
   const childNodes = [];
@@ -300,10 +301,14 @@ function createMockElement(tagName, ownerDocument) {
       return false;
     },
     attachShadow({ mode } = {}) {
-      const sr = createMockElement('#shadow-root', ownerDocument);
+      const sr = createMockElement('#shadow-root', ownerDocument, closedMockShadows);
       sr.mode = mode || TEST_HOST_SHADOW_MODES.OPEN;
       sr.host = el;
-      if (mode !== TEST_HOST_SHADOW_MODES.CLOSED) shadowRoot = sr;
+      if (mode !== TEST_HOST_SHADOW_MODES.CLOSED) {
+        shadowRoot = sr;
+      } else if (closedMockShadows) {
+        closedMockShadows.set(el, sr);
+      }
       return sr;
     },
     getRootNode() {
@@ -331,7 +336,23 @@ function createMockElement(tagName, ownerDocument) {
       return el.dispatchEvent({ type: 'click', isTrusted: true, ...ev });
     },
     focus() {
-      ownerDocument.activeElement = el;
+      const root = el.getRootNode();
+      if (root && root.tagName === '#shadow-root') {
+        root.activeElement = el;
+        let top = root.host;
+        while (top) {
+          const topRoot = top.getRootNode();
+          if (topRoot && topRoot.tagName === '#shadow-root') {
+            topRoot.activeElement = top;
+            top = topRoot.host;
+          } else {
+            ownerDocument.activeElement = top;
+            break;
+          }
+        }
+      } else {
+        ownerDocument.activeElement = el;
+      }
     },
     showModal() {
       el.open = true;
@@ -420,11 +441,12 @@ function createMockDocumentAndWindow({
   const docEvents = createMockEventTarget();
   const winEvents = createMockEventTarget();
   const storageMap = new Map();
+  const closedMockShadows = new WeakMap();
 
   const doc = {
     activeElement: null,
     createElement(tag) {
-      return createMockElement(tag, doc);
+      return createMockElement(tag, doc, closedMockShadows);
     },
     createTextNode(text) {
       const value = String(text === undefined || text === null ? '' : text);
@@ -446,11 +468,11 @@ function createMockDocumentAndWindow({
     },
   };
 
-  doc.documentElement = createMockElement('html', doc);
+  doc.documentElement = createMockElement('html', doc, closedMockShadows);
   doc.documentElement.lang = locale;
   doc.documentElement.setAttribute('data-theme', themeMode);
-  doc.head = createMockElement('head', doc);
-  doc.body = createMockElement('body', doc);
+  doc.head = createMockElement('head', doc, closedMockShadows);
+  doc.body = createMockElement('body', doc, closedMockShadows);
   doc.documentElement.appendChild(doc.head);
   doc.documentElement.appendChild(doc.body);
 
@@ -467,7 +489,7 @@ function createMockDocumentAndWindow({
     ...winEvents,
   };
 
-  return { doc, win };
+  return { doc, win, closedMockShadows };
 }
 
 function getSafeRegisterModuleFileName(pluginId) {
@@ -529,7 +551,7 @@ function createTestHost({
   const effectiveSurface =
     surface === TEST_HOST_SURFACE.REMOTE_WEB ? TEST_HOST_SURFACE.REMOTE_WEB : TEST_HOST_SURFACE.DESKTOP;
   const hasLiveRemoteBridge = effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB && remoteBridgeConnected === true;
-  const { doc, win } = createMockDocumentAndWindow({ viewport, locale, themeMode });
+  const { doc, win, closedMockShadows } = createMockDocumentAndWindow({ viewport, locale, themeMode });
   const kernel = createRendererKernel(doc, win);
   const hostToken = 'sdk-test-host-token-0123456789abcdef';
   const scopeStore = new Map(Object.entries(configScopes || {}));
@@ -1343,24 +1365,223 @@ function createTestHost({
     };
   }
 
+  const harness = createKernelTestHarness(kernel, hostToken);
+
+  function getShadowOrPrivate(hostEl) {
+    if (!hostEl) return null;
+    return hostEl.shadowRoot || closedMockShadows.get(hostEl) || hostEl;
+  }
+
+  function findElementDeep(root, matchKind, a, b, maxSteps = 4000) {
+    const stack = [root];
+    const seen = new Set();
+    let steps = 0;
+    while (stack.length > 0 && steps < maxSteps) {
+      const cur = stack.pop();
+      if (!cur || typeof cur !== 'object' || seen.has(cur)) continue;
+      seen.add(cur);
+      steps += 1;
+      if (matchKind === 'attr' && typeof cur.getAttribute === 'function' && cur.getAttribute(a) === b) return cur;
+      if (matchKind === 'attr2' && typeof cur.getAttribute === 'function' && cur.getAttribute(a[0]) === b[0] && cur.getAttribute(a[1]) === b[1]) return cur;
+      if (matchKind === 'attrEither' && typeof cur.getAttribute === 'function' && (cur.getAttribute(a[0]) === b || cur.getAttribute(a[1]) === b)) return cur;
+      if (matchKind === 'class' && typeof cur.className === 'string' && cur.className.split(/\s+/).includes(a)) return cur;
+      if (matchKind === 'classEither' && typeof cur.className === 'string') {
+        const clsList = cur.className.split(/\s+/);
+        if (clsList.includes(a) || clsList.includes(b)) return cur;
+      }
+      if (matchKind === 'tag' && typeof cur.tagName === 'string' && cur.tagName.toUpperCase() === a) return cur;
+      if (matchKind === 'control' && cur !== root && typeof cur.tagName === 'string' && /^(?:INPUT|TEXTAREA|SELECT|BUTTON)$/.test(cur.tagName.toUpperCase())) return cur;
+      const sr = cur.shadowRoot || closedMockShadows.get(cur) || null;
+      if (sr) stack.push(sr);
+      const kids = cur.childNodes || cur.children;
+      if (kids && kids.length > 0) {
+        for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
+      }
+    }
+    return null;
+  }
+
+  function findToastCard(toastId) {
+    const toastRoot = doc.querySelector('[data-addon-host-toast-root="1"]');
+    const sr = getShadowOrPrivate(toastRoot);
+    return sr ? findElementDeep(sr, 'attr', 'data-toast-id', toastId) : null;
+  }
+
+  function findDialogElement(dialogId) {
+    return findElementDeep(doc.body || doc.documentElement, 'attr', 'data-ag-dialog-id', dialogId);
+  }
+
+  function findOverlayHostElement(overlayId) {
+    return findElementDeep(doc.body || doc.documentElement, 'attr', 'data-ag-overlay-id', overlayId);
+  }
+
+  function unwrapMockFieldControl(el) {
+    if (!el || typeof el.tagName !== 'string') return el;
+    const tag = el.tagName.toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return el;
+    if (tag === 'DIV' || tag === 'LABEL') {
+      const inner = findElementDeep(el, 'control', '', '');
+      if (inner) return inner;
+    }
+    return el;
+  }
+
+  function resolveMockOverlayTarget(overlayHost, target) {
+    const rootSr = getShadowOrPrivate(overlayHost);
+    if (!rootSr || !target) return null;
+    if (typeof target === 'string') {
+      return unwrapMockFieldControl(findElementDeep(rootSr, 'attr', 'data-ag-node-id', String(target)));
+    }
+    if (typeof target !== 'object') return null;
+    if (target.headerControl === 'locale-ko') {
+      return findElementDeep(rootSr, 'attr', 'data-addon-host-lang', 'ko');
+    }
+    if (target.headerControl === 'locale-en') {
+      return findElementDeep(rootSr, 'attr', 'data-addon-host-lang', 'en');
+    }
+    if (target.headerControl === 'close') {
+      return findElementDeep(rootSr, 'class', 'ag-ui-close', '');
+    }
+    let scope = rootSr;
+    if (typeof target.nodeId === 'string' && target.nodeId) {
+      scope = findElementDeep(rootSr, 'attr', 'data-ag-node-id', target.nodeId);
+      if (!scope) return null;
+    }
+    if (typeof target.itemId === 'string' && target.itemId && typeof target.actionId === 'string' && target.actionId) {
+      return findElementDeep(scope, 'attr2', ['data-ag-item-id', 'data-ag-action-id'], [target.itemId, target.actionId]);
+    }
+    if (typeof target.itemId === 'string' && target.itemId) {
+      return findElementDeep(scope, 'attr', 'data-ag-item-id', target.itemId);
+    }
+    if (typeof target.actionId === 'string' && target.actionId) {
+      return findElementDeep(scope, 'attr', 'data-ag-action-id', target.actionId);
+    }
+    if (typeof target.optionValue === 'string') {
+      return findElementDeep(scope, 'attrEither', ['data-ag-tab-value', 'data-ag-segment-value'], target.optionValue);
+    }
+    if (target.listShowMore === true) {
+      return findElementDeep(scope, 'attr', 'data-ag-list-show-more', '1');
+    }
+    return scope === rootSr ? null : unwrapMockFieldControl(scope);
+  }
+
+  function makeHarnessDomEvent(type, targetEl, extra = {}) {
+    const trusted = extra.trusted !== false;
+    return {
+      type,
+      isTrusted: trusted,
+      target: targetEl,
+      currentTarget: targetEl,
+      bubbles: true,
+      cancelable: true,
+      key: extra.key,
+      keyCode: extra.keyCode,
+      isComposing: Boolean(extra.isComposing),
+      shiftKey: Boolean(extra.shiftKey),
+      ctrlKey: Boolean(extra.ctrlKey),
+      metaKey: Boolean(extra.metaKey),
+      altKey: Boolean(extra.altKey),
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {},
+      stopImmediatePropagation() {},
+      defaultPrevented: false,
+    };
+  }
+
   return Object.freeze({
+    ...harness,
+    testHarnessVersion: TEST_HARNESS_VERSION,
     surface: effectiveSurface,
     kernel,
     doc,
     win,
     mountPlugin,
     mountPluginDir,
-    disposePlugin: (pluginId) => kernel.disposePlugin(pluginId, hostToken),
     setViewport(width, height) {
       win.innerWidth = width;
       win.innerHeight = height;
       win.dispatchEvent({ type: 'resize' });
     },
-    setLocale: (nextLocale) => kernel.setHostLocale(nextLocale, hostToken),
-    getStatusItems: () => kernel.listStatusItems(),
-    getSectionActions: () => kernel.listSectionActions(),
-    invokeSectionAction: (pluginId, actionId, clickEv) => kernel.invokeSectionAction(pluginId, actionId, clickEv, hostToken),
-    getSettingsPages: () => kernel.listSettingsPages(),
+    dismissToast(toastId, evOpts = {}) {
+      const card = findToastCard(toastId);
+      if (!card) return false;
+      const closeBtn = findElementDeep(card, 'class', 'ag-toast-close', '');
+      if (!closeBtn) return false;
+      closeBtn.dispatchEvent(makeHarnessDomEvent('click', closeBtn, evOpts));
+      return true;
+    },
+    triggerToastAction(toastId, evOpts = {}) {
+      const card = findToastCard(toastId);
+      if (!card) return { ok: false, reason: 'ERR_TOAST_NOT_FOUND' };
+      const actBtn = findElementDeep(card, 'class', 'ag-toast-btn', '');
+      if (!actBtn) return { ok: false, reason: 'ERR_TOAST_ACTION_NOT_FOUND' };
+      actBtn.dispatchEvent(makeHarnessDomEvent('click', actBtn, evOpts));
+      return { ok: true, reason: null };
+    },
+    respondDialog(dialogId, response = {}) {
+      const dlg = findDialogElement(dialogId);
+      if (!dlg) return { ok: false, reason: 'ERR_DIALOG_NOT_FOUND' };
+      const action = response && response.action;
+      if (action === 'escape') {
+        dlg.dispatchEvent(makeHarnessDomEvent('cancel', dlg, response));
+        return { ok: true, reason: null };
+      }
+      const sr = dlg.firstChild ? getShadowOrPrivate(dlg.firstChild) : getShadowOrPrivate(dlg);
+      if (!sr) return { ok: false, reason: 'ERR_DIALOG_ROOT_MISSING' };
+      if (response.value !== undefined) {
+        const inputEl = findElementDeep(sr, 'tag', 'INPUT', '');
+        if (inputEl) inputEl.value = String(response.value);
+      }
+      const attr = action === 'confirm' ? 'data-ag-dialog-confirm' : action === 'cancel' ? 'data-ag-dialog-cancel' : null;
+      if (!attr) return { ok: false, reason: 'ERR_INVALID_DIALOG_ACTION' };
+      const btn = findElementDeep(sr, 'attr', attr, '1');
+      if (!btn) return { ok: false, reason: 'ERR_DIALOG_BUTTON_NOT_FOUND' };
+      btn.dispatchEvent(makeHarnessDomEvent('click', btn, response));
+      return { ok: true, reason: null };
+    },
+    triggerOverlayNode(overlayId, target, eventSpec = {}) {
+      const overlayHost = findOverlayHostElement(overlayId);
+      if (!overlayHost) return { ok: false, reason: 'ERR_OVERLAY_NOT_FOUND' };
+      const el = resolveMockOverlayTarget(overlayHost, target);
+      if (!el) return { ok: false, reason: 'ERR_OVERLAY_NODE_NOT_FOUND' };
+      if (eventSpec.value !== undefined && typeof el.tagName === 'string') {
+        const tag = el.tagName.toUpperCase();
+        if (tag === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
+          el.checked = Boolean(eventSpec.value);
+        } else if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+          el.value = String(eventSpec.value);
+        }
+      }
+      const type = String(eventSpec.type || 'click');
+      if (type === 'focus' && typeof el.focus === 'function') el.focus();
+      el.dispatchEvent(makeHarnessDomEvent(type, el, eventSpec));
+      if (type === 'keydown' && eventSpec.key === 'Tab') {
+        overlayHost.dispatchEvent(makeHarnessDomEvent('keydown', el, eventSpec));
+      } else if (type === 'keydown' && eventSpec.key === 'Escape') {
+        win.dispatchEvent(makeHarnessDomEvent('keydown', el, eventSpec));
+      }
+      return { ok: true, reason: null };
+    },
+    closeOverlay(overlayId, evOpts = {}) {
+      const overlayHost = findOverlayHostElement(overlayId);
+      if (!overlayHost) return false;
+      const closeBtn = resolveMockOverlayTarget(overlayHost, { headerControl: 'close' });
+      if (!closeBtn) return false;
+      closeBtn.dispatchEvent(makeHarnessDomEvent('click', closeBtn, evOpts));
+      return true;
+    },
+    getOverlayCanvas(overlayId) {
+      const overlays = harness.getOverlays();
+      const match = overlays.find((o) => o && o.id === overlayId);
+      if (!match || !match.hasCanvasBody) return null;
+      const hostEl = findOverlayHostElement(overlayId);
+      if (!hostEl) return null;
+      const sr = getShadowOrPrivate(hostEl);
+      if (!sr) return null;
+      return findElementDeep(sr, 'classEither', 'ag-ui-body', 'ag-inline-body');
+    },
     emitUpdateStatus(pluginId, status = {}) {
       const next = {
         ...(pluginUpdatesStore.get(pluginId) || {}),
@@ -1370,11 +1591,28 @@ function createTestHost({
       pluginUpdatesStore.set(pluginId, next);
       kernel.pushUpdateStatus({ kind: 'plugin-update-status', state: { plugins: { [pluginId]: next } } }, hostToken);
     },
+    markHostIgnored(el) {
+      if (el && typeof el.setAttribute === 'function') {
+        el.setAttribute('data-addon-host-ignore', 'true');
+      }
+      return el;
+    },
+    markSiblingAddonFixture(el, pluginId, slotId) {
+      if (el && typeof el.setAttribute === 'function') {
+        el.setAttribute('data-addon-host-owner', String(pluginId || ''));
+        if (slotId !== undefined && slotId !== null) {
+          el.setAttribute('data-addon-host-slot', String(slotId));
+        }
+      }
+      return el;
+    },
   });
 }
 
 module.exports = {
   TEST_HOST_SURFACE,
   TEST_HOST_ERROR,
+  TEST_HARNESS_VERSION,
+  createKernelTestHarness,
   createTestHost,
 };

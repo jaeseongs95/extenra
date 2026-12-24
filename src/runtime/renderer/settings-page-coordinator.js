@@ -349,8 +349,13 @@ function createSettingsPageCoordinator(options) {
   function openSettingsPage(pluginId, pageId) {
     const rec = getNestedMap(pagesByPlugin, pluginId, pageId);
     if (!rec) return { ok: false, reason: 'ERR_SETTINGS_PAGE_NOT_FOUND' };
-    const handle = rec.openPage();
-    return { ok: true, handle };
+    try {
+      const handle = rec.openPage();
+      const overlayId = handle && typeof handle.overlayId === 'string' ? handle.overlayId : null;
+      return { ok: true, reason: null, handle, overlayId };
+    } catch (_err) {
+      return { ok: false, reason: 'ERR_SETTINGS_PAGE_RENDER_FAILED' };
+    }
   }
 
   function disposePlugin(pluginId) {

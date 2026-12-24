@@ -11,7 +11,17 @@
  *   `net?`, `dom?`, `configBridge?`, `settingsBridge?`
  */
 
-const { buildOverlayChrome, createSchemaUiController } = require('./ui-schema-renderer');
+const {
+  buildOverlayChrome,
+  createSchemaUiController,
+  readElementViewportBox,
+  readLocaleSwitchSnapshot,
+  resolveOverlayTargetElement,
+  buildOverlayNodeSnapshot,
+  collectOverlayNodeIds,
+  findFocusedOverlayNodeId,
+  normalizeOverlayPlacementDto,
+} = require('./ui-schema-renderer');
 const { validateSafeCssText } = require('./style-manager');
 const { evaluateNetRequest } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
@@ -406,6 +416,7 @@ function createAddonContextV3(rawOptions) {
   const runSafe = getOwn(rawOptions, 'runSafe');
   const addManagedListener = getOwn(rawOptions, 'addManagedListener');
   const safeTimers = getOwn(rawOptions, 'safeTimers');
+  const overlayRegistry = getOwn(rawOptions, 'overlayRegistry') || null;
   // Use own-property lookups so inherited prototype properties never expose undeclared capabilities.
   const pluginId = getOwn(pluginMeta, 'pluginId');
   const displayName = getOwn(pluginMeta, 'displayName') || pluginId;
@@ -613,6 +624,11 @@ function createAddonContextV3(rawOptions) {
     let titleLocaleCleanup = null;
     const escapeHandlers = [];
     v3OverlaySeq += 1;
+    const overlayId =
+      overlayRegistry && typeof overlayRegistry.nextId === 'function'
+        ? overlayRegistry.nextId()
+        : `overlay-local-${v3OverlaySeq}`;
+    el.setAttribute('data-ag-overlay-id', overlayId);
     const claimId = `v3:${pluginId}:${kind}:${v3OverlaySeq}`;
     const notifyPortalClaim = (active) => {
       if (hostBridge && typeof hostBridge.setPortalClaim === 'function') {
@@ -651,6 +667,9 @@ function createAddonContextV3(rawOptions) {
       _SetDelete(activeOverlays, close);
       removeFromEscapeStack(close);
       notifyPortalClaim(false);
+      if (overlayRegistry && typeof overlayRegistry.unregister === 'function') {
+        overlayRegistry.unregister(overlayId);
+      }
       if (titleLocaleCleanup) {
         try {
           titleLocaleCleanup();
@@ -735,7 +754,7 @@ function createAddonContextV3(rawOptions) {
     const resolvedTitle =
       typeof optGetTitle === 'function' ? _String(_ReflectApply(optGetTitle, opts, []) || optTitle || '') : optTitle || '';
     el.setAttribute('aria-label', _String(resolvedTitle || displayName || pluginId));
-    const { body, badge, setTitle, disposeChrome } = buildOverlayChrome(doc, sr, {
+    const { body, badge, styleEl: chromeStyleEl, setTitle, disposeChrome } = buildOverlayChrome(doc, sr, {
       title: resolvedTitle,
       displayName,
       tokenCss,
@@ -909,12 +928,43 @@ function createAddonContextV3(rawOptions) {
       notifyPortalClaim(true);
       _SetAdd(activeOverlays, close);
       isOverlayMounted = true;
+      if (overlayRegistry && typeof overlayRegistry.register === 'function') {
+        overlayRegistry.register(overlayId, {
+          id: overlayId,
+          pluginId,
+          kind,
+          surfaceMode: kind,
+          role: 'dialog',
+          getTitle: () => {
+            const liveGetTitle = getOwn(opts, 'getTitle');
+            const liveTitle = getOwn(opts, 'title');
+            return typeof liveGetTitle === 'function'
+              ? _String(_ReflectApply(liveGetTitle, opts, []) || liveTitle || '')
+              : _String(liveTitle || '');
+          },
+          attributionText: badge ? _String(badge.textContent || '') : `Addon: ${displayName}`,
+          getPlacement: () => normalizeOverlayPlacementDto(tracker ? tracker.reposition() : null),
+          reposition: () => normalizeOverlayPlacementDto(tracker ? tracker.reposition() : null),
+          getLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? _String(themeAndI18n.getLocale() || 'en') : 'en'),
+          getLocaleSwitchSnapshot: () => readLocaleSwitchSnapshot(sr, themeAndI18n),
+          hasCanvasBody: !hasSchemaTree,
+          getNodeIds: () => collectOverlayNodeIds(sr),
+          getFocusedNodeId: () => findFocusedOverlayNodeId(sr, doc),
+          getStyleText: () => (chromeStyleEl ? _String(chromeStyleEl.textContent || '') : null),
+          getBorderRadius: () => (el && el.style ? el.style.borderRadius || null : null),
+          isOpen: () => !closed,
+          getState: () => (schemaController ? schemaController.getState() : null),
+          getNodeSnapshot: (target) => buildOverlayNodeSnapshot(resolveOverlayTargetElement(sr, sr, target), sr, doc),
+          getTargetViewportBox: (target) => readElementViewportBox(resolveOverlayTargetElement(sr, sr, target)),
+        });
+      }
     } catch (mountErr) {
       close();
       throw mountErr;
     }
 
     return _ObjectFreeze({
+      overlayId,
       kind,
       surfaceMode: kind,
       element: el,

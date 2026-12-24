@@ -2234,7 +2234,270 @@ function buildOverlayChrome(doc, shadowRoot, options) {
     }
   };
 
-  return { shell, header, body, badge, titleEl, styleEl, updateTokenCss, setTitle, disposeChrome };
+  return { shell, header, body, badge, titleEl, styleEl, localeSwitch, closeBtn, updateTokenCss, setTitle, disposeChrome };
+}
+
+/**
+ * Reads an element's viewport bounding box as a frozen plain DTO or `null`.
+ *
+ * @param {Record<string, unknown> | null | undefined} el
+ * @returns {{ x: number, y: number, width: number, height: number } | null}
+ */
+function readElementViewportBox(el) {
+  if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+  try {
+    const r = el.getBoundingClientRect();
+    if (!r || typeof r !== 'object') return null;
+    const x = typeof r.x === 'number' ? r.x : typeof r.left === 'number' ? r.left : null;
+    const y = typeof r.y === 'number' ? r.y : typeof r.top === 'number' ? r.top : null;
+    const width = typeof r.width === 'number' ? r.width : null;
+    const height = typeof r.height === 'number' ? r.height : null;
+    if (x === null || y === null || width === null || height === null) return null;
+    return _ObjectFreeze({ x, y, width, height });
+  } catch (err) {
+    reportSafeWarn('ui-schema-renderer:readElementViewportBox', err);
+    return null;
+  }
+}
+
+function queryFirstSafe(root, selector) {
+  if (!root || typeof root.querySelector !== 'function') return null;
+  try {
+    return root.querySelector(selector) || null;
+  } catch (err) {
+    reportSafeWarn('ui-schema-renderer:queryFirstSafe', err);
+    return null;
+  }
+}
+
+function queryAllSafe(root, selector) {
+  if (!root || typeof root.querySelectorAll !== 'function') return [];
+  try {
+    const list = root.querySelectorAll(selector);
+    if (!list) return [];
+    const out = [];
+    for (let i = 0; i < list.length; i += 1) {
+      if (list[i]) pushSafeOwn(out, list[i]);
+    }
+    return out;
+  } catch (err) {
+    reportSafeWarn('ui-schema-renderer:queryAllSafe', err);
+    return [];
+  }
+}
+
+/**
+ * Reads the header locale-switch control state as a frozen DTO or `null`.
+ *
+ * @param {Record<string, unknown> | null | undefined} rootEl
+ * @param {Record<string, unknown> | null | undefined} themeAndI18n
+ * @returns {{ visible: boolean, locale: string, koPressed: boolean, enPressed: boolean, koLabel: string, enLabel: string } | null}
+ */
+function readLocaleSwitchSnapshot(rootEl, themeAndI18n) {
+  const group = queryFirstSafe(rootEl, '[data-addon-host-control="locale-switch"]');
+  if (!group) return null;
+  const koBtn = queryFirstSafe(group, '[data-addon-host-lang="ko"]');
+  const enBtn = queryFirstSafe(group, '[data-addon-host-lang="en"]');
+  const locale =
+    themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? _String(themeAndI18n.getLocale() || 'en') : 'en';
+  return _ObjectFreeze({
+    visible: !group.hidden,
+    locale,
+    koPressed: _Boolean(koBtn && typeof koBtn.getAttribute === 'function' && koBtn.getAttribute('aria-pressed') === 'true'),
+    enPressed: _Boolean(enBtn && typeof enBtn.getAttribute === 'function' && enBtn.getAttribute('aria-pressed') === 'true'),
+    koLabel: koBtn ? _String(koBtn.textContent || '') : '',
+    enLabel: enBtn ? _String(enBtn.textContent || '') : '',
+  });
+}
+
+function escapeAttrSelectorValue(val) {
+  return _String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function unwrapFieldControl(el) {
+  if (!el || typeof el.tagName !== 'string') return el;
+  const tag = el.tagName.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return el;
+  if (tag === 'DIV' || tag === 'LABEL') {
+    const inner = queryFirstSafe(el, 'input, textarea, select, button');
+    if (inner) return inner;
+  }
+  return el;
+}
+
+/**
+ * Resolves an `OverlayTargetSelector` against an overlay shadow root and header root.
+ *
+ * @param {Record<string, unknown> | null | undefined} sr
+ * @param {Record<string, unknown> | null | undefined} headerRoot
+ * @param {string | Record<string, unknown> | null | undefined} target
+ * @returns {Record<string, unknown> | null}
+ */
+function resolveOverlayTargetElement(sr, headerRoot, target) {
+  if (!target) return null;
+  const root = sr || headerRoot;
+  if (typeof target === 'string') {
+    const escaped = escapeAttrSelectorValue(target);
+    return unwrapFieldControl(queryFirstSafe(root, `[data-ag-node-id="${escaped}"]`));
+  }
+  if (typeof target !== 'object') return null;
+  const headerControl = getOwn(target, 'headerControl');
+  if (headerControl === 'locale-ko') return queryFirstSafe(headerRoot || root, '[data-addon-host-lang="ko"]');
+  if (headerControl === 'locale-en') return queryFirstSafe(headerRoot || root, '[data-addon-host-lang="en"]');
+  if (headerControl === 'close') return queryFirstSafe(headerRoot || root, '.ag-ui-close');
+  const nodeId = getOwn(target, 'nodeId');
+  const itemId = getOwn(target, 'itemId');
+  const actionId = getOwn(target, 'actionId');
+  const optionValue = getOwn(target, 'optionValue');
+  const listShowMore = getOwn(target, 'listShowMore') === true;
+  let scope = root;
+  if (typeof nodeId === 'string' && nodeId) {
+    scope = queryFirstSafe(root, `[data-ag-node-id="${escapeAttrSelectorValue(nodeId)}"]`);
+    if (!scope) return null;
+  }
+  if (typeof itemId === 'string' && itemId && typeof actionId === 'string' && actionId) {
+    return queryFirstSafe(
+      scope,
+      `[data-ag-item-id="${escapeAttrSelectorValue(itemId)}"][data-ag-action-id="${escapeAttrSelectorValue(actionId)}"]`
+    );
+  }
+  if (typeof itemId === 'string' && itemId) {
+    return queryFirstSafe(scope, `[data-ag-item-id="${escapeAttrSelectorValue(itemId)}"]`);
+  }
+  if (typeof actionId === 'string' && actionId) {
+    return queryFirstSafe(scope, `[data-ag-action-id="${escapeAttrSelectorValue(actionId)}"]`);
+  }
+  if (typeof optionValue === 'string') {
+    const esc = escapeAttrSelectorValue(optionValue);
+    return (
+      queryFirstSafe(scope, `[data-ag-tab-value="${esc}"]`) ||
+      queryFirstSafe(scope, `[data-ag-segment-value="${esc}"]`)
+    );
+  }
+  if (listShowMore) {
+    return queryFirstSafe(scope, '[data-ag-list-show-more="1"]');
+  }
+  return scope === root ? null : unwrapFieldControl(scope);
+}
+
+const HARNESS_ARIA_KEYS = _ObjectFreeze([
+  'selected',
+  'pressed',
+  'disabled',
+  'invalid',
+  'describedby',
+  'controls',
+  'label',
+  'current',
+]);
+
+/**
+ * Builds a frozen serializable snapshot DTO for an overlay node or control.
+ *
+ * @param {Record<string, unknown> | null | undefined} el
+ * @param {Record<string, unknown> | null | undefined} sr
+ * @param {Record<string, unknown> | null | undefined} doc
+ * @returns {Record<string, unknown> | null}
+ */
+function buildOverlayNodeSnapshot(el, sr, doc) {
+  if (!el) return null;
+  const getAttr = typeof el.getAttribute === 'function' ? (k) => el.getAttribute(k) : () => null;
+  const ariaObj = _ObjectCreate(null);
+  for (let i = 0; i < HARNESS_ARIA_KEYS.length; i += 1) {
+    const k = HARNESS_ARIA_KEYS[i];
+    const v = getAttr(`aria-${k}`);
+    ariaObj[k] = v === undefined || v === null ? null : _String(v);
+  }
+  const active = (sr && sr.activeElement) || (doc && doc.activeElement) || null;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : null;
+  const isCheckable = tag === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio');
+  const rawValue = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ? el.value : null;
+  const rawTabIndex = getAttr('tabindex');
+  let tabIndex = null;
+  if (typeof rawTabIndex === 'string' && /^-?\d+$/.test(rawTabIndex.trim())) {
+    tabIndex = _Number(rawTabIndex.trim());
+  } else if (typeof el.tabIndex === 'number') {
+    tabIndex = el.tabIndex;
+  }
+  return _ObjectFreeze({
+    exists: true,
+    tagName: tag,
+    role: getAttr('role') || null,
+    textContent: _String(el.textContent || ''),
+    value: rawValue === undefined || rawValue === null ? null : _String(rawValue),
+    checked: isCheckable ? _Boolean(el.checked) : null,
+    disabled: _Boolean(el.disabled || el.hasAttribute && el.hasAttribute('disabled') || ariaObj.disabled === 'true'),
+    hidden: _Boolean(el.hidden || (el.hasAttribute && el.hasAttribute('hidden'))),
+    placeholder: getAttr('placeholder') || null,
+    title: getAttr('title') || null,
+    tabIndex,
+    variant: getAttr('data-variant') || null,
+    focused: _Boolean(active && active === el),
+    aria: _ObjectFreeze(ariaObj),
+  });
+}
+
+/**
+ * Lists unique `data-ag-node-id` values within an overlay root.
+ *
+ * @param {Record<string, unknown> | null | undefined} sr
+ * @returns {readonly string[]}
+ */
+function collectOverlayNodeIds(sr) {
+  const nodes = queryAllSafe(sr, '[data-ag-node-id]');
+  const ids = [];
+  const seen = new _Set();
+  for (let i = 0; i < nodes.length; i += 1) {
+    const id = typeof nodes[i].getAttribute === 'function' ? nodes[i].getAttribute('data-ag-node-id') : null;
+    if (id && !_SetHas(seen, id)) {
+      _SetAdd(seen, id);
+      pushSafeOwn(ids, _String(id));
+    }
+  }
+  return _ObjectFreeze(ids);
+}
+
+/**
+ * Returns the nearest `data-ag-node-id` containing the active element, or `null`.
+ *
+ * @param {Record<string, unknown> | null | undefined} sr
+ * @param {Record<string, unknown> | null | undefined} doc
+ * @returns {string | null}
+ */
+function findFocusedOverlayNodeId(sr, doc) {
+  let cur = (sr && sr.activeElement) || (doc && doc.activeElement) || null;
+  let hops = 0;
+  while (cur && hops < 16) {
+    const id = typeof cur.getAttribute === 'function' ? cur.getAttribute('data-ag-node-id') : null;
+    if (id) return _String(id);
+    cur = cur.parentNode || cur.parentElement || null;
+    hops += 1;
+  }
+  return null;
+}
+
+/**
+ * Normalizes a placement engine result into a frozen JSON-serializable DTO.
+ *
+ * @param {Record<string, unknown> | null | undefined} raw
+ * @returns {{ zone: string | null, requestedZone: string | null, autoMobileSheet: boolean, left: number | null, top: number | null, width: number | null, height: number | null, side: string | null, corner: string | null, flipped: boolean } | null}
+ */
+function normalizeOverlayPlacementDto(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const numOrNull = (v) => (typeof v === 'number' && _NumberIsFinite(v) ? v : null);
+  const strOrNull = (v) => (typeof v === 'string' && v ? v : null);
+  return _ObjectFreeze({
+    zone: strOrNull(getOwn(raw, 'zone')),
+    requestedZone: strOrNull(getOwn(raw, 'requestedZone')),
+    autoMobileSheet: _Boolean(getOwn(raw, 'autoMobileSheet')),
+    left: numOrNull(getOwn(raw, 'left')),
+    top: numOrNull(getOwn(raw, 'top')),
+    width: numOrNull(getOwn(raw, 'width')),
+    height: numOrNull(getOwn(raw, 'height')),
+    side: strOrNull(getOwn(raw, 'side')),
+    corner: strOrNull(getOwn(raw, 'corner')),
+    flipped: _Boolean(getOwn(raw, 'flipped')),
+  });
 }
 
 module.exports = {
@@ -2242,4 +2505,11 @@ module.exports = {
   createSchemaUiController,
   createHeaderLocaleSwitch,
   buildOverlayChrome,
+  readElementViewportBox,
+  readLocaleSwitchSnapshot,
+  resolveOverlayTargetElement,
+  buildOverlayNodeSnapshot,
+  collectOverlayNodeIds,
+  findFocusedOverlayNodeId,
+  normalizeOverlayPlacementDto,
 };

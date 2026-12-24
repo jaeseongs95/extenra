@@ -608,7 +608,7 @@ function createStatusItemRegistry(doc, _win, options) {
     try {
       const anchorEl = getOwn(clickEvent, 'anchorEl') || null;
       rec.onClick(buildClickPayload(rec, clickEvent, anchorEl));
-      return { ok: true };
+      return { ok: true, reason: null };
     } catch (err) {
       reportStatusError(`status_item_click_failed:${pluginId}:${itemId}`, err);
       return { ok: false, reason: 'ERR_STATUS_ITEM_CLICK_FAILED' };
@@ -674,10 +674,37 @@ function createStatusItemRegistry(doc, _win, options) {
     fallbackStyleEl = null;
   }
 
+  function getFallbackItemViewportBox(pluginId, itemId) {
+    if (!fallbackBarEl || typeof fallbackBarEl.querySelectorAll !== 'function') return null;
+    const btns = fallbackBarEl.querySelectorAll('button');
+    for (let i = 0; i < btns.length; i += 1) {
+      const btn = btns[i];
+      if (
+        btn &&
+        typeof btn.getAttribute === 'function' &&
+        btn.getAttribute('data-addon-host-owner') === pluginId &&
+        btn.getAttribute('data-status-item-id') === itemId &&
+        typeof btn.getBoundingClientRect === 'function'
+      ) {
+        const r = btn.getBoundingClientRect();
+        if (r && typeof r.width === 'number' && typeof r.height === 'number') {
+          return _ObjectFreeze({
+            x: typeof r.x === 'number' ? r.x : r.left,
+            y: typeof r.y === 'number' ? r.y : r.top,
+            width: r.width,
+            height: r.height,
+          });
+        }
+      }
+    }
+    return null;
+  }
+
   return _ObjectFreeze({
     registerStatusItem,
     listStatusItems,
     invokeStatusItem,
+    getFallbackItemViewportBox,
     syncDelegation,
     isDelegated: () => !!getDelegatedService(),
     disposePlugin,
