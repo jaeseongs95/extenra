@@ -186,20 +186,23 @@ test('Phase 0 hardening: section-action rejects missing isTrusted, toast prevent
   h2.textContent = 'MCP Servers';
   const row = mkEl('div');
   row.appendChild(h2);
-  doc.body.appendChild(row);
-  doc.querySelectorAll = (sel) => (sel === 'h2' ? [h2] : []);
+  const sectionHost = mkEl('div');
+  sectionHost.appendChild(row);
+  doc.body.appendChild(sectionHost);
+  doc.body.querySelectorAll = (sel) => (String(sel).includes('h2') ? [h2] : []);
   let clicks = 0;
   const reg = createSectionActionRegistry(doc, win, {
-    uiSectionTargets: { 'sec.hdr': { headingTexts: ['MCP Servers'] } },
+    uiSectionTargets: { 'sec.hdr': { labelSelectors: ['h2'], headingTexts: ['MCP Servers'] } },
   });
-  reg.registerSectionAction({ pluginId: 'p1', displayName: 'P1' }, { id: 'a1', target: 'sec.hdr', label: 'Run', onClick: () => { clicks += 1; } });
-  const btn = row.childNodes.find((n) => n.tagName === 'BUTTON' || (n.getAttribute && n.getAttribute('data-addon-host-owner') === 'p1'));
-  if (btn) {
-    btn.dispatchEvent({ type: 'click', target: btn, currentTarget: btn });
-    assert.equal(clicks, 0, 'synthetic click missing isTrusted must be ignored');
-    btn.dispatchEvent({ type: 'click', isTrusted: true, target: btn, currentTarget: btn });
-    assert.equal(clicks, 1);
-  }
+  reg.registerSectionAction('p1', { id: 'a1', target: 'sec.hdr', label: 'Run', onClick: () => { clicks += 1; } });
+  const grp = row.childNodes.find((n) => n.getAttribute && n.getAttribute('data-addon-host-section-actions') === 'sec.hdr');
+  assert.ok(grp, 'section action group wrapper must be mounted');
+  const btn = grp.childNodes.find((n) => n.getAttribute && n.getAttribute('data-addon-host-owner') === 'p1');
+  assert.ok(btn, 'section action button must be mounted');
+  btn.dispatchEvent({ type: 'click', target: btn, currentTarget: btn });
+  assert.equal(clicks, 0, 'synthetic click missing isTrusted must be ignored');
+  btn.dispatchEvent({ type: 'click', isTrusted: true, target: btn, currentTarget: btn });
+  assert.equal(clicks, 1);
   reg.dispose();
 
   // 2. toast-manager dismisses before action callback & resolves dialog Promise even when removeChild throws
@@ -278,17 +281,20 @@ test('Phase 0 hardening: non-canvas inline settings page exposes bodyEl: null', 
     hostBridge: { getHostAdminState: async () => ({ ok: true, addons: [] }) },
   });
   ui.start();
-  ui.ensureMount();
-  const opened = spc.openSettingsPage('p-inline', 'pg-s');
-  assert.equal(opened.ok, true);
-  assert.equal(opened.reason, null);
-  assert.ok(opened.handle, 'inline handle must exist once mounted');
-  assert.equal(opened.handle.bodyEl, null, 'non-canvas inline page must not leak closed shadowRoot child node');
-  const st = ui.getSettingsUiState();
-  assert.equal(st.activePluginPageKey, 'p-inline:pg-s');
-  opened.handle.close();
-  assert.equal(ui.getSettingsUiState().activePluginPageKey, null);
-  ui.dispose();
+  try {
+    ui.ensureMount();
+    const opened = spc.openSettingsPage('p-inline', 'pg-s');
+    assert.equal(opened.ok, true);
+    assert.equal(opened.reason, null);
+    assert.ok(opened.handle, 'inline handle must exist once mounted');
+    assert.equal(opened.handle.bodyEl, null, 'non-canvas inline page must not leak closed shadowRoot child node');
+    const st = ui.getSettingsUiState();
+    assert.equal(st.activePluginPageKey, 'p-inline:pg-s');
+    opened.handle.close();
+    assert.equal(ui.getSettingsUiState().activePluginPageKey, null);
+  } finally {
+    ui.dispose();
+  }
 }));
 
 test('INV-2 & INV-3: TestHarnessV1 DTO parity, password masking, trusted/untrusted event gates, focus tracking, and cleanup', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0749', async () => {
