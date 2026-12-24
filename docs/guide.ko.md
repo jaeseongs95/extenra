@@ -17,6 +17,7 @@
 
 - [CLI 및 설정 레퍼런스](cli-reference.ko.md) — `extenra`(`addon-host`) 및 `@extenra/sdk`(`extenra-addon`)의 전체 명령·업데이트 및 신뢰 소스 관리 옵션, 설정 파일 경로 및 주요 오류 코드 정본.
 - [AddonManifest.v4 & `AddonContextV3` API 레퍼런스](API_V3.ko.md) — 모듈형 번들 계약, 3-Tier UI API, `ctx.updates`, 권한 게이팅 네임스페이스(`net.fetch`, `configBridge`, `dom`) 및 `@extenra/sdk` 테스트 하네스 명세.
+- [정적 분석기 정책 v1](analyzer-policy.ko.md) — 버전화 `AnalyzerPolicyV1` 규칙 카탈로그, MIME 허용 목록, CLI 옵션 및 구조화 `diagnostics[]` 명세.
 - [테스트 케이스 목록](TEST_CASES.ko.md) — 계약 검증, 런타임 격리, 브라우저/Electron 종단 간 검증 매트릭스.
 - [릴리즈 노트 아카이브](releases/README.ko.md) — 버전별 이중언어 릴리즈 변경 이력, 업그레이드 안내 및 호환성 요약.
 

@@ -109,8 +109,12 @@ Extenra는 단일 `schemaVersion: 4` 모듈형 번들 계약 위에서 엄격한
 
 런타임 호스트의 의존성 0개 원칙을 유지하기 위해 `packages/sdk/`에 별도 `devDependency` 패키지로 분리되어 있습니다:
 
-- 전체 TypeScript 타입 정의(`packages/sdk/index.d.ts`, `browser.d.ts`, `test-host.d.ts`) 및 이중 진입점(`@extenra/sdk`, `@extenra/sdk/browser`, `@extenra/sdk/test-host`, `@extenra/sdk/cli`)
+- 전체 TypeScript 타입 정의(`packages/sdk/index.d.ts`, `browser.d.ts`, `test-host.d.ts`) 및 진입점(`@extenra/sdk`, `@extenra/sdk/browser`, `@extenra/sdk/test-host`, `@extenra/sdk/test-harness`, `@extenra/sdk/cli`)
 - `defineAddon()` 및 `h()` 선언형 UI 트리 빌더
-- 단독 설치 환경에서 동작하는 무의존성 `createTestHost({ surface: 'desktop' | 'remote-web', hostVersion?, remoteBridgeConnected?, uiAnchors?, onOpenHostBridgeDialog?, onClipboardWrite?, onOpenExternal?, onConfigScopeRefresh?, onConfigScopeAction? })` 패리티 테스트 하네스(`mountPlugin()` 및 `mountPluginDir(pluginDir)` 지원)
-- `--manifest <path>` 옵션, 선택적 `--from-esm <dir>` 트랜스파일러 및 `addon-manifest.v4.json` / `addon-manifest.json` 자동 탐지를 지원하는 `extenra-addon` / `ag-addon` CLI(`init`, `check`, `dev`, `build`, `pack`) — 상세 명세는 [CLI 및 설정 레퍼런스](cli-reference.ko.md) 참고
+- 단독 설치 환경에서 동작하는 무의존성 `createTestHost({ surface: 'desktop' | 'remote-web', hostVersion?, remoteBridgeConnected?, uiAnchors?, onOpenHostBridgeDialog?, onClipboardWrite?, onOpenExternal?, onConfigScopeRefresh?, onConfigScopeAction? })` 패리티 테스트 하네스(`TestHarnessV1`, `testHarnessVersion: 1`: 읽기 전용 JSON DTO 스냅샷과 실제 이벤트 경로 기반 `dismissToast`, `triggerToastAction`, `respondDialog`, `triggerOverlayNode`, `closeOverlay`, `getOverlayCanvas`, `getSettingsUiState`, `getMountedArtifactSummary` 제공)
+- Chromium CDP 실브라우저 검증용 `packages/sdk/dist/test-harness-browser.js`(`globalThis.ExtenraTestHarness.createKernelTestHarness(kernel, hostToken)`) — 동일한 읽기 전용 DTO 계약 및 `Input.dispatch*` 좌표용 `getTargetViewportBox(scope)` 제공
+- 커널 번들 구분: `dist/runtime/renderer/kernel-bundle.cjs`는 Desktop Settings UI를 포함(`includeHostSettingsUi: true`)하며 `packages/sdk/dist/kernel-bundle.cjs`는 Remote Web 대상(`includeHostSettingsUi: false`)입니다
+- 불투명 핸들 계약: `OverlayHandle.element`는 불투명 호스트 컨테이너로 취급하고 애드온 테스트에서 내부 `data-addon-host-*` 속성이나 Shadow DOM 모드에 의존하지 마세요
+- 권장 파일 내보내기 경로: [정적 분석기 정책 v1](analyzer-policy.ko.md)의 허용 MIME 타입 목록과 함께 `ctx.files.exportText({ filename, content, mimeType })`를 사용하세요
+- `--manifest <path>` 옵션, 선택적 `--from-esm <dir>` 트랜스파일러, `--policy <1>`, `--format <json|text>` 및 `addon-manifest.v4.json` / `addon-manifest.json` 자동 탐지를 지원하는 `extenra-addon` / `ag-addon` CLI(`init`, `check`, `dev`, `build`, `pack`) — 상세 명세는 [CLI 및 설정 레퍼런스](cli-reference.ko.md) 및 [정적 분석기 정책 v1](analyzer-policy.ko.md) 참고
 - 재사용 가능한 GitHub Actions 워크플로 템플릿(`packages/sdk/templates/addon-release.yml`)

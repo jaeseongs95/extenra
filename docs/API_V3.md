@@ -109,8 +109,12 @@ Manifest-gated DOM helpers (`getNoTranslateSelector`, `observeRegion`, `observeM
 
 Located in `packages/sdk/` as a separate `devDependency` so the Extenra runtime keeps zero added runtime dependencies:
 
-- Full TypeScript definitions (`packages/sdk/index.d.ts`, `browser.d.ts`, `test-host.d.ts`) and dual entrypoints (`@extenra/sdk`, `@extenra/sdk/browser`, `@extenra/sdk/test-host`, `@extenra/sdk/cli`)
+- Full TypeScript definitions (`packages/sdk/index.d.ts`, `browser.d.ts`, `test-host.d.ts`) and entrypoints (`@extenra/sdk`, `@extenra/sdk/browser`, `@extenra/sdk/test-host`, `@extenra/sdk/test-harness`, `@extenra/sdk/cli`)
 - `defineAddon()` and `h()` declarative UI tree builder
-- Standalone zero-dependency `createTestHost({ surface: 'desktop' | 'remote-web', hostVersion?, remoteBridgeConnected?, uiAnchors?, onOpenHostBridgeDialog?, onClipboardWrite?, onOpenExternal?, onConfigScopeRefresh?, onConfigScopeAction? })` parity test harness with `mountPlugin()` and `mountPluginDir(pluginDir)`
-- `extenra-addon` / `ag-addon` CLI (`init`, `check`, `dev`, `build`, `pack`, optional `--from-esm <dir>`) with `--manifest <path>` support and automatic `addon-manifest.v4.json` / `addon-manifest.json` discovery — see [CLI and Configuration Reference](cli-reference.md)
+- Standalone zero-dependency `createTestHost({ surface: 'desktop' | 'remote-web', hostVersion?, remoteBridgeConnected?, uiAnchors?, onOpenHostBridgeDialog?, onClipboardWrite?, onOpenExternal?, onConfigScopeRefresh?, onConfigScopeAction? })` parity test harness implementing `TestHarnessV1` (`testHarnessVersion: 1`, read-only JSON DTO snapshots plus event-pipeline actions `dismissToast`, `triggerToastAction`, `respondDialog`, `triggerOverlayNode`, `closeOverlay`, `getOverlayCanvas`, `getSettingsUiState`, `getMountedArtifactSummary`)
+- Browser-only `packages/sdk/dist/test-harness-browser.js` (`globalThis.ExtenraTestHarness.createKernelTestHarness(kernel, hostToken)`) exposing the same read-only DTO contract and `getTargetViewportBox(scope)` for real Chromium CDP `Input.dispatch*` tests
+- Kernel bundle pairing: `dist/runtime/renderer/kernel-bundle.cjs` includes Desktop Settings UI (`includeHostSettingsUi: true`), whereas `packages/sdk/dist/kernel-bundle.cjs` targets Remote Web (`includeHostSettingsUi: false`)
+- Opaque handle contract: treat `OverlayHandle.element` as an opaque host container; do not depend on internal `data-addon-host-*` attributes or Shadow DOM modes in addon tests
+- Preferred file export API: use `ctx.files.exportText({ filename, content, mimeType })` with the allowlisted MIME types documented in [Static Analyzer Policy v1](analyzer-policy.md)
+- `extenra-addon` / `ag-addon` CLI (`init`, `check`, `dev`, `build`, `pack`, optional `--from-esm <dir>`, `--policy <1>`, `--format <json|text>`) with `--manifest <path>` support and automatic `addon-manifest.v4.json` / `addon-manifest.json` discovery — see [CLI and Configuration Reference](cli-reference.md) and [Static Analyzer Policy v1](analyzer-policy.md)
 - Reusable GitHub Actions workflow template (`packages/sdk/templates/addon-release.yml`)
