@@ -326,7 +326,7 @@ test('v2.3.0 HostBridgePort direct injection & kernel readConfigScope/writeConfi
   assert.equal(bootRes.ok, true);
   assert.equal(bootRes.hasBridge, true);
   assert.equal(bootRes.hostProfileId, 'antigravity-remote-web');
-  assert.equal(kernel.getBridgeStatus().hostProfileId, 'antigravity-remote-web');
+  assert.equal(kernel.getBridgeStatus(token).hostProfileId, 'antigravity-remote-web');
 
   const trustedHandle = kernel.createPluginHandle(
     {

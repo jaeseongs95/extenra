@@ -163,7 +163,10 @@ test('TC-V383-03: unified Acorn AST detects string-key/array destructuring, .cal
   ];
   for (const code of benignSnippets) {
     const astRes = scanUnsafeSinksAst(code);
-    assert.deepEqual(astRes, { ok: true, violations: [] }, `AST false positive: ${code}`);
+    assert.equal(astRes.ok, true, `AST false positive: ${code}`);
+    assert.deepEqual(astRes.violations, [], `AST violations: ${code}`);
+    assert.deepEqual(astRes.diagnostics, [], `AST diagnostics: ${code}`);
+    assert.equal(astRes.policyVersion, 1);
   }
 });
 

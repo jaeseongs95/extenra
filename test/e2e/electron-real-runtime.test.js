@@ -616,10 +616,10 @@ test(
             win.webContents.setZoomFactor(1);
             win.setContentSize(1280, 800);
             await waitFor(async () => {
-              const booted = await win.webContents.executeJavaScriptInIsolatedWorld(998, [
-                { code: 'Boolean(globalThis.__addonHostKernel && globalThis.__addonHostKernel.getBridgeStatus().booted)' },
+              const bootedCheck = await win.webContents.executeJavaScriptInIsolatedWorld(998, [
+                { code: '(() => { if (!globalThis.__addonHostKernel) return false; try { globalThis.__addonHostKernel.getBridgeStatus(); return false; } catch (e) { return e && e.message === "ERR_FORBIDDEN_HOST_TOKEN"; } })()' },
               ]);
-              return booted ? true : null;
+              return bootedCheck ? true : null;
             });
             await waitFor(async () => {
               return win.webContents.executeJavaScript(

@@ -228,9 +228,10 @@ test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kern
     );
 
     // 2. kernel createPluginHandle blocks trustLevel/settings/config + supportsBackups/actions pollution
+    const protoTok = 'proto-pollution-token-0123456789';
     kernel = createRendererKernel({ surface: 'desktop' });
-    kernel.boot();
-    const untrustedHandle = kernel.createPluginHandle({ pluginId: 'demo-proto-untrusted' });
+    kernel.boot({ hostToken: protoTok });
+    const untrustedHandle = kernel.createPluginHandle({ pluginId: 'demo-proto-untrusted' }, protoTok);
     assert.equal(untrustedHandle.meta.pluginId, 'demo-proto-untrusted');
     assert.notEqual(untrustedHandle.meta.trustLevel, 'trusted');
     assert.equal(typeof untrustedHandle.settings, 'undefined');
@@ -241,7 +242,7 @@ test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kern
       trustLevel: 'trusted',
       hasConfigBridge: true,
       configScopes: [{ scopeId: 'cfg-main', access: 'ro' }],
-    });
+    }, protoTok);
     assert.equal(trustedHandle.configBridge.scopes.length, 1);
     assert.equal(Object.prototype.hasOwnProperty.call(trustedHandle.configBridge.scopes[0], 'supportsBackups'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(trustedHandle.configBridge.scopes[0], 'actions'), false);

@@ -453,7 +453,7 @@ const kMod = require(payload.kernelBundlePath);
       let thenHijacked = false;
       let abortForged = false;
 
-      const hostToken = 'host-tok-vm';
+      const hostToken = 'host-tok-vm-0123456789abcdef';
       // Pre-mount a Settings modal DOM so host-settings-ui activates during kernel.boot()
       const modalEl = doc.createElement('div');
       const asideEl = doc.createElement('aside');
@@ -663,9 +663,9 @@ const kMod = require(payload.kernelBundlePath);
       const fetchRes = await ctxV3.net.fetch('https://example.com/data', { timeoutMs: 25 });
       const updRes = await ctxV3.updates.getStatus();
       const resolvedHost = await Promise.resolve(updRes && updRes.host);
-      const pages = kernel.listSettingsPages();
-      const items = kernel.listStatusItems();
-      const actions = kernel.listSectionActions();
+      const pages = kernel.listSettingsPages(hostToken);
+      const items = kernel.listStatusItems(hostToken);
+      const actions = kernel.listSectionActions(hostToken);
       toastHandle.dismiss();
       kernel.disposePlugin('victim.addon', hostToken);
       if (typeof kernel.dispose === 'function') kernel.dispose(hostToken);

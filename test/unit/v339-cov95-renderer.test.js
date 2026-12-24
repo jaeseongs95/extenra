@@ -2008,27 +2008,29 @@ test('TC-COV95-REN-03: kernel covers grid merge CSS, pre-boot guards, deepFreeze
   // Pre-boot kernel API guards (lines 545-547, 959-961, 1046-1048, 1103-1105, 1127-1165)
   const { doc, win, body } = createFullMockDom({ withShadow: true });
   const preKernel = createRendererKernel(doc, win);
-  assert.throws(() => preKernel.createPluginHandle({ pluginId: 'p1' }), /ERR_KERNEL_NOT_BOOTED/);
-  assert.equal(preKernel.pushPluginSettings('p1', {}).reason, 'ERR_KERNEL_NOT_BOOTED');
-  assert.equal(preKernel.selectSettingsTab('p1', 't1').reason, 'ERR_KERNEL_NOT_BOOTED');
-  assert.equal(preKernel.emitHostEvent('ev', {}), 0);
-  assert.deepEqual(preKernel.listSettingsTabs(), []);
-  assert.deepEqual(preKernel.listSettingsPages(), []);
-  assert.equal(preKernel.openSettingsPage('p1', 'pg').reason, 'ERR_KERNEL_NOT_BOOTED');
-  assert.deepEqual(preKernel.listStatusItems(), []);
-  assert.equal(preKernel.invokeStatusItem('p1', 'st').reason, 'ERR_KERNEL_NOT_BOOTED');
-  assert.deepEqual(preKernel.listSectionActions(), []);
-  assert.equal(preKernel.invokeSectionAction('p1', 'sa').reason, 'ERR_KERNEL_NOT_BOOTED');
-  assert.equal(preKernel.syncSectionActions(), false);
-  assert.equal(preKernel.getHostLocale(), 'en');
-  assert.equal(preKernel.setHostLocale('ko'), 'en');
-  assert.equal(preKernel.getSurfaceBounds(), null);
-  assert.equal(preKernel.getActiveSurface(), null);
-  assert.deepEqual(preKernel.listSurfaces(), ['viewport']);
+  assert.throws(() => preKernel.createPluginHandle({ pluginId: 'p1' }), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.pushPluginSettings('p1', {}), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.selectSettingsTab('p1', 't1'), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.emitHostEvent('ev', {}), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.listSettingsTabs(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.listSettingsPages(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.openSettingsPage('p1', 'pg'), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.listStatusItems(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.invokeStatusItem('p1', 'st'), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.listSectionActions(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.invokeSectionAction('p1', 'sa'), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.syncSectionActions(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.getHostLocale(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.setHostLocale('ko'), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.getSurfaceBounds(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.getActiveSurface(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.listSurfaces(), /ERR_FORBIDDEN_HOST_TOKEN/);
 
-  // Boot WITHOUT hostBridge (tests unavailable configBridge / saveSettings branches)
+  // Boot WITHOUT hostToken must fail closed; boot WITHOUT hostBridge (with valid token) tests unavailable configBridge / saveSettings branches
   const kNoBridge = createRendererKernel(doc, win);
-  assert.equal(kNoBridge.boot({ docGenId: 0 }).ok, true);
+  assert.equal(kNoBridge.boot({ docGenId: 0 }).reason, 'ERR_INVALID_HOST_TOKEN');
+  const nbTok = 'no-bridge-test-token-0123456789';
+  assert.equal(kNoBridge.boot({ docGenId: 0, hostToken: nbTok }).ok, true);
   const hNoBridge = kNoBridge.createPluginHandle({
     pluginId: 'p-nb',
     apiVersion: 3,
@@ -2037,16 +2039,16 @@ test('TC-COV95-REN-03: kernel covers grid merge CSS, pre-boot guards, deepFreeze
     hasConfigBridge: true,
     configScopes: [{ scopeId: 'rw', access: 'rw' }],
     uiSlots: [{ slotId: 's1', slot: 'overlay' }],
-  });
+  }, nbTok);
   await assert.rejects(() => hNoBridge.configBridge.read(''), /ERR_INVALID_CONFIG_SCOPE_ID/);
   await assert.rejects(() => hNoBridge.configBridge.read('rw'), /ERR_CONFIG_BRIDGE_UNAVAILABLE/);
   await assert.rejects(() => hNoBridge.configBridge.write('rw', { a: 1 }), /ERR_CONFIG_BRIDGE_UNAVAILABLE/);
   await assert.rejects(() => hNoBridge.settingsBridge.saveSettings({ a: 1 }), /ERR_SETTINGS_SAVE_UNAVAILABLE/);
   assert.throws(() => hNoBridge.settingsBridge.onSettingsChange('not-fn'), /ERR_INVALID_SETTINGS_CALLBACK/);
-  const hNoCfg = kNoBridge.createPluginHandle({ pluginId: 'p-nocfg', apiVersion: 3, trustLevel: 'trusted' });
+  const hNoCfg = kNoBridge.createPluginHandle({ pluginId: 'p-nocfg', apiVersion: 3, trustLevel: 'trusted' }, nbTok);
   assert.equal(hNoCfg.configBridge, undefined);
-  kNoBridge.disposePlugin('p-nb');
-  kNoBridge.disposePlugin('p-nocfg');
+  kNoBridge.disposePlugin('p-nb', nbTok);
+  kNoBridge.disposePlugin('p-nocfg', nbTok);
 
   // Boot WITH hostBridge: throwing setPortalClaim / setHostLocale / reportError, >200 error cap, deepFreezeClone array/cycle, sanitizeJsonPayload array/cycle
   let portalClaimAttempted = 0;
@@ -2079,7 +2081,7 @@ test('TC-COV95-REN-03: kernel covers grid merge CSS, pre-boot guards, deepFreeze
   for (let i = 0; i < 205; i += 1) {
     k.reportPluginError('p-err', `e${i}`);
   }
-  assert.equal(k.getErrors().length, 200);
+  assert.equal(k.getErrors(tok).length, 200);
 
   // deepFreezeClone with array, cycle, and forbidden key
   const cyclicSnap = { arr: [1, { nested: true }] };
@@ -2985,18 +2987,19 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
 
   // E. kernel: restricted vs trusted command isolation, runStagedPlugin sync/async/throw, managed listener after dispose
   const domK = createFullMockDom();
+  const kernTok = 'ren05-kern-token-0123456789abcdef';
   const kern = createRendererKernel(domK.doc, domK.win);
-  kern.boot({ docGenId: 1 });
-  const hTrust = kern.createPluginHandle({ pluginId: 'p-trust', apiVersion: 3, trustLevel: 'trusted' });
-  const hRestr = kern.createPluginHandle({ pluginId: 'p-restr', apiVersion: 3, trustLevel: 'restricted' });
+  kern.boot({ docGenId: 1, hostToken: kernTok });
+  const hTrust = kern.createPluginHandle({ pluginId: 'p-trust', apiVersion: 3, trustLevel: 'trusted' }, kernTok);
+  const hRestr = kern.createPluginHandle({ pluginId: 'p-restr', apiVersion: 3, trustLevel: 'restricted' }, kernTok);
   hTrust.ui.registerCommand('secret-act', { run: () => 'secret' });
   assert.equal(hRestr.ui.listCommands().some((a) => a.pluginId === 'p-trust'), false);
   assert.throws(() => hRestr.ui.invokeCommand('p-trust', 'secret-act'), /ERR_ACTION_TRUST_FORBIDDEN/);
-  assert.equal(kern.invokeHostAction('p-trust', 'secret-act', null).result, 'secret');
+  assert.equal(kern.invokeHostAction('p-trust', 'secret-act', null, kernTok).result, 'secret');
   hTrust.ui.registerCommand('async-str-rej', { run: () => Promise.reject('str-err') });
-  kern.invokeHostAction('p-trust', 'async-str-rej', null);
+  kern.invokeHostAction('p-trust', 'async-str-rej', null, kernTok);
 
-  const st1 = kern.stagePluginHandle({ pluginId: 'p-st1', apiVersion: 3 });
+  const st1 = kern.stagePluginHandle({ pluginId: 'p-st1', apiVersion: 3 }, kernTok);
   assert.equal(
     kern.runStagedModuleBundle(
       st1.runNonce,
@@ -3005,7 +3008,7 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
     ).ok,
     true
   );
-  const st2 = kern.stagePluginHandle({ pluginId: 'p-st2', apiVersion: 3 });
+  const st2 = kern.stagePluginHandle({ pluginId: 'p-st2', apiVersion: 3 }, kernTok);
   assert.equal(
     (
       await kern.runStagedModuleBundle(
@@ -3016,7 +3019,7 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
     ).ok,
     true
   );
-  const st3 = kern.stagePluginHandle({ pluginId: 'p-st3', apiVersion: 3 });
+  const st3 = kern.stagePluginHandle({ pluginId: 'p-st3', apiVersion: 3 }, kernTok);
   assert.equal(
     kern.runStagedModuleBundle(
       st3.runNonce,
@@ -3025,7 +3028,7 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
     ).ok,
     false
   );
-  const st4 = kern.stagePluginHandle({ pluginId: 'p-st4', apiVersion: 3 });
+  const st4 = kern.stagePluginHandle({ pluginId: 'p-st4', apiVersion: 3 }, kernTok);
   assert.equal(
     (
       await kern.runStagedModuleBundle(
@@ -3041,12 +3044,12 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
   targetEl.removeEventListener = () => { throw new Error('RM_L_ERR'); };
   let firedAfterDispose = 0;
   hTrust.lifecycle.addManagedListener(targetEl, 'click', () => { firedAfterDispose += 1; });
-  kern.disposePlugin('p-trust');
+  kern.disposePlugin('p-trust', kernTok);
   targetEl.dispatchEvent({ type: 'click' }); // disposed -> ignored (line 754)
   assert.equal(firedAfterDispose, 0);
-  kern.disposePlugin('p-restr');
-  kern.disposePlugin('p-st1');
-  kern.disposePlugin('p-st2');
+  kern.disposePlugin('p-restr', kernTok);
+  kern.disposePlugin('p-st1', kernTok);
+  kern.disposePlugin('p-st2', kernTok);
   } finally {
     t.mock.timers.reset();
   }

@@ -5082,7 +5082,7 @@ test('renderer kernel capability-gate rejections, unavailable bridge fallbacks, 
 
   // Host bridge dialog unavailable fallback
   assert.equal(h1.ui.openHostBridgeDialog().reason, 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE');
-  assert.ok(k1.getErrors().length >= 1);
+  assert.ok(k1.getErrors(t1).length >= 1);
 
   // SettingsBridge cyclic JSON rejection
   await assert.rejects(() => h1.settingsBridge.saveSettings(cyclic), /ERR_SETTINGS_INVALID_JSON/);

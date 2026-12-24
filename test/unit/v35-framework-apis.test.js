@@ -531,7 +531,7 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
       label: 'Remote Only',
     });
     assert.equal(skippedItem.id, 'st-remote-only');
-    assert.ok(host.kernel.listStatusItems().some((i) => i.id === 'st-1'));
+    assert.ok(host.getStatusItems().some((i) => i.id === 'st-1'));
 
     const secHandle = ctx.ui.registerSectionAction({
       id: 'sec-act',
@@ -547,7 +547,7 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     });
     assert.equal(secRemote.id, 'sec-remote');
     ctx.i18n.setLocale('ko');
-    assert.ok(host.kernel.listStatusItems().some((i) => i.id === 'st-1' && i.label === '상태: 한글'));
+    assert.ok(host.getStatusItems().some((i) => i.id === 'st-1' && i.label === '상태: 한글'));
     sbItem.update({ badge: '3' });
     secHandle.update({ tooltip: 'Updated' });
 

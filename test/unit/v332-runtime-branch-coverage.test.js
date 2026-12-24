@@ -214,13 +214,14 @@ test('TC-BR-02: direct kernel.js, remote-bootstrap WebCrypto/ping failure paths,
     removeEventListener() {},
   };
   const kernel = createRendererKernel(doc, win);
-  assert.equal(kernel.boot({ hostToken: 'ht-1', docGenId: 1 }).ok, true);
+  const tok1 = 'ht-1-unit-test-token-0123456789';
+  assert.equal(kernel.boot({ hostToken: tok1, docGenId: 1 }).ok, true);
   const staged = kernel.stagePluginHandle(
     { pluginId: 'p1', trustLevel: 'restricted', capabilities: ['renderer'] },
-    'ht-1'
+    tok1
   );
   assert.ok(staged && staged.runNonce && staged.runNonce.startsWith('rn-1-'));
-  kernel.disposePlugin('p1', 'ht-1');
+  kernel.disposePlugin('p1', tok1);
 
   // 2. kernel.js win.crypto fallback & fail-closed + remote-bootstrap generateHostToken fail-closed when WebCrypto is absent
   const origCrypto = globalThis.crypto;
@@ -238,21 +239,23 @@ test('TC-BR-02: direct kernel.js, remote-bootstrap WebCrypto/ping failure paths,
       removeEventListener() {},
     };
     const kFallback = createKernelNoGlobalCrypto(kDomFallback.doc, kWinFallback);
-    kFallback.boot({ hostToken: 'ht-fb', docGenId: 1 });
+    const tokFb = 'ht-fb-unit-test-token-012345678';
+    kFallback.boot({ hostToken: tokFb, docGenId: 1 });
     const fbStaged = kFallback.stagePluginHandle(
       { pluginId: 'p-fb', trustLevel: 'restricted', capabilities: ['renderer'] },
-      'ht-fb'
+      tokFb
     );
     assert.ok(fbStaged.runNonce.startsWith('rn-1-'));
-    kFallback.disposePlugin('p-fb', 'ht-fb');
+    kFallback.disposePlugin('p-fb', tokFb);
 
     // 2b. kernel.js fails closed when BOTH globalThis.crypto and win.crypto are absent
     const kDomNone = createSimpleDom();
     const kWinNone = { document: kDomNone.doc, addEventListener() {}, removeEventListener() {} };
     const kNone = createKernelNoGlobalCrypto(kDomNone.doc, kWinNone);
-    kNone.boot({ hostToken: 'ht-none', docGenId: 1 });
+    const tokNone = 'ht-none-unit-test-token-0123456';
+    kNone.boot({ hostToken: tokNone, docGenId: 1 });
     assert.throws(
-      () => kNone.stagePluginHandle({ pluginId: 'p-none', trustLevel: 'restricted', capabilities: ['renderer'] }, 'ht-none'),
+      () => kNone.stagePluginHandle({ pluginId: 'p-none', trustLevel: 'restricted', capabilities: ['renderer'] }, tokNone),
       /ERR_WEBCRYPTO_UNAVAILABLE/
     );
 

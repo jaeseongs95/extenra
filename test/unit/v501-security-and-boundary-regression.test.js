@@ -1539,9 +1539,11 @@ test('primordial-json & kernel sanitizeJsonPayload enforce depth/array/output bu
 
   // kernel sanitizeJsonPayload via saveSettings rejects deep, DAG, and sparse payloads
   const { doc, win } = makeMinimalDom();
+  const jsonTok = 'json-budget-test-token-0123456789';
   const kernel = createRendererKernel(doc, win);
   kernel.boot({
     docGenId: 'test-gen-1',
+    hostToken: jsonTok,
     profileId: 'test',
     hostBridge: {
       setPortalClaim: async () => ({ ok: true }),
@@ -1558,9 +1560,7 @@ test('primordial-json & kernel sanitizeJsonPayload enforce depth/array/output bu
     trustLevel: 'trusted',
     hasSettingsBridge: true,
   };
-  const handle = kernel.createPluginHandle(pluginMeta, {
-    initialSettingsSnapshot: { status: 'ok', data: {}, sha256: 'a'.repeat(64) },
-  });
+  const handle = kernel.createPluginHandle(pluginMeta, jsonTok, { status: 'ok', data: {}, sha256: 'a'.repeat(64) });
   const settingsApi = handle && handle.settingsBridge;
   assert.ok(settingsApi && typeof settingsApi.saveSettings === 'function');
   await assert.rejects(() => settingsApi.saveSettings(deepObj), /ERR_SETTINGS_INVALID_JSON/);
@@ -1568,7 +1568,7 @@ test('primordial-json & kernel sanitizeJsonPayload enforce depth/array/output bu
   let dag = { leaf: 'x' };
   for (let i = 0; i < 18; i += 1) dag = { a: dag, b: dag };
   await assert.rejects(() => settingsApi.saveSettings(dag), /ERR_SETTINGS_INVALID_JSON/);
-  kernel.disposePlugin('json-budget-p');
+  kernel.disposePlugin('json-budget-p', jsonTok);
 
   // text-redactor single-quoted escaped secrets, empty quotes, and newline-interrupted quotes
   const singleQuoted = "api_key='sec\\'ret\\'tail' visible=ok";

@@ -369,7 +369,7 @@ test('TC-RW-006: createRemoteHostBridge implements HostBridgePort cleanly with k
     uiAnchors: ANTIGRAVITY_REMOTE_WEB_PROFILE.uiAnchors,
   });
   assert.equal(bootRes.ok, true);
-  assert.equal(kernel.getBridgeStatus().hostProfileId, 'antigravity-remote-web');
+  assert.equal(kernel.getBridgeStatus(hostToken).hostProfileId, 'antigravity-remote-web');
 
   const pingRes = await bridge.port.ping();
   assert.equal(pingRes.ok, true);

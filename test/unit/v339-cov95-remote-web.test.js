@@ -1929,8 +1929,8 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
       if (failTabSelect) return { ok: false, reason: 'ERR_TAB_FAIL' };
       return baseKernel.selectSettingsTab(pid, tabId, token);
     },
-    listSettingsTabs() {
-      const base = baseKernel.listSettingsTabs();
+    listSettingsTabs(token) {
+      const base = baseKernel.listSettingsTabs(token);
       if (!includeDisabledTab) return base;
       return [
         ...base,

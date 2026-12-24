@@ -942,6 +942,10 @@ test('captured crypto survives deletion of globalThis.crypto & win.crypto=null, 
       docGenId: 1,
       hostProfileId: 'test',
       hostBridge: {
+        docGenId: 1,
+        setPortalClaim: () => ({ ok: true }),
+        saveSettings: async () => ({ ok: true }),
+        ping: async () => ({ ok: true }),
         reportError: (pid, msg) => reported.push([pid, msg]),
       },
     });

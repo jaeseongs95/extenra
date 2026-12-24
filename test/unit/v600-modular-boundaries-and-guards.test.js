@@ -207,7 +207,8 @@ function createKernelForTest() {
       reportPluginError: (pluginId, detail) => errors.push({ pluginId, detail }),
     },
   });
-  const token = kernel.boot({ surface: 'desktop' }).hostToken;
+  const token = 'v600-test-kernel-token-0123456789';
+  kernel.boot({ surface: 'desktop', hostToken: token });
   return { kernel, token, errors };
 }
 
@@ -679,7 +680,7 @@ test('TC-V600-10: kernel.runStagedModuleBundle enforces key validation, entry ac
   );
   assert.equal(asyncFail.ok, false);
   assert.match(asyncFail.error, /async-boom/);
-  const recorded = kernel.getErrors();
+  const recorded = kernel.getErrors(token);
   assert.ok(recorded.some((e) => e.pluginId === 'com.ex.asyncfail' && String(e.error || e.message || e.detail || '').includes('async-boom')));
 });
 
@@ -3126,7 +3127,8 @@ const writeOut = process.stdout.write.bind(process.stdout);
 const kernelMod = require(payload.kernelBundlePath);
 (async () => {
   const k = kernelMod.createRendererKernel({ hostSurface: 'desktop', hostBridge: { reportPluginError() {} } });
-  const { hostToken } = k.boot({ surface: 'desktop' });
+  const hostToken = 'v600-37-isolated-token-0123456789';
+  k.boot({ surface: 'desktop', hostToken });
   let splitHits = 0;
   const origSplit = String.prototype[Symbol.split];
   const origSpeciesDesc = Object.getOwnPropertyDescriptor(Array, Symbol.species);
@@ -3148,7 +3150,7 @@ const kernelMod = require(payload.kernelBundlePath);
     const runC = await k.runStagedModuleBundle(stagedC.runNonce, (defineJs) => {
       defineJs('../escape/../index.js', (m) => { m.exports = () => {}; });
     }, '../escape/../index.js');
-    const errs = k.getErrors();
+    const errs = k.getErrors(hostToken);
     return { splitHits, speciesHits, got, runBOk: runB.ok, runCOk: runC.ok, errsIsArr: Array.isArray(errs) };
   } finally {
     String.prototype[Symbol.split] = origSplit;

@@ -430,7 +430,7 @@ origThenCall(
               saveRes = v3;
               origThenCall(
                 waitFor(() => {
-                  const errs = kernel.getErrors();
+                  const errs = kernel.getErrors(hostToken);
                   return ebErrors.some((e) => e.pid === 'p-evt' && e.detail.includes('EVT_POISON_BOOM')) &&
                     errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('SETTINGS_CB_POISON')) &&
                     errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('ACTION_POISON')) &&
@@ -444,7 +444,7 @@ origThenCall(
         }, rej);
       })) : new origPromise((r) => r()),
       () => {
-        const errs = kernel.getErrors();
+        const errs = kernel.getErrors(hostToken);
         restore();
         process.removeListener('unhandledRejection', onUnhandled);
         writeOut(origJsonStringify({

@@ -1226,7 +1226,11 @@ test('TC-V372-SDK-01: Unified Acorn AST scanner detects destructured sinks, pare
     'const el = document.createElement("div"); el.setAttribute("data-safe", "1");',
   ];
   for (const code of benignCases) {
-    assert.deepEqual(scanUnsafeSinksAst(code), { ok: true, violations: [] }, `AST false positive on: ${code}`);
+    const res = scanUnsafeSinksAst(code);
+    assert.equal(res.ok, true, `AST false positive on: ${code}`);
+    assert.deepEqual(res.violations, [], `AST violations on: ${code}`);
+    assert.deepEqual(res.diagnostics, [], `AST diagnostics on: ${code}`);
+    assert.equal(res.policyVersion, 1);
   }
 });
 

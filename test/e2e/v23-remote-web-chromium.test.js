@@ -2068,9 +2068,10 @@ app.whenReady().then(async () => {
         const k = globalThis.__addonHostKernel;
         const tok = '0123456789abcdef0123456789abcdef';
         const boot = k.boot({
+          hostToken: tok,
           bridge: { docGenId: 1, profileId: 'antigravity-desktop', surface: 'desktop' },
           uiAnchors: {},
-        }, tok);
+        });
         const ctx = k.createPluginHandle({
           schemaVersion: 4,
           apiVersion: 3,

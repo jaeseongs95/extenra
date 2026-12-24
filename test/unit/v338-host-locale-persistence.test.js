@@ -183,19 +183,19 @@ test('TC-V338-LOCALE-02: kernel + theme-i18n hydrates initialLocale on empty loc
     hostBridge: rawBridge,
   });
   assert.equal(bootRes.ok, true);
-  assert.equal(kernel.getHostLocale(), 'ko');
+  assert.equal(kernel.getHostLocale(hostToken), 'ko');
   assert.equal(store.get(HOST_LOCALE_STORAGE_KEY), 'ko');
   assert.deepEqual(persistedCalls, [], 'booting with persisted hostLocale must not echo write back to main');
 
   // Switching locale persists via hostBridge
   assert.equal(kernel.setHostLocale('en', hostToken), 'en');
-  assert.equal(kernel.getHostLocale(), 'en');
+  assert.equal(kernel.getHostLocale(hostToken), 'en');
   assert.equal(store.get(HOST_LOCALE_STORAGE_KEY), 'en');
   assert.deepEqual(persistedCalls, ['en']);
 
   // Cross-window push uses { persist: false } to avoid infinite IPC write loop
   assert.equal(kernel.setHostLocale('ko', hostToken, { persist: false }), 'ko');
-  assert.equal(kernel.getHostLocale(), 'ko');
+  assert.equal(kernel.getHostLocale(hostToken), 'ko');
   assert.deepEqual(persistedCalls, ['en']);
 
   // 2. Auto-migration: cfg.hostLocale is null, localStorage has 'ko' -> migrates once to hostBridge

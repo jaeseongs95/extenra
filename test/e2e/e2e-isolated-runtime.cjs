@@ -389,7 +389,14 @@ app.whenReady().then(async () => {
           modalMeta: window.__E2E_MODAL_META,
           dlgOpen: dlg.open,
           popOpen: pop.matches(':popover-open'),
-          bridgeStatus: globalThis.__addonHostKernel.getBridgeStatus(),
+          bridgeStatusBlocked: (() => {
+            try {
+              globalThis.__addonHostKernel.getBridgeStatus();
+              return false;
+            } catch (e) {
+              return Boolean(e && e.message === 'ERR_FORBIDDEN_HOST_TOKEN');
+            }
+          })(),
         };
       })()\`,
     }])
@@ -571,7 +578,7 @@ app.whenReady().then(async () => {
     assert.equal(out.mounted.v2Meta.anchorMissIsNull, true);
     assert.equal(out.mounted.modalMeta.bodyIsHTMLElement, true);
     assert.equal(out.mounted.modalMeta.bodyInShadow, true);
-    assert.equal(out.mounted.bridgeStatus.hasBridge, true);
+    assert.equal(out.mounted.bridgeStatusBlocked, true);
     assert.equal(out.afterEsc1.dlgOpen, true, `First Escape must close popover while keeping dialog open: ${JSON.stringify(out)}`);
     assert.equal(out.afterEsc1.popPresent, false, `popPresent still true: ${JSON.stringify(out)}`);
     assert.equal(out.afterEsc2.dlgPresent, false, 'Second Escape must close dialog');
