@@ -24,6 +24,10 @@ try {
   ELECTRON_BIN = null;
 }
 
+function veridgerKind() {}
+function veridgerCase(id, fn) { return typeof id === 'function' ? id : fn; }
+veridgerKind('E2E');
+
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 function execFileAsync(bin, args, opts) {
@@ -43,7 +47,7 @@ function execFileAsync(bin, args, opts) {
 test(
   'v6.1.0 (Real Chromium): TestHarnessV1 browser IIFE DTO parity, closed shadow integrity, and trusted vs untrusted events',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
-  async () => {
+  veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-E2E-0013', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v610-harness-e2e-'));
     try {
       const kernelPath = path.join(REPO_ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
@@ -158,7 +162,7 @@ app.whenReady().then(async () => {
       fs.writeFileSync(mainFile, script, 'utf8');
       const childEnv = { ...process.env };
       delete childEnv.ELECTRON_RUN_AS_NODE;
-      await execFileAsync(ELECTRON_BIN, [mainFile], {
+      await execFileAsync(ELECTRON_BIN, [...CI_ELECTRON_FLAGS, mainFile], {
         cwd: tmpDir,
         timeout: 30000,
         env: childEnv,
@@ -180,5 +184,5 @@ app.whenReady().then(async () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  }
+  })
 );

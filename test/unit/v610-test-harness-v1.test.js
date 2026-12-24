@@ -12,6 +12,10 @@ const { createToastAndDialogManager } = require('../../src/runtime/renderer/toas
 const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
 const { createSettingsPageCoordinator } = require('../../src/runtime/renderer/settings-page-coordinator');
 
+function veridgerKind() {}
+function veridgerCase(id, fn) { return typeof id === 'function' ? id : fn; }
+veridgerKind('UNIT');
+
 function makeMiniDom() {
   const mkEl = (tag) => {
     const attrs = new Map();
@@ -134,7 +138,7 @@ function makeMiniDom() {
   return { doc, win, mkEl };
 }
 
-test('INV-1: kernel boot and all 10 getters plus harness methods fail closed without valid >=16-char hostToken', () => {
+test('INV-1: kernel boot and all 10 getters plus harness methods fail closed without valid >=16-char hostToken', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0746', () => {
   const { doc, win } = makeMiniDom();
   const k = createRendererKernel(doc, win);
   assert.equal(k.testHarnessVersion, 1);
@@ -173,9 +177,9 @@ test('INV-1: kernel boot and all 10 getters plus harness methods fail closed wit
   assert.deepEqual(k.getToasts({}, goodTok), []);
   assert.deepEqual(k.getDialogs({}, goodTok), []);
   assert.deepEqual(k.getOverlays({}, goodTok), []);
-});
+}));
 
-test('Phase 0 hardening: section-action rejects missing isTrusted, toast prevents re-entrancy, dialog resolves on throwing removeChild', async () => {
+test('Phase 0 hardening: section-action rejects missing isTrusted, toast prevents re-entrancy, dialog resolves on throwing removeChild', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0747', async () => {
   // 1. section-action-registry rejects plain object missing isTrusted
   const { doc, win, mkEl } = makeMiniDom();
   const h2 = mkEl('h2');
@@ -242,9 +246,9 @@ test('Phase 0 hardening: section-action rejects missing isTrusted, toast prevent
   assert.equal(await dlgPromise, false, 'dialog Promise must still resolve even if removeChild throws');
   assert.deepEqual(tm.listDialogSnapshots(), []);
   tm.dispose();
-});
+}));
 
-test('Phase 0 hardening: non-canvas inline settings page exposes bodyEl: null', () => {
+test('Phase 0 hardening: non-canvas inline settings page exposes bodyEl: null', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0748', () => {
   const { createTestHost } = require('../../packages/sdk/src/test-host');
   const host = createTestHost({ surface: 'desktop', locale: 'en' });
   const sidebar = host.doc.createElement('div');
@@ -285,9 +289,9 @@ test('Phase 0 hardening: non-canvas inline settings page exposes bodyEl: null', 
   opened.handle.close();
   assert.equal(ui.getSettingsUiState().activePluginPageKey, null);
   ui.dispose();
-});
+}));
 
-test('INV-2 & INV-3: TestHarnessV1 DTO parity, password masking, trusted/untrusted event gates, focus tracking, and cleanup', async () => {
+test('INV-2 & INV-3: TestHarnessV1 DTO parity, password masking, trusted/untrusted event gates, focus tracking, and cleanup', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0749', async () => {
   const host = createTestHost({ surface: 'desktop', locale: 'en' });
   assert.equal(host.testHarnessVersion, TEST_HARNESS_VERSION);
   assert.equal(TEST_HARNESS_VERSION, 1);
@@ -392,4 +396,4 @@ test('INV-2 & INV-3: TestHarnessV1 DTO parity, password masking, trusted/untrust
   assert.equal(summary.toastCount, 0);
   assert.equal(summary.dialogCount, 0);
   assert.equal(host.disposePlugin('harness-demo'), true);
-});
+}));

@@ -14,12 +14,16 @@ const { runSdkCli } = require('../../packages/sdk/bin/ag-addon');
 const { verifyAddonRendererAst } = require('../../scripts/build-remote');
 const { scanPublicHygiene } = require('../../scripts/build-runtime');
 
+function veridgerKind() {}
+function veridgerCase(id, fn) { return typeof id === 'function' ? id : fn; }
+veridgerKind('SEC');
+
 function analyzeCode(code) {
   const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script', locations: true });
   return analyzeEstreeProgram(ast);
 }
 
-test('AnalyzerPolicyV1 SSOT matches bundled runtime copy and CLI / build-remote outputs', () => {
+test('AnalyzerPolicyV1 SSOT matches bundled runtime copy and CLI / build-remote outputs', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0198', () => {
   assert.equal(policy.POLICY_VERSION, 1);
   assert.equal(policy.POLICY_REVISION, '1.0');
   assert.ok(Array.isArray(policy.SAFE_EXPORT_MIME_TYPES));
@@ -44,9 +48,9 @@ test('AnalyzerPolicyV1 SSOT matches bundled runtime copy and CLI / build-remote 
   assert.ok(Array.isArray(buildRemoteRes.diagnostics) && buildRemoteRes.diagnostics.length >= 1);
   assert.equal(buildRemoteRes.diagnostics[0].ruleId, 'EXA-EVAL-001');
   assert.equal(buildRemoteRes.diagnostics[0].line, 1);
-});
+}));
 
-test('AnalyzerPolicyV1 positive corpus allows safe patterns including numeric string indexing and allowlisted Blob MIME', () => {
+test('AnalyzerPolicyV1 positive corpus allows safe patterns including numeric string indexing and allowlisted Blob MIME', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0199', () => {
   const safeCases = [
     ['map-and-set', `const m = new Map(); m.set('k', 'v'); const s = new Set(['a']); console.log(m.get('k'), s.has('a'));`],
     ['numeric-loop-string-index', `function f(text) { let out = ''; let i = 0; while (i < text.length) { out += text[i]; i += 1; let j = i + 1; if (j > 3) i = j + 2; } return out; }`],
@@ -62,9 +66,9 @@ test('AnalyzerPolicyV1 positive corpus allows safe patterns including numeric st
     assert.equal(res.policyVersion, 1);
     assert.deepEqual(res.diagnostics, []);
   }
-});
+}));
 
-test('AnalyzerPolicyV1 negative corpus blocks sinks, MIME bypass variants, proto mutations, and key-cap truncation', () => {
+test('AnalyzerPolicyV1 negative corpus blocks sinks, MIME bypass variants, proto mutations, and key-cap truncation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0200', () => {
   const blockedCases = [
     ['eval', `eval('1');`, 'EXA-EVAL-001'],
     ['dynamic-import', `import('./x.js');`, 'EXA-EVAL-001'],
@@ -95,9 +99,9 @@ test('AnalyzerPolicyV1 negative corpus blocks sinks, MIME bypass variants, proto
       `${label} expected rule prefix ${expectedRulePrefix}, got ${JSON.stringify(res.diagnostics.map((d) => d.ruleId))}`
     );
   }
-});
+}));
 
-test('AnalyzerPolicyV1 maps wrapper + shebang line offsets accurately and deduplicates by (ruleId, file, line, column)', () => {
+test('AnalyzerPolicyV1 maps wrapper + shebang line offsets accurately and deduplicates by (ruleId, file, line, column)', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0201', () => {
   const files = {
     'index.js': '#!/usr/bin/env node\nconst ok = 1;\neval("a");\neval("b");\n',
   };
@@ -113,9 +117,9 @@ test('AnalyzerPolicyV1 maps wrapper + shebang line offsets accurately and dedupl
   assert.ok(diag);
   assert.equal(diag.line, 2);
   assert.equal(diag.column, 0);
-});
+}));
 
-test('AnalyzerPolicyV1 diagnostics, rule catalog, and CLI --policy / --format text satisfy public hygiene', () => {
+test('AnalyzerPolicyV1 diagnostics, rule catalog, and CLI --policy / --format text satisfy public hygiene', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0202', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-policy-cli-'));
   try {
     const initRes = runSdkCli(['init', tmpDir, 'policy-demo']);
@@ -151,4 +155,4 @@ test('AnalyzerPolicyV1 diagnostics, rule catalog, and CLI --policy / --format te
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
