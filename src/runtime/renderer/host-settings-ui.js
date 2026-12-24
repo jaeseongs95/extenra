@@ -11,7 +11,17 @@
  * - Coexists cleanly with native Settings tabs and peer plugin tabs (e.g. MCP Manager).
  */
 
-const { SCHEMA_UI_CSS, createSchemaUiController, createHeaderLocaleSwitch } = require('./ui-schema-renderer');
+const {
+  SCHEMA_UI_CSS,
+  createSchemaUiController,
+  createHeaderLocaleSwitch,
+  readElementViewportBox,
+  readLocaleSwitchSnapshot,
+  resolveOverlayTargetElement,
+  buildOverlayNodeSnapshot,
+  collectOverlayNodeIds,
+  findFocusedOverlayNodeId,
+} = require('./ui-schema-renderer');
 const { HOST_LOCALE_STORAGE_KEY, normalizeHostLocale } = require('./theme-i18n');
 const { makeResolvedPromise, invokePromiseSafe } = require('./promise-safe');
 const { isInsideSelectorList } = require('./ignore-guard');
@@ -1811,6 +1821,7 @@ function createHostSettingsUi(doc, win, opts) {
   const hostBridge = getOwn(opts, 'hostBridge') || null;
   const settingsPageCoordinator = getOwn(opts, 'settingsPageCoordinator') || null;
   const themeAndI18n = getOwn(opts, 'themeAndI18n') || null;
+  const overlayRegistry = getOwn(opts, 'overlayRegistry') || null;
   const rawSettingsUi = getOwn(opts, 'settingsUi');
   const settingsUiCfg = rawSettingsUi && typeof rawSettingsUi === 'object' ? rawSettingsUi : DEFAULT_SETTINGS_UI_CONFIG;
   const rawExtraNoTranslate = getOwn(opts, 'extraNoTranslateAttributes');
@@ -1863,6 +1874,9 @@ function createHostSettingsUi(doc, win, opts) {
   let pluginShadowRoot = null;
   let pluginStyleEl = null;
   let inlineHeaderStyleEl = null;
+  let activeInlineOverlayId = null;
+  let activeNativeTabLabel = null;
+  let localInlineOverlaySeq = 0;
   let canvasStyleEl = null;
   let statusBannerSlot = null;
   let panelImeComposing = false;
@@ -4839,9 +4853,15 @@ function createHostSettingsUi(doc, win, opts) {
       safeAppendChild(mountedContentPane, pluginPaneHostElement);
     }
     const ownerPageId = getOwn(pageCfg, 'pageId');
+    localInlineOverlaySeq += 1;
+    const inlineOverlayId =
+      overlayRegistry && typeof overlayRegistry.nextId === 'function'
+        ? overlayRegistry.nextId()
+        : `inline-overlay-${localInlineOverlaySeq}`;
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-owner', ownerPluginId);
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-settings-page', key);
     safeSetAttribute(pluginPaneHostElement, 'data-ag-surface-mode', INLINE_SURFACE_MODES.INLINE_SETTINGS);
+    safeSetAttribute(pluginPaneHostElement, 'data-ag-overlay-id', inlineOverlayId);
     syncHostThemeAttribute();
 
     while (pluginShadowRoot.firstChild) {
@@ -4973,6 +4993,12 @@ function createHostSettingsUi(doc, win, opts) {
     const notifyClosedOnce = () => {
       if (closed) return;
       closed = true;
+      if (overlayRegistry && typeof overlayRegistry.unregister === 'function') {
+        overlayRegistry.unregister(inlineOverlayId);
+      }
+      if (activeInlineOverlayId === inlineOverlayId) {
+        activeInlineOverlayId = null;
+      }
       if (typeof unsubTitleLocale === 'function') {
         try {
           unsubTitleLocale();
@@ -5007,10 +5033,11 @@ function createHostSettingsUi(doc, win, opts) {
     };
 
     const handle = _ObjectFreeze({
+      overlayId: inlineOverlayId,
       kind: INLINE_SURFACE_MODES.INLINE_SETTINGS,
       surfaceMode: INLINE_SURFACE_MODES.INLINE_SETTINGS,
       element: pluginPaneHostElement,
-      bodyEl,
+      bodyEl: isCanvas ? bodyEl : null,
       attributionBadge: attributionBadgeFacade,
       getPlacement: () => null,
       reposition: () => null,
@@ -5040,6 +5067,31 @@ function createHostSettingsUi(doc, win, opts) {
     activePluginOwnerId = ownerPluginId;
     activePluginPageId = ownerPageId !== undefined ? ownerPageId : null;
     activePluginCloseFn = notifyClosedOnce;
+    activeInlineOverlayId = inlineOverlayId;
+    if (overlayRegistry && typeof overlayRegistry.register === 'function') {
+      overlayRegistry.register(inlineOverlayId, {
+        id: inlineOverlayId,
+        pluginId: ownerPluginId,
+        kind: INLINE_SURFACE_MODES.INLINE_SETTINGS,
+        surfaceMode: INLINE_SURFACE_MODES.INLINE_SETTINGS,
+        role: 'region',
+        getTitle: () => (titleEl ? _String(titleEl.textContent || '') : _String(title || '')),
+        attributionText: badgeText,
+        getPlacement: () => null,
+        reposition: () => null,
+        getLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? _String(themeAndI18n.getLocale() || 'en') : 'en'),
+        getLocaleSwitchSnapshot: () => readLocaleSwitchSnapshot(header, themeAndI18n),
+        hasCanvasBody: isCanvas,
+        getNodeIds: () => collectOverlayNodeIds(bodyEl),
+        getFocusedNodeId: () => findFocusedOverlayNodeId(bodyEl, doc),
+        getStyleText: () => (pluginStyleEl ? _String(pluginStyleEl.textContent || '') : null),
+        getBorderRadius: () => (pluginPaneHostElement && pluginPaneHostElement.style ? pluginPaneHostElement.style.borderRadius || null : null),
+        isOpen: () => !closed,
+        getState: () => (schemaController ? schemaController.getState() : null),
+        getNodeSnapshot: (target) => buildOverlayNodeSnapshot(resolveOverlayTargetElement(bodyEl, header, target), bodyEl, doc),
+        getTargetViewportBox: (target) => readElementViewportBox(resolveOverlayTargetElement(bodyEl, header, target)),
+      });
+    }
     pluginPaneHostElement.style.display = 'block';
     updateNavVisualState(false);
     updatePluginNavVisualState(key, activeTheme, activePluginOwnerId, activePluginPageId);
@@ -5778,6 +5830,14 @@ function createHostSettingsUi(doc, win, opts) {
     isMounted: () => _Boolean(navElement && navElement.isConnected),
     isOpen: () => isOpen,
     getActivePluginPageKey: () => activePluginPageKey,
+    getSettingsUiState: () =>
+      _ObjectFreeze({
+        isOpen,
+        activePluginPageKey,
+        activeNativeTabLabel,
+        nativePanelVisible: _Boolean(!isOpen && !activePluginPageKey && mountedContentPane),
+        inlineOverlayId: activeInlineOverlayId,
+      }),
     getElements: () => ({
       navElement,
       pluginNavElements: _ArraySlice(pluginNavElements),

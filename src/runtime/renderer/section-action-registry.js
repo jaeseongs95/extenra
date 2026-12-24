@@ -52,6 +52,7 @@ const {
   captureSafeTimers,
   reportSafeWarn,
   _Boolean,
+  isTrustedUiEvent,
 } = require('./primordials');
 
 const SECTION_INSERT_POSITIONS = freezeNullDict({
@@ -724,7 +725,7 @@ function createSectionActionRegistry(doc, win, options) {
     btn.appendChild(labelSpan);
 
     btn.addEventListener('click', (ev) => {
-      if (ev && ev.isTrusted === false) return;
+      if (!isTrustedUiEvent(ev, btn)) return;
       invokeRecord(rec, {
         shiftKey: _Boolean(ev && ev.shiftKey),
         ctrlKey: _Boolean(ev && ev.ctrlKey),

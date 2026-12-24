@@ -531,6 +531,22 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   let settingsPageCoordinator = null;
   let hostSettingsUi = null;
   let bootSafeTimers = null;
+  let overlayHarnessSeq = 0;
+  const overlayHarnessRecords = new _Map();
+  const overlayRegistry = _ObjectFreeze({
+    nextId: () => {
+      overlayHarnessSeq += 1;
+      return `overlay-${overlayHarnessSeq}`;
+    },
+    register: (id, rec) => {
+      if (typeof id === 'string' && id && rec && typeof rec === 'object') {
+        _MapSet(overlayHarnessRecords, id, rec);
+      }
+    },
+    unregister: (id) => {
+      _MapDelete(overlayHarnessRecords, id);
+    },
+  });
 
   const pluginDisposers = new _Map(); // pluginId -> Set<Function>
   const pluginMarkDisposed = new _Map(); // pluginId -> Set<Function>
@@ -568,7 +584,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   }
 
   function assertHostToken(providedToken) {
-    if (hostToken !== null && providedToken !== hostToken) {
+    if (!booted || hostToken === null || typeof providedToken !== 'string' || providedToken !== hostToken) {
       throw new _Error('ERR_FORBIDDEN_HOST_TOKEN');
     }
   }
@@ -592,14 +608,15 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const safeCfg = cfg && typeof cfg === 'object' ? cfg : {};
     const cfgToken = getOwn(safeCfg, 'hostToken');
     if (booted) {
-      if (hostToken !== null && cfgToken !== hostToken) {
+      if (hostToken === null || typeof cfgToken !== 'string' || cfgToken !== hostToken) {
         return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_KERNEL_ALREADY_BOOTED' });
       }
       return shadowThenableOnResolvedValue({ ok: true, alreadyBooted: true, docGenId, hostProfileId });
     }
-    if (typeof cfgToken === 'string' && cfgToken.length >= 16) {
-      hostToken = cfgToken;
+    if (typeof cfgToken !== 'string' || cfgToken.length < 16) {
+      return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_INVALID_HOST_TOKEN' });
     }
+    hostToken = cfgToken;
     docGenId = _Number(getOwn(safeCfg, 'docGenId')) || 1;
     const cfgProfileId = getOwn(safeCfg, 'hostProfileId');
     hostProfileId = typeof cfgProfileId === 'string' && cfgProfileId ? cfgProfileId : null;
@@ -757,6 +774,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         extraNoTranslateAttributes,
         settingsPageCoordinator,
         themeAndI18n,
+        overlayRegistry,
       });
       hostSettingsUi.start();
       if (typeof hostSettingsUi.openHostBridgeSection === 'function') {
@@ -1607,6 +1625,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       runSafe: runSafeFn,
       addManagedListener: addManagedListenerFn,
       safeTimers: bootSafeTimers,
+      overlayRegistry,
     });
     _MapSet(pluginV3Contexts, pluginId, v3Context);
 
@@ -1935,7 +1954,94 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     return isNativePromise(p) ? hardenReturnedPromise(p) : p;
   }
 
+  function clonePlainJsonValue(val, depth = 0) {
+    if (depth > 8 || val === null || val === undefined) return val === undefined ? null : val;
+    const t = typeof val;
+    if (t === 'string' || t === 'number' || t === 'boolean') return val;
+    if (t !== 'object') return null;
+    if (_ArrayIsArray(val)) {
+      const out = [];
+      for (let i = 0; i < val.length; i += 1) {
+        if (!_ObjectHasOwn(val, i)) continue;
+        pushSafeOwn(out, clonePlainJsonValue(val[i], depth + 1));
+      }
+      return _ObjectFreeze(out);
+    }
+    const out = {};
+    const keys = _ObjectKeys(val);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      defineSafeOwnProp(out, k, clonePlainJsonValue(getOwn(val, k), depth + 1));
+    }
+    return _ObjectFreeze(out);
+  }
+
+  function buildOverlaySummaryDto(rec) {
+    const titleVal = typeof rec.getTitle === 'function' ? rec.getTitle() : '';
+    return _ObjectFreeze({
+      id: rec.id,
+      pluginId: rec.pluginId,
+      kind: rec.kind,
+      surfaceMode: rec.surfaceMode,
+      role: rec.role || null,
+      title: _String(titleVal || ''),
+      attributionText: _String(rec.attributionText || ''),
+      placement: typeof rec.getPlacement === 'function' ? rec.getPlacement() : null,
+      locale: typeof rec.getLocale === 'function' ? rec.getLocale() : 'en',
+      localeSwitch: typeof rec.getLocaleSwitchSnapshot === 'function' ? rec.getLocaleSwitchSnapshot() : null,
+      hasCanvasBody: _Boolean(rec.hasCanvasBody),
+      nodeIds: typeof rec.getNodeIds === 'function' ? rec.getNodeIds() : _ObjectFreeze([]),
+      focusedNodeId: typeof rec.getFocusedNodeId === 'function' ? rec.getFocusedNodeId() : null,
+      hasStyleElement: _Boolean(typeof rec.getStyleText === 'function' && rec.getStyleText() !== null),
+      borderRadius: typeof rec.getBorderRadius === 'function' ? rec.getBorderRadius() : null,
+      open: typeof rec.isOpen === 'function' ? _Boolean(rec.isOpen()) : false,
+    });
+  }
+
+  function collectDomArtifactCounts(pluginId) {
+    let ownerNodeCount = 0;
+    let slotCount = 0;
+    let styleCount = 0;
+    let sharedStyleCount = 0;
+    const seen = new _Set();
+    const stack = [];
+    const root = doc && (doc.documentElement || doc.body || doc);
+    if (root) pushSafeOwn(stack, root);
+    if (doc && doc.head && doc.head !== root) pushSafeOwn(stack, doc.head);
+    if (doc && doc.body && doc.body !== root) pushSafeOwn(stack, doc.body);
+    let steps = 0;
+    while (stack.length > 0 && steps < 10000) {
+      const cur = stack[stack.length - 1];
+      stack.length -= 1;
+      if (!cur || typeof cur !== 'object' || _SetHas(seen, cur)) continue;
+      _SetAdd(seen, cur);
+      steps += 1;
+      const getAttr = typeof cur.getAttribute === 'function' ? (k) => cur.getAttribute(k) : null;
+      if (getAttr) {
+        const owner = getAttr('data-addon-host-owner');
+        const tag = typeof cur.tagName === 'string' ? cur.tagName.toUpperCase() : '';
+        if (owner === pluginId) {
+          ownerNodeCount += 1;
+          if (getAttr('data-addon-host-slot')) slotCount += 1;
+          if (tag === 'STYLE') styleCount += 1;
+        } else if (tag === 'STYLE' && (getAttr('data-addon-host-section-style') || getAttr('data-addon-host-shared-style'))) {
+          sharedStyleCount += 1;
+        }
+      }
+      if (cur.shadowRoot) pushSafeOwn(stack, cur.shadowRoot);
+      const kids = cur.childNodes || cur.children;
+      if (kids && typeof kids.length === 'number') {
+        for (let i = 0; i < kids.length; i += 1) {
+          if (kids[i]) pushSafeOwn(stack, kids[i]);
+        }
+      }
+    }
+    return { ownerNodeCount, slotCount, styleCount, sharedStyleCount };
+  }
+
   return _ObjectFreeze({
+    testHarnessVersion: 1,
     boot,
     createPluginHandle,
     stagePluginHandle,
@@ -1948,12 +2054,164 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     clearStagedHandle,
     disposePlugin,
     reportPluginError,
-    getErrors: () => _ArraySlice(recordedErrors),
-    getBridgeStatus: () =>
-      shadowThenableOnResolvedValue({ booted, docGenId, hostProfileId, surface: hostSurface, hasBridge: !!hostBridge }),
-    listSettingsTabs: () => (settingsTabs ? settingsTabs.listTabs() : []),
+    getToasts: (filter, token) => {
+      assertHostToken(token);
+      return toastManager && typeof toastManager.listToastSnapshots === 'function'
+        ? toastManager.listToastSnapshots(filter)
+        : _ObjectFreeze([]);
+    },
+    getDialogs: (filter, token) => {
+      assertHostToken(token);
+      return toastManager && typeof toastManager.listDialogSnapshots === 'function'
+        ? toastManager.listDialogSnapshots(filter)
+        : _ObjectFreeze([]);
+    },
+    getOverlays: (filter, token) => {
+      assertHostToken(token);
+      const fPluginId = filter && typeof filter === 'object' ? getOwn(filter, 'pluginId') : undefined;
+      const fKind = filter && typeof filter === 'object' ? getOwn(filter, 'kind') : undefined;
+      const out = [];
+      _MapForEach(overlayHarnessRecords, (rec) => {
+        if (typeof fPluginId === 'string' && fPluginId && rec.pluginId !== fPluginId) return;
+        if (typeof fKind === 'string' && fKind && rec.kind !== fKind) return;
+        pushSafeOwn(out, buildOverlaySummaryDto(rec));
+      });
+      return _ObjectFreeze(out);
+    },
+    getOverlayState: (overlayId, token) => {
+      assertHostToken(token);
+      const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
+      if (!rec || typeof rec.getState !== 'function') return null;
+      return clonePlainJsonValue(rec.getState());
+    },
+    getOverlayNode: (overlayId, target, token) => {
+      assertHostToken(token);
+      const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
+      if (!rec || typeof rec.getNodeSnapshot !== 'function') return null;
+      return rec.getNodeSnapshot(target);
+    },
+    getOverlayPlacement: (overlayId, token) => {
+      assertHostToken(token);
+      const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
+      if (!rec || typeof rec.getPlacement !== 'function') return null;
+      return rec.getPlacement();
+    },
+    repositionOverlay: (overlayId, token) => {
+      assertHostToken(token);
+      const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
+      if (!rec || typeof rec.reposition !== 'function') return null;
+      return rec.reposition();
+    },
+    getOverlayStyleText: (overlayId, token) => {
+      assertHostToken(token);
+      const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
+      if (!rec || typeof rec.getStyleText !== 'function') return null;
+      return rec.getStyleText();
+    },
+    getTargetViewportBox: (scope, token) => {
+      assertHostToken(token);
+      if (!scope || typeof scope !== 'object') return null;
+      const kind = getOwn(scope, 'kind');
+      if (kind === 'toast-close' || kind === 'toast-action') {
+        const toastId = getOwn(scope, 'toastId');
+        return toastManager && typeof toastManager.getToastViewportBox === 'function' && typeof toastId === 'string'
+          ? toastManager.getToastViewportBox(toastId, kind)
+          : null;
+      }
+      if (kind === 'dialog-confirm' || kind === 'dialog-cancel' || kind === 'dialog-input') {
+        const dialogId = getOwn(scope, 'dialogId');
+        return toastManager && typeof toastManager.getDialogViewportBox === 'function' && typeof dialogId === 'string'
+          ? toastManager.getDialogViewportBox(dialogId, kind)
+          : null;
+      }
+      if (kind === 'overlay') {
+        const overlayId = getOwn(scope, 'overlayId');
+        const target = getOwn(scope, 'target');
+        const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
+        return rec && typeof rec.getTargetViewportBox === 'function' ? rec.getTargetViewportBox(target) : null;
+      }
+      if (kind === 'fallback-status-item') {
+        const pid = getOwn(scope, 'pluginId');
+        const itemId = getOwn(scope, 'itemId');
+        return statusItemRegistry && typeof statusItemRegistry.getFallbackItemViewportBox === 'function' && typeof pid === 'string' && typeof itemId === 'string'
+          ? statusItemRegistry.getFallbackItemViewportBox(pid, itemId)
+          : null;
+      }
+      return null;
+    },
+    getSettingsUiState: (token) => {
+      assertHostToken(token);
+      return hostSettingsUi && typeof hostSettingsUi.getSettingsUiState === 'function'
+        ? hostSettingsUi.getSettingsUiState()
+        : null;
+    },
+    getMountedArtifactSummary: (pluginId, token) => {
+      assertHostToken(token);
+      const pid = _String(pluginId || '');
+      const domCounts = collectDomArtifactCounts(pid);
+      let overlayCount = 0;
+      _MapForEach(overlayHarnessRecords, (rec) => {
+        if (rec.pluginId === pid) overlayCount += 1;
+      });
+      const toastCount =
+        toastManager && typeof toastManager.listToastSnapshots === 'function'
+          ? toastManager.listToastSnapshots({ pluginId: pid }).length
+          : 0;
+      const dialogCount =
+        toastManager && typeof toastManager.listDialogSnapshots === 'function'
+          ? toastManager.listDialogSnapshots({ pluginId: pid }).length
+          : 0;
+      const statusItems = statusItemRegistry ? statusItemRegistry.listStatusItems() : [];
+      let statusItemCount = 0;
+      for (let i = 0; i < statusItems.length; i += 1) {
+        if (statusItems[i] && statusItems[i].pluginId === pid) statusItemCount += 1;
+      }
+      const sectionActions = sectionActionRegistry ? sectionActionRegistry.listSectionActions() : [];
+      let sectionActionCount = 0;
+      for (let i = 0; i < sectionActions.length; i += 1) {
+        if (sectionActions[i] && sectionActions[i].pluginId === pid) sectionActionCount += 1;
+      }
+      const settingsPages = settingsPageCoordinator ? settingsPageCoordinator.listSettingsPages() : [];
+      let settingsPageCount = 0;
+      for (let i = 0; i < settingsPages.length; i += 1) {
+        if (settingsPages[i] && settingsPages[i].pluginId === pid) settingsPageCount += 1;
+      }
+      const disposers = _MapGet(pluginDisposers, pid);
+      const activeDisposerCount = disposers ? _SetSize(disposers) : 0;
+      return _ObjectFreeze({
+        pluginId: pid,
+        ownerNodeCount: domCounts.ownerNodeCount,
+        slotCount: domCounts.slotCount,
+        overlayCount,
+        toastCount,
+        dialogCount,
+        statusItemCount,
+        sectionActionCount,
+        settingsPageCount,
+        styleCount: domCounts.styleCount,
+        sharedStyleCount: domCounts.sharedStyleCount,
+        activeObserverCount: 0,
+        activeListenerCount: activeDisposerCount,
+        activeTimerCount: 0,
+      });
+    },
+    getErrors: (token) => {
+      assertHostToken(token);
+      return _ArraySlice(recordedErrors);
+    },
+    getBridgeStatus: (token) => {
+      assertHostToken(token);
+      return shadowThenableOnResolvedValue({ booted, docGenId, hostProfileId, surface: hostSurface, hasBridge: !!hostBridge });
+    },
+    listSettingsTabs: (token) => {
+      assertHostToken(token);
+      return settingsTabs ? settingsTabs.listTabs() : [];
+    },
     selectSettingsTab,
-    listSettingsPages: () => (settingsPageCoordinator ? settingsPageCoordinator.listSettingsPages() : []),
+    listSettingsPages: (token) => {
+      assertHostToken(token);
+      return settingsPageCoordinator ? settingsPageCoordinator.listSettingsPages() : [];
+    },
     openSettingsPage: (pid, pageId, token) => {
       assertHostToken(token);
       return shadowThenableOnResolvedValue(
@@ -1962,7 +2220,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' }
       );
     },
-    listStatusItems: () => (statusItemRegistry ? statusItemRegistry.listStatusItems() : []),
+    listStatusItems: (token) => {
+      assertHostToken(token);
+      return statusItemRegistry ? statusItemRegistry.listStatusItems() : [];
+    },
     invokeStatusItem: (pid, itemId, clickEv, token) => {
       assertHostToken(token);
       return shadowThenableOnResolvedValue(
@@ -1971,7 +2232,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' }
       );
     },
-    listSectionActions: () => (sectionActionRegistry ? sectionActionRegistry.listSectionActions() : []),
+    listSectionActions: (token) => {
+      assertHostToken(token);
+      return sectionActionRegistry ? sectionActionRegistry.listSectionActions() : [];
+    },
     invokeSectionAction: (pid, actionId, clickEv, token) => {
       assertHostToken(token);
       return shadowThenableOnResolvedValue(
@@ -1988,7 +2252,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return false;
     },
-    getHostLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? themeAndI18n.getLocale() : 'en'),
+    getHostLocale: (token) => {
+      assertHostToken(token);
+      return themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? themeAndI18n.getLocale() : 'en';
+    },
     setHostLocale: (locale, token, opts) => {
       assertHostToken(token);
       if (!themeAndI18n || typeof themeAndI18n.setLocale !== 'function') return 'en';
@@ -2001,9 +2268,18 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       hostBridgeDialogOpener = typeof fn === 'function' ? fn : null;
       return true;
     },
-    getSurfaceBounds: (surfaceIdOrOpts) => (surfaceGeometry ? surfaceGeometry.getSurfaceBounds(surfaceIdOrOpts) : null),
-    getActiveSurface: () => (surfaceGeometry ? surfaceGeometry.getActiveSurface() : null),
-    listSurfaces: () => (surfaceGeometry ? surfaceGeometry.listSurfaces() : _ObjectFreeze([RESERVED_SURFACE_IDS.VIEWPORT])),
+    getSurfaceBounds: (surfaceIdOrOpts, token) => {
+      assertHostToken(token);
+      return surfaceGeometry ? surfaceGeometry.getSurfaceBounds(surfaceIdOrOpts) : null;
+    },
+    getActiveSurface: (token) => {
+      assertHostToken(token);
+      return surfaceGeometry ? surfaceGeometry.getActiveSurface() : null;
+    },
+    listSurfaces: (token) => {
+      assertHostToken(token);
+      return surfaceGeometry ? surfaceGeometry.listSurfaces() : _ObjectFreeze([RESERVED_SURFACE_IDS.VIEWPORT]);
+    },
   });
 }
 

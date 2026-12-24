@@ -4466,7 +4466,7 @@ function bootRemoteWebHost(rawOptions = null) {
     const drawerCallbacks = {
       getState: () => ({
         addons: addonStates,
-        settingsTabs: typeof activeKernel.listSettingsTabs === 'function' ? activeKernel.listSettingsTabs() : [],
+        settingsTabs: typeof activeKernel.listSettingsTabs === 'function' ? activeKernel.listSettingsTabs(hostToken) : [],
         hostActions: typeof activeKernel.listHostActions === 'function' ? activeKernel.listHostActions(hostToken) : [],
         errors: bridge.getErrors(),
         remoteBridge: bridge.getRemoteBridgeStatus(),
@@ -4484,7 +4484,7 @@ function bootRemoteWebHost(rawOptions = null) {
         return activeKernel.invokeHostAction(pluginId, actionId, [], hostToken);
       },
       getHostLocale() {
-        return typeof activeKernel.getHostLocale === 'function' ? activeKernel.getHostLocale() : HOST_LOCALES.EN;
+        return typeof activeKernel.getHostLocale === 'function' ? activeKernel.getHostLocale(hostToken) : HOST_LOCALES.EN;
       },
       onSetHostLocale(locale) {
         if (disposed || typeof activeKernel.setHostLocale !== 'function') return HOST_LOCALES.EN;
@@ -4863,7 +4863,7 @@ function bootRemoteWebHost(rawOptions = null) {
         connectRemoteHost,
         disconnectRemoteHost,
         getRemoteBridgeStatus: () => bridge.getRemoteBridgeStatus(),
-        getHostLocale: () => (typeof activeKernel.getHostLocale === 'function' ? activeKernel.getHostLocale() : HOST_LOCALES.EN),
+        getHostLocale: () => (typeof activeKernel.getHostLocale === 'function' ? activeKernel.getHostLocale(hostToken) : HOST_LOCALES.EN),
         setHostLocale(locale) {
           if (disposed || typeof activeKernel.setHostLocale !== 'function') return HOST_LOCALES.EN;
           const next = activeKernel.setHostLocale(locale, hostToken);
@@ -4876,7 +4876,7 @@ function bootRemoteWebHost(rawOptions = null) {
         getAddonStates: () => _ArrayMap(addonStates, (a) => ({ ...a })),
         getErrors: () => bridge.getErrors(),
         getBridgeStatus: () => ({
-          ...activeKernel.getBridgeStatus(),
+          ...activeKernel.getBridgeStatus(hostToken),
           ...bridge.getStatus(),
         }),
             dispose() {
