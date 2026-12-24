@@ -297,6 +297,10 @@ function buildDistRuntime(targetDistDir, sourceGenDir) {
     fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'dist', 'acorn.cjs'), 'utf8')
   );
   writeFileLf(
+    path.join(targetDistDir, 'packages', 'sdk', 'src', 'analyzer-policy.js'),
+    fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'src', 'analyzer-policy.js'), 'utf8')
+  );
+  writeFileLf(
     path.join(targetDistDir, 'packages', 'sdk', 'src', 'js-sink-analyzer.js'),
     fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'src', 'js-sink-analyzer.js'), 'utf8')
   );

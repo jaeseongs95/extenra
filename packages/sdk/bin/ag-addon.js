@@ -35,6 +35,10 @@ function loadSinkAnalyzerModule() {
   return require('../src/js-sink-analyzer');
 }
 
+function loadAnalyzerPolicyModule() {
+  return require('../src/analyzer-policy');
+}
+
 function loadEsmTranspiler() {
   return require('../src/esm-cjs-transpiler');
 }
@@ -637,12 +641,20 @@ function tryLoadAcorn() {
 function scanWithAcornAst(acorn, source) {
   let ast;
   try {
-    ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true });
+    ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true, locations: true });
   } catch (scriptErr) {
     try {
-      ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+      ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
     } catch (modErr) {
-      return { ok: false, violations: [`Syntax error: ${scriptErr.message} (module: ${modErr.message})`] };
+      const policy = loadAnalyzerPolicyModule();
+      const violations = [`Syntax error: ${scriptErr.message} (module: ${modErr.message})`];
+      return {
+        ok: false,
+        violations,
+        diagnostics: policy.buildDiagnosticsFromEntries(violations, null),
+        policyVersion: policy.POLICY_VERSION,
+        policyRevision: policy.POLICY_REVISION,
+      };
     }
   }
   return loadSinkAnalyzerModule().analyzeEstreeProgram(ast);
@@ -880,6 +892,7 @@ function checkManifestEntries(dir, manifest, errors) {
   let bundleSnapshot = null;
   let mainHookBundleSha256 = null;
   let mainHookBuffer = null;
+  const diagnostics = [];
 
   if (bundleSpec && typeof bundleSpec === 'object') {
     const { snapshotRendererBundleInMemory } = loadBundleSnapshotModule();
@@ -909,6 +922,7 @@ function checkManifestEntries(dir, manifest, errors) {
         );
         if (!graphRes.ok) {
           errors.push(`Unsafe DOM/eval sink or module error in rendererBundle: ${graphRes.violations.join('; ')}`);
+          if (Array.isArray(graphRes.diagnostics)) diagnostics.push(...graphRes.diagnostics);
         }
       } catch (snapErr) {
         errors.push(snapErr && snapErr.message ? snapErr.message : String(snapErr));
@@ -932,7 +946,7 @@ function checkManifestEntries(dir, manifest, errors) {
       }
     }
   }
-  return { rendererBundleSha256, rendererBundleFileCount, bundleSnapshot, mainHookBundleSha256, mainHookBuffer };
+  return { rendererBundleSha256, rendererBundleFileCount, bundleSnapshot, mainHookBundleSha256, mainHookBuffer, diagnostics };
 }
 
 function checkDeclaredIntegrity(manifest, rendererBundleSha256, mainHookBundleSha256, errors) {
@@ -1027,11 +1041,13 @@ function runCheckInternal(targetDir, options = {}) {
     bundleSnapshot,
     mainHookBundleSha256,
     mainHookBuffer,
+    diagnostics,
   } = checkManifestEntries(dir, manifest, errors);
 
   if (!options || options.allowIntegrityRefresh !== true) {
     checkDeclaredIntegrity(manifest, rendererBundleSha256, mainHookBundleSha256, errors);
   }
+  const policy = loadAnalyzerPolicyModule();
 
   if (validatorRes && !validatorRes.ok) {
     return {
@@ -1045,6 +1061,9 @@ function runCheckInternal(targetDir, options = {}) {
         rendererBundleSha256,
         rendererBundleFileCount,
         mainHookBundleSha256,
+        policyVersion: policy.POLICY_VERSION,
+        policyRevision: policy.POLICY_REVISION,
+        diagnostics,
         errors,
       },
       bundleSnapshot,
@@ -1062,6 +1081,9 @@ function runCheckInternal(targetDir, options = {}) {
       rendererBundleSha256,
       rendererBundleFileCount,
       mainHookBundleSha256,
+      policyVersion: policy.POLICY_VERSION,
+      policyRevision: policy.POLICY_REVISION,
+      diagnostics,
       errors,
     },
     bundleSnapshot,
@@ -1281,6 +1303,7 @@ function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel) 
     if (!graphRes.ok) {
       return {
         ok: false,
+        diagnostics: Array.isArray(graphRes.diagnostics) ? graphRes.diagnostics : [],
         errors: [`Unsafe DOM/eval sink or module error in rendererBundle: ${graphRes.violations.join('; ')}`],
       };
     }
@@ -1435,7 +1458,18 @@ function cmdBuildOrPack(targetDir, mode = SDK_COMMAND.BUILD, options = {}) {
         };
       }
       buildMeta = buildStageFromEsm(dir, stageDir, manifest, manifestCheck.manifestFileName, fromEsm);
-      if (!buildMeta.ok) return { ok: false, command: mode, ...(buildMeta.reason ? { reason: buildMeta.reason } : {}), errors: buildMeta.errors };
+      if (!buildMeta.ok) {
+        const policy = loadAnalyzerPolicyModule();
+        return {
+          ok: false,
+          command: mode,
+          ...(buildMeta.reason ? { reason: buildMeta.reason } : {}),
+          policyVersion: policy.POLICY_VERSION,
+          policyRevision: policy.POLICY_REVISION,
+          diagnostics: Array.isArray(buildMeta.diagnostics) ? buildMeta.diagnostics : [],
+          errors: buildMeta.errors,
+        };
+      }
     } else {
       const checked = runCheckInternal(dir, {
         ...options,
@@ -1453,6 +1487,9 @@ function cmdBuildOrPack(targetDir, mode = SDK_COMMAND.BUILD, options = {}) {
           manifestFileName: check.manifestFileName,
           rendererBundleSha256: check.rendererBundleSha256,
           mainHookBundleSha256: check.mainHookBundleSha256,
+          policyVersion: check.policyVersion,
+          policyRevision: check.policyRevision,
+          diagnostics: Array.isArray(check.diagnostics) ? check.diagnostics : [],
           errors: check.errors,
         };
       }
@@ -1496,6 +1533,7 @@ function cmdBuildOrPack(targetDir, mode = SDK_COMMAND.BUILD, options = {}) {
     }
 
     const distDir = swapStagingDirToDist(dir, stageDir);
+    const policy = loadAnalyzerPolicyModule();
     return {
       ok: true,
       command: mode,
@@ -1505,6 +1543,9 @@ function cmdBuildOrPack(targetDir, mode = SDK_COMMAND.BUILD, options = {}) {
       rendererBundleSha256: buildMeta.rendererBundleSha256,
       rendererBundleFileCount: buildMeta.rendererBundleFileCount,
       mainHookBundleSha256: buildMeta.mainHookBundleSha256,
+      policyVersion: policy.POLICY_VERSION,
+      policyRevision: policy.POLICY_REVISION,
+      diagnostics: [],
     };
   } catch (err) {
     return { ok: false, command: mode, errors: [err && err.message ? err.message : String(err)] };
@@ -1544,6 +1585,8 @@ function parseSdkCliArgs(rest, cmd) {
   const positional = [];
   let manifestPath = null;
   let fromEsm = null;
+  let policyVersion = null;
+  let outputFormat = null;
   let seenDoubleDash = false;
   let i = 0;
   while (i < rest.length) {
@@ -1579,6 +1622,35 @@ function parseSdkCliArgs(rest, cmd) {
       i = parsed.nextIdx + 1;
       continue;
     }
+    if (!seenDoubleDash && (tok === '--policy' || tok.startsWith('--policy='))) {
+      if (cmd === SDK_COMMAND.INIT) {
+        return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: 'Option --policy is not supported for init' };
+      }
+      if (policyVersion !== null) {
+        return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: 'Duplicate --policy option' };
+      }
+      const parsed = parseNamedOptionValue(rest, i, '--policy');
+      if (!parsed.ok) return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: parsed.error };
+      policyVersion = parsed.value;
+      i = parsed.nextIdx + 1;
+      continue;
+    }
+    if (!seenDoubleDash && (tok === '--format' || tok.startsWith('--format='))) {
+      if (cmd === SDK_COMMAND.INIT) {
+        return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: 'Option --format is not supported for init' };
+      }
+      if (outputFormat !== null) {
+        return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: 'Duplicate --format option' };
+      }
+      const parsed = parseNamedOptionValue(rest, i, '--format');
+      if (!parsed.ok) return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: parsed.error };
+      if (parsed.value !== 'json' && parsed.value !== 'text') {
+        return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: `Invalid --format option value: ${parsed.value}` };
+      }
+      outputFormat = parsed.value;
+      i = parsed.nextIdx + 1;
+      continue;
+    }
     if ((!seenDoubleDash || positional.length === 0) && typeof tok === 'string' && tok.startsWith('-')) {
       return {
         ok: false,
@@ -1589,7 +1661,7 @@ function parseSdkCliArgs(rest, cmd) {
     positional.push(tok);
     i += 1;
   }
-  return { ok: true, positional, manifestPath, fromEsm };
+  return { ok: true, positional, manifestPath, fromEsm, policyVersion, outputFormat };
 }
 
 /**
@@ -1606,11 +1678,20 @@ function runSdkCli(argv = process.argv.slice(2), options = {}) {
   }
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h') {
-    return { ok: true, usage: 'ag-addon <init|check|dev|build|pack> [--manifest <path>] [--from-esm <esmDir>] [dir] [pluginId]' };
+    return {
+      ok: true,
+      usage: 'ag-addon <init|check|dev|build|pack> [--manifest <path>] [--from-esm <esmDir>] [--policy <1>] [--format <json|text>] [dir] [pluginId]',
+    };
   }
   const parsedArgs = parseSdkCliArgs(rest, cmd);
   if (!parsedArgs.ok) {
     return { ok: false, reason: parsedArgs.reason, errors: [parsedArgs.error] };
+  }
+  if (parsedArgs.policyVersion !== null) {
+    const pvCheck = loadAnalyzerPolicyModule().validatePolicyVersion(parsedArgs.policyVersion);
+    if (!pvCheck.ok) {
+      return { ok: false, reason: pvCheck.reason, errors: [pvCheck.error] };
+    }
   }
   const arg1 = parsedArgs.positional[0];
   const arg2 = parsedArgs.positional[1];
@@ -1620,6 +1701,7 @@ function runSdkCli(argv = process.argv.slice(2), options = {}) {
   const cmdOpts = {
     ...(parsedArgs.manifestPath ? { manifest: parsedArgs.manifestPath } : {}),
     ...(parsedArgs.fromEsm ? { fromEsm: parsedArgs.fromEsm } : {}),
+    ...(parsedArgs.policyVersion !== null ? { policy: Number(parsedArgs.policyVersion) } : {}),
   };
   if (cmd === SDK_COMMAND.INIT) return cmdInit(arg1 || '.', arg2 || 'my-addon');
   if (cmd === SDK_COMMAND.CHECK) return cmdCheck(arg1 || '.', cmdOpts);
@@ -1628,9 +1710,24 @@ function runSdkCli(argv = process.argv.slice(2), options = {}) {
   return { ok: false, errors: [`Unknown command: ${cmd}`] };
 }
 
+function detectOutputFormat(argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const tok = argv[i];
+    if (tok === '--') break;
+    if (tok === '--format' && argv[i + 1] === 'text') return 'text';
+    if (tok === '--format=text') return 'text';
+  }
+  return 'json';
+}
+
 if (require.main === module) {
-  const res = runSdkCli(process.argv.slice(2));
-  process.stdout.write(JSON.stringify(res, null, 2) + '\n');
+  const argv = process.argv.slice(2);
+  const res = runSdkCli(argv);
+  if (detectOutputFormat(argv) === 'text') {
+    process.stdout.write(loadAnalyzerPolicyModule().formatDiagnosticsText(res) + '\n');
+  } else {
+    process.stdout.write(JSON.stringify(res, null, 2) + '\n');
+  }
   if (!res.ok) process.exitCode = 1;
 }
 
