@@ -14262,7 +14262,270 @@ function buildOverlayChrome(doc, shadowRoot, options) {
     }
   };
 
-  return { shell, header, body, badge, titleEl, styleEl, updateTokenCss, setTitle, disposeChrome };
+  return { shell, header, body, badge, titleEl, styleEl, localeSwitch, closeBtn, updateTokenCss, setTitle, disposeChrome };
+}
+
+/**
+ * Reads an element's viewport bounding box as a frozen plain DTO or `null`.
+ *
+ * @param {Record<string, unknown> | null | undefined} el
+ * @returns {{ x: number, y: number, width: number, height: number } | null}
+ */
+function readElementViewportBox(el) {
+  if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+  try {
+    const r = el.getBoundingClientRect();
+    if (!r || typeof r !== 'object') return null;
+    const x = typeof r.x === 'number' ? r.x : typeof r.left === 'number' ? r.left : null;
+    const y = typeof r.y === 'number' ? r.y : typeof r.top === 'number' ? r.top : null;
+    const width = typeof r.width === 'number' ? r.width : null;
+    const height = typeof r.height === 'number' ? r.height : null;
+    if (x === null || y === null || width === null || height === null) return null;
+    return _ObjectFreeze({ x, y, width, height });
+  } catch (err) {
+    reportSafeWarn('ui-schema-renderer:readElementViewportBox', err);
+    return null;
+  }
+}
+
+function queryFirstSafe(root, selector) {
+  if (!root || typeof root.querySelector !== 'function') return null;
+  try {
+    return root.querySelector(selector) || null;
+  } catch (err) {
+    reportSafeWarn('ui-schema-renderer:queryFirstSafe', err);
+    return null;
+  }
+}
+
+function queryAllSafe(root, selector) {
+  if (!root || typeof root.querySelectorAll !== 'function') return [];
+  try {
+    const list = root.querySelectorAll(selector);
+    if (!list) return [];
+    const out = [];
+    for (let i = 0; i < list.length; i += 1) {
+      if (list[i]) pushSafeOwn(out, list[i]);
+    }
+    return out;
+  } catch (err) {
+    reportSafeWarn('ui-schema-renderer:queryAllSafe', err);
+    return [];
+  }
+}
+
+/**
+ * Reads the header locale-switch control state as a frozen DTO or `null`.
+ *
+ * @param {Record<string, unknown> | null | undefined} rootEl
+ * @param {Record<string, unknown> | null | undefined} themeAndI18n
+ * @returns {{ visible: boolean, locale: string, koPressed: boolean, enPressed: boolean, koLabel: string, enLabel: string } | null}
+ */
+function readLocaleSwitchSnapshot(rootEl, themeAndI18n) {
+  const group = queryFirstSafe(rootEl, '[data-addon-host-control="locale-switch"]');
+  if (!group) return null;
+  const koBtn = queryFirstSafe(group, '[data-addon-host-lang="ko"]');
+  const enBtn = queryFirstSafe(group, '[data-addon-host-lang="en"]');
+  const locale =
+    themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? _String(themeAndI18n.getLocale() || 'en') : 'en';
+  return _ObjectFreeze({
+    visible: !group.hidden,
+    locale,
+    koPressed: _Boolean(koBtn && typeof koBtn.getAttribute === 'function' && koBtn.getAttribute('aria-pressed') === 'true'),
+    enPressed: _Boolean(enBtn && typeof enBtn.getAttribute === 'function' && enBtn.getAttribute('aria-pressed') === 'true'),
+    koLabel: koBtn ? _String(koBtn.textContent || '') : '',
+    enLabel: enBtn ? _String(enBtn.textContent || '') : '',
+  });
+}
+
+function escapeAttrSelectorValue(val) {
+  return _String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function unwrapFieldControl(el) {
+  if (!el || typeof el.tagName !== 'string') return el;
+  const tag = el.tagName.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return el;
+  if (tag === 'DIV' || tag === 'LABEL') {
+    const inner = queryFirstSafe(el, 'input, textarea, select, button');
+    if (inner) return inner;
+  }
+  return el;
+}
+
+/**
+ * Resolves an `OverlayTargetSelector` against an overlay shadow root and header root.
+ *
+ * @param {Record<string, unknown> | null | undefined} sr
+ * @param {Record<string, unknown> | null | undefined} headerRoot
+ * @param {string | Record<string, unknown> | null | undefined} target
+ * @returns {Record<string, unknown> | null}
+ */
+function resolveOverlayTargetElement(sr, headerRoot, target) {
+  if (!target) return null;
+  const root = sr || headerRoot;
+  if (typeof target === 'string') {
+    const escaped = escapeAttrSelectorValue(target);
+    return unwrapFieldControl(queryFirstSafe(root, `[data-ag-node-id="${escaped}"]`));
+  }
+  if (typeof target !== 'object') return null;
+  const headerControl = getOwn(target, 'headerControl');
+  if (headerControl === 'locale-ko') return queryFirstSafe(headerRoot || root, '[data-addon-host-lang="ko"]');
+  if (headerControl === 'locale-en') return queryFirstSafe(headerRoot || root, '[data-addon-host-lang="en"]');
+  if (headerControl === 'close') return queryFirstSafe(headerRoot || root, '.ag-ui-close');
+  const nodeId = getOwn(target, 'nodeId');
+  const itemId = getOwn(target, 'itemId');
+  const actionId = getOwn(target, 'actionId');
+  const optionValue = getOwn(target, 'optionValue');
+  const listShowMore = getOwn(target, 'listShowMore') === true;
+  let scope = root;
+  if (typeof nodeId === 'string' && nodeId) {
+    scope = queryFirstSafe(root, `[data-ag-node-id="${escapeAttrSelectorValue(nodeId)}"]`);
+    if (!scope) return null;
+  }
+  if (typeof itemId === 'string' && itemId && typeof actionId === 'string' && actionId) {
+    return queryFirstSafe(
+      scope,
+      `[data-ag-item-id="${escapeAttrSelectorValue(itemId)}"][data-ag-action-id="${escapeAttrSelectorValue(actionId)}"]`
+    );
+  }
+  if (typeof itemId === 'string' && itemId) {
+    return queryFirstSafe(scope, `[data-ag-item-id="${escapeAttrSelectorValue(itemId)}"]`);
+  }
+  if (typeof actionId === 'string' && actionId) {
+    return queryFirstSafe(scope, `[data-ag-action-id="${escapeAttrSelectorValue(actionId)}"]`);
+  }
+  if (typeof optionValue === 'string') {
+    const esc = escapeAttrSelectorValue(optionValue);
+    return (
+      queryFirstSafe(scope, `[data-ag-tab-value="${esc}"]`) ||
+      queryFirstSafe(scope, `[data-ag-segment-value="${esc}"]`)
+    );
+  }
+  if (listShowMore) {
+    return queryFirstSafe(scope, '[data-ag-list-show-more="1"]');
+  }
+  return scope === root ? null : unwrapFieldControl(scope);
+}
+
+const HARNESS_ARIA_KEYS = _ObjectFreeze([
+  'selected',
+  'pressed',
+  'disabled',
+  'invalid',
+  'describedby',
+  'controls',
+  'label',
+  'current',
+]);
+
+/**
+ * Builds a frozen serializable snapshot DTO for an overlay node or control.
+ *
+ * @param {Record<string, unknown> | null | undefined} el
+ * @param {Record<string, unknown> | null | undefined} sr
+ * @param {Record<string, unknown> | null | undefined} doc
+ * @returns {Record<string, unknown> | null}
+ */
+function buildOverlayNodeSnapshot(el, sr, doc) {
+  if (!el) return null;
+  const getAttr = typeof el.getAttribute === 'function' ? (k) => el.getAttribute(k) : () => null;
+  const ariaObj = _ObjectCreate(null);
+  for (let i = 0; i < HARNESS_ARIA_KEYS.length; i += 1) {
+    const k = HARNESS_ARIA_KEYS[i];
+    const v = getAttr(`aria-${k}`);
+    ariaObj[k] = v === undefined || v === null ? null : _String(v);
+  }
+  const active = (sr && sr.activeElement) || (doc && doc.activeElement) || null;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : null;
+  const isCheckable = tag === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio');
+  const rawValue = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ? el.value : null;
+  const rawTabIndex = getAttr('tabindex');
+  let tabIndex = null;
+  if (typeof rawTabIndex === 'string' && /^-?\d+$/.test(rawTabIndex.trim())) {
+    tabIndex = _Number(rawTabIndex.trim());
+  } else if (typeof el.tabIndex === 'number') {
+    tabIndex = el.tabIndex;
+  }
+  return _ObjectFreeze({
+    exists: true,
+    tagName: tag,
+    role: getAttr('role') || null,
+    textContent: _String(el.textContent || ''),
+    value: rawValue === undefined || rawValue === null ? null : _String(rawValue),
+    checked: isCheckable ? _Boolean(el.checked) : null,
+    disabled: _Boolean(el.disabled || el.hasAttribute && el.hasAttribute('disabled') || ariaObj.disabled === 'true'),
+    hidden: _Boolean(el.hidden || (el.hasAttribute && el.hasAttribute('hidden'))),
+    placeholder: getAttr('placeholder') || null,
+    title: getAttr('title') || null,
+    tabIndex,
+    variant: getAttr('data-variant') || null,
+    focused: _Boolean(active && active === el),
+    aria: _ObjectFreeze(ariaObj),
+  });
+}
+
+/**
+ * Lists unique `data-ag-node-id` values within an overlay root.
+ *
+ * @param {Record<string, unknown> | null | undefined} sr
+ * @returns {readonly string[]}
+ */
+function collectOverlayNodeIds(sr) {
+  const nodes = queryAllSafe(sr, '[data-ag-node-id]');
+  const ids = [];
+  const seen = new _Set();
+  for (let i = 0; i < nodes.length; i += 1) {
+    const id = typeof nodes[i].getAttribute === 'function' ? nodes[i].getAttribute('data-ag-node-id') : null;
+    if (id && !_SetHas(seen, id)) {
+      _SetAdd(seen, id);
+      pushSafeOwn(ids, _String(id));
+    }
+  }
+  return _ObjectFreeze(ids);
+}
+
+/**
+ * Returns the nearest `data-ag-node-id` containing the active element, or `null`.
+ *
+ * @param {Record<string, unknown> | null | undefined} sr
+ * @param {Record<string, unknown> | null | undefined} doc
+ * @returns {string | null}
+ */
+function findFocusedOverlayNodeId(sr, doc) {
+  let cur = (sr && sr.activeElement) || (doc && doc.activeElement) || null;
+  let hops = 0;
+  while (cur && hops < 16) {
+    const id = typeof cur.getAttribute === 'function' ? cur.getAttribute('data-ag-node-id') : null;
+    if (id) return _String(id);
+    cur = cur.parentNode || cur.parentElement || null;
+    hops += 1;
+  }
+  return null;
+}
+
+/**
+ * Normalizes a placement engine result into a frozen JSON-serializable DTO.
+ *
+ * @param {Record<string, unknown> | null | undefined} raw
+ * @returns {{ zone: string | null, requestedZone: string | null, autoMobileSheet: boolean, left: number | null, top: number | null, width: number | null, height: number | null, side: string | null, corner: string | null, flipped: boolean } | null}
+ */
+function normalizeOverlayPlacementDto(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const numOrNull = (v) => (typeof v === 'number' && _NumberIsFinite(v) ? v : null);
+  const strOrNull = (v) => (typeof v === 'string' && v ? v : null);
+  return _ObjectFreeze({
+    zone: strOrNull(getOwn(raw, 'zone')),
+    requestedZone: strOrNull(getOwn(raw, 'requestedZone')),
+    autoMobileSheet: _Boolean(getOwn(raw, 'autoMobileSheet')),
+    left: numOrNull(getOwn(raw, 'left')),
+    top: numOrNull(getOwn(raw, 'top')),
+    width: numOrNull(getOwn(raw, 'width')),
+    height: numOrNull(getOwn(raw, 'height')),
+    side: strOrNull(getOwn(raw, 'side')),
+    corner: strOrNull(getOwn(raw, 'corner')),
+    flipped: _Boolean(getOwn(raw, 'flipped')),
+  });
 }
 
 module.exports = {
@@ -14270,6 +14533,13 @@ module.exports = {
   createSchemaUiController,
   createHeaderLocaleSwitch,
   buildOverlayChrome,
+  readElementViewportBox,
+  readLocaleSwitchSnapshot,
+  resolveOverlayTargetElement,
+  buildOverlayNodeSnapshot,
+  collectOverlayNodeIds,
+  findFocusedOverlayNodeId,
+  normalizeOverlayPlacementDto,
 };
 
   },
@@ -14285,7 +14555,7 @@ module.exports = {
  *   LIFO Escape / cancel handling, focus return, IME-safe Enter, and `ev.isTrusted` click check.
  */
 
-const { buildOverlayChrome } = require('./ui-schema-renderer');
+const { buildOverlayChrome, readElementViewportBox } = require('./ui-schema-renderer');
 const { _Promise, hardenReturnedPromise } = require('./promise-safe');
 const { DIALOG_MODES, UI_BUTTON_VARIANTS, THEME_MODES, SHADOW_MODES } = require('../../core/domain-enums');
 const {
@@ -14306,6 +14576,7 @@ const {
   _String,
   _StringTrim,
   _NumberIsFinite,
+  _Boolean,
   _DateNow,
   _MathMax,
   _MathMin,
@@ -14540,6 +14811,8 @@ function createToastAndDialogManager(doc, win, options) {
   let unsubToastTheme = null;
   const toastsByPlugin = new _Map(); // pluginId -> Set<{ dismiss }>
   const dialogsByPlugin = new _Map(); // pluginId -> Set<{ close }>
+  const activeToastMeta = new _Map(); // toastId -> record
+  const activeDialogMeta = new _Map(); // dialogId -> record
   const activeToastHandles = [];
   const timers = captureSafeTimers(win);
   const scheduleTimer = (fn, ms) => (timers.setTimeout ? timers.setTimeout(fn, ms) : null);
@@ -14691,6 +14964,15 @@ function createToastAndDialogManager(doc, win, options) {
           card.parentNode.removeChild(card);
         }
       } finally {
+        _MapDelete(activeToastMeta, id);
+        if (toastMetaRec) {
+          toastMetaRec.card = null;
+          toastMetaRec.closeBtn = null;
+          toastMetaRec.actBtn = null;
+          toastMetaRec.titleEl = null;
+          toastMetaRec.msgEl = null;
+          toastMetaRec = null;
+        }
         for (let i = activeToastHandles.length - 1; i >= 0; i -= 1) {
           if (activeToastHandles[i] === handle) {
             for (let j = i; j < activeToastHandles.length - 1; j += 1) {
@@ -14732,15 +15014,18 @@ function createToastAndDialogManager(doc, win, options) {
     msgEl.textContent = _String(spec.message || '');
     card.appendChild(msgEl);
 
+    let actBtnRef = null;
     if (spec.action && typeof spec.action.label === 'string' && typeof spec.action.onClick === 'function') {
       const actionsRow = doc.createElement('div');
       actionsRow.className = 'ag-toast-actions';
       const actBtn = doc.createElement('button');
+      actBtnRef = actBtn;
       actBtn.type = 'button';
       actBtn.className = 'ag-toast-btn';
       actBtn.textContent = spec.action.label;
       actBtn.addEventListener('click', (ev) => {
         if (!isTrustedUiEvent(ev, actBtn)) return;
+        dismiss();
         try {
           spec.action.onClick();
         } catch (err) {
@@ -14754,7 +15039,6 @@ function createToastAndDialogManager(doc, win, options) {
             reportSafeWarn(`toast-manager:toastAction:${ownerPluginId}`, err);
           }
         }
-        dismiss();
       });
       actionsRow.appendChild(actBtn);
       card.appendChild(actionsRow);
@@ -14800,6 +15084,26 @@ function createToastAndDialogManager(doc, win, options) {
     }
 
     const handle = _ObjectFreeze({ id, dismiss });
+    let toastMetaRec = {
+      id,
+      pluginId: ownerPluginId,
+      variant,
+      title: resolvedTitleText,
+      message: _String(spec.message || ''),
+      role: variant === 'error' ? 'alert' : 'status',
+      ariaLive: variant === 'error' ? 'assertive' : 'polite',
+      attributionText: `Addon: ${ownerDisplayName}`,
+      durationMs,
+      getPaused: () => paused,
+      hasAction: _Boolean(actBtnRef),
+      actionLabel: actBtnRef ? _String(spec.action.label) : null,
+      card,
+      closeBtn,
+      actBtn: actBtnRef,
+      titleEl,
+      msgEl,
+    };
+    _MapSet(activeToastMeta, id, toastMetaRec);
     let set = _MapGet(toastsByPlugin, ownerPluginId);
     if (!set) {
       set = new _Set();
@@ -14858,9 +15162,11 @@ function createToastAndDialogManager(doc, win, options) {
         mode === DIALOG_MODES.PROMPT ? localize(DIALOG_STRINGS.promptTitle) : localize(DIALOG_STRINGS.confirmTitle);
       const resolvedTitle = _String(opts.title || defaultTitle);
       const isDangerDialog = opts.destructive === true || opts.variant === UI_BUTTON_VARIANTS.DANGER;
+      const dialogId = `dialog-${++seq}`;
       const dlg = doc.createElement('dialog');
       dlg.setAttribute('data-addon-host-modal-dialog', '1');
       dlg.setAttribute('data-addon-host-owner', ownerPluginId);
+      dlg.setAttribute('data-ag-dialog-id', dialogId);
       dlg.setAttribute('role', isDangerDialog ? 'alertdialog' : 'dialog');
       dlg.setAttribute('aria-modal', 'true');
       dlg.setAttribute('aria-label', resolvedTitle);
@@ -14915,17 +15221,30 @@ function createToastAndDialogManager(doc, win, options) {
         } catch (err) {
           reportSafeWarn('toast-manager:dialogClose', err);
         }
-        if (dlg.parentNode && typeof dlg.parentNode.removeChild === 'function') {
-          dlg.parentNode.removeChild(dlg);
-        }
-        if (prevFocus && typeof prevFocus.focus === 'function') {
-          try {
-            prevFocus.focus();
-          } catch (err) {
-            reportSafeWarn('toast-manager:restoreFocus', err);
+        try {
+          if (dlg.parentNode && typeof dlg.parentNode.removeChild === 'function') {
+            dlg.parentNode.removeChild(dlg);
           }
+        } catch (err) {
+          reportSafeWarn('toast-manager:removeDialog', err);
+        } finally {
+          if (prevFocus && typeof prevFocus.focus === 'function') {
+            try {
+              prevFocus.focus();
+            } catch (err) {
+              reportSafeWarn('toast-manager:restoreFocus', err);
+            }
+          }
+          _MapDelete(activeDialogMeta, dialogId);
+          if (dialogMetaRec) {
+            dialogMetaRec.confirmBtn = null;
+            dialogMetaRec.cancelBtn = null;
+            dialogMetaRec.inputEl = null;
+            dialogMetaRec.sr = null;
+            dialogMetaRec = null;
+          }
+          resolve(value);
         }
-        resolve(value);
       };
 
       const chrome = buildOverlayChrome(doc, sr, {
@@ -15087,6 +15406,41 @@ function createToastAndDialogManager(doc, win, options) {
         });
       }
 
+      const detailsSnap = [];
+      if (mode === DIALOG_MODES.CONFIRM && opts.details !== undefined && opts.details !== null) {
+        const detailItems = _ArrayIsArray(opts.details) ? opts.details : [_String(opts.details)];
+        for (let i = 0; i < detailItems.length; i += 1) {
+          if (!_ObjectHasOwn(detailItems, i)) continue;
+          const item = _StringTrim(_String(detailItems[i] || ''));
+          if (item) pushSafeOwn(detailsSnap, item);
+        }
+      }
+      const isPasswordPrompt = mode === DIALOG_MODES.PROMPT && inputEl && inputEl.type === 'password';
+      let dialogMetaRec = {
+        id: dialogId,
+        pluginId: ownerPluginId,
+        mode: mode === DIALOG_MODES.PROMPT ? 'prompt' : 'confirm',
+        role: isDangerDialog ? 'alertdialog' : 'dialog',
+        title: resolvedTitle,
+        message: _String(opts.message || ''),
+        details: _ObjectFreeze(detailsSnap),
+        codeBlock: mode === DIALOG_MODES.CONFIRM && typeof opts.codeBlock === 'string' && opts.codeBlock ? opts.codeBlock : null,
+        confirmVariant,
+        destructive: _Boolean(opts.destructive === true),
+        confirmLabel: _String(opts.confirmLabel || localize(DIALOG_STRINGS.ok)),
+        cancelLabel: _String(opts.cancelLabel || localize(DIALOG_STRINGS.cancel)),
+        inputType: mode === DIALOG_MODES.PROMPT ? (isPasswordPrompt ? 'password' : 'text') : null,
+        defaultValue:
+          mode === DIALOG_MODES.PROMPT && !isPasswordPrompt
+            ? _String(opts.defaultValue !== undefined && opts.defaultValue !== null ? opts.defaultValue : '')
+            : null,
+        placeholder: mode === DIALOG_MODES.PROMPT && opts.placeholder ? _String(opts.placeholder) : null,
+        confirmBtn,
+        cancelBtn,
+        inputEl,
+        sr,
+      };
+      _MapSet(activeDialogMeta, dialogId, dialogMetaRec);
       const tracker = { close: () => finish(mode === DIALOG_MODES.PROMPT ? null : false) };
       let set = _MapGet(dialogsByPlugin, ownerPluginId);
       if (!set) {
@@ -15180,10 +15534,92 @@ function createToastAndDialogManager(doc, win, options) {
     toastListEl = null;
   }
 
+  function listToastSnapshots(filter) {
+    const fPluginId = filter && typeof filter === 'object' ? getOwn(filter, 'pluginId') : undefined;
+    const fVariant = filter && typeof filter === 'object' ? getOwn(filter, 'variant') : undefined;
+    const out = [];
+    _MapForEach(activeToastMeta, (rec) => {
+      if (typeof fPluginId === 'string' && fPluginId && rec.pluginId !== fPluginId) return;
+      if (typeof fVariant === 'string' && fVariant && rec.variant !== fVariant) return;
+      pushSafeOwn(out, _ObjectFreeze({
+        id: rec.id,
+        pluginId: rec.pluginId,
+        variant: rec.variant,
+        title: rec.title,
+        message: rec.message,
+        role: rec.role,
+        ariaLive: rec.ariaLive,
+        attributionText: rec.attributionText,
+        durationMs: rec.durationMs,
+        paused: _Boolean(rec.getPaused()),
+        hasAction: rec.hasAction,
+        actionLabel: rec.actionLabel,
+      }));
+    });
+    return _ObjectFreeze(out);
+  }
+
+  function listDialogSnapshots(filter) {
+    const fPluginId = filter && typeof filter === 'object' ? getOwn(filter, 'pluginId') : undefined;
+    const fMode = filter && typeof filter === 'object' ? getOwn(filter, 'mode') : undefined;
+    const out = [];
+    _MapForEach(activeDialogMeta, (rec) => {
+      if (typeof fPluginId === 'string' && fPluginId && rec.pluginId !== fPluginId) return;
+      if (typeof fMode === 'string' && fMode && rec.mode !== fMode) return;
+      const active = (rec.sr && rec.sr.activeElement) || doc.activeElement || null;
+      let focusedControl = 'other';
+      if (active && active === rec.confirmBtn) focusedControl = 'confirm';
+      else if (active && active === rec.cancelBtn) focusedControl = 'cancel';
+      else if (active && active === rec.inputEl) focusedControl = 'input';
+      const maskValue = rec.mode !== 'prompt' || rec.inputType === 'password';
+      pushSafeOwn(out, _ObjectFreeze({
+        id: rec.id,
+        pluginId: rec.pluginId,
+        mode: rec.mode,
+        role: rec.role,
+        title: rec.title,
+        message: rec.message,
+        details: rec.details,
+        codeBlock: rec.codeBlock,
+        confirmVariant: rec.confirmVariant,
+        destructive: rec.destructive,
+        confirmLabel: rec.confirmLabel,
+        cancelLabel: rec.cancelLabel,
+        inputType: rec.inputType,
+        defaultValue: rec.defaultValue,
+        value: maskValue ? null : _String(rec.inputEl ? rec.inputEl.value : ''),
+        placeholder: rec.placeholder,
+        focusedControl,
+      }));
+    });
+    return _ObjectFreeze(out);
+  }
+
+  function getToastViewportBox(toastId, kind) {
+    const rec = _MapGet(activeToastMeta, toastId);
+    if (!rec) return null;
+    if (kind === 'toast-close') return readElementViewportBox(rec.closeBtn);
+    if (kind === 'toast-action') return readElementViewportBox(rec.actBtn);
+    return null;
+  }
+
+  function getDialogViewportBox(dialogId, kind) {
+    const rec = _MapGet(activeDialogMeta, dialogId);
+    if (!rec) return null;
+    if (kind === 'dialog-confirm') return readElementViewportBox(rec.confirmBtn);
+    if (kind === 'dialog-cancel') return readElementViewportBox(rec.cancelBtn);
+    if (kind === 'dialog-input') return readElementViewportBox(rec.inputEl);
+    return null;
+  }
+
   return _ObjectFreeze({
     showToast,
     confirm,
     prompt,
+    listToastSnapshots,
+    listDialogSnapshots,
+    getToastViewportBox,
+    getDialogViewportBox,
     disposePlugin,
     dispose,
   });
@@ -18048,7 +18484,7 @@ function createStatusItemRegistry(doc, _win, options) {
     try {
       const anchorEl = getOwn(clickEvent, 'anchorEl') || null;
       rec.onClick(buildClickPayload(rec, clickEvent, anchorEl));
-      return { ok: true };
+      return { ok: true, reason: null };
     } catch (err) {
       reportStatusError(`status_item_click_failed:${pluginId}:${itemId}`, err);
       return { ok: false, reason: 'ERR_STATUS_ITEM_CLICK_FAILED' };
@@ -18114,10 +18550,37 @@ function createStatusItemRegistry(doc, _win, options) {
     fallbackStyleEl = null;
   }
 
+  function getFallbackItemViewportBox(pluginId, itemId) {
+    if (!fallbackBarEl || typeof fallbackBarEl.querySelectorAll !== 'function') return null;
+    const btns = fallbackBarEl.querySelectorAll('button');
+    for (let i = 0; i < btns.length; i += 1) {
+      const btn = btns[i];
+      if (
+        btn &&
+        typeof btn.getAttribute === 'function' &&
+        btn.getAttribute('data-addon-host-owner') === pluginId &&
+        btn.getAttribute('data-status-item-id') === itemId &&
+        typeof btn.getBoundingClientRect === 'function'
+      ) {
+        const r = btn.getBoundingClientRect();
+        if (r && typeof r.width === 'number' && typeof r.height === 'number') {
+          return _ObjectFreeze({
+            x: typeof r.x === 'number' ? r.x : r.left,
+            y: typeof r.y === 'number' ? r.y : r.top,
+            width: r.width,
+            height: r.height,
+          });
+        }
+      }
+    }
+    return null;
+  }
+
   return _ObjectFreeze({
     registerStatusItem,
     listStatusItems,
     invokeStatusItem,
+    getFallbackItemViewportBox,
     syncDelegation,
     isDelegated: () => !!getDelegatedService(),
     disposePlugin,
@@ -18185,6 +18648,7 @@ const {
   captureSafeTimers,
   reportSafeWarn,
   _Boolean,
+  isTrustedUiEvent,
 } = require('./primordials');
 
 const SECTION_INSERT_POSITIONS = freezeNullDict({
@@ -18857,7 +19321,7 @@ function createSectionActionRegistry(doc, win, options) {
     btn.appendChild(labelSpan);
 
     btn.addEventListener('click', (ev) => {
-      if (ev && ev.isTrusted === false) return;
+      if (!isTrustedUiEvent(ev, btn)) return;
       invokeRecord(rec, {
         shiftKey: _Boolean(ev && ev.shiftKey),
         ctrlKey: _Boolean(ev && ev.ctrlKey),
@@ -19597,8 +20061,13 @@ function createSettingsPageCoordinator(options) {
   function openSettingsPage(pluginId, pageId) {
     const rec = getNestedMap(pagesByPlugin, pluginId, pageId);
     if (!rec) return { ok: false, reason: 'ERR_SETTINGS_PAGE_NOT_FOUND' };
-    const handle = rec.openPage();
-    return { ok: true, handle };
+    try {
+      const handle = rec.openPage();
+      const overlayId = handle && typeof handle.overlayId === 'string' ? handle.overlayId : null;
+      return { ok: true, reason: null, handle, overlayId };
+    } catch (_err) {
+      return { ok: false, reason: 'ERR_SETTINGS_PAGE_RENDER_FAILED' };
+    }
   }
 
   function disposePlugin(pluginId) {
@@ -19663,7 +20132,17 @@ module.exports = {
  *   `net?`, `dom?`, `configBridge?`, `settingsBridge?`
  */
 
-const { buildOverlayChrome, createSchemaUiController } = require('./ui-schema-renderer');
+const {
+  buildOverlayChrome,
+  createSchemaUiController,
+  readElementViewportBox,
+  readLocaleSwitchSnapshot,
+  resolveOverlayTargetElement,
+  buildOverlayNodeSnapshot,
+  collectOverlayNodeIds,
+  findFocusedOverlayNodeId,
+  normalizeOverlayPlacementDto,
+} = require('./ui-schema-renderer');
 const { validateSafeCssText } = require('./style-manager');
 const { evaluateNetRequest } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
@@ -20058,6 +20537,7 @@ function createAddonContextV3(rawOptions) {
   const runSafe = getOwn(rawOptions, 'runSafe');
   const addManagedListener = getOwn(rawOptions, 'addManagedListener');
   const safeTimers = getOwn(rawOptions, 'safeTimers');
+  const overlayRegistry = getOwn(rawOptions, 'overlayRegistry') || null;
   // Use own-property lookups so inherited prototype properties never expose undeclared capabilities.
   const pluginId = getOwn(pluginMeta, 'pluginId');
   const displayName = getOwn(pluginMeta, 'displayName') || pluginId;
@@ -20265,6 +20745,11 @@ function createAddonContextV3(rawOptions) {
     let titleLocaleCleanup = null;
     const escapeHandlers = [];
     v3OverlaySeq += 1;
+    const overlayId =
+      overlayRegistry && typeof overlayRegistry.nextId === 'function'
+        ? overlayRegistry.nextId()
+        : `overlay-local-${v3OverlaySeq}`;
+    el.setAttribute('data-ag-overlay-id', overlayId);
     const claimId = `v3:${pluginId}:${kind}:${v3OverlaySeq}`;
     const notifyPortalClaim = (active) => {
       if (hostBridge && typeof hostBridge.setPortalClaim === 'function') {
@@ -20303,6 +20788,9 @@ function createAddonContextV3(rawOptions) {
       _SetDelete(activeOverlays, close);
       removeFromEscapeStack(close);
       notifyPortalClaim(false);
+      if (overlayRegistry && typeof overlayRegistry.unregister === 'function') {
+        overlayRegistry.unregister(overlayId);
+      }
       if (titleLocaleCleanup) {
         try {
           titleLocaleCleanup();
@@ -20387,7 +20875,7 @@ function createAddonContextV3(rawOptions) {
     const resolvedTitle =
       typeof optGetTitle === 'function' ? _String(_ReflectApply(optGetTitle, opts, []) || optTitle || '') : optTitle || '';
     el.setAttribute('aria-label', _String(resolvedTitle || displayName || pluginId));
-    const { body, badge, setTitle, disposeChrome } = buildOverlayChrome(doc, sr, {
+    const { body, badge, styleEl: chromeStyleEl, setTitle, disposeChrome } = buildOverlayChrome(doc, sr, {
       title: resolvedTitle,
       displayName,
       tokenCss,
@@ -20561,12 +21049,43 @@ function createAddonContextV3(rawOptions) {
       notifyPortalClaim(true);
       _SetAdd(activeOverlays, close);
       isOverlayMounted = true;
+      if (overlayRegistry && typeof overlayRegistry.register === 'function') {
+        overlayRegistry.register(overlayId, {
+          id: overlayId,
+          pluginId,
+          kind,
+          surfaceMode: kind,
+          role: 'dialog',
+          getTitle: () => {
+            const liveGetTitle = getOwn(opts, 'getTitle');
+            const liveTitle = getOwn(opts, 'title');
+            return typeof liveGetTitle === 'function'
+              ? _String(_ReflectApply(liveGetTitle, opts, []) || liveTitle || '')
+              : _String(liveTitle || '');
+          },
+          attributionText: badge ? _String(badge.textContent || '') : `Addon: ${displayName}`,
+          getPlacement: () => normalizeOverlayPlacementDto(tracker ? tracker.reposition() : null),
+          reposition: () => normalizeOverlayPlacementDto(tracker ? tracker.reposition() : null),
+          getLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? _String(themeAndI18n.getLocale() || 'en') : 'en'),
+          getLocaleSwitchSnapshot: () => readLocaleSwitchSnapshot(sr, themeAndI18n),
+          hasCanvasBody: !hasSchemaTree,
+          getNodeIds: () => collectOverlayNodeIds(sr),
+          getFocusedNodeId: () => findFocusedOverlayNodeId(sr, doc),
+          getStyleText: () => (chromeStyleEl ? _String(chromeStyleEl.textContent || '') : null),
+          getBorderRadius: () => (el && el.style ? el.style.borderRadius || null : null),
+          isOpen: () => !closed,
+          getState: () => (schemaController ? schemaController.getState() : null),
+          getNodeSnapshot: (target) => buildOverlayNodeSnapshot(resolveOverlayTargetElement(sr, sr, target), sr, doc),
+          getTargetViewportBox: (target) => readElementViewportBox(resolveOverlayTargetElement(sr, sr, target)),
+        });
+      }
     } catch (mountErr) {
       close();
       throw mountErr;
     }
 
     return _ObjectFreeze({
+      overlayId,
       kind,
       surfaceMode: kind,
       element: el,
@@ -22049,7 +22568,17 @@ module.exports = {
  * - Coexists cleanly with native Settings tabs and peer plugin tabs (e.g. MCP Manager).
  */
 
-const { SCHEMA_UI_CSS, createSchemaUiController, createHeaderLocaleSwitch } = require('./ui-schema-renderer');
+const {
+  SCHEMA_UI_CSS,
+  createSchemaUiController,
+  createHeaderLocaleSwitch,
+  readElementViewportBox,
+  readLocaleSwitchSnapshot,
+  resolveOverlayTargetElement,
+  buildOverlayNodeSnapshot,
+  collectOverlayNodeIds,
+  findFocusedOverlayNodeId,
+} = require('./ui-schema-renderer');
 const { HOST_LOCALE_STORAGE_KEY, normalizeHostLocale } = require('./theme-i18n');
 const { makeResolvedPromise, invokePromiseSafe } = require('./promise-safe');
 const { isInsideSelectorList } = require('./ignore-guard');
@@ -23849,6 +24378,7 @@ function createHostSettingsUi(doc, win, opts) {
   const hostBridge = getOwn(opts, 'hostBridge') || null;
   const settingsPageCoordinator = getOwn(opts, 'settingsPageCoordinator') || null;
   const themeAndI18n = getOwn(opts, 'themeAndI18n') || null;
+  const overlayRegistry = getOwn(opts, 'overlayRegistry') || null;
   const rawSettingsUi = getOwn(opts, 'settingsUi');
   const settingsUiCfg = rawSettingsUi && typeof rawSettingsUi === 'object' ? rawSettingsUi : DEFAULT_SETTINGS_UI_CONFIG;
   const rawExtraNoTranslate = getOwn(opts, 'extraNoTranslateAttributes');
@@ -23901,6 +24431,9 @@ function createHostSettingsUi(doc, win, opts) {
   let pluginShadowRoot = null;
   let pluginStyleEl = null;
   let inlineHeaderStyleEl = null;
+  let activeInlineOverlayId = null;
+  let activeNativeTabLabel = null;
+  let localInlineOverlaySeq = 0;
   let canvasStyleEl = null;
   let statusBannerSlot = null;
   let panelImeComposing = false;
@@ -26877,9 +27410,15 @@ function createHostSettingsUi(doc, win, opts) {
       safeAppendChild(mountedContentPane, pluginPaneHostElement);
     }
     const ownerPageId = getOwn(pageCfg, 'pageId');
+    localInlineOverlaySeq += 1;
+    const inlineOverlayId =
+      overlayRegistry && typeof overlayRegistry.nextId === 'function'
+        ? overlayRegistry.nextId()
+        : `inline-overlay-${localInlineOverlaySeq}`;
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-owner', ownerPluginId);
     safeSetAttribute(pluginPaneHostElement, 'data-addon-host-settings-page', key);
     safeSetAttribute(pluginPaneHostElement, 'data-ag-surface-mode', INLINE_SURFACE_MODES.INLINE_SETTINGS);
+    safeSetAttribute(pluginPaneHostElement, 'data-ag-overlay-id', inlineOverlayId);
     syncHostThemeAttribute();
 
     while (pluginShadowRoot.firstChild) {
@@ -27011,6 +27550,12 @@ function createHostSettingsUi(doc, win, opts) {
     const notifyClosedOnce = () => {
       if (closed) return;
       closed = true;
+      if (overlayRegistry && typeof overlayRegistry.unregister === 'function') {
+        overlayRegistry.unregister(inlineOverlayId);
+      }
+      if (activeInlineOverlayId === inlineOverlayId) {
+        activeInlineOverlayId = null;
+      }
       if (typeof unsubTitleLocale === 'function') {
         try {
           unsubTitleLocale();
@@ -27045,10 +27590,11 @@ function createHostSettingsUi(doc, win, opts) {
     };
 
     const handle = _ObjectFreeze({
+      overlayId: inlineOverlayId,
       kind: INLINE_SURFACE_MODES.INLINE_SETTINGS,
       surfaceMode: INLINE_SURFACE_MODES.INLINE_SETTINGS,
       element: pluginPaneHostElement,
-      bodyEl,
+      bodyEl: isCanvas ? bodyEl : null,
       attributionBadge: attributionBadgeFacade,
       getPlacement: () => null,
       reposition: () => null,
@@ -27078,6 +27624,31 @@ function createHostSettingsUi(doc, win, opts) {
     activePluginOwnerId = ownerPluginId;
     activePluginPageId = ownerPageId !== undefined ? ownerPageId : null;
     activePluginCloseFn = notifyClosedOnce;
+    activeInlineOverlayId = inlineOverlayId;
+    if (overlayRegistry && typeof overlayRegistry.register === 'function') {
+      overlayRegistry.register(inlineOverlayId, {
+        id: inlineOverlayId,
+        pluginId: ownerPluginId,
+        kind: INLINE_SURFACE_MODES.INLINE_SETTINGS,
+        surfaceMode: INLINE_SURFACE_MODES.INLINE_SETTINGS,
+        role: 'region',
+        getTitle: () => (titleEl ? _String(titleEl.textContent || '') : _String(title || '')),
+        attributionText: badgeText,
+        getPlacement: () => null,
+        reposition: () => null,
+        getLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? _String(themeAndI18n.getLocale() || 'en') : 'en'),
+        getLocaleSwitchSnapshot: () => readLocaleSwitchSnapshot(header, themeAndI18n),
+        hasCanvasBody: isCanvas,
+        getNodeIds: () => collectOverlayNodeIds(bodyEl),
+        getFocusedNodeId: () => findFocusedOverlayNodeId(bodyEl, doc),
+        getStyleText: () => (pluginStyleEl ? _String(pluginStyleEl.textContent || '') : null),
+        getBorderRadius: () => (pluginPaneHostElement && pluginPaneHostElement.style ? pluginPaneHostElement.style.borderRadius || null : null),
+        isOpen: () => !closed,
+        getState: () => (schemaController ? schemaController.getState() : null),
+        getNodeSnapshot: (target) => buildOverlayNodeSnapshot(resolveOverlayTargetElement(bodyEl, header, target), bodyEl, doc),
+        getTargetViewportBox: (target) => readElementViewportBox(resolveOverlayTargetElement(bodyEl, header, target)),
+      });
+    }
     pluginPaneHostElement.style.display = 'block';
     updateNavVisualState(false);
     updatePluginNavVisualState(key, activeTheme, activePluginOwnerId, activePluginPageId);
@@ -27816,6 +28387,14 @@ function createHostSettingsUi(doc, win, opts) {
     isMounted: () => _Boolean(navElement && navElement.isConnected),
     isOpen: () => isOpen,
     getActivePluginPageKey: () => activePluginPageKey,
+    getSettingsUiState: () =>
+      _ObjectFreeze({
+        isOpen,
+        activePluginPageKey,
+        activeNativeTabLabel,
+        nativePanelVisible: _Boolean(!isOpen && !activePluginPageKey && mountedContentPane),
+        inlineOverlayId: activeInlineOverlayId,
+      }),
     getElements: () => ({
       navElement,
       pluginNavElements: _ArraySlice(pluginNavElements),
@@ -28372,6 +28951,22 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   let settingsPageCoordinator = null;
   let hostSettingsUi = null;
   let bootSafeTimers = null;
+  let overlayHarnessSeq = 0;
+  const overlayHarnessRecords = new _Map();
+  const overlayRegistry = _ObjectFreeze({
+    nextId: () => {
+      overlayHarnessSeq += 1;
+      return `overlay-${overlayHarnessSeq}`;
+    },
+    register: (id, rec) => {
+      if (typeof id === 'string' && id && rec && typeof rec === 'object') {
+        _MapSet(overlayHarnessRecords, id, rec);
+      }
+    },
+    unregister: (id) => {
+      _MapDelete(overlayHarnessRecords, id);
+    },
+  });
 
   const pluginDisposers = new _Map(); // pluginId -> Set<Function>
   const pluginMarkDisposed = new _Map(); // pluginId -> Set<Function>
@@ -28409,7 +29004,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   }
 
   function assertHostToken(providedToken) {
-    if (hostToken !== null && providedToken !== hostToken) {
+    if (!booted || hostToken === null || typeof providedToken !== 'string' || providedToken !== hostToken) {
       throw new _Error('ERR_FORBIDDEN_HOST_TOKEN');
     }
   }
@@ -28433,14 +29028,15 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const safeCfg = cfg && typeof cfg === 'object' ? cfg : {};
     const cfgToken = getOwn(safeCfg, 'hostToken');
     if (booted) {
-      if (hostToken !== null && cfgToken !== hostToken) {
+      if (hostToken === null || typeof cfgToken !== 'string' || cfgToken !== hostToken) {
         return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_KERNEL_ALREADY_BOOTED' });
       }
       return shadowThenableOnResolvedValue({ ok: true, alreadyBooted: true, docGenId, hostProfileId });
     }
-    if (typeof cfgToken === 'string' && cfgToken.length >= 16) {
-      hostToken = cfgToken;
+    if (typeof cfgToken !== 'string' || cfgToken.length < 16) {
+      return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_INVALID_HOST_TOKEN' });
     }
+    hostToken = cfgToken;
     docGenId = _Number(getOwn(safeCfg, 'docGenId')) || 1;
     const cfgProfileId = getOwn(safeCfg, 'hostProfileId');
     hostProfileId = typeof cfgProfileId === 'string' && cfgProfileId ? cfgProfileId : null;
@@ -28598,6 +29194,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         extraNoTranslateAttributes,
         settingsPageCoordinator,
         themeAndI18n,
+        overlayRegistry,
       });
       hostSettingsUi.start();
       if (typeof hostSettingsUi.openHostBridgeSection === 'function') {
@@ -29448,6 +30045,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       runSafe: runSafeFn,
       addManagedListener: addManagedListenerFn,
       safeTimers: bootSafeTimers,
+      overlayRegistry,
     });
     _MapSet(pluginV3Contexts, pluginId, v3Context);
 
@@ -29776,7 +30374,94 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     return isNativePromise(p) ? hardenReturnedPromise(p) : p;
   }
 
+  function clonePlainJsonValue(val, depth = 0) {
+    if (depth > 8 || val === null || val === undefined) return val === undefined ? null : val;
+    const t = typeof val;
+    if (t === 'string' || t === 'number' || t === 'boolean') return val;
+    if (t !== 'object') return null;
+    if (_ArrayIsArray(val)) {
+      const out = [];
+      for (let i = 0; i < val.length; i += 1) {
+        if (!_ObjectHasOwn(val, i)) continue;
+        pushSafeOwn(out, clonePlainJsonValue(val[i], depth + 1));
+      }
+      return _ObjectFreeze(out);
+    }
+    const out = {};
+    const keys = _ObjectKeys(val);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      defineSafeOwnProp(out, k, clonePlainJsonValue(getOwn(val, k), depth + 1));
+    }
+    return _ObjectFreeze(out);
+  }
+
+  function buildOverlaySummaryDto(rec) {
+    const titleVal = typeof rec.getTitle === 'function' ? rec.getTitle() : '';
+    return _ObjectFreeze({
+      id: rec.id,
+      pluginId: rec.pluginId,
+      kind: rec.kind,
+      surfaceMode: rec.surfaceMode,
+      role: rec.role || null,
+      title: _String(titleVal || ''),
+      attributionText: _String(rec.attributionText || ''),
+      placement: typeof rec.getPlacement === 'function' ? rec.getPlacement() : null,
+      locale: typeof rec.getLocale === 'function' ? rec.getLocale() : 'en',
+      localeSwitch: typeof rec.getLocaleSwitchSnapshot === 'function' ? rec.getLocaleSwitchSnapshot() : null,
+      hasCanvasBody: _Boolean(rec.hasCanvasBody),
+      nodeIds: typeof rec.getNodeIds === 'function' ? rec.getNodeIds() : _ObjectFreeze([]),
+      focusedNodeId: typeof rec.getFocusedNodeId === 'function' ? rec.getFocusedNodeId() : null,
+      hasStyleElement: _Boolean(typeof rec.getStyleText === 'function' && rec.getStyleText() !== null),
+      borderRadius: typeof rec.getBorderRadius === 'function' ? rec.getBorderRadius() : null,
+      open: typeof rec.isOpen === 'function' ? _Boolean(rec.isOpen()) : false,
+    });
+  }
+
+  function collectDomArtifactCounts(pluginId) {
+    let ownerNodeCount = 0;
+    let slotCount = 0;
+    let styleCount = 0;
+    let sharedStyleCount = 0;
+    const seen = new _Set();
+    const stack = [];
+    const root = doc && (doc.documentElement || doc.body || doc);
+    if (root) pushSafeOwn(stack, root);
+    if (doc && doc.head && doc.head !== root) pushSafeOwn(stack, doc.head);
+    if (doc && doc.body && doc.body !== root) pushSafeOwn(stack, doc.body);
+    let steps = 0;
+    while (stack.length > 0 && steps < 10000) {
+      const cur = stack[stack.length - 1];
+      stack.length -= 1;
+      if (!cur || typeof cur !== 'object' || _SetHas(seen, cur)) continue;
+      _SetAdd(seen, cur);
+      steps += 1;
+      const getAttr = typeof cur.getAttribute === 'function' ? (k) => cur.getAttribute(k) : null;
+      if (getAttr) {
+        const owner = getAttr('data-addon-host-owner');
+        const tag = typeof cur.tagName === 'string' ? cur.tagName.toUpperCase() : '';
+        if (owner === pluginId) {
+          ownerNodeCount += 1;
+          if (getAttr('data-addon-host-slot')) slotCount += 1;
+          if (tag === 'STYLE') styleCount += 1;
+        } else if (tag === 'STYLE' && (getAttr('data-addon-host-section-style') || getAttr('data-addon-host-shared-style'))) {
+          sharedStyleCount += 1;
+        }
+      }
+      if (cur.shadowRoot) pushSafeOwn(stack, cur.shadowRoot);
+      const kids = cur.childNodes || cur.children;
+      if (kids && typeof kids.length === 'number') {
+        for (let i = 0; i < kids.length; i += 1) {
+          if (kids[i]) pushSafeOwn(stack, kids[i]);
+        }
+      }
+    }
+    return { ownerNodeCount, slotCount, styleCount, sharedStyleCount };
+  }
+
   return _ObjectFreeze({
+    testHarnessVersion: 1,
     boot,
     createPluginHandle,
     stagePluginHandle,
@@ -29789,12 +30474,164 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     clearStagedHandle,
     disposePlugin,
     reportPluginError,
-    getErrors: () => _ArraySlice(recordedErrors),
-    getBridgeStatus: () =>
-      shadowThenableOnResolvedValue({ booted, docGenId, hostProfileId, surface: hostSurface, hasBridge: !!hostBridge }),
-    listSettingsTabs: () => (settingsTabs ? settingsTabs.listTabs() : []),
+    getToasts: (filter, token) => {
+      assertHostToken(token);
+      return toastManager && typeof toastManager.listToastSnapshots === 'function'
+        ? toastManager.listToastSnapshots(filter)
+        : _ObjectFreeze([]);
+    },
+    getDialogs: (filter, token) => {
+      assertHostToken(token);
+      return toastManager && typeof toastManager.listDialogSnapshots === 'function'
+        ? toastManager.listDialogSnapshots(filter)
+        : _ObjectFreeze([]);
+    },
+    getOverlays: (filter, token) => {
+      assertHostToken(token);
+      const fPluginId = filter && typeof filter === 'object' ? getOwn(filter, 'pluginId') : undefined;
+      const fKind = filter && typeof filter === 'object' ? getOwn(filter, 'kind') : undefined;
+      const out = [];
+      _MapForEach(overlayHarnessRecords, (rec) => {
+        if (typeof fPluginId === 'string' && fPluginId && rec.pluginId !== fPluginId) return;
+        if (typeof fKind === 'string' && fKind && rec.kind !== fKind) return;
+        pushSafeOwn(out, buildOverlaySummaryDto(rec));
+      });
+      return _ObjectFreeze(out);
+    },
+    getOverlayState: (overlayId, token) => {
+      assertHostToken(token);
+      const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
+      if (!rec || typeof rec.getState !== 'function') return null;
+      return clonePlainJsonValue(rec.getState());
+    },
+    getOverlayNode: (overlayId, target, token) => {
+      assertHostToken(token);
+      const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
+      if (!rec || typeof rec.getNodeSnapshot !== 'function') return null;
+      return rec.getNodeSnapshot(target);
+    },
+    getOverlayPlacement: (overlayId, token) => {
+      assertHostToken(token);
+      const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
+      if (!rec || typeof rec.getPlacement !== 'function') return null;
+      return rec.getPlacement();
+    },
+    repositionOverlay: (overlayId, token) => {
+      assertHostToken(token);
+      const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
+      if (!rec || typeof rec.reposition !== 'function') return null;
+      return rec.reposition();
+    },
+    getOverlayStyleText: (overlayId, token) => {
+      assertHostToken(token);
+      const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
+      if (!rec || typeof rec.getStyleText !== 'function') return null;
+      return rec.getStyleText();
+    },
+    getTargetViewportBox: (scope, token) => {
+      assertHostToken(token);
+      if (!scope || typeof scope !== 'object') return null;
+      const kind = getOwn(scope, 'kind');
+      if (kind === 'toast-close' || kind === 'toast-action') {
+        const toastId = getOwn(scope, 'toastId');
+        return toastManager && typeof toastManager.getToastViewportBox === 'function' && typeof toastId === 'string'
+          ? toastManager.getToastViewportBox(toastId, kind)
+          : null;
+      }
+      if (kind === 'dialog-confirm' || kind === 'dialog-cancel' || kind === 'dialog-input') {
+        const dialogId = getOwn(scope, 'dialogId');
+        return toastManager && typeof toastManager.getDialogViewportBox === 'function' && typeof dialogId === 'string'
+          ? toastManager.getDialogViewportBox(dialogId, kind)
+          : null;
+      }
+      if (kind === 'overlay') {
+        const overlayId = getOwn(scope, 'overlayId');
+        const target = getOwn(scope, 'target');
+        const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
+        return rec && typeof rec.getTargetViewportBox === 'function' ? rec.getTargetViewportBox(target) : null;
+      }
+      if (kind === 'fallback-status-item') {
+        const pid = getOwn(scope, 'pluginId');
+        const itemId = getOwn(scope, 'itemId');
+        return statusItemRegistry && typeof statusItemRegistry.getFallbackItemViewportBox === 'function' && typeof pid === 'string' && typeof itemId === 'string'
+          ? statusItemRegistry.getFallbackItemViewportBox(pid, itemId)
+          : null;
+      }
+      return null;
+    },
+    getSettingsUiState: (token) => {
+      assertHostToken(token);
+      return hostSettingsUi && typeof hostSettingsUi.getSettingsUiState === 'function'
+        ? hostSettingsUi.getSettingsUiState()
+        : null;
+    },
+    getMountedArtifactSummary: (pluginId, token) => {
+      assertHostToken(token);
+      const pid = _String(pluginId || '');
+      const domCounts = collectDomArtifactCounts(pid);
+      let overlayCount = 0;
+      _MapForEach(overlayHarnessRecords, (rec) => {
+        if (rec.pluginId === pid) overlayCount += 1;
+      });
+      const toastCount =
+        toastManager && typeof toastManager.listToastSnapshots === 'function'
+          ? toastManager.listToastSnapshots({ pluginId: pid }).length
+          : 0;
+      const dialogCount =
+        toastManager && typeof toastManager.listDialogSnapshots === 'function'
+          ? toastManager.listDialogSnapshots({ pluginId: pid }).length
+          : 0;
+      const statusItems = statusItemRegistry ? statusItemRegistry.listStatusItems() : [];
+      let statusItemCount = 0;
+      for (let i = 0; i < statusItems.length; i += 1) {
+        if (statusItems[i] && statusItems[i].pluginId === pid) statusItemCount += 1;
+      }
+      const sectionActions = sectionActionRegistry ? sectionActionRegistry.listSectionActions() : [];
+      let sectionActionCount = 0;
+      for (let i = 0; i < sectionActions.length; i += 1) {
+        if (sectionActions[i] && sectionActions[i].pluginId === pid) sectionActionCount += 1;
+      }
+      const settingsPages = settingsPageCoordinator ? settingsPageCoordinator.listSettingsPages() : [];
+      let settingsPageCount = 0;
+      for (let i = 0; i < settingsPages.length; i += 1) {
+        if (settingsPages[i] && settingsPages[i].pluginId === pid) settingsPageCount += 1;
+      }
+      const disposers = _MapGet(pluginDisposers, pid);
+      const activeDisposerCount = disposers ? _SetSize(disposers) : 0;
+      return _ObjectFreeze({
+        pluginId: pid,
+        ownerNodeCount: domCounts.ownerNodeCount,
+        slotCount: domCounts.slotCount,
+        overlayCount,
+        toastCount,
+        dialogCount,
+        statusItemCount,
+        sectionActionCount,
+        settingsPageCount,
+        styleCount: domCounts.styleCount,
+        sharedStyleCount: domCounts.sharedStyleCount,
+        activeObserverCount: 0,
+        activeListenerCount: activeDisposerCount,
+        activeTimerCount: 0,
+      });
+    },
+    getErrors: (token) => {
+      assertHostToken(token);
+      return _ArraySlice(recordedErrors);
+    },
+    getBridgeStatus: (token) => {
+      assertHostToken(token);
+      return shadowThenableOnResolvedValue({ booted, docGenId, hostProfileId, surface: hostSurface, hasBridge: !!hostBridge });
+    },
+    listSettingsTabs: (token) => {
+      assertHostToken(token);
+      return settingsTabs ? settingsTabs.listTabs() : [];
+    },
     selectSettingsTab,
-    listSettingsPages: () => (settingsPageCoordinator ? settingsPageCoordinator.listSettingsPages() : []),
+    listSettingsPages: (token) => {
+      assertHostToken(token);
+      return settingsPageCoordinator ? settingsPageCoordinator.listSettingsPages() : [];
+    },
     openSettingsPage: (pid, pageId, token) => {
       assertHostToken(token);
       return shadowThenableOnResolvedValue(
@@ -29803,7 +30640,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' }
       );
     },
-    listStatusItems: () => (statusItemRegistry ? statusItemRegistry.listStatusItems() : []),
+    listStatusItems: (token) => {
+      assertHostToken(token);
+      return statusItemRegistry ? statusItemRegistry.listStatusItems() : [];
+    },
     invokeStatusItem: (pid, itemId, clickEv, token) => {
       assertHostToken(token);
       return shadowThenableOnResolvedValue(
@@ -29812,7 +30652,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' }
       );
     },
-    listSectionActions: () => (sectionActionRegistry ? sectionActionRegistry.listSectionActions() : []),
+    listSectionActions: (token) => {
+      assertHostToken(token);
+      return sectionActionRegistry ? sectionActionRegistry.listSectionActions() : [];
+    },
     invokeSectionAction: (pid, actionId, clickEv, token) => {
       assertHostToken(token);
       return shadowThenableOnResolvedValue(
@@ -29829,7 +30672,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return false;
     },
-    getHostLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? themeAndI18n.getLocale() : 'en'),
+    getHostLocale: (token) => {
+      assertHostToken(token);
+      return themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? themeAndI18n.getLocale() : 'en';
+    },
     setHostLocale: (locale, token, opts) => {
       assertHostToken(token);
       if (!themeAndI18n || typeof themeAndI18n.setLocale !== 'function') return 'en';
@@ -29842,9 +30688,18 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       hostBridgeDialogOpener = typeof fn === 'function' ? fn : null;
       return true;
     },
-    getSurfaceBounds: (surfaceIdOrOpts) => (surfaceGeometry ? surfaceGeometry.getSurfaceBounds(surfaceIdOrOpts) : null),
-    getActiveSurface: () => (surfaceGeometry ? surfaceGeometry.getActiveSurface() : null),
-    listSurfaces: () => (surfaceGeometry ? surfaceGeometry.listSurfaces() : _ObjectFreeze([RESERVED_SURFACE_IDS.VIEWPORT])),
+    getSurfaceBounds: (surfaceIdOrOpts, token) => {
+      assertHostToken(token);
+      return surfaceGeometry ? surfaceGeometry.getSurfaceBounds(surfaceIdOrOpts) : null;
+    },
+    getActiveSurface: (token) => {
+      assertHostToken(token);
+      return surfaceGeometry ? surfaceGeometry.getActiveSurface() : null;
+    },
+    listSurfaces: (token) => {
+      assertHostToken(token);
+      return surfaceGeometry ? surfaceGeometry.listSurfaces() : _ObjectFreeze([RESERVED_SURFACE_IDS.VIEWPORT]);
+    },
   });
 }
 

@@ -31,6 +31,7 @@ const { HOST_VERSION } = require('../src/runtime/shared/constants');
 
 const { buildRendererKernelBundleSource, scanPublicHygiene } = require('./build-runtime');
 const { analyzeEstreeProgram, analyzeModuleGraph } = require('../packages/sdk/src/js-sink-analyzer');
+const { POLICY_VERSION, POLICY_REVISION, buildDiagnosticsFromEntries } = require('../packages/sdk/src/analyzer-policy');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
@@ -143,17 +144,23 @@ function verifyAddonRendererAst(source, pluginId = 'addon') {
       ecmaVersion: 'latest',
       sourceType: 'script',
       allowReturnOutsideFunction: true,
+      locations: true,
     });
   } catch (scriptErr) {
     try {
       ast = acorn.parse(code, {
         ecmaVersion: 'latest',
         sourceType: 'module',
+        locations: true,
       });
     } catch (_modErr) {
+      const violations = [`ADDON_AST_PARSE_ERROR:${pluginId}:${scriptErr && scriptErr.message ? scriptErr.message : String(scriptErr)}`];
       return {
         ok: false,
-        violations: [`ADDON_AST_PARSE_ERROR:${pluginId}:${scriptErr && scriptErr.message ? scriptErr.message : String(scriptErr)}`],
+        violations,
+        diagnostics: buildDiagnosticsFromEntries(violations, null),
+        policyVersion: POLICY_VERSION,
+        policyRevision: POLICY_REVISION,
       };
     }
   }
@@ -1956,11 +1963,11 @@ function parseRemoteBundleAst(code) {
   try {
     return {
       ok: true,
-      ast: acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true }),
+      ast: acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true, locations: true }),
     };
   } catch (scriptErr) {
     try {
-      return { ok: true, ast: acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'module' }) };
+      return { ok: true, ast: acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'module', locations: true }) };
     } catch (_modErr) {
       return {
         ok: false,
