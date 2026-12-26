@@ -588,35 +588,87 @@ test('settings-bridge handles async retry rejection and dispose races during syn
     const settingsFile = path.join(settingsDir, 'cfg.json');
     fs.writeFileSync(settingsFile, '{"k":1}', 'utf8');
 
-    // Case 2a: async transient retry hits rejected evaluation and logs SETTINGS_RETRY_ERR
+    // Case 2a-i: EIO rejection from fs.promises.lstat inside readSettingsFileSnapshotAsync fails closed cleanly
+    const diagsStat = [];
+    let statOpenAttempts = 0;
+    const statRejectPromises = {
+      ...fs.promises,
+      async lstat(p, opts) {
+        if (statOpenAttempts >= 1 && path.resolve(String(p)) === path.resolve(settingsFile)) {
+          return Promise.reject(makeCodedError('EIO', 'retry stat reject'));
+        }
+        return fs.promises.lstat(p, opts);
+      },
+      async open(p, flags) {
+        if (path.resolve(String(p)) === path.resolve(settingsFile)) {
+          statOpenAttempts += 1;
+          if (statOpenAttempts === 1) throw makeCodedError('EBUSY', 'transient lock');
+          throw makeCodedError('EIO', 'unexpected async open failure');
+        }
+        return fs.promises.open(p, flags);
+      },
+    };
+    const statRejectFs = {
+      ...fs,
+      watch: () => ({ on() {}, close() {} }),
+      promises: statRejectPromises,
+    };
+    const statSnapshots = [];
+    const statBridge = createSettingsBridge({
+      settingsDataDir: settingsDir,
+      fsImpl: statRejectFs,
+      transientRetryDelaysMs: [10],
+      postErrorRetryDelaysMs: [10],
+      onSnapshotChange: (_pid, snap) => statSnapshots.push(snap),
+      recordDiag: (level, code, detail) => diagsStat.push({ level, code, detail }),
+    });
+    await statBridge.syncPluginsAsync([
+      { pluginId: 'com.example.statfail', fileName: 'cfg.json', maxBytes: 4096 },
+    ]);
+    for (let i = 0; i < 100; i += 1) {
+      if (statSnapshots.some((s) => s.status === 'error' && s.reason === 'ERR_SETTINGS_STAT_FAILED')) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    statBridge.dispose();
+    assert.ok(
+      statSnapshots.some((s) => s.status === 'error' && s.reason === 'ERR_SETTINGS_STAT_FAILED'),
+      `Expected fail-closed ERR_SETTINGS_STAT_FAILED snapshot, got ${JSON.stringify(statSnapshots)}`
+    );
+
+    // Case 2a-ii: async transient retry hits rejected evaluation and logs SETTINGS_RETRY_ERR
     const diagsRetry = [];
     let openAttempts = 0;
+    let syncDone = false;
+    let retryPromisesAccesses = 0;
+    const retryMockPromises = {
+      ...fs.promises,
+      async open(p, flags) {
+        if (path.resolve(String(p)) === path.resolve(settingsFile)) {
+          openAttempts += 1;
+          if (openAttempts === 1) throw makeCodedError('EBUSY', 'transient lock');
+        }
+        return fs.promises.open(p, flags);
+      },
+    };
     const asyncRetryFs = {
       ...fs,
       watch: () => ({ on() {}, close() {} }),
-      promises: {
-        ...fs.promises,
-        async lstat(p, opts) {
-          return fs.promises.lstat(p, opts);
-        },
-        async open(p, flags) {
-          if (path.resolve(String(p)) === path.resolve(settingsFile)) {
-            openAttempts += 1;
-            if (openAttempts === 1) throw makeCodedError('EBUSY', 'transient lock');
-            throw makeCodedError('EIO', 'unexpected async open failure');
+    };
+    Object.defineProperty(asyncRetryFs, 'promises', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        if (syncDone) {
+          retryPromisesAccesses += 1;
+          // resolveAsyncFsPromises() reads fsImpl.promises 3 times per call;
+          // let the timer guard (accesses 1-3) succeed so evaluateBindingAsync rejects on access 4.
+          if (retryPromisesAccesses >= 4) {
+            throw makeCodedError('EIO', 'retry promises reject');
           }
-          return fs.promises.open(p, flags);
-        },
+        }
+        return retryMockPromises;
       },
-    };
-    const origLstatAsync = asyncRetryFs.promises.lstat;
-    asyncRetryFs.promises.lstat = async (p, opts) => {
-      if (openAttempts >= 1 && path.resolve(String(p)) === path.resolve(settingsFile)) {
-        // Trigger unexpected rejection inside evaluateBindingAsync after retry starts
-        return Promise.reject(makeCodedError('EIO', 'retry stat reject'));
-      }
-      return origLstatAsync(p, opts);
-    };
+    });
     const retryBridge = createSettingsBridge({
       settingsDataDir: settingsDir,
       fsImpl: asyncRetryFs,
@@ -627,6 +679,7 @@ test('settings-bridge handles async retry rejection and dispose races during syn
     await retryBridge.syncPluginsAsync([
       { pluginId: 'com.example.retry', fileName: 'cfg.json', maxBytes: 4096 },
     ]);
+    syncDone = true;
     for (let i = 0; i < 200; i += 1) {
       if (diagsRetry.some((d) => d.code === 'SETTINGS_RETRY_ERR' && d.detail.includes('com.example.retry'))) break;
       await new Promise((r) => setTimeout(r, 10));

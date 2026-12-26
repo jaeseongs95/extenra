@@ -158,7 +158,7 @@ function normalizeRequestId(raw) {
  * redirect channel enforcement, secret/lease header injection, and `AbortSignal.any()` cancellation.
  *
  * @param {Record<string, unknown>} [options]
- * @returns {{ fetchForPlugin: (pluginBinding: Record<string, unknown>, rawUrl: string, init?: Record<string, unknown>) => Promise<Record<string, unknown>>, abortRequest: (requestId: string) => boolean }}
+ * @returns {{ fetchForPlugin: (pluginBinding: Record<string, unknown>, rawUrl: string, init?: Record<string, unknown>) => Promise<Record<string, unknown>>, abortRequest: (requestId: string) => boolean, abortAllForPlugin: (pluginId: string) => number }}
  */
 function createNetFetchBroker({
   forbiddenHosts = [],

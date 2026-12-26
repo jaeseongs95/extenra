@@ -36,7 +36,9 @@ test('AnalyzerPolicyV1 SSOT matches bundled runtime copy and CLI / build-remote 
   assert.equal(runtimePolicy.POLICY_REVISION, policy.POLICY_REVISION);
 
   const domainEnums = require('../../src/core/domain-enums');
-  assert.strictEqual(policy.SAFE_EXPORT_MIME_TYPES, domainEnums.SAFE_EXPORT_MIME_TYPES);
+  assert.equal(Object.getPrototypeOf(domainEnums.SAFE_EXPORT_MIME_TYPES), null);
+  assert.equal(Object.isFrozen(domainEnums.SAFE_EXPORT_MIME_TYPES), true);
+  assert.deepStrictEqual(policy.SAFE_EXPORT_MIME_TYPES, Object.values(domainEnums.SAFE_EXPORT_MIME_TYPES));
   const browserIoSrc = fs.readFileSync(path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'browser-io.js'), 'utf8');
   assert.match(browserIoSrc, /SAFE_EXPORT_MIME_TYPES/);
   assert.match(browserIoSrc, /makeFrozenLookupMap\(SAFE_EXPORT_MIME_TYPES\)/);

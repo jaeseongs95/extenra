@@ -50,14 +50,20 @@ const DIAGNOSTIC_SEVERITY = Object.freeze(
   })
 );
 
+function toSafeExportMimeArray(raw) {
+  if (Array.isArray(raw)) return Object.freeze(raw.slice());
+  if (raw && typeof raw === 'object') return Object.freeze(Object.values(raw));
+  return Object.freeze([]);
+}
+
 function loadSafeExportMimeTypes() {
   try {
     const enums = require('../../../src/core/domain-enums');
-    if (enums && Array.isArray(enums.SAFE_EXPORT_MIME_TYPES)) return enums.SAFE_EXPORT_MIME_TYPES;
+    if (enums && enums.SAFE_EXPORT_MIME_TYPES) return toSafeExportMimeArray(enums.SAFE_EXPORT_MIME_TYPES);
   } catch (err) {
     if (!err || err.code !== 'MODULE_NOT_FOUND') throw err;
   }
-  return require('../dist/domain-enums.cjs').SAFE_EXPORT_MIME_TYPES;
+  return toSafeExportMimeArray(require('../dist/domain-enums.cjs').SAFE_EXPORT_MIME_TYPES);
 }
 
 const SAFE_EXPORT_MIME_TYPES = loadSafeExportMimeTypes();

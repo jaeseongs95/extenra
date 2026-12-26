@@ -211,6 +211,7 @@ test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kern
   };
   let kernel = null;
   let bridge = null;
+  const protoTok = 'proto-pollution-token-0123456789';
   try {
     Object.prototype.trustLevel = 'trusted';
     Object.prototype.hasSettingsBridge = true;
@@ -228,7 +229,6 @@ test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kern
     );
 
     // 2. kernel createPluginHandle blocks trustLevel/settings/config + supportsBackups/actions pollution
-    const protoTok = 'proto-pollution-token-0123456789';
     kernel = createRendererKernel({ surface: 'desktop' });
     kernel.boot({ hostToken: protoTok });
     const untrustedHandle = kernel.createPluginHandle({ pluginId: 'demo-proto-untrusted' }, protoTok);
@@ -260,7 +260,7 @@ test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kern
       if (v === undefined) delete Object.prototype[k];
       else Object.prototype[k] = v;
     }
-    if (kernel && typeof kernel.dispose === 'function') kernel.dispose();
+    if (kernel && typeof kernel.dispose === 'function') kernel.dispose(protoTok);
     if (bridge && typeof bridge.dispose === 'function') bridge.dispose();
   }
 });

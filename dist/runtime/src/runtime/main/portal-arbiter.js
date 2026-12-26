@@ -16,16 +16,16 @@
 
 const { PORTAL_ARBITER_MODES, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 
+function toClosedPortalErrCode(err, fallback) {
+  return err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : fallback;
+}
+
 /**
  * Creates and returns a configured portal arbiter instance.
  *
  * @param {{ ipcMain?: unknown, portalBridge?: unknown | null, recordDiag?: unknown }} [options]
  * @returns {Record<string, unknown>}
  */
-function toClosedPortalErrCode(err, fallback) {
-  return err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : fallback;
-}
-
 function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => {} } = {}) {
   const channel = portalBridge && typeof portalBridge.channel === 'string' ? portalBridge.channel.trim() : '';
   const stateByWcId = new Map();

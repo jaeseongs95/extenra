@@ -224,7 +224,11 @@ test('addon-host ignores flags after double dash and forwards post-double-dash a
       },
     },
     async () => {
-      const helpRes = await addonHostMain(['--help', '--', '--serve-remote']);
+      await assert.rejects(
+        () => addonHostMain(['--help', '--', '--serve-remote']),
+        { code: 'ERR_INVALID_CLI_OPTION' }
+      );
+      const helpRes = await addonHostMain(['--help']);
       assert.equal(helpRes.ok, true);
       assert.match(stdoutChunks.join(''), /--build-remote/);
     }
@@ -606,6 +610,7 @@ test('scanAstZeroDepFile folds array join, sequence exprs, computed keys, aliase
       ].join('\n')
     );
     assert.deepEqual(aliasHits, [
+      'FORBIDDEN_DESTRUCTURE:getOwnPropertyDescriptors',
       'FORBIDDEN_REFLECTIVE_ACCESS:createRequire',
       'FORBIDDEN_REFLECTIVE_ACCESS:dlopen',
     ]);

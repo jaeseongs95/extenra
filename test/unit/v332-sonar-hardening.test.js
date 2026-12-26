@@ -466,6 +466,9 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
       handle(ch, fn) {
         ipcHandleHandlers.set(ch, fn);
       },
+      removeListener(ch, fn) {
+        if (ipcOnHandlers.get(ch) === fn) ipcOnHandlers.delete(ch);
+      },
       removeHandler(ch) {
         ipcHandleHandlers.delete(ch);
       },
@@ -484,6 +487,7 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
       { app, session: { defaultSession }, ipcMain }
     );
     controller.start();
+    assert.ok(ipcHandleHandlers.size > 0 && ipcOnHandlers.size > 0, 'start() must register IPC handlers before dispose()');
     await controller.reconcileMainHooks();
     assert.equal(
       controller.getAddonLifecycleStates()['sonar-reject-hook'],
@@ -511,7 +515,8 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
       diags.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('EXPORTED_DISPOSE_BOOM')),
       'Exported dispose() async rejection must be caught and recorded in diagnostics'
     );
-    assert.ok(ipcHandleHandlers.size > 0 && ipcOnHandlers.size > 0);
+    assert.equal(ipcHandleHandlers.size, 0, 'dispose() must remove registered ipcMain.handle listeners');
+    assert.equal(ipcOnHandlers.size, 0, 'dispose() must remove registered ipcMain.on listeners');
   } finally {
     process.removeListener('unhandledRejection', onUnhandledRejection);
     fs.rmSync(dir, { recursive: true, force: true });

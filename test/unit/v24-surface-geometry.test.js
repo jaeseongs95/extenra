@@ -29,6 +29,7 @@ function makeGeometryMockDom({
   function makeEl(tag, rect = null, { display = 'block', visibility = 'visible', opacity = '1', attrs = {} } = {}) {
     const attrMap = new Map(Object.entries(attrs));
     const elChildren = [];
+    let shadowRoot = null;
     const el = {
       tagName: String(tag || 'DIV').toUpperCase(),
       style: {},
@@ -36,6 +37,9 @@ function makeGeometryMockDom({
       isConnected: true,
       open: false,
       _computedStyle: { display, visibility, opacity },
+      get shadowRoot() {
+        return shadowRoot;
+      },
       get children() {
         return elChildren;
       },
@@ -44,6 +48,12 @@ function makeGeometryMockDom({
       },
       getAttribute(k) {
         return attrMap.has(String(k)) ? attrMap.get(String(k)) : null;
+      },
+      hasAttribute(k) {
+        return attrMap.has(String(k));
+      },
+      removeAttribute(k) {
+        attrMap.delete(String(k));
       },
       appendChild(c) {
         c.parentNode = this;
@@ -56,6 +66,15 @@ function makeGeometryMockDom({
         c.parentNode = null;
         return c;
       },
+      attachShadow(init) {
+        const mode = init && init.mode === 'closed' ? 'closed' : 'open';
+        const sr = makeEl('#shadow-root');
+        sr.mode = mode;
+        sr.host = el;
+        if (mode === 'open') shadowRoot = sr;
+        return sr;
+      },
+      focus() {},
       addEventListener() {},
       removeEventListener() {},
       showModal() {

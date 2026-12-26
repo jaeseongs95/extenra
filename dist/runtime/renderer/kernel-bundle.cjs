@@ -517,16 +517,16 @@ const RECONCILE_STATUSES = freezeEnum({
   ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
 });
 
-const SAFE_EXPORT_MIME_TYPES = _ObjectFreeze([
-  'application/json',
-  'text/plain',
-  'text/markdown',
-  'text/csv',
-  'application/yaml',
-  'application/x-yaml',
-  'text/yaml',
-  'application/toml',
-]);
+const SAFE_EXPORT_MIME_TYPES = freezeEnum({
+  JSON: 'application/json',
+  PLAIN: 'text/plain',
+  MARKDOWN: 'text/markdown',
+  CSV: 'text/csv',
+  YAML: 'application/yaml',
+  X_YAML: 'application/x-yaml',
+  TEXT_YAML: 'text/yaml',
+  TOML: 'application/toml',
+});
 
 module.exports = _ObjectFreeze({
   freezeEnum,
@@ -17770,12 +17770,12 @@ const {
   _ObjectDefineProperty,
   _ObjectGetOwnPropertyDescriptor: _GetOwnPropDesc,
   _ReflectApply,
+  _ArrayIsArray,
   _StringTrim,
   _StringSlice,
   _StringIndexOf,
   _StringLastIndexOf,
   _StringCharCodeAt,
-  _URL,
   reportSafeWarn,
   getOwn,
   ONCE_LISTENER_OPTIONS,
@@ -17792,8 +17792,15 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 function makeFrozenLookupMap(keys) {
   const map = _ObjectCreate(null);
-  for (let i = 0; i < keys.length; i += 1) {
-    map[keys[i]] = true;
+  if (_ArrayIsArray(keys)) {
+    for (let i = 0; i < keys.length; i += 1) {
+      map[keys[i]] = true;
+    }
+  } else if (keys && typeof keys === 'object') {
+    const enumKeys = _ObjectKeys(keys);
+    for (let i = 0; i < enumKeys.length; i += 1) {
+      map[keys[enumKeys[i]]] = true;
+    }
   }
   return _ObjectFreeze(map);
 }
@@ -17846,6 +17853,7 @@ const _EventTargetProto = typeof EventTarget === 'function' ? EventTarget.protot
 const _NavigatorProto = typeof Navigator === 'function' ? Navigator.prototype : null;
 const _ClipboardProto = typeof Clipboard === 'function' ? Clipboard.prototype : null;
 const _UserActivationProto = typeof UserActivation === 'function' ? UserActivation.prototype : null;
+const _URL = typeof URL === 'function' ? URL : null;
 const _URLProto = _URL && _URL.prototype ? _URL.prototype : null;
 const _Blob = typeof Blob === 'function' ? Blob : null;
 const _BlobProto = _Blob && _Blob.prototype ? _Blob.prototype : null;

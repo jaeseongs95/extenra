@@ -784,6 +784,36 @@ test('js-sink-analyzer catches non-static string timers, deep object/class folds
   const hostScan = analyzeEstreeProgram(testHostAst);
   assert.equal(hostScan.ok, true);
 
+  // Map.clear()/delete() keep iteration/order/spread/copy fail-closed while preserving map.get() precision
+  const mapAttackCases = [
+    `const m = new Map([['a', 'inn'], ['b', 'er'], ['c', 'HTML']]); m.delete('b'); el[[...m.values()].join('')] = 'x';`,
+    `const m = new Map([['a', 'scr'], ['b', 'ipt']]); m.clear(); const t = [...m].map((e) => e[1]).join(''); document.createElement(t);`,
+    `const m = new Map([['a', 'scr'], ['b', 'ipt']]); m.delete('a'); document.createElement(Array.from(m.values()).join(''));`,
+    `const m = new Map([['href', 'javascript:alert(1)']]); m.delete('x'); Object.assign(el, Object.fromEntries(m));`,
+    `const m = new Map([['a', 'inn'], ['b', 'er']]); m.delete('a'); let s = ''; for (const v of m.values()) s += v; el[s] = 'x';`,
+    `const m = new Map([['a', 'inn'], ['b', 'er']]); m.delete('a'); const box = { s: '' }; for (const v of m.values()) box.s += v; el[box.s] = 'x';`,
+  ];
+  for (const attack of mapAttackCases) {
+    assert.equal(parseAndScan(attack).ok, false, `Map mutation attack must stay blocked: ${attack}`);
+  }
+  const mapDisposeBenign = `
+    const store = new Map();
+    function save(id, val) { store.set(id, val); }
+    function read(id) {
+      const obj = store.get(id);
+      if (!obj) return null;
+      const ks = Object.keys(obj);
+      for (let i = 0; i < ks.length; i += 1) {
+        const key = ks[i];
+        void obj[key];
+      }
+      return obj;
+    }
+    function dispose() { store.clear(); }
+    dispose();
+  `;
+  assert.equal(parseAndScan(mapDisposeBenign).ok, true, 'Map.clear() in dispose must not poison dynamic map.get() lookups');
+
   const cyclicSrc = `
     function a(x) { return b(x); }
     function b(x) { return c(x); }

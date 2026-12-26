@@ -67,6 +67,7 @@ const OBJ_FLAG = freezeNullProto({
   EXECUTABLE_BLOB: 'ExecutableBlob',
   DANGEROUS_BLOB_URL: 'DangerousBlobUrl',
   HAS_DYNAMIC_KEY: 'HasDynamicKey',
+  MAP_ORDER_MUTATED: 'MapOrderMutated',
   ITERATOR_CTOR: 'IteratorCtor',
   ERROR_CTOR: 'ErrorCtor',
   DYNAMIC_STRING: 'DynamicString',
@@ -5568,6 +5569,7 @@ function isPureBuiltinIteratorMemberCall(callee, state) {
     if (
       baseRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) ||
       baseRec.flags.has(OBJ_FLAG.HAS_DYNAMIC_KEY) ||
+      baseRec.flags.has(OBJ_FLAG.MAP_ORDER_MUTATED) ||
       Boolean(baseRec.objOverflow)
     ) {
       return false;
@@ -7883,6 +7885,7 @@ function pushMapIteratorArrays(recvRec, props, state, out) {
   const hasOverflow =
     recvRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) ||
     recvRec.flags.has(OBJ_FLAG.HAS_DYNAMIC_KEY) ||
+    recvRec.flags.has(OBJ_FLAG.MAP_ORDER_MUTATED) ||
     recvRec.objProps.has(INTERNAL_SENTINEL_KEYS.WEAK_MAP_ANY) ||
     Boolean(recvRec.objOverflow && !isRecEmpty(recvRec.objOverflow)) ||
     recvRec.objProps.size > MAX_ARR_ITEMS;
@@ -7936,6 +7939,7 @@ function evalIteratorPassThroughCall(cc, props, safeArgs, state, depth, out) {
     if (
       recvRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) ||
       recvRec.flags.has(OBJ_FLAG.HAS_DYNAMIC_KEY) ||
+      recvRec.flags.has(OBJ_FLAG.MAP_ORDER_MUTATED) ||
       Boolean(recvRec.objOverflow) ||
       props.some((p) => (p === 'values' || p === 'keys' || p === 'entries' || p === 'toArray') && recvRec.objProps.has(p))
     ) {
@@ -8157,6 +8161,7 @@ function evalArrayFromBuilder(srcRec, rawArgs, state, depth, out, mapperArgRec =
       (srcRec.objProps.has(INTERNAL_SENTINEL_KEYS.SYMBOL_ITERATOR) ||
         srcRec.objProps.has(INTERNAL_SENTINEL_KEYS.SYMBOL_ASYNC_ITERATOR) ||
         srcRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) ||
+        srcRec.flags.has(OBJ_FLAG.MAP_ORDER_MUTATED) ||
         (srcRec.arrOverflow && !isRecEmpty(srcRec.arrOverflow)))) ||
       (rawArrOv && !isRecEmpty(rawArrOv))
   );
@@ -8286,6 +8291,7 @@ function evalSpreadIterableWithStatus(argNode, state, depth) {
       (srcRec.objProps.has(INTERNAL_SENTINEL_KEYS.SYMBOL_ITERATOR) ||
         srcRec.objProps.has(INTERNAL_SENTINEL_KEYS.SYMBOL_ASYNC_ITERATOR) ||
         srcRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) ||
+        srcRec.flags.has(OBJ_FLAG.MAP_ORDER_MUTATED) ||
         (srcRec.arrOverflow && !isRecEmpty(srcRec.arrOverflow)))
   );
   const arrays = evalStaticArrayCandidates(argNode, state, depth + 1);
@@ -8773,7 +8779,7 @@ function evalObjectFromEntriesCall(entriesArgRec, merged, state = null) {
   }
   if (entriesArgRec.flags.has(OBJ_FLAG.MAP_INSTANCE)) {
     if (mergeRecObjPropsIntoMap(entriesArgRec, merged, { skipSetters: true })) found = true;
-    if (entriesArgRec.flags.has(OBJ_FLAG.HAS_DYNAMIC_KEY)) {
+    if (entriesArgRec.flags.has(OBJ_FLAG.HAS_DYNAMIC_KEY) || entriesArgRec.flags.has(OBJ_FLAG.MAP_ORDER_MUTATED)) {
       mergeObjPropKeyPreserving(merged, OBJ_OVERFLOW_KEY, makeOverflowRec());
       markFoldOverflow(state);
       found = true;
@@ -10709,6 +10715,7 @@ function populateMapEntriesFromArg(rec, argNode, state, depth) {
       markFoldOverflow(state);
     }
     if (entriesRec.flags.has(OBJ_FLAG.HAS_DYNAMIC_KEY)) rec.flags.add(OBJ_FLAG.HAS_DYNAMIC_KEY);
+    if (entriesRec.flags.has(OBJ_FLAG.MAP_ORDER_MUTATED)) rec.flags.add(OBJ_FLAG.MAP_ORDER_MUTATED);
   }
   const hasSparseHole = entriesRec.arrItems.some((it) => !it);
   const hasOverflow =
@@ -11396,6 +11403,7 @@ function applyMapGetToRec(rec, recvRec, keyArg, state, depth) {
     rec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
     markFoldOverflow(state);
   }
+  if (recvRec.flags.has(OBJ_FLAG.MAP_ORDER_MUTATED)) rec.coercedVals.add('undefined');
   const keyRec = extractAstRhsRec(keyArg, state, depth + 1);
   if (keyRec && keyRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) {
     rec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
@@ -13223,6 +13231,12 @@ function buildMemberPlusAssignRec(prevPropRec, rhsRec, assignNode = null, inLoop
     }
     if (origins.size > 0) combined._plusOrigins = origins;
   }
+  for (const src of [prevPropRec, rhsRec]) {
+    if (!src || !src.flags) continue;
+    if (src.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) combined.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+    if (src.flags.has(OBJ_FLAG.NON_EXACT_STRING)) combined.flags.add(OBJ_FLAG.NON_EXACT_STRING);
+    if (src.flags.has(OBJ_FLAG.DYNAMIC_STRING)) combined.flags.add(OBJ_FLAG.DYNAMIC_STRING);
+  }
   return combined;
 }
 
@@ -14338,7 +14352,11 @@ function applyMemberAssignment(lhs, rhsNode, state, emitFn, operator, depth, inL
 function applyPlusAssignBinding(name, rhsNode, state, emitFn, { assignNode = null, inLoop = false, enclosingFn = null, singleUseLocalFns = null } = {}) {
   const prevRec = getBindingRec(state, name);
   const nextRec = createEmptyRec();
+  const rootState = getRootEvalState(state);
+  const prevFoldOverflow = rootState ? rootState.foldOverflow : false;
+  if (rootState) rootState.foldOverflow = false;
   const rhsParts = rhsNode ? evalStringPrefixParts(rhsNode, state, 0) : { exact: [], prefixes: [] };
+  const rhsRec = rhsNode ? extractAstRhsRec(rhsNode, state, 1) : null;
   const canDedupeSite = Boolean(!inLoop && assignNode);
   const rawPrevExact = prevRec ? Array.from(prevRec.constVals) : [];
   const prevExact =
@@ -14350,6 +14368,8 @@ function applyPlusAssignBinding(name, rhsNode, state, emitFn, { assignNode = nul
       : rawPrevExact;
   const prevPrefixes = prevRec ? Array.from(prevRec.prefixVals) : [];
   const mono = concatPrefixMonoid({ exact: prevExact, prefixes: prevPrefixes }, rhsParts, state);
+  const rhsHitOverflow = Boolean(rootState && rootState.foldOverflow);
+  if (rootState) rootState.foldOverflow = prevFoldOverflow || rhsHitOverflow;
   for (const s of mono.exact) nextRec.constVals.add(s);
   for (const p of mono.prefixes) nextRec.prefixVals.add(p);
   if (canDedupeSite && mono.exact.length > 0 && rhsParts.exact.length > 0) {
@@ -14377,6 +14397,13 @@ function applyPlusAssignBinding(name, rhsNode, state, emitFn, { assignNode = nul
     if (prevRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) nextRec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
     if (prevRec.flags.has(OBJ_FLAG.NON_EXACT_STRING)) nextRec.flags.add(OBJ_FLAG.NON_EXACT_STRING);
     if (prevRec.flags.has(OBJ_FLAG.DYNAMIC_STRING)) nextRec.flags.add(OBJ_FLAG.DYNAMIC_STRING);
+  }
+  if (rhsHitOverflow || (rhsRec && rhsRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW))) {
+    nextRec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+  }
+  if (rhsRec) {
+    if (rhsRec.flags.has(OBJ_FLAG.NON_EXACT_STRING)) nextRec.flags.add(OBJ_FLAG.NON_EXACT_STRING);
+    if (rhsRec.flags.has(OBJ_FLAG.DYNAMIC_STRING)) nextRec.flags.add(OBJ_FLAG.DYNAMIC_STRING);
   }
   emitFn(name, nextRec, false);
 }
@@ -15005,9 +15032,7 @@ function getInPlaceClearOrDeleteMutation(callee, props, safeArgs, state) {
         for (const k of Array.from(leafRec.objProps.keys())) {
           if (!isPreservedInternalPropKey(k)) leafRec.objProps.delete(k);
         }
-        leafRec.flags.add(OBJ_FLAG.HAS_DYNAMIC_KEY);
-        leafRec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
-        mergeIntoOverflowSlot(leafRec, OVERFLOW_SLOT.OBJ, makeOverflowRec(), 0);
+        leafRec.flags.add(OBJ_FLAG.MAP_ORDER_MUTATED);
       }
       if (isSet) {
         leafRec.arrItems = [];
@@ -15227,9 +15252,7 @@ function applyMapOrSetClearOrDeleteMutation(targetNode, kind, state) {
       for (const k of Array.from(leafRec.objProps.keys())) {
         if (!isPreservedInternalPropKey(k)) leafRec.objProps.delete(k);
       }
-      leafRec.flags.add(OBJ_FLAG.HAS_DYNAMIC_KEY);
-      leafRec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
-      mergeIntoOverflowSlot(leafRec, OVERFLOW_SLOT.OBJ, makeOverflowRec(), 0);
+      leafRec.flags.add(OBJ_FLAG.MAP_ORDER_MUTATED);
     } else {
       leafRec.arrItems = [];
       leafRec.arrOverflow = makeOverflowRec();
@@ -16056,7 +16079,8 @@ function extractForOfSourceRecs(rightNode, state) {
     rightRec &&
       (rightRec.objProps.has(INTERNAL_SENTINEL_KEYS.SYMBOL_ITERATOR) ||
         rightRec.objProps.has(INTERNAL_SENTINEL_KEYS.SYMBOL_ASYNC_ITERATOR) ||
-        rightRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW))
+        rightRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) ||
+        rightRec.flags.has(OBJ_FLAG.MAP_ORDER_MUTATED))
   );
   if (hasCustomIter) {
     markFoldOverflow(state);
@@ -18640,6 +18664,9 @@ class AstScopeSummaryBuilder {
     }
     const keyUnion = createEmptyRec();
     if (recvRec.flags.has(OBJ_FLAG.MAP_INSTANCE)) {
+      if (recvRec.flags.has(OBJ_FLAG.MAP_ORDER_MUTATED)) {
+        mergeRecInto(itemUnion, makeOverflowRec(), 0);
+      }
       for (const [k, v] of recvRec.objProps.entries()) {
         keyUnion.constVals.add(k);
         mergeRecInto(itemUnion, v, 0);

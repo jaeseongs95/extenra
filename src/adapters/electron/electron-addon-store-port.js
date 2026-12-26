@@ -40,6 +40,12 @@ const {
   statNlinkExceedsOne,
 } = require('../fs-safety');
 
+/**
+ * Removes a manifest file or symlink entry without following symlinks or unsafe ancestor directories.
+ *
+ * @param {string} filePath
+ * @returns {boolean}
+ */
 function removeManifestEntryNoFollow(filePath) {
   if (isUnsafePlatformPath(filePath) || hasUnsafeAncestorDirectory(filePath)) {
     return false;

@@ -398,6 +398,13 @@ async function runServeRemoteCommand(rawArgs) {
   });
 }
 
+const HOST_EXTRA_HELP_LINES = Object.freeze([
+  '  --build-remote [options]               Build/verify universal Remote Web Userscript, host library & extension bundle',
+  '  --build-addon-userscript --manifest <f> Build standalone public HTTPS @require <pluginId>.user.js + .meta.js for an addon',
+  '  --serve-remote [--once] [--ttl 300]    Optional same-Wi-Fi LAN QR helper for local one-time .user.js copy',
+  '  --profile remote-web|desktop|<path>    Built-in profile alias or custom HostProfile module',
+]);
+
 /**
  * Main entry point for the Extenra host CLI (`addon-host` / `extenra`).
  *
@@ -443,7 +450,7 @@ async function main(argv = process.argv.slice(2), options = {}) {
     }
     const { getCliHelpText } = require('../src/cli/main');
     const hostVersion = require('../package.json').version;
-    const text = getCliHelpText(hostVersion);
+    const text = `${getCliHelpText(hostVersion)}\n${HOST_EXTRA_HELP_LINES.join('\n')}`;
     process.stdout.write(text + '\n');
     return { ok: true, help: text };
   }
@@ -487,14 +494,7 @@ async function main(argv = process.argv.slice(2), options = {}) {
 
   const result = await cliApp.runCli(args);
   if (hasHelp) {
-    process.stdout.write(
-      [
-        '  --build-remote [options]               Build/verify universal Remote Web Userscript, host library & extension bundle',
-        '  --build-addon-userscript --manifest <f> Build standalone public HTTPS @require <pluginId>.user.js + .meta.js for an addon',
-        '  --serve-remote [--once] [--ttl 300]    Optional same-Wi-Fi LAN QR helper for local one-time .user.js copy',
-        '  --profile remote-web|desktop|<path>    Built-in profile alias or custom HostProfile module',
-      ].join('\n') + '\n'
-    );
+    process.stdout.write(HOST_EXTRA_HELP_LINES.join('\n') + '\n');
   }
   return result;
 }

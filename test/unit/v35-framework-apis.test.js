@@ -598,9 +598,12 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     });
     assert.equal(typeof popEsc, 'function');
     // IME composition should NOT trigger escape handler
-    host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: true, target: host.doc.body });
+    host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: true, isTrusted: true, target: host.doc.body });
     assert.equal(escHandled.length, 0);
-    host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: false, keyCode: 27, target: host.doc.body });
+    // Untrusted Escape should NOT trigger escape handler
+    host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: false, keyCode: 27, isTrusted: false, target: host.doc.body });
+    assert.equal(escHandled.length, 0);
+    host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: false, keyCode: 27, isTrusted: true, target: host.doc.body });
     assert.equal(escHandled.length, 1);
 
     // Same update twice hits canonical no-op fast path cleanly
@@ -781,7 +784,7 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     let inlineHandle = null;
     const spc = createSettingsPageCoordinator();
     spc.registerSettingsPage(
-      { pluginId: 'v35-demo', displayName: 'v3.5 Demo' },
+      { pluginId: 'v35-demo', displayName: 'v3.5 Demo', trustLevel: 'trusted' },
       {
         id: 'v35-inline',
         title: 'V35 Inline',
@@ -802,7 +805,11 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     assert.ok(pluginNav);
     pluginNav.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
     assert.equal(inlineHandle.surfaceMode, 'inline-settings');
-    assert.equal(inlineHandle.element.getAttribute('data-ag-surface-mode'), 'inline-settings');
+    assert.equal(inlineHandle.element, null);
+    const inlineHostEl = sMain.children.find(
+      (c) => typeof c.getAttribute === 'function' && c.getAttribute('data-ag-surface-mode') === 'inline-settings'
+    );
+    assert.ok(inlineHostEl, 'Host inline-settings container must carry data-ag-surface-mode="inline-settings"');
     assert.equal(hs.openHostBridgeSection(), true);
     inlineHandle.close();
     hs.dispose();
@@ -901,7 +908,9 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     let fallClosed = 0;
     const fallPop = escFallCtx.ui.openPopup({ title: 'Fall', tree: { type: 'text', id: 'ft', text: 'x' }, onClose: () => { fallClosed += 1; } });
     fallPop.pushEscapeHandler(() => false);
-    escFallHost.win.dispatchEvent({ type: 'keydown', key: 'Escape', target: escFallHost.doc.body, preventDefault() {} });
+    escFallHost.win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: false, target: escFallHost.doc.body, preventDefault() {} });
+    assert.equal(fallClosed, 0);
+    escFallHost.win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true, target: escFallHost.doc.body, preventDefault() {} });
     assert.equal(fallClosed, 1);
     const abortDomP = escFallCtx.lifecycle.whenDomReady();
     escFallHost.disposePlugin('v35-esc');

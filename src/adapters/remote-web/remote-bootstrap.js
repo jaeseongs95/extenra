@@ -3370,8 +3370,8 @@ function createHostDrawerUi(rawOptions = null) {
     }
   }
 
-  function restoreCloseFocus() {
-    const saved = prevFocusBeforeOpen;
+  function restoreCloseFocus(savedOverride = undefined) {
+    const saved = savedOverride !== undefined ? savedOverride : prevFocusBeforeOpen;
     prevFocusBeforeOpen = null;
     if (saved && saved !== closeBtn && saved.isConnected !== false && typeof saved.focus === 'function') {
       if (saved !== pillBtn || (typeof pillBtn.hasAttribute !== 'function' || !pillBtn.hasAttribute('hidden'))) {
@@ -3420,6 +3420,12 @@ function createHostDrawerUi(rawOptions = null) {
       restoreBackgroundInert();
       refreshAutoClearance();
     }
+  }
+
+  function closeWithFocusRestore() {
+    const saved = prevFocusBeforeOpen;
+    setOpen(false);
+    restoreCloseFocus(saved);
   }
 
   let dragState = null;
@@ -3478,13 +3484,11 @@ function createHostDrawerUi(rawOptions = null) {
   });
   backdropEl.addEventListener('click', (ev) => {
     if (!isTrustedUiEvent(ev, backdropEl, domPrims)) return;
-    setOpen(false);
-    restoreCloseFocus();
+    closeWithFocusRestore();
   });
   closeBtn.addEventListener('click', (ev) => {
     if (!isTrustedUiEvent(ev, closeBtn, domPrims)) return;
-    setOpen(false);
-    restoreCloseFocus();
+    closeWithFocusRestore();
   });
   if (pillVisBtn) {
     pillVisBtn.addEventListener('click', (ev) => {
@@ -3687,8 +3691,7 @@ function createHostDrawerUi(rawOptions = null) {
     if (drawerDisposed || !isOpen || !isTrustedUiEvent(ev, win, domPrims)) return;
     if (ev.key === 'Escape' && !isImeComposingKeyEvent(ev)) {
       if (typeof ev.preventDefault === 'function') ev.preventDefault();
-      setOpen(false);
-      restoreCloseFocus();
+      closeWithFocusRestore();
       return;
     }
     if (ev.key === 'Tab' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
