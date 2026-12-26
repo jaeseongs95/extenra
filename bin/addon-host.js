@@ -426,12 +426,26 @@ async function main(argv = process.argv.slice(2), options = {}) {
     selectedProfileAlias === HOST_SURFACES.REMOTE_WEB || selectedProfileAlias === 'antigravity-remote-web';
 
   const { createCliApp } = require('../src/cli/main');
-  const { createElectronHostLifecyclePort } = require('../src/adapters/electron/electron-host-lifecycle-port');
   const { createElectronAddonStorePort } = require('../src/adapters/electron/electron-addon-store-port');
   const { createElectronTrustPolicyPort } = require('../src/adapters/electron/trust-policy-store');
 
+  const lazyDesktopLifecyclePort = isRemoteWeb
+    ? null
+    : Object.freeze({
+        validateProfile: (profile) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().validateProfile(profile),
+        resolveContext: (profile, env, overrides) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().resolveContext(profile, env, overrides),
+        getHostStatus: (ctx) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().getHostStatus(ctx),
+        diagnoseHost: (ctx) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().diagnoseHost(ctx),
+        installHost: (ctx, opts) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().installHost(ctx, opts),
+        upgradeHost: (ctx, opts) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().upgradeHost(ctx, opts),
+        rollbackHost: (ctx, opts) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().rollbackHost(ctx, opts),
+        reconcileHost: (ctx, opts) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().reconcileHost(ctx, opts),
+        updateHost: (ctx, opts) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().updateHost(ctx, opts),
+        launchHost: (ctx, opts) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().launchHost(ctx, opts),
+      });
+
   const cliApp = createCliApp({
-    hostLifecycle: isRemoteWeb ? createRemoteWebHostLifecyclePort() : createElectronHostLifecyclePort(),
+    hostLifecycle: isRemoteWeb ? createRemoteWebHostLifecyclePort() : lazyDesktopLifecyclePort,
     addonStore: createElectronAddonStorePort(),
     trustPolicy: createElectronTrustPolicyPort(),
     defaultProfile: isRemoteWeb ? loadRemoteWebProfile() : loadDesktopProfile(),

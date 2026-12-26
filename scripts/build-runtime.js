@@ -53,16 +53,19 @@ const NODE_BUILTINS = new Set(
     .filter((m) => !FORBIDDEN_BUILTINS.has(m))
 );
 
-const BANNED_CAPABILITY_NAMES = new Set(['createRequire', 'dlopen', 'getBuiltinModule']);
+const BANNED_CAPABILITY_NAMES = new Set(['createRequire', 'dlopen', 'getBuiltinModule', '_load', '_compile']);
+const BANNED_PROCESS_PROPS = new Set(['binding', '_linkedBinding']);
 const BANNED_DYNAMIC_EVAL_NAMES = new Set(['eval', 'Function']);
 const BANNED_PROP_ACCESS_NAMES = new Set([...BANNED_CAPABILITY_NAMES, ...BANNED_DYNAMIC_EVAL_NAMES]);
+const BANNED_GLOBAL_CALL_NAMES = new Set(['getBuiltinModule', 'setTimeout', 'setInterval']);
+const PRIVILEGED_ROOT_IDENTIFIERS = new Set(['globalThis', 'global', 'process', 'module', 'Reflect', 'Object', 'Function']);
 const CAPABILITY_EXTRACTOR_PROPS = new Set(['getOwnPropertyDescriptor', 'getOwnPropertyDescriptors']);
 const MAX_FOLDED_STRING_RESULTS = 8;
 const MAX_FOLDED_STRING_LENGTH = 256;
 const MAX_STRING_BINDINGS = 500;
 
 const PUBLIC_HYGIENE_FORBIDDEN_RE =
-  /\b(?:(?:SEC|sec)-(?:\d+|REG)|SEC-(?!FETCH\b|CH\b|WEBSOCKET\b|GPC\b|PURPOSE\b)[A-Z][A-Z0-9]*|[Ww][Aa][Vv][Ee]\s*\d+(?=\b|[A-Z_]|$)|[Rr]\d+(?:-(?:[Bb][Ll][Kk]|[Ss][Ee][Cc]|[Nn][Bb]|[Ff])\d+)?|[Ss]\d+[A-Za-z]?-[Ff]\d+|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|D-\d{4}|TC-D\d{4}|[Ii]-\d{4}|i0\d{3}|P[1-5]-F\d+|[Ss]-\d{4}|[Tt]-\d{4}|(?:VER|TR)-\d+|[A-Z][A-Z0-9_]{6,}-ADR-\d+)\b|\b(?:[Ss][Oo][Nn][Aa][Rr]|[Ss][Oo][Nn][Aa][Rr][Qq][Uu][Bb][Ee]|[Nn][Ee][Xx][Uu][Ss])\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.(?:dev|internal|local|lan|corp|home|arpa)\b/;
+  /\b(?:(?:SEC|sec)-(?:\d+|REG)|SEC-(?!FETCH\b|CH\b|WEBSOCKET\b|GPC\b|PURPOSE\b)[A-Z][A-Z0-9]*|[Ww][Aa][Vv][Ee]\s*\d+(?=\b|[A-Z_]|$)|[Rr]\d+(?:-(?:[Bb][Ll][Kk]|[Ss][Ee][Cc]|[Nn][Bb]|[Ff])\d+)?|[Ss]\d+[A-Za-z]?-[Ff]\d+|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|D-\d{4}|TC-D\d{4}|[Ii]-\d{4}|i0\d{3}|P[1-5]-F\d+|[Ss]-\d{4}|[Tt]-\d{4}|(?:[Vv][Ee][Rr]|[Tt][Rr])-\d+|[A-Z][A-Z0-9_]{6,}-ADR-\d+)\b|\b(?:[Ss][Oo][Nn][Aa][Rr]|[Ss][Oo][Nn][Aa][Rr][Qq][Uu][Bb][Ee]|[Nn][Ee][Xx][Uu][Ss])\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.(?:dev|internal|local|lan|corp|home|arpa)\b/;
 
 /**
  * Scans public release artifact text for forbidden internal audit/ledger identifiers or internal URLs.
@@ -505,6 +508,60 @@ function foldArrayJoinCall(node, stringValues) {
   return acc;
 }
 
+function foldStringMethodCall(node, stringValues) {
+  if (!node.callee || node.callee.type !== 'MemberExpression') return [];
+  const methodName = extractStaticMemberPropertyName(node.callee, stringValues);
+  if (methodName === 'concat') {
+    let acc = foldStaticStrings(node.callee.object, stringValues);
+    if (acc.length === 0) return [];
+    for (let i = 0; i < node.arguments.length; i += 1) {
+      const argVals = foldStaticStrings(node.arguments[i], stringValues);
+      if (argVals.length === 0) return [];
+      acc = foldConcatStrings(acc, argVals);
+      if (acc.length === 0) return [];
+    }
+    return acc;
+  }
+  if (methodName === 'fromCharCode') {
+    if (
+      node.callee.object.type === 'Identifier' &&
+      node.callee.object.name === 'String' &&
+      node.arguments.length > 0 &&
+      node.arguments.length <= MAX_FOLDED_STRING_LENGTH
+    ) {
+      const chars = [];
+      for (let i = 0; i < node.arguments.length; i += 1) {
+        const arg = node.arguments[i];
+        if (!arg || arg.type !== 'Literal' || typeof arg.value !== 'number' || !Number.isInteger(arg.value) || arg.value < 0 || arg.value > 0xffff) {
+          return [];
+        }
+        chars.push(String.fromCharCode(arg.value));
+      }
+      return [chars.join('')];
+    }
+    return [];
+  }
+  if (methodName === 'join' && node.callee.object.type === 'CallExpression') {
+    const revCall = node.callee.object;
+    if (
+      revCall.callee?.type === 'MemberExpression' &&
+      extractStaticMemberPropertyName(revCall.callee, stringValues) === 'reverse' &&
+      revCall.callee.object?.type === 'CallExpression' &&
+      revCall.callee.object.callee?.type === 'MemberExpression' &&
+      extractStaticMemberPropertyName(revCall.callee.object.callee, stringValues) === 'split'
+    ) {
+      const splitCall = revCall.callee.object;
+      const baseVals = foldStaticStrings(splitCall.callee.object, stringValues);
+      const splitSep = splitCall.arguments.length === 1 ? foldStaticStrings(splitCall.arguments[0], stringValues) : [];
+      const joinSep = node.arguments.length === 0 ? [','] : foldStaticStrings(node.arguments[0], stringValues);
+      if (baseVals.length === 1 && splitSep.length === 1 && splitSep[0] === '' && joinSep.length === 1 && joinSep[0] === '') {
+        return [[...baseVals[0]].reverse().join('')];
+      }
+    }
+  }
+  return [];
+}
+
 function foldStaticStrings(node, stringValues) {
   if (!node || typeof node !== 'object') return [];
   if (node.type === 'Literal' && typeof node.value === 'string') {
@@ -548,7 +605,9 @@ function foldStaticStrings(node, stringValues) {
     return foldStaticStrings(node.expressions[node.expressions.length - 1], stringValues);
   }
   if (node.type === 'CallExpression') {
-    return foldArrayJoinCall(node, stringValues);
+    const joined = foldArrayJoinCall(node, stringValues);
+    if (joined.length > 0) return joined;
+    return foldStringMethodCall(node, stringValues);
   }
   return [];
 }
@@ -572,33 +631,108 @@ function extractObjectPatternKeyNames(prop, stringValues = null) {
   return foldStaticStrings(prop.key, stringValues);
 }
 
+function unwrapGlobalThisMember(node) {
+  if (!node) return node;
+  if (node.type === 'SequenceExpression' && node.expressions.length > 0) {
+    return unwrapGlobalThisMember(node.expressions[node.expressions.length - 1]);
+  }
+  if (node.type === 'MemberExpression' && node.object?.type === 'Identifier' && (node.object.name === 'globalThis' || node.object.name === 'global')) {
+    const prop = extractStaticMemberPropertyName(node);
+    if (prop) return { type: 'Identifier', name: prop };
+  }
+  return node;
+}
+
 function isObjectOrReflectExpr(node, aliases, targetName) {
-  return Boolean(node && node.type === 'Identifier' && (node.name === targetName || aliases.has(node.name)));
+  const unwrapped = unwrapGlobalThisMember(node);
+  return Boolean(unwrapped && unwrapped.type === 'Identifier' && (unwrapped.name === targetName || aliases.has(unwrapped.name)));
 }
 
 function isCapabilityExtractorExpr(node, bindings) {
-  if (!node) return false;
-  if (node.type === 'Identifier') return bindings.extractorAliases.has(node.name);
-  if (node.type === 'MemberExpression') {
-    const names = extractMemberPropertyNames(node, bindings.stringValues);
-    if (isObjectOrReflectExpr(node.object, bindings.reflectAliases, 'Reflect') && names.includes('get')) {
+  const unwrapped = unwrapGlobalThisMember(node);
+  if (!unwrapped) return false;
+  if (unwrapped.type === 'Identifier') return bindings.extractorAliases.has(unwrapped.name);
+  if (unwrapped.type === 'MemberExpression') {
+    const names = extractMemberPropertyNames(unwrapped, bindings.stringValues);
+    if (isObjectOrReflectExpr(unwrapped.object, bindings.reflectAliases, 'Reflect') && names.includes('get')) {
       return true;
     }
     if (
-      isObjectOrReflectExpr(node.object, bindings.objectAliases, 'Object') &&
+      isObjectOrReflectExpr(unwrapped.object, bindings.objectAliases, 'Object') &&
       names.some((n) => CAPABILITY_EXTRACTOR_PROPS.has(n))
     ) {
       return true;
+    }
+    if (names.length === 1 && (names[0] === 'call' || names[0] === 'apply' || names[0] === 'bind')) {
+      return isCapabilityExtractorExpr(unwrapped.object, bindings);
     }
   }
   return false;
 }
 
-function recordAliasBinding(targetId, initNode, bindings) {
+function isUpdateSurvivalHookFile(ctx) {
+  if (!ctx.rootDir) return false;
+  const relPosix = path.relative(path.resolve(ctx.rootDir), path.resolve(ctx.filePath)).replace(/\\/g, '/');
+  return relPosix === 'src/runtime/main/update-survival-hook.js';
+}
+
+function isProcessExpr(node, bindings) {
+  if (!node) return false;
+  const unwrapped = unwrapGlobalThisMember(node);
+  if (unwrapped?.type === 'Identifier') {
+    return unwrapped.name === 'process' || bindings.processAliases.has(unwrapped.name);
+  }
+  if (unwrapped?.type === 'CallExpression' && unwrapped.callee?.type === 'Identifier' && unwrapped.callee.name === 'require') {
+    const spec = unwrapped.arguments[0]?.type === 'Literal' ? unwrapped.arguments[0].value : null;
+    return spec === 'process' || spec === 'node:process';
+  }
+  return false;
+}
+
+function isSymbolForInit(node) {
+  return Boolean(
+    node &&
+      node.type === 'CallExpression' &&
+      node.callee?.type === 'MemberExpression' &&
+      !node.callee.computed &&
+      node.callee.object?.type === 'Identifier' &&
+      node.callee.object.name === 'Symbol' &&
+      node.callee.property?.type === 'Identifier' &&
+      node.callee.property.name === 'for'
+  );
+}
+
+function isPrivilegedModuleRoot(node, bindings) {
+  if (!node) return false;
+  if (node.type === 'Identifier') {
+    return (
+      PRIVILEGED_ROOT_IDENTIFIERS.has(node.name) ||
+      bindings.privilegedAliases.has(node.name) ||
+      bindings.reflectAliases.has(node.name) ||
+      bindings.objectAliases.has(node.name)
+    );
+  }
+  if (node.type === 'CallExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'require') {
+    const spec = node.arguments[0]?.type === 'Literal' ? node.arguments[0].value : null;
+    return spec === 'module' || spec === 'node:module' || spec === 'process' || spec === 'node:process';
+  }
+  return false;
+}
+
+function recordAliasBinding(targetId, initNode, bindings, operator = '=') {
   let changed = false;
   if (targetId?.type === 'Identifier' && initNode) {
     const name = targetId.name;
-    const strVals = foldStaticStrings(initNode, bindings.stringValues);
+    let strVals = [];
+    if (operator === '+=') {
+      const existing = bindings.stringValues.get(name);
+      const rhsVals = foldStaticStrings(initNode, bindings.stringValues);
+      if (existing && existing.size > 0 && rhsVals.length > 0) {
+        strVals = foldConcatStrings([...existing], rhsVals);
+      }
+    } else {
+      strVals = foldStaticStrings(initNode, bindings.stringValues);
+    }
     if (strVals.length > 0 && (bindings.stringValues.has(name) || bindings.stringValues.size < MAX_STRING_BINDINGS)) {
       let set = bindings.stringValues.get(name);
       if (!set) {
@@ -612,19 +746,33 @@ function recordAliasBinding(targetId, initNode, bindings) {
         }
       }
     }
-    if (isObjectOrReflectExpr(initNode, bindings.reflectAliases, 'Reflect') && !bindings.reflectAliases.has(name)) {
-      bindings.reflectAliases.add(name);
-      changed = true;
+    if (operator === '=') {
+      if (isObjectOrReflectExpr(initNode, bindings.reflectAliases, 'Reflect') && !bindings.reflectAliases.has(name)) {
+        bindings.reflectAliases.add(name);
+        changed = true;
+      }
+      if (isObjectOrReflectExpr(initNode, bindings.objectAliases, 'Object') && !bindings.objectAliases.has(name)) {
+        bindings.objectAliases.add(name);
+        changed = true;
+      }
+      if (isCapabilityExtractorExpr(initNode, bindings) && !bindings.extractorAliases.has(name)) {
+        bindings.extractorAliases.add(name);
+        changed = true;
+      }
+      if (isPrivilegedModuleRoot(initNode, bindings) && !bindings.privilegedAliases.has(name)) {
+        bindings.privilegedAliases.add(name);
+        changed = true;
+      }
+      if (isProcessExpr(initNode, bindings) && !bindings.processAliases.has(name)) {
+        bindings.processAliases.add(name);
+        changed = true;
+      }
+      if (isSymbolForInit(initNode) && !bindings.symbolNames.has(name)) {
+        bindings.symbolNames.add(name);
+        changed = true;
+      }
     }
-    if (isObjectOrReflectExpr(initNode, bindings.objectAliases, 'Object') && !bindings.objectAliases.has(name)) {
-      bindings.objectAliases.add(name);
-      changed = true;
-    }
-    if (isCapabilityExtractorExpr(initNode, bindings) && !bindings.extractorAliases.has(name)) {
-      bindings.extractorAliases.add(name);
-      changed = true;
-    }
-  } else if (targetId?.type === 'ObjectPattern' && initNode) {
+  } else if (operator === '=' && targetId?.type === 'ObjectPattern' && initNode) {
     const isReflect = isObjectOrReflectExpr(initNode, bindings.reflectAliases, 'Reflect');
     const isObject = isObjectOrReflectExpr(initNode, bindings.objectAliases, 'Object');
     if (isReflect || isObject) {
@@ -649,13 +797,16 @@ function collectZeroDepBindings(ast) {
     reflectAliases: new Set(),
     objectAliases: new Set(),
     extractorAliases: new Set(),
+    privilegedAliases: new Set(),
+    processAliases: new Set(),
+    symbolNames: new Set(),
   };
   function walkCollect(node, state) {
     if (!node || typeof node !== 'object') return;
     if (node.type === 'VariableDeclarator') {
-      if (recordAliasBinding(node.id, node.init, bindings)) state.changed = true;
-    } else if (node.type === 'AssignmentExpression' && node.operator === '=') {
-      if (recordAliasBinding(node.left, node.right, bindings)) state.changed = true;
+      if (recordAliasBinding(node.id, node.init, bindings, '=')) state.changed = true;
+    } else if (node.type === 'AssignmentExpression' && (node.operator === '=' || node.operator === '+=')) {
+      if (recordAliasBinding(node.left, node.right, bindings, node.operator)) state.changed = true;
     }
     for (const key of Object.keys(node)) {
       const val = node[key];
@@ -666,7 +817,7 @@ function collectZeroDepBindings(ast) {
       }
     }
   }
-  for (let pass = 0; pass < 4; pass += 1) {
+  for (let pass = 0; pass < 32; pass += 1) {
     const state = { changed: false };
     walkCollect(ast, state);
     if (!state.changed) break;
@@ -688,6 +839,14 @@ function isNonReferenceIdentifier(parent, parentKey) {
   if (parent.type === 'PropertyDefinition' && parentKey === 'key' && !parent.computed) return true;
   if (parent.type === 'VariableDeclarator' && parentKey === 'id') return true;
   if ((parent.type === 'FunctionDeclaration' || parent.type === 'FunctionExpression') && parentKey === 'id') return true;
+  if (
+    (parent.type === 'FunctionDeclaration' ||
+      parent.type === 'FunctionExpression' ||
+      parent.type === 'ArrowFunctionExpression') &&
+    parentKey === 'params'
+  ) {
+    return true;
+  }
   if ((parent.type === 'ClassDeclaration' || parent.type === 'ClassExpression') && parentKey === 'id') return true;
   if (parent.type === 'CatchClause' && parentKey === 'param') return true;
   if ((parent.type === 'LabeledStatement' || parent.type === 'BreakStatement' || parent.type === 'ContinueStatement') && parentKey === 'label') {
@@ -722,6 +881,14 @@ function inspectRequireCallNode(node, ctx, violations) {
     violations.push(`FORBIDDEN_BUILTIN_MODULE:${spec}`);
     return;
   }
+  if (
+    (spec === 'module' || spec === 'node:module') &&
+    !isTrustVerifierFile(ctx) &&
+    !isUpdateSurvivalHookFile(ctx)
+  ) {
+    violations.push(`FORBIDDEN_BUILTIN_MODULE:${spec}`);
+    return;
+  }
   const isRel = spec.startsWith('./') || spec.startsWith('../');
   if (isRel) {
     inspectRelativeRequireSpec(spec, ctx, violations);
@@ -732,8 +899,42 @@ function inspectRequireCallNode(node, ctx, violations) {
   }
 }
 
-function inspectZeroDepMemberExpr(node, ctx, violations) {
+function isFunctionOrPrototypeNode(node) {
+  if (!node) return false;
+  if (node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression') return true;
+  if (
+    node.type === 'MemberExpression' &&
+    node.object?.type === 'Identifier' &&
+    (node.object.name === 'Function' || node.object.name === 'AsyncFunction' || node.object.name === 'GeneratorFunction') &&
+    extractStaticMemberPropertyName(node) === 'prototype'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function inspectZeroDepMemberExpr(node, parent, parentKey, ctx, violations) {
   const propNames = extractMemberPropertyNames(node, ctx.bindings.stringValues);
+  const isSafeSymbolKey =
+    node.computed &&
+    node.property?.type === 'Identifier' &&
+    (ctx.bindings.symbolNames.has(node.property.name) ||
+      (node.property.name === 'MAIN_INIT_SYMBOL' &&
+        path.relative(path.resolve(ctx.rootDir || ''), path.resolve(ctx.filePath)).replace(/\\/g, '/') ===
+          'src/runtime/main/init-main.js'));
+  if (node.computed && !isSafeSymbolKey && propNames.length === 0 && isPrivilegedModuleRoot(node.object, ctx.bindings)) {
+    // Allow Reflect/Object prototype primordial lookups on Object/Reflect when reading safe keys;
+    // block unresolved dynamic lookups on module/process/globalThis/Function.
+    if (
+      !(
+        node.object?.type === 'Identifier' &&
+        (node.object.name === 'Object' || node.object.name === 'Reflect')
+      )
+    ) {
+      violations.push('FORBIDDEN_UNRESOLVED_PRIVILEGED_MEMBER');
+      return;
+    }
+  }
   for (const propName of propNames) {
     if (propName === 'createRequire') {
       // Permit createRequire strictly as a static property access in the main-process trust verifier
@@ -742,10 +943,79 @@ function inspectZeroDepMemberExpr(node, ctx, violations) {
       if (!(isTrustVerifierFile(ctx) && isStaticAccess)) {
         violations.push(`FORBIDDEN_MEMBER:${propName}`);
       }
+    } else if (propName === '_load') {
+      const isStaticAccess = !node.computed && node.property?.type === 'Identifier';
+      if (!(isUpdateSurvivalHookFile(ctx) && isStaticAccess)) {
+        violations.push(`FORBIDDEN_MEMBER:${propName}`);
+      }
+    } else if (BANNED_PROCESS_PROPS.has(propName) && isProcessExpr(node.object, ctx.bindings)) {
+      violations.push(`FORBIDDEN_MEMBER:process.${propName}`);
+    } else if (propName === 'require' && node.object?.type === 'Identifier' && node.object.name === 'module') {
+      violations.push('FORBIDDEN_MEMBER:module.require');
+    } else if (propName === 'constructor') {
+      const isCalled = (parent?.type === 'CallExpression' || parent?.type === 'NewExpression') && parentKey === 'callee';
+      if (isCalled || isFunctionOrPrototypeNode(node.object)) {
+        violations.push('FORBIDDEN_DYNAMIC_EVAL:constructor');
+      }
     } else if (BANNED_PROP_ACCESS_NAMES.has(propName)) {
       violations.push(`FORBIDDEN_MEMBER:${propName}`);
     }
   }
+}
+
+function checkReflectiveKeys(targetNode, keyNode, ctx, violations) {
+  const keyNames = keyNode ? foldStaticStrings(keyNode, ctx.bindings.stringValues) : [];
+  if (keyNames.length === 0) {
+    if (
+      targetNode &&
+      isPrivilegedModuleRoot(targetNode, ctx.bindings) &&
+      !(targetNode.type === 'Identifier' && (targetNode.name === 'Object' || targetNode.name === 'Reflect'))
+    ) {
+      violations.push('FORBIDDEN_REFLECTIVE_ACCESS:unresolved');
+    }
+    return;
+  }
+  for (const k of keyNames) {
+    if (BANNED_PROP_ACCESS_NAMES.has(k) || k === 'require') {
+      violations.push(`FORBIDDEN_REFLECTIVE_ACCESS:${k}`);
+    }
+  }
+}
+
+function inspectReflectiveExtractorCall(node, ctx, violations) {
+  const callee = node.callee;
+  if (callee.type === 'MemberExpression') {
+    const method = extractStaticMemberPropertyName(callee, ctx.bindings.stringValues);
+    if (method === 'call' && isCapabilityExtractorExpr(callee.object, ctx.bindings)) {
+      checkReflectiveKeys(node.arguments[1], node.arguments[2], ctx, violations);
+      return true;
+    }
+  }
+  if (
+    callee.type === 'MemberExpression' &&
+    isObjectOrReflectExpr(callee.object, ctx.bindings.reflectAliases, 'Reflect') &&
+    extractStaticMemberPropertyName(callee, ctx.bindings.stringValues) === 'apply' &&
+    isCapabilityExtractorExpr(node.arguments[0], ctx.bindings)
+  ) {
+    const argArr = node.arguments[2];
+    const targetNode = argArr && argArr.type === 'ArrayExpression' ? argArr.elements[0] : null;
+    const keyNode = argArr && argArr.type === 'ArrayExpression' ? argArr.elements[1] : null;
+    checkReflectiveKeys(targetNode, keyNode, ctx, violations);
+    return true;
+  }
+  if (isCapabilityExtractorExpr(callee, ctx.bindings)) {
+    const fnName =
+      callee.type === 'MemberExpression' ? extractStaticMemberPropertyName(callee, ctx.bindings.stringValues) : null;
+    if (fnName === 'getOwnPropertyDescriptors' && isPrivilegedModuleRoot(node.arguments[0], ctx.bindings)) {
+      violations.push('FORBIDDEN_REFLECTIVE_ACCESS:getOwnPropertyDescriptors');
+      return true;
+    }
+    if (node.arguments.length >= 2) {
+      checkReflectiveKeys(node.arguments[0], node.arguments[1], ctx, violations);
+      return true;
+    }
+  }
+  return false;
 }
 
 function inspectZeroDepAstNode(node, parent, parentKey, ctx, violations) {
@@ -754,12 +1024,15 @@ function inspectZeroDepAstNode(node, parent, parentKey, ctx, violations) {
     return;
   }
   if (node.type === 'MemberExpression') {
-    inspectZeroDepMemberExpr(node, ctx, violations);
+    inspectZeroDepMemberExpr(node, parent, parentKey, ctx, violations);
     return;
   }
   if (node.type === 'ObjectPattern') {
     for (const prop of node.properties) {
       const keys = extractObjectPatternKeyNames(prop, ctx.bindings.stringValues);
+      if (prop && prop.type === 'Property' && prop.computed && keys.length === 0) {
+        violations.push('FORBIDDEN_UNRESOLVED_DESTRUCTURE');
+      }
       for (const k of keys) {
         if (BANNED_PROP_ACCESS_NAMES.has(k)) {
           violations.push(`FORBIDDEN_DESTRUCTURE:${k}`);
@@ -770,14 +1043,30 @@ function inspectZeroDepAstNode(node, parent, parentKey, ctx, violations) {
   }
   if (node.type === 'Identifier') {
     if (isNonReferenceIdentifier(parent, parentKey)) return;
-    if (node.name === 'eval') {
-      violations.push('FORBIDDEN_DYNAMIC_EVAL:eval');
-    } else if (node.name === 'Function') {
-      const isPrototypeRef =
+    if (node.name === 'require') {
+      const isDirectCall = parent?.type === 'CallExpression' && parentKey === 'callee';
+      const isTypeofCheck = parent?.type === 'UnaryExpression' && parent.operator === 'typeof';
+      const isSafeRequireMember =
         parent?.type === 'MemberExpression' &&
         parentKey === 'object' &&
-        extractStaticMemberPropertyName(parent, ctx.bindings.stringValues) === 'prototype';
-      if (!isPrototypeRef) {
+        !parent.computed &&
+        parent.property?.type === 'Identifier' &&
+        (parent.property.name === 'main' || parent.property.name === 'cache');
+      if (!isDirectCall && !isTypeofCheck && !isSafeRequireMember) {
+        violations.push('FORBIDDEN_INDIRECT_REQUIRE');
+      }
+    } else if (node.name === 'eval') {
+      violations.push('FORBIDDEN_DYNAMIC_EVAL:eval');
+    } else if (node.name === 'Function') {
+      // Allow strictly `Function.prototype.call.bind(...)` (used for safe primordial captures),
+      // while blocking `Function.prototype.constructor` and all other `Function` references.
+      const isProtoMember =
+        parent?.type === 'MemberExpression' &&
+        parentKey === 'object' &&
+        !parent.computed &&
+        parent.property?.type === 'Identifier' &&
+        parent.property.name === 'prototype';
+      if (!isProtoMember) {
         violations.push('FORBIDDEN_DYNAMIC_EVAL:Function');
       }
     }
@@ -788,15 +1077,29 @@ function inspectZeroDepAstNode(node, parent, parentKey, ctx, violations) {
       inspectRequireCallNode(node, ctx, violations);
       return;
     }
-    if (node.callee?.type === 'Identifier' && node.callee.name === 'getBuiltinModule') {
-      violations.push('FORBIDDEN_CALL:getBuiltinModule');
+    if (node.callee?.type === 'Identifier' && BANNED_GLOBAL_CALL_NAMES.has(node.callee.name)) {
+      if (node.callee.name === 'getBuiltinModule') {
+        violations.push('FORBIDDEN_CALL:getBuiltinModule');
+      } else if (node.arguments[0] && node.arguments[0].type === 'Literal' && typeof node.arguments[0].value === 'string') {
+        violations.push(`FORBIDDEN_DYNAMIC_EVAL:${node.callee.name}`);
+      }
       return;
     }
-    if (isCapabilityExtractorExpr(node.callee, ctx.bindings) && node.arguments.length >= 2) {
-      const keyNames = foldStaticStrings(node.arguments[1], ctx.bindings.stringValues);
-      for (const k of keyNames) {
-        if (BANNED_PROP_ACCESS_NAMES.has(k)) {
-          violations.push(`FORBIDDEN_REFLECTIVE_ACCESS:${k}`);
+    inspectReflectiveExtractorCall(node, ctx, violations);
+    if (node.arguments.length >= 2) {
+      const hasPrivilegedArg = node.arguments.some(
+        (a) =>
+          isPrivilegedModuleRoot(a, ctx.bindings) &&
+          !(a?.type === 'Identifier' && (a.name === 'Object' || a.name === 'Reflect'))
+      );
+      if (hasPrivilegedArg) {
+        for (let i = 0; i < node.arguments.length; i += 1) {
+          const vals = foldStaticStrings(node.arguments[i], ctx.bindings.stringValues);
+          for (const k of vals) {
+            if (BANNED_PROP_ACCESS_NAMES.has(k) || BANNED_PROCESS_PROPS.has(k)) {
+              violations.push(`FORBIDDEN_REFLECTIVE_HELPER_ARG:${k}`);
+            }
+          }
         }
       }
     }

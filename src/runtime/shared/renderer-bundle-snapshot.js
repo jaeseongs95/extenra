@@ -73,16 +73,26 @@ function isWindowsReservedSegment(seg) {
 function validateSegmentName(seg) {
   if (!seg || seg === '.' || seg === '..') return false;
   if (seg !== seg.normalize('NFC')) return false;
-  if (hasTrailingDotOrSpaceSegment(seg) || isWindowsReservedSegment(seg)) return false;
+  if (seg.startsWith(' ') || hasTrailingDotOrSpaceSegment(seg) || isWindowsReservedSegment(seg)) return false;
   for (let i = 0; i < seg.length; i += 1) {
     const c = seg.charCodeAt(i);
-    if (c <= 0x1f || c === 0x7f || c === 0x3a) return false;
+    if (
+      c <= 0x1f ||
+      (c >= 0x7f && c <= 0x9f) ||
+      c === 0x3a ||
+      (c >= 0x200b && c <= 0x200f) ||
+      (c >= 0x202a && c <= 0x202e) ||
+      (c >= 0x2066 && c <= 0x2069) ||
+      c === 0xfeff
+    ) {
+      return false;
+    }
   }
   return true;
 }
 
 function normalizePosixRelStrict(raw) {
-  if (typeof raw !== 'string' || !raw.trim() || raw.includes('\\') || raw.startsWith('/')) {
+  if (typeof raw !== 'string' || !raw || raw !== raw.trim() || raw.includes('\\') || raw.startsWith('/')) {
     return null;
   }
   const segs = raw.split('/').filter((s) => s && s !== '.');

@@ -288,7 +288,7 @@ function canonicalItemKey(val, seen, depth, budget, memo) {
 
 function registerComplexDuplicateCheck(item, seenComplexBuckets, budget, memo) {
   const bucketKey = canonicalItemKey(item, new Set(), 0, budget, memo);
-  if (budget.overflow) return false;
+  if (budget.overflow || budget.sawDepth) return true;
   const bucket = seenComplexBuckets.get(bucketKey);
   if (!bucket) {
     seenComplexBuckets.set(bucketKey, [item]);

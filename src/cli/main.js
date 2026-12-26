@@ -308,7 +308,48 @@ function createCliApp({
 
   function readCliFlagVal(args, flag) {
     const idx = findCliFlagIndex(args, flag);
-    return idx !== -1 && args[idx + 1] && !args[idx + 1].startsWith('-') ? args[idx + 1] : null;
+    if (idx === -1) return null;
+    const val = args[idx + 1];
+    if (!val || val.startsWith('-')) {
+      throw new Error(`ERR_INVALID_CLI_OPTION:missing value for ${flag}`);
+    }
+    return val;
+  }
+
+  function validateCliAllowedArgs(args, allowedFlags, allowedPositionals = 0, startIndex = 0) {
+    let positionals = 0;
+    for (let i = startIndex; i < args.length; i += 1) {
+      const tok = args[i];
+      if (tok === '--') break;
+      if (typeof tok === 'string' && tok.startsWith('-')) {
+        if (!allowedFlags.has(tok)) {
+          throw new Error(`ERR_INVALID_CLI_OPTION:${tok}`);
+        }
+        if (CLI_VALUE_FLAGS.has(tok)) {
+          const val = args[i + 1];
+          if (!val || val.startsWith('-')) {
+            throw new Error(`ERR_INVALID_CLI_OPTION:missing value for ${tok}`);
+          }
+          i += 1;
+        }
+      } else {
+        positionals += 1;
+        if (positionals > allowedPositionals) {
+          throw new Error(`ERR_INVALID_CLI_OPTION:unexpected argument ${String(tok)}`);
+        }
+      }
+    }
+  }
+
+  function parseStrictPositiveIntFlag(raw, flagName, { min = 1, max = 2147483647 } = {}) {
+    if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
+      throw new Error(`ERR_INVALID_CLI_OPTION:invalid integer for ${flagName}`);
+    }
+    const n = Number(raw);
+    if (!Number.isSafeInteger(n) || n < min || n > max) {
+      throw new Error(`ERR_INVALID_CLI_OPTION:out of range integer for ${flagName}`);
+    }
+    return n;
   }
 
   function resolveUpdateTarget(args) {
@@ -333,18 +374,33 @@ function createCliApp({
 
   async function executeUpdateSubcommand(ctx, args) {
     const sub = args[1];
-    const refVal = readCliFlagVal(args, '--ref');
-    const allowDowngrade = args.includes('--allow-downgrade');
     if (sub === 'check') {
+      validateCliAllowedArgs(args, new Set(['--host', '--plugins', '--plugin']), 0, 2);
       if (typeof store.checkUpdates !== 'function') return { ok: false, reason: 'ERR_UPDATE_CHECK_UNSUPPORTED' };
       return store.checkUpdates(ctx, { hostVersion, target: resolveUpdateTarget(args), pluginId: readCliFlagVal(args, '--plugin') });
     }
     if (sub === 'host') {
+      validateCliAllowedArgs(args, new Set(['--ref', '--allow-downgrade']), 0, 2);
       if (typeof lifecycle.updateHost !== 'function') return { ok: false, reason: 'ERR_HOST_UPDATE_UNSUPPORTED' };
-      return lifecycle.updateHost(ctx, { ref: refVal, allowDowngrade, hostVersion });
+      return lifecycle.updateHost(ctx, {
+        ref: readCliFlagVal(args, '--ref'),
+        allowDowngrade: hasCliFlag(args, '--allow-downgrade'),
+        hostVersion,
+      });
     }
-    if (sub === 'plugin' || sub === 'bind') {
-      return executeUpdatePluginOrBind(ctx, sub, args, refVal, allowDowngrade);
+    if (sub === 'plugin') {
+      validateCliAllowedArgs(args, new Set(['--ref', '--allow-downgrade']), 1, 2);
+      return executeUpdatePluginOrBind(
+        ctx,
+        sub,
+        args,
+        readCliFlagVal(args, '--ref'),
+        hasCliFlag(args, '--allow-downgrade')
+      );
+    }
+    if (sub === 'bind') {
+      validateCliAllowedArgs(args, new Set([]), 2, 2);
+      return executeUpdatePluginOrBind(ctx, sub, args, null, false);
     }
     throw new Error(`Unsupported update subcommand: ${String(sub || '')}`);
   }
@@ -379,7 +435,7 @@ function createCliApp({
       addRepo: {
         repo,
         ...(publicKeyPem ? { publicKeyPem } : {}),
-        requireSignature: args.includes('--require-sig'),
+        requireSignature: hasCliFlag(args, '--require-sig'),
         allowedPluginIds,
       },
     };
@@ -397,14 +453,23 @@ function createCliApp({
       return { ok: false, reason: 'ERR_TRUSTED_SOURCES_UNSUPPORTED' };
     }
     const sub = args[1];
-    if (sub === 'list') return store.manageTrustedSources(ctx, null, { hostVersion });
+    if (sub === 'list') {
+      validateCliAllowedArgs(args, new Set([]), 0, 2);
+      return store.manageTrustedSources(ctx, null, { hostVersion });
+    }
     if (sub === 'add-owner' || sub === 'remove-owner') {
+      validateCliAllowedArgs(args, new Set([]), 1, 2);
       const owner = args[2];
       if (!owner || owner.startsWith('-')) return { ok: false, reason: 'ERR_INVALID_GITHUB_OWNER' };
       const patch = sub === 'add-owner' ? { addOwner: owner } : { removeOwner: owner };
       return store.manageTrustedSources(ctx, patch, { hostVersion });
     }
-    if (sub === 'add-repo' || sub === 'remove-repo') {
+    if (sub === 'add-repo') {
+      validateCliAllowedArgs(args, new Set(['--pubkey', '--require-sig', '--plugin-ids']), 1, 2);
+      return executeTrustSourceRepoAction(ctx, sub, args);
+    }
+    if (sub === 'remove-repo') {
+      validateCliAllowedArgs(args, new Set([]), 1, 2);
       return executeTrustSourceRepoAction(ctx, sub, args);
     }
     throw new Error(`Unsupported trust-source subcommand: ${String(sub || '')}`);
@@ -413,13 +478,23 @@ function createCliApp({
   function executeTrustSubcommand(ctx, args) {
     if (!trust) return { ok: false, reason: 'ERR_TRUST_POLICY_PORT_NOT_CONFIGURED' };
     const sub = args[1];
-    if (sub === 'approve') return trust.approvePlugin(ctx, args[2]);
-    if (sub === 'revoke') return trust.revokePlugin(ctx, args[2]);
-    if (sub === 'list') return trust.listApproved(ctx);
+    if (sub === 'approve') {
+      validateCliAllowedArgs(args, new Set([]), 1, 2);
+      return trust.approvePlugin(ctx, args[2]);
+    }
+    if (sub === 'revoke') {
+      validateCliAllowedArgs(args, new Set([]), 1, 2);
+      return trust.revokePlugin(ctx, args[2]);
+    }
+    if (sub === 'list') {
+      validateCliAllowedArgs(args, new Set([]), 0, 2);
+      return trust.listApproved(ctx);
+    }
     throw new Error(`Unsupported trust subcommand: ${String(sub || '')}`);
   }
 
   async function executeInstallGitHubFlag(ctx, args, ghIdx) {
+    validateCliAllowedArgs(args, new Set(['--install-github', '--ref']), 0, 0);
     const repoUrl = args[ghIdx + 1];
     if (!repoUrl || repoUrl.startsWith('-')) return { ok: false, reason: 'ERR_MISSING_GITHUB_URL' };
     if (typeof store.installFromGitHub !== 'function') return { ok: false, reason: 'ERR_GITHUB_INSTALL_UNSUPPORTED' };
@@ -427,47 +502,67 @@ function createCliApp({
   }
 
   async function executeReconcileFlag(ctx, args) {
+    validateCliAllowedArgs(
+      args,
+      new Set(['--reconcile', '--handoff', '--relaunch', '--force-macos', '--parent-pid', '--prev-bundle-sha', '--ack-file', '--wait-timeout']),
+      0,
+      0
+    );
     if (typeof lifecycle.reconcileHost !== 'function') return { ok: false, reason: 'ERR_RECONCILE_UNSUPPORTED' };
     const parentPidRaw = readCliFlagVal(args, '--parent-pid');
     const waitTimeoutRaw = readCliFlagVal(args, '--wait-timeout');
     return lifecycle.reconcileHost(ctx, {
       hostVersion,
-      handoff: args.includes('--handoff'),
-      relaunch: args.includes('--relaunch'),
-      forceMacAutoRepatch: args.includes('--force-macos'),
-      parentPid: parentPidRaw ? Number.parseInt(parentPidRaw, 10) : null,
+      handoff: hasCliFlag(args, '--handoff'),
+      relaunch: hasCliFlag(args, '--relaunch'),
+      forceMacAutoRepatch: hasCliFlag(args, '--force-macos'),
+      parentPid: parentPidRaw !== null ? parseStrictPositiveIntFlag(parentPidRaw, '--parent-pid', { min: 1, max: 2147483647 }) : null,
       prevBundleSha: readCliFlagVal(args, '--prev-bundle-sha'),
       ackFilePath: readCliFlagVal(args, '--ack-file'),
-      waitTimeoutMs: waitTimeoutRaw ? Number.parseInt(waitTimeoutRaw, 10) : undefined,
+      waitTimeoutMs:
+        waitTimeoutRaw !== null ? parseStrictPositiveIntFlag(waitTimeoutRaw, '--wait-timeout', { min: 0, max: 300000 }) : undefined,
     });
   }
 
   function dispatchManifestFlags(ctx, args) {
     const valIdx = findCliFlagIndex(args, '--validate');
-    if (valIdx !== -1) return { handled: true, out: validateAddonManifestFileFromCtx(ctx, args[valIdx + 1]) };
+    if (valIdx !== -1) {
+      validateCliAllowedArgs(args, new Set(['--validate']), 0, 0);
+      return { handled: true, out: validateAddonManifestFileFromCtx(ctx, args[valIdx + 1]) };
+    }
     const regIdx = findCliFlagIndex(args, '--register');
-    if (regIdx !== -1) return { handled: true, out: registerAddonManifestFileFromCtx(ctx, args[regIdx + 1]) };
+    if (regIdx !== -1) {
+      validateCliAllowedArgs(args, new Set(['--register']), 0, 0);
+      return { handled: true, out: registerAddonManifestFileFromCtx(ctx, args[regIdx + 1]) };
+    }
     const unregIdx = findCliFlagIndex(args, '--unregister');
-    if (unregIdx !== -1) return { handled: true, out: unregisterAddonManifestFromCtx(ctx, args[unregIdx + 1]) };
+    if (unregIdx !== -1) {
+      validateCliAllowedArgs(args, new Set(['--unregister']), 0, 0);
+      return { handled: true, out: unregisterAddonManifestFromCtx(ctx, args[unregIdx + 1]) };
+    }
     return { handled: false, out: null };
   }
 
   async function dispatchLifecycleFlags(ctx, args) {
     if (hasCliFlag(args, '--upgrade')) {
+      validateCliAllowedArgs(args, new Set(['--upgrade', '--refresh-orig']), 0, 0);
       if (typeof lifecycle.upgradeHost !== 'function') return { handled: true, out: { ok: false, reason: 'ERR_UPGRADE_UNSUPPORTED' } };
       return { handled: true, out: lifecycle.upgradeHost(ctx, { refreshOrig: hasCliFlag(args, '--refresh-orig'), hostVersion }) };
     }
     if (hasCliFlag(args, '--install')) {
+      validateCliAllowedArgs(args, new Set(['--install', '--refresh-orig']), 0, 0);
       return { handled: true, out: lifecycle.installHost(ctx, { refreshOrig: hasCliFlag(args, '--refresh-orig'), hostVersion }) };
     }
     if (hasCliFlag(args, '--reconcile')) {
       return { handled: true, out: await executeReconcileFlag(ctx, args) };
     }
     if (hasCliFlag(args, '--launch')) {
+      validateCliAllowedArgs(args, new Set(['--launch', '--force-macos']), 0, 0);
       if (typeof lifecycle.launchHost !== 'function') return { handled: true, out: { ok: false, reason: 'ERR_LAUNCH_UNSUPPORTED' } };
       return { handled: true, out: await lifecycle.launchHost(ctx, { hostVersion, forceMacAutoRepatch: hasCliFlag(args, '--force-macos') }) };
     }
     if (hasCliFlag(args, '--rollback')) {
+      validateCliAllowedArgs(args, new Set(['--rollback', '--force']), 0, 0);
       return { handled: true, out: lifecycle.rollbackHost(ctx, { force: hasCliFlag(args, '--force') }) };
     }
     return { handled: false, out: null };
@@ -514,9 +609,11 @@ function createCliApp({
     if (sub.handled) return emitCliJson(sub.out);
 
     if (hasCliFlag(args, '--status') || args.length === 0) {
+      validateCliAllowedArgs(args, new Set(['--status']), 0, 0);
       return emitCliJson(buildStatusReportFromCtx(ctx, effectiveProfile), false);
     }
     if (hasCliFlag(args, '--doctor')) {
+      validateCliAllowedArgs(args, new Set(['--doctor']), 0, 0);
       return emitCliJson(buildDoctorReportFromCtx(ctx, effectiveProfile), false);
     }
 

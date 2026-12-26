@@ -117,14 +117,13 @@ const _rootGlobal = globalThis;
 const _URL = typeof _rootGlobal.URL === 'function' ? _rootGlobal.URL : null;
 const _CustomEvent = typeof _rootGlobal.CustomEvent === 'function' ? _rootGlobal.CustomEvent : null;
 const _Event = typeof _rootGlobal.Event === 'function' ? _rootGlobal.Event : null;
-function bindGlobalFn(name) {
-  const fn = _rootGlobal[name];
+function bindGlobalFn(fn) {
   return typeof fn === 'function' ? fn.bind(_rootGlobal) : null;
 }
-const _bootSetTimeout = bindGlobalFn('setTimeout');
-const _bootClearTimeout = bindGlobalFn('clearTimeout');
-const _bootSetInterval = bindGlobalFn('setInterval');
-const _bootClearInterval = bindGlobalFn('clearInterval');
+const _bootSetTimeout = bindGlobalFn(_rootGlobal.setTimeout);
+const _bootClearTimeout = bindGlobalFn(_rootGlobal.clearTimeout);
+const _bootSetInterval = bindGlobalFn(_rootGlobal.setInterval);
+const _bootClearInterval = bindGlobalFn(_rootGlobal.clearInterval);
 
 const _AbortController = typeof _rootGlobal.AbortController === 'function' ? _rootGlobal.AbortController : null;
 const _AbortControllerAbort = _AbortController ? _uncurry(_AbortController.prototype.abort) : null;

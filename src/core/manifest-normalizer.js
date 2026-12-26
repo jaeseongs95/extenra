@@ -83,7 +83,6 @@ function normalizeSlot(slot) {
 
 function normalizePortablePosixRel(raw) {
   const parts = String(raw || '')
-    .trim()
     .replace(/\\/g, '/')
     .split('/')
     .filter((seg) => seg && seg !== '.');
@@ -244,14 +243,16 @@ function normalizeConfigBridgeBlock(manifest) {
     manifest.permissions && typeof manifest.permissions === 'object' && manifest.permissions.configBridge && typeof manifest.permissions.configBridge === 'object'
       ? manifest.permissions.configBridge
       : null;
-  if (topConfig && Array.isArray(topConfig.scopes) && permsConfig && Array.isArray(permsConfig.scopes)) {
+  const hasTopScopes = Boolean(topConfig && Array.isArray(topConfig.scopes));
+  const hasPermsScopes = Boolean(permsConfig && Array.isArray(permsConfig.scopes));
+  if (hasTopScopes && hasPermsScopes) {
     const topCanon = sortConfigScopes(normalizeConfigScopesArray(topConfig.scopes));
     const permsCanon = sortConfigScopes(normalizeConfigScopesArray(permsConfig.scopes));
     if (JSON.stringify(topCanon) !== JSON.stringify(permsCanon)) {
       throw new Error(CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID);
     }
   }
-  const rawConfigSource = topConfig || permsConfig;
+  const rawConfigSource = hasTopScopes ? topConfig : hasPermsScopes ? permsConfig : topConfig || permsConfig;
   if (
     !rawConfigSource ||
     typeof rawConfigSource !== 'object' ||
@@ -289,8 +290,8 @@ function normalizeManifest(manifest) {
   const rawEntry = manifest.entry && typeof manifest.entry === 'object' && !Array.isArray(manifest.entry) ? manifest.entry : {};
   const normalizedRendererBundle = normalizeRendererBundleSpec(rawEntry.rendererBundle);
   const mainHookScript =
-    typeof rawEntry.mainHookScript === 'string' && rawEntry.mainHookScript.trim().length > 0
-      ? rawEntry.mainHookScript.trim()
+    typeof rawEntry.mainHookScript === 'string' && rawEntry.mainHookScript.length > 0
+      ? rawEntry.mainHookScript
       : null;
   const rendererMode = normalizedRendererBundle ? RENDERER_ENTRY_MODES.BUNDLE : RENDERER_ENTRY_MODES.NONE;
 

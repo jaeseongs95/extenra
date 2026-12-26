@@ -239,10 +239,15 @@ function buildHubFiles({
   if (!safeReleaseBaseUrl) {
     throw new Error('ERR_INVALID_HUB_RELEASE_BASE_URL');
   }
-  const resolvedHostLibSha256 =
-    typeof hostLibSha256 === 'string' && hostLibSha256.trim()
-      ? hostLibSha256.trim()
-      : sha256Hex(buildHostLibrarySource());
+  let resolvedHostLibSha256;
+  if (hostLibSha256 !== null && hostLibSha256 !== undefined) {
+    if (typeof hostLibSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(hostLibSha256.trim())) {
+      throw new Error('ERR_INVALID_HUB_HOST_LIB_SHA256');
+    }
+    resolvedHostLibSha256 = hostLibSha256.trim().toLowerCase();
+  } else {
+    resolvedHostLibSha256 = sha256Hex(buildHostLibrarySource());
+  }
   const hostLibUrl = `${safeReleaseBaseUrl}/antigravity-remote-host.lib.js#sha256=${resolvedHostLibSha256}`;
   const curatedUrl = `${safeReleaseBaseUrl}/antigravity-curated-all-in-one.user.js`;
   const hostOnlyUrl = `${safeReleaseBaseUrl}/antigravity-remote-host.user.js`;

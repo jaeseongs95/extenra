@@ -47,14 +47,14 @@ jobs:
             exit 0
           fi
           base="${NEXUS_MIRROR_URL%/}"
-          if [[ "$NEXUS_MIRROR_URL" == *[[:space:][:cntrl:]]* ]] || [[ "$NEXUS_MIRROR_URL" == *'\'* ]] || ! LC_ALL=C bash -c '[[ "$1" =~ ^https://[^[:space:][:cntrl:]/?#@\\]+(/[^[:space:][:cntrl:]?#\\]*)?$ ]]' _ "$base"; then
+          if [[ "$NEXUS_MIRROR_URL" == *[[:space:][:cntrl:]]* ]] || [[ "$NEXUS_MIRROR_URL" == *'\'* ]] || [[ "$NEXUS_MIRROR_URL" == *'${'* ]] || ! LC_ALL=C bash -c '[[ "$1" =~ ^https://[^[:space:][:cntrl:]/?#@\\]+(/[^[:space:][:cntrl:]?#\\]*)?$ ]]' _ "$base"; then
             echo "NEXUS_MIRROR_URL must be a valid https origin URL without whitespace, control characters, userinfo, query, or fragment." >&2
             exit 1
           fi
           node -e '
             const raw = process.env.NEXUS_MIRROR_URL || "";
-            if (!raw || /[\s\x00-\x1f\x7f\x5c]/.test(raw)) {
-              console.error("NEXUS_MIRROR_URL must not contain whitespace, control characters, or backslashes.");
+            if (!raw || /[\s\x00-\x1f\x7f\x5c]/.test(raw) || raw.includes("${")) {
+              console.error("NEXUS_MIRROR_URL must not contain whitespace, control characters, backslashes, or variable expansion.");
               process.exit(1);
             }
             let u;
