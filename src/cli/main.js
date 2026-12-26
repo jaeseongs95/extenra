@@ -317,14 +317,23 @@ function createCliApp({
   }
 
   function validateCliAllowedArgs(args, allowedFlags, allowedPositionals = 0, startIndex = 0) {
-    let positionals = 0;
+    const seenFlags = new Set();
+    const positionals = [];
+    let afterDoubleDash = false;
     for (let i = startIndex; i < args.length; i += 1) {
       const tok = args[i];
-      if (tok === '--') break;
-      if (typeof tok === 'string' && tok.startsWith('-')) {
+      if (!afterDoubleDash && tok === '--') {
+        afterDoubleDash = true;
+        continue;
+      }
+      if (!afterDoubleDash && typeof tok === 'string' && tok.startsWith('-')) {
         if (!allowedFlags.has(tok)) {
           throw new Error(`ERR_INVALID_CLI_OPTION:${tok}`);
         }
+        if (seenFlags.has(tok)) {
+          throw new Error(`ERR_INVALID_CLI_OPTION:duplicate flag ${tok}`);
+        }
+        seenFlags.add(tok);
         if (CLI_VALUE_FLAGS.has(tok)) {
           const val = args[i + 1];
           if (!val || val.startsWith('-')) {
@@ -333,12 +342,13 @@ function createCliApp({
           i += 1;
         }
       } else {
-        positionals += 1;
-        if (positionals > allowedPositionals) {
+        positionals.push(tok);
+        if (positionals.length > allowedPositionals) {
           throw new Error(`ERR_INVALID_CLI_OPTION:unexpected argument ${String(tok)}`);
         }
       }
     }
+    return positionals;
   }
 
   function parseStrictPositiveIntFlag(raw, flagName, { min = 1, max = 2147483647 } = {}) {
@@ -358,15 +368,15 @@ function createCliApp({
     return UPDATE_TARGETS.ALL;
   }
 
-  async function executeUpdatePluginOrBind(ctx, sub, args, refVal, allowDowngrade) {
+  async function executeUpdatePluginOrBind(ctx, sub, positionals, refVal, allowDowngrade) {
     if (sub === 'plugin') {
-      const pluginId = args[2];
+      const pluginId = positionals[0];
       if (!pluginId || pluginId.startsWith('-')) return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
       if (typeof store.updatePlugin !== 'function') return { ok: false, reason: 'ERR_PLUGIN_UPDATE_UNSUPPORTED' };
       return store.updatePlugin(ctx, pluginId, { ref: refVal, allowDowngrade, hostVersion });
     }
-    const pluginId = args[2];
-    const repoUrl = args[3];
+    const pluginId = positionals[0];
+    const repoUrl = positionals[1];
     if (!pluginId || !repoUrl || pluginId.startsWith('-') || repoUrl.startsWith('-')) return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
     if (typeof store.bindPluginSource !== 'function') return { ok: false, reason: 'ERR_UPDATE_BIND_UNSUPPORTED' };
     return store.bindPluginSource(ctx, pluginId, repoUrl, { hostVersion });
@@ -389,18 +399,18 @@ function createCliApp({
       });
     }
     if (sub === 'plugin') {
-      validateCliAllowedArgs(args, new Set(['--ref', '--allow-downgrade']), 1, 2);
+      const positionals = validateCliAllowedArgs(args, new Set(['--ref', '--allow-downgrade']), 1, 2);
       return executeUpdatePluginOrBind(
         ctx,
         sub,
-        args,
+        positionals,
         readCliFlagVal(args, '--ref'),
         hasCliFlag(args, '--allow-downgrade')
       );
     }
     if (sub === 'bind') {
-      validateCliAllowedArgs(args, new Set([]), 2, 2);
-      return executeUpdatePluginOrBind(ctx, sub, args, null, false);
+      const positionals = validateCliAllowedArgs(args, new Set([]), 2, 2);
+      return executeUpdatePluginOrBind(ctx, sub, positionals, null, false);
     }
     throw new Error(`Unsupported update subcommand: ${String(sub || '')}`);
   }
@@ -441,8 +451,7 @@ function createCliApp({
     };
   }
 
-  function executeTrustSourceRepoAction(ctx, sub, args) {
-    const repo = args[2];
+  function executeTrustSourceRepoAction(ctx, sub, args, repo) {
     if (!repo || repo.startsWith('-')) return { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
     const payload = sub === 'add-repo' ? buildAddRepoTrustPayload(args, repo) : { removeRepo: repo };
     return store.manageTrustedSources(ctx, payload, { hostVersion });
@@ -458,19 +467,19 @@ function createCliApp({
       return store.manageTrustedSources(ctx, null, { hostVersion });
     }
     if (sub === 'add-owner' || sub === 'remove-owner') {
-      validateCliAllowedArgs(args, new Set([]), 1, 2);
-      const owner = args[2];
+      const positionals = validateCliAllowedArgs(args, new Set([]), 1, 2);
+      const owner = positionals[0];
       if (!owner || owner.startsWith('-')) return { ok: false, reason: 'ERR_INVALID_GITHUB_OWNER' };
       const patch = sub === 'add-owner' ? { addOwner: owner } : { removeOwner: owner };
       return store.manageTrustedSources(ctx, patch, { hostVersion });
     }
     if (sub === 'add-repo') {
-      validateCliAllowedArgs(args, new Set(['--pubkey', '--require-sig', '--plugin-ids']), 1, 2);
-      return executeTrustSourceRepoAction(ctx, sub, args);
+      const positionals = validateCliAllowedArgs(args, new Set(['--pubkey', '--require-sig', '--plugin-ids']), 1, 2);
+      return executeTrustSourceRepoAction(ctx, sub, args, positionals[0]);
     }
     if (sub === 'remove-repo') {
-      validateCliAllowedArgs(args, new Set([]), 1, 2);
-      return executeTrustSourceRepoAction(ctx, sub, args);
+      const positionals = validateCliAllowedArgs(args, new Set([]), 1, 2);
+      return executeTrustSourceRepoAction(ctx, sub, args, positionals[0]);
     }
     throw new Error(`Unsupported trust-source subcommand: ${String(sub || '')}`);
   }
@@ -479,12 +488,18 @@ function createCliApp({
     if (!trust) return { ok: false, reason: 'ERR_TRUST_POLICY_PORT_NOT_CONFIGURED' };
     const sub = args[1];
     if (sub === 'approve') {
-      validateCliAllowedArgs(args, new Set(['--json']), 1, 2);
-      return trust.approvePlugin(ctx, args[2]);
+      const positionals = validateCliAllowedArgs(args, new Set(['--json']), 1, 2);
+      if (!positionals[0] || positionals[0].startsWith('-')) {
+        return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
+      }
+      return trust.approvePlugin(ctx, positionals[0]);
     }
     if (sub === 'revoke') {
-      validateCliAllowedArgs(args, new Set(['--json']), 1, 2);
-      return trust.revokePlugin(ctx, args[2]);
+      const positionals = validateCliAllowedArgs(args, new Set(['--json']), 1, 2);
+      if (!positionals[0] || positionals[0].startsWith('-')) {
+        return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
+      }
+      return trust.revokePlugin(ctx, positionals[0]);
     }
     if (sub === 'list') {
       validateCliAllowedArgs(args, new Set(['--json']), 0, 2);
@@ -592,11 +607,17 @@ function createCliApp({
   async function runCli(argv = process.argv.slice(2), overrides = null, profile = baseProfile) {
     const args = Array.isArray(argv) ? argv.slice() : [];
     if (hasCliFlag(args, '--help') || hasCliFlag(args, '-h')) {
+      if (args.length !== 1 || (args[0] !== '--help' && args[0] !== '-h')) {
+        throw new Error(`ERR_INVALID_CLI_OPTION:${args.join(' ')}`);
+      }
       const text = getHelpText();
       process.stdout.write(text + '\n');
       return { ok: true, help: text };
     }
     if (hasCliFlag(args, '--version') || hasCliFlag(args, '-v')) {
+      if (args.length !== 1 || (args[0] !== '--version' && args[0] !== '-v')) {
+        throw new Error(`ERR_INVALID_CLI_OPTION:${args.join(' ')}`);
+      }
       process.stdout.write(hostVersion + '\n');
       return { ok: true, version: hostVersion };
     }

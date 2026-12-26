@@ -628,6 +628,14 @@ function sanitizeNetHeaders(rawHeaders) {
     const valField = _ObjectHasOwn(pair, 1) ? pair[1] : undefined;
     const rawVal = _String(valField === undefined || valField === null ? '' : valField);
     if (_RegExpExec(HEADER_CTRL_RE, rawVal)) continue;
+    let hasNonByteChar = false;
+    for (let ci = 0; ci < rawVal.length; ci += 1) {
+      if (_StringCharCodeAt(rawVal, ci) > 0xff) {
+        hasNonByteChar = true;
+        break;
+      }
+    }
+    if (hasNonByteChar) continue;
     const desc = _ObjectCreate(null);
     desc.value = rawVal;
     desc.enumerable = true;

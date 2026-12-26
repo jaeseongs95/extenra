@@ -269,7 +269,13 @@ function parseServeRemoteArgs(rawArgs) {
     once: false,
     json: false,
   };
-  let seenServeRemote = false;
+  const seenFlags = new Set();
+  const markFlag = (flag) => {
+    if (seenFlags.has(flag)) {
+      throw makeInvalidCliOptionError(`Duplicate option for --serve-remote: ${flag}`);
+    }
+    seenFlags.add(flag);
+  };
   for (let i = 0; i < rawArgs.length; i += 1) {
     const a = rawArgs[i];
     if (a === '--') {
@@ -278,26 +284,33 @@ function parseServeRemoteArgs(rawArgs) {
       }
       break;
     }
-    if (a === '--serve-remote' && !seenServeRemote) {
-      seenServeRemote = true;
+    if (a === '--serve-remote') {
+      markFlag(a);
     } else if (a === '--out-dir') {
+      markFlag(a);
       opts.distDir = path.resolve(requireServeRemoteFlagValue(rawArgs, i, a));
       i += 1;
     } else if (a === '--bind') {
+      markFlag(a);
       opts.bindHost = requireServeRemoteFlagValue(rawArgs, i, a);
       i += 1;
     } else if (a === '--host') {
+      markFlag(a);
       opts.advertiseHost = requireServeRemoteFlagValue(rawArgs, i, a);
       i += 1;
     } else if (a === '--port') {
+      markFlag(a);
       opts.port = parseStrictServeRemoteInt(requireServeRemoteFlagValue(rawArgs, i, a), a, 0, 65535);
       i += 1;
     } else if (a === '--ttl') {
+      markFlag(a);
       opts.ttlSec = parseStrictServeRemoteInt(requireServeRemoteFlagValue(rawArgs, i, a), a, 5, 3600);
       i += 1;
     } else if (a === '--once') {
+      markFlag(a);
       opts.once = true;
     } else if (a === '--json') {
+      markFlag(a);
       opts.json = true;
     } else {
       throw makeInvalidCliOptionError(`Unknown or invalid option for --serve-remote: ${String(a)}`);
@@ -417,6 +430,9 @@ async function main(argv = process.argv.slice(2), options = {}) {
   const hasHelp = findFlagIndexBeforeDoubleDash(args, ['--help', '-h']) !== -1;
   const hasCustomProfile = findFlagIndexBeforeDoubleDash(args, ['--profile']) !== -1;
   if (hasVersion && !hasHelp && !hasCustomProfile) {
+    if (args.length !== 1 || (args[0] !== '--version' && args[0] !== '-v')) {
+      throw makeInvalidCliOptionError(`Unknown, duplicate, or invalid option: ${args.join(' ')}`);
+    }
     const hostVersion = require('../package.json').version;
     process.stdout.write(hostVersion + '\n');
     return { ok: true, version: hostVersion };
@@ -429,19 +445,27 @@ async function main(argv = process.argv.slice(2), options = {}) {
   const { createElectronAddonStorePort } = require('../src/adapters/electron/electron-addon-store-port');
   const { createElectronTrustPolicyPort } = require('../src/adapters/electron/trust-policy-store');
 
+  let cachedDesktopLifecyclePort = null;
+  const getDesktopLifecyclePort = () => {
+    if (!cachedDesktopLifecyclePort) {
+      cachedDesktopLifecyclePort = require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort();
+    }
+    return cachedDesktopLifecyclePort;
+  };
   const lazyDesktopLifecyclePort = isRemoteWeb
     ? null
     : Object.freeze({
-        validateProfile: (profile) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().validateProfile(profile),
-        resolveContext: (profile, env, overrides) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().resolveContext(profile, env, overrides),
-        getHostStatus: (ctx) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().getHostStatus(ctx),
-        diagnoseHost: (ctx) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().diagnoseHost(ctx),
-        installHost: (ctx, opts) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().installHost(ctx, opts),
-        upgradeHost: (ctx, opts) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().upgradeHost(ctx, opts),
-        rollbackHost: (ctx, opts) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().rollbackHost(ctx, opts),
-        reconcileHost: (ctx, opts) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().reconcileHost(ctx, opts),
-        updateHost: (ctx, opts) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().updateHost(ctx, opts),
-        launchHost: (ctx, opts) => require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort().launchHost(ctx, opts),
+        validateProfile: (profile) =>
+          require('../src/adapters/electron/electron-host-profile-port').assertValidElectronHostProfile(profile),
+        resolveContext: (profile, env, overrides) => getDesktopLifecyclePort().resolveContext(profile, env, overrides),
+        getHostStatus: (ctx) => getDesktopLifecyclePort().getHostStatus(ctx),
+        diagnoseHost: (ctx) => getDesktopLifecyclePort().diagnoseHost(ctx),
+        installHost: (ctx, opts) => getDesktopLifecyclePort().installHost(ctx, opts),
+        upgradeHost: (ctx, opts) => getDesktopLifecyclePort().upgradeHost(ctx, opts),
+        rollbackHost: (ctx, opts) => getDesktopLifecyclePort().rollbackHost(ctx, opts),
+        reconcileHost: (ctx, opts) => getDesktopLifecyclePort().reconcileHost(ctx, opts),
+        updateHost: (ctx, opts) => getDesktopLifecyclePort().updateHost(ctx, opts),
+        launchHost: (ctx, opts) => getDesktopLifecyclePort().launchHost(ctx, opts),
       });
 
   const cliApp = createCliApp({

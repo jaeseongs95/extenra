@@ -575,7 +575,7 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
         injectedHeaderNames: [],
       };
     }
-    if (_RegExpExec(HEADER_CTRL_RE, lookupVal) !== null) {
+    if (hasInvalidHeaderValueChars(lookupVal)) {
       return {
         ok: false,
         reason: 'ERR_SECRET_INVALID_HEADER_VALUE',

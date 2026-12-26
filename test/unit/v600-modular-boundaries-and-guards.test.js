@@ -5640,8 +5640,7 @@ test('TC-V600-52: async lock contention/reclaim, async mainHook/manifest/stat-ve
     fs.writeFileSync(path.join(subDir, 'util.js'), 'module.exports = { a: 1 };\n', 'utf8');
     fs.writeFileSync(path.join(plugRoot, 'hook.cjs'), 'exports.onMainReady = () => {};\n', 'utf8');
     assert.equal(validateMainHookScriptRelPath(plugRoot, ''), null);
-    assert.equal(validateMainHookScriptRelPath(plugRoot, '   '), null);
-    for (const badRel of [123, '../escape.js', 'C:\\abs.js', '/etc/passwd', 'sub/trailing.', 'sub/CON.js']) {
+    for (const badRel of ['   ', ' hooks/main.js ', 123, '../escape.js', 'C:\\abs.js', '/etc/passwd', 'sub/trailing.', 'sub/CON.js']) {
       assert.throws(() => validateMainHookScriptRelPath(plugRoot, badRel), /ERR_BUNDLE_UNSAFE_PATH/);
     }
     const spec = { format: 'cjs', rootDir: 'src', entryFile: 'index.js' };
