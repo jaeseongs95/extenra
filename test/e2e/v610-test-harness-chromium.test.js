@@ -182,7 +182,7 @@ app.whenReady().then(async () => {
       assert.ok(res.cancelBox && res.cancelBox.width > 0 && res.cancelBox.height > 0);
       assert.equal(res.afterClickDialogCount, 0, 'real trusted Chromium click must close dialog');
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   })
 );

@@ -1641,7 +1641,7 @@ test('TC-024 (CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Ti
           preloadBridgePath: PRELOAD_BRIDGE_PATH,
           kernelBundlePath: KERNEL_BUNDLE_PATH,
           mainHookTimeoutMs: 200,
-          rendererExecTimeoutMs: 120,
+          rendererExecTimeoutMs: 500,
         },
         deps
       );

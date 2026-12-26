@@ -59,6 +59,8 @@ test('AnalyzerPolicyV1 positive corpus allows safe patterns including numeric st
     ['safe-yaml-blob-download', `function dl(a) { const u = URL.createObjectURL(new Blob(['a: 1'], { type: 'application/yaml' })); a.href = u; }`],
     ['safe-assign-https-href', `const a = {}; Object.assign(a, { href: 'https://example.com' });`],
     ['safe-defprop-https-href', `const a = {}; Object.defineProperty(a, 'href', { enumerable: true, get() { return 'https://example.com'; } });`],
+    ['nullable-non-privileged-lookup', `function lookup(doc, originalName = null, name = 'srv') { const key = originalName || name; return Object.hasOwn(doc, key) ? doc[key] : null; }`],
+    ['dynamic-string-non-privileged-lookup', `function readKey(map, raw) { const k = String(raw).trim(); return map[k]; }`],
   ];
   for (const [label, code] of safeCases) {
     const res = analyzeCode(code);
@@ -83,6 +85,10 @@ test('AnalyzerPolicyV1 negative corpus blocks sinks, MIME bypass variants, proto
     ['proto-defineProperties-dyn-key', `const o = Object.create(null); const k = '__pro' + 'to__'; const d = { [k]: { value: { poll: 1 } } }; Object.defineProperties(o, d);`, 'EXA-'],
     ['numeric-plus-unresolved-string', `function f(x) { let i = 0; while (i < 10) { i = i + x; } return document[i]; }`, 'EXA-DYN-CALL-001'],
     ['win-blob-polluted', `function dl(win, a, text) { const B = win?.Blob || Blob; const u = URL.createObjectURL(new B([text], { type: 'application/json' })); a.href = u; }`, 'EXA-BLOB-001'],
+    ['local-shadowed-blob-fn', `function dl(a) { const Blob = function FakeBlob() {}; const u = URL.createObjectURL(new Blob(['x'], { type: 'text/plain' })); a.href = u; }`, 'EXA-BLOB-001'],
+    ['local-shadowed-blob-let', `function dl(a) { let Blob; const u = URL.createObjectURL(new Blob(['x'], { type: 'text/plain' })); a.href = u; }`, 'EXA-BLOB-001'],
+    ['strict-numeric-bool-array-index', `function f(cond) { const idx = cond ? true : 0; const arr = ['safe', 'eval']; return window[arr[idx]]('1'); }`, 'EXA-EVAL-001'],
+    ['strict-numeric-bool-plus-index', `function f(cond) { const idx = (cond ? true : 0) + 0; const arr = ['safe', 'eval']; return window[arr[idx]]('1'); }`, 'EXA-EVAL-001'],
     ['key-cap-49-proto-href', (() => {
       const pairs = [];
       for (let i = 0; i < 52; i += 1) pairs.push(`k${i}: ${i}`);
@@ -144,6 +150,19 @@ test('AnalyzerPolicyV1 diagnostics, rule catalog, and CLI --policy / --format te
       encoding: 'utf8',
     });
     assert.match(textOut, /Extenra Analyzer Policy v1\.0 \(ok=true\)/);
+
+    const revText = policy.formatDiagnosticsText({ ok: false, policyVersion: 1, policyRevision: '1.2', diagnostics: [] });
+    assert.match(revText, /Extenra Analyzer Policy v1\.2 \(ok=false\)/);
+
+    const secDiag = policy.classifyViolationMessage('Security check failure during validation');
+    assert.notEqual(secDiag.ruleId, 'EXA-URI-001', 'substring "uri" inside "security"/"during" must not trigger EXA-URI-001');
+
+    const badInitOut = execFileSync(
+      process.execPath,
+      ['-e', `const { spawnSync } = require('node:child_process'); const r = spawnSync(process.execPath, [${JSON.stringify(cliBin)}, 'init', '--format', 'text', ${JSON.stringify(tmpDir)}], { encoding: 'utf8' }); process.stdout.write(r.stdout);`],
+      { encoding: 'utf8' }
+    );
+    assert.equal(JSON.parse(badInitOut).ok, false, 'init --format text must return JSON error, not text formatter output');
 
     for (const rule of policy.RULE_CATALOG_LIST) {
       assert.deepEqual(scanPublicHygiene(rule.title, rule.ruleId), []);

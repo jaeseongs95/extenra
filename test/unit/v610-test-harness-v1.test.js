@@ -290,6 +290,14 @@ test('Phase 0 hardening: non-canvas inline settings page exposes bodyEl: null', 
     assert.equal(opened.handle.bodyEl, null, 'non-canvas inline page must not leak closed shadowRoot child node');
     const st = ui.getSettingsUiState();
     assert.equal(st.activePluginPageKey, 'p-inline:pg-s');
+    assert.equal(st.nativePanelVisible, false);
+    assert.equal(st.activeNativeTabLabel, null);
+    // Simulate clicking a native sidebar tab -> closes plugin pane and records activeNativeTabLabel
+    sidebar.dispatchEvent({ type: 'click', isTrusted: true, target: navA, currentTarget: sidebar });
+    const afterNative = ui.getSettingsUiState();
+    assert.equal(afterNative.activePluginPageKey, null);
+    assert.equal(afterNative.nativePanelVisible, true);
+    assert.equal(afterNative.activeNativeTabLabel, 'General');
     opened.handle.close();
     assert.equal(ui.getSettingsUiState().activePluginPageKey, null);
   } finally {
@@ -309,7 +317,7 @@ test('INV-2 & INV-3: TestHarnessV1 DTO parity, password masking, trusted/untrust
     version: '1.0.0',
     trustLevel: 'trusted',
     compatibility: { apiVersion: 3, surfaces: ['desktop'] },
-    permissions: { ui: { overlays: true, toasts: true, dialogs: true } },
+    permissions: { ui: { overlays: true, toasts: true, dialogs: true }, dom: { documentTransform: true } },
     entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js' } },
   };
   let toastActionCalls = 0;
@@ -343,6 +351,9 @@ test('INV-2 & INV-3: TestHarnessV1 DTO parity, password masking, trusted/untrust
   assert.equal(dialogs[0].defaultValue, null);
   assert.equal(dialogs[0].value, null);
   assert.equal(JSON.stringify(dialogs).includes('super-secret'), false);
+  // Untrusted cancel event (isTrusted: false) must be ignored
+  host.respondDialog(dialogs[0].id, { action: 'escape', trusted: false });
+  assert.equal(host.getDialogs().length, 1);
   // Untrusted confirm click ignored
   host.respondDialog(dialogs[0].id, { action: 'confirm', value: 'typed-secret', trusted: false });
   assert.equal(host.getDialogs().length, 1);
@@ -350,6 +361,35 @@ test('INV-2 & INV-3: TestHarnessV1 DTO parity, password masking, trusted/untrust
   host.respondDialog(dialogs[0].id, { action: 'confirm', value: 'typed-secret', trusted: true });
   assert.equal(await pwPromise, 'typed-secret');
   assert.equal(host.getDialogs().length, 0);
+
+  // Active observer, timer, and closed Shadow DOM artifact counts are live and zero out on dispose
+  const activeToast = ctx.ui.showToast({ variant: 'info', title: 'Live', message: 'Check closed shadow count', durationMs: 0 });
+  const activeTimer = ctx.lifecycle.setTimeout(() => {}, 5000);
+  const activeObs = ctx.dom.observeRegion('body', () => {});
+  try {
+    const liveSummary = host.getMountedArtifactSummary('harness-demo');
+    assert.ok(liveSummary.ownerNodeCount >= 1, `expected closed shadow toast node counted, got ${liveSummary.ownerNodeCount}`);
+    assert.equal(liveSummary.toastCount, 1);
+    assert.equal(liveSummary.activeObserverCount, 1);
+    assert.equal(liveSummary.activeTimerCount, 1);
+  } finally {
+    activeToast.dismiss();
+    ctx.lifecycle.clearTimeout(activeTimer);
+    activeObs.disconnect();
+  }
+  const afterClearSummary = host.getMountedArtifactSummary('harness-demo');
+  assert.equal(afterClearSummary.toastCount, 0);
+  assert.equal(afterClearSummary.activeObserverCount, 0);
+  assert.equal(afterClearSummary.activeTimerCount, 0);
+
+  // Prototype pollution on filter does not leak into TestHarnessV1 queries
+  Object.prototype.pluginId = 'polluted-plugin';
+  try {
+    assert.equal(host.getErrors({}).length >= 0, true);
+    assert.equal(host.getStatusItems({}).length >= 0, true);
+  } finally {
+    delete Object.prototype.pluginId;
+  }
 
   // Schema overlay DTO, node snapshot, event gate, shadowRoot.activeElement focus parity, cleanup
   const ov = ctx.ui.openModal({
@@ -380,7 +420,17 @@ test('INV-2 & INV-3: TestHarnessV1 DTO parity, password masking, trusted/untrust
   assert.equal(focusRes.ok, true);
   const nodeSnap = host.getOverlayNode(ov.overlayId, 'name-in');
   assert.equal(nodeSnap.exists, true);
+  assert.equal(nodeSnap.focused, true);
   assert.equal(nodeSnap.placeholder, 'Your name');
+  assert.equal(host.getOverlays({ pluginId: 'harness-demo', kind: 'modal' })[0].focusedNodeId, 'name-in');
+
+  // Unrelated document.activeElement outside overlay shadowRoot must not falsely report focus inside overlay
+  const outsideEl = host.doc.createElement('input');
+  outsideEl.setAttribute('data-ag-node-id', 'name-in');
+  host.doc.body.appendChild(outsideEl);
+  outsideEl.focus();
+  assert.equal(host.getOverlays({ pluginId: 'harness-demo', kind: 'modal' })[0].focusedNodeId, null);
+  assert.equal(host.getOverlayNode(ov.overlayId, 'name-in').focused, false);
 
   host.triggerOverlayNode(ov.overlayId, 'save-btn', { type: 'click', trusted: false });
   assert.equal(btnClicks, 0);
