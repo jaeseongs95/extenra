@@ -155,7 +155,7 @@ app.whenReady().then(async () => {
     fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ fatal: String(err && err.stack || err) }), 'utf8');
   } finally {
     if (win) win.destroy();
-    app.quit();
+    app.exit(0);
   }
 });
 `;
@@ -163,7 +163,7 @@ app.whenReady().then(async () => {
       const childEnv = { ...process.env };
       delete childEnv.ELECTRON_RUN_AS_NODE;
       await execFileAsync(ELECTRON_BIN, [...CI_ELECTRON_FLAGS, mainFile], {
-        cwd: tmpDir,
+        cwd: REPO_ROOT,
         timeout: 30000,
         env: childEnv,
       });
