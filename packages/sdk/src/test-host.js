@@ -570,6 +570,8 @@ function createTestHost({
   const settingsStore = new Map(Object.entries(initialSettings || {}));
   const settingsBindings = new Map(); // pluginId -> { rejectSecrets: boolean }
   const pluginUpdatesStore = new Map(Object.entries(updateState || {}));
+  const mountedPluginIds = new Set();
+  let hostDisposed = false;
   const pluginVersions = new Map();
   const pluginConfigScopeAccess = new Map(); // pluginId -> Map<scopeId, 'ro' | 'rw'>
   const secretsBindings = new Map(); // pluginId -> { maxKeys, maxBytes, allowRead }
@@ -1249,6 +1251,7 @@ function createTestHost({
       localLoopback: declaredLoopback,
     });
     const initialSnap = settingsStore.has(pluginId) ? settingsStore.get(pluginId) : null;
+    mountedPluginIds.add(pluginId);
     return { pluginId, pluginMeta, initialSnap };
   }
 
@@ -1317,16 +1320,16 @@ function createTestHost({
   function resolvePluginDirManifest(pluginDir, explicitManifest) {
     const rawDir = typeof pluginDir === 'string' ? pluginDir : '';
     if (isUnsafeSdkPath(rawDir)) {
-      throw new Error('ERR_INVALID_MANIFEST_PATH:unsafe-plugin-dir');
+      throw new Error(`${TEST_HOST_ERROR.INVALID_MANIFEST_PATH}:unsafe-plugin-dir`);
     }
     if (explicitManifest !== null && explicitManifest !== undefined) {
       const rawRel = typeof explicitManifest === 'string' ? explicitManifest : '';
       if (!rawRel || rawRel.trim() !== rawRel || !rawRel.toLowerCase().endsWith('.json') || isUnsafeSdkPath(rawRel)) {
-        throw new Error(`ERR_INVALID_MANIFEST_PATH:${String(explicitManifest)}`);
+        throw new Error(`${TEST_HOST_ERROR.INVALID_MANIFEST_PATH}:${String(explicitManifest)}`);
       }
       const check = resolveContainedRelativePath(rawDir, rawRel, { mustExist: true, label: rawRel });
       if (!check.ok) {
-        throw new Error(`ERR_INVALID_MANIFEST_PATH:${check.error}`);
+        throw new Error(`${TEST_HOST_ERROR.INVALID_MANIFEST_PATH}:${check.error}`);
       }
       return readContainedManifestJson(check.resolvedPath, check.normalizedRel || rawRel);
     }
@@ -1335,12 +1338,12 @@ function createTestHost({
       const name = AUTO_MANIFEST_CANDIDATES[i];
       const probe = resolveContainedRelativePath(rawDir, name, { mustExist: false, label: name });
       if (!probe.ok) {
-        throw new Error(`ERR_INVALID_MANIFEST_PATH:${probe.error}`);
+        throw new Error(`${TEST_HOST_ERROR.INVALID_MANIFEST_PATH}:${probe.error}`);
       }
       const st = lstatOrNullBigInt(probe.resolvedPath);
       if (!st) continue;
       if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n) {
-        throw new Error(`ERR_INVALID_MANIFEST_PATH:invalid-manifest-entry:${name}`);
+        throw new Error(`${TEST_HOST_ERROR.INVALID_MANIFEST_PATH}:invalid-manifest-entry:${name}`);
       }
       found.push({ resolvedPath: fs.realpathSync(probe.resolvedPath), label: probe.normalizedRel || name });
     }
@@ -1599,13 +1602,49 @@ function createTestHost({
       return findElementDeep(sr, 'classEither', 'ag-ui-body', 'ag-inline-body');
     },
     emitUpdateStatus(pluginId, status = {}) {
-      const next = {
-        ...(pluginUpdatesStore.get(pluginId) || {}),
-        ...(status || {}),
-        pluginId,
-      };
+      const prev = pluginUpdatesStore.get(pluginId);
+      const next = Object.create(null);
+      if (prev && typeof prev === 'object') {
+        for (const k of Object.keys(prev)) {
+          if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+          next[k] = prev[k];
+        }
+      }
+      if (status && typeof status === 'object') {
+        for (const k of Object.keys(status)) {
+          if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+          next[k] = status[k];
+        }
+      }
+      next.pluginId = pluginId;
       pluginUpdatesStore.set(pluginId, next);
-      kernel.pushUpdateStatus({ kind: 'plugin-update-status', state: { plugins: { [pluginId]: next } } }, hostToken);
+      const pluginsMap = Object.create(null);
+      pluginsMap[pluginId] = next;
+      return kernel.pushUpdateStatus({ kind: 'plugin-update-status', state: { plugins: pluginsMap } }, hostToken);
+    },
+    disposePlugin(pluginId) {
+      mountedPluginIds.delete(pluginId);
+      return harness.disposePlugin(pluginId);
+    },
+    dispose() {
+      if (hostDisposed) return;
+      hostDisposed = true;
+      for (const pid of Array.from(mountedPluginIds)) {
+        try {
+          harness.disposePlugin(pid);
+        } catch (_err) {
+          // Best-effort cleanup across remaining mounted plugins
+        }
+      }
+      mountedPluginIds.clear();
+      pluginUpdatesStore.clear();
+      settingsBindings.clear();
+      secretsBindings.clear();
+      netBindings.clear();
+      pluginConfigScopeAccess.clear();
+      if (kernel && typeof kernel.dispose === 'function') {
+        kernel.dispose();
+      }
     },
     markHostIgnored(el) {
       if (el && typeof el.setAttribute === 'function') {

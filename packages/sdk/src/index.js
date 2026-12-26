@@ -10,6 +10,7 @@
  */
 
 const { defineAddon, h } = require('./browser');
+const { TEST_HARNESS_VERSION, createKernelTestHarness } = require('./test-harness-browser');
 
 function freezePublicEnum(entries) {
   const out = Object.create(null);
@@ -55,6 +56,7 @@ const TEST_HOST_ERROR = freezePublicEnum({
   MANIFEST_FILE_NOT_FOUND: 'ERR_MANIFEST_FILE_NOT_FOUND',
   MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID',
   MISSING_RENDERER_ENTRY: 'ERR_MISSING_RENDERER_ENTRY',
+  INVALID_MANIFEST_PATH: 'ERR_INVALID_MANIFEST_PATH',
 });
 
 /**
@@ -72,6 +74,8 @@ module.exports = {
   defineAddon,
   h,
   createTestHost,
+  createKernelTestHarness,
+  TEST_HARNESS_VERSION,
   TEST_HOST_SURFACE,
   TEST_HOST_ERROR,
 };

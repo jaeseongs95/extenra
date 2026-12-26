@@ -1098,13 +1098,13 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
     const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     tmpPath = path.join(dir, tmpName);
     fsImpl.writeFileSync(tmpPath, text, { encoding: 'utf8', mode, flag: 'wx' });
+    if (chmodAfterRename) {
+      chmodBestEffortSync(tmpPath, mode, fsImpl);
+    }
     renameWithTransientRetrySync(tmpPath, absPath, {
       fsImpl,
       retryCount: normalizeTransientRetryCount(retryCount),
     });
-    if (chmodAfterRename) {
-      chmodBestEffortSync(absPath, mode, fsImpl);
-    }
     return { ok: true, reason: null };
   } catch (err) {
     unlinkTempNoFollowSafe(tmpPath, fsImpl);
@@ -1182,13 +1182,13 @@ async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
     const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     tmpPath = path.join(dir, tmpName);
     await fsp.writeFile(tmpPath, text, { encoding: 'utf8', mode, flag: 'wx' });
+    if (chmodAfterRename) {
+      await chmodBestEffortAsync(tmpPath, mode, fsp);
+    }
     await renameWithTransientRetryAsync(tmpPath, absPath, {
       fsImpl: effectiveFsImpl,
       retryDelaysMs: buildTransientRetryDelaysMs(retryCount),
     });
-    if (chmodAfterRename) {
-      await chmodBestEffortAsync(absPath, mode, fsp);
-    }
     return { ok: true, reason: null };
   } catch (err) {
     await unlinkTempNoFollowSafeAsync(tmpPath, effectiveFsImpl);
@@ -1234,6 +1234,10 @@ function sleepSyncMs(delayMs) {
     // Bounded fallback sleep when Atomics.wait throws or is unavailable.
   }
   void lastSyncSleepFallbackCode;
+}
+
+function getLastSyncSleepFallbackCode() {
+  return lastSyncSleepFallbackCode;
 }
 
 /**
@@ -1403,6 +1407,9 @@ const DANGEROUS_SPAWN_ENV_KEYS = new Set([
   'NODE_USE_ENV_PROXY',
   'NODE_COMPILE_CACHE',
   'NODE_V8_COVERAGE',
+  'NODE_ICU_DATA',
+  'ELECTRON_LOG_FILE',
+  'CHROME_DEVEL_SANDBOX',
   'HTTP_PROXY',
   'HTTPS_PROXY',
   'ALL_PROXY',
@@ -1657,6 +1664,7 @@ module.exports = {
   writeAtomicUtf8FileSafe,
   writeAtomicUtf8FileSafeAsync,
   sleepSyncMs,
+  getLastSyncSleepFallbackCode,
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,
@@ -1853,16 +1861,26 @@ function isWindowsReservedSegment(seg) {
 function validateSegmentName(seg) {
   if (!seg || seg === '.' || seg === '..') return false;
   if (seg !== seg.normalize('NFC')) return false;
-  if (hasTrailingDotOrSpaceSegment(seg) || isWindowsReservedSegment(seg)) return false;
+  if (seg.startsWith(' ') || hasTrailingDotOrSpaceSegment(seg) || isWindowsReservedSegment(seg)) return false;
   for (let i = 0; i < seg.length; i += 1) {
     const c = seg.charCodeAt(i);
-    if (c <= 0x1f || c === 0x7f || c === 0x3a) return false;
+    if (
+      c <= 0x1f ||
+      (c >= 0x7f && c <= 0x9f) ||
+      c === 0x3a ||
+      (c >= 0x200b && c <= 0x200f) ||
+      (c >= 0x202a && c <= 0x202e) ||
+      (c >= 0x2066 && c <= 0x2069) ||
+      c === 0xfeff
+    ) {
+      return false;
+    }
   }
   return true;
 }
 
 function normalizePosixRelStrict(raw) {
-  if (typeof raw !== 'string' || !raw.trim() || raw.includes('\\') || raw.startsWith('/')) {
+  if (typeof raw !== 'string' || !raw || raw !== raw.trim() || raw.includes('\\') || raw.startsWith('/')) {
     return null;
   }
   const segs = raw.split('/').filter((s) => s && s !== '.');

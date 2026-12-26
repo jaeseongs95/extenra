@@ -179,13 +179,19 @@ function buildSdkDistFileMap() {
   );
 
   const testHarnessBrowserBundle = `'use strict';
-// Auto-generated @extenra/sdk browser TestHarnessV1 IIFE bundle (zero Node dependencies).
+// Auto-generated @extenra/sdk browser TestHarnessV1 UMD/CJS+global bundle (zero Node dependencies).
 (function(globalObj) {
   const __mod = { exports: {} };
   (function(module, exports) {
 ${readLf(path.join(REPO_ROOT, 'packages', 'sdk', 'src', 'test-harness-browser.js'))}
   })(__mod, __mod.exports);
-  globalObj.ExtenraTestHarness = Object.freeze(__mod.exports);
+  const __frozen = Object.freeze(__mod.exports);
+  if (typeof module !== 'undefined' && module && module.exports) {
+    module.exports = __frozen;
+  }
+  if (globalObj && typeof globalObj === 'object') {
+    globalObj.ExtenraTestHarness = __frozen;
+  }
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 `;
 

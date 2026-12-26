@@ -210,12 +210,39 @@ function analyzeTopLevelDeclsAndMutations(ast) {
   function collectBlockLocalDecls(body, targetSet) {
     for (const s of body || []) {
       if (!s) continue;
-      if (s.type === 'VariableDeclaration') {
+      if (s.type === 'VariableDeclaration' && s.kind !== 'var') {
         for (const d of s.declarations || []) {
           for (const n of collectPatternNames(d.id)) targetSet.add(n);
         }
       } else if ((s.type === 'FunctionDeclaration' || s.type === 'ClassDeclaration') && s.id?.type === 'Identifier') {
         targetSet.add(s.id.name);
+      }
+    }
+  }
+
+  function collectHoistedVarDecls(root, targetSet) {
+    if (!root || typeof root !== 'object') return;
+    if (Array.isArray(root)) {
+      for (const it of root) collectHoistedVarDecls(it, targetSet);
+      return;
+    }
+    if (
+      root.type === 'FunctionDeclaration' ||
+      root.type === 'FunctionExpression' ||
+      root.type === 'ArrowFunctionExpression' ||
+      root.type === 'StaticBlock'
+    ) {
+      return;
+    }
+    if (root.type === 'VariableDeclaration' && root.kind === 'var') {
+      for (const d of root.declarations || []) {
+        for (const n of collectPatternNames(d.id)) targetSet.add(n);
+      }
+      return;
+    }
+    for (const k of Object.keys(root)) {
+      if (k !== 'start' && k !== 'end' && k !== 'loc' && k !== 'type') {
+        collectHoistedVarDecls(root[k], targetSet);
       }
     }
   }
@@ -307,13 +334,17 @@ function analyzeTopLevelDeclsAndMutations(ast) {
         for (const p of node.params || []) {
           for (const n of collectPatternNames(p)) localSet.add(n);
         }
+        collectHoistedVarDecls(node.body, localSet);
       } else if (node.type === 'CatchClause' && node.param) {
         for (const n of collectPatternNames(node.param)) localSet.add(n);
-      } else if (node.type === 'BlockStatement' || node.type === 'StaticBlock') {
+      } else if (node.type === 'StaticBlock') {
+        collectBlockLocalDecls(node.body, localSet);
+        collectHoistedVarDecls(node.body, localSet);
+      } else if (node.type === 'BlockStatement') {
         collectBlockLocalDecls(node.body, localSet);
       } else if (
-        (node.type === 'ForStatement' && node.init?.type === 'VariableDeclaration') ||
-        ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') && node.left?.type === 'VariableDeclaration')
+        (node.type === 'ForStatement' && node.init?.type === 'VariableDeclaration' && node.init.kind !== 'var') ||
+        ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') && node.left?.type === 'VariableDeclaration' && node.left.kind !== 'var')
       ) {
         const vd = node.type === 'ForStatement' ? node.init : node.left;
         for (const d of vd.declarations || []) {
@@ -592,6 +623,8 @@ function validateSafeEsmJson(rawText, relPosix) {
   }
 }
 
+const FORBIDDEN_ENTRY_CHAR_RE = /[\x00-\x1f\x7f\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/;
+
 function collectEsmInputFiles(esmRootDir, options = {}) {
   const excludeLowerSet = normalizeExcludeDirSet(options && options.excludeDirs);
   const realRoot = fs.realpathSync(esmRootDir);
@@ -606,7 +639,13 @@ function collectEsmInputFiles(esmRootDir, options = {}) {
     const sibLower = new Set();
     for (let i = 0; i < entries.length; i += 1) {
       const ent = entries[i];
-      if (!ent.name || ent.name.includes('\0') || /[. ]$/.test(ent.name) || isReservedSegment(ent.name)) {
+      if (
+        !ent.name ||
+        FORBIDDEN_ENTRY_CHAR_RE.test(ent.name) ||
+        ent.name.normalize('NFC') !== ent.name ||
+        /[. ]$/.test(ent.name) ||
+        isReservedSegment(ent.name)
+      ) {
         throw createEsmError(`unsafe-entry-name:${ent.name}`);
       }
       const low = ent.name.toLowerCase();
@@ -658,9 +697,16 @@ function lstatOrNull(filePath) {
 
 function hasSameStatIdentity(preStat, openStat) {
   if (!preStat || !openStat) return false;
-  if (preStat.dev !== openStat.dev) return false;
-  if ((preStat.ino !== 0n || openStat.ino !== 0n) && preStat.ino !== openStat.ino) return false;
-  return true;
+  if (
+    typeof preStat.dev !== 'bigint' ||
+    typeof openStat.dev !== 'bigint' ||
+    typeof preStat.ino !== 'bigint' ||
+    typeof openStat.ino !== 'bigint'
+  ) {
+    return false;
+  }
+  if (preStat.ino === 0n || openStat.ino === 0n) return false;
+  return preStat.dev === openStat.dev && preStat.ino === openStat.ino;
 }
 
 function readEsmInputBoundedNoFollow(filePath, relPosix) {

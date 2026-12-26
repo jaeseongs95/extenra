@@ -1423,7 +1423,9 @@ test('TC-V372-CI-01: ci.yml, sonarqube.yml, and addon-release.yml enforce persis
     'utf8'
   );
   assert.match(templateContent, /ADDON_DIR:\s*\$\{\{\s*inputs\.addon-dir\s*\}\}/);
-  assert.match(templateContent, /case\s+"\$ADDON_DIR"\s+in[\s\S]*-\*\|\*\.\.\*[\s\S]*exit\s+1/);
+  assert.match(templateContent, /case\s+"\$ADDON_DIR"\s+in[\s\S]*-\*\|\/\*\|[\s\S]*exit\s+1/);
+  assert.match(templateContent, /case\s+"\$ADDON_DIR"\s+in[\s\S]*\.\.\|\.\.\/\*[\s\S]*exit\s+1/);
+  assert.match(templateContent, /case\s+"\$ADDON_DIR"\s+in[\s\S]*\*\\\*\*\|[\s\S]*exit\s+1/);
   assert.match(templateContent, /npm\s+exec\s+--no\s+--\s+extenra-addon\s+check\s+--\s+"\$ADDON_DIR"/);
   assert.match(templateContent, /npm\s+exec\s+--no\s+--\s+extenra-addon\s+pack\s+--\s+"\$ADDON_DIR"/);
   // Ensure run: block does not directly interpolate ${{ inputs.addon-dir }}

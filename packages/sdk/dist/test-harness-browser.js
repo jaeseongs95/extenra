@@ -1,5 +1,5 @@
 'use strict';
-// Auto-generated @extenra/sdk browser TestHarnessV1 IIFE bundle (zero Node dependencies).
+// Auto-generated @extenra/sdk browser TestHarnessV1 UMD/CJS+global bundle (zero Node dependencies).
 (function(globalObj) {
   const __mod = { exports: {} };
   (function(module, exports) {
@@ -20,6 +20,43 @@ function readOwnString(obj, key) {
   if (!obj || typeof obj !== 'object' || !_hasOwn.call(obj, key)) return null;
   const val = obj[key];
   return typeof val === 'string' && val ? val : null;
+}
+
+function deepFreezeClone(val, depth = 0) {
+  if (val === null || typeof val !== 'object' || depth > 16) return val;
+  if (Array.isArray(val)) {
+    const arr = new Array(val.length);
+    for (let i = 0; i < val.length; i += 1) {
+      arr[i] = deepFreezeClone(val[i], depth + 1);
+    }
+    return Object.freeze(arr);
+  }
+  const proto = Object.getPrototypeOf(val);
+  if (proto !== null && proto !== Object.prototype) {
+    return Object.isFrozen(val) ? val : Object.freeze(val);
+  }
+  const out = proto === null ? Object.create(null) : {};
+  const keys = Object.keys(val);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    Object.defineProperty(out, k, {
+      value: deepFreezeClone(val[k], depth + 1),
+      enumerable: true,
+      writable: false,
+      configurable: false,
+    });
+  }
+  return Object.freeze(out);
+}
+
+function freezeClonedList(items) {
+  if (!Array.isArray(items)) return Object.freeze([]);
+  const out = new Array(items.length);
+  for (let i = 0; i < items.length; i += 1) {
+    out[i] = deepFreezeClone(items[i], 0);
+  }
+  return Object.freeze(out);
 }
 
 function assertKernelMethod(kernel, name) {
@@ -50,7 +87,7 @@ function createKernelTestHarness(kernel, hostToken) {
     getStatusItems: (filter) => {
       const items = assertKernelMethod(kernel, 'listStatusItems')(hostToken);
       const pid = readOwnString(filter, 'pluginId');
-      return pid ? Object.freeze(items.filter((it) => it && it.pluginId === pid)) : Object.freeze(items.slice());
+      return freezeClonedList(pid ? items.filter((it) => it && it.pluginId === pid) : items);
     },
     invokeStatusItem: (pluginId, itemId, clickEv) =>
       assertKernelMethod(kernel, 'invokeStatusItem')(pluginId, itemId, clickEv, hostToken),
@@ -58,7 +95,7 @@ function createKernelTestHarness(kernel, hostToken) {
       const items = assertKernelMethod(kernel, 'listSectionActions')(hostToken);
       const pid = readOwnString(filter, 'pluginId');
       const target = readOwnString(filter, 'target');
-      return Object.freeze(
+      return freezeClonedList(
         items.filter((it) => {
           if (!it) return false;
           if (pid && it.pluginId !== pid) return false;
@@ -72,7 +109,7 @@ function createKernelTestHarness(kernel, hostToken) {
     getSettingsPages: (filter) => {
       const items = assertKernelMethod(kernel, 'listSettingsPages')(hostToken);
       const pid = readOwnString(filter, 'pluginId');
-      return pid ? Object.freeze(items.filter((it) => it && it.pluginId === pid)) : Object.freeze(items.slice());
+      return freezeClonedList(pid ? items.filter((it) => it && it.pluginId === pid) : items);
     },
     openSettingsPage: (pluginId, pageId) => {
       const res = assertKernelMethod(kernel, 'openSettingsPage')(pluginId, pageId, hostToken);
@@ -89,7 +126,7 @@ function createKernelTestHarness(kernel, hostToken) {
     getCommands: (filter) => {
       const items = assertKernelMethod(kernel, 'listHostActions')(hostToken);
       const pid = readOwnString(filter, 'pluginId');
-      return pid ? Object.freeze(items.filter((it) => it && it.pluginId === pid)) : Object.freeze(items.slice());
+      return freezeClonedList(pid ? items.filter((it) => it && it.pluginId === pid) : items);
     },
     invokeCommand: (pluginId, actionId, ...args) =>
       assertKernelMethod(kernel, 'invokeHostAction')(pluginId, actionId, args, hostToken),
@@ -98,7 +135,7 @@ function createKernelTestHarness(kernel, hostToken) {
     getErrors: (filter) => {
       const items = assertKernelMethod(kernel, 'getErrors')(hostToken);
       const pid = readOwnString(filter, 'pluginId');
-      return pid ? Object.freeze(items.filter((it) => it && it.pluginId === pid)) : Object.freeze(items.slice());
+      return freezeClonedList(pid ? items.filter((it) => it && it.pluginId === pid) : items);
     },
     getMountedArtifactSummary: (pluginId) => assertKernelMethod(kernel, 'getMountedArtifactSummary')(pluginId, hostToken),
     emitHostEvent: (topic, payload) => assertKernelMethod(kernel, 'emitHostEvent')(topic, payload, hostToken),
@@ -128,5 +165,11 @@ module.exports = {
 };
 
   })(__mod, __mod.exports);
-  globalObj.ExtenraTestHarness = Object.freeze(__mod.exports);
+  const __frozen = Object.freeze(__mod.exports);
+  if (typeof module !== 'undefined' && module && module.exports) {
+    module.exports = __frozen;
+  }
+  if (globalObj && typeof globalObj === 'object') {
+    globalObj.ExtenraTestHarness = __frozen;
+  }
 })(typeof globalThis !== 'undefined' ? globalThis : this);

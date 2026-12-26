@@ -147,6 +147,7 @@ export interface OverlayOptions {
 }
 
 export interface OverlayHandle {
+  readonly overlayId?: string;
   readonly kind: 'popup' | 'modal' | 'panel' | 'inline-settings';
   readonly surfaceMode?: 'popup' | 'modal' | 'panel' | 'inline-settings';
   readonly element: Element;
@@ -972,13 +973,13 @@ export interface TestHarnessSnapshotApiV1 {
     pluginId: string,
     actionId: string,
     ...args: unknown[]
-  ): Promise<{ ok: boolean; reason: string | null; error?: string; result?: unknown }>;
+  ): { ok: boolean; reason: string | null; error?: string; result?: unknown };
   getHostLocale(): string;
   setLocale(locale: string, opts?: { persist?: boolean }): string;
   getErrors(filter?: { pluginId?: string }): readonly { pluginId: string; detail: string }[];
   getMountedArtifactSummary(pluginId: string): MountedArtifactSummary;
   emitHostEvent(topic: string, payload?: unknown): number;
-  emitUpdateStatus(pluginId: string, status: Partial<PluginUpdateStatus>): void;
+  emitUpdateStatus(pluginId: string, status: Partial<PluginUpdateStatus>): number;
   disposePlugin(pluginId: string): boolean;
 }
 
@@ -1015,6 +1016,7 @@ export interface TestHostHandle extends TestHarnessDomActionsV1 {
   ): Promise<MountedBundleResult>;
   mountPluginDir(pluginDir: string, opts?: { manifest?: string }): Promise<MountedPluginDirResult>;
   setViewport(width: number, height: number): void;
+  dispose(): void;
 }
 
 export const TEST_HARNESS_VERSION: 1;
@@ -1058,6 +1060,7 @@ export const TEST_HOST_ERROR: Readonly<{
   readonly MANIFEST_FILE_NOT_FOUND: 'ERR_MANIFEST_FILE_NOT_FOUND';
   readonly MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID';
   readonly MISSING_RENDERER_ENTRY: 'ERR_MISSING_RENDERER_ENTRY';
+  readonly INVALID_MANIFEST_PATH: 'ERR_INVALID_MANIFEST_PATH';
 }>;
 
 export function createTestHost(opts?: TestHostOptions): TestHostHandle;

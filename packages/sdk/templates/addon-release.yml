@@ -33,7 +33,7 @@ jobs:
           ADDON_DIR: ${{ inputs.addon-dir }}
         run: |
           case "$ADDON_DIR" in
-            ""|-*|*..*|/* ) echo "Invalid addon-dir input" >&2; exit 1 ;;
+            ""|-*|/*|..|../*|*/..|*/../*|*\**|*\?*|*\[*|*\]* ) echo "Invalid addon-dir input" >&2; exit 1 ;;
           esac
           npm exec --no -- extenra-addon check -- "$ADDON_DIR"
           npm exec --no -- extenra-addon pack -- "$ADDON_DIR"

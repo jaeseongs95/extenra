@@ -35,10 +35,10 @@
     },
     "./test-harness": {
       "browser": {
-        "types": "./test-host.d.ts",
+        "types": "./test-harness.d.ts",
         "default": "./dist/test-harness-browser.js"
       },
-      "types": "./test-host.d.ts",
+      "types": "./test-harness.d.ts",
       "default": "./src/test-harness-browser.js"
     },
     "./cli": "./bin/ag-addon.js",
@@ -57,6 +57,7 @@
     "index.d.ts",
     "browser.d.ts",
     "test-host.d.ts",
+    "test-harness.d.ts",
     "src/",
     "bin/",
     "dist/",
