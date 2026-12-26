@@ -921,12 +921,25 @@ function isDangerousConstString(val) {
   return isSecurityRelevantObjKey(val) || FORBIDDEN_CREATE_TAGS.has(val.trim().toLowerCase());
 }
 
+const DANGEROUS_LOWER_SUBSTRINGS = (() => {
+  const subs = new Set();
+  for (let i = 0; i < DANGEROUS_LOWER_TOKENS.length; i += 1) {
+    const tok = DANGEROUS_LOWER_TOKENS[i];
+    for (let s = 0; s < tok.length; s += 1) {
+      for (let e = s + 2; e <= tok.length; e += 1) {
+        subs.add(tok.slice(s, e));
+      }
+    }
+  }
+  return subs;
+})();
+
+const SINK_RELEVANT_STRING_CACHE = new Map();
+const MAX_SINK_RELEVANT_STRING_CACHE = 4096;
+
 function isDangerousTokenFragment(lower) {
   if (!lower || lower.length < 2) return false;
-  for (let i = 0; i < DANGEROUS_LOWER_TOKENS.length; i += 1) {
-    if (DANGEROUS_LOWER_TOKENS[i].includes(lower)) return true;
-  }
-  return false;
+  return DANGEROUS_LOWER_SUBSTRINGS.has(lower);
 }
 
 function isDecodedSinkRelevant(decoded, original) {
@@ -936,15 +949,33 @@ function isDecodedSinkRelevant(decoded, original) {
 
 function isSinkRelevantConstString(val) {
   if (typeof val !== 'string' || !val || val.length > 64) return false;
-  if (isDangerousConstString(val)) return true;
-  const trimmed = val.trim();
-  if (trimmed.length < 2) return false;
-  const lower = trimmed.toLowerCase();
-  if (isDangerousTokenFragment(lower) || isDangerousTokenFragment(lower.split('').reverse().join(''))) return true;
-  if (trimmed.length >= 4 && /^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) && isDecodedSinkRelevant(decodeBase64Latin1(trimmed), trimmed)) {
-    return true;
+  const cached = SINK_RELEVANT_STRING_CACHE.get(val);
+  if (cached !== undefined) return cached;
+  let result = false;
+  if (isDangerousConstString(val)) {
+    result = true;
+  } else {
+    const trimmed = val.trim();
+    if (trimmed.length >= 2) {
+      const lower = trimmed.toLowerCase();
+      if (isDangerousTokenFragment(lower) || isDangerousTokenFragment(lower.split('').reverse().join(''))) {
+        result = true;
+      } else if (
+        trimmed.length >= 4 &&
+        /^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) &&
+        isDecodedSinkRelevant(decodeBase64Latin1(trimmed), trimmed)
+      ) {
+        result = true;
+      } else if (trimmed.includes('%') && isDecodedSinkRelevant(safeDecodeUri(trimmed, true), trimmed)) {
+        result = true;
+      }
+    }
   }
-  return trimmed.includes('%') && isDecodedSinkRelevant(safeDecodeUri(trimmed, true), trimmed);
+  if (SINK_RELEVANT_STRING_CACHE.size >= MAX_SINK_RELEVANT_STRING_CACHE) {
+    SINK_RELEVANT_STRING_CACHE.clear();
+  }
+  SINK_RELEVANT_STRING_CACHE.set(val, result);
+  return result;
 }
 
 const DROP_SAFE_DANGEROUS_EXACT_LOWER = new Set([
@@ -3067,16 +3098,28 @@ function evalBinaryNumberOp(op, a, b) {
 }
 
 function evalUnaryNumberCandidate(unaryNode, state, depth) {
-  const sub = evalStaticNumberCandidates(unaryNode.argument, state, depth + 1);
+  const sub = evalStaticNumberCandidates(unaryNode.argument, state, depth + 1, true);
   if (unaryNode.operator === '+') return sub.map((n) => +n);
   if (unaryNode.operator === '-') return sub.map((n) => -n);
   if (unaryNode.operator === '~') return sub.map((n) => ~n);
   return [];
 }
 
-function evalBinaryNumberCandidate(binNode, state, depth) {
-  const left = evalStaticNumberCandidates(binNode.left, state, depth + 1);
-  const right = evalStaticNumberCandidates(binNode.right, state, depth + 1);
+function evalBinaryNumberCandidate(binNode, state, depth, strictNumeric = true, nonExactRef = null) {
+  const opStrict = strictNumeric || PURE_NUMERIC_BINARY_OPS.has(binNode.operator);
+  const leftRef = opStrict ? null : { hit: false };
+  const rightRef = opStrict ? null : { hit: false };
+  const left = evalStaticNumberCandidates(binNode.left, state, depth + 1, opStrict, leftRef);
+  const right = evalStaticNumberCandidates(binNode.right, state, depth + 1, opStrict, rightRef);
+  if (!opStrict && binNode.operator === '+') {
+    if (left.length > 0 && rightRef.hit && !isStringProducingExpr(binNode.right, state, 0)) {
+      markFoldOverflow(state);
+    }
+    if (right.length > 0 && leftRef.hit && !isStringProducingExpr(binNode.left, state, 0)) {
+      markFoldOverflow(state);
+    }
+    if (nonExactRef && (leftRef.hit || rightRef.hit)) nonExactRef.hit = true;
+  }
   const out = [];
   for (const l of left) {
     for (const r of right) {
@@ -3104,7 +3147,7 @@ function evalMemberNumberCandidate(c, state, depth) {
   return out;
 }
 
-function evalSingleNumberCandidate(c, state, depth) {
+function evalSingleNumberCandidate(c, state, depth, strictNumeric = true, nonExactRef = null) {
   if (c.type === 'Literal') {
     if (typeof c.value !== 'number') return [];
     if (!Number.isFinite(c.value)) {
@@ -3115,23 +3158,23 @@ function evalSingleNumberCandidate(c, state, depth) {
   }
   if (c.type === 'Identifier') {
     const rec = getBindingRec(state, c.name);
-    if (
-      rec &&
-      (rec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) ||
-        rec.flags.has(OBJ_FLAG.NON_EXACT_STRING) ||
-        rec.flags.has(OBJ_FLAG.HAS_NON_STR_NUM_PRIMITIVE))
-    ) {
-      markFoldOverflow(state);
+    if (rec) {
+      if (rec.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) {
+        markFoldOverflow(state);
+      } else if (rec.flags.has(OBJ_FLAG.NON_EXACT_STRING) || rec.flags.has(OBJ_FLAG.HAS_NON_STR_NUM_PRIMITIVE)) {
+        if (strictNumeric) markFoldOverflow(state);
+        else if (nonExactRef) nonExactRef.hit = true;
+      }
     }
     return rec ? Array.from(rec.numVals) : [];
   }
   if (c.type === 'UnaryExpression') return evalUnaryNumberCandidate(c, state, depth);
-  if (c.type === 'BinaryExpression') return evalBinaryNumberCandidate(c, state, depth);
+  if (c.type === 'BinaryExpression') return evalBinaryNumberCandidate(c, state, depth, strictNumeric, nonExactRef);
   if (c.type === 'MemberExpression') return evalMemberNumberCandidate(c, state, depth);
   return [];
 }
 
-function evalStaticNumberCandidates(node, state, depth = 0) {
+function evalStaticNumberCandidates(node, state, depth = 0, strictNumeric = true, nonExactRef = null) {
   if (!node || typeof node !== 'object') return [];
   if (depth > 24) {
     markFoldOverflow(state);
@@ -3139,7 +3182,7 @@ function evalStaticNumberCandidates(node, state, depth = 0) {
   }
   const out = [];
   for (const c of expandAstCandidates(node, 0, state)) {
-    out.push(...evalSingleNumberCandidate(c, state, depth));
+    out.push(...evalSingleNumberCandidate(c, state, depth, strictNumeric, nonExactRef));
   }
   return dedupeNumbers(out, MAX_NUM_CANDIDATES, state);
 }
@@ -4480,7 +4523,7 @@ function collectReturnFromBlock(body, childState, retRec, depth, budget, isRootF
 }
 
 function collectNestedYieldsFromExpr(node, childState, retRec, depth, budget) {
-  if (!node || typeof node !== 'object' || !retRec || !budget || budget.steps >= 128) return;
+  if (!node || typeof node !== 'object' || !retRec || !budget || !budget.isGenerator || budget.steps >= 128) return;
   if (Array.isArray(node)) {
     for (const item of node) collectNestedYieldsFromExpr(item, childState, retRec, depth, budget);
     return;
@@ -9200,8 +9243,8 @@ function evalBinaryAddStrings(binNode, state, depth) {
   const lReg = collectRegexToStringsFromNode(binNode.left, state, depth + 1);
   const rReg = collectRegexToStringsFromNode(binNode.right, state, depth + 1);
   if (lStr.length === 0 && rStr.length === 0 && lArr.length === 0 && rArr.length === 0 && lReg.length === 0 && rReg.length === 0) return [];
-  const lNum = evalStaticNumberCandidates(binNode.left, state, depth + 1).map(String);
-  const rNum = evalStaticNumberCandidates(binNode.right, state, depth + 1).map(String);
+  const lNum = evalStaticNumberCandidates(binNode.left, state, depth + 1, false).map(String);
+  const rNum = evalStaticNumberCandidates(binNode.right, state, depth + 1, false).map(String);
   const leftList = dedupeStrings([...lStr, ...lArr, ...lReg, ...lNum]);
   const rightList = dedupeStrings([...rStr, ...rArr, ...rReg, ...rNum]);
   if (rightList.length === 0 && leftList.length > 0) {
@@ -9249,7 +9292,7 @@ function evalCoercibleStringCandidates(node, state, depth, { includeNumbers = fa
   out.push(...collectRegexToStringsFromNode(node, state, depth));
   out.push(...evalCoercedObjPropStrings(node, state, depth));
   if (includeNumbers) {
-    for (const n of evalStaticNumberCandidates(node, state, depth)) out.push(String(n));
+    for (const n of evalStaticNumberCandidates(node, state, depth, false)) out.push(String(n));
   }
   return dedupeStrings(out);
 }
@@ -9767,14 +9810,47 @@ function populateNewUrlRec(rec, safeArgs, state, depth) {
   if (spRec.objProps.size > 0) setPropOnTargetRec(rec, 'searchParams', spRec);
 }
 
+function isDeclaredInLexicalChain(scopeInfo, name) {
+  let s = scopeInfo;
+  while (s) {
+    if (s.declared && s.declared.has(name)) return true;
+    s = s.parent;
+  }
+  return false;
+}
+
+function isPureNativeBlobOrFileBindingRec(rec, expectedFlag) {
+  if (!rec || !rec.flags.has(expectedFlag)) return false;
+  return !(
+    rec.flags.has(OBJ_FLAG.HAS_UNRESOLVED_VALUE) ||
+    rec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) ||
+    rec.flags.has(OBJ_FLAG.CALLABLE_OVERFLOW) ||
+    rec.flags.has(OBJ_FLAG.DYNAMIC_STRING) ||
+    rec.flags.has(OBJ_FLAG.NON_EXACT_STRING) ||
+    rec.fnNodes.length > 0 ||
+    rec.classNodes.length > 0 ||
+    rec.boundFnNodes.length > 0 ||
+    rec.objProps.size > 0 ||
+    rec.constVals.size > 0 ||
+    rec.numVals.size > 0 ||
+    rec.arrItems.length > 0 ||
+    Boolean(rec.objOverflow) ||
+    Boolean(rec.arrOverflow) ||
+    rec.protoRefs.size > 0
+  );
+}
+
 function isProvenNativeBlobCalleeNode(node, state, depth = 0) {
   if (!node || typeof node !== 'object' || depth > 6) return false;
   if (node.type === 'ChainExpression') return isProvenNativeBlobCalleeNode(node.expression, state, depth + 1);
   if (node.type === 'Identifier') {
     const rec = getBindingRec(state, node.name);
     if (node.name === 'Blob' || node.name === 'File') {
-      if (!rec) return true;
-      return !rec.flags.has(OBJ_FLAG.HAS_UNRESOLVED_VALUE) && !rec.flags.has(OBJ_FLAG.FOLD_OVERFLOW);
+      const expectedFlag = node.name === 'Blob' ? OBJ_FLAG.BLOB_CTOR : OBJ_FLAG.FILE_CTOR;
+      if (!rec) {
+        return !isDeclaredInLexicalChain(state && state.evalScopeInfo, node.name);
+      }
+      return isPureNativeBlobOrFileBindingRec(rec, expectedFlag);
     }
     const cands = expandAstCandidates(node, 0, state);
     if (cands.length === 0) return false;
@@ -11342,7 +11418,7 @@ function extractAstRhsRec(rhsNode, state, depth = 0) {
     const rec = createEmptyRec();
     for (const s of evalStaticStringCandidates(rhsNode, state, depth + 1)) rec.constVals.add(s);
     populateRhsPrefixVals(rec, rhsNode, state, depth);
-    for (const n of evalStaticNumberCandidates(rhsNode, state, depth + 1)) rec.numVals.add(n);
+    for (const n of evalStaticNumberCandidates(rhsNode, state, depth + 1, false)) rec.numVals.add(n);
     populateComplexRecFields(rec, rhsNode, state, depth);
     propagateDangerousBlobUrlThroughStringExpr(rec, rhsNode, state, depth);
     if (isStringProducingExpr(rhsNode, state, 0)) rec.flags.add(OBJ_FLAG.DYNAMIC_STRING);
@@ -13669,11 +13745,28 @@ function getSharedBufferAliasMutations(targetObjExpr, state) {
   return out;
 }
 
+const PARAM_BUFFER_ACCESS_MEMO = new WeakMap();
+
 function astBodyAccessesParamBufferOrSubarray(node, paramName, depth = 0, aliases = null) {
   if (!node || typeof node !== 'object' || depth > 16) return false;
-  const paramAliases = aliases || new Set([paramName]);
+  if (depth === 0 && !aliases && !Array.isArray(node)) {
+    let byName = PARAM_BUFFER_ACCESS_MEMO.get(node);
+    if (byName && byName.has(paramName)) return byName.get(paramName);
+    const computed = astBodyAccessesParamBufferOrSubarrayImpl(node, paramName, 0, new Set([paramName]));
+    if (!byName) {
+      byName = new Map();
+      PARAM_BUFFER_ACCESS_MEMO.set(node, byName);
+    }
+    byName.set(paramName, computed);
+    return computed;
+  }
+  return astBodyAccessesParamBufferOrSubarrayImpl(node, paramName, depth, aliases || new Set([paramName]));
+}
+
+function astBodyAccessesParamBufferOrSubarrayImpl(node, paramName, depth, paramAliases) {
+  if (!node || typeof node !== 'object' || depth > 16) return false;
   if (Array.isArray(node)) {
-    return node.some((it) => astBodyAccessesParamBufferOrSubarray(it, paramName, depth + 1, paramAliases));
+    return node.some((it) => astBodyAccessesParamBufferOrSubarrayImpl(it, paramName, depth + 1, paramAliases));
   }
   if (
     node.type === 'VariableDeclarator' &&
@@ -13744,7 +13837,7 @@ function astBodyAccessesParamBufferOrSubarray(node, paramName, depth = 0, aliase
   }
   for (const key of Object.keys(node)) {
     if (NON_VALUE_SKIP_KEYS.has(key)) continue;
-    if (astBodyAccessesParamBufferOrSubarray(node[key], paramName, depth + 1, paramAliases)) return true;
+    if (astBodyAccessesParamBufferOrSubarrayImpl(node[key], paramName, depth + 1, paramAliases)) return true;
   }
   return false;
 }

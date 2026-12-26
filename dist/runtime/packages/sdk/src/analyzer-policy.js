@@ -191,7 +191,7 @@ const RULE_CATALOG = Object.freeze(
 );
 
 const INTERNAL_TOKEN_SCRUB_RE =
-  /\b(?:FoldOverflow|CallableOverflow|NonExactString|HasUnresolvedValue|DangerousBlobUrl|ExecutableBlob|SEC-\d+|I-\d{4}|S-\d{4}|T-\d{4}|Wave\s*\d+)\b/gi;
+  /\b(?:FoldOverflow|CallableOverflow|NonExactString|HasUnresolvedValue|DangerousBlobUrl|ExecutableBlob|SEC-\d+|I-\d{3,}|S-\d{3,}|T-\d{3,}|Wave\s*\d+)\b/gi;
 
 function scrubPublicMessage(raw) {
   return String(raw || '').replace(INTERNAL_TOKEN_SCRUB_RE, 'restricted').trim();
@@ -211,7 +211,7 @@ function classifyRuleId(msg) {
     return 'EXA-LIMIT-CALL-001';
   }
   if (lower.includes('truncated ')) return 'EXA-LIMIT-FOLD-001';
-  if (lower.includes('uri') || lower.includes('scheme')) {
+  if (/\buri\b/.test(lower) || /\bscheme\b/.test(lower)) {
     return lower.includes('dynamic') || lower.includes('unresolved') ? 'EXA-DYN-URI-001' : 'EXA-URI-001';
   }
   if (lower.includes('eval') || lower.includes('timer') || lower.includes('dynamic import') || lower.includes('dynamic code') || lower.includes('constructor sink')) {
@@ -314,7 +314,10 @@ function validatePolicyVersion(raw) {
 
 function formatDiagnosticsText(result) {
   const lines = [];
-  const header = `Extenra Analyzer Policy v${result && result.policyVersion ? result.policyVersion : POLICY_VERSION}.${POLICY_REVISION.split('.')[1] || '0'} (ok=${Boolean(result && result.ok)})`;
+  const revRaw = result && typeof result.policyRevision === 'string' && result.policyRevision ? result.policyRevision : POLICY_REVISION;
+  const verNum = result && result.policyVersion ? result.policyVersion : POLICY_VERSION;
+  const minor = revRaw.includes('.') ? revRaw.split('.')[1] : '0';
+  const header = `Extenra Analyzer Policy v${verNum}.${minor} (ok=${Boolean(result && result.ok)})`;
   lines.push(header);
   const diags = result && Array.isArray(result.diagnostics) ? result.diagnostics : [];
   for (let i = 0; i < diags.length; i += 1) {

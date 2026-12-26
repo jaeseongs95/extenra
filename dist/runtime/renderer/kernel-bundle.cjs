@@ -10635,6 +10635,7 @@ function createPlacementEngine(doc, win, options) {
     let syncing = false;
     let resizeObserver = null;
     let rafId = null;
+    let lastPlacement = null;
 
     const sync = () => {
       if (disposed || syncing) return null;
@@ -10667,6 +10668,7 @@ function createPlacementEngine(doc, win, options) {
             reportSafeWarn('placement-engine:recheckCenterRect', err);
           }
         }
+        lastPlacement = placement;
         if (typeof onUpdate === 'function') {
           try {
             onUpdate(placement);
@@ -10737,6 +10739,7 @@ function createPlacementEngine(doc, win, options) {
 
     return _ObjectFreeze({
       initial,
+      getLastPlacement: () => lastPlacement,
       reposition: sync,
       dispose() {
         if (disposed) return;
@@ -11259,9 +11262,15 @@ function createRegionObserver(doc, win, options) {
     _MapDelete(observersByPlugin, pluginId);
   }
 
+  function countPluginObservers(pluginId) {
+    const set = _MapGet(observersByPlugin, pluginId);
+    return set ? _SetSize(set) : 0;
+  }
+
   return _ObjectFreeze({
     observeRegion,
     observeMutations,
+    countPluginObservers,
     disposePluginObservers,
   });
 }
@@ -12070,6 +12079,8 @@ const {
   _String,
   _StringTrim,
   _StringToLowerCase,
+  _StringToUpperCase,
+  _StringReplace,
   _StringStartsWith,
   _StringSplit,
   _Number,
@@ -12078,6 +12089,7 @@ const {
   defineSafeDataProp,
   pushSafeOwn,
   getOwn,
+  regexTestSafe,
   isTrustedUiEvent,
   reportSafeWarn,
   _Boolean,
@@ -14338,13 +14350,20 @@ function readLocaleSwitchSnapshot(rootEl, themeAndI18n) {
   });
 }
 
+const INTEGER_STR_RE = /^-?\d+$/;
+
 function escapeAttrSelectorValue(val) {
-  return _String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  let out = _StringReplace(_String(val), /\\/g, '\\\\');
+  out = _StringReplace(out, /"/g, '\\"');
+  out = _StringReplace(out, /\n/g, '\\a ');
+  out = _StringReplace(out, /\r/g, '\\d ');
+  out = _StringReplace(out, /\f/g, '\\c ');
+  return out;
 }
 
 function unwrapFieldControl(el) {
   if (!el || typeof el.tagName !== 'string') return el;
-  const tag = el.tagName.toUpperCase();
+  const tag = _StringToUpperCase(el.tagName);
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return el;
   if (tag === 'DIV' || tag === 'LABEL') {
     const inner = queryFirstSafe(el, 'input, textarea, select, button');
@@ -14419,15 +14438,38 @@ const HARNESS_ARIA_KEYS = _ObjectFreeze([
   'current',
 ]);
 
+function isShadowRootLike(root) {
+  return _Boolean(root && typeof root === 'object' && (root.mode !== undefined || root.host !== undefined || root.tagName === '#shadow-root'));
+}
+
+function resolveFocusedElementInRoot(sr, doc, headerSr = null) {
+  if (sr && sr.activeElement) return sr.activeElement;
+  if (headerSr && headerSr.activeElement) return headerSr.activeElement;
+  const docActive = doc && doc.activeElement ? doc.activeElement : null;
+  if (!docActive) return null;
+  if (isShadowRootLike(sr)) {
+    if (typeof sr.contains === 'function' && sr.contains(docActive)) return docActive;
+    if (headerSr && typeof headerSr.contains === 'function' && headerSr.contains(docActive)) return docActive;
+    return null;
+  }
+  if (sr && typeof sr.contains === 'function') {
+    if (sr.contains(docActive)) return docActive;
+    if (headerSr && typeof headerSr.contains === 'function' && headerSr.contains(docActive)) return docActive;
+    return null;
+  }
+  return docActive;
+}
+
 /**
  * Builds a frozen serializable snapshot DTO for an overlay node or control.
  *
  * @param {Record<string, unknown> | null | undefined} el
  * @param {Record<string, unknown> | null | undefined} sr
  * @param {Record<string, unknown> | null | undefined} doc
+ * @param {Record<string, unknown> | null | undefined} [headerSr]
  * @returns {Record<string, unknown> | null}
  */
-function buildOverlayNodeSnapshot(el, sr, doc) {
+function buildOverlayNodeSnapshot(el, sr, doc, headerSr = null) {
   if (!el) return null;
   const getAttr = typeof el.getAttribute === 'function' ? (k) => el.getAttribute(k) : () => null;
   const ariaObj = _ObjectCreate(null);
@@ -14436,14 +14478,15 @@ function buildOverlayNodeSnapshot(el, sr, doc) {
     const v = getAttr(`aria-${k}`);
     ariaObj[k] = v === undefined || v === null ? null : _String(v);
   }
-  const active = (sr && sr.activeElement) || (doc && doc.activeElement) || null;
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : null;
+  const active = resolveFocusedElementInRoot(sr, doc, headerSr);
+  const tag = typeof el.tagName === 'string' ? _StringToUpperCase(el.tagName) : null;
   const isCheckable = tag === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio');
   const rawValue = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ? el.value : null;
   const rawTabIndex = getAttr('tabindex');
   let tabIndex = null;
-  if (typeof rawTabIndex === 'string' && /^-?\d+$/.test(rawTabIndex.trim())) {
-    tabIndex = _Number(rawTabIndex.trim());
+  const trimmedTabIndex = typeof rawTabIndex === 'string' ? _StringTrim(rawTabIndex) : '';
+  if (trimmedTabIndex && regexTestSafe(INTEGER_STR_RE, trimmedTabIndex)) {
+    tabIndex = _Number(trimmedTabIndex);
   } else if (typeof el.tabIndex === 'number') {
     tabIndex = el.tabIndex;
   }
@@ -14454,7 +14497,7 @@ function buildOverlayNodeSnapshot(el, sr, doc) {
     textContent: _String(el.textContent || ''),
     value: rawValue === undefined || rawValue === null ? null : _String(rawValue),
     checked: isCheckable ? _Boolean(el.checked) : null,
-    disabled: _Boolean(el.disabled || el.hasAttribute && el.hasAttribute('disabled') || ariaObj.disabled === 'true'),
+    disabled: _Boolean(el.disabled || (el.hasAttribute && el.hasAttribute('disabled')) || ariaObj.disabled === 'true'),
     hidden: _Boolean(el.hidden || (el.hasAttribute && el.hasAttribute('hidden'))),
     placeholder: getAttr('placeholder') || null,
     title: getAttr('title') || null,
@@ -14490,10 +14533,11 @@ function collectOverlayNodeIds(sr) {
  *
  * @param {Record<string, unknown> | null | undefined} sr
  * @param {Record<string, unknown> | null | undefined} doc
+ * @param {Record<string, unknown> | null | undefined} [headerSr]
  * @returns {string | null}
  */
-function findFocusedOverlayNodeId(sr, doc) {
-  let cur = (sr && sr.activeElement) || (doc && doc.activeElement) || null;
+function findFocusedOverlayNodeId(sr, doc, headerSr = null) {
+  let cur = resolveFocusedElementInRoot(sr, doc, headerSr);
   let hops = 0;
   while (cur && hops < 16) {
     const id = typeof cur.getAttribute === 'function' ? cur.getAttribute('data-ag-node-id') : null;
@@ -15383,6 +15427,7 @@ function createToastAndDialogManager(doc, win, options) {
 
       if (typeof dlg.addEventListener === 'function') {
         dlg.addEventListener('cancel', (ev) => {
+          if (ev && ev.isTrusted === false) return;
           if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
           finish(mode === DIALOG_MODES.PROMPT ? null : false);
         });
@@ -15612,6 +15657,15 @@ function createToastAndDialogManager(doc, win, options) {
     return null;
   }
 
+  function getClosedShadowRoots() {
+    const roots = [];
+    if (toastShadowRoot) pushSafeOwn(roots, toastShadowRoot);
+    _MapForEach(activeDialogMeta, (rec) => {
+      if (rec && rec.sr) pushSafeOwn(roots, rec.sr);
+    });
+    return _ObjectFreeze(roots);
+  }
+
   return _ObjectFreeze({
     showToast,
     confirm,
@@ -15620,6 +15674,7 @@ function createToastAndDialogManager(doc, win, options) {
     listDialogSnapshots,
     getToastViewportBox,
     getDialogViewportBox,
+    getClosedShadowRoots,
     disposePlugin,
     dispose,
   });
@@ -20538,6 +20593,7 @@ function createAddonContextV3(rawOptions) {
   const addManagedListener = getOwn(rawOptions, 'addManagedListener');
   const safeTimers = getOwn(rawOptions, 'safeTimers');
   const overlayRegistry = getOwn(rawOptions, 'overlayRegistry') || null;
+  const onRegisterTimerCounter = getOwn(rawOptions, 'onRegisterTimerCounter');
   // Use own-property lookups so inherited prototype properties never expose undeclared capabilities.
   const pluginId = getOwn(pluginMeta, 'pluginId');
   const displayName = getOwn(pluginMeta, 'displayName') || pluginId;
@@ -20648,6 +20704,9 @@ function createAddonContextV3(rawOptions) {
   const browserIo = createBrowserIo(doc, win, { hostBridge, assertActive });
   const activeTimeouts = new _Set();
   const activeIntervals = new _Set();
+  if (typeof onRegisterTimerCounter === 'function') {
+    onRegisterTimerCounter(() => _SetSize(activeTimeouts) + _SetSize(activeIntervals));
+  }
   addDisposer(() => {
     _SetForEach(activeTimeouts, (tid) => {
       try {
@@ -21064,7 +21123,14 @@ function createAddonContextV3(rawOptions) {
               : _String(liveTitle || '');
           },
           attributionText: badge ? _String(badge.textContent || '') : `Addon: ${displayName}`,
-          getPlacement: () => normalizeOverlayPlacementDto(tracker ? tracker.reposition() : null),
+          getPlacement: () =>
+            normalizeOverlayPlacementDto(
+              tracker
+                ? typeof tracker.getLastPlacement === 'function'
+                  ? tracker.getLastPlacement()
+                  : tracker.reposition()
+                : null
+            ),
           reposition: () => normalizeOverlayPlacementDto(tracker ? tracker.reposition() : null),
           getLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? _String(themeAndI18n.getLocale() || 'en') : 'en'),
           getLocaleSwitchSnapshot: () => readLocaleSwitchSnapshot(sr, themeAndI18n),
@@ -27458,6 +27524,7 @@ function createHostSettingsUi(doc, win, opts) {
       safeAppendChild(headerActions, localeSwitch.element);
     }
     safeAppendChild(header, headerActions);
+    let headerShadowRef = null;
     inlineHeaderStyleEl = null;
     canvasStyleEl = null;
     if (domPrims.hasNativeDom || typeof header.attachShadow === 'function' || isCanvas) {
@@ -27467,6 +27534,7 @@ function createHostSettingsUi(doc, win, opts) {
         try {
           const headerShadow = safeAttachShadow(headerHost, SHADOW_MODES.CLOSED);
           if (!headerShadow) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          headerShadowRef = headerShadow;
           const hStyle = safeCreateElement('style');
           hStyle.textContent = combinedInlineCss;
           inlineHeaderStyleEl = hStyle;
@@ -27486,6 +27554,7 @@ function createHostSettingsUi(doc, win, opts) {
     }
 
     let bodyEl;
+    let canvasShadowRef = null;
     if (isCanvas && (domPrims.hasNativeDom || typeof pageWrap.attachShadow === 'function')) {
       const canvasHost = safeCreateElement('div');
       canvasHost.className = 'ag-inline-canvas-host';
@@ -27505,6 +27574,7 @@ function createHostSettingsUi(doc, win, opts) {
           closePluginPane({ restoreNative: true });
           throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
         }
+        canvasShadowRef = canvasShadow;
         const cStyle = safeCreateElement('style');
         cStyle.textContent = combinedInlineCss;
         canvasStyleEl = cStyle;
@@ -27625,6 +27695,9 @@ function createHostSettingsUi(doc, win, opts) {
     activePluginPageId = ownerPageId !== undefined ? ownerPageId : null;
     activePluginCloseFn = notifyClosedOnce;
     activeInlineOverlayId = inlineOverlayId;
+    activeNativeTabLabel = null;
+    const inlineBodyFocusRoot = isCanvas && canvasShadowRef ? canvasShadowRef : pluginShadowRoot || bodyEl;
+    const inlineHeaderFocusRoot = headerShadowRef || pluginShadowRoot || header;
     if (overlayRegistry && typeof overlayRegistry.register === 'function') {
       overlayRegistry.register(inlineOverlayId, {
         id: inlineOverlayId,
@@ -27640,12 +27713,13 @@ function createHostSettingsUi(doc, win, opts) {
         getLocaleSwitchSnapshot: () => readLocaleSwitchSnapshot(header, themeAndI18n),
         hasCanvasBody: isCanvas,
         getNodeIds: () => collectOverlayNodeIds(bodyEl),
-        getFocusedNodeId: () => findFocusedOverlayNodeId(bodyEl, doc),
+        getFocusedNodeId: () => findFocusedOverlayNodeId(inlineBodyFocusRoot, doc, inlineHeaderFocusRoot),
         getStyleText: () => (pluginStyleEl ? _String(pluginStyleEl.textContent || '') : null),
         getBorderRadius: () => (pluginPaneHostElement && pluginPaneHostElement.style ? pluginPaneHostElement.style.borderRadius || null : null),
         isOpen: () => !closed,
         getState: () => (schemaController ? schemaController.getState() : null),
-        getNodeSnapshot: (target) => buildOverlayNodeSnapshot(resolveOverlayTargetElement(bodyEl, header, target), bodyEl, doc),
+        getNodeSnapshot: (target) =>
+          buildOverlayNodeSnapshot(resolveOverlayTargetElement(bodyEl, header, target), inlineBodyFocusRoot, doc, inlineHeaderFocusRoot),
         getTargetViewportBox: (target) => readElementViewportBox(resolveOverlayTargetElement(bodyEl, header, target)),
       });
     }
@@ -27708,6 +27782,7 @@ function createHostSettingsUi(doc, win, opts) {
     syncHostThemeAttribute();
     paneHostElement.style.display = 'block';
     isOpen = true;
+    activeNativeTabLabel = null;
     updateNavVisualState(true, activeTheme);
     updatePluginNavVisualState(null, null, null, null);
     renderPanel();
@@ -27992,6 +28067,8 @@ function createHostSettingsUi(doc, win, opts) {
         }
       }
       if (clickHost && clickHost.contains && clickHost.contains(target)) {
+        const clickedLabel = _StringTrim(_String(target.textContent || ''));
+        activeNativeTabLabel = clickedLabel || null;
         closePanel({ restoreNative: false });
         closePluginPane({ restoreNative: true });
         if (!isOpen && !activePluginPageKey) {
@@ -28392,9 +28469,15 @@ function createHostSettingsUi(doc, win, opts) {
         isOpen,
         activePluginPageKey,
         activeNativeTabLabel,
-        nativePanelVisible: _Boolean(!isOpen && !activePluginPageKey && mountedContentPane),
+        nativePanelVisible: _Boolean(!isOpen && !activePluginPageKey && mountedContentPane && mountedContentPane.isConnected !== false),
         inlineOverlayId: activeInlineOverlayId,
       }),
+    getClosedShadowRoots: () => {
+      const roots = [];
+      if (shadowRoot) pushSafeOwn(roots, shadowRoot);
+      if (pluginShadowRoot) pushSafeOwn(roots, pluginShadowRoot);
+      return _ObjectFreeze(roots);
+    },
     getElements: () => ({
       navElement,
       pluginNavElements: _ArraySlice(pluginNavElements),
@@ -28469,6 +28552,7 @@ const {
   _Boolean,
   _ArraySlice,
   _StringSplit,
+  _StringToUpperCase,
 } = require('./primordials');
 const {
   hardenReturnedPromise,
@@ -28980,6 +29064,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   const pluginUpdateListeners = new _Map(); // pluginId -> Set<Function>
   const pluginConfigScopes = new _Map(); // pluginId -> Map<scopeId, { scopeId, access, maxBytes }>
   const pluginV3Contexts = new _Map(); // pluginId -> AddonContextV3
+  const pluginTimerCounters = new _Map(); // pluginId -> () => number
   const stagedHandles = new _Map(); // runNonce -> { pluginId, handle } (CSP-safe two-phase execution)
   const recordedErrors = [];
   let nonceSeq = 0;
@@ -29278,6 +29363,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (sectionActionRegistry) sectionActionRegistry.disposePlugin(pluginId);
       if (settingsPageCoordinator) settingsPageCoordinator.disposePlugin(pluginId);
       if (serviceBus) serviceBus.disposePlugin(pluginId);
+      _MapDelete(pluginTimerCounters, pluginId);
       if (eventBus) eventBus.disposePlugin(pluginId);
       if (storageV3) storageV3.disposePlugin(pluginId);
       _MapDelete(pluginV3Contexts, pluginId);
@@ -30046,6 +30132,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       addManagedListener: addManagedListenerFn,
       safeTimers: bootSafeTimers,
       overlayRegistry,
+      onRegisterTimerCounter: (counterFn) => {
+        if (typeof counterFn === 'function') _MapSet(pluginTimerCounters, pluginId, counterFn);
+      },
     });
     _MapSet(pluginV3Contexts, pluginId, v3Context);
 
@@ -30430,6 +30519,18 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     if (root) pushSafeOwn(stack, root);
     if (doc && doc.head && doc.head !== root) pushSafeOwn(stack, doc.head);
     if (doc && doc.body && doc.body !== root) pushSafeOwn(stack, doc.body);
+    if (toastManager && typeof toastManager.getClosedShadowRoots === 'function') {
+      const tRoots = toastManager.getClosedShadowRoots();
+      for (let i = 0; i < tRoots.length; i += 1) {
+        if (tRoots[i]) pushSafeOwn(stack, tRoots[i]);
+      }
+    }
+    if (hostSettingsUi && typeof hostSettingsUi.getClosedShadowRoots === 'function') {
+      const hRoots = hostSettingsUi.getClosedShadowRoots();
+      for (let i = 0; i < hRoots.length; i += 1) {
+        if (hRoots[i]) pushSafeOwn(stack, hRoots[i]);
+      }
+    }
     let steps = 0;
     while (stack.length > 0 && steps < 10000) {
       const cur = stack[stack.length - 1];
@@ -30440,7 +30541,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       const getAttr = typeof cur.getAttribute === 'function' ? (k) => cur.getAttribute(k) : null;
       if (getAttr) {
         const owner = getAttr('data-addon-host-owner');
-        const tag = typeof cur.tagName === 'string' ? cur.tagName.toUpperCase() : '';
+        const tag = typeof cur.tagName === 'string' ? _StringToUpperCase(cur.tagName) : '';
         if (owner === pluginId) {
           ownerNodeCount += 1;
           if (getAttr('data-addon-host-slot')) slotCount += 1;
@@ -30598,6 +30699,12 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       const disposers = _MapGet(pluginDisposers, pid);
       const activeDisposerCount = disposers ? _SetSize(disposers) : 0;
+      const activeObserverCount =
+        regionObserver && typeof regionObserver.countPluginObservers === 'function'
+          ? regionObserver.countPluginObservers(pid)
+          : 0;
+      const timerCounter = _MapGet(pluginTimerCounters, pid);
+      const activeTimerCount = typeof timerCounter === 'function' ? timerCounter() : 0;
       return _ObjectFreeze({
         pluginId: pid,
         ownerNodeCount: domCounts.ownerNodeCount,
@@ -30610,9 +30717,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         settingsPageCount,
         styleCount: domCounts.styleCount,
         sharedStyleCount: domCounts.sharedStyleCount,
-        activeObserverCount: 0,
+        activeObserverCount,
         activeListenerCount: activeDisposerCount,
-        activeTimerCount: 0,
+        activeTimerCount,
       });
     },
     getErrors: (token) => {
