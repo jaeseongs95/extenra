@@ -2110,7 +2110,7 @@ test('addon-collector ignores Object.prototype.strictTrustPolicy pollution', (t)
       2
     )
   );
-  fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 1, approvedPlugins: {} }), 'utf8');
+  fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 2, approved: {} }), 'utf8');
   const res = withPatchedObjectProto('strictTrustPolicy', { value: false }, () =>
     collectRemoteWebAddons({
       profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,

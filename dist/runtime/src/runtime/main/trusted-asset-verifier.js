@@ -815,7 +815,7 @@ function parseSha256SumsTextDetailed(text) {
     let rawName = line.slice(64).trimStart();
     if (rawName.startsWith('*')) rawName = rawName.slice(1).trimStart();
     rawName = rawName.trim();
-    if (!rawName || rawName.includes('..') || rawName.includes('\\') || rawName.startsWith('/')) continue;
+    if (!rawName || /[\x00-\x1f\x7f]/.test(rawName) || rawName.includes('..') || rawName.includes('\\') || rawName.startsWith('/')) continue;
     const cleanName = rawName.startsWith('./') ? rawName.slice(2) : rawName;
     if (!cleanName || cleanName.includes('/')) {
       continue;

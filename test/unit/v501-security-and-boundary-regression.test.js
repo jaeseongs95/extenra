@@ -452,7 +452,7 @@ test('Main/Electron security-boundary readers reject hardlinked files (nlink > 1
     // (a) trust-verifier: loadTrustPolicyFile & readVerifiedRendererScript
     const tpPath = path.join(tmp, 'trust-policy.json');
     const tpLink = path.join(tmp, 'trust-policy-link.json');
-    fs.writeFileSync(tpPath, JSON.stringify({ schemaVersion: 1, approved: {} }), 'utf8');
+    fs.writeFileSync(tpPath, JSON.stringify({ schemaVersion: 2, approved: {} }), 'utf8');
     fs.linkSync(tpPath, tpLink);
     const tpRes = loadTrustPolicyFile(tpLink);
     assert.equal(tpRes.ok, false);
@@ -581,7 +581,7 @@ test('Main/Electron security-boundary readers reject hardlinked files (nlink > 1
     fs.mkdirSync(storeDir, { recursive: true });
     const storePolicy = path.join(storeDir, 'trust-policy.json');
     const storePolicyOther = path.join(tmp, 'trust-policy-other.json');
-    fs.writeFileSync(storePolicyOther, JSON.stringify({ schemaVersion: 1, approved: {} }), 'utf8');
+    fs.writeFileSync(storePolicyOther, JSON.stringify({ schemaVersion: 2, approved: {} }), 'utf8');
     fs.linkSync(storePolicyOther, storePolicy);
     const tpPort = createElectronTrustPolicyPort();
     const readStoreRes = tpPort.loadPolicy({

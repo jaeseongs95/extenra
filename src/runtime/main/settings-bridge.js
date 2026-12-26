@@ -327,7 +327,13 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   if (!isRealTargetInBaseDir(realBase, realTarget)) {
     return makeSettingsReadError('ERR_SETTINGS_REALPATH_ESCAPE', updatedAt);
   }
-  if (reservedKeys.has(normalizePathKey(realTarget, fsImpl))) {
+  let realTargetKey;
+  try {
+    realTargetKey = normalizePathKey(realTarget, fsImpl);
+  } catch (_err) {
+    return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt);
+  }
+  if (reservedKeys.has(realTargetKey)) {
     return makeSettingsReadError('ERR_SETTINGS_RESERVED_PATH', updatedAt);
   }
 
@@ -424,8 +430,15 @@ async function readSettingsFileSnapshotAsync(settingsDataDir, spec, { reservedFi
   } catch (err) {
     return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt, { transient: isTransientLockError(err) });
   }
-  const reservedKeys = await buildReservedSetAsync(resolvedBase, reservedFilePaths, fsImpl);
-  if (reservedKeys.has(await normalizePathKeyAsync(resolvedTarget, fsImpl))) {
+  let reservedKeys;
+  let targetKey;
+  try {
+    reservedKeys = await buildReservedSetAsync(resolvedBase, reservedFilePaths, fsImpl);
+    targetKey = await normalizePathKeyAsync(resolvedTarget, fsImpl);
+  } catch (_err) {
+    return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt);
+  }
+  if (reservedKeys.has(targetKey)) {
     return makeSettingsReadError('ERR_SETTINGS_RESERVED_PATH', updatedAt);
   }
   let lstat;
@@ -451,7 +464,13 @@ async function readSettingsFileSnapshotAsync(settingsDataDir, spec, { reservedFi
   if (!isRealTargetInBaseDir(realBase, realTarget)) {
     return makeSettingsReadError('ERR_SETTINGS_REALPATH_ESCAPE', updatedAt);
   }
-  if (reservedKeys.has(await normalizePathKeyAsync(realTarget, fsImpl))) {
+  let realTargetKey;
+  try {
+    realTargetKey = await normalizePathKeyAsync(realTarget, fsImpl);
+  } catch (_err) {
+    return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt);
+  }
+  if (reservedKeys.has(realTargetKey)) {
     return makeSettingsReadError('ERR_SETTINGS_RESERVED_PATH', updatedAt);
   }
   const readRes = await readFileBoundedNoFollowAsync(realTarget, { maxBytes, fsPromises: fsp });
@@ -578,7 +597,13 @@ async function prepareSettingsSnapshotWriteAsync(settingsDataDir, spec, rawJson,
     if (!isRealTargetInBaseDir(realBase, realTarget)) {
       return makeSettingsWriteFailure('ERR_SETTINGS_REALPATH_ESCAPE');
     }
-    if (reservedKeys.has(await normalizePathKeyAsync(realTarget, fsImpl))) {
+    let realTargetKey;
+    try {
+      realTargetKey = await normalizePathKeyAsync(realTarget, fsImpl);
+    } catch (_err) {
+      return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
+    }
+    if (reservedKeys.has(realTargetKey)) {
       return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
     }
   }
@@ -665,7 +690,13 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
     if (!isRealTargetInBaseDir(realBase, realTarget)) {
       return makeSettingsWriteFailure('ERR_SETTINGS_REALPATH_ESCAPE');
     }
-    if (reservedKeys.has(normalizePathKey(realTarget, fsImpl))) {
+    let realTargetKey;
+    try {
+      realTargetKey = normalizePathKey(realTarget, fsImpl);
+    } catch (_err) {
+      return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
+    }
+    if (reservedKeys.has(realTargetKey)) {
       return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
     }
   }

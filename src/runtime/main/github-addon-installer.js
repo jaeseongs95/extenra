@@ -102,7 +102,7 @@ async function readManifestsInDirAsync(addonsDir) {
 const GITHUB_OWNER_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const GITHUB_REF_RE = /^[A-Za-z0-9._/-]{1,128}$/;
-const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)/i;
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)\s*(?:\.|$)/i;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 function toSafeClosedErrorCode(rawErr, fallbackCode) {

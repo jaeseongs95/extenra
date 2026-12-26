@@ -176,8 +176,8 @@ test('TC-V383-04: loadTrustPolicyFile and remote-bridge config reject symlink / 
     const outsideDir = path.join(root, 'outside-real');
     const outsideSub = path.join(outsideDir, 'sub');
     fs.mkdirSync(outsideSub, { recursive: true });
-    fs.writeFileSync(path.join(outsideDir, 'trust-policy.json'), JSON.stringify({ schemaVersion: 1, approved: { p: 'a'.repeat(64) } }), 'utf8');
-    fs.writeFileSync(path.join(outsideSub, 'trust-policy.json'), JSON.stringify({ schemaVersion: 1, approved: { p: 'a'.repeat(64) } }), 'utf8');
+    fs.writeFileSync(path.join(outsideDir, 'trust-policy.json'), JSON.stringify({ schemaVersion: 2, approved: { p: 'a'.repeat(64) } }), 'utf8');
+    fs.writeFileSync(path.join(outsideSub, 'trust-policy.json'), JSON.stringify({ schemaVersion: 2, approved: { p: 'a'.repeat(64) } }), 'utf8');
     fs.writeFileSync(path.join(outsideDir, 'remote-bridge.json'), JSON.stringify({ schemaVersion: 1, enabled: true, port: 4444 }), 'utf8');
 
     const linkDir = path.join(root, 'junc-dir');

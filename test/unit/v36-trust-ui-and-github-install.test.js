@@ -575,7 +575,7 @@ test('TC-V36-ADM-01: hostAdminService approveAddonTrust, revokeAddonTrust, insta
     assert.equal(bridgeCalls.length, 3);
 
     // IPC wiring via initMain + controller
-    fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 1, approved: {} }), 'utf8');
+    fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 2, approved: {} }), 'utf8');
     const ipcHandlers = new Map();
     const wcExecs = [];
     const mockApp = {

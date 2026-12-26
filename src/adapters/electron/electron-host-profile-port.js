@@ -78,7 +78,10 @@ function validateElectronHostProfile(profile) {
     }
   }
   if (profile.windowOrigin !== undefined) {
-    const parsedOrigin = typeof profile.windowOrigin === 'string' ? URL.parse(profile.windowOrigin) : null;
+    const parsedOrigin =
+      typeof profile.windowOrigin === 'string' && !/[\r\n\t]/.test(profile.windowOrigin)
+        ? URL.parse(profile.windowOrigin)
+        : null;
     if (
       !parsedOrigin ||
       (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') ||
@@ -86,7 +89,8 @@ function validateElectronHostProfile(profile) {
       parsedOrigin.password ||
       parsedOrigin.search ||
       parsedOrigin.hash ||
-      (parsedOrigin.pathname && parsedOrigin.pathname !== '/')
+      (parsedOrigin.pathname && parsedOrigin.pathname !== '/') ||
+      parsedOrigin.origin !== profile.windowOrigin
     ) {
       return { ok: false, reason: 'INVALID_WINDOW_ORIGIN' };
     }

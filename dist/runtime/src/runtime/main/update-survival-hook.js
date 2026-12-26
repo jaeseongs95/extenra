@@ -426,7 +426,12 @@ function createUpdateSurvivalHook({
             );
           }
         }
-        if (childExitedImmediately || (child && child.exitCode !== null && child.exitCode !== undefined)) {
+        if (
+          childExitedImmediately ||
+          (child &&
+            ((child.exitCode !== null && child.exitCode !== undefined) ||
+              (child.signalCode !== null && child.signalCode !== undefined)))
+        ) {
           unlinkRegularFileSafe(cancelFilePath, recordDiag);
         }
         unlinkRegularFileSafe(ackFilePath, recordDiag);

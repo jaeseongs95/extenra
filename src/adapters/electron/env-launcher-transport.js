@@ -143,8 +143,28 @@ function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
     s.length >= 2 && ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'"))
       ? s.slice(1, -1)
       : s;
+  const isUnsafePathForProbe = (candidate) => {
+    if (typeof candidate !== 'string' || !candidate) return true;
+    if (/[\x00-\x1f\x7f]/.test(candidate)) return true;
+    if (/^(?:\\\\|\/\/|\\\/|\/\\)/.test(candidate)) return true;
+    if (/^[A-Za-z]:(?![\\/])/.test(candidate)) return true;
+    const norm = path.normalize(candidate);
+    if (norm.startsWith('\\\\') || norm.startsWith('//')) return true;
+    const segs = candidate.split(/[\\/]+/);
+    for (let i = 0; i < segs.length; i += 1) {
+      const seg = segs[i];
+      if (!seg) continue;
+      const base = seg.replace(/[. ]+$/, '').split('.')[0];
+      if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)$/i.test(base)) {
+        return true;
+      }
+    }
+    return false;
+  };
   const probeCaseInsensitive = (target) => {
+    if (isUnsafePathForProbe(target)) return false;
     let cur = path.resolve(target);
+    if (isUnsafePathForProbe(cur)) return false;
     for (let depth = 0; depth < 16; depth += 1) {
       try {
         const stOrig = fs.lstatSync(cur, { bigint: true });
@@ -163,6 +183,9 @@ function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
   };
   const normalizeForCompare = (p) => {
     const raw = String(p || '');
+    if (isUnsafePathForProbe(raw)) {
+      return raw.replace(/\\/g, '/').toLowerCase();
+    }
     if (/^[A-Za-z]:[\\/]/.test(raw)) {
       return path.win32.normalize(raw).replace(/\\/g, '/').toLowerCase();
     }
@@ -235,11 +258,7 @@ const scrub = ${scrubOwnRequireFromNodeOptions.toString()};
 const nextOpts = scrub(process.env.NODE_OPTIONS || '', __filename);
 if (nextOpts) process.env.NODE_OPTIONS = nextOpts;
 else delete process.env.NODE_OPTIONS;
-const SYSTEM_ALIAS_SYMLINK_DIRS = Object.freeze({
-  '/var': '/private/var',
-  '/tmp': '/private/tmp',
-  '/etc': '/private/etc',
-});
+const SYSTEM_ALIAS_SYMLINK_DIRS = new Set(['/var', '/tmp', '/etc']);
 function hasUnsafeAncestor(target) {
   let cur = path.dirname(path.resolve(target));
   for (let i = 0; i < 256; i += 1) {
@@ -247,11 +266,12 @@ function hasUnsafeAncestor(target) {
     try {
       const st = fs.lstatSync(cur);
       if (st.isSymbolicLink()) {
-        const expected = SYSTEM_ALIAS_SYMLINK_DIRS[cur];
-        if (!expected) return true;
+        if (!SYSTEM_ALIAS_SYMLINK_DIRS.has(cur)) return true;
         try {
-          if (fs.realpathSync(cur) !== expected) return true;
-        } catch (_rpErr) {
+          const linkTarget = fs.readlinkSync(cur);
+          const resolvedLink = path.resolve(path.dirname(cur), linkTarget);
+          if (resolvedLink !== '/private' + cur) return true;
+        } catch (_rlErr) {
           return true;
         }
       } else if (!st.isDirectory()) {

@@ -199,11 +199,25 @@ function verifyStagedRuntimeIntegrity(runtimeDir, expectedBuildSha8 = null) {
   if (expectedBuildSha8 && info.buildSha8 !== expectedBuildSha8) {
     return { ok: false, reason: 'ERR_STAGED_RUNTIME_SHA_MISMATCH', buildSha8: info.buildSha8 };
   }
+  let realRuntimeDir = null;
+  try {
+    realRuntimeDir = fs.realpathSync(runtimeDir);
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_STAGED_RUNTIME_MISSING' };
+  }
   for (const rel of REQUIRED_RUNTIME_FILES) {
     const full = path.join(runtimeDir, ...rel.split('/'));
     try {
+      if (isUnsafePlatformPath(full) || hasUnsafeAncestorDirectory(full)) {
+        return { ok: false, reason: `ERR_STAGED_RUNTIME_FILE_MISSING:${rel}` };
+      }
       const fileStat = lstatSafeNoFollow(full, fs, { bigint: true });
       if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile() || statNlinkExceedsOne(fileStat)) {
+        return { ok: false, reason: `ERR_STAGED_RUNTIME_FILE_MISSING:${rel}` };
+      }
+      const realFull = fs.realpathSync(full);
+      const relFromRuntime = path.relative(realRuntimeDir, realFull);
+      if (!relFromRuntime || relFromRuntime === '..' || relFromRuntime.startsWith(`..${path.sep}`) || path.isAbsolute(relFromRuntime)) {
         return { ok: false, reason: `ERR_STAGED_RUNTIME_FILE_MISSING:${rel}` };
       }
     } catch (_err) {

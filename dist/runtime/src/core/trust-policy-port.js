@@ -67,14 +67,21 @@ function getPrivilegedRequirements(manifest) {
       typeof manifest.settingsBridge.fileName === 'string' &&
       manifest.settingsBridge.fileName.length > 0
   );
-  const effectiveConfigBridge =
-    (manifest && manifest.configBridge) || (perms && perms.configBridge) || null;
-  const hasConfigBridge = Boolean(
-    effectiveConfigBridge &&
-      typeof effectiveConfigBridge === 'object' &&
-      Array.isArray(effectiveConfigBridge.scopes) &&
-      effectiveConfigBridge.scopes.length > 0
+  const hasTopScopes = Boolean(
+    manifest &&
+      manifest.configBridge &&
+      typeof manifest.configBridge === 'object' &&
+      Array.isArray(manifest.configBridge.scopes) &&
+      manifest.configBridge.scopes.length > 0
   );
+  const hasPermsScopes = Boolean(
+    perms &&
+      perms.configBridge &&
+      typeof perms.configBridge === 'object' &&
+      Array.isArray(perms.configBridge.scopes) &&
+      perms.configBridge.scopes.length > 0
+  );
+  const hasConfigBridge = hasTopScopes || hasPermsScopes;
   const hasLocalLoopback = Boolean(
     perms &&
       perms.net &&

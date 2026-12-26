@@ -549,7 +549,9 @@ function finalizeFileScopeRead(scopeId, hostScope, readRes, updatedAt, displayPa
   if (readRes.status === CONFIG_SNAPSHOT_STATUSES.MISSING) {
     return makeFileScopeSnapshot(scopeId, updatedAt, { ok: true, status: CONFIG_SNAPSHOT_STATUSES.MISSING, displayPath });
   }
-  const parsed = parseJsonObjectWithRecovery(readRes.buf, { allowRawRecovery: hostScope.allowRawRecovery === true });
+  const parsed = parseJsonObjectWithRecovery(readRes.buf, {
+    allowRawRecovery: Object.hasOwn(hostScope, 'allowRawRecovery') && hostScope.allowRawRecovery === true,
+  });
   return makeFileScopeSnapshot(scopeId, updatedAt, { ...parsed, displayPath });
 }
 
@@ -571,8 +573,16 @@ function readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reserved
 
   const ancestorCheck = checkAncestorSymlinks(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
   if (!ancestorCheck.ok) return makeFileScopeSnapshot(scopeId, updatedAt, { reason: ancestorCheck.reason, displayPath });
-  if (reservedKeys && reservedKeys.has(normalizePathKey(resolvedTarget, fsImpl))) {
-    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH', displayPath });
+  if (reservedKeys) {
+    let targetKey;
+    try {
+      targetKey = normalizePathKey(resolvedTarget, fsImpl);
+    } catch (_err) {
+      return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_STAT_FAILED', displayPath });
+    }
+    if (reservedKeys.has(targetKey)) {
+      return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH', displayPath });
+    }
   }
 
   let lstat;
@@ -598,8 +608,16 @@ function readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reserved
   if (path.dirname(realTarget) !== realParent) {
     return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_REALPATH_ESCAPE', displayPath });
   }
-  if (reservedKeys && reservedKeys.has(normalizePathKey(realTarget, fsImpl))) {
-    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH', displayPath });
+  if (reservedKeys) {
+    let realTargetKey;
+    try {
+      realTargetKey = normalizePathKey(realTarget, fsImpl);
+    } catch (_err) {
+      return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_STAT_FAILED', displayPath });
+    }
+    if (reservedKeys.has(realTargetKey)) {
+      return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH', displayPath });
+    }
   }
   const readRes = readRegularFileBounded(realTarget, effectiveMaxBytes, fsImpl);
   return finalizeFileScopeRead(scopeId, hostScope, readRes, updatedAt, displayPath);
@@ -616,8 +634,16 @@ async function readFileScopeSnapshotAsync(scopeId, hostScope, effectiveMaxBytes,
 
   const ancestorCheck = await checkAncestorSymlinksAsync(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
   if (!ancestorCheck.ok) return makeFileScopeSnapshot(scopeId, updatedAt, { reason: ancestorCheck.reason, displayPath });
-  if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(resolvedTarget, fsImpl))) {
-    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH', displayPath });
+  if (reservedKeys) {
+    let targetKey;
+    try {
+      targetKey = await normalizePathKeyAsync(resolvedTarget, fsImpl);
+    } catch (_err) {
+      return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_STAT_FAILED', displayPath });
+    }
+    if (reservedKeys.has(targetKey)) {
+      return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH', displayPath });
+    }
   }
 
   let lstat;
@@ -643,8 +669,16 @@ async function readFileScopeSnapshotAsync(scopeId, hostScope, effectiveMaxBytes,
   if (path.dirname(realTarget) !== realParent) {
     return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_REALPATH_ESCAPE', displayPath });
   }
-  if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(realTarget, fsImpl))) {
-    return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH', displayPath });
+  if (reservedKeys) {
+    let realTargetKey;
+    try {
+      realTargetKey = await normalizePathKeyAsync(realTarget, fsImpl);
+    } catch (_err) {
+      return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_STAT_FAILED', displayPath });
+    }
+    if (reservedKeys.has(realTargetKey)) {
+      return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH', displayPath });
+    }
   }
   const readRes = await readRegularFileBoundedAsync(realTarget, effectiveMaxBytes, fsImpl);
   return finalizeFileScopeRead(scopeId, hostScope, readRes, updatedAt, displayPath);
@@ -673,8 +707,8 @@ function extractSiblingMetaFromReadRes(readRes) {
 function readConfinedSiblingMeta(realPluginDir, metaFileName, reservedKeys, fsImpl) {
   if (!isSafeSingleFileName(metaFileName)) return null;
   const candidate = path.join(realPluginDir, metaFileName);
-  if (reservedKeys && reservedKeys.has(normalizePathKey(candidate, fsImpl))) return null;
   try {
+    if (reservedKeys && reservedKeys.has(normalizePathKey(candidate, fsImpl))) return null;
     const st = fsImpl.lstatSync(candidate);
     if (st.isSymbolicLink() || !st.isFile() || st.size > 32768) return null;
     const realMeta = fsImpl.realpathSync(candidate);
@@ -691,8 +725,8 @@ function readConfinedSiblingMeta(realPluginDir, metaFileName, reservedKeys, fsIm
 async function readConfinedSiblingMetaAsync(realPluginDir, metaFileName, reservedKeys, fsImpl, fsp) {
   if (!isSafeSingleFileName(metaFileName)) return null;
   const candidate = path.join(realPluginDir, metaFileName);
-  if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(candidate, fsImpl))) return null;
   try {
+    if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(candidate, fsImpl))) return null;
     const st = await fsp.lstat(candidate);
     if (st.isSymbolicLink() || !st.isFile() || st.size > 32768) return null;
     const realMeta = await fsp.realpath(candidate);
@@ -877,7 +911,7 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
     if (readRes.status === CONFIG_SNAPSHOT_STATUSES.MISSING) continue;
 
     const parsed = parseJsonObjectWithRecovery(readRes.buf, {
-      allowRawRecovery: hostScope.allowRawRecovery === true,
+      allowRawRecovery: Object.hasOwn(hostScope, 'allowRawRecovery') && hostScope.allowRawRecovery === true,
     });
     const meta = readConfinedSiblingMeta(realPluginDir, metaFileName, reservedKeys, fsImpl);
     items.push(makePluginFileItem(name, { ...parsed, meta }));
@@ -1033,7 +1067,7 @@ async function readPluginFilesScopeSnapshotAsync(scopeId, hostScope, effectiveMa
     if (readRes.status === CONFIG_SNAPSHOT_STATUSES.MISSING) continue;
 
     const parsed = parseJsonObjectWithRecovery(readRes.buf, {
-      allowRawRecovery: hostScope.allowRawRecovery === true,
+      allowRawRecovery: Object.hasOwn(hostScope, 'allowRawRecovery') && hostScope.allowRawRecovery === true,
     });
     const meta = await readConfinedSiblingMetaAsync(realPluginDir, metaFileName, reservedKeys, fsImpl, fsp);
     items.push(makePluginFileItem(name, { ...parsed, meta }));
@@ -1752,8 +1786,16 @@ async function prepareConfigScopeWriteAsync(hostScope, effectiveMaxBytes, rawJso
   const checked = validateConfigScopeWriteInput(hostScope, effectiveMaxBytes, rawJson);
   if (!checked.ok) return checked;
   const { parsed, formattedBuf, resolvedTarget, resolvedParent, baseName } = checked;
-  if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(resolvedTarget, fsImpl))) {
-    return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
+  if (reservedKeys) {
+    let targetKey;
+    try {
+      targetKey = await normalizePathKeyAsync(resolvedTarget, fsImpl);
+    } catch (_err) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_STAT_FAILED') };
+    }
+    if (reservedKeys.has(targetKey)) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
+    }
   }
   const preAncestor = await checkAncestorSymlinksAsync(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
   if (!preAncestor.ok) return { ok: false, result: makeWriteFailureResult(preAncestor.reason) };
@@ -1780,8 +1822,16 @@ async function prepareConfigScopeWriteAsync(hostScope, effectiveMaxBytes, rawJso
     return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_REALPATH_FAILED') };
   }
   const plan = buildPreparedConfigScopePlan(parsed, formattedBuf, baseName, realParent);
-  if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(plan.finalTarget, fsImpl))) {
-    return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
+  if (reservedKeys) {
+    let finalTargetKey;
+    try {
+      finalTargetKey = await normalizePathKeyAsync(plan.finalTarget, fsImpl);
+    } catch (_err) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_STAT_FAILED') };
+    }
+    if (reservedKeys.has(finalTargetKey)) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
+    }
   }
   return plan;
 }
@@ -1790,8 +1840,16 @@ function prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reserv
   const checked = validateConfigScopeWriteInput(hostScope, effectiveMaxBytes, rawJson);
   if (!checked.ok) return checked;
   const { parsed, formattedBuf, resolvedTarget, resolvedParent, baseName } = checked;
-  if (reservedKeys && reservedKeys.has(normalizePathKey(resolvedTarget, fsImpl))) {
-    return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
+  if (reservedKeys) {
+    let targetKey;
+    try {
+      targetKey = normalizePathKey(resolvedTarget, fsImpl);
+    } catch (_err) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_STAT_FAILED') };
+    }
+    if (reservedKeys.has(targetKey)) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
+    }
   }
 
   const preAncestor = checkAncestorSymlinks(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
@@ -1823,8 +1881,16 @@ function prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reserv
   }
 
   const plan = buildPreparedConfigScopePlan(parsed, formattedBuf, baseName, realParent);
-  if (reservedKeys && reservedKeys.has(normalizePathKey(plan.finalTarget, fsImpl))) {
-    return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
+  if (reservedKeys) {
+    let finalTargetKey;
+    try {
+      finalTargetKey = normalizePathKey(plan.finalTarget, fsImpl);
+    } catch (_err) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_STAT_FAILED') };
+    }
+    if (reservedKeys.has(finalTargetKey)) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
+    }
   }
   return plan;
 }
@@ -2120,8 +2186,8 @@ function createConfigBridge({
     const resolved = resolveReadableScopeContext(binding, scopeId, updatedAt);
     if (!resolved.ok) return resolved.result;
     const { hostScope, effectiveMaxBytes } = resolved;
-    const reservedKeys = buildReservedSet(reservedFilePaths, fsImpl);
     try {
+      const reservedKeys = buildReservedSet(reservedFilePaths, fsImpl);
       if (hostScope.kind === CONFIG_SCOPE_KINDS.PLUGIN_FILES) {
         return readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl });
       }
@@ -2171,11 +2237,17 @@ function createConfigBridge({
     if (hostScope.kind !== CONFIG_SCOPE_KINDS.FILE || hostScope.access !== ACCESS_MODES.READ_WRITE) {
       return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_SCOPE_READ_ONLY') };
     }
+    let reservedKeys;
+    try {
+      reservedKeys = buildReservedSet(reservedFilePaths, fsImpl);
+    } catch (_err) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_STAT_FAILED') };
+    }
     return {
       ok: true,
       hostScope,
       effectiveMaxBytes: clampMaxBytes(pluginScope.maxBytes, hostScope.maxBytes),
-      reservedKeys: buildReservedSet(reservedFilePaths, fsImpl),
+      reservedKeys,
     };
   }
 
@@ -2216,11 +2288,17 @@ function createConfigBridge({
     if (hostScope.kind !== CONFIG_SCOPE_KINDS.FILE || hostScope.access !== ACCESS_MODES.READ_WRITE) {
       return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_SCOPE_READ_ONLY') };
     }
+    let reservedKeys;
+    try {
+      reservedKeys = await buildReservedSetAsync(reservedFilePaths, fsImpl);
+    } catch (_err) {
+      return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_STAT_FAILED') };
+    }
     return {
       ok: true,
       hostScope,
       effectiveMaxBytes: clampMaxBytes(pluginScope.maxBytes, hostScope.maxBytes),
-      reservedKeys: await buildReservedSetAsync(reservedFilePaths, fsImpl),
+      reservedKeys,
     };
   }
 

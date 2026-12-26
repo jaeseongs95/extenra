@@ -363,7 +363,8 @@ function resolveConfinedScriptPath(
     relScript !== relScript.normalize('NFC') ||
     hasTrailingDotOrSpaceSegment(relScript) ||
     hasDisallowedEntrySegmentOrColon(relScript) ||
-    relScript.startsWith('/')
+    relScript.startsWith('/') ||
+    relScript.split('/').includes('..')
   ) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
@@ -916,14 +917,17 @@ function resolveManifestEntryPaths(manifest, entry, skippedCapabilities, { plugi
   };
   const mustCheckDisk = Boolean(checkFilesExist && pluginsRootDir);
 
-  if (entry.mainHookScript && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
+  if (entry.mainHookScript) {
+    const checkMhExists = mustCheckDisk && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK);
     const mhRes = resolveConfinedScriptPath(entry.mainHookScript, pluginDir, {
       pluginsRootDir,
-      checkExists: mustCheckDisk,
+      checkExists: checkMhExists,
       fsPort: activeFsPort,
     });
     if (!mhRes.ok) return { ok: false, reason: mhRes.reason, errors: [`mainHookScript: ${mhRes.reason}`] };
-    resolvedEntries.mainHookScript = mhRes.resolvedPath;
+    if (checkMhExists || !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
+      resolvedEntries.mainHookScript = mhRes.resolvedPath;
+    }
   }
 
   if (entry.rendererBundle && !skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
@@ -1017,14 +1021,23 @@ async function resolveManifestEntryPathsAsync(manifest, entry, skippedCapabiliti
     mainHookScript: null,
   };
 
-  if (entry.mainHookScript && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
-    const mhRes = await resolveConfinedScriptPathAsync(entry.mainHookScript, pluginDir, {
-      pluginsRootDir,
-      checkExists: true,
-      fsPort: activeFsPort,
-    });
-    if (!mhRes.ok) return { ok: false, reason: mhRes.reason, errors: [`mainHookScript: ${mhRes.reason}`] };
-    resolvedEntries.mainHookScript = mhRes.resolvedPath;
+  if (entry.mainHookScript) {
+    if (!skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
+      const mhRes = await resolveConfinedScriptPathAsync(entry.mainHookScript, pluginDir, {
+        pluginsRootDir,
+        checkExists: true,
+        fsPort: activeFsPort,
+      });
+      if (!mhRes.ok) return { ok: false, reason: mhRes.reason, errors: [`mainHookScript: ${mhRes.reason}`] };
+      resolvedEntries.mainHookScript = mhRes.resolvedPath;
+    } else {
+      const mhStatic = resolveConfinedScriptPath(entry.mainHookScript, pluginDir, {
+        pluginsRootDir,
+        checkExists: false,
+        fsPort: activeFsPort,
+      });
+      if (!mhStatic.ok) return { ok: false, reason: mhStatic.reason, errors: [`mainHookScript: ${mhStatic.reason}`] };
+    }
   }
 
   if (entry.rendererBundle && !skippedCapabilities.includes(CAPABILITIES.RENDERER)) {

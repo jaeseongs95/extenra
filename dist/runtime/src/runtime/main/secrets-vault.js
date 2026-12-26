@@ -702,9 +702,9 @@ function createSecretsVault({
     return {
       ok: true,
       pluginId,
-      maxKeys: clampMaxKeys(binding.maxKeys),
-      maxBytes: clampMaxBytes(binding.maxBytes),
-      allowRead: binding.allowRead === true,
+      maxKeys: clampMaxKeys(Object.hasOwn(binding, 'maxKeys') ? binding.maxKeys : undefined),
+      maxBytes: clampMaxBytes(Object.hasOwn(binding, 'maxBytes') ? binding.maxBytes : undefined),
+      allowRead: Object.hasOwn(binding, 'allowRead') && binding.allowRead === true,
     };
   }
 

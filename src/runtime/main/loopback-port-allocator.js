@@ -728,7 +728,7 @@ function createLoopbackPortAllocator({
     if (cleanId.includes('..') || cleanId.includes('/') || cleanId.includes('\\') || cleanId === '__proto__' || cleanId === 'constructor' || cleanId === 'prototype') {
       return Object.freeze({ ok: false, ports: Object.freeze([]), reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID });
     }
-    if (pluginBinding.allowLoopback !== true) {
+    if (!Object.hasOwn(pluginBinding, 'allowLoopback') || pluginBinding.allowLoopback !== true) {
       return Object.freeze({ ok: false, ports: Object.freeze([]), reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED' });
     }
     if (!isValidPortPluginId(cleanId)) {
@@ -828,11 +828,15 @@ function createLoopbackPortAllocator({
           addon.manifest &&
           addon.manifest.permissions &&
           typeof addon.manifest.permissions === 'object' &&
+          Object.hasOwn(addon.manifest.permissions, 'net') &&
           addon.manifest.permissions.net &&
           typeof addon.manifest.permissions.net === 'object'
             ? addon.manifest.permissions.net
             : null;
-        const declaredLoopback = netPerm && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback : [];
+        const declaredLoopback =
+          netPerm && Object.hasOwn(netPerm, 'localLoopback') && Array.isArray(netPerm.localLoopback)
+            ? netPerm.localLoopback
+            : [];
         const namedTargets = declaredLoopback.filter((entry) => isValidPortTargetName(entry));
         if (namedTargets.length === 0) continue;
 
@@ -875,6 +879,10 @@ function createLoopbackPortAllocator({
             const failReason =
               (allocRes && allocRes.reason) ||
               (disposed ? 'ERR_PORT_ALLOCATOR_DISPOSED' : 'ERR_PORT_ALLOC_FAILED');
+            if (failReason === 'ERR_PORT_ROTATE_RATE_LIMITED') {
+              recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'LOOPBACK_PORT_RECONCILE_COOLDOWN', `${item.binding.pluginId}:${item.target}`);
+              continue;
+            }
             if (!disposed) {
               recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'LOOPBACK_PORT_RECONCILE_ERR', `${item.binding.pluginId}:${item.target}: ${failReason}`);
             }
@@ -935,19 +943,29 @@ function createLoopbackPortAllocator({
   }
 
   function getNamedTargetPortMapForPlugin(pluginBinding) {
-    if (!pluginBinding || !pluginBinding.allowLoopback || typeof pluginBinding.pluginId !== 'string') {
+    if (
+      !pluginBinding ||
+      typeof pluginBinding !== 'object' ||
+      !Object.hasOwn(pluginBinding, 'allowLoopback') ||
+      pluginBinding.allowLoopback !== true ||
+      !Object.hasOwn(pluginBinding, 'pluginId') ||
+      typeof pluginBinding.pluginId !== 'string'
+    ) {
       return {};
     }
-    const cleanId = pluginBinding.pluginId.trim();
+    const cleanId = pluginBinding.pluginId;
     if (!isValidPortPluginId(cleanId)) return {};
-    const declared = Array.isArray(pluginBinding.localLoopback) ? pluginBinding.localLoopback : [];
+    const declared =
+      Object.hasOwn(pluginBinding, 'localLoopback') && Array.isArray(pluginBinding.localLoopback)
+        ? pluginBinding.localLoopback
+        : [];
     const out = {};
     for (let i = 0; i < declared.length; i += 1) {
       const entry = declared[i];
       if (!isValidPortTargetName(entry)) continue;
-      const lease = leasesByKey.get(makeLeaseKey(cleanId, entry.trim()));
+      const lease = leasesByKey.get(makeLeaseKey(cleanId, entry));
       if (lease && isValidPortNumber(lease.port)) {
-        out[entry.trim()] = lease.port;
+        out[entry] = lease.port;
       }
     }
     return out;

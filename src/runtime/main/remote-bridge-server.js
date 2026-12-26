@@ -64,7 +64,7 @@ const AUTH_FAILURE_WINDOW_MS = 60 * 1000;
 const MAX_AUTH_FAILURES_PER_WINDOW = 20;
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const PAIRING_CODE_PREFIX = 'ag-bridge-v1:';
-const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const { validatePluginId } = require('../../core/manifest-validator');
 const SAFE_BUNDLE_FILENAME_RE = /^[a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js$/i;
 const BUNDLE_ROUTE_RE = /^\/bundle\/([^\s/]{32,256})\/([a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js)$/i;
 const MAX_RATE_LIMIT_ENTRIES = 256;
@@ -1066,10 +1066,10 @@ function createRemoteBridgeServer({
   }
 
   async function resolveVerifiedPluginAsync(pluginId) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId.trim())) {
+    if (typeof pluginId !== 'string' || !validatePluginId(pluginId).ok) {
       return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
     }
-    const cleanId = pluginId.trim();
+    const cleanId = pluginId;
     const canUseCache = Boolean(addonsDir && trustPolicyPath);
     if (canUseCache) {
       const cached = verifiedPluginCache.get(cleanId);
@@ -1170,26 +1170,29 @@ function createRemoteBridgeServer({
     const secretsBinding = secretsPerm
       ? {
           pluginId: cleanId,
-          maxKeys: secretsPerm.maxKeys,
-          maxBytes: secretsPerm.maxBytes,
-          allowRead: secretsPerm.allowRead === true,
+          maxKeys: Object.hasOwn(secretsPerm, 'maxKeys') ? secretsPerm.maxKeys : undefined,
+          maxBytes: Object.hasOwn(secretsPerm, 'maxBytes') ? secretsPerm.maxBytes : undefined,
+          allowRead: Object.hasOwn(secretsPerm, 'allowRead') && secretsPerm.allowRead === true,
         }
       : null;
     const netPerm =
       manifest.permissions &&
       typeof manifest.permissions === 'object' &&
+      Object.hasOwn(manifest.permissions, 'net') &&
       manifest.permissions.net &&
       typeof manifest.permissions.net === 'object'
         ? manifest.permissions.net
         : null;
     let netBinding = null;
     if (netPerm) {
+      const ownHttpsHosts = Object.hasOwn(netPerm, 'httpsHosts') && Array.isArray(netPerm.httpsHosts) ? netPerm.httpsHosts.slice() : [];
+      const ownLocalLoopback = isTrusted && Object.hasOwn(netPerm, 'localLoopback') && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [];
       netBinding = {
         pluginId: cleanId,
-        httpsHosts: Array.isArray(netPerm.httpsHosts) ? netPerm.httpsHosts.slice() : [],
-        userApprovedHttps: isTrusted && netPerm.userApprovedHttps === true,
-        localLoopback: isTrusted && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [],
-        allowLoopback: isTrusted && Array.isArray(netPerm.localLoopback) && netPerm.localLoopback.length > 0,
+        httpsHosts: ownHttpsHosts,
+        userApprovedHttps: isTrusted && Object.hasOwn(netPerm, 'userApprovedHttps') && netPerm.userApprovedHttps === true,
+        localLoopback: ownLocalLoopback,
+        allowLoopback: isTrusted && ownLocalLoopback.length > 0,
         secretsBinding,
       };
     }
@@ -1896,7 +1899,17 @@ function createRemoteBridgeServer({
         });
       };
 
+      const onClosedServerError = (err) => {
+        const safeReason = normalizeSafeReasonCode(
+          err && typeof err.message === 'string' ? err.message : '',
+          'ERR_REMOTE_BRIDGE_SERVER_ERROR'
+        );
+        lastError = safeReason;
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_CLOSED_ERR', toSafeClosedErrCode(err, safeReason));
+      };
+
       onCloseBeforeListening = () => {
+        nextServer.on('error', onClosedServerError);
         nextServer.removeListener('error', onStartupError);
         const abortReason = disposed ? 'ERR_REMOTE_BRIDGE_DISPOSED' : 'ERR_REMOTE_BRIDGE_STOPPED';
         finishStart({

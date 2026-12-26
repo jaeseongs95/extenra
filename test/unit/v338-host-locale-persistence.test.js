@@ -234,7 +234,7 @@ test('TC-V338-LOCALE-03: initMain IPC persists hostLocale, broadcasts to peer wi
   const preloadPath = path.join(tmp, 'preload.cjs');
   fs.mkdirSync(addonsDir, { recursive: true });
   fs.mkdirSync(pluginsDir, { recursive: true });
-  fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 1, approved: {} }), 'utf8');
+  fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 2, approved: {} }), 'utf8');
   fs.writeFileSync(preloadPath, '// mock preload\n', 'utf8');
 
   function makeMockElectron() {

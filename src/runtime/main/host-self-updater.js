@@ -1036,8 +1036,11 @@ async function stageAndInstallHostRuntimeDir(extractedRuntimeDir, effectiveRunti
   if (existingRuntimeStat && existingRuntimeStat.isSymbolicLink()) {
     return { ok: false, reason: 'ERR_SYMLINK_NOT_ALLOWED' };
   }
-  if (existingRuntimeStat && (await verifyDistRuntimeTreeIntegrityAsync(txState.targetRuntimeDir, fsPromises)).ok) {
-    return { ok: true };
+  if (existingRuntimeStat) {
+    const existingCheck = await verifyDistRuntimeTreeIntegrityAsync(txState.targetRuntimeDir, fsPromises);
+    if (existingCheck.ok && existingCheck.buildSha256 === treeCheck.buildSha256) {
+      return { ok: true };
+    }
   }
   txState.stageTmp = path.join(
     effectiveRuntimeBase,

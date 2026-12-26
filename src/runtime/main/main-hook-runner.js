@@ -173,12 +173,32 @@ function createMainHookRunner({
       return { ok: false, reason: loaded.reason };
     }
 
+    const initialNetPerm =
+      addon.manifest &&
+      addon.manifest.permissions &&
+      typeof addon.manifest.permissions === 'object' &&
+      addon.manifest.permissions.net &&
+      typeof addon.manifest.permissions.net === 'object'
+        ? addon.manifest.permissions.net
+        : null;
+    const initialLoopbackList = initialNetPerm && Array.isArray(initialNetPerm.localLoopback)
+      ? Array.from(new Set(initialNetPerm.localLoopback.map(String))).sort()
+      : [];
+    const expectedManifestIntegrity =
+      addon.manifest &&
+      addon.manifest.integrity &&
+      typeof addon.manifest.integrity === 'object' &&
+      typeof addon.manifest.integrity.mainHookBundleSha256 === 'string'
+        ? addon.manifest.integrity.mainHookBundleSha256
+        : null;
     const record = {
       dispose: null,
       disposers: [],
       disposing: false,
       disposed: false,
       bundleSha256: loaded.bundleSha256 || null,
+      mainHookBundleSha256: expectedManifestIntegrity,
+      localLoopbackSnapshot: initialLoopbackList.join('\0'),
       cleanup: typeof loaded.cleanup === 'function' ? loaded.cleanup : null,
     };
     let hookFn = null;
@@ -291,6 +311,34 @@ function createMainHookRunner({
     try {
       const snap = await snapshotPluginBundleInMemoryAsync(pluginRoot);
       if (!snap || !snap.bundleSha256 || (activeRec.bundleSha256 && snap.bundleSha256 !== activeRec.bundleSha256)) {
+        return false;
+      }
+      const manifestIntegrity =
+        addon.manifest &&
+        addon.manifest.integrity &&
+        typeof addon.manifest.integrity === 'object' &&
+        typeof addon.manifest.integrity.mainHookBundleSha256 === 'string'
+          ? addon.manifest.integrity.mainHookBundleSha256
+          : null;
+      if (manifestIntegrity && manifestIntegrity !== snap.bundleSha256) {
+        return false;
+      }
+      if (manifestIntegrity !== activeRec.mainHookBundleSha256) {
+        return false;
+      }
+      const netPerm =
+        addon.manifest &&
+        addon.manifest.permissions &&
+        typeof addon.manifest.permissions === 'object' &&
+        addon.manifest.permissions.net &&
+        typeof addon.manifest.permissions.net === 'object'
+          ? addon.manifest.permissions.net
+          : null;
+      const curLoopbackSnap = (netPerm && Array.isArray(netPerm.localLoopback)
+        ? Array.from(new Set(netPerm.localLoopback.map(String))).sort()
+        : []
+      ).join('\0');
+      if (curLoopbackSnap !== activeRec.localLoopbackSnapshot) {
         return false;
       }
       const decision = evaluateTrustDecision(

@@ -172,7 +172,7 @@ function validatePostWriteRpcSpec(spec) {
     csrfGetters: csrfFns,
     body: spec.body && typeof spec.body === 'object' && !Array.isArray(spec.body) ? spec.body : {},
     timeoutMs: clampTimeoutMs(spec.timeoutMs),
-    allowSelfSignedLoopback: spec.allowSelfSignedLoopback !== false,
+    allowSelfSignedLoopback: !(Object.hasOwn(spec, 'allowSelfSignedLoopback') && spec.allowSelfSignedLoopback === false),
   };
 }
 
@@ -224,7 +224,7 @@ function resolveCachedHostModule(validSpec, requireCache, mainFilename) {
   const entries = Object.entries(requireCache);
   const mainDir = typeof mainFilename === 'string' && mainFilename ? path.dirname(mainFilename) : '';
 
-  const dirFilters = mainDir ? [mainDir, ''] : [''];
+  const dirFilters = mainDir ? [mainDir] : [''];
   for (const dirFilter of dirFilters) {
     for (const siblingName of validSpec.moduleSiblingNames) {
       for (const [modPath, mod] of entries) {

@@ -3112,7 +3112,7 @@ function createHostAdminService({
       }
       return { ok: false, reason: mutateRes.reason, state: await getStateAsync() };
     }
-    await notifyPolicyOrAddonsChanged();
+    await notifyPolicyOrAddonsChanged({ revokedPluginId: cleanId });
     return { ok: true, reason: null, pluginId: cleanId, revoked: mutateRes.existed, state: await getStateAsync() };
   }
 

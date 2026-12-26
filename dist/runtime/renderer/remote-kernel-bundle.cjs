@@ -1192,6 +1192,7 @@ ERR_REMOTE_BRIDGE_READ_ABORTED
 ERR_REMOTE_BRIDGE_READ_FAILED
 ERR_REMOTE_BRIDGE_RENDERER_MISSING
 ERR_REMOTE_BRIDGE_SERVER_ERROR
+ERR_REMOTE_BRIDGE_STOPPED
 ERR_REMOTE_BRIDGE_TIMEOUT
 ERR_REMOTE_BRIDGE_UNAUTHORIZED
 ERR_REMOTE_BRIDGE_UNAVAILABLE
@@ -1304,6 +1305,7 @@ ERR_SECRETS_NOT_DECLARED
 ERR_SECRETS_OPERATION_FAILED
 ERR_SECRETS_QUOTA_EXCEEDED
 ERR_SECRETS_READ_NOT_ALLOWED
+ERR_SECRETS_RESOLVE_FAILED
 ERR_SECRETS_UNAVAILABLE
 ERR_SECRETS_VALUE_TOO_LARGE
 ERR_SECRETS_VAULT_CORRUPTED
@@ -3149,6 +3151,14 @@ function sanitizeNetHeaders(rawHeaders) {
     const valField = _ObjectHasOwn(pair, 1) ? pair[1] : undefined;
     const rawVal = _String(valField === undefined || valField === null ? '' : valField);
     if (_RegExpExec(HEADER_CTRL_RE, rawVal)) continue;
+    let hasNonByteChar = false;
+    for (let ci = 0; ci < rawVal.length; ci += 1) {
+      if (_StringCharCodeAt(rawVal, ci) > 0xff) {
+        hasNonByteChar = true;
+        break;
+      }
+    }
+    if (hasNonByteChar) continue;
     const desc = _ObjectCreate(null);
     desc.value = rawVal;
     desc.enumerable = true;
@@ -3921,7 +3931,7 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
         injectedHeaderNames: [],
       };
     }
-    if (_RegExpExec(HEADER_CTRL_RE, lookupVal) !== null) {
+    if (hasInvalidHeaderValueChars(lookupVal)) {
       return {
         ok: false,
         reason: 'ERR_SECRET_INVALID_HEADER_VALUE',

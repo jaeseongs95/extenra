@@ -288,7 +288,24 @@ function createHostRuntimeController(cfg, deps = {}) {
 
   let rendererInjectorRef = null;
 
-  const triggerPolicyOrAddonsChanged = async () => {
+  const triggerPolicyOrAddonsChanged = async (info = null) => {
+    if (info && typeof info === 'object' && typeof info.revokedPluginId === 'string' && info.revokedPluginId) {
+      const revokedId = info.revokedPluginId;
+      try {
+        if (typeof netFetchBroker.abortAllForPlugin === 'function') {
+          netFetchBroker.abortAllForPlugin(revokedId);
+        }
+      } catch (abortErr) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_REVOKE_ABORT_ERR', abortErr && abortErr.code ? String(abortErr.code) : 'ERR_ABORT_FAILED');
+      }
+      if (rendererInjectorRef && typeof rendererInjectorRef.revokePluginImmediately === 'function') {
+        try {
+          rendererInjectorRef.revokePluginImmediately(revokedId);
+        } catch (revErr) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_REVOKE_RENDERER_ERR', revErr && revErr.code ? String(revErr.code) : 'ERR_REVOKE_FAILED');
+        }
+      }
+    }
     if (remoteBridgeServerRef && typeof remoteBridgeServerRef.invalidatePluginCache === 'function') {
       remoteBridgeServerRef.invalidatePluginCache();
     }
@@ -510,16 +527,27 @@ function createHostRuntimeController(cfg, deps = {}) {
         : hostAdminService.getHostLocale(),
     settingsBridge,
     pluginStorageStore,
+    onPluginDeactivated: (pluginId) => {
+      if (typeof netFetchBroker.abortAllForPlugin === 'function') {
+        netFetchBroker.abortAllForPlugin(pluginId);
+      }
+    },
     recordDiag,
     lifecycleStates,
   });
   rendererInjectorRef = rendererInjector;
 
   let ipcRegistered = false;
+  const registeredHandleChannels = [];
+  const registeredSyncListeners = [];
 
   function registerSyncIpcListeners() {
     if (typeof ipcMain.on !== 'function') return;
-    ipcMain.on(IPC_CHANNELS.VERIFY_FRAME, (ev) => {
+    const registerOn = (channel, listener) => {
+      ipcMain.on(channel, listener);
+      registeredSyncListeners.push([channel, listener]);
+    };
+    registerOn(IPC_CHANNELS.VERIFY_FRAME, (ev) => {
       try {
         const decision = originResolver.verifyFrameEvent(ev);
         ev.returnValue = decision && decision.ok ? { ...decision, worldId } : decision;
@@ -529,7 +557,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       }
     });
 
-    ipcMain.on(IPC_CHANNELS.CLAIM_NONCE, (ev, nonce) => {
+    registerOn(IPC_CHANNELS.CLAIM_NONCE, (ev, nonce) => {
       try {
         ev.returnValue = originResolver.consumeClaimNonce(ev, nonce);
       } catch (err) {
@@ -538,7 +566,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       }
     });
 
-    ipcMain.on(IPC_CHANNELS.REPORT_ERROR, (ev, payload) => {
+    registerOn(IPC_CHANNELS.REPORT_ERROR, (ev, payload) => {
       if (!payload || typeof payload !== 'object') return;
       const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
       if (!check.ok) return;
@@ -574,6 +602,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         }
         return withFailDiag(res);
       });
+      registeredHandleChannels.push(channel);
     };
     const verifyClaimedIpcPayload = (ev, payload, extraFailure = {}) => {
       if (!payload || typeof payload !== 'object') {
@@ -1128,6 +1157,7 @@ function createHostRuntimeController(cfg, deps = {}) {
 
   let started = false;
   let disposed = false;
+  let disposePromise = null;
   let initialMainHookReconcileScheduled = false;
   let onWebContentsCreated = null;
   let onWillQuit = null;
@@ -1176,7 +1206,9 @@ function createHostRuntimeController(cfg, deps = {}) {
         attachWebContents(contents);
       };
       onWillQuit = () => {
-        void controller.dispose();
+        Promise.resolve(controller.dispose()).catch((err) => {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'WILL_QUIT_DISPOSE_ERR', err && err.code ? String(err.code) : 'ERR_DISPOSE_FAILED');
+        });
       };
       app.on('web-contents-created', onWebContentsCreated);
       app.whenReady().then(async () => {
@@ -1241,35 +1273,75 @@ function createHostRuntimeController(cfg, deps = {}) {
     updateTrustedSources: (patch) => hostAdminService.updateTrustedSources(patch),
     refreshSettingsBridge: () => settingsBridge.refreshNow(),
     dispose: () => {
+      if (disposePromise) return disposePromise;
       disposed = true;
+      const runSyncCleanup = (diagCode, fn) => {
+        try {
+          fn();
+        } catch (err) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagCode, err && err.code ? String(err.code) : 'ERR_DISPOSE_FAILED');
+        }
+      };
       if (app && typeof app.removeListener === 'function') {
         if (onWebContentsCreated) {
-          app.removeListener('web-contents-created', onWebContentsCreated);
+          const listener = onWebContentsCreated;
           onWebContentsCreated = null;
+          runSyncCleanup('APP_REMOVE_WC_LISTENER_ERR', () => app.removeListener('web-contents-created', listener));
         }
         if (onWillQuit) {
-          app.removeListener('will-quit', onWillQuit);
+          const listener = onWillQuit;
           onWillQuit = null;
+          runSyncCleanup('APP_REMOVE_QUIT_LISTENER_ERR', () => app.removeListener('will-quit', listener));
         }
       }
-      rendererInjector.dispose();
-      preloadRegistrar.unregister();
-      const updateDone = Promise.resolve(updateManager.dispose()).catch((err) => {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANAGER_DISPOSE_ERR', err && err.message ? err.message : String(err));
-      });
-      const bridgeDone = Promise.resolve(remoteBridgeServer.dispose()).catch((err) => {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_DISPOSE_ERR', err && err.message ? err.message : String(err));
-      });
-      updateSurvivalHook.dispose();
-      settingsBridge.dispose();
-      portalArbiter.dispose();
-      const hooksDone = Promise.resolve(mainHookRunner.disposeAll()).catch((err) => {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_DISPOSE_ERR', err && err.message ? err.message : String(err));
-      });
-      return Promise.all([updateDone, bridgeDone, hooksDone]).then(async ([, , hookResult]) => {
-        await portAllocator.dispose();
+      if (ipcMain) {
+        if (typeof ipcMain.removeHandler === 'function') {
+          while (registeredHandleChannels.length > 0) {
+            const ch = registeredHandleChannels.pop();
+            runSyncCleanup('IPC_REMOVE_HANDLER_ERR', () => ipcMain.removeHandler(ch));
+          }
+        } else {
+          registeredHandleChannels.length = 0;
+        }
+        if (typeof ipcMain.removeListener === 'function') {
+          while (registeredSyncListeners.length > 0) {
+            const [ch, listener] = registeredSyncListeners.pop();
+            runSyncCleanup('IPC_REMOVE_LISTENER_ERR', () => ipcMain.removeListener(ch, listener));
+          }
+        } else {
+          registeredSyncListeners.length = 0;
+        }
+      }
+      ipcRegistered = false;
+      runSyncCleanup('RENDERER_INJECTOR_DISPOSE_ERR', () => rendererInjector.dispose());
+      runSyncCleanup('PRELOAD_UNREGISTER_ERR', () => preloadRegistrar.unregister());
+      const updateDone = Promise.resolve()
+        .then(() => updateManager.dispose())
+        .catch((err) => {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANAGER_DISPOSE_ERR', err && err.message ? err.message : String(err));
+        });
+      const bridgeDone = Promise.resolve()
+        .then(() => remoteBridgeServer.dispose())
+        .catch((err) => {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_DISPOSE_ERR', err && err.message ? err.message : String(err));
+        });
+      runSyncCleanup('UPDATE_SURVIVAL_DISPOSE_ERR', () => updateSurvivalHook.dispose());
+      runSyncCleanup('SETTINGS_BRIDGE_DISPOSE_ERR', () => settingsBridge.dispose());
+      runSyncCleanup('PORTAL_ARBITER_DISPOSE_ERR', () => portalArbiter.dispose());
+      const hooksDone = Promise.resolve()
+        .then(() => mainHookRunner.disposeAll())
+        .catch((err) => {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_DISPOSE_ERR', err && err.message ? err.message : String(err));
+        });
+      disposePromise = Promise.all([updateDone, bridgeDone, hooksDone]).then(async ([, , hookResult]) => {
+        try {
+          await portAllocator.dispose();
+        } catch (err) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_ALLOC_DISPOSE_ERR', err && err.code ? String(err.code) : 'ERR_PORT_ALLOC_DISPOSE_FAILED');
+        }
         return hookResult;
       });
+      return disposePromise;
     },
   });
 

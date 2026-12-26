@@ -46,6 +46,7 @@ const {
   readFileBoundedNoFollowAsync,
   hasUnsafeAncestorDirectory,
   hasUnsafeAncestorDirectoryAsync,
+  writeAtomicUtf8FileSafe,
   writeAtomicUtf8FileSafeAsync,
 } = require('./fs-safety');
 const { withExclusiveFileLockSync, withExclusiveFileLockAsync } = require('../../adapters/fs-lock-atomic');
@@ -53,7 +54,6 @@ const {
   parseGitHubRepoUrl,
   createGitHubFetchers,
   installAddonFromGitHub,
-  writeAtomicUtf8File,
 } = require('./github-addon-installer');
 const {
   normalizeTagToSemver,
@@ -392,7 +392,12 @@ function createUpdateManager({
   let inMemoryPolicy = trustedSourcesPolicy ? normalizeTrustedSourcesPolicy(trustedSourcesPolicy) : null;
   let stateCache = (() => {
     const res = readSafeJsonStore(effectiveUpdateStatePath, emptyUpdateState);
-    if (!res.ok || !res.data) return emptyUpdateState();
+    if (!res.ok || !res.data) {
+      if (res.kind && res.kind !== BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_LOAD_ERR', String(res.kind));
+      }
+      return emptyUpdateState();
+    }
     return {
       schemaVersion: 1,
       lastCheckedAt: typeof res.data.lastCheckedAt === 'string' ? res.data.lastCheckedAt : null,
@@ -462,7 +467,18 @@ function createUpdateManager({
       return withExclusiveFileLockSync(
         `${path.resolve(effectiveUpdateStatePath)}.lock`,
         () => {
-          writeAtomicUtf8File(effectiveUpdateStatePath, JSON.stringify(stateCache, null, 2) + '\n');
+          const writeRes = writeAtomicUtf8FileSafe(effectiveUpdateStatePath, JSON.stringify(stateCache, null, 2) + '\n', {
+            maxBytes: MAX_JSON_STORE_BYTES,
+            mode: 0o600,
+            dirMode: 0o700,
+            tmpPrefix: 'update-state',
+            errPrefix: 'ERR_UPDATE_STATE',
+            throwOnError: false,
+          });
+          if (!writeRes || !writeRes.ok) {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', (writeRes && writeRes.reason) || 'ERR_UPDATE_STATE_WRITE_FAILED');
+            return false;
+          }
           return true;
         },
         {
@@ -678,29 +694,61 @@ function createUpdateManager({
   function savePluginSourcesMap(pluginsMap) {
     if (disposed) return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED' };
     if (!effectivePluginSourcesPath) return { ok: false, reason: 'ERR_PLUGIN_SOURCES_PATH_UNCONFIGURED' };
-    writeAtomicUtf8File(
-      effectivePluginSourcesPath,
-      JSON.stringify({ schemaVersion: 1, plugins: pluginsMap }, null, 2) + '\n'
-    );
-    return { ok: true, reason: null };
+    try {
+      const writeRes = writeAtomicUtf8FileSafe(
+        effectivePluginSourcesPath,
+        JSON.stringify({ schemaVersion: 1, plugins: pluginsMap }, null, 2) + '\n',
+        {
+          maxBytes: MAX_JSON_STORE_BYTES,
+          mode: 0o600,
+          dirMode: 0o700,
+          tmpPrefix: 'plugin-sources',
+          errPrefix: 'ERR_PLUGIN_SOURCES',
+          throwOnError: false,
+        }
+      );
+      if (!writeRes || !writeRes.ok) {
+        return { ok: false, reason: (writeRes && writeRes.reason) || 'ERR_PLUGIN_SOURCES_WRITE_FAILED' };
+      }
+      return { ok: true, reason: null };
+    } catch (err) {
+      const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code)
+        ? err.code
+        : err && typeof err.message === 'string' && /^ERR_[A-Z0-9_]{1,40}$/.test(err.message)
+          ? err.message
+          : 'ERR_PLUGIN_SOURCES_WRITE_FAILED';
+      return { ok: false, reason: code };
+    }
   }
 
   async function savePluginSourcesMapAsync(pluginsMap, { allowWhenDisposed = false } = {}) {
     if (disposed && !allowWhenDisposed) return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED' };
     if (!effectivePluginSourcesPath) return { ok: false, reason: 'ERR_PLUGIN_SOURCES_PATH_UNCONFIGURED' };
-    await writeAtomicUtf8FileSafeAsync(
-      effectivePluginSourcesPath,
-      JSON.stringify({ schemaVersion: 1, plugins: pluginsMap }, null, 2) + '\n',
-      {
-        maxBytes: MAX_JSON_STORE_BYTES,
-        mode: 0o600,
-        dirMode: 0o700,
-        tmpPrefix: 'plugin-sources',
-        errPrefix: 'ERR_PLUGIN_SOURCES',
-        throwOnError: true,
+    try {
+      const writeRes = await writeAtomicUtf8FileSafeAsync(
+        effectivePluginSourcesPath,
+        JSON.stringify({ schemaVersion: 1, plugins: pluginsMap }, null, 2) + '\n',
+        {
+          maxBytes: MAX_JSON_STORE_BYTES,
+          mode: 0o600,
+          dirMode: 0o700,
+          tmpPrefix: 'plugin-sources',
+          errPrefix: 'ERR_PLUGIN_SOURCES',
+          throwOnError: false,
+        }
+      );
+      if (!writeRes || !writeRes.ok) {
+        return { ok: false, reason: (writeRes && writeRes.reason) || 'ERR_PLUGIN_SOURCES_WRITE_FAILED' };
       }
-    );
-    return { ok: true, reason: null };
+      return { ok: true, reason: null };
+    } catch (err) {
+      const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code)
+        ? err.code
+        : err && typeof err.message === 'string' && /^ERR_[A-Z0-9_]{1,40}$/.test(err.message)
+          ? err.message
+          : 'ERR_PLUGIN_SOURCES_WRITE_FAILED';
+      return { ok: false, reason: code };
+    }
   }
 
   function buildNextPluginSourceEntry(pluginId, installResult, existingPlugins) {

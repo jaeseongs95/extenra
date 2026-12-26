@@ -113,6 +113,9 @@ function parseTrustPolicyReadRes(readRes) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { ok: false, reason: 'ERR_TRUST_POLICY_CORRUPTED', policy: { schemaVersion: 2, approved: {} } };
   }
+  if (parsed.schemaVersion !== 2) {
+    return { ok: false, reason: 'ERR_TRUST_POLICY_CORRUPTED', policy: { schemaVersion: 2, approved: {} } };
+  }
   const approved = parsed.approved && typeof parsed.approved === 'object' && !Array.isArray(parsed.approved) ? parsed.approved : {};
   return { ok: true, policy: { schemaVersion: 2, approved }, missing: false };
 }
@@ -590,20 +593,27 @@ function executeVerifiedMainHookBundle(snapshot, entryRelPosix, { onCleanupError
 }
 
 /**
- * Compatibility wrapper returning the loaded module exports directly while registering
- * process-exit cleanup for the private materialized temp directory.
+ * Compatibility wrapper returning the loaded module exports directly and cleaning up the
+ * private materialized temp directory in `finally` before returning.
  *
  * @param {Record<string, unknown>} snapshot
  * @param {unknown} entryRelPosix
+ * @param {{ onCleanupError?: (err: unknown) => void }} [opts]
  * @returns {unknown}
  */
-function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
+function executeInMemoryMainHookBundle(snapshot, entryRelPosix, opts = {}) {
   const loaded = executeVerifiedMainHookBundle(snapshot, entryRelPosix);
   try {
     return loaded.exports;
   } finally {
     if (typeof loaded.cleanup === 'function') {
-      loaded.cleanup();
+      try {
+        loaded.cleanup();
+      } catch (cleanupErr) {
+        if (opts && typeof opts.onCleanupError === 'function') {
+          opts.onCleanupError(cleanupErr);
+        }
+      }
     }
   }
 }

@@ -22,6 +22,10 @@ const { PORTAL_ARBITER_MODES, DIAGNOSTIC_LOG_LEVELS } = require('../../core/doma
  * @param {{ ipcMain?: unknown, portalBridge?: unknown | null, recordDiag?: unknown }} [options]
  * @returns {Record<string, unknown>}
  */
+function toClosedPortalErrCode(err, fallback) {
+  return err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : fallback;
+}
+
 function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => {} } = {}) {
   const channel = portalBridge && typeof portalBridge.channel === 'string' ? portalBridge.channel.trim() : '';
   const stateByWcId = new Map();
@@ -31,6 +35,7 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
   let mode = channel ? PORTAL_ARBITER_MODES.ARMED : PORTAL_ARBITER_MODES.DISABLED;
   let capturedNativeHandler = null;
   let wrappedInstalled = false;
+  let disposed = false;
   let origHandle = null;
   let rawOrigHandle = null;
   let origRemoveHandler = null;
@@ -55,17 +60,20 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
       const ret = capturedNativeHandler({ sender: wc, senderFrame: wc.mainFrame }, Boolean(effective));
       if (ret && typeof ret.catch === 'function') {
         ret.catch((err) => {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORTAL_ARBITER_NATIVE_ASYNC_ERR', err && err.message ? err.message : String(err));
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORTAL_ARBITER_NATIVE_ASYNC_ERR', toClosedPortalErrCode(err, 'ERR_PORTAL_NATIVE_ASYNC_FAILED'));
         });
       }
       return true;
     } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORTAL_ARBITER_NATIVE_FORWARD_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORTAL_ARBITER_NATIVE_FORWARD_ERR', toClosedPortalErrCode(err, 'ERR_PORTAL_NATIVE_FORWARD_FAILED'));
       return false;
     }
   }
 
   function install() {
+    if (disposed) {
+      return { ok: false, mode, reason: 'ERR_PORTAL_ARBITER_DISPOSED' };
+    }
     if (!channel) {
       mode = PORTAL_ARBITER_MODES.DISABLED;
       return { ok: true, mode };
@@ -89,10 +97,10 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
         return origHandle(ch, listener);
       }
       const nativeFn = listener;
-      capturedNativeHandler = nativeFn;
-      mode = PORTAL_ARBITER_MODES.ACTIVE_ARBITER;
+      const prevHandler = capturedNativeHandler;
+      const prevMode = mode;
       try {
-        return origHandle(ch, (ev, open) => {
+        const out = origHandle(ch, (ev, open) => {
           const sender = ev && ev.sender;
           if (!sender || typeof sender.id !== 'number' || !Number.isInteger(sender.id)) {
             recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORTAL_ARBITER_MISSING_SENDER', 'Forwarded portal event without numeric sender id');
@@ -104,11 +112,18 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
           const effective = Boolean(entry.nativeOpen || entry.pluginClaims.size > 0);
           return nativeFn(ev, effective);
         });
+        capturedNativeHandler = nativeFn;
+        mode = PORTAL_ARBITER_MODES.ACTIVE_ARBITER;
+        return out;
       } catch (err) {
-        // Channel was already registered before initMain (never call destructive removeHandler!)
-        capturedNativeHandler = null;
-        mode = PORTAL_ARBITER_MODES.DEGRADED_LOCAL;
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, PORTAL_ARBITER_MODES.DEGRADED_LOCAL, err && err.message ? err.message : String(err));
+        if (prevMode === PORTAL_ARBITER_MODES.ACTIVE_ARBITER && prevHandler) {
+          capturedNativeHandler = prevHandler;
+          mode = prevMode;
+        } else {
+          capturedNativeHandler = null;
+          mode = PORTAL_ARBITER_MODES.DEGRADED_LOCAL;
+        }
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, PORTAL_ARBITER_MODES.DEGRADED_LOCAL, toClosedPortalErrCode(err, 'ERR_PORTAL_HANDLE_REGISTER_FAILED'));
         throw err;
       }
     };
@@ -130,6 +145,9 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
   const MAX_CLAIMS_PER_WINDOW = 256;
 
   function setPluginClaim(contents, claimId, active) {
+    if (disposed) {
+      return { ok: false, mode, effective: false, reason: 'ERR_PORTAL_ARBITER_DISPOSED' };
+    }
     if (!contents || typeof contents.id !== 'number' || !Number.isInteger(contents.id)) {
       return { ok: false, mode, effective: false };
     }
@@ -141,6 +159,9 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
     if (!active) {
       if (!entry) return { ok: true, mode, effective: false, claimCount: 0 };
       entry.pluginClaims.delete(id);
+      if (entry.pluginClaims.size === 0 && !entry.nativeOpen) {
+        stateByWcId.delete(contents.id);
+      }
     } else {
       entry = getOrCreate(contents.id, contents);
       if (!entry.pluginClaims.has(id) && entry.pluginClaims.size >= MAX_CLAIMS_PER_WINDOW) {
@@ -185,7 +206,7 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
   }
 
   function attachWebContentsLifecycle(contents) {
-    if (!contents || typeof contents.on !== 'function') return;
+    if (disposed || !contents || typeof contents.on !== 'function') return;
     const wcId = contents.id;
     if (typeof wcId !== 'number' || !Number.isInteger(wcId)) return;
     if (typeof contents.isDestroyed === 'function' && contents.isDestroyed()) return;
@@ -200,12 +221,15 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
     attachedContentsByWcId.set(wcId, contents);
     // R-1: Revoke on committed main-frame navigation (NOT pre-commit did-start-navigation)
     const onNavigate = () => {
+      if (attachedContentsByWcId.get(wcId) !== contents) return;
       revokeAllPluginClaims(contents, { resetNative: true });
     };
     const onGone = () => {
+      if (attachedContentsByWcId.get(wcId) !== contents) return;
       revokeAllPluginClaims(contents, { resetNative: true });
     };
     const onDestroyed = () => {
+      if (attachedContentsByWcId.get(wcId) !== contents) return;
       detachWebContentsLifecycle(wcId);
       revokeAllPluginClaims(wcId, { resetNative: true });
       stateByWcId.delete(wcId);
@@ -238,6 +262,7 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
   }
 
   function dispose() {
+    disposed = true;
     for (const wcId of Array.from(lifecycleCleanupsByWcId.keys())) {
       detachWebContentsLifecycle(wcId);
     }

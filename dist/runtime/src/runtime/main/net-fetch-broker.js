@@ -180,6 +180,7 @@ function createNetFetchBroker({
       : (hostname) => dns.promises.lookup(hostname, { all: true, verbatim: true });
 
   const activeControllers = new Map(); // requestId -> AbortController
+  const activeControllersByPlugin = new Map(); // pluginId -> Set<AbortController>
 
   async function lookupDnsWithAbort(hostname, abortSignal) {
     if (!abortSignal || typeof abortSignal.addEventListener !== 'function') {
@@ -613,19 +614,40 @@ function createNetFetchBroker({
     return { ok: true, url: nextParsed.href, method: nextMethod, body: nextBody, headers: nextHeaders };
   }
 
-  function registerActiveController(requestId, controller) {
-    if (!requestId) return () => {};
-    let ctrlSet = activeControllers.get(requestId);
-    if (!ctrlSet) {
-      ctrlSet = new Set();
-      activeControllers.set(requestId, ctrlSet);
+  function registerActiveController(requestId, pluginId, controller) {
+    let detachReq = () => {};
+    if (requestId) {
+      let ctrlSet = activeControllers.get(requestId);
+      if (!ctrlSet) {
+        ctrlSet = new Set();
+        activeControllers.set(requestId, ctrlSet);
+      }
+      ctrlSet.add(controller);
+      detachReq = () => {
+        const cur = activeControllers.get(requestId);
+        if (!cur) return;
+        cur.delete(controller);
+        if (cur.size === 0) activeControllers.delete(requestId);
+      };
     }
-    ctrlSet.add(controller);
+    let detachPlugin = () => {};
+    if (typeof pluginId === 'string' && pluginId) {
+      let pSet = activeControllersByPlugin.get(pluginId);
+      if (!pSet) {
+        pSet = new Set();
+        activeControllersByPlugin.set(pluginId, pSet);
+      }
+      pSet.add(controller);
+      detachPlugin = () => {
+        const cur = activeControllersByPlugin.get(pluginId);
+        if (!cur) return;
+        cur.delete(controller);
+        if (cur.size === 0) activeControllersByPlugin.delete(pluginId);
+      };
+    }
     return () => {
-      const cur = activeControllers.get(requestId);
-      if (!cur) return;
-      cur.delete(controller);
-      if (cur.size === 0) activeControllers.delete(requestId);
+      detachReq();
+      detachPlugin();
     };
   }
 
@@ -648,7 +670,7 @@ function createNetFetchBroker({
     };
   }
 
-  function createRequestSignalContext(init, timeoutMs, requestId) {
+  function createRequestSignalContext(init, timeoutMs, requestId, pluginId) {
     const reqAbortController = new AbortController();
     const rawSignal = readOwnProp(init, 'signal');
     const externalSignal = rawSignal && typeof rawSignal === 'object' ? rawSignal : null;
@@ -661,7 +683,7 @@ function createNetFetchBroker({
     const combinedSignals = [reqAbortController.signal, timeoutSignal];
     const detachExternal = linkExternalAbortSignal(externalSignal, reqAbortController, combinedSignals);
     const activeSignal = AbortSignal.any(combinedSignals);
-    const detachController = registerActiveController(requestId, reqAbortController);
+    const detachController = registerActiveController(requestId, pluginId, reqAbortController);
     return {
       ok: true,
       deadlineAt,
@@ -811,7 +833,7 @@ function createNetFetchBroker({
       return makeNetFailure('ERR_INVALID_PAYLOAD');
     }
     const rawSecretHeaders = readOwnProp(safeInit, 'secretHeaders');
-    const sigCtx = createRequestSignalContext(safeInit, timeoutMs, normalizeRequestId(rawRequestId));
+    const sigCtx = createRequestSignalContext(safeInit, timeoutMs, normalizeRequestId(rawRequestId), safeBinding.pluginId);
     if (!sigCtx.ok) return sigCtx.failure;
 
     const state = {
@@ -857,9 +879,30 @@ function createNetFetchBroker({
     return abortedAny;
   }
 
+  function abortAllForPlugin(pluginId) {
+    if (typeof pluginId !== 'string' || !pluginId) return 0;
+    const ctrlSet = activeControllersByPlugin.get(pluginId);
+    if (!ctrlSet || ctrlSet.size === 0) return 0;
+    activeControllersByPlugin.delete(pluginId);
+    let count = 0;
+    for (const ctrl of ctrlSet) {
+      try {
+        ctrl.abort();
+        count += 1;
+      } catch (err) {
+        const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code)
+          ? err.code
+          : 'ERR_NET_ABORT_CTRL_FAILED';
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_ABORT_CTRL_ERR', code);
+      }
+    }
+    return count;
+  }
+
   return Object.freeze({
     fetchForPlugin,
     abortRequest,
+    abortAllForPlugin,
   });
 }
 

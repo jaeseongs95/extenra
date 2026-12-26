@@ -49,8 +49,25 @@ function isSafeRegularPreloadFile(preloadPath, recordDiag) {
 function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = PRELOAD_SCRIPT_ID, recordDiag = () => {} }) {
   let registeredId = null;
   let scheduled = false;
+  let disposed = false;
+  let pendingReadyHandler = null;
+
+  function clearPendingReadyHandler() {
+    if (pendingReadyHandler && app && typeof app.removeListener === 'function') {
+      try {
+        app.removeListener('ready', pendingReadyHandler);
+      } catch (err) {
+        const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_PRELOAD_LISTENER_REMOVE_FAILED';
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PRELOAD_LISTENER_REMOVE_ERR', code);
+      }
+    }
+    pendingReadyHandler = null;
+  }
 
   function registerNow() {
+    if (disposed) {
+      return { ok: false, reason: 'ERR_PRELOAD_DISPOSED' };
+    }
     if (!isSafeRegularPreloadFile(preloadPath, recordDiag)) {
       recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_SCRIPT_MISSING', preloadPath || '');
       return { ok: false, reason: 'ERR_PRELOAD_SCRIPT_MISSING' };
@@ -92,6 +109,7 @@ function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = P
   }
 
   function ensureRegistered() {
+    if (disposed) return Promise.resolve({ ok: false, reason: 'ERR_PRELOAD_DISPOSED' });
     if (!app) return Promise.resolve({ ok: false, reason: 'ERR_NO_APP' });
     if (typeof app.isReady === 'function' && app.isReady()) {
       return Promise.resolve(registerNow());
@@ -99,21 +117,31 @@ function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = P
     if (scheduled) {
       return app
         .whenReady()
-        .then(() => (registeredId ? { ok: true, id: registeredId, alreadyRegistered: true } : registerNow()));
+        .then(() => {
+          if (disposed) return { ok: false, reason: 'ERR_PRELOAD_DISPOSED' };
+          return registeredId ? { ok: true, id: registeredId, alreadyRegistered: true } : registerNow();
+        });
     }
     scheduled = true;
     // Register synchronously BEFORE host app.on('ready') listeners create initial windows
     if (typeof app.prependOnceListener === 'function') {
-      app.prependOnceListener('ready', () => {
-        if (!registeredId) registerNow();
-      });
+      pendingReadyHandler = () => {
+        pendingReadyHandler = null;
+        if (!disposed && !registeredId) registerNow();
+      };
+      app.prependOnceListener('ready', pendingReadyHandler);
     }
     return app
       .whenReady()
-      .then(() => (registeredId ? { ok: true, id: registeredId, alreadyRegistered: true } : registerNow()));
+      .then(() => {
+        if (disposed) return { ok: false, reason: 'ERR_PRELOAD_DISPOSED' };
+        return registeredId ? { ok: true, id: registeredId, alreadyRegistered: true } : registerNow();
+      });
   }
 
   function unregister() {
+    disposed = true;
+    clearPendingReadyHandler();
     if (!registeredId || !app || typeof app.isReady !== 'function' || !app.isReady()) return false;
     const defaultSes = sessionModule && sessionModule.defaultSession;
     if (!defaultSes || typeof defaultSes.unregisterPreloadScript !== 'function') return false;

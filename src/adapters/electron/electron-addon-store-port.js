@@ -359,4 +359,5 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
 
 module.exports = {
   createElectronAddonStorePort,
+  removeManifestEntryNoFollow,
 };
