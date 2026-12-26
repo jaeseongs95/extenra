@@ -11,6 +11,7 @@ const { CAPABILITIES, TRUST_LEVELS, DIAGNOSTIC_LOG_LEVELS } = require('../../cor
 const { evaluateTrustDecision } = require('../../core/trust-policy-port');
 const { loadVerifiedMainHookModuleAsync, snapshotPluginBundleInMemoryAsync } = require('./trust-verifier');
 const timeoutErrorSet = new WeakSet();
+const compareCodePointStrings = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function withTimeout(promiseOrVal, timeoutMs, label) {
   return new Promise((resolve, reject) => {
@@ -194,7 +195,7 @@ function createMainHookRunner({
           ? addon.manifest.permissions.net
           : null;
       const localLoopback = netPerm && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [];
-      record.localLoopbackSnapshot = Array.from(new Set(localLoopback.map(String))).sort().join('\0');
+      record.localLoopbackSnapshot = Array.from(new Set(localLoopback.map(String))).sort(compareCodePointStrings).join('\0');
       record.mainHookBundleSha256 =
         addon.manifest &&
         addon.manifest.integrity &&
@@ -325,7 +326,7 @@ function createMainHookRunner({
           ? addon.manifest.permissions.net
           : null;
       const curLoopbackSnap = (netPerm && Array.isArray(netPerm.localLoopback)
-        ? Array.from(new Set(netPerm.localLoopback.map(String))).sort()
+        ? Array.from(new Set(netPerm.localLoopback.map(String))).sort(compareCodePointStrings)
         : []
       ).join('\0');
       if (curLoopbackSnap !== activeRec.localLoopbackSnapshot) {

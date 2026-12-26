@@ -17,6 +17,7 @@ const {
   _StringIndexOf,
   _StringTrim,
   _NumberIsFinite,
+  _NumberNaN,
   pushSafeOwn,
   getOwn,
   getNestedMap,
@@ -306,7 +307,7 @@ function createSettingsPageCoordinator(options) {
         ? rawOrder
         : typeof rawOrder === 'string' && _StringTrim(rawOrder) !== ''
           ? _Number(rawOrder)
-          : NaN;
+          : _NumberNaN;
     const record = {
       key,
       pluginId,

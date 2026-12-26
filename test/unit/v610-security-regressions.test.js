@@ -273,7 +273,25 @@ test('trust revocation cleans up active main hooks, renderer registrations, and 
   assert.equal(typeof injector.revokePluginImmediately, 'function');
   assert.equal(typeof injector.reconcileAllWindows, 'function');
   assert.equal(typeof injector.dispose, 'function');
-  assert.equal(typeof createHostAdminService, 'function');
+  const notifyPayloads = [];
+  const trustPolicyPath = path.join(dir, 'trust-policy.json');
+  fs.writeFileSync(
+    trustPolicyPath,
+    JSON.stringify({ schemaVersion: 2, approved: { 'revoke-demo': { sha256: 'a'.repeat(64) } } }),
+    'utf8'
+  );
+  const adminSvc = createHostAdminService({
+    addonsDir: path.join(dir, 'addons'),
+    pluginsRootDir: dir,
+    trustPolicyPath,
+    onPolicyOrAddonsChanged: (info) => {
+      notifyPayloads.push(info);
+    },
+  });
+  const revRes = await adminSvc.revokeAddonTrust('revoke-demo');
+  assert.equal(revRes.ok, true);
+  assert.equal(revRes.revoked, true);
+  assert.deepEqual(notifyPayloads, [{ revokedPluginId: 'revoke-demo' }]);
   injector.dispose();
 }));
 

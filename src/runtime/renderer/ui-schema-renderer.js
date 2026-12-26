@@ -50,6 +50,7 @@ const {
   _Number,
   _NumberIsFinite,
   _NumberIsInteger,
+  _NumberNaN,
   defineSafeDataProp,
   pushSafeOwn,
   getOwn,
@@ -1570,8 +1571,8 @@ function createSchemaUiController(doc, containerEl, options) {
         syncLabelEl(ref, nodeLabel, 'span', 'ag-field-label');
         if (ref.controlEl) {
           const progVal = nodeField ? val : nodeValue;
-          const pvNum = typeof progVal === 'number' ? progVal : typeof progVal === 'string' && _StringTrim(progVal) !== '' ? _Number(progVal) : NaN;
-          const pmNum = typeof nodeMax === 'number' ? nodeMax : typeof nodeMax === 'string' && _StringTrim(nodeMax) !== '' ? _Number(nodeMax) : NaN;
+          const pvNum = typeof progVal === 'number' ? progVal : typeof progVal === 'string' && _StringTrim(progVal) !== '' ? _Number(progVal) : _NumberNaN;
+          const pmNum = typeof nodeMax === 'number' ? nodeMax : typeof nodeMax === 'string' && _StringTrim(nodeMax) !== '' ? _Number(nodeMax) : _NumberNaN;
           ref.controlEl.value = _NumberIsFinite(pvNum) ? pvNum : 0;
           ref.controlEl.max = _NumberIsFinite(pmNum) && pmNum > 0 ? pmNum : 100;
           ref.controlEl.setAttribute('aria-label', _String(nodeLabel || nodeId || resolveDefaultProgressLabel(themeAndI18n)));
@@ -1908,8 +1909,8 @@ function createSchemaUiController(doc, containerEl, options) {
         if (nodeVariant) controlEl.setAttribute('data-variant', _String(nodeVariant));
         const progVal = nodeField ? stateVal : nodeValue;
         const nodeMax = getOwn(node, 'max');
-        const pvNum = typeof progVal === 'number' ? progVal : typeof progVal === 'string' && _StringTrim(progVal) !== '' ? _Number(progVal) : NaN;
-        const pmNum = typeof nodeMax === 'number' ? nodeMax : typeof nodeMax === 'string' && _StringTrim(nodeMax) !== '' ? _Number(nodeMax) : NaN;
+        const pvNum = typeof progVal === 'number' ? progVal : typeof progVal === 'string' && _StringTrim(progVal) !== '' ? _Number(progVal) : _NumberNaN;
+        const pmNum = typeof nodeMax === 'number' ? nodeMax : typeof nodeMax === 'string' && _StringTrim(nodeMax) !== '' ? _Number(nodeMax) : _NumberNaN;
         controlEl.value = _NumberIsFinite(pvNum) ? pvNum : 0;
         controlEl.max = _NumberIsFinite(pmNum) && pmNum > 0 ? pmNum : 100;
         wrapperEl.appendChild(controlEl);

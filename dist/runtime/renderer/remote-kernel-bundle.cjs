@@ -10912,8 +10912,8 @@ function createPlacementEngine(doc, win, options) {
     const maxH = _MathMax(120, _MathMin(toFiniteNumber(getOwn(spec, 'maxHeight'), surfaceSpanH), surfaceSpanH));
     const specW = getOwn(spec, 'width');
     const specH = getOwn(spec, 'height');
-    const coercedW = typeof specW === 'number' ? specW : typeof specW === 'string' && _StringTrim(specW) !== '' ? _Number(specW) : NaN;
-    const coercedH = typeof specH === 'number' ? specH : typeof specH === 'string' && _StringTrim(specH) !== '' ? _Number(specH) : NaN;
+    const coercedW = typeof specW === 'number' ? specW : typeof specW === 'string' && _StringTrim(specW) !== '' ? _Number(specW) : _NumberNaN;
+    const coercedH = typeof specH === 'number' ? specH : typeof specH === 'string' && _StringTrim(specH) !== '' ? _Number(specH) : _NumberNaN;
     const explicitW = _NumberIsFinite(coercedW) && coercedW > 0 ? coercedW : null;
     const explicitH = _NumberIsFinite(coercedH) && coercedH > 0 ? coercedH : null;
     const boxWidth = _MathMin(maxW, _MathMax(160, explicitW || toFiniteNumber(getOwn(overlaySize, 'width'), 320)));
@@ -12602,6 +12602,7 @@ const {
   _Number,
   _NumberIsFinite,
   _NumberIsInteger,
+  _NumberNaN,
   defineSafeDataProp,
   pushSafeOwn,
   getOwn,
@@ -14122,8 +14123,8 @@ function createSchemaUiController(doc, containerEl, options) {
         syncLabelEl(ref, nodeLabel, 'span', 'ag-field-label');
         if (ref.controlEl) {
           const progVal = nodeField ? val : nodeValue;
-          const pvNum = typeof progVal === 'number' ? progVal : typeof progVal === 'string' && _StringTrim(progVal) !== '' ? _Number(progVal) : NaN;
-          const pmNum = typeof nodeMax === 'number' ? nodeMax : typeof nodeMax === 'string' && _StringTrim(nodeMax) !== '' ? _Number(nodeMax) : NaN;
+          const pvNum = typeof progVal === 'number' ? progVal : typeof progVal === 'string' && _StringTrim(progVal) !== '' ? _Number(progVal) : _NumberNaN;
+          const pmNum = typeof nodeMax === 'number' ? nodeMax : typeof nodeMax === 'string' && _StringTrim(nodeMax) !== '' ? _Number(nodeMax) : _NumberNaN;
           ref.controlEl.value = _NumberIsFinite(pvNum) ? pvNum : 0;
           ref.controlEl.max = _NumberIsFinite(pmNum) && pmNum > 0 ? pmNum : 100;
           ref.controlEl.setAttribute('aria-label', _String(nodeLabel || nodeId || resolveDefaultProgressLabel(themeAndI18n)));
@@ -14460,8 +14461,8 @@ function createSchemaUiController(doc, containerEl, options) {
         if (nodeVariant) controlEl.setAttribute('data-variant', _String(nodeVariant));
         const progVal = nodeField ? stateVal : nodeValue;
         const nodeMax = getOwn(node, 'max');
-        const pvNum = typeof progVal === 'number' ? progVal : typeof progVal === 'string' && _StringTrim(progVal) !== '' ? _Number(progVal) : NaN;
-        const pmNum = typeof nodeMax === 'number' ? nodeMax : typeof nodeMax === 'string' && _StringTrim(nodeMax) !== '' ? _Number(nodeMax) : NaN;
+        const pvNum = typeof progVal === 'number' ? progVal : typeof progVal === 'string' && _StringTrim(progVal) !== '' ? _Number(progVal) : _NumberNaN;
+        const pmNum = typeof nodeMax === 'number' ? nodeMax : typeof nodeMax === 'string' && _StringTrim(nodeMax) !== '' ? _Number(nodeMax) : _NumberNaN;
         controlEl.value = _NumberIsFinite(pvNum) ? pvNum : 0;
         controlEl.max = _NumberIsFinite(pmNum) && pmNum > 0 ? pmNum : 100;
         wrapperEl.appendChild(controlEl);
@@ -20594,6 +20595,7 @@ const {
   _StringIndexOf,
   _StringTrim,
   _NumberIsFinite,
+  _NumberNaN,
   pushSafeOwn,
   getOwn,
   getNestedMap,
@@ -20883,7 +20885,7 @@ function createSettingsPageCoordinator(options) {
         ? rawOrder
         : typeof rawOrder === 'string' && _StringTrim(rawOrder) !== ''
           ? _Number(rawOrder)
-          : NaN;
+          : _NumberNaN;
     const record = {
       key,
       pluginId,

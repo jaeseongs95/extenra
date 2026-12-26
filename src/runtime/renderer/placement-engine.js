@@ -250,8 +250,8 @@ function createPlacementEngine(doc, win, options) {
     const maxH = _MathMax(120, _MathMin(toFiniteNumber(getOwn(spec, 'maxHeight'), surfaceSpanH), surfaceSpanH));
     const specW = getOwn(spec, 'width');
     const specH = getOwn(spec, 'height');
-    const coercedW = typeof specW === 'number' ? specW : typeof specW === 'string' && _StringTrim(specW) !== '' ? _Number(specW) : NaN;
-    const coercedH = typeof specH === 'number' ? specH : typeof specH === 'string' && _StringTrim(specH) !== '' ? _Number(specH) : NaN;
+    const coercedW = typeof specW === 'number' ? specW : typeof specW === 'string' && _StringTrim(specW) !== '' ? _Number(specW) : _NumberNaN;
+    const coercedH = typeof specH === 'number' ? specH : typeof specH === 'string' && _StringTrim(specH) !== '' ? _Number(specH) : _NumberNaN;
     const explicitW = _NumberIsFinite(coercedW) && coercedW > 0 ? coercedW : null;
     const explicitH = _NumberIsFinite(coercedH) && coercedH > 0 ? coercedH : null;
     const boxWidth = _MathMin(maxW, _MathMax(160, explicitW || toFiniteNumber(getOwn(overlaySize, 'width'), 320)));

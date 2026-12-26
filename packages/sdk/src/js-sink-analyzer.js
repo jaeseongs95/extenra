@@ -19397,20 +19397,18 @@ class AstScopeSummaryBuilder {
         const inner = this.resolveCallableFnTargets(targetFn, activeScope, passState);
         for (const fnNode of inner.fnNodes) mergeFnThrown(fnNode);
         for (const bf of inner.boundFns) mergeFnThrown(bf.fnNode);
-        const cbArg = isReflect ? node.arguments[2] : isApply ? node.arguments[1] : node.arguments[1];
-        if (cbArg) {
-          const innerArgs =
-            isReflect || isApply
-              ? cbArg.type === 'ArrayExpression' && Array.isArray(cbArg.elements)
-                ? cbArg.elements
-                : []
-              : [cbArg];
-          for (const ia of innerArgs) {
-            if (!ia) continue;
-            const iaTargets = this.resolveCallableFnTargets(ia, activeScope, passState);
-            for (const fnNode of iaTargets.fnNodes) mergeFnThrown(fnNode);
-            for (const bf of iaTargets.boundFns) mergeFnThrown(bf.fnNode);
-          }
+        const cbArg = isReflect ? node.arguments[2] : node.arguments[1];
+        const innerArgs =
+          isReflect || isApply
+            ? cbArg && cbArg.type === 'ArrayExpression' && Array.isArray(cbArg.elements)
+              ? cbArg.elements
+              : []
+            : node.arguments.slice(1);
+        for (const ia of innerArgs) {
+          if (!ia) continue;
+          const iaTargets = this.resolveCallableFnTargets(ia, activeScope, passState);
+          for (const fnNode of iaTargets.fnNodes) mergeFnThrown(fnNode);
+          for (const bf of iaTargets.boundFns) mergeFnThrown(bf.fnNode);
         }
       }
     }

@@ -154,7 +154,11 @@ function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
     for (let i = 0; i < segs.length; i += 1) {
       const seg = segs[i];
       if (!seg) continue;
-      const base = seg.replace(/[. ]+$/, '').split('.')[0];
+      let segEnd = seg.length;
+      while (segEnd > 0 && (seg.charCodeAt(segEnd - 1) === 46 || seg.charCodeAt(segEnd - 1) === 32)) {
+        segEnd -= 1;
+      }
+      const base = seg.slice(0, segEnd).split('.')[0];
       if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)$/i.test(base)) {
         return true;
       }

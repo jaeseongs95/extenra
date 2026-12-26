@@ -2879,10 +2879,10 @@ function createHostAdminService({
     return !pinned.trustApproved;
   }
 
-  async function notifyPolicyOrAddonsChanged() {
+  async function notifyPolicyOrAddonsChanged(info = null) {
     if (typeof onPolicyOrAddonsChanged !== 'function') return false;
     try {
-      await onPolicyOrAddonsChanged();
+      await (info !== null ? onPolicyOrAddonsChanged(info) : onPolicyOrAddonsChanged());
       return true;
     } catch (err) {
       recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_CHANGE_NOTIFY_ERR', toSafeClosedCode(err && err.code, 'ERR_POLICY_CHANGE_NOTIFY_FAILED'));

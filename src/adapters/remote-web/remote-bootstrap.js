@@ -4328,7 +4328,7 @@ function mountAddonsSequentially(addons, mountFn) {
     idx += 1;
     return safeResolveAndThen(mountFn(current), step);
   }
-  return step();
+  return safeResolveAndThen(makeResolvedPromise(undefined), step);
 }
 
 /**
@@ -5215,13 +5215,7 @@ function bootRemoteWebHost(rawOptions = null) {
       });
     }
 
-    let initialMountPromise;
-    try {
-      initialMountPromise = mountAddonsSequentially(initialAddons, mountAddon);
-    } catch (mountInitErr) {
-      rollbackFailedBoot();
-      throw mountInitErr;
-    }
+    const initialMountPromise = mountAddonsSequentially(initialAddons, mountAddon);
 
     return safeResolveAndThen(
       initialMountPromise,
@@ -5398,13 +5392,7 @@ function bootRemoteWebHost(rawOptions = null) {
           }
         }
 
-        let lateMountPromise;
-        try {
-          lateMountPromise = mountAddonsSequentially(lateQueuedAddons, mountAddon);
-        } catch (lateErr) {
-          rollbackFailedBoot();
-          throw lateErr;
-        }
+        const lateMountPromise = mountAddonsSequentially(lateQueuedAddons, mountAddon);
         return safeResolveAndThen(
           lateMountPromise,
           () =>
