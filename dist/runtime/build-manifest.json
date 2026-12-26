@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "af821a6a",
-  "buildSha256": "af821a6ab867582b4ab6fa77be37c8c05055573ff5f58dd524d1384c4d19caa7",
+  "buildSha8": "84b3bd7f",
+  "buildSha256": "84b3bd7f3bf832d49211e56a296484088345400dd48432e642734dfec82dd27d",
   "fileCount": 78,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
     "packages/sdk/dist/acorn.cjs": "689dfb276bf207f8619ccbe45adacefb1919c359532c182784d229779ce0fcd5",
     "packages/sdk/dist/domain-enums.cjs": "fb9fc1d0fbfaa9ab6d350a9a3a8821f5a263d1358cabfea2572c0b8a9dbb4fc1",
     "packages/sdk/src/analyzer-policy.js": "6e484b3dd199d138d66dcf6f64745d555253119d7bf04bc2fb61963820a053a3",
-    "packages/sdk/src/js-sink-analyzer.js": "852a05d44e593a0769ec168a63e2d59593b114f4622f9ea6f7959dae2130b322",
+    "packages/sdk/src/js-sink-analyzer.js": "09c99bebd9f1791f46da9daaecb2c64282ac053e4b61fc05a77ccd186aaa43dc",
     "preload/preload-bridge.cjs": "e29c137393fb5f075f611d982f415d264f8764e662da8154489dd56c601a6502",
     "renderer/kernel-bundle.cjs": "61c413f18dfff6a0a93980c7e62782ed2f958b9ceef546fce518065cf98e874e",
     "renderer/remote-kernel-bundle.cjs": "6af5e68ffd1a3c86c327246965f81521e4cc08e39192a930e2c4402c4129daf9",

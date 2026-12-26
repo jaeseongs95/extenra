@@ -454,10 +454,15 @@ test('string replace boundaries: missing replacement arg, oversized base, and un
     'replace on oversized literal string'
   );
 
-  // Zero-length global unicode regex on a surrogate pair with empty replacement triggers the loop guard.
+  // Zero-length global unicode regex on a surrogate pair advances by code point (2 UTF-16 units) without looping.
+  assert.equal(
+    analyzeSingle(`const v = '\\uD83D\\uDE00'.replace(/(?:)/gu, ''); location.href = 'https://example.com/' + v;`).ok,
+    true,
+    'zero-length unicode global regex on surrogate pair converges cleanly'
+  );
   assertBlocked(
-    analyzeSingle(`const k = '\\uD83D\\uDE00'.replace(/(?:)/gu, ''); globalThis[k]('x');`),
-    'zero-length unicode global regex on surrogate pair fails closed'
+    analyzeSingle(`const k = 'e\\uD83D\\uDE00val'.replace(/\\uD83D\\uDE00/gu, ''); globalThis[k]('x');`),
+    'unicode global regex stripping surrogate pair to reveal eval fails closed'
   );
 
   assert.equal(
