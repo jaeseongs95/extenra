@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * `@extenra/sdk` Entry (v6.0.0 — Zero external npm dependencies).
+ * `@extenra/sdk` Entry (v6.1.0 — Zero external npm dependencies).
  *
  * Exports:
  * - `defineAddon(def)`: ergonomic plugin definition wrapper with runtime contract check.
@@ -57,6 +57,9 @@ const TEST_HOST_ERROR = freezePublicEnum({
   MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID',
   MISSING_RENDERER_ENTRY: 'ERR_MISSING_RENDERER_ENTRY',
   INVALID_MANIFEST_PATH: 'ERR_INVALID_MANIFEST_PATH',
+  DYNAMIC_SOURCE_EXECUTION_FORBIDDEN: 'ERR_DYNAMIC_SOURCE_EXECUTION_FORBIDDEN',
+  HOST_DISPOSED: 'ERR_TEST_HOST_DISPOSED',
+  MANIFEST_BUNDLE_INTEGRITY_MISMATCH: 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH',
 });
 
 /**

@@ -50,16 +50,17 @@ const DIAGNOSTIC_SEVERITY = Object.freeze(
   })
 );
 
-const SAFE_EXPORT_MIME_TYPES = Object.freeze([
-  'application/json',
-  'text/plain',
-  'text/markdown',
-  'text/csv',
-  'application/yaml',
-  'application/x-yaml',
-  'text/yaml',
-  'application/toml',
-]);
+function loadSafeExportMimeTypes() {
+  try {
+    const enums = require('../../../src/core/domain-enums');
+    if (enums && Array.isArray(enums.SAFE_EXPORT_MIME_TYPES)) return enums.SAFE_EXPORT_MIME_TYPES;
+  } catch (err) {
+    if (!err || err.code !== 'MODULE_NOT_FOUND') throw err;
+  }
+  return require('../dist/domain-enums.cjs').SAFE_EXPORT_MIME_TYPES;
+}
+
+const SAFE_EXPORT_MIME_TYPES = loadSafeExportMimeTypes();
 
 const SAFE_NON_EXECUTABLE_MEDIA_MIMES = Object.freeze([
   'image/png',
@@ -225,7 +226,19 @@ function scrubPublicMessage(raw) {
 function classifyRuleId(msg) {
   const lower = String(msg || '').toLowerCase();
   if (lower.includes('budget exceeded')) return RULE_IDS.LIMIT_BUDGET;
-  if (lower.includes('syntax error') || lower.includes('err_bundle_syntax_invalid') || lower.includes('parse_error') || lower.includes('invalid-utf8') || lower.includes('in json')) {
+  if (
+    lower.includes('syntax error') ||
+    lower.includes('err_bundle_syntax_invalid') ||
+    lower.includes('parse_error') ||
+    lower.includes('invalid-utf8') ||
+    lower.includes('in json') ||
+    lower.includes('not valid json') ||
+    lower.includes('end of json') ||
+    lower.includes('json input') ||
+    lower.includes('json at position') ||
+    lower.includes('expected property name') ||
+    lower.includes('expected double-quoted')
+  ) {
     return RULE_IDS.PARSE;
   }
   if (lower.includes('blob url') || lower.includes('executable blob')) return RULE_IDS.BLOB;
@@ -274,6 +287,18 @@ function classifyRuleId(msg) {
     lower.includes('srcdoc')
   ) {
     return RULE_IDS.DOM;
+  }
+  const isNonConfirmed = lower.includes('truncated ') || lower.includes('unresolved ') || lower.includes('dynamic ');
+  if (
+    !isNonConfirmed &&
+    (lower.includes('forbidden object.assign sink:') ||
+      lower.includes('forbidden descriptor sink:') ||
+      /forbidden reflect\.[a-z0-9_$]+ descriptor sink:/.test(lower) ||
+      lower.includes('forbidden reflect destructuring sink:'))
+  ) {
+    return /\b(?:eval|function|constructor|__proto__|prototype|getownpropertydescriptors)\b|reflect destructuring/.test(lower)
+      ? RULE_IDS.EVAL
+      : RULE_IDS.DOM;
   }
   if (lower.includes('dynamic ') || lower.includes('unresolved ') || lower.includes('computed property') || lower.includes('destructuring') || lower.includes('descriptor') || lower.includes('object.assign')) {
     return RULE_IDS.DYN_CALL;
@@ -381,7 +406,7 @@ function buildDiagnosticsFromEntries(rawViolations, locEntries = null) {
 }
 
 function validatePolicyVersion(raw) {
-  if (raw === undefined || raw === null || raw === '') {
+  if (raw === undefined || raw === null) {
     return { ok: true, policyVersion: POLICY_VERSION, policyRevision: POLICY_REVISION };
   }
   if (typeof raw === 'number') {
@@ -394,20 +419,26 @@ function validatePolicyVersion(raw) {
     }
     return { ok: true, policyVersion: raw, policyRevision: POLICY_REVISION };
   }
-  const str = String(raw).trim();
-  if (!/^[1-9]\d*$/.test(str)) {
+  if (typeof raw !== 'string') {
     return {
       ok: false,
       reason: POLICY_ERROR_CODES.UNSUPPORTED_POLICY_VERSION,
-      error: `Unsupported analyzer policy version: ${str}. Supported versions: ${SUPPORTED_POLICY_VERSIONS.join(', ')}`,
+      error: `Unsupported analyzer policy version: ${String(raw)}. Supported versions: ${SUPPORTED_POLICY_VERSIONS.join(', ')}`,
     };
   }
-  const num = Number(str);
+  if (!raw || raw !== raw.trim() || /[\r\n]/.test(raw) || !/^[1-9]\d*$/.test(raw)) {
+    return {
+      ok: false,
+      reason: POLICY_ERROR_CODES.UNSUPPORTED_POLICY_VERSION,
+      error: `Unsupported analyzer policy version: ${raw.trim()}. Supported versions: ${SUPPORTED_POLICY_VERSIONS.join(', ')}`,
+    };
+  }
+  const num = Number(raw);
   if (!SUPPORTED_POLICY_VERSIONS.includes(num)) {
     return {
       ok: false,
       reason: POLICY_ERROR_CODES.UNSUPPORTED_POLICY_VERSION,
-      error: `Unsupported analyzer policy version: ${str}. Supported versions: ${SUPPORTED_POLICY_VERSIONS.join(', ')}`,
+      error: `Unsupported analyzer policy version: ${raw}. Supported versions: ${SUPPORTED_POLICY_VERSIONS.join(', ')}`,
     };
   }
   return { ok: true, policyVersion: num, policyRevision: POLICY_REVISION };
@@ -415,12 +446,16 @@ function validatePolicyVersion(raw) {
 
 function formatDiagnosticsText(result) {
   const lines = [];
-  const revRaw = result && typeof result.policyRevision === 'string' && result.policyRevision ? result.policyRevision : POLICY_REVISION;
-  const verNum = result && result.policyVersion ? result.policyVersion : POLICY_VERSION;
+  const rawRev = readOwnValue(result, 'policyRevision');
+  const revRaw = typeof rawRev === 'string' && rawRev ? rawRev : POLICY_REVISION;
+  const rawVer = readOwnValue(result, 'policyVersion');
+  const verNum = typeof rawVer === 'number' && Number.isInteger(rawVer) && rawVer > 0 ? rawVer : POLICY_VERSION;
+  const rawOk = Boolean(readOwnValue(result, 'ok'));
   const minor = revRaw.includes('.') ? revRaw.split('.')[1] : '0';
-  const header = `Extenra Analyzer Policy v${verNum}.${minor} (ok=${Boolean(result && result.ok)})`;
+  const header = `Extenra Analyzer Policy v${verNum}.${minor} (ok=${rawOk})`;
   lines.push(header);
-  const diags = result && Array.isArray(result.diagnostics) ? result.diagnostics : [];
+  const rawDiags = readOwnValue(result, 'diagnostics');
+  const diags = Array.isArray(rawDiags) ? rawDiags : [];
   for (let i = 0; i < diags.length; i += 1) {
     const d = diags[i];
     if (!d || typeof d !== 'object') continue;
@@ -447,14 +482,16 @@ function formatDiagnosticsText(result) {
     lines.push(`  [${severity}] ${ruleId} (${tier}) ${loc} - ${message}`);
     if (remediation) lines.push(`    fix: ${remediation}`);
   }
-  const errs = result && Array.isArray(result.errors) ? result.errors : [];
+  const rawErrs = readOwnValue(result, 'errors');
+  const errs = Array.isArray(rawErrs) ? rawErrs : [];
   if (diags.length === 0 && errs.length > 0) {
     for (let i = 0; i < errs.length; i += 1) {
       lines.push(`  [ERROR] ${scrubPublicMessage(errs[i])}`);
     }
   }
-  if (result && result.reason && !result.ok && errs.length === 0 && diags.length === 0) {
-    lines.push(`  [ERROR] ${String(result.reason)}`);
+  const rawReason = readOwnValue(result, 'reason');
+  if (rawReason && !rawOk && errs.length === 0 && diags.length === 0) {
+    lines.push(`  [ERROR] ${String(rawReason)}`);
   }
   return lines.join('\n');
 }

@@ -157,6 +157,33 @@ function analyzeTopLevelDeclsAndMutations(ast) {
     topScope.add(name);
   }
 
+  function collectHoistedVarDecls(root, targetSet) {
+    if (!root || typeof root !== 'object') return;
+    if (Array.isArray(root)) {
+      for (const it of root) collectHoistedVarDecls(it, targetSet);
+      return;
+    }
+    if (
+      root.type === 'FunctionDeclaration' ||
+      root.type === 'FunctionExpression' ||
+      root.type === 'ArrowFunctionExpression' ||
+      root.type === 'StaticBlock'
+    ) {
+      return;
+    }
+    if (root.type === 'VariableDeclaration' && root.kind === 'var') {
+      for (const d of root.declarations || []) {
+        for (const n of collectPatternNames(d.id)) targetSet.add(n);
+      }
+      return;
+    }
+    for (const k of Object.keys(root)) {
+      if (k !== 'start' && k !== 'end' && k !== 'loc' && k !== 'type') {
+        collectHoistedVarDecls(root[k], targetSet);
+      }
+    }
+  }
+
   for (const stmt of ast.body || []) {
     if (stmt.type === 'ImportDeclaration') {
       for (const sp of stmt.specifiers || []) {
@@ -183,6 +210,12 @@ function analyzeTopLevelDeclsAndMutations(ast) {
       const decl = stmt.declaration;
       if ((decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') && decl.id?.type === 'Identifier') {
         registerTopDecl(decl.id.name, decl.type === 'FunctionDeclaration' ? 'function' : 'class', true);
+      }
+    } else {
+      const hoistedTopVars = new Set();
+      collectHoistedVarDecls(stmt, hoistedTopVars);
+      for (const n of hoistedTopVars) {
+        if (!topDecls.has(n)) registerTopDecl(n, 'var');
       }
     }
   }
@@ -216,33 +249,6 @@ function analyzeTopLevelDeclsAndMutations(ast) {
         }
       } else if ((s.type === 'FunctionDeclaration' || s.type === 'ClassDeclaration') && s.id?.type === 'Identifier') {
         targetSet.add(s.id.name);
-      }
-    }
-  }
-
-  function collectHoistedVarDecls(root, targetSet) {
-    if (!root || typeof root !== 'object') return;
-    if (Array.isArray(root)) {
-      for (const it of root) collectHoistedVarDecls(it, targetSet);
-      return;
-    }
-    if (
-      root.type === 'FunctionDeclaration' ||
-      root.type === 'FunctionExpression' ||
-      root.type === 'ArrowFunctionExpression' ||
-      root.type === 'StaticBlock'
-    ) {
-      return;
-    }
-    if (root.type === 'VariableDeclaration' && root.kind === 'var') {
-      for (const d of root.declarations || []) {
-        for (const n of collectPatternNames(d.id)) targetSet.add(n);
-      }
-      return;
-    }
-    for (const k of Object.keys(root)) {
-      if (k !== 'start' && k !== 'end' && k !== 'loc' && k !== 'type') {
-        collectHoistedVarDecls(root[k], targetSet);
       }
     }
   }
@@ -323,19 +329,43 @@ function analyzeTopLevelDeclsAndMutations(ast) {
       return;
     }
 
-    if (isFn) fnOrStaticDepth += 1;
+    if (node.type === 'ClassExpression') {
+      if (node.superClass) walk(node.superClass);
+      const classScope = new Set();
+      if (node.id?.type === 'Identifier') classScope.add(node.id.name);
+      scopeStack.push(classScope);
+      if (node.body) walk(node.body);
+      scopeStack.pop();
+      return;
+    }
+
+    if (isFn) {
+      fnOrStaticDepth += 1;
+      if (isNonArrowThisOwner) thisOwnerDepth += 1;
+      const paramScope = new Set();
+      if (node.id?.type === 'Identifier' && node.type !== 'FunctionDeclaration') paramScope.add(node.id.name);
+      scopeStack.push(paramScope);
+      for (const p of node.params || []) {
+        walk(p);
+        for (const n of collectPatternNames(p)) paramScope.add(n);
+      }
+      const bodyScope = new Set();
+      collectHoistedVarDecls(node.body, bodyScope);
+      scopeStack.push(bodyScope);
+      if (node.body) walk(node.body);
+      scopeStack.pop();
+      scopeStack.pop();
+      if (isNonArrowThisOwner) thisOwnerDepth -= 1;
+      fnOrStaticDepth -= 1;
+      return;
+    }
+
     if (isNonArrowThisOwner) thisOwnerDepth += 1;
 
     let pushedScope = false;
     if (isScopeNode) {
       const localSet = new Set();
-      if (isFn) {
-        if (node.id?.type === 'Identifier' && node.type !== 'FunctionDeclaration') localSet.add(node.id.name);
-        for (const p of node.params || []) {
-          for (const n of collectPatternNames(p)) localSet.add(n);
-        }
-        collectHoistedVarDecls(node.body, localSet);
-      } else if (node.type === 'CatchClause' && node.param) {
+      if (node.type === 'CatchClause' && node.param) {
         for (const n of collectPatternNames(node.param)) localSet.add(n);
       } else if (node.type === 'StaticBlock') {
         collectBlockLocalDecls(node.body, localSet);

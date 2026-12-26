@@ -1,7 +1,6 @@
 'use strict';
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {
@@ -63,15 +62,15 @@ const { snapshotRendererBundleInMemory } = loadMonorepoOrDist(
   ['..', '..', '..', 'src', 'runtime', 'shared', 'renderer-bundle-snapshot.js'],
   'renderer-bundle-snapshot.cjs'
 );
-const { EMITTER_SURFACES, emitRegisterModulesFunctionSource } = loadMonorepoOrDist(
+const { EMITTER_SURFACES, DESKTOP_WRAPPER_PARAMS, REMOTE_WRAPPER_PARAMS } = loadMonorepoOrDist(
   ['..', '..', '..', 'src', 'runtime', 'shared', 'plugin-module-emitter.js'],
   'plugin-module-emitter.cjs'
 );
+const { analyzeModuleGraph } = require('./js-sink-analyzer');
 
 const FORBIDDEN_SERVER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const DANGEROUS_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const AUTO_MANIFEST_CANDIDATES = Object.freeze(['addon-manifest.v4.json', 'addon-manifest.json']);
-const WIN_RESERVED_ID_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[1-9]|LPT[1-9])$/i;
 
 function canonicalizeConfigBridgeScopes(rawBridge) {
   return rawBridge.scopes
@@ -518,35 +517,6 @@ function createMockDocumentAndWindow({
   };
 
   return { doc, win, closedMockShadows };
-}
-
-function getSafeRegisterModuleFileName(pluginId) {
-  const rawSafeId = String(pluginId || 'plugin').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'plugin';
-  const rawBase = rawSafeId.split('.')[0];
-  let end = rawBase.length;
-  while (end > 0 && (rawBase[end - 1] === '.' || rawBase[end - 1] === ' ')) end -= 1;
-  const basePart = rawBase.slice(0, end);
-  const safeFileId = WIN_RESERVED_ID_RE.test(basePart) ? `addon_${rawSafeId}` : rawSafeId;
-  return `${safeFileId}.register-modules.cjs`;
-}
-
-function writeRegisterModuleTempFile(tmpFile, content) {
-  const fd = fs.openSync(tmpFile, 'wx', 0o600);
-  let fdPrimaryErr = null;
-  let fdCloseErr = null;
-  try {
-    fs.writeFileSync(fd, content, 'utf8');
-  } catch (writeErr) {
-    fdPrimaryErr = writeErr;
-    throw writeErr;
-  } finally {
-    try {
-      fs.closeSync(fd);
-    } catch (closeErr) {
-      fdCloseErr = closeErr;
-    }
-  }
-  if (!fdPrimaryErr && fdCloseErr) throw fdCloseErr;
 }
 
 /**
@@ -1273,39 +1243,51 @@ function createTestHost({
     return { pluginId, pluginMeta, initialSnap };
   }
 
-  async function mountBundleThroughKernel(manifest, bundleInput, entryKey) {
+  async function mountFactoryMapThroughKernel(manifest, modulesInput, entryKey) {
+    const entries =
+      modulesInput instanceof Map
+        ? Array.from(modulesInput.entries())
+        : modulesInput && typeof modulesInput === 'object'
+          ? Object.entries(modulesInput)
+          : null;
+    if (!entries) {
+      throw new Error(TEST_HOST_ERROR.DYNAMIC_SOURCE_EXECUTION_FORBIDDEN);
+    }
+    const jsFactories = [];
+    const jsonEntries = [];
+    for (let i = 0; i < entries.length; i += 1) {
+      const [modKey, modVal] = entries[i];
+      if (typeof modKey !== 'string' || !modKey) {
+        throw new Error(TEST_HOST_ERROR.DYNAMIC_SOURCE_EXECUTION_FORBIDDEN);
+      }
+      if (modKey.toLowerCase().endsWith('.json')) {
+        let rawJson;
+        if (typeof modVal === 'string') {
+          rawJson = JSON.stringify(JSON.parse(modVal));
+        } else if (Buffer.isBuffer(modVal)) {
+          rawJson = JSON.stringify(JSON.parse(modVal.toString('utf8')));
+        } else {
+          rawJson = JSON.stringify(modVal);
+        }
+        if (typeof rawJson !== 'string') {
+          throw new Error(TEST_HOST_ERROR.PLUGIN_EXEC);
+        }
+        jsonEntries.push([modKey, rawJson]);
+      } else if (typeof modVal === 'function') {
+        jsFactories.push([modKey, modVal]);
+      } else {
+        throw new Error(TEST_HOST_ERROR.DYNAMIC_SOURCE_EXECUTION_FORBIDDEN);
+      }
+    }
     const { pluginId, pluginMeta, initialSnap } = preparePluginMount(manifest);
-    const emitterSurface =
-      effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB ? EMITTER_SURFACES.REMOTE : EMITTER_SURFACES.DESKTOP;
-    const registerModulesSource = emitRegisterModulesFunctionSource(bundleInput, { surface: emitterSurface });
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-test-host-'));
-    const tmpFile = path.join(tmpDir, getSafeRegisterModuleFileName(pluginId));
-    let resolvedTmpFile = null;
-    let registerFn;
-    let primaryErr = null;
-    let cleanupErr = null;
-    try {
-      fs.chmodSync(tmpDir, 0o700);
-      writeRegisterModuleTempFile(tmpFile, `'use strict';\nmodule.exports = (${registerModulesSource});\n`);
-      resolvedTmpFile = require.resolve(tmpFile);
-      registerFn = require(resolvedTmpFile);
-    } catch (err) {
-      primaryErr = err;
-      throw err;
-    } finally {
-      if (resolvedTmpFile && Object.hasOwn(require.cache, resolvedTmpFile)) {
-        Reflect.deleteProperty(require.cache, resolvedTmpFile);
+    const registerFn = (defineJs, defineJson) => {
+      for (let i = 0; i < jsFactories.length; i += 1) {
+        defineJs(jsFactories[i][0], jsFactories[i][1]);
       }
-      try {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-      } catch (rmErr) {
-        cleanupErr = rmErr;
+      for (let i = 0; i < jsonEntries.length; i += 1) {
+        defineJson(jsonEntries[i][0], jsonEntries[i][1]);
       }
-    }
-    if (!primaryErr && cleanupErr) throw cleanupErr;
-    if (typeof registerFn !== 'function') {
-      throw new Error(TEST_HOST_ERROR.PLUGIN_EXEC);
-    }
+    };
     const stageRes = kernel.stagePluginHandle(pluginMeta, hostToken, initialSnap);
     if (!stageRes || stageRes.ok !== true || typeof stageRes.runNonce !== 'string') {
       throw new Error((stageRes && stageRes.reason) || TEST_HOST_ERROR.STAGE_HANDLE_FAILED);
@@ -1318,14 +1300,25 @@ function createTestHost({
   }
 
   async function mountPlugin(manifest, setupFnOrBundle) {
+    if (hostDisposed) {
+      throw new Error(TEST_HOST_ERROR.HOST_DISPOSED);
+    }
+    if (typeof setupFnOrBundle === 'string' || Buffer.isBuffer(setupFnOrBundle)) {
+      throw new Error(TEST_HOST_ERROR.DYNAMIC_SOURCE_EXECUTION_FORBIDDEN);
+    }
     if (setupFnOrBundle && typeof setupFnOrBundle === 'object') {
+      const hasModulesProp = Object.hasOwn(setupFnOrBundle, 'modules');
       const hasFilesProp = Object.hasOwn(setupFnOrBundle, 'files');
-      const filesInput = hasFilesProp ? setupFnOrBundle.files : setupFnOrBundle;
+      const modulesInput = hasModulesProp
+        ? setupFnOrBundle.modules
+        : hasFilesProp
+          ? setupFnOrBundle.files
+          : setupFnOrBundle;
       const entryKey =
-        (hasFilesProp && typeof setupFnOrBundle.entryKey === 'string' && setupFnOrBundle.entryKey) ||
+        ((hasModulesProp || hasFilesProp) && typeof setupFnOrBundle.entryKey === 'string' && setupFnOrBundle.entryKey) ||
         (manifest && manifest.entry && manifest.entry.rendererBundle && manifest.entry.rendererBundle.entryFile) ||
         'index.js';
-      return mountBundleThroughKernel(manifest, filesInput, entryKey);
+      return mountFactoryMapThroughKernel(manifest, modulesInput, entryKey);
     }
     const { pluginMeta, initialSnap } = preparePluginMount(manifest);
     const ctx = kernel.createPluginHandle(pluginMeta, hostToken, initialSnap);
@@ -1371,6 +1364,9 @@ function createTestHost({
   }
 
   async function mountPluginDir(pluginDir, opts = {}) {
+    if (hostDisposed) {
+      throw new Error(TEST_HOST_ERROR.HOST_DISPOSED);
+    }
     const manifest = resolvePluginDirManifest(pluginDir, opts && opts.manifest);
     const validation = validateAddonManifest(manifest, { checkFilesExist: false });
     if (!validation.ok) {
@@ -1385,11 +1381,60 @@ function createTestHost({
     });
     const declaredSha = validation.manifest.integrity && validation.manifest.integrity.rendererBundleSha256;
     if (typeof declaredSha === 'string' && declaredSha.toLowerCase() !== snap.bundleSha256.toLowerCase()) {
-      throw new Error(`ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH: expected=${declaredSha} actual=${snap.bundleSha256}`);
+      throw new Error(`${TEST_HOST_ERROR.MANIFEST_BUNDLE_INTEGRITY_MISMATCH}: expected=${declaredSha} actual=${snap.bundleSha256}`);
     }
-    const mounted = await mountBundleThroughKernel(validation.manifest, snap, snap.entryKey);
+    const acorn = loadMonorepoOrDist(['..', '..', '..', 'node_modules', 'acorn', 'dist', 'acorn.js'], 'acorn.cjs');
+    const emitterSurface =
+      effectiveSurface === TEST_HOST_SURFACE.REMOTE_WEB ? EMITTER_SURFACES.REMOTE : EMITTER_SURFACES.DESKTOP;
+    const wrapperParams = emitterSurface === EMITTER_SURFACES.DESKTOP ? DESKTOP_WRAPPER_PARAMS : REMOTE_WRAPPER_PARAMS;
+    const graphRes = analyzeModuleGraph(snap.files, snap.entryKey, { wrapperParams, acorn });
+    if (!graphRes || !graphRes.ok) {
+      const msgs = graphRes && Array.isArray(graphRes.violations) ? graphRes.violations.join('; ') : 'static analysis failed';
+      throw new Error(`Unsafe DOM/eval sink or module error in rendererBundle: ${msgs}`);
+    }
+    const entryRec = snap.files.get(snap.entryKey);
+    if (!entryRec || typeof entryRec.realPath !== 'string' || !entryRec.realPath) {
+      throw new Error(TEST_HOST_ERROR.MISSING_RENDERER_ENTRY);
+    }
+    const cacheBefore = new Set(Object.keys(require.cache));
+    let loaded;
+    try {
+      loaded = require(entryRec.realPath);
+    } finally {
+      for (const k of Object.keys(require.cache)) {
+        if (!cacheBefore.has(k)) {
+          Reflect.deleteProperty(require.cache, k);
+        }
+      }
+    }
+    const setupFn =
+      typeof loaded === 'function'
+        ? loaded
+        : loaded && typeof loaded.setup === 'function'
+          ? loaded.setup
+          : loaded && loaded.default && typeof loaded.default.setup === 'function'
+            ? loaded.default.setup
+            : loaded && typeof loaded.default === 'function'
+              ? loaded.default
+              : null;
+    if (!setupFn) {
+      throw new Error(TEST_HOST_ERROR.PLUGIN_EXEC);
+    }
+    const { pluginId, pluginMeta, initialSnap } = preparePluginMount(validation.manifest);
+    const ctx = kernel.createPluginHandle(pluginMeta, hostToken, initialSnap);
+    try {
+      await setupFn(ctx);
+    } catch (err) {
+      const detail = err && typeof err.message === 'string' ? err.message : String(err);
+      mountedPluginIds.delete(pluginId);
+      kernel.disposePlugin(pluginId, hostToken);
+      kernel.reportPluginError(pluginId, detail, hostToken);
+      throw err;
+    }
     return {
-      ...mounted,
+      ok: true,
+      pluginId,
+      entryKey: snap.entryKey,
       manifest: validation.manifest,
       rendererBundleSha256: snap.bundleSha256,
       fileCount: snap.fileCount,
@@ -1641,21 +1686,36 @@ function createTestHost({
     dispose() {
       if (hostDisposed) return;
       hostDisposed = true;
+      const disposeErrors = [];
       for (const pid of Array.from(mountedPluginIds)) {
         try {
           harness.disposePlugin(pid);
-        } catch (_err) {
-          // Best-effort cleanup across remaining mounted plugins
+        } catch (err) {
+          disposeErrors.push(err);
         }
       }
-      mountedPluginIds.clear();
-      pluginUpdatesStore.clear();
+      scopeStore.clear();
+      backupStore.clear();
+      settingsStore.clear();
       settingsBindings.clear();
-      secretsBindings.clear();
-      netBindings.clear();
+      pluginUpdatesStore.clear();
+      mountedPluginIds.clear();
+      pluginVersions.clear();
       pluginConfigScopeAccess.clear();
+      secretsBindings.clear();
+      secretsStore.clear();
+      netBindings.clear();
+      portLeaseStore.clear();
+      abortedNetRequests.clear();
       if (kernel && typeof kernel.dispose === 'function') {
-        kernel.dispose();
+        try {
+          kernel.dispose(hostToken);
+        } catch (err) {
+          disposeErrors.push(err);
+        }
+      }
+      if (disposeErrors.length > 0) {
+        throw new AggregateError(disposeErrors, 'ERR_TEST_HOST_DISPOSE_FAILED');
       }
     },
     markHostIgnored(el) {

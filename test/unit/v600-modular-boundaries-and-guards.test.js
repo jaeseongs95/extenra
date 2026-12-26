@@ -933,19 +933,37 @@ test('TC-V600-13: esm-cjs-transpiler, ag-addon CLI options, and test-host mountP
     assert.ok(esmPackRes.mainHookBundleSha256);
     assert.equal(fs.existsSync(path.join(projDir, 'dist', 'SHA256SUMS.txt')), true);
 
-    // 3. test-host mountPlugin (object & {files, entryKey}, desktop + remote-web) and mountPluginDir error paths
+    // 3. test-host mountPlugin (factory map & {modules, entryKey}, desktop + remote-web) rejects raw JS string source
     const desktopHost = createTestHost({ surface: 'desktop' });
+    await assert.rejects(
+      () =>
+        desktopHost.mountPlugin(createV4Manifest({ pluginId: 'com.example.rawstr' }), {
+          'index.js': 'module.exports = () => {};',
+        }),
+      /ERR_DYNAMIC_SOURCE_EXECUTION_FORBIDDEN/
+    );
     const mountedObj = await desktopHost.mountPlugin(createV4Manifest({ pluginId: 'com.example.obj' }), {
-      'helper.js': 'exports.msg = "hello-obj";',
-      'index.js': 'const h = require("./helper"); module.exports = (ctx) => { ctx.events.emit("obj:ready", { msg: h.msg }); };',
+      'helper.js': (_mod, exports) => {
+        exports.msg = 'hello-obj';
+      },
+      'index.js': (mod, _exports, req) => {
+        const h = req('./helper');
+        mod.exports = (ctx) => {
+          ctx.events.emit('obj:ready', { msg: h.msg });
+        };
+      },
     });
     assert.equal(mountedObj.ok, true);
 
     const remoteHost = createTestHost({ surface: 'remote-web' });
     const mountedRemote = await remoteHost.mountPlugin(createV4Manifest({ pluginId: 'com.example.remobj' }), {
       entryKey: 'main.js',
-      files: {
-        'main.js': 'module.exports = (ctx) => { ctx.events.emit("rem:ready", { ok: true }); };',
+      modules: {
+        'main.js': (mod) => {
+          mod.exports = (ctx) => {
+            ctx.events.emit('rem:ready', { ok: true });
+          };
+        },
       },
     });
     assert.equal(mountedRemote.ok, true);
@@ -954,7 +972,11 @@ test('TC-V600-13: esm-cjs-transpiler, ag-addon CLI options, and test-host mountP
     await assert.rejects(
       () =>
         desktopHost.mountPlugin(createV4Manifest({ pluginId: 'com.example.boom' }), {
-          'index.js': 'module.exports = () => { throw new Error("mount-boom"); };',
+          'index.js': (mod) => {
+            mod.exports = () => {
+              throw new Error('mount-boom');
+            };
+          },
         }),
       /mount-boom/
     );
@@ -9095,7 +9117,15 @@ origPromThen.call(
         visibilityState: 'visible',
         body: makeEl('body'),
         documentElement: makeEl('html'),
-        createElement: (t) => makeEl(t),
+        createElement: (t) => {
+          const el = makeEl(t);
+          Object.defineProperty(el, 'attachShadow', {
+            value: () => makeEl('#shadow-root'),
+            enumerable: false,
+            configurable: true,
+          });
+          return el;
+        },
         addEventListener() {},
         removeEventListener() {},
       },

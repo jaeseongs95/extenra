@@ -35,10 +35,12 @@ test('AnalyzerPolicyV1 SSOT matches bundled runtime copy and CLI / build-remote 
   assert.equal(runtimePolicy.POLICY_VERSION, policy.POLICY_VERSION);
   assert.equal(runtimePolicy.POLICY_REVISION, policy.POLICY_REVISION);
 
+  const domainEnums = require('../../src/core/domain-enums');
+  assert.strictEqual(policy.SAFE_EXPORT_MIME_TYPES, domainEnums.SAFE_EXPORT_MIME_TYPES);
   const browserIoSrc = fs.readFileSync(path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'browser-io.js'), 'utf8');
-  for (const mime of policy.SAFE_EXPORT_MIME_TYPES) {
-    assert.equal(browserIoSrc.includes(`'${mime}'`), true, `browser-io.js missing SSOT MIME: ${mime}`);
-  }
+  assert.match(browserIoSrc, /SAFE_EXPORT_MIME_TYPES/);
+  assert.match(browserIoSrc, /makeFrozenLookupMap\(SAFE_EXPORT_MIME_TYPES\)/);
+  assert.equal(browserIoSrc.includes("'application/json'"), false, 'browser-io.js must consume SAFE_EXPORT_MIME_TYPES SSOT');
 
   const badCode = `eval('1 + 1');`;
   const buildRemoteRes = verifyAddonRendererAst(badCode, 'sample-addon');
@@ -80,7 +82,7 @@ test('AnalyzerPolicyV1 negative corpus blocks sinks, MIME bypass variants, proto
     ['blob-octet-stream', `const u = URL.createObjectURL(new Blob(['x'], { type: 'application/octet-stream' })); a.href = u;`, 'EXA-BLOB-001'],
     ['blob-nul-byte', `const u = URL.createObjectURL(new Blob(['x'], { type: 'text/plain\\x00' })); a.href = u;`, 'EXA-BLOB-001'],
     ['blob-unlisted-audio', `const u = URL.createObjectURL(new Blob(['x'], { type: 'audio/x-evil' })); a.href = u;`, 'EXA-BLOB-001'],
-    ['proto-defineProperty-concat', `const o = {}; Object.defineProperty(o, '__pro' + 'to__', { value: { poll: 1 } });`, 'EXA-DYN-CALL-001'],
+    ['proto-defineProperty-concat', `const o = {}; Object.defineProperty(o, '__pro' + 'to__', { value: { poll: 1 } });`, 'EXA-EVAL-001'],
     ['proto-defineProperties-noninline', `const o = Object.create(null); const d = { evil: { value: 'ev' + 'al' } }; Object.defineProperties(o, d); window[o.evil]('1');`, 'EXA-'],
     ['proto-defineProperties-dyn-key', `const o = Object.create(null); const k = '__pro' + 'to__'; const d = { [k]: { value: { poll: 1 } } }; Object.defineProperties(o, d);`, 'EXA-'],
     ['numeric-plus-unresolved-string', `function f(x) { let i = 0; while (i < 10) { i = i + x; } return document[i]; }`, 'EXA-DYN-CALL-001'],

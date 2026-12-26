@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * `@extenra/sdk/browser` Entry (v6.0.0 — Zero Node built-ins, pure browser-safe CommonJS).
+ * `@extenra/sdk/browser` Entry (v6.1.0 — Zero Node built-ins, pure browser-safe CommonJS).
  *
  * Exports:
  * - `defineAddon(def)`: ergonomic plugin definition wrapper with runtime contract check.

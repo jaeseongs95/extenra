@@ -173,32 +173,14 @@ function createMainHookRunner({
       return { ok: false, reason: loaded.reason };
     }
 
-    const initialNetPerm =
-      addon.manifest &&
-      addon.manifest.permissions &&
-      typeof addon.manifest.permissions === 'object' &&
-      addon.manifest.permissions.net &&
-      typeof addon.manifest.permissions.net === 'object'
-        ? addon.manifest.permissions.net
-        : null;
-    const initialLoopbackList = initialNetPerm && Array.isArray(initialNetPerm.localLoopback)
-      ? Array.from(new Set(initialNetPerm.localLoopback.map(String))).sort()
-      : [];
-    const expectedManifestIntegrity =
-      addon.manifest &&
-      addon.manifest.integrity &&
-      typeof addon.manifest.integrity === 'object' &&
-      typeof addon.manifest.integrity.mainHookBundleSha256 === 'string'
-        ? addon.manifest.integrity.mainHookBundleSha256
-        : null;
     const record = {
       dispose: null,
       disposers: [],
       disposing: false,
       disposed: false,
       bundleSha256: loaded.bundleSha256 || null,
-      mainHookBundleSha256: expectedManifestIntegrity,
-      localLoopbackSnapshot: initialLoopbackList.join('\0'),
+      mainHookBundleSha256: null,
+      localLoopbackSnapshot: '',
       cleanup: typeof loaded.cleanup === 'function' ? loaded.cleanup : null,
     };
     let hookFn = null;
@@ -212,6 +194,14 @@ function createMainHookRunner({
           ? addon.manifest.permissions.net
           : null;
       const localLoopback = netPerm && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [];
+      record.localLoopbackSnapshot = Array.from(new Set(localLoopback.map(String))).sort().join('\0');
+      record.mainHookBundleSha256 =
+        addon.manifest &&
+        addon.manifest.integrity &&
+        typeof addon.manifest.integrity === 'object' &&
+        typeof addon.manifest.integrity.mainHookBundleSha256 === 'string'
+          ? addon.manifest.integrity.mainHookBundleSha256
+          : null;
       const isTrusted = loaded.effectiveTrustLevel
         ? loaded.effectiveTrustLevel === TRUST_LEVELS.TRUSTED
         : Boolean(addon.manifest && addon.manifest.trustLevel === TRUST_LEVELS.TRUSTED);

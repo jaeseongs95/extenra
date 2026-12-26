@@ -17,32 +17,44 @@ function readOwnString(obj, key) {
   return typeof val === 'string' && val ? val : null;
 }
 
-function deepFreezeClone(val, depth = 0) {
-  if (val === null || typeof val !== 'object' || depth > 16) return val;
-  if (Array.isArray(val)) {
-    const arr = new Array(val.length);
-    for (let i = 0; i < val.length; i += 1) {
-      arr[i] = deepFreezeClone(val[i], depth + 1);
-    }
-    return Object.freeze(arr);
+function deepFreezeClone(val, depth = 0, seen = new WeakSet()) {
+  if (val === null || typeof val !== 'object') {
+    return typeof val === 'function' ? null : val;
+  }
+  if (depth > 16 || seen.has(val)) return null;
+  if (val instanceof Date) {
+    const ms = Date.prototype.getTime.call(val);
+    return Number.isFinite(ms) ? Date.prototype.toISOString.call(val) : null;
   }
   const proto = Object.getPrototypeOf(val);
-  if (proto !== null && proto !== Object.prototype) {
-    return Object.isFrozen(val) ? val : Object.freeze(val);
+  if (!Array.isArray(val) && proto !== null && proto !== Object.prototype) {
+    return null;
   }
-  const out = proto === null ? Object.create(null) : {};
-  const keys = Object.keys(val);
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i];
-    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-    Object.defineProperty(out, k, {
-      value: deepFreezeClone(val[k], depth + 1),
-      enumerable: true,
-      writable: false,
-      configurable: false,
-    });
+  seen.add(val);
+  try {
+    if (Array.isArray(val)) {
+      const arr = new Array(val.length);
+      for (let i = 0; i < val.length; i += 1) {
+        arr[i] = deepFreezeClone(val[i], depth + 1, seen);
+      }
+      return Object.freeze(arr);
+    }
+    const out = proto === null ? Object.create(null) : {};
+    const keys = Object.keys(val);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      Object.defineProperty(out, k, {
+        value: deepFreezeClone(val[k], depth + 1, seen),
+        enumerable: true,
+        writable: false,
+        configurable: false,
+      });
+    }
+    return Object.freeze(out);
+  } finally {
+    seen.delete(val);
   }
-  return Object.freeze(out);
 }
 
 function freezeClonedList(items) {

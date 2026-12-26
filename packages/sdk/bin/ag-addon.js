@@ -88,6 +88,11 @@ const SDK_CLI_ERROR = freezeEnum({
   INVALID_PLUGIN_ID: SDK_CORE_ERROR_CODES.INVALID_PLUGIN_ID,
   ACORN_UNAVAILABLE: 'ERR_SDK_ACORN_UNAVAILABLE',
   ESM_UNSUPPORTED_SYNTAX: 'ERR_SDK_ESM_UNSUPPORTED_SYNTAX',
+  MANIFEST_BUNDLE_INTEGRITY_MISMATCH: 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH',
+});
+const SDK_OUTPUT_FORMAT = freezeEnum({
+  JSON: 'json',
+  TEXT: 'text',
 });
 const POLICY_COMMANDS = new Set([SDK_COMMAND.CHECK, SDK_COMMAND.DEV, SDK_COMMAND.BUILD, SDK_COMMAND.PACK]);
 
@@ -967,7 +972,7 @@ function checkDeclaredIntegrity(manifest, rendererBundleSha256, mainHookBundleSh
     integrity.rendererBundleSha256.toLowerCase() !== rendererBundleSha256.toLowerCase()
   ) {
     errors.push(
-      `ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH: expected=${integrity.rendererBundleSha256} actual=${rendererBundleSha256}`
+      `${SDK_CLI_ERROR.MANIFEST_BUNDLE_INTEGRITY_MISMATCH}: expected=${integrity.rendererBundleSha256} actual=${rendererBundleSha256}`
     );
   }
   if (
@@ -976,7 +981,7 @@ function checkDeclaredIntegrity(manifest, rendererBundleSha256, mainHookBundleSh
     integrity.mainHookBundleSha256.toLowerCase() !== mainHookBundleSha256.toLowerCase()
   ) {
     errors.push(
-      `ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH: mainHook expected=${integrity.mainHookBundleSha256} actual=${mainHookBundleSha256}`
+      `${SDK_CLI_ERROR.MANIFEST_BUNDLE_INTEGRITY_MISMATCH}: mainHook expected=${integrity.mainHookBundleSha256} actual=${mainHookBundleSha256}`
     );
   }
 }
@@ -1652,7 +1657,7 @@ function parseSdkCliArgs(rest, cmd) {
       }
       const parsed = parseNamedOptionValue(rest, i, '--format');
       if (!parsed.ok) return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: parsed.error };
-      if (parsed.value !== 'json' && parsed.value !== 'text') {
+      if (parsed.value !== SDK_OUTPUT_FORMAT.JSON && parsed.value !== SDK_OUTPUT_FORMAT.TEXT) {
         return { ok: false, reason: SDK_CLI_ERROR.INVALID_CLI_OPTION, error: `Invalid --format option value: ${parsed.value}` };
       }
       outputFormat = parsed.value;
@@ -1735,26 +1740,26 @@ function runSdkCli(argv = process.argv.slice(2), options = {}) {
 }
 
 function detectOutputFormat(argv) {
-  if (!Array.isArray(argv) || argv.length === 0) return 'json';
+  if (!Array.isArray(argv) || argv.length === 0) return SDK_OUTPUT_FORMAT.JSON;
   const [cmd, ...rest] = argv;
-  if (!POLICY_COMMANDS.has(cmd)) return 'json';
+  if (!POLICY_COMMANDS.has(cmd)) return SDK_OUTPUT_FORMAT.JSON;
   for (let i = 0; i < rest.length; i += 1) {
     const tok = rest[i];
     if (tok === '--') break;
     if (tok === '--format' && i + 1 < rest.length) {
-      return rest[i + 1] === 'text' ? 'text' : 'json';
+      return rest[i + 1] === SDK_OUTPUT_FORMAT.TEXT ? SDK_OUTPUT_FORMAT.TEXT : SDK_OUTPUT_FORMAT.JSON;
     }
     if (typeof tok === 'string' && tok.startsWith('--format=')) {
-      return tok.slice('--format='.length) === 'text' ? 'text' : 'json';
+      return tok.slice('--format='.length) === SDK_OUTPUT_FORMAT.TEXT ? SDK_OUTPUT_FORMAT.TEXT : SDK_OUTPUT_FORMAT.JSON;
     }
   }
-  return 'json';
+  return SDK_OUTPUT_FORMAT.JSON;
 }
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
   const res = runSdkCli(argv);
-  if (detectOutputFormat(argv) === 'text') {
+  if (detectOutputFormat(argv) === SDK_OUTPUT_FORMAT.TEXT) {
     process.stdout.write(loadAnalyzerPolicyModule().formatDiagnosticsText(res) + '\n');
   } else {
     process.stdout.write(JSON.stringify(res, null, 2) + '\n');
@@ -1768,6 +1773,7 @@ module.exports = {
   MAX_MAIN_HOOK_BYTES,
   SDK_COMMAND,
   SDK_CLI_ERROR,
+  SDK_OUTPUT_FORMAT,
   checkSdkNodeVersion,
   isUnsafeSdkPath,
   resolveContainedRelativePath,

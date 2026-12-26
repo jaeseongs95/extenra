@@ -1012,7 +1012,14 @@ export interface TestHostHandle extends TestHarnessDomActionsV1 {
   mountPlugin(manifest: AddonManifestV4, setupFn: (ctx: AddonContextV3) => unknown): Promise<AddonContextV3>;
   mountPlugin(
     manifest: AddonManifestV4,
-    bundle: { files: Map<string, string | Buffer> | Record<string, string | Buffer>; entryKey?: string } | Record<string, string | Buffer>
+    bundle:
+      | {
+          modules?: Map<string, unknown> | Record<string, unknown>;
+          files?: Map<string, unknown> | Record<string, unknown>;
+          entryKey?: string;
+        }
+      | Map<string, unknown>
+      | Record<string, unknown>
   ): Promise<MountedBundleResult>;
   mountPluginDir(pluginDir: string, opts?: { manifest?: string }): Promise<MountedPluginDirResult>;
   setViewport(width: number, height: number): void;
@@ -1061,6 +1068,9 @@ export const TEST_HOST_ERROR: Readonly<{
   readonly MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID';
   readonly MISSING_RENDERER_ENTRY: 'ERR_MISSING_RENDERER_ENTRY';
   readonly INVALID_MANIFEST_PATH: 'ERR_INVALID_MANIFEST_PATH';
+  readonly DYNAMIC_SOURCE_EXECUTION_FORBIDDEN: 'ERR_DYNAMIC_SOURCE_EXECUTION_FORBIDDEN';
+  readonly HOST_DISPOSED: 'ERR_TEST_HOST_DISPOSED';
+  readonly MANIFEST_BUNDLE_INTEGRITY_MISMATCH: 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH';
 }>;
 
 export function createTestHost(opts?: TestHostOptions): TestHostHandle;

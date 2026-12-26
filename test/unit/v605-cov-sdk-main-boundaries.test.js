@@ -27,7 +27,7 @@ const {
   cmdBuildOrPack,
 } = require(agAddonPath);
 const testHostPath = require.resolve('../../packages/sdk/src/test-host');
-const { TEST_HOST_ERROR, createTestHost } = require(testHostPath);
+const { TEST_HOST_ERROR, TEST_HOST_SURFACE, createTestHost } = require(testHostPath);
 const {
   parseGitHubRepoUrl,
   requestGitHubUrl,
@@ -921,11 +921,15 @@ test('test-host validates configBridge conflicts, reserved IDs, writeConfigScope
   assert.equal(nullScopeRes.ok, true);
   assert.deepEqual(nullScopeRes.snapshot.data, { x: 2 });
 
-  // Windows reserved pluginId mounts bundle safely via prefixed temp filename.
+  // Windows reserved pluginId mounts factory-map bundle cleanly without temp files.
   const reservedMount = await host.mountPlugin(
     createMinimalV4Manifest('CON'),
     {
-      files: { 'index.js': 'module.exports = function setup() {};\n' },
+      modules: {
+        'index.js': (mod) => {
+          mod.exports = function setup() {};
+        },
+      },
       entryKey: 'index.js',
     }
   );
@@ -987,75 +991,83 @@ test('test-host validates configBridge conflicts, reserved IDs, writeConfigScope
     );
   });
 
-  // Temp register-module write/close/rm/non-function export fault paths.
-  const realWriteFile = fs.writeFileSync;
-  const realClose = fs.closeSync;
-  const realRm = fs.rmSync;
+  // Raw JS source strings are forbidden; mountPluginDir cleans require.cache on failure; dispose() rejects post-dispose mounts and aggregates cleanup errors.
   const sampleManifest = createMinimalV4Manifest('temp-fault-addon');
-  const sampleBundle = { files: { 'index.js': 'module.exports = function setup() {};\n' }, entryKey: 'index.js' };
-
-  await withPatchedProps(
-    fs,
-    {
-      writeFileSync(fdOrPath, data, opts) {
-        if (typeof fdOrPath === 'number') {
-          throw Object.assign(new Error('th-write-fail'), { code: 'ENOSPC' });
-        }
-        return realWriteFile(fdOrPath, data, opts);
-      },
-      closeSync(fd) {
-        realClose(fd);
-        throw Object.assign(new Error('th-close-secondary'), { code: 'EIO' });
-      },
-    },
-    async () => {
-      await assert.rejects(() => host.mountPlugin(sampleManifest, sampleBundle), /th-write-fail/);
-    }
+  await assert.rejects(
+    () => host.mountPlugin(sampleManifest, { files: { 'index.js': 'module.exports = function setup() {};\n' }, entryKey: 'index.js' }),
+    new RegExp(TEST_HOST_ERROR.DYNAMIC_SOURCE_EXECUTION_FORBIDDEN)
+  );
+  await assert.rejects(
+    () => host.mountPlugin(sampleManifest, 'module.exports = function setup() {};\n'),
+    new RegExp(TEST_HOST_ERROR.DYNAMIC_SOURCE_EXECUTION_FORBIDDEN)
   );
 
-  await withPatchedProps(
-    fs,
-    {
-      closeSync(fd) {
-        realClose(fd);
-        throw Object.assign(new Error('th-close-only'), { code: 'EIO' });
-      },
-    },
-    async () => {
-      await assert.rejects(() => host.mountPlugin(sampleManifest, sampleBundle), /th-close-only/);
-    }
+  await withTempDir('extenra-th-cache-', async (dir) => {
+    const entryPath = path.join(dir, 'src', 'index.js');
+    fs.mkdirSync(path.dirname(entryPath), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'addon-manifest.json'), JSON.stringify(createMinimalV4Manifest('cache-fail-addon')), 'utf8');
+    fs.writeFileSync(entryPath, 'module.exports = function setup() { throw new Error("dir-setup-boom"); };\n', 'utf8');
+    await assert.rejects(() => host.mountPluginDir(dir), /dir-setup-boom/);
+    assert.equal(Object.hasOwn(require.cache, fs.realpathSync(entryPath)), false);
+  });
+
+  const disposableHost = createTestHost({ surface: TEST_HOST_SURFACE.DESKTOP });
+  const dCtx = await disposableHost.mountPlugin(createMinimalV4Manifest('disp-addon'), (c) => {
+    c.ui.showToast({ message: 'hi' });
+  });
+  assert.ok(dCtx);
+  disposableHost.dispose();
+  assert.equal(disposableHost.doc.querySelector('[data-addon-host-toast-root="1"]'), null);
+  assert.throws(() => disposableHost.getToasts(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  await assert.rejects(
+    () => disposableHost.mountPlugin(createMinimalV4Manifest('post-disp'), () => {}),
+    new RegExp(TEST_HOST_ERROR.HOST_DISPOSED)
+  );
+  await assert.rejects(
+    () => disposableHost.mountPluginDir(process.cwd()),
+    new RegExp(TEST_HOST_ERROR.HOST_DISPOSED)
   );
 
-  await withPatchedProps(
-    fs,
-    {
-      rmSync(p, opts) {
-        if (typeof p === 'string' && path.basename(p).startsWith('extenra-test-host-')) {
-          realRm(p, opts);
-          throw Object.assign(new Error('th-rm-fail'), { code: 'EIO' });
-        }
-        return realRm(p, opts);
+  const errKernelPath = require.resolve('../../src/runtime/renderer/kernel.js');
+  const origKernelCache = require.cache[errKernelPath];
+  const origTestHostCache = require.cache[testHostPath];
+  const realCreateRendererKernel = origKernelCache
+    ? origKernelCache.exports.createRendererKernel
+    : require(errKernelPath).createRendererKernel;
+  try {
+    require.cache[errKernelPath] = {
+      id: errKernelPath,
+      filename: errKernelPath,
+      loaded: true,
+      exports: {
+        createRendererKernel(doc, win) {
+          const real = realCreateRendererKernel(doc, win);
+          return Object.freeze({
+            ...real,
+            disposePlugin() {
+              throw new Error('dispose-plugin-boom');
+            },
+          });
+        },
       },
-    },
-    async () => {
-      await assert.rejects(() => host.mountPlugin(sampleManifest, sampleBundle), /th-rm-fail/);
-    }
-  );
-
-  await withPatchedProps(
-    fs,
-    {
-      writeFileSync(fdOrPath, data, opts) {
-        if (typeof fdOrPath === 'number' && typeof data === 'string' && data.includes('module.exports =')) {
-          return realWriteFile(fdOrPath, "'use strict';\nmodule.exports = {};\n", opts);
-        }
-        return realWriteFile(fdOrPath, data, opts);
-      },
-    },
-    async () => {
-      await assert.rejects(() => host.mountPlugin(sampleManifest, sampleBundle), new RegExp(TEST_HOST_ERROR.PLUGIN_EXEC));
-    }
-  );
+    };
+    delete require.cache[testHostPath];
+    const { createTestHost: createFaultyTestHost } = require(testHostPath);
+    const errHost = createFaultyTestHost({ surface: TEST_HOST_SURFACE.DESKTOP });
+    await errHost.mountPlugin(createMinimalV4Manifest('err-disp'), (c) => {
+      c.events.on('x', () => {});
+    });
+    assert.throws(
+      () => errHost.dispose(),
+      (err) => err instanceof AggregateError && /dispose-plugin-boom/.test(String(err.errors[0] && err.errors[0].message))
+    );
+    assert.doesNotThrow(() => errHost.dispose());
+  } finally {
+    if (origKernelCache) require.cache[errKernelPath] = origKernelCache;
+    else delete require.cache[errKernelPath];
+    if (origTestHostCache) require.cache[testHostPath] = origTestHostCache;
+    else delete require.cache[testHostPath];
+  }
 });
 
 // ---------------------------------------------------------------------------

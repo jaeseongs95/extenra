@@ -517,6 +517,17 @@ const RECONCILE_STATUSES = freezeEnum({
   ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
 });
 
+const SAFE_EXPORT_MIME_TYPES = _ObjectFreeze([
+  'application/json',
+  'text/plain',
+  'text/markdown',
+  'text/csv',
+  'application/yaml',
+  'application/x-yaml',
+  'text/yaml',
+  'application/toml',
+]);
+
 module.exports = _ObjectFreeze({
   freezeEnum,
   TRUST_LEVELS,
@@ -566,6 +577,7 @@ module.exports = _ObjectFreeze({
   SHADOW_MODES,
   BUILD_MODES,
   RECONCILE_STATUSES,
+  SAFE_EXPORT_MIME_TYPES,
 });
 
   },
@@ -17765,7 +17777,7 @@ const {
 } = require('./primordials');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
-const { CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { CORE_ERROR_CODES, SAFE_EXPORT_MIME_TYPES } = require('../../core/domain-enums');
 
 const _StringFromCharCode = String.fromCharCode;
 
@@ -17788,10 +17800,7 @@ const WINDOWS_RESERVED_EXPORT_MAP = makeFrozenLookupMap([
 const ALLOWED_EXPORT_EXTENSIONS_MAP = makeFrozenLookupMap([
   '.json', '.txt', '.md', '.csv', '.log', '.yaml', '.yml', '.toml', '.ini', '.conf',
 ]);
-const ALLOWED_EXPORT_MIME_MAP = makeFrozenLookupMap([
-  'application/json', 'text/plain', 'text/markdown', 'text/csv',
-  'application/yaml', 'application/x-yaml', 'text/yaml', 'application/toml',
-]);
+const ALLOWED_EXPORT_MIME_MAP = makeFrozenLookupMap(SAFE_EXPORT_MIME_TYPES);
 
 const _SymbolIterator = typeof Symbol === 'function' ? Symbol.iterator : null;
 
