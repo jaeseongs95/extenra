@@ -6013,6 +6013,8 @@ const _FunctionToString = Function.prototype.call.bind(Function.prototype.toStri
 const _Proxy = Proxy;
 const _ReflectApply = Reflect.apply;
 const _ReflectGet = Reflect.get;
+const _ReflectHas = Reflect.has;
+const _ReflectConstruct = Reflect.construct;
 const _Set = Set;
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
 const _SetHas = Function.prototype.call.bind(Set.prototype.has);
@@ -6037,9 +6039,69 @@ const _ObjectIsExtensible = Object.isExtensible;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ErrorIsError = typeof _Error.isError === 'function' ? _Error.isError : null;
 const _ArrayIsArray = Array.isArray;
+const _Date = Date;
+const _DateGetTime = Function.prototype.call.bind(Date.prototype.getTime);
+const _RegExp = RegExp;
+const _RegExpSourceDesc = _ObjectGetOwnPropertyDescriptor(RegExp.prototype, 'source');
+const _RegExpSourceGet =
+  _RegExpSourceDesc && typeof _RegExpSourceDesc.get === 'function'
+    ? Function.prototype.call.bind(_RegExpSourceDesc.get)
+    : null;
+const _RegExpFlagsDesc = _ObjectGetOwnPropertyDescriptor(RegExp.prototype, 'flags');
+const _RegExpFlagsGet =
+  _RegExpFlagsDesc && typeof _RegExpFlagsDesc.get === 'function'
+    ? Function.prototype.call.bind(_RegExpFlagsDesc.get)
+    : null;
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
 const _MapSet = Function.prototype.call.bind(Map.prototype.set);
+const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
+const _MapSizeDesc = _ObjectGetOwnPropertyDescriptor(Map.prototype, 'size');
+const _MapSizeGet =
+  _MapSizeDesc && typeof _MapSizeDesc.get === 'function'
+    ? Function.prototype.call.bind(_MapSizeDesc.get)
+    : null;
+const _SetSizeDesc = _ObjectGetOwnPropertyDescriptor(Set.prototype, 'size');
+const _SetSizeGet =
+  _SetSizeDesc && typeof _SetSizeDesc.get === 'function'
+    ? Function.prototype.call.bind(_SetSizeDesc.get)
+    : null;
+const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const _ArrayBufferByteLengthDesc =
+  typeof ArrayBuffer === 'function' ? _ObjectGetOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength') : null;
+const _ArrayBufferByteLengthGet =
+  _ArrayBufferByteLengthDesc && typeof _ArrayBufferByteLengthDesc.get === 'function'
+    ? Function.prototype.call.bind(_ArrayBufferByteLengthDesc.get)
+    : null;
+const _SharedArrayBufferByteLengthDesc =
+  typeof SharedArrayBuffer === 'function'
+    ? _ObjectGetOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')
+    : null;
+const _SharedArrayBufferByteLengthGet =
+  _SharedArrayBufferByteLengthDesc && typeof _SharedArrayBufferByteLengthDesc.get === 'function'
+    ? Function.prototype.call.bind(_SharedArrayBufferByteLengthDesc.get)
+    : null;
+const _DataViewByteLengthDesc =
+  typeof DataView === 'function' ? _ObjectGetOwnPropertyDescriptor(DataView.prototype, 'byteLength') : null;
+const _DataViewByteLengthGet =
+  _DataViewByteLengthDesc && typeof _DataViewByteLengthDesc.get === 'function'
+    ? Function.prototype.call.bind(_DataViewByteLengthDesc.get)
+    : null;
+const _TypedArrayProto =
+  typeof Uint8Array === 'function' ? _ObjectGetPrototypeOf(Uint8Array.prototype) : null;
+const _TypedArrayByteLengthDesc =
+  _TypedArrayProto ? _ObjectGetOwnPropertyDescriptor(_TypedArrayProto, 'byteLength') : null;
+const _TypedArrayByteLengthGet =
+  _TypedArrayByteLengthDesc && typeof _TypedArrayByteLengthDesc.get === 'function'
+    ? Function.prototype.call.bind(_TypedArrayByteLengthDesc.get)
+    : null;
+const _NumberValueOf = Function.prototype.call.bind(Number.prototype.valueOf);
+const _StringValueOf = Function.prototype.call.bind(String.prototype.valueOf);
+const _BooleanValueOf = Function.prototype.call.bind(Boolean.prototype.valueOf);
+const _SymbolValueOf =
+  typeof Symbol === 'function' ? Function.prototype.call.bind(Symbol.prototype.valueOf) : null;
+const _BigIntValueOf =
+  typeof BigInt === 'function' ? Function.prototype.call.bind(BigInt.prototype.valueOf) : null;
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
@@ -6280,6 +6342,60 @@ function isBuiltinPrototype(cur, isStrictProto) {
 const _ObjectSetPrototypeOf = Object.setPrototypeOf;
 const _IMMUTABLE_PROTO_PROBE = Object.create(null);
 
+function getBuiltinInternalSlotKind(val) {
+  if (val === null || typeof val !== 'object') return null;
+  if (_MapSizeGet) {
+    try { _MapSizeGet(val); return 'map'; } catch { /* not a Map */ }
+  }
+  if (_SetSizeGet) {
+    try { _SetSizeGet(val); return 'set'; } catch { /* not a Set */ }
+  }
+  try { _DateGetTime(val); return 'date'; } catch { /* not a Date */ }
+  if (_RegExpSourceGet) {
+    try { _RegExpSourceGet(val); return 'regexp'; } catch { /* not a RegExp */ }
+  }
+  try { _WeakMapHas(val, _IMMUTABLE_PROTO_PROBE); return 'other'; } catch { /* not a WeakMap */ }
+  try { _WeakSetHas(val, _IMMUTABLE_PROTO_PROBE); return 'other'; } catch { /* not a WeakSet */ }
+  if (_ArrayBufferByteLengthGet) {
+    try { _ArrayBufferByteLengthGet(val); return 'other'; } catch { /* not an ArrayBuffer */ }
+  }
+  if (_SharedArrayBufferByteLengthGet) {
+    try { _SharedArrayBufferByteLengthGet(val); return 'other'; } catch { /* not a SharedArrayBuffer */ }
+  }
+  if (_DataViewByteLengthGet) {
+    try { _DataViewByteLengthGet(val); return 'other'; } catch { /* not a DataView */ }
+  }
+  if (_TypedArrayByteLengthGet) {
+    try { _TypedArrayByteLengthGet(val); return 'other'; } catch { /* not a TypedArray */ }
+  }
+  if (_ErrorIsError && _ErrorIsError(val)) return 'other';
+  try { _NumberValueOf(val); return 'other'; } catch { /* not a Number box */ }
+  try { _StringValueOf(val); return 'other'; } catch { /* not a String box */ }
+  try { _BooleanValueOf(val); return 'other'; } catch { /* not a Boolean box */ }
+  if (_SymbolValueOf) {
+    try { _SymbolValueOf(val); return 'other'; } catch { /* not a Symbol box */ }
+  }
+  if (_BigIntValueOf) {
+    try { _BigIntValueOf(val); return 'other'; } catch { /* not a BigInt box */ }
+  }
+  return null;
+}
+
+function getAllOwnKeys(obj) {
+  const names = _ObjectGetOwnPropertyNames(obj);
+  if (!_ObjectGetOwnPropertySymbols) return names;
+  const syms = _ObjectGetOwnPropertySymbols(obj);
+  if (!syms || syms.length === 0) return names;
+  const out = [];
+  for (let i = 0; i < names.length; i += 1) {
+    _ObjectDefineProperty(out, out.length, makeDataDesc(names[i], true, true, true));
+  }
+  for (let i = 0; i < syms.length; i += 1) {
+    _ObjectDefineProperty(out, out.length, makeDataDesc(syms[i], true, true, true));
+  }
+  return out;
+}
+
 function isImmutableNullPrototypeExotic(val) {
   let proto;
   try {
@@ -6292,9 +6408,9 @@ function isImmutableNullPrototypeExotic(val) {
   try {
     isExt = _ObjectIsExtensible(val);
   } catch {
-    return false;
+    return true;
   }
-  if (!isExt) return false;
+  if (!isExt) return true;
   try {
     _ObjectSetPrototypeOf(val, _IMMUTABLE_PROTO_PROBE);
     _ObjectSetPrototypeOf(val, null);
@@ -6446,6 +6562,64 @@ function createThenableGuardHandler(unconditionalThenMask) {
 
 const _FROZEN_THENABLE_GUARD_HANDLER = createThenableGuardHandler(false);
 const _UNCONDITIONAL_THENABLE_MASK_HANDLER = createThenableGuardHandler(true);
+
+function createVirtualThenMaskProxy(val) {
+  const isFn = typeof val === 'function';
+  const shadowTarget = isFn ? function () {} : _ObjectCreate(null);
+  let proxy;
+  const handler = _ObjectCreate(null);
+  handler.get = function getVirtual(_t, prop, receiver) {
+    if (prop === 'then') return undefined;
+    const v = _ReflectGet(val, prop, val);
+    if (typeof v === 'function' && prop !== 'constructor') {
+      return function boundVirtualMethod() {
+        const callThis = this === receiver || this === undefined ? val : this;
+        return _ReflectApply(v, callThis, arguments);
+      };
+    }
+    return v;
+  };
+  handler.has = function hasVirtual(_t, prop) {
+    if (prop === 'then') return false;
+    return _ReflectHas(val, prop);
+  };
+  handler.getOwnPropertyDescriptor = function descVirtual(_t, prop) {
+    if (prop === 'then') return undefined;
+    const d = _ObjectGetOwnPropertyDescriptor(val, prop);
+    if (!d) return undefined;
+    const cloned = cloneOwnDescriptorSafe(d);
+    if (!cloned) return undefined;
+    cloned.configurable = true;
+    return cloned;
+  };
+  handler.ownKeys = function ownKeysVirtual() {
+    const keys = getAllOwnKeys(val);
+    const out = [];
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (k === 'then') continue;
+      _ObjectDefineProperty(out, out.length, makeDataDesc(k, true, true, true));
+    }
+    return out;
+  };
+  handler.getPrototypeOf = function protoVirtual() {
+    return _ObjectGetPrototypeOf(val);
+  };
+  handler.set = function denySet() { return false; };
+  handler.defineProperty = function denyDefine() { return false; };
+  handler.deleteProperty = function denyDelete() { return false; };
+  handler.setPrototypeOf = function denySetProto() { return false; };
+  if (isFn) {
+    handler.apply = function applyVirtual(_t, thisArg, args) {
+      return _ReflectApply(val, thisArg, args);
+    };
+    handler.construct = function constructVirtual(_t, args, newTarget) {
+      return _ReflectConstruct(val, args, newTarget === proxy ? val : newTarget);
+    };
+  }
+  proxy = new _Proxy(shadowTarget, handler);
+  return proxy;
+}
 
 function makeDataDesc(value, writable, enumerable, configurable) {
   const desc = _ObjectCreate(null);
@@ -6766,6 +6940,15 @@ function shadowThenableOnResolvedValue(val) {
         }
       }
     }
+    if (
+      !_ObjectHasOwn(ownDesc, 'get') &&
+      !_ObjectHasOwn(ownDesc, 'set') &&
+      typeof ownDesc.value === 'function' &&
+      ownDesc.configurable === false &&
+      ownDesc.writable === false
+    ) {
+      return createVirtualThenMaskProxy(val);
+    }
     return new _Proxy(val, _UNCONDITIONAL_THENABLE_MASK_HANDLER);
   }
   let isExt = false;
@@ -6817,6 +7000,119 @@ function defineSafeThenShadowIfMissing(obj) {
   }
 }
 
+function copyShadowedOwnProps(src, dst, seenMap, depth, skipLength) {
+  let hasOwnThen = false;
+  const keys = getAllOwnKeys(src);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (skipLength && k === 'length') continue;
+    const propDesc = _ObjectGetOwnPropertyDescriptor(src, k);
+    if (!propDesc) continue;
+    if (k === 'then') {
+      hasOwnThen = true;
+      if (
+        !_ObjectHasOwn(propDesc, 'get') &&
+        !_ObjectHasOwn(propDesc, 'set') &&
+        typeof propDesc.value !== 'function'
+      ) {
+        _ObjectDefineProperty(
+          dst,
+          'then',
+          makeDataDesc(propDesc.value, false, _Boolean(propDesc.enumerable), false)
+        );
+      } else {
+        _ObjectDefineProperty(dst, 'then', makeDataDesc(undefined, false, false, false));
+      }
+      continue;
+    }
+    if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
+      const clonedAcc = cloneOwnDescriptorSafe(propDesc);
+      if (clonedAcc) {
+        try { _ObjectDefineProperty(dst, k, clonedAcc); } catch { /* skip non-redefinable intrinsic */ }
+      }
+      continue;
+    }
+    const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
+    try {
+      _ObjectDefineProperty(
+        dst,
+        k,
+        makeDataDesc(
+          nextVal,
+          _Boolean(propDesc.writable),
+          _Boolean(propDesc.enumerable),
+          _Boolean(propDesc.configurable)
+        )
+      );
+    } catch {
+      /* skip non-redefinable intrinsic */
+    }
+  }
+  if (!hasOwnThen) {
+    defineSafeThenShadowIfMissing(dst);
+  }
+}
+
+function cloneAndShadowSlotObject(val, slotKind, seenMap, depth, freezeResult) {
+  let clone = null;
+  if (slotKind === 'date') {
+    clone = new _Date(_DateGetTime(val));
+  } else if (slotKind === 'regexp') {
+    const flags = _RegExpFlagsGet ? _RegExpFlagsGet(val) : '';
+    clone = new _RegExp(_RegExpSourceGet(val), flags);
+    if (typeof val.lastIndex === 'number') clone.lastIndex = val.lastIndex;
+  } else if (slotKind === 'map') {
+    clone = new _Map();
+    _WeakMapSet(seenMap, val, clone);
+    _MapForEach(val, (mv, mk) => {
+      _MapSet(clone, shadowThenableDeepInner(mk, seenMap, depth + 1), shadowThenableDeepInner(mv, seenMap, depth + 1));
+    });
+    copyShadowedOwnProps(val, clone, seenMap, depth, false);
+    return freezeResult ? _ObjectFreeze(clone) : clone;
+  } else if (slotKind === 'set') {
+    clone = new _Set();
+    _WeakMapSet(seenMap, val, clone);
+    _SetForEach(val, (sv) => {
+      _SetAdd(clone, shadowThenableDeepInner(sv, seenMap, depth + 1));
+    });
+    copyShadowedOwnProps(val, clone, seenMap, depth, false);
+    return freezeResult ? _ObjectFreeze(clone) : clone;
+  } else {
+    const mirror = _ObjectCreate(_ObjectGetPrototypeOf(val));
+    const proxy = new _Proxy(mirror, {
+      get(_t, prop, receiver) {
+        if (prop === 'then') {
+          if (_ObjectHasOwn(mirror, 'then')) return mirror.then;
+          return undefined;
+        }
+        if (_ObjectHasOwn(mirror, prop)) return mirror[prop];
+        const rawVal = _ReflectGet(val, prop, val);
+        if (typeof rawVal === 'function' && prop !== 'constructor') {
+          return function boundSlotMethod() {
+            const callThis = this === receiver || this === undefined ? val : this;
+            return _ReflectApply(rawVal, callThis, arguments);
+          };
+        }
+        return rawVal;
+      },
+      has(_t, prop) {
+        if (prop === 'then') return true;
+        return prop in mirror || prop in val;
+      },
+      getOwnPropertyDescriptor(_t, prop) {
+        if (_ObjectHasOwn(mirror, prop)) return _ObjectGetOwnPropertyDescriptor(mirror, prop);
+        return undefined;
+      },
+    });
+    _WeakMapSet(seenMap, val, proxy);
+    copyShadowedOwnProps(val, mirror, seenMap, depth, false);
+    return proxy;
+  }
+  _WeakMapSet(seenMap, val, clone);
+  copyShadowedOwnProps(val, clone, seenMap, depth, false);
+  return freezeResult ? _ObjectFreeze(clone) : clone;
+}
+
 function cloneAndShadowPlainTree(val, seenMap, depth, freezeResult, preserveProto) {
   const isArr = _ArrayIsArray(val);
   let clone;
@@ -6832,50 +7128,7 @@ function cloneAndShadowPlainTree(val, seenMap, depth, freezeResult, preserveProt
     clone = proto === null ? _ObjectCreate(null) : preserveProto ? _ObjectCreate(proto) : {};
   }
   _WeakMapSet(seenMap, val, clone);
-  let hasOwnThen = false;
-  const keys = isArr || preserveProto ? _ObjectGetOwnPropertyNames(val) : _ObjectKeys(val);
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i];
-    if (isArr && k === 'length') continue;
-    const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
-    if (!propDesc) continue;
-    if (k === 'then') {
-      hasOwnThen = true;
-      if (
-        !_ObjectHasOwn(propDesc, 'get') &&
-        !_ObjectHasOwn(propDesc, 'set') &&
-        typeof propDesc.value !== 'function'
-      ) {
-        _ObjectDefineProperty(
-          clone,
-          'then',
-          makeDataDesc(propDesc.value, false, _Boolean(propDesc.enumerable), false)
-        );
-      } else {
-        _ObjectDefineProperty(clone, 'then', makeDataDesc(undefined, false, false, false));
-      }
-      continue;
-    }
-    if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
-      const clonedAcc = cloneOwnDescriptorSafe(propDesc);
-      if (clonedAcc) _ObjectDefineProperty(clone, k, clonedAcc);
-      continue;
-    }
-    const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
-    _ObjectDefineProperty(
-      clone,
-      k,
-      makeDataDesc(
-        nextVal,
-        _Boolean(propDesc.writable),
-        _Boolean(propDesc.enumerable),
-        _Boolean(propDesc.configurable)
-      )
-    );
-  }
-  if (!hasOwnThen) {
-    defineSafeThenShadowIfMissing(clone);
-  }
+  copyShadowedOwnProps(val, clone, seenMap, depth, isArr);
   return freezeResult ? _ObjectFreeze(clone) : clone;
 }
 
@@ -6884,7 +7137,7 @@ function cloneAndShadowFunction(val, seenMap, depth, freezeResult) {
     return _ReflectApply(val, this, arguments);
   };
   _WeakMapSet(seenMap, val, wrapper);
-  const names = _ObjectGetOwnPropertyNames(val);
+  const names = getAllOwnKeys(val);
   for (let i = 0; i < names.length; i += 1) {
     const k = names[i];
     if (k === 'then' || k === 'prototype') continue;
@@ -6936,19 +7189,24 @@ function shadowThenableDeepInner(val, seenMap, depth) {
     return _WeakMapGet(seenMap, val);
   }
   if (typeof val === 'function') {
-    const guardedFn = shadowThenableOnResolvedValue(val);
-    _WeakMapSet(seenMap, val, guardedFn);
     let fnIsExt = false;
     try {
       fnIsExt = _ObjectIsExtensible(val);
     } catch {
+      const guardedFn = shadowThenableOnResolvedValue(val);
+      _WeakMapSet(seenMap, val, guardedFn);
       return guardedFn;
     }
+    if (!fnIsExt) {
+      return cloneAndShadowFunction(val, seenMap, depth, true);
+    }
+    defineSafeThenShadowIfMissing(val);
+    _WeakMapSet(seenMap, val, val);
     let needsFnClone = false;
-    const fnKeys = _ObjectKeys(val);
+    const fnKeys = getAllOwnKeys(val);
     for (let i = 0; i < fnKeys.length; i += 1) {
       const k = fnKeys[i];
-      if (k === 'then') continue;
+      if (k === 'then' || k === 'prototype') continue;
       const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
       if (!propDesc || _ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) continue;
       const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
@@ -6965,9 +7223,9 @@ function shadowThenableDeepInner(val, seenMap, depth) {
       }
     }
     if (needsFnClone) {
-      return cloneAndShadowFunction(val, seenMap, depth, !fnIsExt);
+      return cloneAndShadowFunction(val, seenMap, depth, false);
     }
-    return guardedFn;
+    return shadowThenableOnResolvedValue(val);
   }
   let isExt = false;
   try {
@@ -6977,9 +7235,14 @@ function shadowThenableDeepInner(val, seenMap, depth) {
     _WeakMapSet(seenMap, val, masked);
     return masked;
   }
-  if (!isExt && isPlainObjectOrArrayForClone(val)) {
-    return cloneAndShadowPlainTree(val, seenMap, depth, true, false);
+  const slotKind = getBuiltinInternalSlotKind(val);
+  if (!isExt) {
+    if (slotKind !== null) {
+      return cloneAndShadowSlotObject(val, slotKind, seenMap, depth, true);
+    }
+    return cloneAndShadowPlainTree(val, seenMap, depth, true, !isPlainObjectOrArrayForClone(val));
   }
+  defineSafeThenShadowIfMissing(val);
   _WeakMapSet(seenMap, val, val);
   let needsPlainClone = false;
   if (_ArrayIsArray(val)) {
@@ -7000,9 +7263,10 @@ function shadowThenableDeepInner(val, seenMap, depth) {
       }
     }
   } else {
-    const keys = _ObjectKeys(val);
+    const keys = getAllOwnKeys(val);
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];
+      if (k === 'then') continue;
       const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
       if (!propDesc || _ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) continue;
       const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
@@ -7020,14 +7284,15 @@ function shadowThenableDeepInner(val, seenMap, depth) {
     }
   }
   if (needsPlainClone) {
-    if (isPlainObjectOrArrayForClone(val)) {
-      return cloneAndShadowPlainTree(val, seenMap, depth, !isExt, false);
+    if (slotKind !== null) {
+      return cloneAndShadowSlotObject(val, slotKind, seenMap, depth, false);
     }
-    return cloneAndShadowPlainTree(val, seenMap, depth, !isExt, true);
+    if (isPlainObjectOrArrayForClone(val)) {
+      return cloneAndShadowPlainTree(val, seenMap, depth, false, false);
+    }
+    return cloneAndShadowPlainTree(val, seenMap, depth, false, true);
   }
-  const guarded = shadowThenableOnResolvedValue(val);
-  _WeakMapSet(seenMap, val, guarded);
-  return guarded;
+  return shadowThenableOnResolvedValue(val);
 }
 
 /**
@@ -7058,9 +7323,33 @@ function inheritsNonObjectBuiltinPrototype(startProto, startHops) {
 
 function readThenableFn(val) {
   // Walk the prototype chain before any built-in prototype. Any `then` installed on
-  // built-in prototypes or beyond MAX_RESOLVE_DEPTH in a shared realm must NEVER be
-  // adopted as a custom thenable.
-  if (_ErrorIsError && _ErrorIsError(val) && !_ObjectHasOwn(val, 'then')) {
+  // built-in prototypes, foreign-realm roots, or beyond MAX_RESOLVE_DEPTH in a shared
+  // realm must NEVER be adopted as a custom thenable.
+  if (getBuiltinInternalSlotKind(val) !== null) {
+    return null;
+  }
+  if (isDirectBuiltinPrototype(val)) {
+    return null;
+  }
+  let rootCur = _ObjectGetPrototypeOf(val);
+  let rootHops = 0;
+  let lastNonNullProto = rootCur;
+  while (rootCur !== null && rootHops < MAX_RESOLVE_DEPTH) {
+    lastNonNullProto = rootCur;
+    rootCur = _ObjectGetPrototypeOf(rootCur);
+    rootHops += 1;
+  }
+  if (rootCur !== null) {
+    if (!_ObjectHasOwn(val, 'then')) {
+      return null;
+    }
+  } else if (
+    lastNonNullProto !== null &&
+    lastNonNullProto !== _ObjectPrototype &&
+    isImmutableNullPrototypeExotic(lastNonNullProto)
+  ) {
+    // Reject cross-realm Object.prototype-rooted objects (e.g. stripped cross-realm built-in protos)
+    // while allowing same-realm Object.create(null) chains and plain objects.
     return null;
   }
   let cur = val;
@@ -7755,8 +8044,6 @@ module.exports = {
   "./style-manager.js": function(module, exports, require) {
 'use strict';
 
-const _Boolean = Boolean;
-
 /**
  * ShadowRoot-aware & Owner-Scoped CSS Style Manager.
  *
@@ -7771,37 +8058,41 @@ const _Boolean = Boolean;
  */
 
 const { TRUST_LEVELS, STYLE_SCOPES, CORE_ERROR_CODES } = require('../../core/domain-enums');
-const { reportSafeWarn, getOwn, freezeNullDict, _StringIndexOf } = require('./primordials');
-
-const _FunctionCall = Function.prototype.call;
-const _Error = Error;
-const _String = String;
-const _StringFromCodePoint = String.fromCodePoint;
-const _StringSlice = _FunctionCall.bind(String.prototype.slice);
-const _StringTrim = _FunctionCall.bind(String.prototype.trim);
-const _StringToLowerCase = _FunctionCall.bind(String.prototype.toLowerCase);
-const _StringStartsWith = _FunctionCall.bind(String.prototype.startsWith);
-const _StringIncludes = _FunctionCall.bind(String.prototype.includes);
-const _StringCharCodeAt = _FunctionCall.bind(String.prototype.charCodeAt);
-const _NumberParseInt = Number.parseInt;
-const _NumberIsFinite = Number.isFinite;
-const _ObjectCreate = Object.create;
-const _ObjectFreeze = Object.freeze;
-const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
-const _ObjectDefineProperty = Object.defineProperty;
-const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
-const _Map = Map;
-const _MapGet = _FunctionCall.bind(Map.prototype.get);
-const _MapSet = _FunctionCall.bind(Map.prototype.set);
-const _MapDelete = _FunctionCall.bind(Map.prototype.delete);
-const _MapForEach = _FunctionCall.bind(Map.prototype.forEach);
-const _MapSize = _FunctionCall.bind(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
-const _Set = Set;
-const _SetHas = _FunctionCall.bind(Set.prototype.has);
-const _SetAdd = _FunctionCall.bind(Set.prototype.add);
-const _SetDelete = _FunctionCall.bind(Set.prototype.delete);
-const _SetForEach = _FunctionCall.bind(Set.prototype.forEach);
-const _SetSize = _FunctionCall.bind(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
+const {
+  reportSafeWarn,
+  getOwn,
+  freezeNullDict,
+  _Boolean,
+  _Error,
+  _String,
+  _StringFromCodePoint,
+  _StringSlice,
+  _StringTrim,
+  _StringToLowerCase,
+  _StringStartsWith,
+  _StringIncludes,
+  _StringIndexOf,
+  _StringCharCodeAt,
+  _NumberParseInt,
+  _NumberIsFinite,
+  _ObjectCreate,
+  _ObjectFreeze,
+  _ObjectHasOwn,
+  _ObjectDefineProperty,
+  _RegExpExec,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapDelete,
+  _MapForEach,
+  _MapSize,
+  _Set,
+  _SetHas,
+  _SetAdd,
+  _SetDelete,
+  _SetForEach,
+  _SetSize,
+} = require('./primordials');
 
 function defineOwnDataProp(target, key, value) {
   const desc = _ObjectCreate(null);
@@ -9414,6 +9705,8 @@ const {
   getNestedMap,
   setNestedMap,
   deleteNestedMap,
+  captureDomPrimordials,
+  MODULE_DOM_PRIMORDIALS,
 } = require('./primordials');
 
 const ALLOWED_SLOT_TAG_MAP = _ObjectFreeze(
@@ -9443,6 +9736,8 @@ function createSlotManager(doc, options) {
   const rawExtraAttrs = getOwn(options, 'extraNoTranslateAttributes');
   const extraNoTranslateAttributes = _ArrayIsArray(rawExtraAttrs) ? rawExtraAttrs : [];
   const styleManager = getOwn(options, 'styleManager') || null;
+  const win = getOwn(options, 'win') || (doc && doc.defaultView ? doc.defaultView : null);
+  const domPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(win);
   const mountedByPlugin = new _Map(); // pluginId -> Map<slotId, { hostEl, rootEl, shadowRoot, slotDef }>
 
   function findSlotDef(pluginMeta, slotId) {
@@ -9546,7 +9841,7 @@ function createSlotManager(doc, options) {
     const requestedTag = typeof rawTag === 'string' ? _StringToLowerCase(rawTag) : 'div';
     const safeTag = _ObjectHasOwn(ALLOWED_SLOT_TAG_MAP, requestedTag) ? requestedTag : 'div';
     const hostEl = doc.createElement(safeTag);
-    if (!isTrusted && useShadow && typeof hostEl.attachShadow !== 'function') {
+    if (!isTrusted && useShadow && !domPrims.attachShadow && typeof hostEl.attachShadow !== 'function') {
       throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
     }
     hostEl.setAttribute('data-addon-host-owner', pluginId);
@@ -9557,10 +9852,19 @@ function createSlotManager(doc, options) {
     let rootEl = hostEl;
     let shadowRoot = null;
 
-    if (useShadow && typeof hostEl.attachShadow === 'function') {
+    if (useShadow && (domPrims.hasNativeDom || domPrims.attachShadow || typeof hostEl.attachShadow === 'function')) {
       const shadowInit = _ObjectCreate(null);
       shadowInit.mode = SHADOW_MODES.OPEN;
-      shadowRoot = hostEl.attachShadow(shadowInit);
+      try {
+        shadowRoot = domPrims.attachShadow
+          ? domPrims.attachShadow(hostEl, shadowInit)
+          : hostEl.attachShadow(shadowInit);
+      } catch (_shErr) {
+        if (!isTrusted || domPrims.hasNativeDom) {
+          throw new _Error(`ERR_RESTRICTED_SHADOW_ISOLATION_FAILED:${pluginId}:${slotId}`);
+        }
+        shadowRoot = null;
+      }
       if (!shadowRoot) {
         throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
       }
@@ -9688,8 +9992,8 @@ const {
   freezeNullDict,
   reportSafeWarn,
   _Boolean,
+  _Number,
 } = require('./primordials');
-const _Number = Number;
 
 const SURFACE_MEASURE_SOURCES = freezeNullDict({
   SELECTOR: 'selector',
@@ -10596,8 +10900,10 @@ function createPlacementEngine(doc, win, options) {
     const maxH = _MathMax(120, _MathMin(toFiniteNumber(getOwn(spec, 'maxHeight'), surfaceSpanH), surfaceSpanH));
     const specW = getOwn(spec, 'width');
     const specH = getOwn(spec, 'height');
-    const explicitW = _NumberIsFinite(_Number(specW)) && _Number(specW) > 0 ? _Number(specW) : null;
-    const explicitH = _NumberIsFinite(_Number(specH)) && _Number(specH) > 0 ? _Number(specH) : null;
+    const coercedW = typeof specW === 'number' ? specW : typeof specW === 'string' && _StringTrim(specW) !== '' ? _Number(specW) : NaN;
+    const coercedH = typeof specH === 'number' ? specH : typeof specH === 'string' && _StringTrim(specH) !== '' ? _Number(specH) : NaN;
+    const explicitW = _NumberIsFinite(coercedW) && coercedW > 0 ? coercedW : null;
+    const explicitH = _NumberIsFinite(coercedH) && coercedH > 0 ? coercedH : null;
     const boxWidth = _MathMin(maxW, _MathMax(160, explicitW || toFiniteNumber(getOwn(overlaySize, 'width'), 320)));
     const boxHeight = _MathMin(maxH, _MathMax(80, explicitH || toFiniteNumber(getOwn(overlaySize, 'height'), 220)));
 
@@ -10764,6 +11070,7 @@ function createPlacementEngine(doc, win, options) {
       el.style.bottom = '0px';
       el.style.top = 'auto';
       el.style.width = '100vw';
+      el.style.height = '';
       el.style.maxWidth = '100vw';
       el.style.maxHeight = `${placement.maxHeight}px`;
     } else {
@@ -10889,6 +11196,13 @@ function createPlacementEngine(doc, win, options) {
         }
       } catch (_e) {
         reportSafeWarn('placement-engine:resizeObserver', _e);
+        if (resizeObserver && typeof resizeObserver.disconnect === 'function') {
+          try {
+            resizeObserver.disconnect();
+          } catch (_discErr) {
+            reportSafeWarn('placement-engine:resizeObserver:disconnect', _discErr);
+          }
+        }
         resizeObserver = null;
       }
     }
@@ -11225,13 +11539,16 @@ function createRegionObserver(doc, win, options) {
     const rawDeferComp = getOwn(rawOpts, 'deferDuringComposition');
     const deferDuringComposition = rawDeferComp !== undefined ? _Boolean(rawDeferComp) : true;
     const MutationObs = resolveMutationObserver(win);
+    const parsedMaxPending = _Number(maxPendingRecords);
     const effectiveMaxPending =
-      _NumberIsFinite(_Number(maxPendingRecords)) && _Number(maxPendingRecords) >= 1
-        ? _MathFloor(_Number(maxPendingRecords))
+      _NumberIsFinite(parsedMaxPending) && parsedMaxPending >= 1
+        ? _MathFloor(parsedMaxPending)
         : 1000;
     let effectiveMaxWaitMs = 250;
-    if (maxWaitMs !== null && maxWaitMs !== undefined && _NumberIsFinite(_Number(maxWaitMs)) && _Number(maxWaitMs) > 0) {
-      effectiveMaxWaitMs = _MathMin(MAX_TIMER_DELAY_MS, _MathFloor(_Number(maxWaitMs)));
+    const parsedMaxWaitMs =
+      maxWaitMs !== null && maxWaitMs !== undefined ? _Number(maxWaitMs) : _Number('NaN');
+    if (_NumberIsFinite(parsedMaxWaitMs) && parsedMaxWaitMs > 0) {
+      effectiveMaxWaitMs = _MathMin(MAX_TIMER_DELAY_MS, _MathFloor(parsedMaxWaitMs));
     } else if (debounceMs > 0) {
       effectiveMaxWaitMs = _MathMin(MAX_TIMER_DELAY_MS, _MathMax(debounceMs * 4, 250));
     }
@@ -11457,6 +11774,7 @@ const {
   pushSafeOwn,
   getOwn,
   safeFormatErrorMessage,
+  reportSafeWarn,
 } = require('./primordials');
 
 const SAFE_TAB_ERR_CODE_RE = /^ERR_[A-Z0-9_]+$/;
@@ -11608,9 +11926,9 @@ const {
   getOwn,
   regexTestSafe,
   reportSafeWarn,
+  _Number,
 } = require('./primordials');
 
-const _Number = Number;
 const _NativeMutationObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
     ? globalThis.MutationObserver
@@ -12050,26 +12368,30 @@ function createThemeAndI18n(doc, win, opts) {
       } else {
         const ownKeys = _ObjectKeys(dictOrParams);
         let allLocaleTagStringEntries = ownKeys.length > 0;
+        let hasKnownLocaleKey = false;
         for (let i = 0; i < ownKeys.length; i += 1) {
           const dk = ownKeys[i];
           if (typeof dictOrParams[dk] !== 'string' || !regexTestSafe(_SAFE_LOCALE_RE, dk)) {
             allLocaleTagStringEntries = false;
             break;
           }
+          if (dk === locale || dk === shortLocale || dk === 'en' || dk === 'ko') {
+            hasKnownLocaleKey = true;
+          }
         }
-        let soleKeyIsTemplateVar = false;
-        if (allLocaleTagStringEntries && ownKeys.length === 1 && _TEMPLATE_VAR_RE) {
+        let keyMatchesTemplateVar = false;
+        if (allLocaleTagStringEntries && _TEMPLATE_VAR_RE) {
           _TEMPLATE_VAR_RE.lastIndex = 0;
           let vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
           while (vm !== null) {
-            if (vm[1] === ownKeys[0]) {
-              soleKeyIsTemplateVar = true;
+            if (_ObjectHasOwn(dictOrParams, vm[1])) {
+              keyMatchesTemplateVar = true;
               break;
             }
             vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
           }
         }
-        if (allLocaleTagStringEntries && !soleKeyIsTemplateVar) {
+        if (allLocaleTagStringEntries && hasKnownLocaleKey && !keyMatchesTemplateVar) {
           if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
             template = dictOrParams[locale];
           } else if (_ObjectHasOwn(dictOrParams, shortLocale) && typeof dictOrParams[shortLocale] === 'string') {
@@ -12132,7 +12454,7 @@ function createThemeAndI18n(doc, win, opts) {
         (enDict && _ObjectHasOwn(enDict, k) && typeof enDict[k] === 'string'
           ? enDict[k]
           : k);
-      return translate(tpl, params);
+      return translate(tpl, null, params);
     };
   }
 
@@ -12278,8 +12600,12 @@ const _NumberIsNaN = Number.isNaN;
 let moduleFieldAriaSeq = 0;
 
 function cloneStateNullProto(src, depth = 0) {
-  if (depth > 16 || src === null || typeof src !== 'object') {
+  if (src === null || typeof src !== 'object') {
     return src;
+  }
+  if (depth > 16) {
+    // Never return a live reference into internal state (prevents masking/mutation leaks at depth > 16).
+    return null;
   }
   if (_ArrayIsArray(src)) {
     const arr = [];
@@ -12382,6 +12708,35 @@ function encodeValueSignature(val, state, depth) {
     if (state.overflow) return '';
   }
   return `O{${_ArrayJoin(parts, ',')}}`;
+}
+
+function computeOptionsSignature(opts) {
+  if (!_ArrayIsArray(opts)) return null;
+  const cappedLen = opts.length > MAX_OPTIONS_PER_CONTROL ? MAX_OPTIONS_PER_CONTROL : opts.length;
+  const parts = [];
+  for (let i = 0; i < cappedLen; i += 1) {
+    if (!_ObjectHasOwn(opts, i)) {
+      pushSafeOwn(parts, 'H');
+      continue;
+    }
+    const o = opts[i];
+    if (o && typeof o === 'object') {
+      const ov = getOwn(o, 'value');
+      const ol = getOwn(o, 'label');
+      const op = getOwn(o, 'panelId');
+      const oc = getOwn(o, 'controls');
+      const od = getOwn(o, 'disabled');
+      const ovs = ov === undefined ? 'U' : _String(ov);
+      const ols = ol === undefined ? 'U' : _String(ol);
+      const ops = op === undefined ? 'U' : _String(op);
+      const ocs = oc === undefined ? 'U' : _String(oc);
+      pushSafeOwn(parts, `O:${ovs.length}:${ovs}|${ols.length}:${ols}|${ops.length}:${ops}|${ocs.length}:${ocs}|${od === true ? '1' : '0'}`);
+    } else {
+      const s = o === undefined ? 'U' : o === null ? 'N' : _String(o);
+      pushSafeOwn(parts, `P:${s.length}:${s}`);
+    }
+  }
+  return `OPT:${opts.length}:${cappedLen}:${_ArrayJoin(parts, ',')}`;
 }
 
 function safeSignature(val) {
@@ -13037,6 +13392,8 @@ function createSchemaUiController(doc, containerEl, options) {
 
   let currentTree = tree;
   let currentState = rawState && typeof rawState === 'object' ? cloneStateNullProto(rawState) : _ObjectCreate(null);
+  const knownPasswordFieldPaths = new _Set();
+  collectPasswordFieldPaths(currentTree, knownPasswordFieldPaths);
   let lastUpdateSignature = null;
   let disposed = false;
   const elementsById = new _Map(); // nodeId -> { nodeType, wrapperEl, controlEl, labelEl }
@@ -13655,7 +14012,7 @@ function createSchemaUiController(doc, containerEl, options) {
           const rawOptions = getOwn(node, 'options');
           const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
           const cappedLen = opts.length > MAX_OPTIONS_PER_CONTROL ? MAX_OPTIONS_PER_CONTROL : opts.length;
-          const optSig = ref.optionsRef === opts ? ref.optSig : safeSignature(opts);
+          const optSig = ref.optionsRef === opts ? ref.optSig : computeOptionsSignature(opts);
           if (ref.optionsRef !== opts && (optSig === null || ref.optSig !== optSig)) {
             while (ref.controlEl.firstChild) ref.controlEl.removeChild(ref.controlEl.firstChild);
             for (let i = 0; i < cappedLen; i += 1) {
@@ -13687,7 +14044,7 @@ function createSchemaUiController(doc, containerEl, options) {
             : { btnClass: 'ag-segmented-btn', valueAttr: 'data-ag-segment-value', activeAttr: 'aria-pressed', role: null };
           const rawOptions = getOwn(node, 'options');
           const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
-          const optSig = ref.optionsRef === opts ? ref.optSig : safeSignature(opts);
+          const optSig = ref.optionsRef === opts ? ref.optSig : computeOptionsSignature(opts);
           if (ref.optionsRef !== opts && (optSig === null || ref.optSig !== optSig)) {
             const getLiveField = () => {
               const cur = (ref.liveSpec && ref.liveSpec.current) || node;
@@ -13747,8 +14104,10 @@ function createSchemaUiController(doc, containerEl, options) {
         syncLabelEl(ref, nodeLabel, 'span', 'ag-field-label');
         if (ref.controlEl) {
           const progVal = nodeField ? val : nodeValue;
-          ref.controlEl.value = _NumberIsFinite(_Number(progVal)) ? _Number(progVal) : 0;
-          ref.controlEl.max = _NumberIsFinite(_Number(nodeMax)) ? _Number(nodeMax) : 100;
+          const pvNum = typeof progVal === 'number' ? progVal : typeof progVal === 'string' && _StringTrim(progVal) !== '' ? _Number(progVal) : NaN;
+          const pmNum = typeof nodeMax === 'number' ? nodeMax : typeof nodeMax === 'string' && _StringTrim(nodeMax) !== '' ? _Number(nodeMax) : NaN;
+          ref.controlEl.value = _NumberIsFinite(pvNum) ? pvNum : 0;
+          ref.controlEl.max = _NumberIsFinite(pmNum) && pmNum > 0 ? pmNum : 100;
           ref.controlEl.setAttribute('aria-label', _String(nodeLabel || nodeId || resolveDefaultProgressLabel(themeAndI18n)));
           if (nodeVariant) ref.controlEl.setAttribute('data-variant', _String(nodeVariant));
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
@@ -13785,6 +14144,7 @@ function createSchemaUiController(doc, containerEl, options) {
     let errorId = null;
     let childrenMountEl = null;
     let optSig = null;
+    let optionsRef = null;
     let listState = null;
     const nodeType = getOwn(node, 'type');
     const nodeId = getOwn(node, 'id');
@@ -13872,8 +14232,10 @@ function createSchemaUiController(doc, containerEl, options) {
         break;
       }
       case UI_NODE_TYPE.TOGGLE: {
-        wrapperEl = doc.createElement('label');
-        wrapperEl.className = 'ag-toggle-row';
+        wrapperEl = doc.createElement('div');
+        wrapperEl.className = 'ag-field';
+        const toggleRowEl = doc.createElement('label');
+        toggleRowEl.className = 'ag-toggle-row';
         labelEl = doc.createElement('span');
         labelEl.className = 'ag-field-label';
         labelEl.textContent = _String(nodeLabel || '');
@@ -13885,8 +14247,9 @@ function createSchemaUiController(doc, containerEl, options) {
           const cur = liveSpec.current || node;
           emitChange(getOwn(cur, 'field') || getOwn(cur, 'id'), _Boolean(controlEl.checked));
         });
-        wrapperEl.appendChild(labelEl);
-        wrapperEl.appendChild(controlEl);
+        toggleRowEl.appendChild(labelEl);
+        toggleRowEl.appendChild(controlEl);
+        wrapperEl.appendChild(toggleRowEl);
         break;
       }
       case UI_NODE_TYPE.INPUT: {
@@ -13991,13 +14354,18 @@ function createSchemaUiController(doc, containerEl, options) {
         break;
       }
       case UI_NODE_TYPE.SELECT: {
-        ({ wrapperEl, labelEl } = createFieldContainer('label', nodeLabel, 'span'));
+        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel, 'label'));
         controlEl = doc.createElement('select');
+        moduleFieldAriaSeq += 1;
+        const selControlId = `ag-ctrl-${moduleFieldAriaSeq}`;
+        controlEl.setAttribute('id', selControlId);
+        if (labelEl) labelEl.setAttribute('for', selControlId);
         controlEl.className = 'ag-select';
         const rawOptions = getOwn(node, 'options');
         const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
         const cappedLen = opts.length > MAX_OPTIONS_PER_CONTROL ? MAX_OPTIONS_PER_CONTROL : opts.length;
-        optSig = safeSignature(opts);
+        optSig = computeOptionsSignature(opts);
+        optionsRef = opts;
         for (let i = 0; i < cappedLen; i += 1) {
           if (!_ObjectHasOwn(opts, i)) continue;
           const o = opts[i];
@@ -14028,7 +14396,8 @@ function createSchemaUiController(doc, containerEl, options) {
         if (nodeLabel) controlEl.setAttribute('aria-label', _String(nodeLabel));
         const rawOptions = getOwn(node, 'options');
         const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
-        optSig = safeSignature(opts);
+        optSig = computeOptionsSignature(opts);
+        optionsRef = opts;
         const getLiveField = () => {
           const cur = liveSpec.current || node;
           return getOwn(cur, 'field') || getOwn(cur, 'id');
@@ -14043,8 +14412,12 @@ function createSchemaUiController(doc, containerEl, options) {
         break;
       }
       case UI_NODE_TYPE.SLIDER: {
-        ({ wrapperEl, labelEl } = createFieldContainer('label', nodeLabel, 'span'));
+        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel, 'label'));
         controlEl = doc.createElement('input');
+        moduleFieldAriaSeq += 1;
+        const sliderControlId = `ag-ctrl-${moduleFieldAriaSeq}`;
+        controlEl.setAttribute('id', sliderControlId);
+        if (labelEl) labelEl.setAttribute('for', sliderControlId);
         controlEl.type = 'range';
         const nodeMin = getOwn(node, 'min');
         const nodeMax = getOwn(node, 'max');
@@ -14069,8 +14442,10 @@ function createSchemaUiController(doc, containerEl, options) {
         if (nodeVariant) controlEl.setAttribute('data-variant', _String(nodeVariant));
         const progVal = nodeField ? stateVal : nodeValue;
         const nodeMax = getOwn(node, 'max');
-        controlEl.value = _NumberIsFinite(_Number(progVal)) ? _Number(progVal) : 0;
-        controlEl.max = _NumberIsFinite(_Number(nodeMax)) ? _Number(nodeMax) : 100;
+        const pvNum = typeof progVal === 'number' ? progVal : typeof progVal === 'string' && _StringTrim(progVal) !== '' ? _Number(progVal) : NaN;
+        const pmNum = typeof nodeMax === 'number' ? nodeMax : typeof nodeMax === 'string' && _StringTrim(nodeMax) !== '' ? _Number(nodeMax) : NaN;
+        controlEl.value = _NumberIsFinite(pvNum) ? pvNum : 0;
+        controlEl.max = _NumberIsFinite(pmNum) && pmNum > 0 ? pmNum : 100;
         wrapperEl.appendChild(controlEl);
         break;
       }
@@ -14096,6 +14471,7 @@ function createSchemaUiController(doc, containerEl, options) {
       errorId,
       childrenMountEl,
       optSig,
+      optionsRef,
       listState,
       childRefs: [],
       liveSpec,
@@ -14244,6 +14620,7 @@ function createSchemaUiController(doc, containerEl, options) {
       currentState = resolvedState;
     }
     if (nextTree) {
+      collectPasswordFieldPaths(nextTree, knownPasswordFieldPaths);
       const nextSeenIds = new _Set();
       const nextRootEl = reconcileNode(nextTree, nextSeenIds, true);
       if (nextRootEl !== containerEl.firstChild) {
@@ -14269,6 +14646,7 @@ function createSchemaUiController(doc, containerEl, options) {
   function getMaskedState() {
     const cloned = cloneStateNullProto(currentState);
     const pwPaths = new _Set();
+    _SetForEach(knownPasswordFieldPaths, (p) => _SetAdd(pwPaths, p));
     collectPasswordFieldPaths(currentTree, pwPaths);
     _SetForEach(pwPaths, (pathStr) => {
       setStateField(cloned, pathStr, null);
@@ -14764,6 +15142,19 @@ function buildOverlayNodeSnapshot(el, sr, doc, headerSr = null) {
   const isPassword = tag === 'INPUT' && isPasswordInputElement(el);
   const isCheckable = tag === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio');
   const rawValue = isPassword ? null : tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ? el.value : null;
+  let isHidden = _Boolean(el.hidden || (el.hasAttribute && el.hasAttribute('hidden')));
+  if (!isHidden) {
+    let anc = el.parentNode || el.parentElement || null;
+    let hops = 0;
+    while (anc && anc !== sr && anc !== headerSr && hops < 8) {
+      if (anc.hidden || (anc.hasAttribute && anc.hasAttribute('hidden'))) {
+        isHidden = true;
+        break;
+      }
+      anc = anc.parentNode || anc.parentElement || null;
+      hops += 1;
+    }
+  }
   const rawTabIndex = getAttr('tabindex');
   let tabIndex = null;
   const trimmedTabIndex = typeof rawTabIndex === 'string' ? _StringTrim(rawTabIndex) : '';
@@ -14780,7 +15171,7 @@ function buildOverlayNodeSnapshot(el, sr, doc, headerSr = null) {
     value: rawValue === undefined || rawValue === null ? null : _String(rawValue),
     checked: isCheckable ? _Boolean(el.checked) : null,
     disabled: _Boolean(el.disabled || (el.hasAttribute && el.hasAttribute('disabled')) || ariaObj.disabled === 'true'),
-    hidden: _Boolean(el.hidden || (el.hasAttribute && el.hasAttribute('hidden'))),
+    hidden: isHidden,
     placeholder: getAttr('placeholder') || null,
     title: getAttr('title') || null,
     tabIndex,
@@ -14899,6 +15290,7 @@ const {
   _ObjectCreate,
   _ObjectFreeze,
   _ObjectHasOwn,
+  _Error,
   _String,
   _StringTrim,
   _StringToLowerCase,
@@ -15340,7 +15732,7 @@ function createToastAndDialogManager(doc, win, options) {
     closeBtn.setAttribute('aria-label', localize(DIALOG_STRINGS.close));
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', (ev) => {
-      if (!isTrustedUiEvent(ev, closeBtn)) return;
+      if (!isTrustedUiEvent(ev, closeBtn, domPrims)) return;
       dismiss();
     });
     headRight.appendChild(badgeEl);
@@ -15691,7 +16083,7 @@ function createToastAndDialogManager(doc, win, options) {
             ev.isComposing ||
             ev.keyCode === 229 ||
             _DateNow() - promptCompositionEndAt < 50 ||
-            !isTrustedUiEvent(ev, inputEl)
+            !isTrustedUiEvent(ev, inputEl, domPrims)
           ) {
             return;
           }
@@ -15710,7 +16102,7 @@ function createToastAndDialogManager(doc, win, options) {
       cancelBtn.setAttribute('data-ag-dialog-cancel', '1');
       cancelBtn.textContent = _String(opts.cancelLabel || localize(DIALOG_STRINGS.cancel));
       cancelBtn.addEventListener('click', (ev) => {
-        if (!isTrustedUiEvent(ev, cancelBtn)) return;
+        if (!isTrustedUiEvent(ev, cancelBtn, domPrims)) return;
         finish(mode === DIALOG_MODES.PROMPT ? null : false);
       });
 
@@ -15727,7 +16119,7 @@ function createToastAndDialogManager(doc, win, options) {
       confirmBtn.setAttribute('data-variant', confirmVariant);
       confirmBtn.textContent = _String(opts.confirmLabel || localize(DIALOG_STRINGS.ok));
       confirmBtn.addEventListener('click', (ev) => {
-        if (!isTrustedUiEvent(ev, confirmBtn)) return;
+        if (!isTrustedUiEvent(ev, confirmBtn, domPrims)) return;
         const promptValue = inputEl ? inputEl.value : '';
         finish(mode === DIALOG_MODES.PROMPT ? promptValue : true);
       });
@@ -15745,8 +16137,7 @@ function createToastAndDialogManager(doc, win, options) {
           if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
           finish(mode === DIALOG_MODES.PROMPT ? null : false);
         });
-        dlg.addEventListener('close', (ev) => {
-          if (dlg.open === true && !isTrustedUiEvent(ev, dlg, domPrims)) return;
+        dlg.addEventListener('close', () => {
           if (dlg.open === true) return;
           finish(mode === DIALOG_MODES.PROMPT ? null : false);
         });
@@ -16664,6 +17055,9 @@ const {
   _ObjectFreeze,
   _ObjectCreate,
   _ObjectKeys,
+  _ObjectEntries,
+  _ObjectGetPrototypeOf,
+  _ObjectGetOwnPropertyDescriptor,
   _ArrayIsArray,
   _DateNow,
   _Number,
@@ -16672,29 +17066,28 @@ const {
   _Error,
   _JSONParse,
   _String,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapDelete,
+  _MapClear,
+  _MapForEach,
+  _Set,
+  _SetHas,
+  _SetAdd,
+  _SetDelete,
+  _SetClear,
+  _SetForEach,
   defineSafeDataProp,
   pushSafeOwn: pushSafe,
   getOwn,
   safeFormatErrorMessage,
   reportSafeWarn,
 } = require('./primordials');
-const _ObjectEntries = Object.entries;
 const _TextEncoder = new TextEncoder();
 const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
-const _TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
-const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
-const _Map = Map;
-const _MapGet = Function.prototype.call.bind(Map.prototype.get);
-const _MapSet = Function.prototype.call.bind(Map.prototype.set);
-const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
-const _MapClear = Function.prototype.call.bind(Map.prototype.clear);
-const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
-const _Set = Set;
-const _SetHas = Function.prototype.call.bind(Set.prototype.has);
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
-const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const _TypedArrayProto = _ObjectGetPrototypeOf(Uint8Array.prototype);
+const _getTypedArrayLength = Function.prototype.call.bind(_ObjectGetOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
 
 const FORBIDDEN_KEYS = (() => {
   const s = new _Set();
@@ -17344,28 +17737,37 @@ module.exports = {
  */
 
 const { makeResolvedPromise, makeRejectedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
-const { _Error, reportSafeWarn, getOwn, ONCE_LISTENER_OPTIONS, _bootSetTimeout } = require('./primordials');
+const {
+  _Error,
+  _Number,
+  _NumberIsFinite,
+  _MathMin,
+  _MathMax,
+  _ObjectCreate,
+  _ObjectGetPrototypeOf: _ObjectGetProtoOf,
+  _ObjectFreeze,
+  _ObjectKeys,
+  _ObjectHasOwn,
+  _ObjectIsPrototypeOf,
+  _ObjectDefineProperty,
+  _ObjectGetOwnPropertyDescriptor: _GetOwnPropDesc,
+  _ReflectApply,
+  _StringTrim,
+  _StringSlice,
+  _StringIndexOf,
+  _StringLastIndexOf,
+  _StringCharCodeAt,
+  _URL,
+  reportSafeWarn,
+  getOwn,
+  ONCE_LISTENER_OPTIONS,
+  _bootSetTimeout,
+} = require('./primordials');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 const { CORE_ERROR_CODES } = require('../../core/domain-enums');
 
-const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _MathMin = Math.min;
-const _MathMax = Math.max;
-const _ObjectCreate = Object.create;
-const _ObjectGetProtoOf = Object.getPrototypeOf;
-const _ObjectFreeze = Object.freeze;
-const _ObjectKeys = Object.keys;
-const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
-const _StringLastIndexOf = Function.prototype.call.bind(String.prototype.lastIndexOf);
-const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringFromCharCode = String.fromCharCode;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectIsPrototypeOf = Function.prototype.call.bind(Object.prototype.isPrototypeOf);
-const _URL = typeof URL === 'function' ? URL : null;
 
 const MAX_CLIPBOARD_BYTES = 262144;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -17391,9 +17793,6 @@ const ALLOWED_EXPORT_MIME_MAP = makeFrozenLookupMap([
   'application/yaml', 'application/x-yaml', 'text/yaml', 'application/toml',
 ]);
 
-const _ReflectApply = typeof Reflect === 'function' && Reflect.apply ? Reflect.apply : (fn, self, args) => fn.apply(self, args);
-const _GetOwnPropDesc = Object.getOwnPropertyDescriptor;
-const _ObjectDefineProperty = Object.defineProperty;
 const _SymbolIterator = typeof Symbol === 'function' ? Symbol.iterator : null;
 
 function findProtoDesc(proto, prop) {
@@ -18374,6 +18773,7 @@ function createStatusItemRegistry(doc, _win, options) {
   const delegatedByPlugin = new _Map(); // pluginId -> Map<itemId, { unregister }>
   let fallbackHostEl = null;
   let fallbackBarEl = null;
+  let fallbackShadowRoot = null;
   let fallbackStyleEl = null;
   let lastFallbackThemeMode = null;
   let unsubFallbackTheme = null;
@@ -18501,6 +18901,7 @@ function createStatusItemRegistry(doc, _win, options) {
       if (!sr) {
         throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
       }
+      fallbackShadowRoot = sr;
       const styleEl = doc.createElement('style');
       fallbackStyleEl = styleEl;
       lastFallbackThemeMode = null;
@@ -18537,10 +18938,10 @@ function createStatusItemRegistry(doc, _win, options) {
     return _ObjectFreeze({
       pluginId: record.pluginId,
       itemId: record.id,
-      shiftKey: !!(ev && ev.shiftKey),
-      ctrlKey: !!(ev && ev.ctrlKey),
-      metaKey: !!(ev && ev.metaKey),
-      altKey: !!(ev && ev.altKey),
+      shiftKey: getOwn(ev, 'shiftKey') === true,
+      ctrlKey: getOwn(ev, 'ctrlKey') === true,
+      metaKey: getOwn(ev, 'metaKey') === true,
+      altKey: getOwn(ev, 'altKey') === true,
       anchorEl: anchorEl || null,
     });
   }
@@ -18608,10 +19009,10 @@ function createStatusItemRegistry(doc, _win, options) {
         btn.appendChild(badgeSpan);
       }
       btn.addEventListener('click', (ev) => {
-        if (!isTrustedUiEvent(ev, btn)) return;
+        if (!isTrustedUiEvent(ev, btn, domPrims)) return;
         if (typeof rec.onClick === 'function') {
           try {
-            rec.onClick(buildClickPayload(rec, ev, btn));
+            rec.onClick(buildClickPayload(rec, ev, fallbackHostEl || null));
           } catch (err) {
             reportStatusError(`status_item_click_failed:${rec.key}`, err);
           }
@@ -18824,8 +19225,11 @@ function createStatusItemRegistry(doc, _win, options) {
         if (pIcon !== undefined) record.icon = _String(pIcon || '');
         if (pTooltip !== undefined) record.tooltip = _String(pTooltip || '');
         if (pBadge !== undefined) record.badge = pBadge === null ? '' : _String(pBadge);
-        if (pPriority !== undefined && pPriority !== null && _NumberIsFinite(_Number(pPriority))) {
-          record.priority = _Number(pPriority);
+        if (pPriority !== undefined && pPriority !== null) {
+          const coercedPriority = _Number(pPriority);
+          if (_NumberIsFinite(coercedPriority)) {
+            record.priority = coercedPriority;
+          }
         }
         pushItemPatch();
       },
@@ -18940,6 +19344,7 @@ function createStatusItemRegistry(doc, _win, options) {
     }
     fallbackHostEl = null;
     fallbackBarEl = null;
+    fallbackShadowRoot = null;
     fallbackStyleEl = null;
   }
 
@@ -18974,6 +19379,11 @@ function createStatusItemRegistry(doc, _win, options) {
     listStatusItems,
     invokeStatusItem,
     getFallbackItemViewportBox,
+    getClosedShadowRoots: () => {
+      const roots = [];
+      if (fallbackShadowRoot) pushSafe(roots, fallbackShadowRoot);
+      return _ObjectFreeze(roots);
+    },
     syncDelegation,
     isDelegated: () => !!getDelegatedService(),
     disposePlugin,
@@ -19047,6 +19457,8 @@ const {
   safeFormatErrorMessage,
   reportSafeWarn,
   _Boolean,
+  _Number,
+  _NumberIsInteger,
   isTrustedUiEvent,
 } = require('./primordials');
 
@@ -19057,8 +19469,6 @@ const SECTION_INSERT_POSITIONS = freezeNullDict({
   APPEND: 'append',
 });
 
-const _Number = Number;
-const _NumberIsInteger = Number.isInteger;
 const _WHITESPACE_RE = /\s+/g;
 const _SINGLE_WS_RE = /\s/;
 const _NativeMutationObserver =
@@ -19125,7 +19535,7 @@ function buildSectionActionCss(mode) {
   background: ${hoverBg};
 }
 [${SECTION_BTN_ATTR}]:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 2px;
 }
 [${SECTION_BTN_ATTR}]:disabled {
@@ -20144,7 +20554,7 @@ module.exports = {
   "./settings-page-coordinator.js": function(module, exports, require) {
 'use strict';
 
-const { PLACEMENT_ZONES, SETTINGS_PAGE_KINDS } = require('../../core/domain-enums');
+const { PLACEMENT_ZONES, SETTINGS_PAGE_KINDS, TRUST_LEVELS } = require('../../core/domain-enums');
 const {
   _Map,
   _MapGet,
@@ -20289,6 +20699,9 @@ function createSettingsPageCoordinator(options) {
     const hasRender = typeof getOwn(spec, 'render') === 'function';
     if (!hasSchema && !hasRender) {
       throw new _Error('ERR_SETTINGS_PAGE_REQUIRES_SCHEMA_OR_RENDER');
+    }
+    if (!hasSchema && hasRender && getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED) {
+      throw new _Error('ERR_RESTRICTED_CANVAS_FORBIDDEN');
     }
     let currentSchema = initialSchema && typeof initialSchema === 'object' ? initialSchema : undefined;
     let currentState = initialState && typeof initialState === 'object' ? initialState : undefined;
@@ -20442,13 +20855,19 @@ function createSettingsPageCoordinator(options) {
     }
 
     const rawOrder = getOwn(spec, 'order');
+    const parsedOrder =
+      typeof rawOrder === 'number'
+        ? rawOrder
+        : typeof rawOrder === 'string' && _StringTrim(rawOrder) !== ''
+          ? _Number(rawOrder)
+          : NaN;
     const record = {
       key,
       pluginId,
       id: pageId,
       resolveTitle,
       showLocaleSwitch,
-      order: rawOrder !== undefined && rawOrder !== null && _NumberIsFinite(_Number(rawOrder)) ? _Number(rawOrder) : 100,
+      order: _NumberIsFinite(parsedOrder) ? parsedOrder : 100,
       kind: hasSchema ? SETTINGS_PAGE_KINDS.SCHEMA : SETTINGS_PAGE_KINDS.CANVAS,
       openPage,
       tabHandle,
@@ -20614,6 +21033,26 @@ const {
   SECRETS_PERSISTENCE_MODES,
 } = require('../../core/domain-enums');
 const {
+  _String,
+  _DateNow,
+  _JSONParse,
+  _ObjectCreate,
+  _ObjectDefineProperty,
+  _ObjectFreeze,
+  _ObjectKeys,
+  _ObjectHasOwn,
+  _ReflectApply,
+  _ArrayIsArray,
+  _ArrayJoin,
+  _StringTrim,
+  _Set,
+  _SetAdd,
+  _SetDelete,
+  _SetClear,
+  _SetForEach,
+  _WeakMap,
+  _WeakMapGet,
+  _WeakMapSet,
   _WeakSet,
   _WeakSetAdd,
   _WeakSetHas,
@@ -20629,6 +21068,7 @@ const {
   reportSafeWarn,
   safeFormatErrorMessage,
   isTrustedUiEvent,
+  captureDomPrimordials,
   MODULE_DOM_PRIMORDIALS,
   _Number,
   _Boolean,
@@ -20643,27 +21083,6 @@ const {
   shadowThenableOnResolvedValue,
   shadowThenableDeep,
 } = require('./promise-safe');
-
-const _String = String;
-const _DateNow = Date.now;
-const _JSONParse = JSON.parse;
-const _ObjectCreate = Object.create;
-const _ObjectDefineProperty = Object.defineProperty;
-const _ObjectFreeze = Object.freeze;
-const _ObjectKeys = Object.keys;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ReflectApply = Reflect.apply;
-const _ArrayIsArray = Array.isArray;
-const _ArrayJoin = Function.prototype.call.bind(Array.prototype.join);
-const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _Set = Set;
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
-const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
-const _WeakMap = WeakMap;
-const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
-const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
 
 // Null-prototype descriptor isolates property definition from inherited Object.prototype accessors.
 function defineSafeReadOnlyProp(target, key, value) {
@@ -21166,7 +21585,12 @@ function createAddonContextV3(rawOptions) {
     el.setAttribute('translate', 'no');
     el.setAttribute('data-addon-host-no-translate', 'true');
     el.setAttribute('data-addon-host-ignore', 'true');
+    const domPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(win);
+    const optTree = getOwn(opts, 'tree');
+    const hasSchemaTree = _Boolean(optTree && typeof optTree === 'object');
+    const isRestrictedPlugin = getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED;
     for (let i = 0; i < extraNoTranslateAttributes.length; i += 1) {
+      if (!_ObjectHasOwn(extraNoTranslateAttributes, i)) continue;
       el.setAttribute(extraNoTranslateAttributes[i], 'true');
     }
     if (el.style) {
@@ -21192,8 +21616,31 @@ function createAddonContextV3(rawOptions) {
       el.appendChild(shadowHost);
     }
     const shadowInit = _ObjectCreate(null);
-    defineSafeDataProp(shadowInit, 'mode', SHADOW_MODES.OPEN);
-    const sr = typeof shadowHost.attachShadow === 'function' ? shadowHost.attachShadow(shadowInit) : shadowHost;
+    const useClosedShadow = hasSchemaTree || isRestrictedPlugin || domPrims.hasNativeDom;
+    defineSafeDataProp(shadowInit, 'mode', useClosedShadow ? SHADOW_MODES.CLOSED : SHADOW_MODES.OPEN);
+    let sr = null;
+    if (domPrims.hasNativeDom || domPrims.attachShadow || typeof shadowHost.attachShadow === 'function') {
+      try {
+        sr = domPrims.attachShadow
+          ? domPrims.attachShadow(shadowHost, shadowInit)
+          : shadowHost.attachShadow(shadowInit);
+      } catch (_shErr) {
+        if (useClosedShadow || domPrims.hasNativeDom) {
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        }
+        sr = shadowHost;
+      }
+      if (!sr) {
+        if (useClosedShadow || domPrims.hasNativeDom) {
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        }
+        sr = shadowHost;
+      }
+    } else if (useClosedShadow) {
+      throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+    } else {
+      sr = shadowHost;
+    }
 
     let closed = false;
     let isOverlayMounted = false;
@@ -21204,6 +21651,7 @@ function createAddonContextV3(rawOptions) {
     let escCleanup = null;
     let chromeCleanup = null;
     let titleLocaleCleanup = null;
+    let schemaController = null;
     const escapeHandlers = [];
     v3OverlaySeq += 1;
     const overlayId =
@@ -21251,6 +21699,14 @@ function createAddonContextV3(rawOptions) {
       notifyPortalClaim(false);
       if (overlayRegistry && typeof overlayRegistry.unregister === 'function') {
         overlayRegistry.unregister(overlayId);
+      }
+      if (schemaController && typeof schemaController.dispose === 'function') {
+        try {
+          schemaController.dispose();
+        } catch (err) {
+          reportNonFatal('overlay_schema_controller_dispose_failed', err);
+        }
+        schemaController = null;
       }
       if (titleLocaleCleanup) {
         try {
@@ -21330,7 +21786,7 @@ function createAddonContextV3(rawOptions) {
       return true;
     };
 
-    const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
+    const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(getOwn(themeAndI18n.getSnapshot(), 'mode') || 'dark') : '';
     const optGetTitle = getOwn(opts, 'getTitle');
     const optTitle = getOwn(opts, 'title');
     const resolvedTitle =
@@ -21345,17 +21801,84 @@ function createAddonContextV3(rawOptions) {
       showLocaleSwitch: getOwn(opts, 'showLocaleSwitch') === true,
       themeAndI18n,
     });
+    if (body && body.parentNode && body.previousSibling && body.previousSibling.style) {
+      body.previousSibling.style.position = 'relative';
+      body.previousSibling.style.zIndex = '2';
+    }
+    if (body && body.style) {
+      body.style.position = 'relative';
+      body.style.zIndex = '1';
+      body.style.overflow = 'auto';
+      body.style.contain = 'layout paint';
+      body.style.isolation = 'isolate';
+    }
+    let canvasSr = null;
+    let overlayBodyEl = body;
+    if (!hasSchemaTree && (domPrims.hasNativeDom || domPrims.attachShadow || typeof body.attachShadow === 'function')) {
+      const canvasHost = doc.createElement('div');
+      canvasHost.className = 'ag-overlay-canvas-host';
+      if (canvasHost.style) {
+        canvasHost.style.position = 'relative';
+        canvasHost.style.width = '100%';
+        canvasHost.style.height = '100%';
+        canvasHost.style.contain = 'layout paint';
+        canvasHost.style.isolation = 'isolate';
+      }
+      const cInit = _ObjectCreate(null);
+      defineSafeDataProp(cInit, 'mode', SHADOW_MODES.CLOSED);
+      try {
+        canvasSr = domPrims.attachShadow
+          ? domPrims.attachShadow(canvasHost, cInit)
+          : canvasHost.attachShadow(cInit);
+      } catch (_cErr) {
+        if (isRestrictedPlugin || domPrims.hasNativeDom) {
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        }
+        canvasSr = null;
+      }
+      if (canvasSr) {
+        const cStyle = doc.createElement('style');
+        cStyle.textContent = tokenCss;
+        canvasSr.appendChild(cStyle);
+        overlayBodyEl = doc.createElement('div');
+        overlayBodyEl.className = 'ag-overlay-canvas-body';
+        canvasSr.appendChild(overlayBodyEl);
+        body.appendChild(canvasHost);
+      } else if (isRestrictedPlugin || domPrims.hasNativeDom) {
+        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+      }
+    }
+    const badgeText = badge ? _String(badge.textContent || '') : `Addon: ${_String(displayName)}`;
+    const attributionBadgeFacade = _ObjectFreeze({
+      get textContent() { return badgeText; },
+      get tagName() { return 'SPAN'; },
+      get role() { return 'note'; },
+    });
     chromeCleanup = disposeChrome;
     if (isModal && typeof el.addEventListener === 'function') {
       el.addEventListener('keydown', (ev) => {
         if (!ev || ev.key !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
-        const focusables = sr.querySelectorAll(
-          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
-        );
-        if (!focusables || focusables.length === 0) return;
+        const focusableSel =
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+        const headerFocusables = sr.querySelectorAll(focusableSel);
+        const focusables = [];
+        if (headerFocusables) {
+          for (let i = 0; i < headerFocusables.length; i += 1) {
+            pushSafe(focusables, headerFocusables[i]);
+          }
+        }
+        if (canvasSr && typeof canvasSr.querySelectorAll === 'function') {
+          const canvasFocusables = canvasSr.querySelectorAll(focusableSel);
+          if (canvasFocusables) {
+            for (let i = 0; i < canvasFocusables.length; i += 1) {
+              pushSafe(focusables, canvasFocusables[i]);
+            }
+          }
+        }
+        if (focusables.length === 0) return;
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
-        const active = sr.activeElement || doc.activeElement;
+        const active = (canvasSr && canvasSr.activeElement) || sr.activeElement || doc.activeElement;
         if (ev.shiftKey && active === first) {
           if (typeof ev.preventDefault === 'function') ev.preventDefault();
           if (typeof last.focus === 'function') last.focus();
@@ -21365,9 +21888,6 @@ function createAddonContextV3(rawOptions) {
         }
       });
     }
-    let schemaController = null;
-    const optTree = getOwn(opts, 'tree');
-    const hasSchemaTree = _Boolean(optTree && typeof optTree === 'object');
     try {
       if (typeof optGetTitle === 'function' && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
         try {
@@ -21460,7 +21980,7 @@ function createAddonContextV3(rawOptions) {
 
       if (isModal && typeof el.addEventListener === 'function') {
         el.addEventListener('cancel', (ev) => {
-          if (!isTrustedUiEvent(ev, el, MODULE_DOM_PRIMORDIALS)) {
+          if (!isTrustedUiEvent(ev, el, domPrims)) {
             if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
             return;
           }
@@ -21471,7 +21991,7 @@ function createAddonContextV3(rawOptions) {
 
       if (!isModal && getOwn(opts, 'closeOnOutsideClick') !== false && doc && typeof doc.addEventListener === 'function') {
         const onPointerDown = (ev) => {
-          if (closed) return;
+          if (closed || !isTrustedUiEvent(ev, doc, domPrims)) return;
           const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
           if (arrayIncludesSafe(path, el)) return;
           const anchor = getOwn(placementSpec, 'anchorEl');
@@ -21489,7 +22009,7 @@ function createAddonContextV3(rawOptions) {
           if (closed || !ev || ev.key !== 'Escape') return;
           if (v3EscapeStack.length > 0 && v3EscapeStack[v3EscapeStack.length - 1] !== close) return;
           if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
-          if (ev.isTrusted === false) return;
+          if (!isTrustedUiEvent(ev, win, domPrims)) return;
           if (escapeHandlers.length > 0) {
             const topHandler = escapeHandlers[escapeHandlers.length - 1];
             escapeHandlers.length -= 1;
@@ -21541,14 +22061,23 @@ function createAddonContextV3(rawOptions) {
           getLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? _String(themeAndI18n.getLocale() || 'en') : 'en'),
           getLocaleSwitchSnapshot: () => readLocaleSwitchSnapshot(sr, themeAndI18n),
           hasCanvasBody: !hasSchemaTree,
-          getNodeIds: () => collectOverlayNodeIds(sr),
-          getFocusedNodeId: () => findFocusedOverlayNodeId(sr, doc),
+          getNodeIds: () => (canvasSr ? collectOverlayNodeIds(canvasSr) : collectOverlayNodeIds(sr)),
+          getFocusedNodeId: () =>
+            (canvasSr ? findFocusedOverlayNodeId(canvasSr, doc) : null) || findFocusedOverlayNodeId(sr, doc),
           getStyleText: () => (chromeStyleEl ? _String(chromeStyleEl.textContent || '') : null),
           getBorderRadius: () => (el && el.style ? el.style.borderRadius || null : null),
           isOpen: () => !closed,
           getState: () => (schemaController ? schemaController.getMaskedState() : null),
-          getNodeSnapshot: (target) => buildOverlayNodeSnapshot(resolveOverlayTargetElement(sr, sr, target), sr, doc),
-          getTargetViewportBox: (target) => readElementViewportBox(resolveOverlayTargetElement(sr, sr, target)),
+          getNodeSnapshot: (target) => {
+            const searchRoot = canvasSr || sr;
+            const found = resolveOverlayTargetElement(searchRoot, searchRoot, target) || (canvasSr ? resolveOverlayTargetElement(sr, sr, target) : null);
+            return buildOverlayNodeSnapshot(found, found && canvasSr && resolveOverlayTargetElement(canvasSr, canvasSr, target) ? canvasSr : sr, doc);
+          },
+          getTargetViewportBox: (target) => {
+            const searchRoot = canvasSr || sr;
+            const found = resolveOverlayTargetElement(searchRoot, searchRoot, target) || (canvasSr ? resolveOverlayTargetElement(sr, sr, target) : null);
+            return readElementViewportBox(found);
+          },
         });
       }
     } catch (mountErr) {
@@ -21560,9 +22089,9 @@ function createAddonContextV3(rawOptions) {
       overlayId,
       kind,
       surfaceMode: kind,
-      element: el,
-      bodyEl: hasSchemaTree ? null : body, // Tier-2 schema overlays keep DOM host-owned; Tier-3 canvas overlays expose bodyEl
-      attributionBadge: badge,
+      element: hasSchemaTree ? null : isRestrictedPlugin ? null : el,
+      bodyEl: hasSchemaTree ? null : overlayBodyEl, // Tier-2 schema overlays keep DOM host-owned; Tier-3 canvas overlays expose isolated bodyEl
+      attributionBadge: attributionBadgeFacade,
       pushEscapeHandler(fn) {
         if (closed || typeof fn !== 'function') return () => {};
         pushSafe(escapeHandlers, fn);
@@ -21581,9 +22110,10 @@ function createAddonContextV3(rawOptions) {
       getPlacement: () => (tracker ? tracker.reposition() : null),
       reposition: () => (tracker ? tracker.reposition() : null),
       update(nextTree, nextState) {
-        if (!schemaController) {
+        if (!hasSchemaTree) {
           throw new _Error('ERR_OVERLAY_NOT_SCHEMA_DRIVEN');
         }
+        if (closed || !schemaController) return;
         schemaController.update(nextTree, nextState);
         if (tracker) tracker.reposition();
       },
@@ -21652,7 +22182,7 @@ function createAddonContextV3(rawOptions) {
             if (th && typeof th.onDidChange === 'function') {
               th.onDidChange((snap) => {
                 try {
-                  tokenStyle.textContent = themeAndI18n.buildTokenCss(snap && snap.mode);
+                  tokenStyle.textContent = themeAndI18n.buildTokenCss(getOwn(snap, 'mode'));
                 } catch (err) {
                   reportNonFatal('canvas_theme_sync_failed', err);
                 }
@@ -21836,6 +22366,16 @@ function createAddonContextV3(rawOptions) {
     },
     registerSettingsPage(spec) {
       assertActive();
+      if (
+        getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED &&
+        spec &&
+        typeof spec === 'object' &&
+        typeof getOwn(spec, 'render') === 'function' &&
+        !(getOwn(spec, 'schema') && typeof getOwn(spec, 'schema') === 'object') &&
+        typeof getOwn(spec, 'getSchema') !== 'function'
+      ) {
+        throw new _Error('ERR_RESTRICTED_CANVAS_FORBIDDEN');
+      }
       const handle = settingsPageCoordinator.registerSettingsPage(pluginMeta, spec);
       const disposer = () => handle.dispose();
       addDisposer(disposer);
@@ -22867,22 +23407,15 @@ module.exports = {
  * Uses captured primordials to remain immune to shared-world prototype tampering.
  */
 
-const _Error = Error;
-const _Number = Number;
-const _ObjectCreate = Object.create;
-const _ObjectDefineProperty = Object.defineProperty;
-const _ObjectFreeze = Object.freeze;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ReflectApply = Reflect.apply;
-
-function defineSafeDataProp(target, key, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.enumerable = true;
-  desc.writable = true;
-  desc.configurable = true;
-  _ObjectDefineProperty(target, key, desc);
-}
+const {
+  _Error,
+  _Number,
+  _ObjectCreate,
+  _ObjectFreeze,
+  _ObjectHasOwn,
+  _ReflectApply,
+  defineSafeDataProp,
+} = require('./primordials');
 
 function getOwnFunction(obj, key) {
   if (!_ObjectHasOwn(obj, key)) return null;
@@ -23081,11 +23614,58 @@ const {
   getOwn,
   reportSafeWarn,
   safeFormatErrorMessage,
+  _Error,
+  _String,
+  _Number,
   _NumberNaN,
+  _NumberIsFinite,
+  _NumberToString,
   _Boolean,
+  _ReflectApply,
+  _ObjectKeys,
+  _ObjectCreate,
+  _ObjectFreeze,
+  _ObjectHasOwn,
+  _ObjectGetOwnPropertyDescriptor,
+  _ArrayIsArray,
   _ArraySlice,
+  _ArrayJoin,
+  _RegExpExec,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapHas,
+  _MapDelete,
+  _MapClear,
+  _MapForEach,
+  _Set,
+  _SetAdd,
+  _SetHas,
+  _SetDelete,
+  _SetClear,
+  _SetForEach,
+  _SetSize,
+  _WeakMap,
+  _WeakMapGet,
+  _WeakMapSet,
+  _WeakMapHas,
+  _WeakSet,
+  _WeakSetAdd,
+  _WeakSetHas,
+  _WeakSetDelete,
+  _StringPadStart,
+  _StringSlice,
   _StringSplit,
+  _StringIndexOf,
+  _StringLastIndexOf,
+  _StringStartsWith,
+  _StringEndsWith,
+  _StringCharCodeAt,
+  _StringTrim,
+  _StringToLowerCase,
   _StringToUpperCase,
+  _JSONParse,
+  _MathRound,
 } = require('./primordials');
 const {
   hardenReturnedPromise,
@@ -23097,54 +23677,7 @@ const {
   shadowThenableDeep,
 } = require('./promise-safe');
 
-// Capture JS primordials BEFORE any plugin executes in shared Isolated World 998
-const _Error = Error;
-const _String = String;
-const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _ReflectApply = Reflect.apply;
-const _ObjectKeys = Object.keys;
-const _ObjectCreate = Object.create;
-const _ObjectFreeze = Object.freeze;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-const _ArrayIsArray = Array.isArray;
-const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
-const _Map = Map;
-const _MapGet = Function.prototype.call.bind(Map.prototype.get);
-const _MapSet = Function.prototype.call.bind(Map.prototype.set);
-const _MapHas = Function.prototype.call.bind(Map.prototype.has);
-const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
-const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
-const _Set = Set;
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetHas = Function.prototype.call.bind(Set.prototype.has);
-const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
-const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
-const _SetSize = Function.prototype.call.bind(_ObjectGetOwnPropertyDescriptor(Set.prototype, 'size').get);
-const _WeakMap = WeakMap;
-const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
-const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
-const _WeakMapHas = Function.prototype.call.bind(WeakMap.prototype.has);
-const _WeakSet = WeakSet;
-const _WeakSetAdd = Function.prototype.call.bind(WeakSet.prototype.add);
-const _WeakSetHas = Function.prototype.call.bind(WeakSet.prototype.has);
-const _WeakSetDelete = Function.prototype.call.bind(WeakSet.prototype.delete);
 const _Uint8Array = Uint8Array;
-const _NumberToString = Function.prototype.call.bind(Number.prototype.toString);
-const _StringPadStart = Function.prototype.call.bind(String.prototype.padStart);
-const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
-const _StringLastIndexOf = Function.prototype.call.bind(String.prototype.lastIndexOf);
-const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
-const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
-const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
-const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
-const _ArrayJoin = Function.prototype.call.bind(Array.prototype.join);
-const _JSONParse = JSON.parse;
-const _MathRound = Math.round;
 const _GlobalCrypto = typeof globalThis !== 'undefined' && globalThis.crypto ? globalThis.crypto : null;
 const _CryptoGetRandomValues =
   _GlobalCrypto && typeof _GlobalCrypto.getRandomValues === 'function'
@@ -23951,6 +24484,62 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   function disposePlugin(pluginId, token) {
     assertHostToken(token);
     return disposePluginInternal(pluginId);
+  }
+
+  function dispose(token) {
+    assertHostToken(token);
+    const pids = [];
+    _MapForEach(pluginV3Contexts, (_ctx, pid) => {
+      pushSafeOwn(pids, pid);
+    });
+    _MapForEach(pluginDisposers, (_s, pid) => {
+      if (pids.indexOf(pid) === -1) pushSafeOwn(pids, pid);
+    });
+    for (let i = 0; i < pids.length; i += 1) {
+      try {
+        disposePluginInternal(pids[i]);
+      } catch (err) {
+        reportSafeWarn(`kernel:dispose:plugin:${pids[i]}`, err);
+      }
+    }
+    const subsystems = [
+      ['toastManager', toastManager],
+      ['statusItemRegistry', statusItemRegistry],
+      ['sectionActionRegistry', sectionActionRegistry],
+      ['settingsPageCoordinator', settingsPageCoordinator],
+      ['hostSettingsUi', hostSettingsUi],
+      ['eventBus', eventBus],
+      ['regionObserver', regionObserver],
+      ['themeAndI18n', themeAndI18n],
+    ];
+    for (let i = 0; i < subsystems.length; i += 1) {
+      const name = subsystems[i][0];
+      const sub = subsystems[i][1];
+      if (sub && typeof sub.dispose === 'function') {
+        try {
+          sub.dispose();
+        } catch (err) {
+          reportSafeWarn(`kernel:dispose:${name}`, err);
+        }
+      }
+    }
+    _MapClear(overlayHarnessRecords);
+    recordedErrors.length = 0;
+    _MapClear(pluginDisposers);
+    _MapClear(pluginMarkDisposed);
+    _MapClear(pluginActions);
+    _MapClear(pluginTrustLevels);
+    _SetClear(pluginSettingsAllowed);
+    _MapClear(pluginSettingsSnapshots);
+    _MapClear(pluginSettingsListeners);
+    _MapClear(pluginSecretsListeners);
+    _MapClear(pluginUpdateListeners);
+    _MapClear(pluginConfigScopes);
+    _MapClear(pluginV3Contexts);
+    _MapClear(pluginTimerCounters);
+    _MapClear(stagedHandles);
+    booted = false;
+    return true;
   }
 
   function createPluginHandle(pluginMeta, token, initialSettingsSnapshot = null) {
@@ -24899,7 +25488,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         return undefined;
       });
     }
-    return shadowThenableOnResolvedValue(res);
+    return shadowThenableDeep(res);
   }
 
   function listHostActions(token) {
@@ -25092,6 +25681,12 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (hRoots[i]) pushSafeOwn(stack, hRoots[i]);
       }
     }
+    if (statusItemRegistry && typeof statusItemRegistry.getClosedShadowRoots === 'function') {
+      const sRoots = statusItemRegistry.getClosedShadowRoots();
+      for (let i = 0; i < sRoots.length; i += 1) {
+        if (sRoots[i]) pushSafeOwn(stack, sRoots[i]);
+      }
+    }
     let steps = 0;
     while (stack.length > 0 && steps < 10000) {
       const cur = stack[stack.length - 1];
@@ -25135,6 +25730,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     hardenPromise,
     clearStagedHandle,
     disposePlugin,
+    dispose,
     reportPluginError,
     getToasts: (filter, token) => {
       assertHostToken(token);
@@ -25280,8 +25876,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           : 0;
       const timerCounter = _MapGet(pluginTimerCounters, pid);
       const activeTimerCount = typeof timerCounter === 'function' ? timerCounter() : 0;
-      return shadowThenableOnResolvedValue(
-        _ObjectFreeze({
+      return _ObjectFreeze(
+        shadowThenableOnResolvedValue({
           pluginId: pid,
           ownerNodeCount: domCounts.ownerNodeCount,
           slotCount: domCounts.slotCount,
@@ -25310,7 +25906,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         defineSafeOwnProp(copy, 'detail', entry && typeof entry === 'object' ? _String(getOwn(entry, 'detail') || '') : '');
         pushSafeOwn(out, _ObjectFreeze(shadowThenableOnResolvedValue(copy)));
       }
-      return shadowThenableOnResolvedValue(_ObjectFreeze(out));
+      return _ObjectFreeze(shadowThenableOnResolvedValue(out));
     },
     getBridgeStatus: (token) => {
       assertHostToken(token);

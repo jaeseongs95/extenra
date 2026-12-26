@@ -749,7 +749,7 @@ test('TC-V310-04: Desktop host-admin-service + host-settings-ui Remote Bridge & 
     assert.ok(pane);
     // SECURITY: Admin UI mounts closed Shadow DOM so page/addon scripts see pane.shadowRoot === null
     assert.equal(pane.shadowRoot, null);
-    const sr = ui.getElements().shadowRoot;
+    const sr = ui.getClosedShadowRoots()[0];
     assert.ok(sr);
     assert.ok(sr.querySelector('[data-ah-section="remote-bridge"]'));
     assert.ok(sr.querySelector('[data-ah-bridge-toggle="1"]'));

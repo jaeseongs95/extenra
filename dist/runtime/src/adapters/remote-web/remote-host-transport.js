@@ -661,16 +661,23 @@ function createAsyncCachedStorageAdapter(rawOptions = null) {
  * @returns {Record<string, unknown>}
  */
 function createChromeLocalStorageAdapter(storageArea, onStorageError = null) {
+  const getFn = readPropExcludingObjectProto(storageArea, 'get');
+  const setFn = readPropExcludingObjectProto(storageArea, 'set');
+  const removeFn = readPropExcludingObjectProto(storageArea, 'remove');
   return createAsyncCachedStorageAdapter({
     onStorageError,
     readKey(key) {
       const readPromise = hardenReturnedPromise(
         new _Promise((resolve) => {
           try {
+            if (typeof getFn !== 'function') {
+              resolve(shadowThenableOnResolvedValue({}));
+              return;
+            }
             const keyArr = [];
             defineOwnDataProp(keyArr, 0, key);
-            const ret = storageArea.get(keyArr, (items) => resolve(shadowThenableOnResolvedValue(items || {})));
-            if (ret && typeof ret.then === 'function') {
+            const ret = _FunctionCall.call(getFn, storageArea, keyArr, (items) => resolve(shadowThenableOnResolvedValue(items || {})));
+            if (ret && typeof readPropExcludingObjectProto(ret, 'then') === 'function') {
               void safeResolveAndThen(
                 ret,
                 (items) => resolve(shadowThenableOnResolvedValue(items || {})),
@@ -691,12 +698,12 @@ function createChromeLocalStorageAdapter(storageArea, onStorageError = null) {
     writeKey(key, val) {
       const payload = _ObjectCreate(null);
       defineOwnDataProp(payload, key, val);
-      return storageArea.set(payload);
+      return typeof setFn === 'function' ? _FunctionCall.call(setFn, storageArea, payload) : null;
     },
     removeKey(key) {
       const keyArr = [];
       defineOwnDataProp(keyArr, 0, key);
-      return storageArea.remove(keyArr);
+      return typeof removeFn === 'function' ? _FunctionCall.call(removeFn, storageArea, keyArr) : null;
     },
   });
 }
@@ -817,18 +824,22 @@ function createGmSyncStorageAdapter(rawOptions = null) {
  * @returns {Record<string, unknown>}
  */
 function createGmAsyncStorageAdapter(gmObj, onStorageError = null) {
+  const getValFn = readPropExcludingObjectProto(gmObj, 'getValue');
+  const setValFn = readPropExcludingObjectProto(gmObj, 'setValue');
+  const delValFn = readPropExcludingObjectProto(gmObj, 'deleteValue');
   return createAsyncCachedStorageAdapter({
     onStorageError,
     failClosedWrite: true,
     rollbackOnAsyncReject: true,
     readKey(key) {
-      return gmObj.getValue(key, null);
+      return typeof getValFn === 'function' ? _FunctionCall.call(getValFn, gmObj, key, null) : null;
     },
     writeKey(key, val) {
-      return gmObj.setValue(key, val);
+      return typeof setValFn === 'function' ? _FunctionCall.call(setValFn, gmObj, key, val) : null;
     },
     removeKey(key) {
-      return typeof gmObj.deleteValue === 'function' ? gmObj.deleteValue(key) : gmObj.setValue(key, null);
+      if (typeof delValFn === 'function') return _FunctionCall.call(delValFn, gmObj, key);
+      return typeof setValFn === 'function' ? _FunctionCall.call(setValFn, gmObj, key, null) : null;
     },
   });
 }
@@ -1197,11 +1208,19 @@ function createRemoteHostTransport(rawOpts) {
         const extAddFn = extSignal ? readPropExcludingObjectProto(extSignal, 'addEventListener') : null;
         if (typeof extAddFn === 'function') {
           onExtAbort = () => {
-            if (xhrHandle && typeof xhrHandle.abort === 'function') {
+            if (xhrHandle && typeof xhrHandle === 'object') {
+              let abortFn = null;
               try {
-                xhrHandle.abort();
-              } catch (abortErr) {
-                lastError = `ERR_REMOTE_ABORT_FAILED:${abortErr && abortErr.message ? abortErr.message : _String(abortErr)}`;
+                abortFn = readPropExcludingObjectProto(xhrHandle, 'abort');
+              } catch (_readAbortErr) {
+                abortFn = null;
+              }
+              if (typeof abortFn === 'function') {
+                try {
+                  _FunctionCall.call(abortFn, xhrHandle);
+                } catch (abortErr) {
+                  lastError = `ERR_REMOTE_ABORT_FAILED:${abortErr && abortErr.message ? abortErr.message : _String(abortErr)}`;
+                }
               }
             }
             finish(
@@ -1653,7 +1672,15 @@ function createRemoteHostTransport(rawOpts) {
     }
     const safeInit = init && typeof init === 'object' ? init : null;
     const initSignal = safeInit && _ObjectHasOwn(safeInit, 'signal') ? safeInit.signal : null;
-    if (initSignal && initSignal.aborted) {
+    let initSignalAborted = false;
+    if (initSignal && typeof initSignal === 'object') {
+      try {
+        initSignalAborted = _Boolean(readPropExcludingObjectProto(initSignal, 'aborted'));
+      } catch (_sigErr) {
+        initSignalAborted = false;
+      }
+    }
+    if (initSignalAborted) {
       return makeResolvedPromise(attachTransportDiagnostic({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
     }
     const reqBody = _ObjectCreate(null);

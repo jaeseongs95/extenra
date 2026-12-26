@@ -14,6 +14,7 @@ const {
   pushSafeOwn,
   getOwn,
   safeFormatErrorMessage,
+  reportSafeWarn,
 } = require('./primordials');
 
 const SAFE_TAB_ERR_CODE_RE = /^ERR_[A-Z0-9_]+$/;

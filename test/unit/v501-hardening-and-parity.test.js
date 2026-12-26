@@ -332,36 +332,49 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
   let crossPluginPopup = null;
   let detachedHostPopup = null;
   try {
+    const findOverlays = (root, kind, owner) =>
+      root.childNodes.filter(
+        (c) =>
+          c &&
+          c.getAttribute &&
+          c.getAttribute('data-addon-host-v3-overlay') === kind &&
+          (!owner || c.getAttribute('data-addon-host-owner') === owner)
+      );
+
     // 1. Open modal for plugin-a in doc1 with dynamic getTitle
     modalA = ctxADoc1.ui.openModal({
       title: 'Initial Title',
       getTitle: () => (currentLocale === 'ko' ? '동적 제목' : 'Dynamic Title'),
     });
-    assert.ok(modalA && modalA.element);
-    const modalEl = modalA.element;
-    assert.equal(modalEl.parentNode, doc1.body);
+    assert.ok(modalA);
+    assert.equal(modalA.element, null, 'Restricted modal must keep handle.element null');
+    const modalEl = findOverlays(doc1.body, 'modal', 'plugin-a')[0];
+    assert.ok(modalEl);
+    assert.equal(modalEl.parentNode === doc1.body, true);
 
     // Dynamic getTitle updates aria-label when locale changes
     currentLocale = 'ko';
     for (const fn of localeListeners) fn('ko');
     assert.equal(modalEl.getAttribute('aria-label'), '동적 제목');
 
-    // Modal Tab / Shift+Tab focus trap wraps focus between first and last focusable
+    // Modal Tab / Shift+Tab focus trap wraps focus between header sr and nested canvasSr
     const btn1 = doc1.createElement('button');
     const btn2 = doc1.createElement('button');
     modalA.bodyEl.appendChild(btn1);
     modalA.bodyEl.appendChild(btn2);
-    let modalSr = modalEl.shadowRoot;
-    if (!modalSr) {
-      let cur = modalA.bodyEl;
-      while (cur && cur.parentNode) cur = cur.parentNode;
-      modalSr = cur;
-    }
-    const focusables = modalSr.querySelectorAll('button');
+    const modalSr = modalEl.shadowRoot || (modalEl.childNodes[0] && modalEl.childNodes[0].shadowRoot) || null;
+    let curRoot = modalA.bodyEl;
+    while (curRoot && curRoot.parentNode) curRoot = curRoot.parentNode;
+    const canvasSr = curRoot && curRoot !== modalSr ? curRoot : null;
+    const headerFocusables = modalSr ? modalSr.querySelectorAll('button') : [];
+    const canvasFocusables = canvasSr ? canvasSr.querySelectorAll('button') : [];
+    const focusables = headerFocusables.concat(canvasFocusables);
     assert.ok(focusables.length >= 2);
     const firstFocusable = focusables[0];
     const lastFocusable = focusables[focusables.length - 1];
-    modalSr.activeElement = lastFocusable;
+    const lastOwnerRoot = canvasSr && canvasFocusables.length > 0 ? canvasSr : modalSr;
+    const firstOwnerRoot = headerFocusables.length > 0 ? modalSr : canvasSr;
+    if (lastOwnerRoot) lastOwnerRoot.activeElement = lastFocusable;
     let preventedForward = false;
     modalEl.dispatchEvent({
       type: 'keydown',
@@ -372,8 +385,10 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
       },
     });
     assert.equal(preventedForward, true);
-    assert.equal(modalSr.activeElement, firstFocusable);
+    assert.equal(firstOwnerRoot.activeElement === firstFocusable, true);
 
+    if (canvasSr && canvasSr !== firstOwnerRoot) canvasSr.activeElement = null;
+    firstOwnerRoot.activeElement = firstFocusable;
     let preventedBackward = false;
     modalEl.dispatchEvent({
       type: 'keydown',
@@ -384,30 +399,38 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
       },
     });
     assert.equal(preventedBackward, true);
-    assert.equal(modalSr.activeElement, lastFocusable);
+    assert.equal(lastOwnerRoot.activeElement === lastFocusable, true);
 
     // 2. Same plugin + same doc + connected modal -> popup mounts INSIDE modalEl
     sameDocPopup = ctxADoc1.ui.openPopup({ title: 'Same Doc Popup' });
-    assert.equal(sameDocPopup.element.parentNode, modalEl);
+    assert.equal(sameDocPopup.element, null);
+    const sameDocPopupEl = findOverlays(modalEl, 'popup', 'plugin-a')[0];
+    assert.equal(Boolean(sameDocPopupEl && sameDocPopupEl.parentNode === modalEl), true);
     sameDocPopup.close();
 
     // 3. Same plugin + DIFFERENT doc2 -> popup MUST mount in doc2.body, NEVER in doc1's modalEl
     crossDocPopup = ctxADoc2.ui.openPopup({ title: 'Cross Doc Popup' });
-    assert.equal(crossDocPopup.element.parentNode, doc2.body, 'Cross-document popup must mount in targetDoc.body');
-    assert.notEqual(crossDocPopup.element.parentNode, modalEl);
+    assert.equal(crossDocPopup.element, null);
+    const crossDocPopupEl = findOverlays(doc2.body, 'popup', 'plugin-a')[0];
+    assert.equal(Boolean(crossDocPopupEl && crossDocPopupEl.parentNode === doc2.body), true, 'Cross-document popup must mount in targetDoc.body');
+    assert.equal(crossDocPopupEl.parentNode !== modalEl, true);
     crossDocPopup.close();
 
     // 4. DIFFERENT plugin-b + same doc1 -> popup MUST mount in doc1.body, NEVER in plugin-a's modalEl
     crossPluginPopup = ctxBDoc1.ui.openPopup({ title: 'Cross Plugin Popup' });
-    assert.equal(crossPluginPopup.element.parentNode, doc1.body, 'Cross-plugin popup must mount in doc.body');
-    assert.notEqual(crossPluginPopup.element.parentNode, modalEl);
+    assert.equal(crossPluginPopup.element, null);
+    const crossPluginPopupEl = findOverlays(doc1.body, 'popup', 'plugin-b')[0];
+    assert.equal(Boolean(crossPluginPopupEl && crossPluginPopupEl.parentNode === doc1.body), true, 'Cross-plugin popup must mount in doc.body');
+    assert.equal(crossPluginPopupEl.parentNode !== modalEl, true);
     crossPluginPopup.close();
 
     // 5. Same plugin + same doc + DETACHED modal (isConnected === false) -> popup MUST mount in doc1.body
     modalEl.isConnected = false;
     detachedHostPopup = ctxADoc1.ui.openPopup({ title: 'Detached Host Popup' });
-    assert.equal(detachedHostPopup.element.parentNode, doc1.body, 'Detached modal must not host new popups');
-    assert.notEqual(detachedHostPopup.element.parentNode, modalEl);
+    assert.equal(detachedHostPopup.element, null);
+    const detachedHostPopupEl = findOverlays(doc1.body, 'popup', 'plugin-a')[0];
+    assert.equal(Boolean(detachedHostPopupEl && detachedHostPopupEl.parentNode === doc1.body), true, 'Detached modal must not host new popups');
+    assert.equal(detachedHostPopupEl.parentNode !== modalEl, true);
     detachedHostPopup.close();
   } finally {
     for (const h of [detachedHostPopup, crossPluginPopup, crossDocPopup, sameDocPopup, modalA]) {

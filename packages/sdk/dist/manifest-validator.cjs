@@ -1466,14 +1466,21 @@ function getPrivilegedRequirements(manifest) {
       typeof manifest.settingsBridge.fileName === 'string' &&
       manifest.settingsBridge.fileName.length > 0
   );
-  const effectiveConfigBridge =
-    (manifest && manifest.configBridge) || (perms && perms.configBridge) || null;
-  const hasConfigBridge = Boolean(
-    effectiveConfigBridge &&
-      typeof effectiveConfigBridge === 'object' &&
-      Array.isArray(effectiveConfigBridge.scopes) &&
-      effectiveConfigBridge.scopes.length > 0
+  const hasTopScopes = Boolean(
+    manifest &&
+      manifest.configBridge &&
+      typeof manifest.configBridge === 'object' &&
+      Array.isArray(manifest.configBridge.scopes) &&
+      manifest.configBridge.scopes.length > 0
   );
+  const hasPermsScopes = Boolean(
+    perms &&
+      perms.configBridge &&
+      typeof perms.configBridge === 'object' &&
+      Array.isArray(perms.configBridge.scopes) &&
+      perms.configBridge.scopes.length > 0
+  );
+  const hasConfigBridge = hasTopScopes || hasPermsScopes;
   const hasLocalLoopback = Boolean(
     perms &&
       perms.net &&
@@ -2282,6 +2289,14 @@ function sanitizeNetHeaders(rawHeaders) {
     const valField = _ObjectHasOwn(pair, 1) ? pair[1] : undefined;
     const rawVal = _String(valField === undefined || valField === null ? '' : valField);
     if (_RegExpExec(HEADER_CTRL_RE, rawVal)) continue;
+    let hasNonByteChar = false;
+    for (let ci = 0; ci < rawVal.length; ci += 1) {
+      if (_StringCharCodeAt(rawVal, ci) > 0xff) {
+        hasNonByteChar = true;
+        break;
+      }
+    }
+    if (hasNonByteChar) continue;
     const desc = _ObjectCreate(null);
     desc.value = rawVal;
     desc.enumerable = true;
@@ -3454,7 +3469,7 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
         injectedHeaderNames: [],
       };
     }
-    if (_RegExpExec(HEADER_CTRL_RE, lookupVal) !== null) {
+    if (hasInvalidHeaderValueChars(lookupVal)) {
       return {
         ok: false,
         reason: 'ERR_SECRET_INVALID_HEADER_VALUE',
@@ -3871,7 +3886,8 @@ function resolveConfinedScriptPath(
     relScript !== relScript.normalize('NFC') ||
     hasTrailingDotOrSpaceSegment(relScript) ||
     hasDisallowedEntrySegmentOrColon(relScript) ||
-    relScript.startsWith('/')
+    relScript.startsWith('/') ||
+    relScript.split('/').includes('..')
   ) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
@@ -4424,14 +4440,17 @@ function resolveManifestEntryPaths(manifest, entry, skippedCapabilities, { plugi
   };
   const mustCheckDisk = Boolean(checkFilesExist && pluginsRootDir);
 
-  if (entry.mainHookScript && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
+  if (entry.mainHookScript) {
+    const checkMhExists = mustCheckDisk && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK);
     const mhRes = resolveConfinedScriptPath(entry.mainHookScript, pluginDir, {
       pluginsRootDir,
-      checkExists: mustCheckDisk,
+      checkExists: checkMhExists,
       fsPort: activeFsPort,
     });
     if (!mhRes.ok) return { ok: false, reason: mhRes.reason, errors: [`mainHookScript: ${mhRes.reason}`] };
-    resolvedEntries.mainHookScript = mhRes.resolvedPath;
+    if (checkMhExists || !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
+      resolvedEntries.mainHookScript = mhRes.resolvedPath;
+    }
   }
 
   if (entry.rendererBundle && !skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
@@ -4525,14 +4544,23 @@ async function resolveManifestEntryPathsAsync(manifest, entry, skippedCapabiliti
     mainHookScript: null,
   };
 
-  if (entry.mainHookScript && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
-    const mhRes = await resolveConfinedScriptPathAsync(entry.mainHookScript, pluginDir, {
-      pluginsRootDir,
-      checkExists: true,
-      fsPort: activeFsPort,
-    });
-    if (!mhRes.ok) return { ok: false, reason: mhRes.reason, errors: [`mainHookScript: ${mhRes.reason}`] };
-    resolvedEntries.mainHookScript = mhRes.resolvedPath;
+  if (entry.mainHookScript) {
+    if (!skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
+      const mhRes = await resolveConfinedScriptPathAsync(entry.mainHookScript, pluginDir, {
+        pluginsRootDir,
+        checkExists: true,
+        fsPort: activeFsPort,
+      });
+      if (!mhRes.ok) return { ok: false, reason: mhRes.reason, errors: [`mainHookScript: ${mhRes.reason}`] };
+      resolvedEntries.mainHookScript = mhRes.resolvedPath;
+    } else {
+      const mhStatic = resolveConfinedScriptPath(entry.mainHookScript, pluginDir, {
+        pluginsRootDir,
+        checkExists: false,
+        fsPort: activeFsPort,
+      });
+      if (!mhStatic.ok) return { ok: false, reason: mhStatic.reason, errors: [`mainHookScript: ${mhStatic.reason}`] };
+    }
   }
 
   if (entry.rendererBundle && !skippedCapabilities.includes(CAPABILITIES.RENDERER)) {

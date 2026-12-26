@@ -209,8 +209,6 @@ function createFakeDomDocument() {
     constructor(nodeType, nodeName) {
       this.nodeType = nodeType;
       this.nodeName = nodeName;
-      this.childNodes = [];
-      this.parentNode = null;
       this.attributes = new Map();
       this._text = '';
       this.className = '';
@@ -219,12 +217,19 @@ function createFakeDomDocument() {
         removeProperty(k) { delete this[k]; },
       };
       this.dataset = {};
-      this.listeners = new Map();
       this.disabled = false;
       this.value = '';
       this.checked = false;
       this.open = false;
       this.isConnected = false;
+      Object.defineProperties(this, {
+        childNodes: { value: [], writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        listeners: { value: new Map(), writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+        _closedRoot: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get firstChild() { return this.childNodes[0] || null; }
     get parentElement() { return this.parentNode; }
@@ -2071,8 +2076,7 @@ test('host-settings-ui exposes read-only attributionBadge facade and rejects out
   await ui.refresh();
   ui.openPanel();
   await new Promise((r) => setImmediate(r));
-  const els = ui.getElements();
-  const root = els.shadowRoot || capturedClosedRoot;
+  const root = ui.getClosedShadowRoots()[0] || capturedClosedRoot;
   const portInput = root ? root.querySelector('[data-ah-bridge-port="1"]') : null;
   const saveBtn = root ? root.querySelector('[data-ah-bridge-save="1"]') : null;
   assert.ok(portInput, 'expected remote bridge port input');

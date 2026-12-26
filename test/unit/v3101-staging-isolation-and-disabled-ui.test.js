@@ -785,7 +785,7 @@ test('TC-V3101-03: disabled AddonManifest.v4 plugin preserves configBridge badge
     assert.equal(ui.openPanel(), true);
     await ui.refresh();
 
-    const sr = ui.getElements().shadowRoot;
+    const sr = ui.getClosedShadowRoots()[0];
     const mcpCard = sr.querySelector(`[data-plugin-id="${mcpPluginId}"]`);
     assert.ok(mcpCard);
 

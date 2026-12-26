@@ -972,8 +972,15 @@ test('settings-page-coordinator: rolls back tier3 render errors including self-c
       },
     });
 
+    assert.throws(
+      () => coord.registerSettingsPage(
+        { pluginId: 'plug-a', trustLevel: 'restricted' },
+        { id: 't3-r', title: 'Tier 3 R', render() {} }
+      ),
+      /ERR_RESTRICTED_CANVAS_FORBIDDEN/
+    );
     const page = coord.registerSettingsPage(
-      { pluginId: 'plug-a' },
+      { pluginId: 'plug-a', trustLevel: 'trusted' },
       {
         id: 't3',
         title: 'Tier 3',
@@ -1321,7 +1328,11 @@ test('host-settings-ui: inline page shadow isolation rollback, fallback without 
       },
     });
     assert.throws(
-      () => hD.inlineHost.mountInlinePage({ pluginMeta: { pluginId: 'p1' }, pageId: 'c', key: 'p1:c', title: 'C', kind: SETTINGS_PAGE_KINDS.CANVAS, spec: { render() {} } }),
+      () => hD.inlineHost.mountInlinePage({ pluginMeta: { pluginId: 'p1', trustLevel: 'restricted' }, pageId: 'c-r', key: 'p1:c-r', title: 'C', kind: SETTINGS_PAGE_KINDS.CANVAS, spec: { render() {} } }),
+      /ERR_RESTRICTED_CANVAS_FORBIDDEN/
+    );
+    assert.throws(
+      () => hD.inlineHost.mountInlinePage({ pluginMeta: { pluginId: 'p1', trustLevel: 'trusted' }, pageId: 'c', key: 'p1:c', title: 'C', kind: SETTINGS_PAGE_KINDS.CANVAS, spec: { render() {} } }),
       /ERR_RESTRICTED_SHADOW_ISOLATION_FAILED/
     );
     hD.ui.dispose();
@@ -1404,7 +1415,7 @@ test('host-settings-ui: inline page shadow isolation rollback, fallback without 
     );
     assert.throws(
       () => okInlineHost.mountInlinePage({
-        pluginMeta: { pluginId: 'plug-1' },
+        pluginMeta: { pluginId: 'plug-1', trustLevel: 'trusted' },
         pageId: 'bad-canvas',
         key: 'plug-1:bad-canvas',
         title: 'BadC',
@@ -1415,7 +1426,7 @@ test('host-settings-ui: inline page shadow isolation rollback, fallback without 
     );
 
     const handle = okInlineHost.mountInlinePage({
-      pluginMeta: { pluginId: 'plug-1', displayName: 'Plug One' },
+      pluginMeta: { pluginId: 'plug-1', displayName: 'Plug One', trustLevel: 'trusted' },
       pageId: 'canvas-1',
       key: 'plug-1:canvas-1',
       title: 'Canvas One',
@@ -1423,15 +1434,16 @@ test('host-settings-ui: inline page shadow isolation rollback, fallback without 
       spec: { render() {} },
     });
     assert.ok(handle);
+    assert.equal(handle.element, null);
     // Switching theme updates pluginStyleEl, inlineHeaderStyleEl, and canvasStyleEl
     theme.emitMode(THEME_MODES.LIGHT);
-    const styleEls = handle.element._closedRoot.querySelectorAll('style');
+    const styleEls = uiOk.getClosedShadowRoots()[0].querySelectorAll('style');
     assert.ok(styleEls.length >= 1);
     assert.match(styleEls[0].textContent, /color-scheme:\s*light/i);
 
     // Untrusted sidebar click must NOT close active inline page
     sidebar.dispatchEvent({ type: 'click', target: generalBtn, isTrusted: false });
-    assert.equal(handle.element.style.display, 'block');
+    assert.equal(uiOk.getElements().pluginPaneHostElement.style.display, 'block');
     uiOk.dispose();
 
     // Case F: non-shadow fallback (omitAttachShadow=true) fails closed for restricted and mounts direct for trusted
@@ -1445,6 +1457,18 @@ test('host-settings-ui: inline page shadow isolation rollback, fallback without 
           title: 'No Shadow Restricted',
           kind: SETTINGS_PAGE_KINDS.CANVAS,
           spec: { render() {} },
+        }),
+      /ERR_RESTRICTED_CANVAS_FORBIDDEN/
+    );
+    assert.throws(
+      () =>
+        hNoShadow.inlineHost.mountInlinePage({
+          pluginMeta: { pluginId: 'plug-ns-s', displayName: 'NoShadowSchemaRestricted', trustLevel: 'restricted' },
+          pageId: 'ns-schema-r',
+          key: 'plug-ns-s:ns-schema-r',
+          title: 'No Shadow Schema Restricted',
+          kind: SETTINGS_PAGE_KINDS.SCHEMA,
+          spec: { schema: { type: 'text', text: 'blocked' } },
         }),
       /ERR_RESTRICTED_SHADOW_ISOLATION_FAILED/
     );

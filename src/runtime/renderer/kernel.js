@@ -46,11 +46,58 @@ const {
   getOwn,
   reportSafeWarn,
   safeFormatErrorMessage,
+  _Error,
+  _String,
+  _Number,
   _NumberNaN,
+  _NumberIsFinite,
+  _NumberToString,
   _Boolean,
+  _ReflectApply,
+  _ObjectKeys,
+  _ObjectCreate,
+  _ObjectFreeze,
+  _ObjectHasOwn,
+  _ObjectGetOwnPropertyDescriptor,
+  _ArrayIsArray,
   _ArraySlice,
+  _ArrayJoin,
+  _RegExpExec,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapHas,
+  _MapDelete,
+  _MapClear,
+  _MapForEach,
+  _Set,
+  _SetAdd,
+  _SetHas,
+  _SetDelete,
+  _SetClear,
+  _SetForEach,
+  _SetSize,
+  _WeakMap,
+  _WeakMapGet,
+  _WeakMapSet,
+  _WeakMapHas,
+  _WeakSet,
+  _WeakSetAdd,
+  _WeakSetHas,
+  _WeakSetDelete,
+  _StringPadStart,
+  _StringSlice,
   _StringSplit,
+  _StringIndexOf,
+  _StringLastIndexOf,
+  _StringStartsWith,
+  _StringEndsWith,
+  _StringCharCodeAt,
+  _StringTrim,
+  _StringToLowerCase,
   _StringToUpperCase,
+  _JSONParse,
+  _MathRound,
 } = require('./primordials');
 const {
   hardenReturnedPromise,
@@ -62,54 +109,7 @@ const {
   shadowThenableDeep,
 } = require('./promise-safe');
 
-// Capture JS primordials BEFORE any plugin executes in shared Isolated World 998
-const _Error = Error;
-const _String = String;
-const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _ReflectApply = Reflect.apply;
-const _ObjectKeys = Object.keys;
-const _ObjectCreate = Object.create;
-const _ObjectFreeze = Object.freeze;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-const _ArrayIsArray = Array.isArray;
-const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
-const _Map = Map;
-const _MapGet = Function.prototype.call.bind(Map.prototype.get);
-const _MapSet = Function.prototype.call.bind(Map.prototype.set);
-const _MapHas = Function.prototype.call.bind(Map.prototype.has);
-const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
-const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
-const _Set = Set;
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetHas = Function.prototype.call.bind(Set.prototype.has);
-const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
-const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
-const _SetSize = Function.prototype.call.bind(_ObjectGetOwnPropertyDescriptor(Set.prototype, 'size').get);
-const _WeakMap = WeakMap;
-const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
-const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
-const _WeakMapHas = Function.prototype.call.bind(WeakMap.prototype.has);
-const _WeakSet = WeakSet;
-const _WeakSetAdd = Function.prototype.call.bind(WeakSet.prototype.add);
-const _WeakSetHas = Function.prototype.call.bind(WeakSet.prototype.has);
-const _WeakSetDelete = Function.prototype.call.bind(WeakSet.prototype.delete);
 const _Uint8Array = Uint8Array;
-const _NumberToString = Function.prototype.call.bind(Number.prototype.toString);
-const _StringPadStart = Function.prototype.call.bind(String.prototype.padStart);
-const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
-const _StringLastIndexOf = Function.prototype.call.bind(String.prototype.lastIndexOf);
-const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
-const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
-const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
-const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
-const _ArrayJoin = Function.prototype.call.bind(Array.prototype.join);
-const _JSONParse = JSON.parse;
-const _MathRound = Math.round;
 const _GlobalCrypto = typeof globalThis !== 'undefined' && globalThis.crypto ? globalThis.crypto : null;
 const _CryptoGetRandomValues =
   _GlobalCrypto && typeof _GlobalCrypto.getRandomValues === 'function'
@@ -916,6 +916,62 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   function disposePlugin(pluginId, token) {
     assertHostToken(token);
     return disposePluginInternal(pluginId);
+  }
+
+  function dispose(token) {
+    assertHostToken(token);
+    const pids = [];
+    _MapForEach(pluginV3Contexts, (_ctx, pid) => {
+      pushSafeOwn(pids, pid);
+    });
+    _MapForEach(pluginDisposers, (_s, pid) => {
+      if (pids.indexOf(pid) === -1) pushSafeOwn(pids, pid);
+    });
+    for (let i = 0; i < pids.length; i += 1) {
+      try {
+        disposePluginInternal(pids[i]);
+      } catch (err) {
+        reportSafeWarn(`kernel:dispose:plugin:${pids[i]}`, err);
+      }
+    }
+    const subsystems = [
+      ['toastManager', toastManager],
+      ['statusItemRegistry', statusItemRegistry],
+      ['sectionActionRegistry', sectionActionRegistry],
+      ['settingsPageCoordinator', settingsPageCoordinator],
+      ['hostSettingsUi', hostSettingsUi],
+      ['eventBus', eventBus],
+      ['regionObserver', regionObserver],
+      ['themeAndI18n', themeAndI18n],
+    ];
+    for (let i = 0; i < subsystems.length; i += 1) {
+      const name = subsystems[i][0];
+      const sub = subsystems[i][1];
+      if (sub && typeof sub.dispose === 'function') {
+        try {
+          sub.dispose();
+        } catch (err) {
+          reportSafeWarn(`kernel:dispose:${name}`, err);
+        }
+      }
+    }
+    _MapClear(overlayHarnessRecords);
+    recordedErrors.length = 0;
+    _MapClear(pluginDisposers);
+    _MapClear(pluginMarkDisposed);
+    _MapClear(pluginActions);
+    _MapClear(pluginTrustLevels);
+    _SetClear(pluginSettingsAllowed);
+    _MapClear(pluginSettingsSnapshots);
+    _MapClear(pluginSettingsListeners);
+    _MapClear(pluginSecretsListeners);
+    _MapClear(pluginUpdateListeners);
+    _MapClear(pluginConfigScopes);
+    _MapClear(pluginV3Contexts);
+    _MapClear(pluginTimerCounters);
+    _MapClear(stagedHandles);
+    booted = false;
+    return true;
   }
 
   function createPluginHandle(pluginMeta, token, initialSettingsSnapshot = null) {
@@ -1864,7 +1920,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         return undefined;
       });
     }
-    return shadowThenableOnResolvedValue(res);
+    return shadowThenableDeep(res);
   }
 
   function listHostActions(token) {
@@ -2057,6 +2113,12 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (hRoots[i]) pushSafeOwn(stack, hRoots[i]);
       }
     }
+    if (statusItemRegistry && typeof statusItemRegistry.getClosedShadowRoots === 'function') {
+      const sRoots = statusItemRegistry.getClosedShadowRoots();
+      for (let i = 0; i < sRoots.length; i += 1) {
+        if (sRoots[i]) pushSafeOwn(stack, sRoots[i]);
+      }
+    }
     let steps = 0;
     while (stack.length > 0 && steps < 10000) {
       const cur = stack[stack.length - 1];
@@ -2100,6 +2162,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     hardenPromise,
     clearStagedHandle,
     disposePlugin,
+    dispose,
     reportPluginError,
     getToasts: (filter, token) => {
       assertHostToken(token);
@@ -2245,8 +2308,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           : 0;
       const timerCounter = _MapGet(pluginTimerCounters, pid);
       const activeTimerCount = typeof timerCounter === 'function' ? timerCounter() : 0;
-      return shadowThenableOnResolvedValue(
-        _ObjectFreeze({
+      return _ObjectFreeze(
+        shadowThenableOnResolvedValue({
           pluginId: pid,
           ownerNodeCount: domCounts.ownerNodeCount,
           slotCount: domCounts.slotCount,
@@ -2275,7 +2338,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         defineSafeOwnProp(copy, 'detail', entry && typeof entry === 'object' ? _String(getOwn(entry, 'detail') || '') : '');
         pushSafeOwn(out, _ObjectFreeze(shadowThenableOnResolvedValue(copy)));
       }
-      return shadowThenableOnResolvedValue(_ObjectFreeze(out));
+      return _ObjectFreeze(shadowThenableOnResolvedValue(out));
     },
     getBridgeStatus: (token) => {
       assertHostToken(token);

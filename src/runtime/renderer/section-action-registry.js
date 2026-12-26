@@ -58,6 +58,8 @@ const {
   safeFormatErrorMessage,
   reportSafeWarn,
   _Boolean,
+  _Number,
+  _NumberIsInteger,
   isTrustedUiEvent,
 } = require('./primordials');
 
@@ -68,8 +70,6 @@ const SECTION_INSERT_POSITIONS = freezeNullDict({
   APPEND: 'append',
 });
 
-const _Number = Number;
-const _NumberIsInteger = Number.isInteger;
 const _WHITESPACE_RE = /\s+/g;
 const _SINGLE_WS_RE = /\s/;
 const _NativeMutationObserver =
@@ -136,7 +136,7 @@ function buildSectionActionCss(mode) {
   background: ${hoverBg};
 }
 [${SECTION_BTN_ATTR}]:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 2px;
 }
 [${SECTION_BTN_ATTR}]:disabled {

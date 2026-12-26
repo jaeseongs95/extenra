@@ -1490,8 +1490,8 @@ test('host-settings-ui openHostBridgeSection defers focus & scroll until async p
   });
   await new Promise((r) => setTimeout(r, 30));
 
-  const els = ui.getElements();
-  const bridgeSec = els.shadowRoot ? els.shadowRoot.querySelector('[data-ah-section="remote-bridge"]') : null;
+  const sr = ui.getClosedShadowRoots()[0];
+  const bridgeSec = sr ? sr.querySelector('[data-ah-section="remote-bridge"]') : null;
   assert.ok(bridgeSec, 'Remote bridge section must render after async getState resolves');
   assert.equal(bridgeSec.getAttribute('tabindex'), '-1');
   assert.ok(bridgeSec.focusedCount >= 1, 'Deferred focus must run once remote-bridge section renders');

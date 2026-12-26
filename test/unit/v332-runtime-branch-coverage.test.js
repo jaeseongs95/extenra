@@ -551,7 +551,7 @@ test('TC-BR-03: host-settings-ui exercises all action buttons and toast-manager 
   ui.openPanel();
   await new Promise((r) => setTimeout(r, 30));
 
-  const paneShadow = ui.getElements().shadowRoot;
+  const paneShadow = ui.getClosedShadowRoots()[0];
   assert.ok(paneShadow);
   const clickSel = (sel) => {
     const el = paneShadow.querySelector(sel);

@@ -27,6 +27,7 @@ const {
   _ObjectCreate,
   _ObjectFreeze,
   _ObjectHasOwn,
+  _Error,
   _String,
   _StringTrim,
   _StringToLowerCase,
@@ -468,7 +469,7 @@ function createToastAndDialogManager(doc, win, options) {
     closeBtn.setAttribute('aria-label', localize(DIALOG_STRINGS.close));
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', (ev) => {
-      if (!isTrustedUiEvent(ev, closeBtn)) return;
+      if (!isTrustedUiEvent(ev, closeBtn, domPrims)) return;
       dismiss();
     });
     headRight.appendChild(badgeEl);
@@ -819,7 +820,7 @@ function createToastAndDialogManager(doc, win, options) {
             ev.isComposing ||
             ev.keyCode === 229 ||
             _DateNow() - promptCompositionEndAt < 50 ||
-            !isTrustedUiEvent(ev, inputEl)
+            !isTrustedUiEvent(ev, inputEl, domPrims)
           ) {
             return;
           }
@@ -838,7 +839,7 @@ function createToastAndDialogManager(doc, win, options) {
       cancelBtn.setAttribute('data-ag-dialog-cancel', '1');
       cancelBtn.textContent = _String(opts.cancelLabel || localize(DIALOG_STRINGS.cancel));
       cancelBtn.addEventListener('click', (ev) => {
-        if (!isTrustedUiEvent(ev, cancelBtn)) return;
+        if (!isTrustedUiEvent(ev, cancelBtn, domPrims)) return;
         finish(mode === DIALOG_MODES.PROMPT ? null : false);
       });
 
@@ -855,7 +856,7 @@ function createToastAndDialogManager(doc, win, options) {
       confirmBtn.setAttribute('data-variant', confirmVariant);
       confirmBtn.textContent = _String(opts.confirmLabel || localize(DIALOG_STRINGS.ok));
       confirmBtn.addEventListener('click', (ev) => {
-        if (!isTrustedUiEvent(ev, confirmBtn)) return;
+        if (!isTrustedUiEvent(ev, confirmBtn, domPrims)) return;
         const promptValue = inputEl ? inputEl.value : '';
         finish(mode === DIALOG_MODES.PROMPT ? promptValue : true);
       });
@@ -873,8 +874,7 @@ function createToastAndDialogManager(doc, win, options) {
           if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
           finish(mode === DIALOG_MODES.PROMPT ? null : false);
         });
-        dlg.addEventListener('close', (ev) => {
-          if (dlg.open === true && !isTrustedUiEvent(ev, dlg, domPrims)) return;
+        dlg.addEventListener('close', () => {
           if (dlg.open === true) return;
           finish(mode === DIALOG_MODES.PROMPT ? null : false);
         });

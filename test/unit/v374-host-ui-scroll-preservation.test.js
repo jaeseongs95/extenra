@@ -462,8 +462,12 @@ test('TC-V374-SCROLL-04: native DOM primordial scrollTop/getBoundingClientRect, 
     constructor(nodeType = 1) {
       super();
       this.nodeType = nodeType;
-      this.parentNode = null;
-      this.childNodes = [];
+      Object.defineProperties(this, {
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        childNodes: { value: [], writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get parentElement() {
       return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;

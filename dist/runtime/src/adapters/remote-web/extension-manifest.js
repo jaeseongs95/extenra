@@ -10,7 +10,8 @@
  *   `permissions: ["storage"]`, and zero `host_permissions`, `background`, or `web_accessible_resources`.
  */
 
-const { SecurityPolicyError, validateRawUrlSyntax } = require('./origin-guard');
+const { SecurityPolicyError } = require('./origin-guard');
+const { validateRawUrlSyntax } = require('../../core/net-policy');
 
 const EXTENSION_CONTENT_SCRIPT_FILENAME = 'content-script.js';
 const SAFE_SCRIPT_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -18,6 +19,7 @@ const MV3_NUMERIC_VERSION_RE = /^\d+(?:\.\d+){0,3}$/;
 const SHA_HEX_RE = /^[a-f0-9]{6,64}$/i;
 
 const _FunctionCall = Function.prototype.call;
+const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
@@ -70,7 +72,12 @@ const _getUrlHostname = _URLProto && Object.getOwnPropertyDescriptor(_URLProto, 
   : (u) => u.hostname;
 
 function pushOwn(arr, len, val) {
-  _ObjectDefineProperty(arr, len, { value: val, writable: true, enumerable: true, configurable: true });
+  const desc = _ObjectCreate(null);
+  desc.value = val;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(arr, len, desc);
   return len + 1;
 }
 
@@ -178,7 +185,7 @@ function buildExtensionMatchPatterns(allowedOrigins) {
         `Invalid MV3 extension origin entry: ${_String(raw)}`
       );
     }
-    if (typeof validateRawUrlSyntax === 'function' && !validateRawUrlSyntax(trimmed).ok) {
+    if (!validateRawUrlSyntax(trimmed).ok) {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
         `Invalid MV3 extension origin syntax: ${_String(raw)}`

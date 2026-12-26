@@ -32,6 +32,8 @@ const {
   getNestedMap,
   setNestedMap,
   deleteNestedMap,
+  captureDomPrimordials,
+  MODULE_DOM_PRIMORDIALS,
 } = require('./primordials');
 
 const ALLOWED_SLOT_TAG_MAP = _ObjectFreeze(
@@ -61,6 +63,8 @@ function createSlotManager(doc, options) {
   const rawExtraAttrs = getOwn(options, 'extraNoTranslateAttributes');
   const extraNoTranslateAttributes = _ArrayIsArray(rawExtraAttrs) ? rawExtraAttrs : [];
   const styleManager = getOwn(options, 'styleManager') || null;
+  const win = getOwn(options, 'win') || (doc && doc.defaultView ? doc.defaultView : null);
+  const domPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(win);
   const mountedByPlugin = new _Map(); // pluginId -> Map<slotId, { hostEl, rootEl, shadowRoot, slotDef }>
 
   function findSlotDef(pluginMeta, slotId) {
@@ -164,7 +168,7 @@ function createSlotManager(doc, options) {
     const requestedTag = typeof rawTag === 'string' ? _StringToLowerCase(rawTag) : 'div';
     const safeTag = _ObjectHasOwn(ALLOWED_SLOT_TAG_MAP, requestedTag) ? requestedTag : 'div';
     const hostEl = doc.createElement(safeTag);
-    if (!isTrusted && useShadow && typeof hostEl.attachShadow !== 'function') {
+    if (!isTrusted && useShadow && !domPrims.attachShadow && typeof hostEl.attachShadow !== 'function') {
       throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
     }
     hostEl.setAttribute('data-addon-host-owner', pluginId);
@@ -175,10 +179,19 @@ function createSlotManager(doc, options) {
     let rootEl = hostEl;
     let shadowRoot = null;
 
-    if (useShadow && typeof hostEl.attachShadow === 'function') {
+    if (useShadow && (domPrims.hasNativeDom || domPrims.attachShadow || typeof hostEl.attachShadow === 'function')) {
       const shadowInit = _ObjectCreate(null);
       shadowInit.mode = SHADOW_MODES.OPEN;
-      shadowRoot = hostEl.attachShadow(shadowInit);
+      try {
+        shadowRoot = domPrims.attachShadow
+          ? domPrims.attachShadow(hostEl, shadowInit)
+          : hostEl.attachShadow(shadowInit);
+      } catch (_shErr) {
+        if (!isTrusted || domPrims.hasNativeDom) {
+          throw new _Error(`ERR_RESTRICTED_SHADOW_ISOLATION_FAILED:${pluginId}:${slotId}`);
+        }
+        shadowRoot = null;
+      }
       if (!shadowRoot) {
         throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
       }

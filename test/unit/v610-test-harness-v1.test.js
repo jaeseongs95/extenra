@@ -474,3 +474,31 @@ test('INV-2 & INV-3: TestHarnessV1 DTO parity, password masking, trusted/untrust
   assert.equal(summary.dialogCount, 0);
   assert.equal(host.disposePlugin('harness-demo'), true);
 }));
+
+test('mock DOM nodes keep cyclic graph links non-enumerable so AssertionError strictEqual fails fast without OOM', () => {
+  const host = createTestHost({ surface: 'desktop' });
+  const nodes = Array.from({ length: 25 }, (_, i) => {
+    const n = host.doc.createElement('div');
+    n.setAttribute('data-idx', String(i));
+    return n;
+  });
+  for (let i = 1; i < nodes.length; i += 1) {
+    nodes[i - 1].appendChild(nodes[i]);
+  }
+  host.doc.body.appendChild(nodes[0]);
+  const midNode = nodes[12];
+  const sr = midNode.attachShadow({ mode: 'open' });
+  sr.appendChild(host.doc.createElement('span'));
+  const t0 = Date.now();
+  let caught = null;
+  try {
+    assert.strictEqual(midNode, null, 'boom');
+  } catch (err) {
+    caught = err;
+  }
+  const elapsedMs = Date.now() - t0;
+  assert.ok(caught, 'Expected AssertionError');
+  assert.match(caught.message, /boom/);
+  assert.equal(elapsedMs < 500, true, `Expected fast AssertionError (<500ms), got ${elapsedMs}ms`);
+  assert.equal(caught.message.length < 4096, true, `Expected compact diff (<4096 chars), got ${caught.message.length}`);
+});

@@ -142,10 +142,6 @@ function makeFakeDom({ onCreateElement = null } = {}) {
     this.value = '';
     this.disabled = false;
     this.checked = false;
-    this.childNodes = [];
-    this.parentNode = null;
-    this.attrs = new Map();
-    this.listeners = new Map();
     this.style = { setProperty() {}, removeProperty() {} };
     this.classList = {
       add() {},
@@ -153,6 +149,14 @@ function makeFakeDom({ onCreateElement = null } = {}) {
       toggle() {},
       contains() { return false; },
     };
+    Object.defineProperties(this, {
+      childNodes: { value: [], writable: true, configurable: true, enumerable: false },
+      parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+      attrs: { value: new Map(), writable: true, configurable: true, enumerable: false },
+      listeners: { value: new Map(), writable: true, configurable: true, enumerable: false },
+      shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+      host: { value: null, writable: true, configurable: true, enumerable: false },
+    });
   }
   Object.defineProperties(FakeElement.prototype, {
     firstChild: {

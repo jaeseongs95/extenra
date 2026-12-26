@@ -125,12 +125,12 @@ function createIsolatedWorldProcess({ url = 'http://127.0.0.1:4173/home', anchor
     '      let modalClosed = 0; let popClosed = 0;',
     '      const modal = env.win.__KO_HANDLE__.ui.openModal({ title: "Test Modal", tree: { type: "text", text: "Modal Body" }, onClose: () => { modalClosed += 1; } });',
     '      const pop = env.win.__KO_HANDLE__.ui.openPopup({ title: "Test Popup", placement: { anchorEl: tc025Btn }, tree: { type: "text", text: "Popup Body" }, onClose: () => { popClosed += 1; } });',
-    '      env.doc.dispatch("pointerdown", { target: tc025Btn, composedPath: () => [tc025Btn, env.body] });',
+    '      env.doc.dispatch("pointerdown", { target: tc025Btn, isTrusted: true, composedPath: () => [tc025Btn, env.body] });',
     '      const popAfterInsideClick = popClosed;',
-    '      env.win.dispatch("keydown", { key: "Escape", preventDefault() {}, stopImmediatePropagation() {} });',
+    '      env.win.dispatch("keydown", { key: "Escape", isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });',
     '      const popAfterFirstEsc = popClosed; const modalAfterFirstEsc = modalClosed;',
     '      tc025Btn.focused = false;',
-    '      env.win.dispatch("keydown", { key: "Escape", preventDefault() {}, stopImmediatePropagation() {} });',
+    '      env.win.dispatch("keydown", { key: "Escape", isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });',
     '      replyOk(msg.id, {',
     '        hasModalClose: Boolean(modal && typeof modal.close === "function"),',
     '        hasPopClose: Boolean(pop && typeof pop.close === "function"),',
@@ -1573,9 +1573,7 @@ test('TC-024 (CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Ti
         addonHost.ui.registerSettingsPage({
           id: 'async-tab',
           title: 'Async Tab',
-          render() {
-            return new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_TAB_ERR')), 5));
-          },
+          getSchema: () => ({ type: 'text', text: 'Async Tab' }),
         });
         window.__AFTER_HANG_RAN__ = true;
       };

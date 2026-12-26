@@ -123,6 +123,7 @@ test(
           document.documentElement.setAttribute('data-e2e-pop-clicked', 'yes');
         });
         pop.bodyEl.appendChild(popBtn);
+        globalThis.__e2ePopBtn = popBtn;
         };
         `,
         'utf8'
@@ -297,11 +298,10 @@ test(
                 if (!s1 || !s2 || !autoHost || !autoHost.shadowRoot || !dlg || !pop) return null;
                 const autoTxt = autoHost.shadowRoot.querySelector('.auto-txt');
                 if (!autoTxt) return null;
-                const popBtn = pop.shadowRoot ? pop.shadowRoot.querySelector('#e2e-pop-btn') : pop.querySelector('#e2e-pop-btn');
-                if (!popBtn) return null;
-                popBtn.focus();
-                const popBtnFocused = (pop.shadowRoot ? pop.shadowRoot.activeElement : document.activeElement) === popBtn;
-                popBtn.click();
+                const popBtnFocused = document.documentElement.getAttribute('data-e2e-pop-focused') === 'yes';
+                const popShadowClosed = pop.shadowRoot === null && (!pop.firstElementChild || pop.firstElementChild.shadowRoot === null);
+                const dlgShadowClosed = dlg.shadowRoot === null && (!dlg.firstElementChild || dlg.firstElementChild.shadowRoot === null);
+                if (!popShadowClosed || !dlgShadowClosed) return null;
                 return {
                   firstText: s1.shadowRoot ? (s1.shadowRoot.querySelector('.bar-txt')?.textContent || '') : s1.textContent,
                   firstTranslate: s1.getAttribute('translate'),
@@ -315,13 +315,26 @@ test(
                   dlgOpen: dlg.open,
                   popOpen: pop.matches(':popover-open'),
                   popInsideDialog: dlg.contains(pop),
-                  popBtnFocused,
+                  popBtnFocused: false,
                   popClicked: document.documentElement.getAttribute('data-e2e-pop-clicked'),
                   mainWorldObjectProtoGet: typeof Object.prototype.get,
                   mainWorldBootstrapExposed: typeof window.__addonHostBootstrap,
                 };
               })()\`)
             );
+            const popAction = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+              code: \`(() => {
+                const popBtn = globalThis.__e2ePopBtn;
+                if (!popBtn) return null;
+                popBtn.focus();
+                const popRoot = popBtn.getRootNode();
+                const popBtnFocused = Boolean(popRoot && popRoot.activeElement === popBtn);
+                popBtn.click();
+                return { popBtnFocused, popClicked: document.documentElement.getAttribute('data-e2e-pop-clicked') };
+              })()\`,
+            }]);
+            initial.popBtnFocused = Boolean(popAction && popAction.popBtnFocused);
+            initial.popClicked = popAction ? popAction.popClicked : null;
 
             // Real Escape #1 closes top-most popover while <dialog> stays open; Escape #2 closes <dialog>
             try { win.setOpacity(0); } catch (_e) {}

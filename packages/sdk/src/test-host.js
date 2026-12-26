@@ -217,9 +217,6 @@ function createMockElement(tagName, ownerDocument, closedMockShadows = null) {
     tagName: String(tagName || 'div').toUpperCase(),
     nodeName: String(tagName || 'div').toUpperCase(),
     nodeType: 1,
-    ownerDocument,
-    parentNode: null,
-    childNodes,
     style,
     className: '',
     value: '',
@@ -228,26 +225,6 @@ function createMockElement(tagName, ownerDocument, closedMockShadows = null) {
     hidden: false,
     open: false,
     isConnected: true,
-    get parentElement() {
-      return el.parentNode;
-    },
-    get children() {
-      return childNodes.filter((c) => c && c.nodeType === 1);
-    },
-    get firstChild() {
-      return childNodes[0] || null;
-    },
-    get shadowRoot() {
-      return shadowRoot;
-    },
-    get textContent() {
-      if (childNodes.length === 0) return textContentValue;
-      return textContentValue + childNodes.map((c) => c.textContent || '').join('');
-    },
-    set textContent(v) {
-      textContentValue = String(v === undefined || v === null ? '' : v);
-      childNodes.length = 0;
-    },
     setAttribute(k, v) {
       attrs.set(String(k), String(v));
       if (k === 'class') el.className = String(v);
@@ -303,7 +280,12 @@ function createMockElement(tagName, ownerDocument, closedMockShadows = null) {
     attachShadow({ mode } = {}) {
       const sr = createMockElement('#shadow-root', ownerDocument, closedMockShadows);
       sr.mode = mode || TEST_HOST_SHADOW_MODES.OPEN;
-      sr.host = el;
+      Object.defineProperty(sr, 'host', {
+        value: el,
+        writable: true,
+        configurable: true,
+        enumerable: false,
+      });
       if (mode !== TEST_HOST_SHADOW_MODES.CLOSED) {
         shadowRoot = sr;
       } else if (closedMockShadows) {
@@ -345,13 +327,23 @@ function createMockElement(tagName, ownerDocument, closedMockShadows = null) {
       }
       const root = el.getRootNode();
       if (root && root.tagName === '#shadow-root') {
-        root.activeElement = el;
+        Object.defineProperty(root, 'activeElement', {
+          value: el,
+          writable: true,
+          configurable: true,
+          enumerable: false,
+        });
         if (Array.isArray(prevShadows)) prevShadows.push(root);
         let top = root.host;
         while (top) {
           const topRoot = top.getRootNode();
           if (topRoot && topRoot.tagName === '#shadow-root') {
-            topRoot.activeElement = top;
+            Object.defineProperty(topRoot, 'activeElement', {
+              value: top,
+              writable: true,
+              configurable: true,
+              enumerable: false,
+            });
             if (Array.isArray(prevShadows)) prevShadows.push(topRoot);
             top = topRoot.host;
           } else {
@@ -419,6 +411,29 @@ function createMockElement(tagName, ownerDocument, closedMockShadows = null) {
       return results;
     },
   };
+  Object.defineProperties(el, {
+    ownerDocument: { value: ownerDocument, writable: true, configurable: true, enumerable: false },
+    parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+    childNodes: { value: childNodes, writable: true, configurable: true, enumerable: false },
+    host: { value: null, writable: true, configurable: true, enumerable: false },
+    activeElement: { value: null, writable: true, configurable: true, enumerable: false },
+    parentElement: { get() { return el.parentNode; }, configurable: true, enumerable: false },
+    children: { get() { return childNodes.filter((c) => c && c.nodeType === 1); }, configurable: true, enumerable: false },
+    firstChild: { get() { return childNodes[0] || null; }, configurable: true, enumerable: false },
+    shadowRoot: { get() { return shadowRoot; }, configurable: true, enumerable: false },
+    textContent: {
+      get() {
+        if (childNodes.length === 0) return textContentValue;
+        return textContentValue + childNodes.map((c) => c.textContent || '').join('');
+      },
+      set(v) {
+        textContentValue = String(v === undefined || v === null ? '' : v);
+        childNodes.length = 0;
+      },
+      configurable: true,
+      enumerable: false,
+    },
+  });
   return el;
 }
 
@@ -460,14 +475,17 @@ function createMockDocumentAndWindow({
     },
     createTextNode(text) {
       const value = String(text === undefined || text === null ? '' : text);
-      return {
+      const node = {
         nodeType: 3,
         nodeName: '#text',
-        ownerDocument: doc,
-        parentNode: null,
         nodeValue: value,
         textContent: value,
       };
+      Object.defineProperties(node, {
+        ownerDocument: { value: doc, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+      });
+      return node;
     },
     ...docEvents,
     querySelector(sel) {

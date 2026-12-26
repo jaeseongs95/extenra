@@ -569,8 +569,11 @@ test('TC-V332-HEADER-LOCALE-06: Settings Page header renders host [한국어|EN]
   const inlineOpen = pageHandle.open();
   assert.ok(inlineOpen);
   assert.equal(inlineOpen.kind, 'inline-settings');
-  assert.equal(inlineOpen.element.shadowRoot, null, 'Inline settings page header shadowRoot must be closed');
-  const sr = closedShadowRoots.get(inlineOpen.element);
+  assert.equal(inlineOpen.element, null, 'Inline settings page must keep handle.element null');
+  const inlineHostEl = doc.querySelector('[data-addon-host-settings-page="statusbar-test:main"]');
+  assert.ok(inlineHostEl, 'Inline settings host element must exist in document');
+  assert.equal(inlineHostEl.shadowRoot, null, 'Inline settings page header shadowRoot must be closed');
+  const sr = closedShadowRoots.get(inlineHostEl);
   assert.ok(sr);
   // v3.3.4 regression guard: .ag-inline-header must reserve 36px on the right (matching .ah-header)
   // so the right-aligned [한국어|EN] switcher never overlaps Antigravity's native Settings close (×) button.
@@ -618,8 +621,10 @@ test('TC-V332-HEADER-LOCALE-06: Settings Page header renders host [한국어|EN]
     schema: { type: 'text', id: 'q-txt', text: 'quiet' },
   });
   const quietOpen = quietPage.open();
-  assert.equal(quietOpen.element.shadowRoot, null);
-  const quietSr = closedShadowRoots.get(quietOpen.element);
+  assert.equal(quietOpen.element, null);
+  const quietHostEl = doc.querySelector('[data-addon-host-settings-page="statusbar-test:quiet"]');
+  assert.ok(quietHostEl && quietHostEl.shadowRoot === null);
+  const quietSr = closedShadowRoots.get(quietHostEl);
   const quietHeaderHost = quietSr.querySelector('[data-addon-host-attribution-host="1"]');
   assert.ok(quietHeaderHost && quietHeaderHost.shadowRoot === null);
   assert.equal(closedShadowRoots.get(quietHeaderHost).querySelector('[data-addon-host-control="locale-switch"]'), null);
@@ -651,14 +656,17 @@ test('TC-V332-HEADER-LOCALE-06: Settings Page header renders host [한국어|EN]
   );
   const modalHandle = remotePage.open();
   assert.ok(modalHandle);
-  const modalSr = modalHandle.element.childNodes[0].shadowRoot;
-  const rKoBtn = modalSr.querySelector('[data-addon-host-lang="ko"]');
-  assert.ok(rKoBtn, 'Modal/Remote Web Settings Page header must render host locale switch by default');
-  rKoBtn.click({ isTrusted: true });
+  assert.equal(modalHandle.element, null, 'Schema-driven settings modal must keep DOM host-owned');
+  assert.equal(modalHandle.bodyEl, null, 'Schema-driven settings modal must not expose bodyEl');
+  const overlays = remoteHost.getOverlays({ pluginId: 'statusbar-remote' });
+  assert.equal(overlays.length, 1);
+  assert.equal(overlays[0].localeSwitch.visible, true, 'Modal/Remote Web Settings Page header must render host locale switch by default');
+  assert.equal(overlays[0].title, 'Statusbar Settings');
+  remoteHost.setLocale('ko');
   assert.deepEqual(remoteLocales, ['ko']);
-  const titleDiv = modalSr.querySelectorAll('div').find((d) => d.className === 'ag-ui-title');
-  assert.ok(titleDiv);
-  assert.equal(titleDiv.textContent, '상태바 설정');
+  const overlaysKo = remoteHost.getOverlays({ pluginId: 'statusbar-remote' });
+  assert.equal(overlaysKo[0].title, '상태바 설정');
+  assert.equal(overlaysKo[0].localeSwitch.locale, 'ko');
   modalHandle.close();
 
   remoteHost.disposePlugin('statusbar-remote');

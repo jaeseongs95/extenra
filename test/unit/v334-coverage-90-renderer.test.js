@@ -728,7 +728,7 @@ test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-
   assert.equal(popClosed, false);
   assert.equal(host.doc.body.contains(pop.element), true);
   const outsideEl = host.doc.createElement('div');
-  dispatchDocEvent({ type: 'pointerdown', target: outsideEl, composedPath: () => [outsideEl] });
+  dispatchDocEvent({ type: 'pointerdown', target: outsideEl, composedPath: () => [outsideEl], isTrusted: true });
   assert.equal(popClosed, true);
   assert.equal(host.doc.body.contains(pop.element), false);
   assert.equal(pop.close(), false);
@@ -1013,7 +1013,7 @@ test('TC-COV90-R05: surface-geometry anchor fallback and host-settings-ui observ
   assert.equal(refreshRes.ok, true);
   assert.equal(ui.isOpen(), true);
 
-  const srUi = ui.getElements().shadowRoot;
+  const srUi = ui.getClosedShadowRoots()[0];
   assert.ok(srUi);
   const copyPairBtn = srUi.querySelector('[data-ah-bridge-copy-pairing="1"]');
   assert.ok(copyPairBtn, 'Copy Pairing Code button must be rendered');
@@ -1338,7 +1338,7 @@ test('TC-COV90-R08: settings-page-coordinator and theme-i18n edge & error isolat
   );
   spc.openSettingsPage('p1', 'pg-schema');
   const pg3 = spc.registerSettingsPage(
-    { pluginId: 'p1' },
+    { pluginId: 'p1', trustLevel: 'trusted' },
     { id: 'pg-canvas', title: 'Canvas Page', render: () => {} }
   );
   spc.openSettingsPage('p1', 'pg-canvas');

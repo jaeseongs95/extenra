@@ -1940,7 +1940,10 @@ test('TC-COV95-REN-02: context-v3 covers layoutModes, remote bridge secrets pers
     tree: { type: 'stack', id: 's', children: [{ type: 'text', id: 'tx', text: 'Hi' }] },
     state: { a: 1 },
   });
-  assert.equal(modalOv.element.getAttribute('data-v3-nt'), 'true');
+  assert.equal(modalOv.element, null);
+  const modalDomEl = body.querySelector('dialog[data-addon-host-modal-dialog="1"]');
+  assert.ok(modalDomEl);
+  assert.equal(modalDomEl.getAttribute('data-v3-nt'), 'true');
   assert.ok(modalOv.getPlacement());
   assert.equal(Object.getPrototypeOf(modalOv.getState()), null);
   assert.deepEqual({ ...modalOv.getState() }, { a: 1 });
@@ -1952,7 +1955,7 @@ test('TC-COV95-REN-02: context-v3 covers layoutModes, remote bridge secrets pers
   assert.equal(panelOv.kind, 'panel');
 
   // Close modalOv FIRST (not top of v3EscapeStack -> tests removeFromEscapeStack shift lines 106-108!)
-  modalOv.element.dispatchEvent({ type: 'cancel', isTrusted: true, preventDefault() {} });
+  modalDomEl.dispatchEvent({ type: 'cancel', isTrusted: true, preventDefault() {} });
   assert.ok(prevFocused >= 1);
 
   // Open popup with outside click & anchorEl -> inside overlay / inside anchor stays open, outside closes
@@ -1963,10 +1966,10 @@ test('TC-COV95-REN-02: context-v3 covers layoutModes, remote bridge secrets pers
     placement: { zone: 'anchor', anchorEl: popAnchor },
     closeOnOutsideClick: true,
   });
-  doc.dispatchEvent({ type: 'pointerdown', target: popOv.element, composedPath: () => [popOv.element] });
-  doc.dispatchEvent({ type: 'pointerdown', target: popAnchor, composedPath: () => [popAnchor] });
+  doc.dispatchEvent({ type: 'pointerdown', target: popOv.element, isTrusted: true, composedPath: () => [popOv.element] });
+  doc.dispatchEvent({ type: 'pointerdown', target: popAnchor, isTrusted: true, composedPath: () => [popAnchor] });
   const outsideNode = doc.createElement('div');
-  doc.dispatchEvent({ type: 'pointerdown', target: outsideNode, composedPath: () => [outsideNode] });
+  doc.dispatchEvent({ type: 'pointerdown', target: outsideNode, isTrusted: true, composedPath: () => [outsideNode] });
   popOv.close();
 
   // Leave panelOv open and dispose context -> exercises activeOverlays disposer loop (lines 254-260)
@@ -2408,7 +2411,7 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
   );
   let canvasMountCount = 0;
   spc.registerSettingsPage(
-    { pluginId: 'orphan-plugin', displayName: 'Orphan' },
+    { pluginId: 'orphan-plugin', displayName: 'Orphan', trustLevel: 'trusted' },
     {
       id: 'extra-pg',
       title: 'Orphan Extra',
@@ -2455,7 +2458,7 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
     assert.equal(ui.openPanel(), true);
     await ui.refresh();
 
-    const sr = ui.getElements().shadowRoot;
+    const sr = ui.getClosedShadowRoots()[0];
     assert.ok(sr);
 
     // Extra orphan settings page rendered in ah-plugin-pages-bar (lines 2008-2023)
@@ -2761,7 +2764,7 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
   let extraClicked = 0;
   const spcH = createSettingsPageCoordinator();
   spcH.registerSettingsPage(
-    { pluginId: 'extra-only', displayName: 'ExtraOnly' },
+    { pluginId: 'extra-only', displayName: 'ExtraOnly', trustLevel: 'trusted' },
     {
       id: 'pg-e',
       title: 'Extra E',
@@ -2771,7 +2774,7 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
       },
       onClose() {
         // Leave a node in pluginShadowRoot during close to exercise pre-render cleanup (lines 2381-2383)
-        const psr = uiH.getElements().pluginShadowRoot;
+        const psr = uiH.getClosedShadowRoots()[1] || uiH.getClosedShadowRoots()[0];
         if (psr) psr.appendChild(domH.makeEl('div'));
       },
     }
@@ -2808,7 +2811,7 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
     uiH.start();
     uiH.openPanel();
     await uiH.refresh();
-    const srH = uiH.getElements().shadowRoot;
+    const srH = uiH.getClosedShadowRoots()[0];
     // Click extra orphan settings page button (line 2018)
     srH.querySelector('[data-ah-settings-page="extra-only:pg-e"]').dispatchEvent({ type: 'click', isTrusted: true });
     assert.equal(extraClicked, 1);

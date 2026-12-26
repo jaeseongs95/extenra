@@ -120,6 +120,7 @@ function createStatusItemRegistry(doc, _win, options) {
   const delegatedByPlugin = new _Map(); // pluginId -> Map<itemId, { unregister }>
   let fallbackHostEl = null;
   let fallbackBarEl = null;
+  let fallbackShadowRoot = null;
   let fallbackStyleEl = null;
   let lastFallbackThemeMode = null;
   let unsubFallbackTheme = null;
@@ -247,6 +248,7 @@ function createStatusItemRegistry(doc, _win, options) {
       if (!sr) {
         throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
       }
+      fallbackShadowRoot = sr;
       const styleEl = doc.createElement('style');
       fallbackStyleEl = styleEl;
       lastFallbackThemeMode = null;
@@ -283,10 +285,10 @@ function createStatusItemRegistry(doc, _win, options) {
     return _ObjectFreeze({
       pluginId: record.pluginId,
       itemId: record.id,
-      shiftKey: !!(ev && ev.shiftKey),
-      ctrlKey: !!(ev && ev.ctrlKey),
-      metaKey: !!(ev && ev.metaKey),
-      altKey: !!(ev && ev.altKey),
+      shiftKey: getOwn(ev, 'shiftKey') === true,
+      ctrlKey: getOwn(ev, 'ctrlKey') === true,
+      metaKey: getOwn(ev, 'metaKey') === true,
+      altKey: getOwn(ev, 'altKey') === true,
       anchorEl: anchorEl || null,
     });
   }
@@ -354,10 +356,10 @@ function createStatusItemRegistry(doc, _win, options) {
         btn.appendChild(badgeSpan);
       }
       btn.addEventListener('click', (ev) => {
-        if (!isTrustedUiEvent(ev, btn)) return;
+        if (!isTrustedUiEvent(ev, btn, domPrims)) return;
         if (typeof rec.onClick === 'function') {
           try {
-            rec.onClick(buildClickPayload(rec, ev, btn));
+            rec.onClick(buildClickPayload(rec, ev, fallbackHostEl || null));
           } catch (err) {
             reportStatusError(`status_item_click_failed:${rec.key}`, err);
           }
@@ -570,8 +572,11 @@ function createStatusItemRegistry(doc, _win, options) {
         if (pIcon !== undefined) record.icon = _String(pIcon || '');
         if (pTooltip !== undefined) record.tooltip = _String(pTooltip || '');
         if (pBadge !== undefined) record.badge = pBadge === null ? '' : _String(pBadge);
-        if (pPriority !== undefined && pPriority !== null && _NumberIsFinite(_Number(pPriority))) {
-          record.priority = _Number(pPriority);
+        if (pPriority !== undefined && pPriority !== null) {
+          const coercedPriority = _Number(pPriority);
+          if (_NumberIsFinite(coercedPriority)) {
+            record.priority = coercedPriority;
+          }
         }
         pushItemPatch();
       },
@@ -686,6 +691,7 @@ function createStatusItemRegistry(doc, _win, options) {
     }
     fallbackHostEl = null;
     fallbackBarEl = null;
+    fallbackShadowRoot = null;
     fallbackStyleEl = null;
   }
 
@@ -720,6 +726,11 @@ function createStatusItemRegistry(doc, _win, options) {
     listStatusItems,
     invokeStatusItem,
     getFallbackItemViewportBox,
+    getClosedShadowRoots: () => {
+      const roots = [];
+      if (fallbackShadowRoot) pushSafe(roots, fallbackShadowRoot);
+      return _ObjectFreeze(roots);
+    },
     syncDelegation,
     isDelegated: () => !!getDelegatedService(),
     disposePlugin,

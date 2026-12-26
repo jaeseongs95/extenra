@@ -250,8 +250,10 @@ function createPlacementEngine(doc, win, options) {
     const maxH = _MathMax(120, _MathMin(toFiniteNumber(getOwn(spec, 'maxHeight'), surfaceSpanH), surfaceSpanH));
     const specW = getOwn(spec, 'width');
     const specH = getOwn(spec, 'height');
-    const explicitW = _NumberIsFinite(_Number(specW)) && _Number(specW) > 0 ? _Number(specW) : null;
-    const explicitH = _NumberIsFinite(_Number(specH)) && _Number(specH) > 0 ? _Number(specH) : null;
+    const coercedW = typeof specW === 'number' ? specW : typeof specW === 'string' && _StringTrim(specW) !== '' ? _Number(specW) : NaN;
+    const coercedH = typeof specH === 'number' ? specH : typeof specH === 'string' && _StringTrim(specH) !== '' ? _Number(specH) : NaN;
+    const explicitW = _NumberIsFinite(coercedW) && coercedW > 0 ? coercedW : null;
+    const explicitH = _NumberIsFinite(coercedH) && coercedH > 0 ? coercedH : null;
     const boxWidth = _MathMin(maxW, _MathMax(160, explicitW || toFiniteNumber(getOwn(overlaySize, 'width'), 320)));
     const boxHeight = _MathMin(maxH, _MathMax(80, explicitH || toFiniteNumber(getOwn(overlaySize, 'height'), 220)));
 
@@ -418,6 +420,7 @@ function createPlacementEngine(doc, win, options) {
       el.style.bottom = '0px';
       el.style.top = 'auto';
       el.style.width = '100vw';
+      el.style.height = '';
       el.style.maxWidth = '100vw';
       el.style.maxHeight = `${placement.maxHeight}px`;
     } else {
@@ -543,6 +546,13 @@ function createPlacementEngine(doc, win, options) {
         }
       } catch (_e) {
         reportSafeWarn('placement-engine:resizeObserver', _e);
+        if (resizeObserver && typeof resizeObserver.disconnect === 'function') {
+          try {
+            resizeObserver.disconnect();
+          } catch (_discErr) {
+            reportSafeWarn('placement-engine:resizeObserver:disconnect', _discErr);
+          }
+        }
         resizeObserver = null;
       }
     }

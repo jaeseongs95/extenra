@@ -10,28 +10,37 @@
  */
 
 const { makeResolvedPromise, makeRejectedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
-const { _Error, reportSafeWarn, getOwn, ONCE_LISTENER_OPTIONS, _bootSetTimeout } = require('./primordials');
+const {
+  _Error,
+  _Number,
+  _NumberIsFinite,
+  _MathMin,
+  _MathMax,
+  _ObjectCreate,
+  _ObjectGetPrototypeOf: _ObjectGetProtoOf,
+  _ObjectFreeze,
+  _ObjectKeys,
+  _ObjectHasOwn,
+  _ObjectIsPrototypeOf,
+  _ObjectDefineProperty,
+  _ObjectGetOwnPropertyDescriptor: _GetOwnPropDesc,
+  _ReflectApply,
+  _StringTrim,
+  _StringSlice,
+  _StringIndexOf,
+  _StringLastIndexOf,
+  _StringCharCodeAt,
+  _URL,
+  reportSafeWarn,
+  getOwn,
+  ONCE_LISTENER_OPTIONS,
+  _bootSetTimeout,
+} = require('./primordials');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
 const { CORE_ERROR_CODES } = require('../../core/domain-enums');
 
-const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _MathMin = Math.min;
-const _MathMax = Math.max;
-const _ObjectCreate = Object.create;
-const _ObjectGetProtoOf = Object.getPrototypeOf;
-const _ObjectFreeze = Object.freeze;
-const _ObjectKeys = Object.keys;
-const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
-const _StringLastIndexOf = Function.prototype.call.bind(String.prototype.lastIndexOf);
-const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringFromCharCode = String.fromCharCode;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectIsPrototypeOf = Function.prototype.call.bind(Object.prototype.isPrototypeOf);
-const _URL = typeof URL === 'function' ? URL : null;
 
 const MAX_CLIPBOARD_BYTES = 262144;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -57,9 +66,6 @@ const ALLOWED_EXPORT_MIME_MAP = makeFrozenLookupMap([
   'application/yaml', 'application/x-yaml', 'text/yaml', 'application/toml',
 ]);
 
-const _ReflectApply = typeof Reflect === 'function' && Reflect.apply ? Reflect.apply : (fn, self, args) => fn.apply(self, args);
-const _GetOwnPropDesc = Object.getOwnPropertyDescriptor;
-const _ObjectDefineProperty = Object.defineProperty;
 const _SymbolIterator = typeof Symbol === 'function' ? Symbol.iterator : null;
 
 function findProtoDesc(proto, prop) {

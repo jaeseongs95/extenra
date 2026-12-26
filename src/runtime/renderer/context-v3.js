@@ -39,6 +39,26 @@ const {
   SECRETS_PERSISTENCE_MODES,
 } = require('../../core/domain-enums');
 const {
+  _String,
+  _DateNow,
+  _JSONParse,
+  _ObjectCreate,
+  _ObjectDefineProperty,
+  _ObjectFreeze,
+  _ObjectKeys,
+  _ObjectHasOwn,
+  _ReflectApply,
+  _ArrayIsArray,
+  _ArrayJoin,
+  _StringTrim,
+  _Set,
+  _SetAdd,
+  _SetDelete,
+  _SetClear,
+  _SetForEach,
+  _WeakMap,
+  _WeakMapGet,
+  _WeakMapSet,
   _WeakSet,
   _WeakSetAdd,
   _WeakSetHas,
@@ -54,6 +74,7 @@ const {
   reportSafeWarn,
   safeFormatErrorMessage,
   isTrustedUiEvent,
+  captureDomPrimordials,
   MODULE_DOM_PRIMORDIALS,
   _Number,
   _Boolean,
@@ -68,27 +89,6 @@ const {
   shadowThenableOnResolvedValue,
   shadowThenableDeep,
 } = require('./promise-safe');
-
-const _String = String;
-const _DateNow = Date.now;
-const _JSONParse = JSON.parse;
-const _ObjectCreate = Object.create;
-const _ObjectDefineProperty = Object.defineProperty;
-const _ObjectFreeze = Object.freeze;
-const _ObjectKeys = Object.keys;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ReflectApply = Reflect.apply;
-const _ArrayIsArray = Array.isArray;
-const _ArrayJoin = Function.prototype.call.bind(Array.prototype.join);
-const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _Set = Set;
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
-const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
-const _WeakMap = WeakMap;
-const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
-const _WeakMapSet = Function.prototype.call.bind(WeakMap.prototype.set);
 
 // Null-prototype descriptor isolates property definition from inherited Object.prototype accessors.
 function defineSafeReadOnlyProp(target, key, value) {
@@ -591,7 +591,12 @@ function createAddonContextV3(rawOptions) {
     el.setAttribute('translate', 'no');
     el.setAttribute('data-addon-host-no-translate', 'true');
     el.setAttribute('data-addon-host-ignore', 'true');
+    const domPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(win);
+    const optTree = getOwn(opts, 'tree');
+    const hasSchemaTree = _Boolean(optTree && typeof optTree === 'object');
+    const isRestrictedPlugin = getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED;
     for (let i = 0; i < extraNoTranslateAttributes.length; i += 1) {
+      if (!_ObjectHasOwn(extraNoTranslateAttributes, i)) continue;
       el.setAttribute(extraNoTranslateAttributes[i], 'true');
     }
     if (el.style) {
@@ -617,8 +622,31 @@ function createAddonContextV3(rawOptions) {
       el.appendChild(shadowHost);
     }
     const shadowInit = _ObjectCreate(null);
-    defineSafeDataProp(shadowInit, 'mode', SHADOW_MODES.OPEN);
-    const sr = typeof shadowHost.attachShadow === 'function' ? shadowHost.attachShadow(shadowInit) : shadowHost;
+    const useClosedShadow = hasSchemaTree || isRestrictedPlugin || domPrims.hasNativeDom;
+    defineSafeDataProp(shadowInit, 'mode', useClosedShadow ? SHADOW_MODES.CLOSED : SHADOW_MODES.OPEN);
+    let sr = null;
+    if (domPrims.hasNativeDom || domPrims.attachShadow || typeof shadowHost.attachShadow === 'function') {
+      try {
+        sr = domPrims.attachShadow
+          ? domPrims.attachShadow(shadowHost, shadowInit)
+          : shadowHost.attachShadow(shadowInit);
+      } catch (_shErr) {
+        if (useClosedShadow || domPrims.hasNativeDom) {
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        }
+        sr = shadowHost;
+      }
+      if (!sr) {
+        if (useClosedShadow || domPrims.hasNativeDom) {
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        }
+        sr = shadowHost;
+      }
+    } else if (useClosedShadow) {
+      throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+    } else {
+      sr = shadowHost;
+    }
 
     let closed = false;
     let isOverlayMounted = false;
@@ -629,6 +657,7 @@ function createAddonContextV3(rawOptions) {
     let escCleanup = null;
     let chromeCleanup = null;
     let titleLocaleCleanup = null;
+    let schemaController = null;
     const escapeHandlers = [];
     v3OverlaySeq += 1;
     const overlayId =
@@ -676,6 +705,14 @@ function createAddonContextV3(rawOptions) {
       notifyPortalClaim(false);
       if (overlayRegistry && typeof overlayRegistry.unregister === 'function') {
         overlayRegistry.unregister(overlayId);
+      }
+      if (schemaController && typeof schemaController.dispose === 'function') {
+        try {
+          schemaController.dispose();
+        } catch (err) {
+          reportNonFatal('overlay_schema_controller_dispose_failed', err);
+        }
+        schemaController = null;
       }
       if (titleLocaleCleanup) {
         try {
@@ -755,7 +792,7 @@ function createAddonContextV3(rawOptions) {
       return true;
     };
 
-    const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
+    const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(getOwn(themeAndI18n.getSnapshot(), 'mode') || 'dark') : '';
     const optGetTitle = getOwn(opts, 'getTitle');
     const optTitle = getOwn(opts, 'title');
     const resolvedTitle =
@@ -770,17 +807,84 @@ function createAddonContextV3(rawOptions) {
       showLocaleSwitch: getOwn(opts, 'showLocaleSwitch') === true,
       themeAndI18n,
     });
+    if (body && body.parentNode && body.previousSibling && body.previousSibling.style) {
+      body.previousSibling.style.position = 'relative';
+      body.previousSibling.style.zIndex = '2';
+    }
+    if (body && body.style) {
+      body.style.position = 'relative';
+      body.style.zIndex = '1';
+      body.style.overflow = 'auto';
+      body.style.contain = 'layout paint';
+      body.style.isolation = 'isolate';
+    }
+    let canvasSr = null;
+    let overlayBodyEl = body;
+    if (!hasSchemaTree && (domPrims.hasNativeDom || domPrims.attachShadow || typeof body.attachShadow === 'function')) {
+      const canvasHost = doc.createElement('div');
+      canvasHost.className = 'ag-overlay-canvas-host';
+      if (canvasHost.style) {
+        canvasHost.style.position = 'relative';
+        canvasHost.style.width = '100%';
+        canvasHost.style.height = '100%';
+        canvasHost.style.contain = 'layout paint';
+        canvasHost.style.isolation = 'isolate';
+      }
+      const cInit = _ObjectCreate(null);
+      defineSafeDataProp(cInit, 'mode', SHADOW_MODES.CLOSED);
+      try {
+        canvasSr = domPrims.attachShadow
+          ? domPrims.attachShadow(canvasHost, cInit)
+          : canvasHost.attachShadow(cInit);
+      } catch (_cErr) {
+        if (isRestrictedPlugin || domPrims.hasNativeDom) {
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        }
+        canvasSr = null;
+      }
+      if (canvasSr) {
+        const cStyle = doc.createElement('style');
+        cStyle.textContent = tokenCss;
+        canvasSr.appendChild(cStyle);
+        overlayBodyEl = doc.createElement('div');
+        overlayBodyEl.className = 'ag-overlay-canvas-body';
+        canvasSr.appendChild(overlayBodyEl);
+        body.appendChild(canvasHost);
+      } else if (isRestrictedPlugin || domPrims.hasNativeDom) {
+        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+      }
+    }
+    const badgeText = badge ? _String(badge.textContent || '') : `Addon: ${_String(displayName)}`;
+    const attributionBadgeFacade = _ObjectFreeze({
+      get textContent() { return badgeText; },
+      get tagName() { return 'SPAN'; },
+      get role() { return 'note'; },
+    });
     chromeCleanup = disposeChrome;
     if (isModal && typeof el.addEventListener === 'function') {
       el.addEventListener('keydown', (ev) => {
         if (!ev || ev.key !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
-        const focusables = sr.querySelectorAll(
-          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
-        );
-        if (!focusables || focusables.length === 0) return;
+        const focusableSel =
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+        const headerFocusables = sr.querySelectorAll(focusableSel);
+        const focusables = [];
+        if (headerFocusables) {
+          for (let i = 0; i < headerFocusables.length; i += 1) {
+            pushSafe(focusables, headerFocusables[i]);
+          }
+        }
+        if (canvasSr && typeof canvasSr.querySelectorAll === 'function') {
+          const canvasFocusables = canvasSr.querySelectorAll(focusableSel);
+          if (canvasFocusables) {
+            for (let i = 0; i < canvasFocusables.length; i += 1) {
+              pushSafe(focusables, canvasFocusables[i]);
+            }
+          }
+        }
+        if (focusables.length === 0) return;
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
-        const active = sr.activeElement || doc.activeElement;
+        const active = (canvasSr && canvasSr.activeElement) || sr.activeElement || doc.activeElement;
         if (ev.shiftKey && active === first) {
           if (typeof ev.preventDefault === 'function') ev.preventDefault();
           if (typeof last.focus === 'function') last.focus();
@@ -790,9 +894,6 @@ function createAddonContextV3(rawOptions) {
         }
       });
     }
-    let schemaController = null;
-    const optTree = getOwn(opts, 'tree');
-    const hasSchemaTree = _Boolean(optTree && typeof optTree === 'object');
     try {
       if (typeof optGetTitle === 'function' && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
         try {
@@ -885,7 +986,7 @@ function createAddonContextV3(rawOptions) {
 
       if (isModal && typeof el.addEventListener === 'function') {
         el.addEventListener('cancel', (ev) => {
-          if (!isTrustedUiEvent(ev, el, MODULE_DOM_PRIMORDIALS)) {
+          if (!isTrustedUiEvent(ev, el, domPrims)) {
             if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
             return;
           }
@@ -896,7 +997,7 @@ function createAddonContextV3(rawOptions) {
 
       if (!isModal && getOwn(opts, 'closeOnOutsideClick') !== false && doc && typeof doc.addEventListener === 'function') {
         const onPointerDown = (ev) => {
-          if (closed) return;
+          if (closed || !isTrustedUiEvent(ev, doc, domPrims)) return;
           const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
           if (arrayIncludesSafe(path, el)) return;
           const anchor = getOwn(placementSpec, 'anchorEl');
@@ -914,7 +1015,7 @@ function createAddonContextV3(rawOptions) {
           if (closed || !ev || ev.key !== 'Escape') return;
           if (v3EscapeStack.length > 0 && v3EscapeStack[v3EscapeStack.length - 1] !== close) return;
           if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
-          if (ev.isTrusted === false) return;
+          if (!isTrustedUiEvent(ev, win, domPrims)) return;
           if (escapeHandlers.length > 0) {
             const topHandler = escapeHandlers[escapeHandlers.length - 1];
             escapeHandlers.length -= 1;
@@ -966,14 +1067,23 @@ function createAddonContextV3(rawOptions) {
           getLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? _String(themeAndI18n.getLocale() || 'en') : 'en'),
           getLocaleSwitchSnapshot: () => readLocaleSwitchSnapshot(sr, themeAndI18n),
           hasCanvasBody: !hasSchemaTree,
-          getNodeIds: () => collectOverlayNodeIds(sr),
-          getFocusedNodeId: () => findFocusedOverlayNodeId(sr, doc),
+          getNodeIds: () => (canvasSr ? collectOverlayNodeIds(canvasSr) : collectOverlayNodeIds(sr)),
+          getFocusedNodeId: () =>
+            (canvasSr ? findFocusedOverlayNodeId(canvasSr, doc) : null) || findFocusedOverlayNodeId(sr, doc),
           getStyleText: () => (chromeStyleEl ? _String(chromeStyleEl.textContent || '') : null),
           getBorderRadius: () => (el && el.style ? el.style.borderRadius || null : null),
           isOpen: () => !closed,
           getState: () => (schemaController ? schemaController.getMaskedState() : null),
-          getNodeSnapshot: (target) => buildOverlayNodeSnapshot(resolveOverlayTargetElement(sr, sr, target), sr, doc),
-          getTargetViewportBox: (target) => readElementViewportBox(resolveOverlayTargetElement(sr, sr, target)),
+          getNodeSnapshot: (target) => {
+            const searchRoot = canvasSr || sr;
+            const found = resolveOverlayTargetElement(searchRoot, searchRoot, target) || (canvasSr ? resolveOverlayTargetElement(sr, sr, target) : null);
+            return buildOverlayNodeSnapshot(found, found && canvasSr && resolveOverlayTargetElement(canvasSr, canvasSr, target) ? canvasSr : sr, doc);
+          },
+          getTargetViewportBox: (target) => {
+            const searchRoot = canvasSr || sr;
+            const found = resolveOverlayTargetElement(searchRoot, searchRoot, target) || (canvasSr ? resolveOverlayTargetElement(sr, sr, target) : null);
+            return readElementViewportBox(found);
+          },
         });
       }
     } catch (mountErr) {
@@ -985,9 +1095,9 @@ function createAddonContextV3(rawOptions) {
       overlayId,
       kind,
       surfaceMode: kind,
-      element: el,
-      bodyEl: hasSchemaTree ? null : body, // Tier-2 schema overlays keep DOM host-owned; Tier-3 canvas overlays expose bodyEl
-      attributionBadge: badge,
+      element: hasSchemaTree ? null : isRestrictedPlugin ? null : el,
+      bodyEl: hasSchemaTree ? null : overlayBodyEl, // Tier-2 schema overlays keep DOM host-owned; Tier-3 canvas overlays expose isolated bodyEl
+      attributionBadge: attributionBadgeFacade,
       pushEscapeHandler(fn) {
         if (closed || typeof fn !== 'function') return () => {};
         pushSafe(escapeHandlers, fn);
@@ -1006,9 +1116,10 @@ function createAddonContextV3(rawOptions) {
       getPlacement: () => (tracker ? tracker.reposition() : null),
       reposition: () => (tracker ? tracker.reposition() : null),
       update(nextTree, nextState) {
-        if (!schemaController) {
+        if (!hasSchemaTree) {
           throw new _Error('ERR_OVERLAY_NOT_SCHEMA_DRIVEN');
         }
+        if (closed || !schemaController) return;
         schemaController.update(nextTree, nextState);
         if (tracker) tracker.reposition();
       },
@@ -1077,7 +1188,7 @@ function createAddonContextV3(rawOptions) {
             if (th && typeof th.onDidChange === 'function') {
               th.onDidChange((snap) => {
                 try {
-                  tokenStyle.textContent = themeAndI18n.buildTokenCss(snap && snap.mode);
+                  tokenStyle.textContent = themeAndI18n.buildTokenCss(getOwn(snap, 'mode'));
                 } catch (err) {
                   reportNonFatal('canvas_theme_sync_failed', err);
                 }
@@ -1261,6 +1372,16 @@ function createAddonContextV3(rawOptions) {
     },
     registerSettingsPage(spec) {
       assertActive();
+      if (
+        getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED &&
+        spec &&
+        typeof spec === 'object' &&
+        typeof getOwn(spec, 'render') === 'function' &&
+        !(getOwn(spec, 'schema') && typeof getOwn(spec, 'schema') === 'object') &&
+        typeof getOwn(spec, 'getSchema') !== 'function'
+      ) {
+        throw new _Error('ERR_RESTRICTED_CANVAS_FORBIDDEN');
+      }
       const handle = settingsPageCoordinator.registerSettingsPage(pluginMeta, spec);
       const disposer = () => handle.dispose();
       addDisposer(disposer);

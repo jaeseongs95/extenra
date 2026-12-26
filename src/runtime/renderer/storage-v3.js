@@ -20,6 +20,9 @@ const {
   _ObjectFreeze,
   _ObjectCreate,
   _ObjectKeys,
+  _ObjectEntries,
+  _ObjectGetPrototypeOf,
+  _ObjectGetOwnPropertyDescriptor,
   _ArrayIsArray,
   _DateNow,
   _Number,
@@ -28,29 +31,28 @@ const {
   _Error,
   _JSONParse,
   _String,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapDelete,
+  _MapClear,
+  _MapForEach,
+  _Set,
+  _SetHas,
+  _SetAdd,
+  _SetDelete,
+  _SetClear,
+  _SetForEach,
   defineSafeDataProp,
   pushSafeOwn: pushSafe,
   getOwn,
   safeFormatErrorMessage,
   reportSafeWarn,
 } = require('./primordials');
-const _ObjectEntries = Object.entries;
 const _TextEncoder = new TextEncoder();
 const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
-const _TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
-const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
-const _Map = Map;
-const _MapGet = Function.prototype.call.bind(Map.prototype.get);
-const _MapSet = Function.prototype.call.bind(Map.prototype.set);
-const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
-const _MapClear = Function.prototype.call.bind(Map.prototype.clear);
-const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
-const _Set = Set;
-const _SetHas = Function.prototype.call.bind(Set.prototype.has);
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
-const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const _TypedArrayProto = _ObjectGetPrototypeOf(Uint8Array.prototype);
+const _getTypedArrayLength = Function.prototype.call.bind(_ObjectGetOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
 
 const FORBIDDEN_KEYS = (() => {
   const s = new _Set();

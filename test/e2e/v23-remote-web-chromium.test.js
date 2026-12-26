@@ -162,7 +162,7 @@ test(
         addonHost.ui.registerSettingsPage({
           id: 'rw-tab',
           title: 'RW Status Settings',
-          render() {},
+          getSchema: () => ({ type: 'text', text: 'RW Status Settings' }),
         });
         };
         `,
@@ -693,11 +693,8 @@ app.whenReady().then(async () => {
                   addonHost.ui.registerSettingsPage({
                     id: 'mobile-settings',
                     title: 'Mobile Settings Modal',
-                    render(bodyEl, modal) {
-                      const p = document.createElement('p');
-                      p.textContent = 'U6_MODAL_OPENED';
-                      bodyEl.appendChild(p);
-                      document.documentElement.setAttribute('data-u6-modal-open', String(Boolean(modal && modal.element && modal.element.open)));
+                    getSchema() {
+                      return { type: 'text', text: 'U6_MODAL_OPENED' };
                     },
                   });
                 };
@@ -793,7 +790,7 @@ app.whenReady().then(async () => {
             const lateMount = reg2.promise ? await reg2.promise : null;
             return {
               actionCount: document.documentElement.getAttribute('data-u6-action-count'),
-              modalOpen: document.documentElement.getAttribute('data-u6-modal-open'),
+              modalOpen: String(Boolean(document.querySelector('dialog[data-addon-host-v3-overlay="modal"][open]'))),
               lateMounted: document.documentElement.getAttribute('data-u6-late-mounted'),
               lateStatus: lateMount ? lateMount.status : null,
             };
@@ -907,12 +904,9 @@ addonHost.ui.registerCommand('act', {
 addonHost.ui.registerSettingsPage({
   id: 'prefs',
   title: '${displayName} Settings',
-  render(bodyEl, m) {
-    const p = document.createElement('p');
-    p.textContent = '${attrPrefix}_MODAL';
-    bodyEl.appendChild(p);
-    document.documentElement.setAttribute('data-${attrPrefix}-modal', String(Boolean(m && m.element && m.element.open)));
-    if (m && typeof m.close === 'function') m.close();
+  getSchema() {
+    document.documentElement.setAttribute('data-${attrPrefix}-modal', 'true');
+    return { type: 'text', text: '${attrPrefix}_MODAL' };
   },
 });
 document.documentElement.setAttribute('data-${attrPrefix}-mounted', 'yes');
@@ -1852,6 +1846,9 @@ app.whenReady().then(async () => {
       profile: { ...ANTIGRAVITY_REMOTE_WEB_PROFILE, allowedOrigins: [target.origin] },
       allowLoopbackHttp: true,
     });
+    await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: '(() => { const orig = Element.prototype.attachShadow; const map = new WeakMap(); Element.prototype.attachShadow = function(init) { const sr = orig.call(this, init); map.set(this, sr); return sr; }; globalThis.__e2eClosedShadows = map; })();',
+    }]);
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: hostLibCode }]);
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
       code: \`(async () => {
@@ -1910,27 +1907,31 @@ app.whenReady().then(async () => {
     }]);
     await new Promise((r) => setTimeout(r, 180));
 
-    const modalCheck = await win.webContents.executeJavaScript(\`(() => {
-      const dlg = document.querySelector('dialog[data-addon-host-modal-dialog="1"]');
-      const dRect = dlg ? dlg.getBoundingClientRect() : null;
-      const sh = dlg ? dlg.firstElementChild : null;
-      const sr = sh ? sh.shadowRoot : null;
-      const titleEl = sr ? sr.querySelector('.ag-ui-title') : null;
-      const tRect = titleEl ? titleEl.getBoundingClientRect() : null;
-      const bodyEl = sr ? sr.querySelector('.ag-ui-body') : null;
-      if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
-      const saveBtn = sr ? sr.getElementById('e2e-save-btn') : null;
-      const sRect = saveBtn ? saveBtn.getBoundingClientRect() : null;
-      return {
-        dialogBottom: dRect ? dRect.bottom : -1,
-        dialogTop: dRect ? dRect.top : -1,
-        titleText: titleEl ? titleEl.textContent : '',
-        titleWidth: tRect ? tRect.width : 0,
-        titleScrollWidth: titleEl ? titleEl.scrollWidth : 0,
-        titleClientWidth: titleEl ? titleEl.clientWidth : 0,
-        saveBottom: sRect ? sRect.bottom : -1,
-      };
-    })()\`);
+    const modalCheck = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: \`(() => {
+        const dlg = document.querySelector('dialog[data-addon-host-modal-dialog="1"]');
+        const dRect = dlg ? dlg.getBoundingClientRect() : null;
+        const sh = dlg ? dlg.firstElementChild : null;
+        const sr = sh ? (sh.shadowRoot || (globalThis.__e2eClosedShadows && globalThis.__e2eClosedShadows.get(sh)) || null) : null;
+        const titleEl = sr ? sr.querySelector('.ag-ui-title') : null;
+        const tRect = titleEl ? titleEl.getBoundingClientRect() : null;
+        const bodyEl = sr ? sr.querySelector('.ag-ui-body') : null;
+        if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
+        const canvasHost = sr ? sr.querySelector('.ag-overlay-canvas-host') : null;
+        const canvasSr = canvasHost ? (canvasHost.shadowRoot || (globalThis.__e2eClosedShadows && globalThis.__e2eClosedShadows.get(canvasHost)) || null) : null;
+        const saveBtn = (canvasSr ? canvasSr.getElementById('e2e-save-btn') : null) || (sr ? sr.getElementById('e2e-save-btn') : null);
+        const sRect = saveBtn ? saveBtn.getBoundingClientRect() : null;
+        return {
+          dialogBottom: dRect ? dRect.bottom : -1,
+          dialogTop: dRect ? dRect.top : -1,
+          titleText: titleEl ? titleEl.textContent : '',
+          titleWidth: tRect ? tRect.width : 0,
+          titleScrollWidth: titleEl ? titleEl.scrollWidth : 0,
+          titleClientWidth: titleEl ? titleEl.clientWidth : 0,
+          saveBottom: sRect ? sRect.bottom : -1,
+        };
+      })()\`,
+    }]);
     await saveShot(win, shotDir, 'modal-mobile-fit.png');
 
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{

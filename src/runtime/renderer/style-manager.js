@@ -1,7 +1,5 @@
 'use strict';
 
-const _Boolean = Boolean;
-
 /**
  * ShadowRoot-aware & Owner-Scoped CSS Style Manager.
  *
@@ -16,37 +14,41 @@ const _Boolean = Boolean;
  */
 
 const { TRUST_LEVELS, STYLE_SCOPES, CORE_ERROR_CODES } = require('../../core/domain-enums');
-const { reportSafeWarn, getOwn, freezeNullDict, _StringIndexOf } = require('./primordials');
-
-const _FunctionCall = Function.prototype.call;
-const _Error = Error;
-const _String = String;
-const _StringFromCodePoint = String.fromCodePoint;
-const _StringSlice = _FunctionCall.bind(String.prototype.slice);
-const _StringTrim = _FunctionCall.bind(String.prototype.trim);
-const _StringToLowerCase = _FunctionCall.bind(String.prototype.toLowerCase);
-const _StringStartsWith = _FunctionCall.bind(String.prototype.startsWith);
-const _StringIncludes = _FunctionCall.bind(String.prototype.includes);
-const _StringCharCodeAt = _FunctionCall.bind(String.prototype.charCodeAt);
-const _NumberParseInt = Number.parseInt;
-const _NumberIsFinite = Number.isFinite;
-const _ObjectCreate = Object.create;
-const _ObjectFreeze = Object.freeze;
-const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
-const _ObjectDefineProperty = Object.defineProperty;
-const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
-const _Map = Map;
-const _MapGet = _FunctionCall.bind(Map.prototype.get);
-const _MapSet = _FunctionCall.bind(Map.prototype.set);
-const _MapDelete = _FunctionCall.bind(Map.prototype.delete);
-const _MapForEach = _FunctionCall.bind(Map.prototype.forEach);
-const _MapSize = _FunctionCall.bind(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
-const _Set = Set;
-const _SetHas = _FunctionCall.bind(Set.prototype.has);
-const _SetAdd = _FunctionCall.bind(Set.prototype.add);
-const _SetDelete = _FunctionCall.bind(Set.prototype.delete);
-const _SetForEach = _FunctionCall.bind(Set.prototype.forEach);
-const _SetSize = _FunctionCall.bind(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
+const {
+  reportSafeWarn,
+  getOwn,
+  freezeNullDict,
+  _Boolean,
+  _Error,
+  _String,
+  _StringFromCodePoint,
+  _StringSlice,
+  _StringTrim,
+  _StringToLowerCase,
+  _StringStartsWith,
+  _StringIncludes,
+  _StringIndexOf,
+  _StringCharCodeAt,
+  _NumberParseInt,
+  _NumberIsFinite,
+  _ObjectCreate,
+  _ObjectFreeze,
+  _ObjectHasOwn,
+  _ObjectDefineProperty,
+  _RegExpExec,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapDelete,
+  _MapForEach,
+  _MapSize,
+  _Set,
+  _SetHas,
+  _SetAdd,
+  _SetDelete,
+  _SetForEach,
+  _SetSize,
+} = require('./primordials');
 
 function defineOwnDataProp(target, key, value) {
   const desc = _ObjectCreate(null);

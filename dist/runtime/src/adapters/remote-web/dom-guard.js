@@ -14,6 +14,7 @@ const { SHADOW_MODES } = require('../../core/domain-enums');
 
 const _String = String;
 const _ObjectCreate = Object.create;
+const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectKeys = Object.keys;
 const _ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -156,53 +157,27 @@ function isTokenSeparatorExcludingAsciiCtrl(code) {
   );
 }
 
-function splitTokensByPredicate(raw, isSep) {
-  const tokens = [];
-  let count = 0;
+function hasForbiddenTokenByPredicate(raw, isSep) {
   let start = -1;
   for (let i = 0; i < raw.length; i += 1) {
     const code = _StringCharCodeAt(raw, i);
     if (isSep(code)) {
       if (start !== -1) {
-        _ObjectDefineProperty(tokens, count, {
-          value: _StringSlice(raw, start, i),
-          writable: true,
-          enumerable: true,
-          configurable: true,
-        });
-        count += 1;
+        if (hasForbiddenUrlScheme(_StringSlice(raw, start, i))) return true;
         start = -1;
       }
     } else if (start === -1) {
       start = i;
     }
   }
-  if (start !== -1) {
-    _ObjectDefineProperty(tokens, count, {
-      value: _StringSlice(raw, start),
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
-    count += 1;
-  }
-  return tokens;
-}
-
-function splitByUrlWhitespaceAndControls(raw) {
-  return splitTokensByPredicate(raw, isUrlWhitespaceOrControlCode);
+  if (start !== -1 && hasForbiddenUrlScheme(_StringSlice(raw, start))) return true;
+  return false;
 }
 
 function hasForbiddenToken(raw) {
   if (hasForbiddenUrlScheme(raw)) return true;
-  const ctrlSplitTokens = splitByUrlWhitespaceAndControls(raw);
-  for (let i = 0; i < ctrlSplitTokens.length; i += 1) {
-    if (hasForbiddenUrlScheme(ctrlSplitTokens[i])) return true;
-  }
-  const spaceSplitTokens = splitTokensByPredicate(raw, isTokenSeparatorExcludingAsciiCtrl);
-  for (let i = 0; i < spaceSplitTokens.length; i += 1) {
-    if (hasForbiddenUrlScheme(spaceSplitTokens[i])) return true;
-  }
+  if (hasForbiddenTokenByPredicate(raw, isUrlWhitespaceOrControlCode)) return true;
+  if (hasForbiddenTokenByPredicate(raw, isTokenSeparatorExcludingAsciiCtrl)) return true;
   return false;
 }
 
@@ -265,6 +240,9 @@ function createElementSafe(doc, tagName, attrs = null, text = null) {
       const k = keys[i];
       const v = attrs[k];
       if (v === undefined || v === null) continue;
+      if (!k || k !== _StringTrim(k) || _RegExpExec(/[\s\x00-\x1f\x7f]/, k) !== null) {
+        throw new SecurityPolicyError('ERR_FORBIDDEN_DOM_ATTR', `Invalid attribute name: ${k}`);
+      }
       const lowerKey = _StringToLowerCase(k);
       if (_StringStartsWith(lowerKey, 'on')) {
         throw new SecurityPolicyError('ERR_FORBIDDEN_INLINE_HANDLER_ATTR', `Forbidden event attribute: ${k}`);
@@ -526,7 +504,6 @@ function createShadowContainer(doc, hostId, rawOptions = null) {
 
 const _Set = Set;
 const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _ObjectDefineProperty = Object.defineProperty;
 
 const domGuardExports = {
   hasForbiddenUrlScheme,

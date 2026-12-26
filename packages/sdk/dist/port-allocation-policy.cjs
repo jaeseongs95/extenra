@@ -1119,6 +1119,14 @@ function sanitizeNetHeaders(rawHeaders) {
     const valField = _ObjectHasOwn(pair, 1) ? pair[1] : undefined;
     const rawVal = _String(valField === undefined || valField === null ? '' : valField);
     if (_RegExpExec(HEADER_CTRL_RE, rawVal)) continue;
+    let hasNonByteChar = false;
+    for (let ci = 0; ci < rawVal.length; ci += 1) {
+      if (_StringCharCodeAt(rawVal, ci) > 0xff) {
+        hasNonByteChar = true;
+        break;
+      }
+    }
+    if (hasNonByteChar) continue;
     const desc = _ObjectCreate(null);
     desc.value = rawVal;
     desc.enumerable = true;
@@ -1405,10 +1413,9 @@ function isValidPortPluginId(pluginId) {
  * @returns {boolean}
  */
 function isValidPortTargetName(name) {
-  if (typeof name !== 'string') return false;
-  const trimmed = name.trim();
-  if (!trimmed || FORBIDDEN_TARGET_NAMES.has(trimmed)) return false;
-  return NAMED_LOOPBACK_TARGET_RE.test(trimmed);
+  if (typeof name !== 'string' || !name || name !== name.trim()) return false;
+  if (FORBIDDEN_TARGET_NAMES.has(name)) return false;
+  return NAMED_LOOPBACK_TARGET_RE.test(name);
 }
 
 /**
@@ -1446,17 +1453,25 @@ function isPortDenied(port, extraDeniedPorts = null) {
  * @returns {{ ok: boolean, pluginId?: string, target?: string, reason?: string }}
  */
 function authorizePluginPortTarget(pluginBinding, targetName) {
-  if (!pluginBinding || typeof pluginBinding !== 'object' || typeof pluginBinding.pluginId !== 'string') {
+  if (
+    !pluginBinding ||
+    typeof pluginBinding !== 'object' ||
+    !Object.hasOwn(pluginBinding, 'pluginId') ||
+    typeof pluginBinding.pluginId !== 'string'
+  ) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' };
   }
-  const pluginId = pluginBinding.pluginId.trim();
-  if (!pluginId) {
+  const pluginId = pluginBinding.pluginId;
+  if (!pluginId || !pluginId.trim()) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' };
+  }
+  if (pluginId !== pluginId.trim()) {
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (pluginId.includes('..') || pluginId.includes('/') || pluginId.includes('\\') || FORBIDDEN_TARGET_NAMES.has(pluginId)) {
     return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
-  if (pluginBinding.allowLoopback !== true) {
+  if (!Object.hasOwn(pluginBinding, 'allowLoopback') || pluginBinding.allowLoopback !== true) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED' };
   }
   if (!isValidPortPluginId(pluginId)) {
@@ -1465,8 +1480,11 @@ function authorizePluginPortTarget(pluginBinding, targetName) {
   if (!isValidPortTargetName(targetName)) {
     return { ok: false, reason: 'ERR_PORT_TARGET_INVALID' };
   }
-  const target = targetName.trim();
-  const declared = Array.isArray(pluginBinding.localLoopback) ? pluginBinding.localLoopback : [];
+  const target = targetName;
+  const declared =
+    Object.hasOwn(pluginBinding, 'localLoopback') && Array.isArray(pluginBinding.localLoopback)
+      ? pluginBinding.localLoopback
+      : [];
   if (!declared.includes(target)) {
     return { ok: false, reason: 'ERR_PORT_TARGET_NOT_DECLARED' };
   }

@@ -37,9 +37,9 @@ const {
   getOwn,
   regexTestSafe,
   reportSafeWarn,
+  _Number,
 } = require('./primordials');
 
-const _Number = Number;
 const _NativeMutationObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
     ? globalThis.MutationObserver
@@ -479,26 +479,30 @@ function createThemeAndI18n(doc, win, opts) {
       } else {
         const ownKeys = _ObjectKeys(dictOrParams);
         let allLocaleTagStringEntries = ownKeys.length > 0;
+        let hasKnownLocaleKey = false;
         for (let i = 0; i < ownKeys.length; i += 1) {
           const dk = ownKeys[i];
           if (typeof dictOrParams[dk] !== 'string' || !regexTestSafe(_SAFE_LOCALE_RE, dk)) {
             allLocaleTagStringEntries = false;
             break;
           }
+          if (dk === locale || dk === shortLocale || dk === 'en' || dk === 'ko') {
+            hasKnownLocaleKey = true;
+          }
         }
-        let soleKeyIsTemplateVar = false;
-        if (allLocaleTagStringEntries && ownKeys.length === 1 && _TEMPLATE_VAR_RE) {
+        let keyMatchesTemplateVar = false;
+        if (allLocaleTagStringEntries && _TEMPLATE_VAR_RE) {
           _TEMPLATE_VAR_RE.lastIndex = 0;
           let vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
           while (vm !== null) {
-            if (vm[1] === ownKeys[0]) {
-              soleKeyIsTemplateVar = true;
+            if (_ObjectHasOwn(dictOrParams, vm[1])) {
+              keyMatchesTemplateVar = true;
               break;
             }
             vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
           }
         }
-        if (allLocaleTagStringEntries && !soleKeyIsTemplateVar) {
+        if (allLocaleTagStringEntries && hasKnownLocaleKey && !keyMatchesTemplateVar) {
           if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
             template = dictOrParams[locale];
           } else if (_ObjectHasOwn(dictOrParams, shortLocale) && typeof dictOrParams[shortLocale] === 'string') {
@@ -561,7 +565,7 @@ function createThemeAndI18n(doc, win, opts) {
         (enDict && _ObjectHasOwn(enDict, k) && typeof enDict[k] === 'string'
           ? enDict[k]
           : k);
-      return translate(tpl, params);
+      return translate(tpl, null, params);
     };
   }
 

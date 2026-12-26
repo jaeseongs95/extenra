@@ -66,8 +66,12 @@ const _NumberIsNaN = Number.isNaN;
 let moduleFieldAriaSeq = 0;
 
 function cloneStateNullProto(src, depth = 0) {
-  if (depth > 16 || src === null || typeof src !== 'object') {
+  if (src === null || typeof src !== 'object') {
     return src;
+  }
+  if (depth > 16) {
+    // Never return a live reference into internal state (prevents masking/mutation leaks at depth > 16).
+    return null;
   }
   if (_ArrayIsArray(src)) {
     const arr = [];
@@ -170,6 +174,35 @@ function encodeValueSignature(val, state, depth) {
     if (state.overflow) return '';
   }
   return `O{${_ArrayJoin(parts, ',')}}`;
+}
+
+function computeOptionsSignature(opts) {
+  if (!_ArrayIsArray(opts)) return null;
+  const cappedLen = opts.length > MAX_OPTIONS_PER_CONTROL ? MAX_OPTIONS_PER_CONTROL : opts.length;
+  const parts = [];
+  for (let i = 0; i < cappedLen; i += 1) {
+    if (!_ObjectHasOwn(opts, i)) {
+      pushSafeOwn(parts, 'H');
+      continue;
+    }
+    const o = opts[i];
+    if (o && typeof o === 'object') {
+      const ov = getOwn(o, 'value');
+      const ol = getOwn(o, 'label');
+      const op = getOwn(o, 'panelId');
+      const oc = getOwn(o, 'controls');
+      const od = getOwn(o, 'disabled');
+      const ovs = ov === undefined ? 'U' : _String(ov);
+      const ols = ol === undefined ? 'U' : _String(ol);
+      const ops = op === undefined ? 'U' : _String(op);
+      const ocs = oc === undefined ? 'U' : _String(oc);
+      pushSafeOwn(parts, `O:${ovs.length}:${ovs}|${ols.length}:${ols}|${ops.length}:${ops}|${ocs.length}:${ocs}|${od === true ? '1' : '0'}`);
+    } else {
+      const s = o === undefined ? 'U' : o === null ? 'N' : _String(o);
+      pushSafeOwn(parts, `P:${s.length}:${s}`);
+    }
+  }
+  return `OPT:${opts.length}:${cappedLen}:${_ArrayJoin(parts, ',')}`;
 }
 
 function safeSignature(val) {
@@ -825,6 +858,8 @@ function createSchemaUiController(doc, containerEl, options) {
 
   let currentTree = tree;
   let currentState = rawState && typeof rawState === 'object' ? cloneStateNullProto(rawState) : _ObjectCreate(null);
+  const knownPasswordFieldPaths = new _Set();
+  collectPasswordFieldPaths(currentTree, knownPasswordFieldPaths);
   let lastUpdateSignature = null;
   let disposed = false;
   const elementsById = new _Map(); // nodeId -> { nodeType, wrapperEl, controlEl, labelEl }
@@ -1443,7 +1478,7 @@ function createSchemaUiController(doc, containerEl, options) {
           const rawOptions = getOwn(node, 'options');
           const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
           const cappedLen = opts.length > MAX_OPTIONS_PER_CONTROL ? MAX_OPTIONS_PER_CONTROL : opts.length;
-          const optSig = ref.optionsRef === opts ? ref.optSig : safeSignature(opts);
+          const optSig = ref.optionsRef === opts ? ref.optSig : computeOptionsSignature(opts);
           if (ref.optionsRef !== opts && (optSig === null || ref.optSig !== optSig)) {
             while (ref.controlEl.firstChild) ref.controlEl.removeChild(ref.controlEl.firstChild);
             for (let i = 0; i < cappedLen; i += 1) {
@@ -1475,7 +1510,7 @@ function createSchemaUiController(doc, containerEl, options) {
             : { btnClass: 'ag-segmented-btn', valueAttr: 'data-ag-segment-value', activeAttr: 'aria-pressed', role: null };
           const rawOptions = getOwn(node, 'options');
           const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
-          const optSig = ref.optionsRef === opts ? ref.optSig : safeSignature(opts);
+          const optSig = ref.optionsRef === opts ? ref.optSig : computeOptionsSignature(opts);
           if (ref.optionsRef !== opts && (optSig === null || ref.optSig !== optSig)) {
             const getLiveField = () => {
               const cur = (ref.liveSpec && ref.liveSpec.current) || node;
@@ -1535,8 +1570,10 @@ function createSchemaUiController(doc, containerEl, options) {
         syncLabelEl(ref, nodeLabel, 'span', 'ag-field-label');
         if (ref.controlEl) {
           const progVal = nodeField ? val : nodeValue;
-          ref.controlEl.value = _NumberIsFinite(_Number(progVal)) ? _Number(progVal) : 0;
-          ref.controlEl.max = _NumberIsFinite(_Number(nodeMax)) ? _Number(nodeMax) : 100;
+          const pvNum = typeof progVal === 'number' ? progVal : typeof progVal === 'string' && _StringTrim(progVal) !== '' ? _Number(progVal) : NaN;
+          const pmNum = typeof nodeMax === 'number' ? nodeMax : typeof nodeMax === 'string' && _StringTrim(nodeMax) !== '' ? _Number(nodeMax) : NaN;
+          ref.controlEl.value = _NumberIsFinite(pvNum) ? pvNum : 0;
+          ref.controlEl.max = _NumberIsFinite(pmNum) && pmNum > 0 ? pmNum : 100;
           ref.controlEl.setAttribute('aria-label', _String(nodeLabel || nodeId || resolveDefaultProgressLabel(themeAndI18n)));
           if (nodeVariant) ref.controlEl.setAttribute('data-variant', _String(nodeVariant));
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('data-variant');
@@ -1573,6 +1610,7 @@ function createSchemaUiController(doc, containerEl, options) {
     let errorId = null;
     let childrenMountEl = null;
     let optSig = null;
+    let optionsRef = null;
     let listState = null;
     const nodeType = getOwn(node, 'type');
     const nodeId = getOwn(node, 'id');
@@ -1660,8 +1698,10 @@ function createSchemaUiController(doc, containerEl, options) {
         break;
       }
       case UI_NODE_TYPE.TOGGLE: {
-        wrapperEl = doc.createElement('label');
-        wrapperEl.className = 'ag-toggle-row';
+        wrapperEl = doc.createElement('div');
+        wrapperEl.className = 'ag-field';
+        const toggleRowEl = doc.createElement('label');
+        toggleRowEl.className = 'ag-toggle-row';
         labelEl = doc.createElement('span');
         labelEl.className = 'ag-field-label';
         labelEl.textContent = _String(nodeLabel || '');
@@ -1673,8 +1713,9 @@ function createSchemaUiController(doc, containerEl, options) {
           const cur = liveSpec.current || node;
           emitChange(getOwn(cur, 'field') || getOwn(cur, 'id'), _Boolean(controlEl.checked));
         });
-        wrapperEl.appendChild(labelEl);
-        wrapperEl.appendChild(controlEl);
+        toggleRowEl.appendChild(labelEl);
+        toggleRowEl.appendChild(controlEl);
+        wrapperEl.appendChild(toggleRowEl);
         break;
       }
       case UI_NODE_TYPE.INPUT: {
@@ -1779,13 +1820,18 @@ function createSchemaUiController(doc, containerEl, options) {
         break;
       }
       case UI_NODE_TYPE.SELECT: {
-        ({ wrapperEl, labelEl } = createFieldContainer('label', nodeLabel, 'span'));
+        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel, 'label'));
         controlEl = doc.createElement('select');
+        moduleFieldAriaSeq += 1;
+        const selControlId = `ag-ctrl-${moduleFieldAriaSeq}`;
+        controlEl.setAttribute('id', selControlId);
+        if (labelEl) labelEl.setAttribute('for', selControlId);
         controlEl.className = 'ag-select';
         const rawOptions = getOwn(node, 'options');
         const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
         const cappedLen = opts.length > MAX_OPTIONS_PER_CONTROL ? MAX_OPTIONS_PER_CONTROL : opts.length;
-        optSig = safeSignature(opts);
+        optSig = computeOptionsSignature(opts);
+        optionsRef = opts;
         for (let i = 0; i < cappedLen; i += 1) {
           if (!_ObjectHasOwn(opts, i)) continue;
           const o = opts[i];
@@ -1816,7 +1862,8 @@ function createSchemaUiController(doc, containerEl, options) {
         if (nodeLabel) controlEl.setAttribute('aria-label', _String(nodeLabel));
         const rawOptions = getOwn(node, 'options');
         const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
-        optSig = safeSignature(opts);
+        optSig = computeOptionsSignature(opts);
+        optionsRef = opts;
         const getLiveField = () => {
           const cur = liveSpec.current || node;
           return getOwn(cur, 'field') || getOwn(cur, 'id');
@@ -1831,8 +1878,12 @@ function createSchemaUiController(doc, containerEl, options) {
         break;
       }
       case UI_NODE_TYPE.SLIDER: {
-        ({ wrapperEl, labelEl } = createFieldContainer('label', nodeLabel, 'span'));
+        ({ wrapperEl, labelEl } = createFieldContainer('div', nodeLabel, 'label'));
         controlEl = doc.createElement('input');
+        moduleFieldAriaSeq += 1;
+        const sliderControlId = `ag-ctrl-${moduleFieldAriaSeq}`;
+        controlEl.setAttribute('id', sliderControlId);
+        if (labelEl) labelEl.setAttribute('for', sliderControlId);
         controlEl.type = 'range';
         const nodeMin = getOwn(node, 'min');
         const nodeMax = getOwn(node, 'max');
@@ -1857,8 +1908,10 @@ function createSchemaUiController(doc, containerEl, options) {
         if (nodeVariant) controlEl.setAttribute('data-variant', _String(nodeVariant));
         const progVal = nodeField ? stateVal : nodeValue;
         const nodeMax = getOwn(node, 'max');
-        controlEl.value = _NumberIsFinite(_Number(progVal)) ? _Number(progVal) : 0;
-        controlEl.max = _NumberIsFinite(_Number(nodeMax)) ? _Number(nodeMax) : 100;
+        const pvNum = typeof progVal === 'number' ? progVal : typeof progVal === 'string' && _StringTrim(progVal) !== '' ? _Number(progVal) : NaN;
+        const pmNum = typeof nodeMax === 'number' ? nodeMax : typeof nodeMax === 'string' && _StringTrim(nodeMax) !== '' ? _Number(nodeMax) : NaN;
+        controlEl.value = _NumberIsFinite(pvNum) ? pvNum : 0;
+        controlEl.max = _NumberIsFinite(pmNum) && pmNum > 0 ? pmNum : 100;
         wrapperEl.appendChild(controlEl);
         break;
       }
@@ -1884,6 +1937,7 @@ function createSchemaUiController(doc, containerEl, options) {
       errorId,
       childrenMountEl,
       optSig,
+      optionsRef,
       listState,
       childRefs: [],
       liveSpec,
@@ -2032,6 +2086,7 @@ function createSchemaUiController(doc, containerEl, options) {
       currentState = resolvedState;
     }
     if (nextTree) {
+      collectPasswordFieldPaths(nextTree, knownPasswordFieldPaths);
       const nextSeenIds = new _Set();
       const nextRootEl = reconcileNode(nextTree, nextSeenIds, true);
       if (nextRootEl !== containerEl.firstChild) {
@@ -2057,6 +2112,7 @@ function createSchemaUiController(doc, containerEl, options) {
   function getMaskedState() {
     const cloned = cloneStateNullProto(currentState);
     const pwPaths = new _Set();
+    _SetForEach(knownPasswordFieldPaths, (p) => _SetAdd(pwPaths, p));
     collectPasswordFieldPaths(currentTree, pwPaths);
     _SetForEach(pwPaths, (pathStr) => {
       setStateField(cloned, pathStr, null);
@@ -2552,6 +2608,19 @@ function buildOverlayNodeSnapshot(el, sr, doc, headerSr = null) {
   const isPassword = tag === 'INPUT' && isPasswordInputElement(el);
   const isCheckable = tag === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio');
   const rawValue = isPassword ? null : tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ? el.value : null;
+  let isHidden = _Boolean(el.hidden || (el.hasAttribute && el.hasAttribute('hidden')));
+  if (!isHidden) {
+    let anc = el.parentNode || el.parentElement || null;
+    let hops = 0;
+    while (anc && anc !== sr && anc !== headerSr && hops < 8) {
+      if (anc.hidden || (anc.hasAttribute && anc.hasAttribute('hidden'))) {
+        isHidden = true;
+        break;
+      }
+      anc = anc.parentNode || anc.parentElement || null;
+      hops += 1;
+    }
+  }
   const rawTabIndex = getAttr('tabindex');
   let tabIndex = null;
   const trimmedTabIndex = typeof rawTabIndex === 'string' ? _StringTrim(rawTabIndex) : '';
@@ -2568,7 +2637,7 @@ function buildOverlayNodeSnapshot(el, sr, doc, headerSr = null) {
     value: rawValue === undefined || rawValue === null ? null : _String(rawValue),
     checked: isCheckable ? _Boolean(el.checked) : null,
     disabled: _Boolean(el.disabled || (el.hasAttribute && el.hasAttribute('disabled')) || ariaObj.disabled === 'true'),
-    hidden: _Boolean(el.hidden || (el.hasAttribute && el.hasAttribute('hidden'))),
+    hidden: isHidden,
     placeholder: getAttr('placeholder') || null,
     title: getAttr('title') || null,
     tabIndex,

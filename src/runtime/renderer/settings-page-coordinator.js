@@ -1,6 +1,6 @@
 'use strict';
 
-const { PLACEMENT_ZONES, SETTINGS_PAGE_KINDS } = require('../../core/domain-enums');
+const { PLACEMENT_ZONES, SETTINGS_PAGE_KINDS, TRUST_LEVELS } = require('../../core/domain-enums');
 const {
   _Map,
   _MapGet,
@@ -145,6 +145,9 @@ function createSettingsPageCoordinator(options) {
     const hasRender = typeof getOwn(spec, 'render') === 'function';
     if (!hasSchema && !hasRender) {
       throw new _Error('ERR_SETTINGS_PAGE_REQUIRES_SCHEMA_OR_RENDER');
+    }
+    if (!hasSchema && hasRender && getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED) {
+      throw new _Error('ERR_RESTRICTED_CANVAS_FORBIDDEN');
     }
     let currentSchema = initialSchema && typeof initialSchema === 'object' ? initialSchema : undefined;
     let currentState = initialState && typeof initialState === 'object' ? initialState : undefined;
@@ -298,13 +301,19 @@ function createSettingsPageCoordinator(options) {
     }
 
     const rawOrder = getOwn(spec, 'order');
+    const parsedOrder =
+      typeof rawOrder === 'number'
+        ? rawOrder
+        : typeof rawOrder === 'string' && _StringTrim(rawOrder) !== ''
+          ? _Number(rawOrder)
+          : NaN;
     const record = {
       key,
       pluginId,
       id: pageId,
       resolveTitle,
       showLocaleSwitch,
-      order: rawOrder !== undefined && rawOrder !== null && _NumberIsFinite(_Number(rawOrder)) ? _Number(rawOrder) : 100,
+      order: _NumberIsFinite(parsedOrder) ? parsedOrder : 100,
       kind: hasSchema ? SETTINGS_PAGE_KINDS.SCHEMA : SETTINGS_PAGE_KINDS.CANVAS,
       openPage,
       tabHandle,

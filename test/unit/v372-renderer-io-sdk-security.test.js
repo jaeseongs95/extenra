@@ -797,12 +797,12 @@ test('TC-V372-CTX-02: context-v3 overlays (modal/panel/popup), escape stack, out
     assert.equal(focusRestored, 1);
 
     // Pointerdown inside panel or on anchorEl does NOT close panel; pointerdown outside DOES close it
-    doc.dispatchEvent({ type: 'pointerdown', target: panel.element, composedPath: () => [panel.element] });
+    doc.dispatchEvent({ type: 'pointerdown', target: panel.element, isTrusted: true, composedPath: () => [panel.element] });
     assert.equal(panelClosed, 0);
-    doc.dispatchEvent({ type: 'pointerdown', target: anchorBtn, composedPath: () => [anchorBtn] });
+    doc.dispatchEvent({ type: 'pointerdown', target: anchorBtn, isTrusted: true, composedPath: () => [anchorBtn] });
     assert.equal(panelClosed, 0);
     const outsideEl = doc.createElement('div');
-    doc.dispatchEvent({ type: 'pointerdown', target: outsideEl, composedPath: () => [outsideEl] });
+    doc.dispatchEvent({ type: 'pointerdown', target: outsideEl, isTrusted: true, composedPath: () => [outsideEl] });
     assert.equal(panelClosed, 1);
 
     // 4. Open a second modal and trigger native dialog `cancel` event

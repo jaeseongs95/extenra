@@ -540,8 +540,6 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
       nodeType: 1,
       tagName: String(tag).toUpperCase(),
       style: {},
-      children: [],
-      parentNode: null,
       isConnected: true,
       open: false,
       setAttribute(k, v) {
@@ -592,6 +590,12 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
         return c;
       },
     };
+    Object.defineProperties(el, {
+      children: { value: [], writable: true, configurable: true, enumerable: false },
+      parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+      shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+      host: { value: null, writable: true, configurable: true, enumerable: false },
+    });
     return el;
   };
   const body = makeEl('body');
@@ -648,13 +652,28 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
   const ctxA = kernel.createPluginHandle({ pluginId: 'r2-ui-a', version: '1.0.0', trustLevel: 'restricted' }, hostToken);
   const ctxB = kernel.createPluginHandle({ pluginId: 'r2-ui-b', version: '1.0.0', trustLevel: 'restricted' }, hostToken);
 
+  // Helper to locate mounted overlay nodes without relying on restricted handle.element
+  const findOverlays = (root, kind, owner) =>
+    root.children.filter(
+      (c) =>
+        c &&
+        c.getAttribute &&
+        c.getAttribute('data-addon-host-v3-overlay') === kind &&
+        (!owner || c.getAttribute('data-addon-host-owner') === owner)
+    );
+
   // Spoofed DOM dialog MUST NEVER hijack popups
   const standalonePopup = ctxA.ui.openPopup({ title: 'Standalone Popup' });
-  assert.equal(standalonePopup.element.parentNode, body, 'Spoofed <dialog> must not hijack popup');
+  assert.equal(standalonePopup.element, null, 'Restricted popup must keep handle.element null');
+  const standalonePopupEl = findOverlays(body, 'popup', 'r2-ui-a')[0];
+  assert.equal(Boolean(standalonePopupEl && standalonePopupEl.parentNode === body), true, 'Spoofed <dialog> must not hijack popup');
   standalonePopup.close();
 
   // Host-owned modal of ctxA accepts same-plugin popup, rejects cross-plugin popup and persistent panel
   const modal = ctxA.ui.openModal({ title: 'Outer Modal' });
+  assert.equal(modal.element, null, 'Restricted modal must keep handle.element null');
+  const modalEl = findOverlays(body, 'modal', 'r2-ui-a')[0];
+  assert.ok(modalEl, 'Mounted modal dialog must exist in body');
   let childPopClosed = 0;
   let spawnedDuringTeardown = null;
   const childPopup = ctxA.ui.openPopup({
@@ -667,15 +686,22 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
   const persistentPanel = ctxA.ui.openPanel({ title: 'Side Panel' });
   const peerPopup = ctxB.ui.openPopup({ title: 'Peer Popup' });
 
-  assert.equal(childPopup.element.parentNode, modal.element, 'Same-plugin popup mounts inside active host modal');
-  assert.equal(persistentPanel.element.parentNode, body, 'Persistent panel must mount on body, not transient modal');
-  assert.equal(peerPopup.element.parentNode, body, 'Cross-plugin popup must mount on body, not another plugin modal');
+  assert.equal(childPopup.element, null);
+  assert.equal(persistentPanel.element, null);
+  assert.equal(peerPopup.element, null);
+  const childPopupEl = findOverlays(modalEl, 'popup', 'r2-ui-a')[0];
+  const persistentPanelEl = findOverlays(body, 'panel', 'r2-ui-a')[0];
+  const peerPopupEl = findOverlays(body, 'popup', 'r2-ui-b')[0];
+  assert.equal(Boolean(childPopupEl && childPopupEl.parentNode === modalEl), true, 'Same-plugin popup mounts inside active host modal');
+  assert.equal(Boolean(persistentPanelEl && persistentPanelEl.parentNode === body), true, 'Persistent panel must mount on body, not transient modal');
+  assert.equal(Boolean(peerPopupEl && peerPopupEl.parentNode === body), true, 'Cross-plugin popup must mount on body, not another plugin modal');
 
   // Closing parent modal cascade-closes childPopup, fires onClose, and mounts post-teardown popup onto body
   modal.close();
   assert.equal(childPopClosed, 1, 'Parent modal close must cascade-close nested child popup');
   assert.ok(spawnedDuringTeardown, 'Popup opened during child onClose must succeed');
-  assert.equal(spawnedDuringTeardown.element.parentNode, body, 'Popup opened during teardown must mount on body');
+  const spawnedEl = findOverlays(body, 'popup', 'r2-ui-a')[0];
+  assert.equal(Boolean(spawnedEl && spawnedEl.parentNode === body), true, 'Popup opened during teardown must mount on body');
 
   spawnedDuringTeardown.close();
   persistentPanel.close();
@@ -684,11 +710,15 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
   // Out-of-order stacked modals: closing bottom modal preserves top modal in trusted active modal stack
   const m1 = ctxA.ui.openModal({ title: 'Modal 1' });
   const m2 = ctxA.ui.openModal({ title: 'Modal 2' });
+  const m2El = findOverlays(body, 'modal', 'r2-ui-a')[1];
+  assert.ok(m2El);
   m1.close();
   const topModalPopup = ctxA.ui.openPopup({ title: 'Popup on Remaining Modal 2' });
-  assert.equal(topModalPopup.element.parentNode, m2.element, 'Remaining top modal must still host same-plugin popup after bottom modal closes');
+  const topModalPopupEl = findOverlays(m2El, 'popup', 'r2-ui-a')[0];
+  assert.equal(Boolean(topModalPopupEl && topModalPopupEl.parentNode === m2El), true, 'Remaining top modal must still host same-plugin popup after bottom modal closes');
   m2.close();
-  assert.equal(topModalPopup.element.parentNode, null, 'Closing remaining modal must cascade-close its child popup');
+  assert.equal(topModalPopupEl.parentNode === null, true, 'Closing remaining modal must cascade-close its child popup');
+  assert.equal(topModalPopup.close(), false);
 
   assert.equal(activePortalClaims.size, 0, 'All PortalArbiter claims must be released cleanly with zero leaks');
   assert.equal((winListeners.get('keydown') || new Set()).size, 0, 'All keydown Escape listeners must be detached');

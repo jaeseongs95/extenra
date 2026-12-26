@@ -59,18 +59,21 @@ function makeMockDom(url = 'https://antigravity.google.com/workspace') {
     constructor(tagName, ownerDocument, nodeType = 1) {
       this.tagName = tagName ? String(tagName).toUpperCase() : '';
       this.nodeType = nodeType;
-      this.ownerDocument = ownerDocument;
-      this.parentNode = null;
-      this.parentElement = null;
-      this.childNodes = [];
-      this.children = [];
       this.attributes = new Map();
       this.style = {};
-      this.listeners = new Map();
-      this.shadowRoot = null;
       this._text = '';
       this.className = '';
       this.id = '';
+      Object.defineProperties(this, {
+        ownerDocument: { value: ownerDocument, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
+        childNodes: { value: [], writable: true, configurable: true, enumerable: false },
+        children: { value: [], writable: true, configurable: true, enumerable: false },
+        listeners: { value: new Map(), writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get firstChild() {
       return this.childNodes[0] || null;
@@ -551,8 +554,9 @@ test('TC-U3: interactive Shadow-DOM Settings Tab & Quick Action clicks work, hos
           addonHost.ui.registerSettingsPage({
             id: 'prefs',
             title: 'Open Preferences',
-            render() {
+            getSchema() {
               settingsSelected += 1;
+              return { type: 'text', text: 'Preferences' };
             },
           });
           addonHost.ui.registerCommand('toggle-mode', {

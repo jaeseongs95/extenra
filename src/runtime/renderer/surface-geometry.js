@@ -39,8 +39,8 @@ const {
   freezeNullDict,
   reportSafeWarn,
   _Boolean,
+  _Number,
 } = require('./primordials');
-const _Number = Number;
 
 const SURFACE_MEASURE_SOURCES = freezeNullDict({
   SELECTOR: 'selector',

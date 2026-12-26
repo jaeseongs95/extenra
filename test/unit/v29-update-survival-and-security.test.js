@@ -925,7 +925,14 @@ test('TC-V29-06: Remote Web drawer click handlers ignore synthetic untrusted cli
         defineJs('index.js', (module) => {
           module.exports = (addonHost) => {
             addonHost.ui.registerCommand('do-it', { label: 'Do It', run() { actionCalls += 1; } });
-            addonHost.ui.registerSettingsPage({ id: 'cfg', title: 'Cfg', render() { tabCalls += 1; } });
+            addonHost.ui.registerSettingsPage({
+              id: 'cfg',
+              title: 'Cfg',
+              getSchema() {
+                tabCalls += 1;
+                return { type: 'text', text: 'Cfg' };
+              },
+            });
           };
         });
       },
