@@ -1711,13 +1711,11 @@ function runSdkCli(argv = process.argv.slice(2), options = {}) {
 }
 
 function detectOutputFormat(argv) {
-  for (let i = 0; i < argv.length; i += 1) {
-    const tok = argv[i];
-    if (tok === '--') break;
-    if (tok === '--format' && argv[i + 1] === 'text') return 'text';
-    if (tok === '--format=text') return 'text';
-  }
-  return 'json';
+  if (!Array.isArray(argv) || argv.length === 0) return 'json';
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === '--help' || cmd === '-h' || cmd === SDK_COMMAND.INIT) return 'json';
+  const parsed = parseSdkCliArgs(rest, cmd);
+  return parsed && parsed.ok && parsed.outputFormat === 'text' ? 'text' : 'json';
 }
 
 if (require.main === module) {
