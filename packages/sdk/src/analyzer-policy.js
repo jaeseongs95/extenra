@@ -225,13 +225,14 @@ function scrubPublicMessage(raw) {
 function classifyRuleId(msg) {
   const lower = String(msg || '').toLowerCase();
   if (lower.includes('budget exceeded')) return RULE_IDS.LIMIT_BUDGET;
-  if (lower.includes('syntax error') || lower.includes('err_bundle_syntax_invalid') || lower.includes('parse_error') || lower.includes('invalid-utf8')) {
+  if (lower.includes('syntax error') || lower.includes('err_bundle_syntax_invalid') || lower.includes('parse_error') || lower.includes('invalid-utf8') || lower.includes('in json')) {
     return RULE_IDS.PARSE;
   }
   if (lower.includes('blob url') || lower.includes('executable blob')) return RULE_IDS.BLOB;
   if (
     lower.includes('require') ||
     lower.includes('unsafe_json_proto_key') ||
+    lower.includes('err_json_max_depth_exceeded') ||
     lower.includes('module_not_found') ||
     lower.includes('module-level arguments') ||
     lower.includes('static import declaration') ||
@@ -266,6 +267,8 @@ function classifyRuleId(msg) {
     lower.includes('document.write') ||
     lower.includes('document.writeln') ||
     lower.includes('document.open') ||
+    lower.includes('attribute node sink') ||
+    lower.includes('serviceworker.register') ||
     lower.includes('attribute sink') ||
     lower.includes('execcommand') ||
     lower.includes('srcdoc')
@@ -307,12 +310,17 @@ function buildDiagnosticsFromEntries(rawViolations, locEntries = null) {
   const out = [];
   const seen = new Set();
   if (Array.isArray(locEntries) && locEntries.length > 0) {
+    const coveredRaw = new Set();
     for (let i = 0; i < locEntries.length; i += 1) {
       const entry = locEntries[i];
       if (!entry || typeof entry !== 'object') continue;
       const rawMessage = readOwnValue(entry, 'rawMessage');
       if (typeof rawMessage !== 'string') continue;
       const entryFile = readOwnValue(entry, 'file');
+      coveredRaw.add(rawMessage);
+      if (typeof entryFile === 'string' && entryFile) {
+        coveredRaw.add(`[${entryFile}] ${rawMessage}`);
+      }
       const entryRuleId = readOwnValue(entry, 'ruleId');
       const base = classifyViolationMessage(rawMessage, typeof entryFile === 'string' && entryFile ? entryFile : null);
       const overrideRule =
@@ -340,6 +348,16 @@ function buildDiagnosticsFromEntries(rawViolations, locEntries = null) {
           remediation,
         })
       );
+    }
+    const list = Array.isArray(rawViolations) ? rawViolations : [];
+    for (let i = 0; i < list.length; i += 1) {
+      const raw = list[i];
+      if (typeof raw !== 'string' || coveredRaw.has(raw)) continue;
+      const diag = classifyViolationMessage(raw);
+      const key = `${diag.ruleId}|${diag.file || ''}|${diag.message}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(diag);
     }
     return out;
   }
