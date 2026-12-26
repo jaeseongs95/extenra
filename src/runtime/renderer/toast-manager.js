@@ -837,6 +837,7 @@ function createToastAndDialogManager(doc, win, options) {
 
       if (typeof dlg.addEventListener === 'function') {
         dlg.addEventListener('cancel', (ev) => {
+          if (ev && ev.isTrusted === false) return;
           if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
           finish(mode === DIALOG_MODES.PROMPT ? null : false);
         });
@@ -1066,6 +1067,15 @@ function createToastAndDialogManager(doc, win, options) {
     return null;
   }
 
+  function getClosedShadowRoots() {
+    const roots = [];
+    if (toastShadowRoot) pushSafeOwn(roots, toastShadowRoot);
+    _MapForEach(activeDialogMeta, (rec) => {
+      if (rec && rec.sr) pushSafeOwn(roots, rec.sr);
+    });
+    return _ObjectFreeze(roots);
+  }
+
   return _ObjectFreeze({
     showToast,
     confirm,
@@ -1074,6 +1084,7 @@ function createToastAndDialogManager(doc, win, options) {
     listDialogSnapshots,
     getToastViewportBox,
     getDialogViewportBox,
+    getClosedShadowRoots,
     disposePlugin,
     dispose,
   });

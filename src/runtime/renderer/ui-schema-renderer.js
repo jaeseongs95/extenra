@@ -42,6 +42,8 @@ const {
   _String,
   _StringTrim,
   _StringToLowerCase,
+  _StringToUpperCase,
+  _StringReplace,
   _StringStartsWith,
   _StringSplit,
   _Number,
@@ -50,6 +52,7 @@ const {
   defineSafeDataProp,
   pushSafeOwn,
   getOwn,
+  regexTestSafe,
   isTrustedUiEvent,
   reportSafeWarn,
   _Boolean,
@@ -2310,13 +2313,20 @@ function readLocaleSwitchSnapshot(rootEl, themeAndI18n) {
   });
 }
 
+const INTEGER_STR_RE = /^-?\d+$/;
+
 function escapeAttrSelectorValue(val) {
-  return _String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  let out = _StringReplace(_String(val), /\\/g, '\\\\');
+  out = _StringReplace(out, /"/g, '\\"');
+  out = _StringReplace(out, /\n/g, '\\a ');
+  out = _StringReplace(out, /\r/g, '\\d ');
+  out = _StringReplace(out, /\f/g, '\\c ');
+  return out;
 }
 
 function unwrapFieldControl(el) {
   if (!el || typeof el.tagName !== 'string') return el;
-  const tag = el.tagName.toUpperCase();
+  const tag = _StringToUpperCase(el.tagName);
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return el;
   if (tag === 'DIV' || tag === 'LABEL') {
     const inner = queryFirstSafe(el, 'input, textarea, select, button');
@@ -2391,15 +2401,38 @@ const HARNESS_ARIA_KEYS = _ObjectFreeze([
   'current',
 ]);
 
+function isShadowRootLike(root) {
+  return _Boolean(root && typeof root === 'object' && (root.mode !== undefined || root.host !== undefined || root.tagName === '#shadow-root'));
+}
+
+function resolveFocusedElementInRoot(sr, doc, headerSr = null) {
+  if (sr && sr.activeElement) return sr.activeElement;
+  if (headerSr && headerSr.activeElement) return headerSr.activeElement;
+  const docActive = doc && doc.activeElement ? doc.activeElement : null;
+  if (!docActive) return null;
+  if (isShadowRootLike(sr)) {
+    if (typeof sr.contains === 'function' && sr.contains(docActive)) return docActive;
+    if (headerSr && typeof headerSr.contains === 'function' && headerSr.contains(docActive)) return docActive;
+    return null;
+  }
+  if (sr && typeof sr.contains === 'function') {
+    if (sr.contains(docActive)) return docActive;
+    if (headerSr && typeof headerSr.contains === 'function' && headerSr.contains(docActive)) return docActive;
+    return null;
+  }
+  return docActive;
+}
+
 /**
  * Builds a frozen serializable snapshot DTO for an overlay node or control.
  *
  * @param {Record<string, unknown> | null | undefined} el
  * @param {Record<string, unknown> | null | undefined} sr
  * @param {Record<string, unknown> | null | undefined} doc
+ * @param {Record<string, unknown> | null | undefined} [headerSr]
  * @returns {Record<string, unknown> | null}
  */
-function buildOverlayNodeSnapshot(el, sr, doc) {
+function buildOverlayNodeSnapshot(el, sr, doc, headerSr = null) {
   if (!el) return null;
   const getAttr = typeof el.getAttribute === 'function' ? (k) => el.getAttribute(k) : () => null;
   const ariaObj = _ObjectCreate(null);
@@ -2408,14 +2441,15 @@ function buildOverlayNodeSnapshot(el, sr, doc) {
     const v = getAttr(`aria-${k}`);
     ariaObj[k] = v === undefined || v === null ? null : _String(v);
   }
-  const active = (sr && sr.activeElement) || (doc && doc.activeElement) || null;
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : null;
+  const active = resolveFocusedElementInRoot(sr, doc, headerSr);
+  const tag = typeof el.tagName === 'string' ? _StringToUpperCase(el.tagName) : null;
   const isCheckable = tag === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio');
   const rawValue = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ? el.value : null;
   const rawTabIndex = getAttr('tabindex');
   let tabIndex = null;
-  if (typeof rawTabIndex === 'string' && /^-?\d+$/.test(rawTabIndex.trim())) {
-    tabIndex = _Number(rawTabIndex.trim());
+  const trimmedTabIndex = typeof rawTabIndex === 'string' ? _StringTrim(rawTabIndex) : '';
+  if (trimmedTabIndex && regexTestSafe(INTEGER_STR_RE, trimmedTabIndex)) {
+    tabIndex = _Number(trimmedTabIndex);
   } else if (typeof el.tabIndex === 'number') {
     tabIndex = el.tabIndex;
   }
@@ -2426,7 +2460,7 @@ function buildOverlayNodeSnapshot(el, sr, doc) {
     textContent: _String(el.textContent || ''),
     value: rawValue === undefined || rawValue === null ? null : _String(rawValue),
     checked: isCheckable ? _Boolean(el.checked) : null,
-    disabled: _Boolean(el.disabled || el.hasAttribute && el.hasAttribute('disabled') || ariaObj.disabled === 'true'),
+    disabled: _Boolean(el.disabled || (el.hasAttribute && el.hasAttribute('disabled')) || ariaObj.disabled === 'true'),
     hidden: _Boolean(el.hidden || (el.hasAttribute && el.hasAttribute('hidden'))),
     placeholder: getAttr('placeholder') || null,
     title: getAttr('title') || null,
@@ -2462,10 +2496,11 @@ function collectOverlayNodeIds(sr) {
  *
  * @param {Record<string, unknown> | null | undefined} sr
  * @param {Record<string, unknown> | null | undefined} doc
+ * @param {Record<string, unknown> | null | undefined} [headerSr]
  * @returns {string | null}
  */
-function findFocusedOverlayNodeId(sr, doc) {
-  let cur = (sr && sr.activeElement) || (doc && doc.activeElement) || null;
+function findFocusedOverlayNodeId(sr, doc, headerSr = null) {
+  let cur = resolveFocusedElementInRoot(sr, doc, headerSr);
   let hops = 0;
   while (cur && hops < 16) {
     const id = typeof cur.getAttribute === 'function' ? cur.getAttribute('data-ag-node-id') : null;

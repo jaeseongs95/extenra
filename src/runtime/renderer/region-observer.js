@@ -465,9 +465,15 @@ function createRegionObserver(doc, win, options) {
     _MapDelete(observersByPlugin, pluginId);
   }
 
+  function countPluginObservers(pluginId) {
+    const set = _MapGet(observersByPlugin, pluginId);
+    return set ? _SetSize(set) : 0;
+  }
+
   return _ObjectFreeze({
     observeRegion,
     observeMutations,
+    countPluginObservers,
     disposePluginObservers,
   });
 }

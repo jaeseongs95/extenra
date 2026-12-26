@@ -4901,6 +4901,7 @@ function createHostSettingsUi(doc, win, opts) {
       safeAppendChild(headerActions, localeSwitch.element);
     }
     safeAppendChild(header, headerActions);
+    let headerShadowRef = null;
     inlineHeaderStyleEl = null;
     canvasStyleEl = null;
     if (domPrims.hasNativeDom || typeof header.attachShadow === 'function' || isCanvas) {
@@ -4910,6 +4911,7 @@ function createHostSettingsUi(doc, win, opts) {
         try {
           const headerShadow = safeAttachShadow(headerHost, SHADOW_MODES.CLOSED);
           if (!headerShadow) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          headerShadowRef = headerShadow;
           const hStyle = safeCreateElement('style');
           hStyle.textContent = combinedInlineCss;
           inlineHeaderStyleEl = hStyle;
@@ -4929,6 +4931,7 @@ function createHostSettingsUi(doc, win, opts) {
     }
 
     let bodyEl;
+    let canvasShadowRef = null;
     if (isCanvas && (domPrims.hasNativeDom || typeof pageWrap.attachShadow === 'function')) {
       const canvasHost = safeCreateElement('div');
       canvasHost.className = 'ag-inline-canvas-host';
@@ -4948,6 +4951,7 @@ function createHostSettingsUi(doc, win, opts) {
           closePluginPane({ restoreNative: true });
           throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
         }
+        canvasShadowRef = canvasShadow;
         const cStyle = safeCreateElement('style');
         cStyle.textContent = combinedInlineCss;
         canvasStyleEl = cStyle;
@@ -5068,6 +5072,9 @@ function createHostSettingsUi(doc, win, opts) {
     activePluginPageId = ownerPageId !== undefined ? ownerPageId : null;
     activePluginCloseFn = notifyClosedOnce;
     activeInlineOverlayId = inlineOverlayId;
+    activeNativeTabLabel = null;
+    const inlineBodyFocusRoot = isCanvas && canvasShadowRef ? canvasShadowRef : pluginShadowRoot || bodyEl;
+    const inlineHeaderFocusRoot = headerShadowRef || pluginShadowRoot || header;
     if (overlayRegistry && typeof overlayRegistry.register === 'function') {
       overlayRegistry.register(inlineOverlayId, {
         id: inlineOverlayId,
@@ -5083,12 +5090,13 @@ function createHostSettingsUi(doc, win, opts) {
         getLocaleSwitchSnapshot: () => readLocaleSwitchSnapshot(header, themeAndI18n),
         hasCanvasBody: isCanvas,
         getNodeIds: () => collectOverlayNodeIds(bodyEl),
-        getFocusedNodeId: () => findFocusedOverlayNodeId(bodyEl, doc),
+        getFocusedNodeId: () => findFocusedOverlayNodeId(inlineBodyFocusRoot, doc, inlineHeaderFocusRoot),
         getStyleText: () => (pluginStyleEl ? _String(pluginStyleEl.textContent || '') : null),
         getBorderRadius: () => (pluginPaneHostElement && pluginPaneHostElement.style ? pluginPaneHostElement.style.borderRadius || null : null),
         isOpen: () => !closed,
         getState: () => (schemaController ? schemaController.getState() : null),
-        getNodeSnapshot: (target) => buildOverlayNodeSnapshot(resolveOverlayTargetElement(bodyEl, header, target), bodyEl, doc),
+        getNodeSnapshot: (target) =>
+          buildOverlayNodeSnapshot(resolveOverlayTargetElement(bodyEl, header, target), inlineBodyFocusRoot, doc, inlineHeaderFocusRoot),
         getTargetViewportBox: (target) => readElementViewportBox(resolveOverlayTargetElement(bodyEl, header, target)),
       });
     }
@@ -5151,6 +5159,7 @@ function createHostSettingsUi(doc, win, opts) {
     syncHostThemeAttribute();
     paneHostElement.style.display = 'block';
     isOpen = true;
+    activeNativeTabLabel = null;
     updateNavVisualState(true, activeTheme);
     updatePluginNavVisualState(null, null, null, null);
     renderPanel();
@@ -5435,6 +5444,8 @@ function createHostSettingsUi(doc, win, opts) {
         }
       }
       if (clickHost && clickHost.contains && clickHost.contains(target)) {
+        const clickedLabel = _StringTrim(_String(target.textContent || ''));
+        activeNativeTabLabel = clickedLabel || null;
         closePanel({ restoreNative: false });
         closePluginPane({ restoreNative: true });
         if (!isOpen && !activePluginPageKey) {
@@ -5835,9 +5846,15 @@ function createHostSettingsUi(doc, win, opts) {
         isOpen,
         activePluginPageKey,
         activeNativeTabLabel,
-        nativePanelVisible: _Boolean(!isOpen && !activePluginPageKey && mountedContentPane),
+        nativePanelVisible: _Boolean(!isOpen && !activePluginPageKey && mountedContentPane && mountedContentPane.isConnected !== false),
         inlineOverlayId: activeInlineOverlayId,
       }),
+    getClosedShadowRoots: () => {
+      const roots = [];
+      if (shadowRoot) pushSafeOwn(roots, shadowRoot);
+      if (pluginShadowRoot) pushSafeOwn(roots, pluginShadowRoot);
+      return _ObjectFreeze(roots);
+    },
     getElements: () => ({
       navElement,
       pluginNavElements: _ArraySlice(pluginNavElements),

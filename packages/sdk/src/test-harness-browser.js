@@ -9,6 +9,14 @@
 
 const TEST_HARNESS_VERSION = 1;
 
+const _hasOwn = Object.prototype.hasOwnProperty;
+
+function readOwnString(obj, key) {
+  if (!obj || typeof obj !== 'object' || !_hasOwn.call(obj, key)) return null;
+  const val = obj[key];
+  return typeof val === 'string' && val ? val : null;
+}
+
 function assertKernelMethod(kernel, name) {
   if (!kernel || typeof kernel[name] !== 'function') {
     throw new Error(`ERR_TEST_HARNESS_METHOD_UNAVAILABLE:${name}`);
@@ -36,15 +44,15 @@ function createKernelTestHarness(kernel, hostToken) {
     getTargetViewportBox: (scope) => assertKernelMethod(kernel, 'getTargetViewportBox')(scope, hostToken),
     getStatusItems: (filter) => {
       const items = assertKernelMethod(kernel, 'listStatusItems')(hostToken);
-      const pid = filter && typeof filter === 'object' ? filter.pluginId : null;
+      const pid = readOwnString(filter, 'pluginId');
       return pid ? Object.freeze(items.filter((it) => it && it.pluginId === pid)) : Object.freeze(items.slice());
     },
     invokeStatusItem: (pluginId, itemId, clickEv) =>
       assertKernelMethod(kernel, 'invokeStatusItem')(pluginId, itemId, clickEv, hostToken),
     getSectionActions: (filter) => {
       const items = assertKernelMethod(kernel, 'listSectionActions')(hostToken);
-      const pid = filter && typeof filter === 'object' ? filter.pluginId : null;
-      const target = filter && typeof filter === 'object' ? filter.target : null;
+      const pid = readOwnString(filter, 'pluginId');
+      const target = readOwnString(filter, 'target');
       return Object.freeze(
         items.filter((it) => {
           if (!it) return false;
@@ -58,7 +66,7 @@ function createKernelTestHarness(kernel, hostToken) {
       assertKernelMethod(kernel, 'invokeSectionAction')(pluginId, actionId, clickEv, hostToken),
     getSettingsPages: (filter) => {
       const items = assertKernelMethod(kernel, 'listSettingsPages')(hostToken);
-      const pid = filter && typeof filter === 'object' ? filter.pluginId : null;
+      const pid = readOwnString(filter, 'pluginId');
       return pid ? Object.freeze(items.filter((it) => it && it.pluginId === pid)) : Object.freeze(items.slice());
     },
     openSettingsPage: (pluginId, pageId) => {
@@ -75,7 +83,7 @@ function createKernelTestHarness(kernel, hostToken) {
     getSettingsUiState: () => assertKernelMethod(kernel, 'getSettingsUiState')(hostToken),
     getCommands: (filter) => {
       const items = assertKernelMethod(kernel, 'listHostActions')(hostToken);
-      const pid = filter && typeof filter === 'object' ? filter.pluginId : null;
+      const pid = readOwnString(filter, 'pluginId');
       return pid ? Object.freeze(items.filter((it) => it && it.pluginId === pid)) : Object.freeze(items.slice());
     },
     invokeCommand: (pluginId, actionId, ...args) =>
@@ -84,16 +92,27 @@ function createKernelTestHarness(kernel, hostToken) {
     setLocale: (locale, opts) => assertKernelMethod(kernel, 'setHostLocale')(locale, hostToken, opts),
     getErrors: (filter) => {
       const items = assertKernelMethod(kernel, 'getErrors')(hostToken);
-      const pid = filter && typeof filter === 'object' ? filter.pluginId : null;
+      const pid = readOwnString(filter, 'pluginId');
       return pid ? Object.freeze(items.filter((it) => it && it.pluginId === pid)) : Object.freeze(items.slice());
     },
     getMountedArtifactSummary: (pluginId) => assertKernelMethod(kernel, 'getMountedArtifactSummary')(pluginId, hostToken),
     emitHostEvent: (topic, payload) => assertKernelMethod(kernel, 'emitHostEvent')(topic, payload, hostToken),
-    emitUpdateStatus: (pluginId, status) =>
-      assertKernelMethod(kernel, 'pushUpdateStatus')(
-        { kind: 'plugin-update-status', state: { plugins: { [pluginId]: { ...(status || {}), pluginId } } } },
+    emitUpdateStatus: (pluginId, status) => {
+      const safeStatus = Object.create(null);
+      if (status && typeof status === 'object') {
+        for (const k of Object.keys(status)) {
+          if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+          safeStatus[k] = status[k];
+        }
+      }
+      safeStatus.pluginId = pluginId;
+      const pluginsMap = Object.create(null);
+      pluginsMap[pluginId] = safeStatus;
+      return assertKernelMethod(kernel, 'pushUpdateStatus')(
+        { kind: 'plugin-update-status', state: { plugins: pluginsMap } },
         hostToken
-      ),
+      );
+    },
     disposePlugin: (pluginId) => assertKernelMethod(kernel, 'disposePlugin')(pluginId, hostToken),
   });
 }

@@ -49,6 +49,7 @@ const {
   _Boolean,
   _ArraySlice,
   _StringSplit,
+  _StringToUpperCase,
 } = require('./primordials');
 const {
   hardenReturnedPromise,
@@ -560,6 +561,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
   const pluginUpdateListeners = new _Map(); // pluginId -> Set<Function>
   const pluginConfigScopes = new _Map(); // pluginId -> Map<scopeId, { scopeId, access, maxBytes }>
   const pluginV3Contexts = new _Map(); // pluginId -> AddonContextV3
+  const pluginTimerCounters = new _Map(); // pluginId -> () => number
   const stagedHandles = new _Map(); // runNonce -> { pluginId, handle } (CSP-safe two-phase execution)
   const recordedErrors = [];
   let nonceSeq = 0;
@@ -858,6 +860,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       if (sectionActionRegistry) sectionActionRegistry.disposePlugin(pluginId);
       if (settingsPageCoordinator) settingsPageCoordinator.disposePlugin(pluginId);
       if (serviceBus) serviceBus.disposePlugin(pluginId);
+      _MapDelete(pluginTimerCounters, pluginId);
       if (eventBus) eventBus.disposePlugin(pluginId);
       if (storageV3) storageV3.disposePlugin(pluginId);
       _MapDelete(pluginV3Contexts, pluginId);
@@ -1626,6 +1629,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       addManagedListener: addManagedListenerFn,
       safeTimers: bootSafeTimers,
       overlayRegistry,
+      onRegisterTimerCounter: (counterFn) => {
+        if (typeof counterFn === 'function') _MapSet(pluginTimerCounters, pluginId, counterFn);
+      },
     });
     _MapSet(pluginV3Contexts, pluginId, v3Context);
 
@@ -2010,6 +2016,18 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     if (root) pushSafeOwn(stack, root);
     if (doc && doc.head && doc.head !== root) pushSafeOwn(stack, doc.head);
     if (doc && doc.body && doc.body !== root) pushSafeOwn(stack, doc.body);
+    if (toastManager && typeof toastManager.getClosedShadowRoots === 'function') {
+      const tRoots = toastManager.getClosedShadowRoots();
+      for (let i = 0; i < tRoots.length; i += 1) {
+        if (tRoots[i]) pushSafeOwn(stack, tRoots[i]);
+      }
+    }
+    if (hostSettingsUi && typeof hostSettingsUi.getClosedShadowRoots === 'function') {
+      const hRoots = hostSettingsUi.getClosedShadowRoots();
+      for (let i = 0; i < hRoots.length; i += 1) {
+        if (hRoots[i]) pushSafeOwn(stack, hRoots[i]);
+      }
+    }
     let steps = 0;
     while (stack.length > 0 && steps < 10000) {
       const cur = stack[stack.length - 1];
@@ -2020,7 +2038,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       const getAttr = typeof cur.getAttribute === 'function' ? (k) => cur.getAttribute(k) : null;
       if (getAttr) {
         const owner = getAttr('data-addon-host-owner');
-        const tag = typeof cur.tagName === 'string' ? cur.tagName.toUpperCase() : '';
+        const tag = typeof cur.tagName === 'string' ? _StringToUpperCase(cur.tagName) : '';
         if (owner === pluginId) {
           ownerNodeCount += 1;
           if (getAttr('data-addon-host-slot')) slotCount += 1;
@@ -2178,6 +2196,12 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       const disposers = _MapGet(pluginDisposers, pid);
       const activeDisposerCount = disposers ? _SetSize(disposers) : 0;
+      const activeObserverCount =
+        regionObserver && typeof regionObserver.countPluginObservers === 'function'
+          ? regionObserver.countPluginObservers(pid)
+          : 0;
+      const timerCounter = _MapGet(pluginTimerCounters, pid);
+      const activeTimerCount = typeof timerCounter === 'function' ? timerCounter() : 0;
       return _ObjectFreeze({
         pluginId: pid,
         ownerNodeCount: domCounts.ownerNodeCount,
@@ -2190,9 +2214,9 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         settingsPageCount,
         styleCount: domCounts.styleCount,
         sharedStyleCount: domCounts.sharedStyleCount,
-        activeObserverCount: 0,
+        activeObserverCount,
         activeListenerCount: activeDisposerCount,
-        activeTimerCount: 0,
+        activeTimerCount,
       });
     },
     getErrors: (token) => {

@@ -417,6 +417,7 @@ function createAddonContextV3(rawOptions) {
   const addManagedListener = getOwn(rawOptions, 'addManagedListener');
   const safeTimers = getOwn(rawOptions, 'safeTimers');
   const overlayRegistry = getOwn(rawOptions, 'overlayRegistry') || null;
+  const onRegisterTimerCounter = getOwn(rawOptions, 'onRegisterTimerCounter');
   // Use own-property lookups so inherited prototype properties never expose undeclared capabilities.
   const pluginId = getOwn(pluginMeta, 'pluginId');
   const displayName = getOwn(pluginMeta, 'displayName') || pluginId;
@@ -527,6 +528,9 @@ function createAddonContextV3(rawOptions) {
   const browserIo = createBrowserIo(doc, win, { hostBridge, assertActive });
   const activeTimeouts = new _Set();
   const activeIntervals = new _Set();
+  if (typeof onRegisterTimerCounter === 'function') {
+    onRegisterTimerCounter(() => _SetSize(activeTimeouts) + _SetSize(activeIntervals));
+  }
   addDisposer(() => {
     _SetForEach(activeTimeouts, (tid) => {
       try {
@@ -943,7 +947,14 @@ function createAddonContextV3(rawOptions) {
               : _String(liveTitle || '');
           },
           attributionText: badge ? _String(badge.textContent || '') : `Addon: ${displayName}`,
-          getPlacement: () => normalizeOverlayPlacementDto(tracker ? tracker.reposition() : null),
+          getPlacement: () =>
+            normalizeOverlayPlacementDto(
+              tracker
+                ? typeof tracker.getLastPlacement === 'function'
+                  ? tracker.getLastPlacement()
+                  : tracker.reposition()
+                : null
+            ),
           reposition: () => normalizeOverlayPlacementDto(tracker ? tracker.reposition() : null),
           getLocale: () => (themeAndI18n && typeof themeAndI18n.getLocale === 'function' ? _String(themeAndI18n.getLocale() || 'en') : 'en'),
           getLocaleSwitchSnapshot: () => readLocaleSwitchSnapshot(sr, themeAndI18n),

@@ -442,6 +442,7 @@ function createPlacementEngine(doc, win, options) {
     let syncing = false;
     let resizeObserver = null;
     let rafId = null;
+    let lastPlacement = null;
 
     const sync = () => {
       if (disposed || syncing) return null;
@@ -474,6 +475,7 @@ function createPlacementEngine(doc, win, options) {
             reportSafeWarn('placement-engine:recheckCenterRect', err);
           }
         }
+        lastPlacement = placement;
         if (typeof onUpdate === 'function') {
           try {
             onUpdate(placement);
@@ -544,6 +546,7 @@ function createPlacementEngine(doc, win, options) {
 
     return _ObjectFreeze({
       initial,
+      getLastPlacement: () => lastPlacement,
       reposition: sync,
       dispose() {
         if (disposed) return;

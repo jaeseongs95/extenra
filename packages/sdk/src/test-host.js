@@ -336,14 +336,23 @@ function createMockElement(tagName, ownerDocument, closedMockShadows = null) {
       return el.dispatchEvent({ type: 'click', isTrusted: true, ...ev });
     },
     focus() {
+      const prevShadows = ownerDocument._focusedShadowRoots;
+      if (Array.isArray(prevShadows)) {
+        for (let i = 0; i < prevShadows.length; i += 1) {
+          prevShadows[i].activeElement = null;
+        }
+        prevShadows.length = 0;
+      }
       const root = el.getRootNode();
       if (root && root.tagName === '#shadow-root') {
         root.activeElement = el;
+        if (Array.isArray(prevShadows)) prevShadows.push(root);
         let top = root.host;
         while (top) {
           const topRoot = top.getRootNode();
           if (topRoot && topRoot.tagName === '#shadow-root') {
             topRoot.activeElement = top;
+            if (Array.isArray(prevShadows)) prevShadows.push(topRoot);
             top = topRoot.host;
           } else {
             ownerDocument.activeElement = top;
@@ -445,6 +454,7 @@ function createMockDocumentAndWindow({
 
   const doc = {
     activeElement: null,
+    _focusedShadowRoots: [],
     createElement(tag) {
       return createMockElement(tag, doc, closedMockShadows);
     },
@@ -1484,9 +1494,14 @@ function createTestHost({
       preventDefault() {
         this.defaultPrevented = true;
       },
-      stopPropagation() {},
-      stopImmediatePropagation() {},
+      stopPropagation() {
+        this.propagationStopped = true;
+      },
+      stopImmediatePropagation() {
+        this.propagationStopped = true;
+      },
       defaultPrevented: false,
+      propagationStopped: false,
     };
   }
 
@@ -1556,10 +1571,11 @@ function createTestHost({
       }
       const type = String(eventSpec.type || 'click');
       if (type === 'focus' && typeof el.focus === 'function') el.focus();
-      el.dispatchEvent(makeHarnessDomEvent(type, el, eventSpec));
-      if (type === 'keydown' && eventSpec.key === 'Tab') {
+      const ev = makeHarnessDomEvent(type, el, eventSpec);
+      el.dispatchEvent(ev);
+      if (!ev.propagationStopped && type === 'keydown' && eventSpec.key === 'Tab' && el !== overlayHost) {
         overlayHost.dispatchEvent(makeHarnessDomEvent('keydown', el, eventSpec));
-      } else if (type === 'keydown' && eventSpec.key === 'Escape') {
+      } else if (!ev.propagationStopped && type === 'keydown' && eventSpec.key === 'Escape') {
         win.dispatchEvent(makeHarnessDomEvent('keydown', el, eventSpec));
       }
       return { ok: true, reason: null };
