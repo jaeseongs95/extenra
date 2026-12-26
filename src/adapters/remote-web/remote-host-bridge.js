@@ -368,16 +368,32 @@ function createRemoteHostBridge(rawOptions = null) {
     for (let d = 0; d < 8 && cur && cur !== _ObjectProto; d += 1) {
       if (_ObjectHasOwn(cur, key)) {
         const desc = _ObjectGetOwnPropertyDescriptor(cur, key);
-        if (desc && typeof desc.value === 'function') return desc.value;
-        if (desc && typeof desc.get === 'function') {
-          const val = _FunctionCall.call(desc.get, obj);
-          return typeof val === 'function' ? val : null;
+        if (!desc) return null;
+        if (_ObjectHasOwn(desc, 'value')) {
+          return typeof desc.value === 'function' ? desc.value : null;
+        }
+        if (_ObjectHasOwn(desc, 'get') && typeof desc.get === 'function') {
+          try {
+            const val = _FunctionCall.call(desc.get, obj);
+            return typeof val === 'function' ? val : null;
+          } catch (_getterErr) {
+            return null;
+          }
         }
         return null;
       }
       cur = _ObjectGetPrototypeOf(cur);
     }
     return null;
+  }
+
+  function isSignalAbortedSafe(sig) {
+    if (!sig || typeof sig !== 'object') return false;
+    try {
+      return _Boolean(readPropExcludingObjectProto(sig, 'aborted'));
+    } catch (_sigErr) {
+      return false;
+    }
   }
 
   function isRemoteTransportConnected() {
@@ -1672,20 +1688,40 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function attachXhrAbortListener(extSignal, getActiveXhr, finish) {
-    if (!extSignal || typeof extSignal.addEventListener !== 'function') return null;
+    if (!extSignal || typeof extSignal !== 'object') return null;
+    let addFn = null;
+    try {
+      addFn = readPropExcludingObjectProto(extSignal, 'addEventListener');
+    } catch (_err) {
+      return null;
+    }
+    if (typeof addFn !== 'function') return null;
     const onExtAbort = () => {
       const activeXhr = getActiveXhr();
-      if (activeXhr && typeof activeXhr.abort === 'function') {
+      if (activeXhr && typeof activeXhr === 'object') {
+        let abortFn = null;
         try {
-          activeXhr.abort();
-        } catch (abortErr) {
-          recordErrorInternal('remote-host-bridge', `xhr_abort_failed: ${abortErr && abortErr.message ? abortErr.message : _String(abortErr)}`);
+          abortFn = readPropExcludingObjectProto(activeXhr, 'abort');
+        } catch (_readErr) {
+          abortFn = null;
+        }
+        if (typeof abortFn === 'function') {
+          try {
+            _FunctionCall.call(abortFn, activeXhr);
+          } catch (abortErr) {
+            recordErrorInternal('remote-host-bridge', `xhr_abort_failed: ${abortErr && abortErr.message ? abortErr.message : _String(abortErr)}`);
+          }
         }
       }
       finish(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
     };
-    extSignal.addEventListener('abort', onExtAbort, ONCE_LISTENER_OPTIONS);
-    return onExtAbort;
+    try {
+      _FunctionCall.call(addFn, extSignal, 'abort', onExtAbort, ONCE_LISTENER_OPTIONS);
+      return onExtAbort;
+    } catch (addErr) {
+      recordErrorInternal('remote-host-bridge', `xhr_abort_attach_failed: ${addErr && addErr.message ? addErr.message : _String(addErr)}`);
+      return null;
+    }
   }
 
   function buildGmXhrHopOptions(hopCtx, hop, curUrl, curMethod, curHeaders, curBody, timeoutVal, init, sendHop) {
@@ -1712,9 +1748,16 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function detachXhrAbortListener(extSignal, onExtAbort) {
-    if (!extSignal || !onExtAbort || typeof extSignal.removeEventListener !== 'function') return;
+    if (!extSignal || !onExtAbort || typeof extSignal !== 'object') return;
+    let rmFn = null;
     try {
-      extSignal.removeEventListener('abort', onExtAbort);
+      rmFn = readPropExcludingObjectProto(extSignal, 'removeEventListener');
+    } catch (_readErr) {
+      return;
+    }
+    if (typeof rmFn !== 'function') return;
+    try {
+      _FunctionCall.call(rmFn, extSignal, 'abort', onExtAbort);
     } catch (rmErr) {
       recordErrorInternal('remote-host-bridge', `xhr_abort_detach_failed: ${rmErr && rmErr.message ? rmErr.message : _String(rmErr)}`);
     }
@@ -1732,7 +1775,7 @@ function createRemoteHostBridge(rawOptions = null) {
       state.onExtAbort = attachXhrAbortListener(extSignal, () => state.activeXhr, finish);
       const hopCtx = { finish, effectiveHttpsHosts, injectedNamesSet };
       const sendHop = (hop, curUrl, curMethod, curHeaders, curBody) => {
-        if (state.settled || extSignal?.aborted) {
+        if (state.settled || isSignalAbortedSafe(extSignal)) {
           finish(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
           return;
         }
@@ -1846,7 +1889,7 @@ function createRemoteHostBridge(rawOptions = null) {
     if (!xhrFn) return tryRemoteTransportFallback(pluginId, rawUrl, initObj, isExternalDynamic);
 
     const { timeoutVal, initialBody, extSignal } = parseGmXhrFetchInit(initObj);
-    if (extSignal?.aborted) {
+    if (isSignalAbortedSafe(extSignal)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
     }
     return executeGmXhrFetch(

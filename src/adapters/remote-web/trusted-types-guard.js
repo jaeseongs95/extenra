@@ -174,8 +174,9 @@ function createScopedTrustedTypesGuard(win, opts) {
     createError,
       createSafeScriptUrl(urlStr) {
         const safeUrlStr = assertSameOriginScriptUrl(urlStr);
-        if (policy && _ObjectHasOwn(policy, 'createScriptURL') && typeof policy.createScriptURL === 'function') {
-          return _FunctionCall.call(policy.createScriptURL, policy, safeUrlStr);
+        const createFn = policy ? readPropExcludingObjectProto(policy, 'createScriptURL') : null;
+        if (typeof createFn === 'function') {
+          return _FunctionCall.call(createFn, policy, safeUrlStr);
         }
         return safeUrlStr;
       },

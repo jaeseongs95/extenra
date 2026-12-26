@@ -140,11 +140,11 @@ function buildPackedPluginMeta(addon, verified) {
     for (let i = 0; i < ownConfigScopes.length; i += 1) {
       const s = ownConfigScopes[i];
       if (!s || typeof s !== 'object') continue;
-      configScopes[configScopes.length] = {
+      pushOwn(configScopes, {
         scopeId: readOwn(s, 'scopeId', undefined),
         access: readOwn(s, 'access', undefined),
         maxBytes: readOwn(s, 'maxBytes', undefined),
-      };
+      });
     }
   }
 
@@ -335,21 +335,21 @@ function collectRemoteWebAddons(rawOptions = null) {
     const r = rawRejected[i];
     if (!r || typeof r !== 'object') continue;
     const rErrors = readOwn(r, 'errors', null);
-    rejected[rejected.length] = {
+    pushOwn(rejected, {
       pluginId: readOwn(r, 'pluginId', null),
       reason: readOwn(r, 'reason', null),
       errors: _ArrayIsArray(rErrors) ? copyOwnArray(rErrors) : [],
-    };
+    });
   }
   const rawDisabled = copyOwnArray(readOwn(plan, 'disabled', []));
   const disabled = [];
   for (let i = 0; i < rawDisabled.length; i += 1) {
     const d = rawDisabled[i];
     if (!d || typeof d !== 'object') continue;
-    disabled[disabled.length] = {
+    pushOwn(disabled, {
       pluginId: readOwn(d, 'pluginId', null),
       reason: readOwn(d, 'reason', null),
-    };
+    });
   }
   const skippedMainHookPlugins = [];
 
@@ -363,25 +363,25 @@ function collectRemoteWebAddons(rawOptions = null) {
     const pluginId = readOwn(addon, 'pluginId', null);
     const addonManifest = readOwn(addon, 'manifest', null);
     if (excludeOfflineConfigBridge && isOfflineConfigBridgeAddon(addonManifest, profileId)) {
-      rejected[rejected.length] = {
+      pushOwn(rejected, {
         pluginId,
         reason: 'ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE',
         errors: ['Addon declares desktop-only configBridge scopes without explicit remote-web opt-in'],
-      };
+      });
       continue;
     }
 
     if (!isAddonEnabledInRemotePreferences(remotePrefs, pluginId)) {
-      disabled[disabled.length] = {
+      pushOwn(disabled, {
         pluginId,
         reason: 'DISABLED_BY_REMOTE_PREFERENCES',
-      };
+      });
       continue;
     }
 
     const skippedCaps = readOwn(addon, 'skippedCapabilities', null);
     if (arrayIncludesOwn(skippedCaps, CAPABILITIES.MAIN_HOOK)) {
-      skippedMainHookPlugins[skippedMainHookPlugins.length] = pluginId;
+      pushOwn(skippedMainHookPlugins, pluginId);
     }
 
     const resolvedEntries = readOwn(addon, 'resolvedEntries', null);
@@ -390,11 +390,11 @@ function collectRemoteWebAddons(rawOptions = null) {
     const bundleRoot =
       resolvedEntries && typeof resolvedEntries === 'object' ? readOwn(resolvedEntries, 'rendererBundleRoot', null) : null;
     if (!pluginRootDir || !bundleRoot) {
-      rejected[rejected.length] = {
+      pushOwn(rejected, {
         pluginId,
         reason: 'ERR_MISSING_RENDERER_ENTRY',
         errors: ['No resolved rendererBundle available for remote web packing'],
-      };
+      });
       continue;
     }
 
@@ -405,11 +405,11 @@ function collectRemoteWebAddons(rawOptions = null) {
     if (!verified || readOwn(verified, 'ok', false) !== true) {
       const vReason = verified ? readOwn(verified, 'reason', null) : 'ERR_TRUST_VERIFICATION_FAILED';
       const vErr = verified ? readOwn(verified, 'error', null) : null;
-      rejected[rejected.length] = {
+      pushOwn(rejected, {
         pluginId,
         reason: vReason,
         errors: [vErr || vReason],
-      };
+      });
       continue;
     }
 
@@ -418,8 +418,8 @@ function collectRemoteWebAddons(rawOptions = null) {
     let initialSettingsSnapshot = null;
     if (includeSettingsSnapshots === true && settingsSpec && effectiveSettingsDir) {
       const reservedFilePaths = [];
-      if (effectiveTrustPath) reservedFilePaths[reservedFilePaths.length] = effectiveTrustPath;
-      if (effectiveConfigPath) reservedFilePaths[reservedFilePaths.length] = effectiveConfigPath;
+      if (effectiveTrustPath) pushOwn(reservedFilePaths, effectiveTrustPath);
+      if (effectiveConfigPath) pushOwn(reservedFilePaths, effectiveConfigPath);
       const snap = readSettingsFileSnapshot(effectiveSettingsDir, settingsSpec, {
         reservedFilePaths,
       });
@@ -438,14 +438,14 @@ function collectRemoteWebAddons(rawOptions = null) {
     }
 
     const verifiedSnap = readOwn(verified, 'snapshot', null);
-    packed[packed.length] = {
+    pushOwn(packed, {
       pluginMeta,
       settingsSpec,
       initialSettingsSnapshot,
       rendererBundleSha256: readOwn(verified, 'bundleSha256', null),
       entryKey: verifiedSnap ? readOwn(verifiedSnap, 'entryKey', null) : null,
       bundleSnapshot: verifiedSnap,
-    };
+    });
   }
 
   return {
