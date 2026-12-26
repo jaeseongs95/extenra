@@ -7,8 +7,10 @@
 
 const path = require('node:path');
 const { LIFECYCLE_STATES } = require('../shared/constants');
-const { TRUST_LEVELS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
-const { loadVerifiedMainHookModuleAsync } = require('./trust-verifier');
+const { CAPABILITIES, TRUST_LEVELS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
+const { evaluateTrustDecision } = require('../../core/trust-policy-port');
+const { loadVerifiedMainHookModuleAsync, snapshotPluginBundleInMemoryAsync } = require('./trust-verifier');
+const timeoutErrorSet = new WeakSet();
 
 function withTimeout(promiseOrVal, timeoutMs, label) {
   return new Promise((resolve, reject) => {
@@ -17,7 +19,9 @@ function withTimeout(promiseOrVal, timeoutMs, label) {
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      reject(new Error(`ERR_MAIN_HOOK_TIMEOUT:${label}:${timeoutMs}ms`));
+      const err = new Error(`ERR_MAIN_HOOK_TIMEOUT:${label}:${timeoutMs}ms`);
+      timeoutErrorSet.add(err);
+      reject(err);
     }, timeoutMs);
 
     Promise.resolve()
@@ -174,6 +178,7 @@ function createMainHookRunner({
       disposers: [],
       disposing: false,
       disposed: false,
+      bundleSha256: loaded.bundleSha256 || null,
       cleanup: typeof loaded.cleanup === 'function' ? loaded.cleanup : null,
     };
     let hookFn = null;
@@ -241,7 +246,7 @@ function createMainHookRunner({
           record.disposers.push(() => ret.dispose());
         }
       } catch (err) {
-        timedOut = Boolean(err && typeof err.message === 'string' && err.message.startsWith('ERR_MAIN_HOOK_TIMEOUT:'));
+        timedOut = Boolean(err && typeof err === 'object' && timeoutErrorSet.has(err));
         if (timedOut && rawCallPromise !== null) {
           rawCallPromise.then(
             (lateRet) => {
@@ -278,16 +283,45 @@ function createMainHookRunner({
     return { ok: true, bundleSha256: loaded.bundleSha256 };
   }
 
+  async function isActiveHookStillTrusted(addon, activeRec, policy) {
+    if (!addon || !activeRec) return false;
+    const entryPath = addon.resolvedEntries && addon.resolvedEntries.mainHookScript;
+    if (!entryPath) return false;
+    const pluginRoot = pluginsRootDir ? path.join(pluginsRootDir, addon.pluginId) : path.dirname(entryPath);
+    try {
+      const snap = await snapshotPluginBundleInMemoryAsync(pluginRoot);
+      if (!snap || !snap.bundleSha256 || (activeRec.bundleSha256 && snap.bundleSha256 !== activeRec.bundleSha256)) {
+        return false;
+      }
+      const decision = evaluateTrustDecision(
+        addon.manifest,
+        { mainHookBundleSha256: snap.bundleSha256 },
+        policy,
+        { strictTrustPolicy, checkTarget: CAPABILITIES.MAIN_HOOK }
+      );
+      return Boolean(decision && decision.ok);
+    } catch (_err) {
+      return false;
+    }
+  }
+
   function reconcile(activeAddons, policy) {
     opChain = opChain
       .then(async () => {
-        const wanted = new Set(
-          (activeAddons || [])
-            .filter((a) => a && a.resolvedEntries && a.resolvedEntries.mainHookScript)
-            .map((a) => a.pluginId)
-        );
+        const wantedById = new Map();
+        for (const addon of activeAddons || []) {
+          if (addon && addon.resolvedEntries && addon.resolvedEntries.mainHookScript) {
+            wantedById.set(addon.pluginId, addon);
+          }
+        }
         for (const existingId of Array.from(activeHooks.keys())) {
-          if (!wanted.has(existingId)) {
+          const addon = wantedById.get(existingId);
+          if (!addon) {
+            await disposePluginHook(existingId);
+            continue;
+          }
+          const stillTrusted = await isActiveHookStillTrusted(addon, activeHooks.get(existingId), policy);
+          if (!stillTrusted) {
             await disposePluginHook(existingId);
           }
         }

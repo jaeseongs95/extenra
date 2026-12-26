@@ -32,6 +32,7 @@ function buildFakeRuntimeArchive({ version = '3.7.3', corruptManifest = false } 
     'main/init-main.js': `'use strict'; module.exports = { version: '${version}' };\n`,
     'preload/preload-bridge.cjs': "'use strict';\n",
     'renderer/kernel-bundle.cjs': "globalThis.__addonHostKernel = { boot() {} };\n",
+    'tools/build-remote-cli.cjs': "'use strict';\n",
   };
   const manifestFiles = {};
   const hasher = crypto.createHash('sha256');

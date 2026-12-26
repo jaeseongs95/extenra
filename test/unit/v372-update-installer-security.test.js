@@ -194,6 +194,7 @@ function buildFakeRuntimeArchive({ version = '3.8.0', overrideInitMain = null, i
     'main/init-main.js': overrideInitMain || `'use strict'; module.exports = { version: '${version}' };\n`,
     'preload/preload-bridge.cjs': "'use strict';\n",
     'renderer/kernel-bundle.cjs': "globalThis.__addonHostKernel = { boot() {} };\n",
+    'tools/build-remote-cli.cjs': "'use strict';\n",
   };
   const manifestFiles = {};
   const hasher = crypto.createHash('sha256');
@@ -1729,9 +1730,11 @@ test('TC-V372-HOST-01: host-self-updater enforces checksum completeness, truthfu
     fs.mkdirSync(path.join(badRtDir, 'main'), { recursive: true });
     fs.mkdirSync(path.join(badRtDir, 'preload'), { recursive: true });
     fs.mkdirSync(path.join(badRtDir, 'renderer'), { recursive: true });
+    fs.mkdirSync(path.join(badRtDir, 'tools'), { recursive: true });
     fs.writeFileSync(path.join(badRtDir, 'main', 'init-main.js'), 'a', 'utf8');
     fs.writeFileSync(path.join(badRtDir, 'preload', 'preload-bridge.cjs'), 'b', 'utf8');
     fs.writeFileSync(path.join(badRtDir, 'renderer', 'kernel-bundle.cjs'), 'c', 'utf8');
+    fs.writeFileSync(path.join(badRtDir, 'tools', 'build-remote-cli.cjs'), 'd', 'utf8');
 
     // Invalid schema (non-hex buildSha8)
     fs.writeFileSync(path.join(badRtDir, 'build-manifest.json'), JSON.stringify({ buildSha8: 'BAD', buildSha256: '0'.repeat(64), files: {} }), 'utf8');
@@ -1756,6 +1759,7 @@ test('TC-V372-HOST-01: host-self-updater enforces checksum completeness, truthfu
           'main/init-main.js': sha256('a'),
           'preload/preload-bridge.cjs': sha256('b'),
           'renderer/kernel-bundle.cjs': sha256('c'),
+          'tools/build-remote-cli.cjs': sha256('d'),
         },
       }),
       'utf8'
@@ -1772,6 +1776,7 @@ test('TC-V372-HOST-01: host-self-updater enforces checksum completeness, truthfu
           'main/init-main.js': sha256('a'),
           'preload/preload-bridge.cjs': sha256('b'),
           'renderer/kernel-bundle.cjs': sha256('c'),
+          'tools/build-remote-cli.cjs': sha256('d'),
           '../escape.js': sha256('x'),
         },
       }),
@@ -1789,6 +1794,7 @@ test('TC-V372-HOST-01: host-self-updater enforces checksum completeness, truthfu
           'main/init-main.js': sha256('a'),
           'preload/preload-bridge.cjs': sha256('b'),
           'renderer/kernel-bundle.cjs': sha256('c'),
+          'tools/build-remote-cli.cjs': sha256('d'),
           'main/missing.js': sha256('x'),
         },
       }),
@@ -2029,8 +2035,22 @@ test('TC-V372-HOST-01: host-self-updater enforces checksum completeness, truthfu
       })).reason,
       'ERR_HOST_PACKAGE_VERSION_MISMATCH'
     );
+    // Archive without package.json -> ERR_HOST_PACKAGE_VERSION_MISMATCH
+    const noPkgTar = buildDeterministicTarGz([{ name: 'r/README.md', content: 'hi' }]);
+    assert.equal(
+      (await applyHostUpdate({
+        currentHostVersion: '3.7.0',
+        hostDataDir: hostDir,
+        fetchJson: async () => ({ ok: true, status: 200, data: { tag_name: 'v3.9.0', assets: [] } }),
+        fetchBuffer: async () => ({ ok: true, status: 200, buffer: noPkgTar }),
+      })).reason,
+      'ERR_HOST_PACKAGE_VERSION_MISMATCH'
+    );
     // Archive without build-manifest.json -> ERR_RUNTIME_DIR_MISSING
-    const noManifestTar = buildDeterministicTarGz([{ name: 'r/README.md', content: 'hi' }]);
+    const noManifestTar = buildDeterministicTarGz([
+      { name: 'r/package.json', content: JSON.stringify({ name: '@extenra/host', version: '3.9.0' }) },
+      { name: 'r/README.md', content: 'hi' },
+    ]);
     assert.equal(
       (await applyHostUpdate({
         currentHostVersion: '3.7.0',
@@ -2074,22 +2094,28 @@ test('TC-V372-HOST-01: host-self-updater enforces checksum completeness, truthfu
     // Tampered file inside host runtime archive fails verifyDistRuntimeTreeIntegrity
     const tamperedRtTar = buildDeterministicTarGz([
       {
+        name: 'extenra/package.json',
+        content: JSON.stringify({ name: '@extenra/host', version: '3.9.0' }),
+      },
+      {
         name: 'extenra/dist/runtime/build-manifest.json',
         content: JSON.stringify({
           schemaVersion: 1,
           buildSha8: '11223344',
           buildSha256: 'a'.repeat(64),
-          fileCount: 3,
+          fileCount: 4,
           files: {
             'main/init-main.js': sha256('expected'),
             'preload/preload-bridge.cjs': sha256('b'),
             'renderer/kernel-bundle.cjs': sha256('c'),
+            'tools/build-remote-cli.cjs': sha256('d'),
           },
         }),
       },
       { name: 'extenra/dist/runtime/main/init-main.js', content: 'TAMPERED' },
       { name: 'extenra/dist/runtime/preload/preload-bridge.cjs', content: 'b' },
       { name: 'extenra/dist/runtime/renderer/kernel-bundle.cjs', content: 'c' },
+      { name: 'extenra/dist/runtime/tools/build-remote-cli.cjs', content: 'd' },
     ]);
     assert.equal(
       (await applyHostUpdate({
@@ -2219,13 +2245,17 @@ test('TC-V372-TRUST-01: trusted-asset-verifier handles malformed inputs, key typ
       mode: 'permissive',
       autoUpdate: { enabled: false, checkIntervalHours: 999 },
       trustedOwners: ['OwnerA', 'ownera', ''],
-      trustedRepos: [{ owner: 'org-x', name: 'repo-y', allowedPluginIds: ['p-1', 'p-1', 'bad id!'] }],
+      trustedRepos: [{ owner: 'org-x', name: 'repo-y', allowedPluginIds: ['p-1', 'p-1'] }],
     });
     assert.equal(normPerm.mode, 'permissive');
     assert.equal(normPerm.autoUpdate.checkIntervalHours, 168);
     assert.deepEqual(normPerm.trustedOwners, ['OwnerA']);
     assert.equal(normPerm.trustedRepos[0].repo, 'org-x/repo-y');
     assert.deepEqual(normPerm.trustedRepos[0].allowedPluginIds, ['p-1']);
+    assert.throws(
+      () => normalizeTrustedSourcesPolicy({ trustedRepos: [{ owner: 'org-x', name: 'repo-y', allowedPluginIds: ['p-1', 'bad id!'] }] }),
+      /ERR_TRUSTED_SOURCES_CORRUPTED/
+    );
     assert.equal(normalizeTrustedSourcesPolicy({ autoUpdate: { checkIntervalHours: -5 } }).autoUpdate.checkIntervalHours, 6);
 
     assert.throws(() => normalizeTrustedSourcesPolicy({ hostSource: { owner: '-bad', repo: 'x' } }), /ERR_TRUSTED_SOURCES_CORRUPTED/);
@@ -2379,15 +2409,15 @@ test('TC-V372-TRUST-01: trusted-asset-verifier handles malformed inputs, key typ
     });
     assert.equal(sigInvalid.reason, 'ERR_ASSET_SIGNATURE_INVALID');
 
-    // Empty checksums file falls back to 'trusted-release-tag' when signature not required
+    // Empty checksums file fails closed when SHA256SUMS.txt asset is published
     const emptySumsRes = await verifyReleaseChecksumsAndSignature({
       releaseAssets: [{ name: 'SHA256SUMS.txt', browser_download_url: 'https://objects.githubusercontent.com/SHA256SUMS.txt' }],
       sourceRule: {},
       policy: {},
       fetchBufferFn: async () => ({ ok: true, buffer: Buffer.from('# only comments\n') }),
     });
-    assert.equal(emptySumsRes.ok, true);
-    assert.equal(emptySumsRes.verifiedTier, 'trusted-release-tag');
+    assert.equal(emptySumsRes.ok, false);
+    assert.equal(emptySumsRes.reason, 'ERR_ASSET_CHECKSUM_INVALID');
 
     // 9. checkGitHubAssetDigest & verifyDownloadedAssetIntegrity edge branches
     assert.equal(checkGitHubAssetDigest(Buffer.from('abc'), { digest: 'md5:1234' }).ok, false);

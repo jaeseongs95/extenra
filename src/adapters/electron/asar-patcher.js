@@ -859,7 +859,11 @@ function rebuildArchiveExactSize(archive, profile) {
       node.size = data.length;
       node.offset = currentOffset.toString();
       if (node.integrity) {
-        node.integrity = computeIntegrity(data);
+        const preservedBlockSize =
+          Number.isInteger(node.integrity.blockSize) && node.integrity.blockSize > 0
+            ? node.integrity.blockSize
+            : DEFAULT_INTEGRITY_BLOCK_SIZE;
+        node.integrity = computeIntegrity(data, preservedBlockSize);
       }
       chunks.push(data);
       currentOffset += BigInt(data.length);
@@ -1371,9 +1375,14 @@ function diagnoseAsarState(paths, profile) {
   };
 }
 
+function getAsarDiagnostics() {
+  return recentAsarDiagnostics.slice();
+}
+
 module.exports = {
   DEFAULT_BACKUP_RETENTION,
   ASAR_PATCH_STATUSES,
+  getAsarDiagnostics,
   sha256Hex,
   sanitizeVersionForFilename,
   resolveBackupsDir,

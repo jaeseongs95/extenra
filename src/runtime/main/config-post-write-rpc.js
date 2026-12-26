@@ -30,6 +30,12 @@ const FORBIDDEN_CSRF_HEADERS = new Set([
   'connect-protocol-version',
   'x-addon-host-internal',
 ]);
+const FORBIDDEN_CSRF_HEADER_PREFIXES = Object.freeze(['sec-fetch-', 'proxy-', 'x-addon-host-']);
+
+function isForbiddenCsrfHeader(name) {
+  if (FORBIDDEN_CSRF_HEADERS.has(name)) return true;
+  return FORBIDDEN_CSRF_HEADER_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
 
 function toClosedErrCode(err, fallback) {
   const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : '';
@@ -135,7 +141,7 @@ function validatePostWriteRpcSpec(spec) {
     rpcPath.includes('..') ||
     rpcPath.includes('//') ||
     !SAFE_HEADER_NAME_RE.test(csrfHeader) ||
-    FORBIDDEN_CSRF_HEADERS.has(csrfHeader)
+    isForbiddenCsrfHeader(csrfHeader)
   ) {
     return null;
   }

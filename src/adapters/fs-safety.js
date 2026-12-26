@@ -602,13 +602,13 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
     const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     tmpPath = path.join(dir, tmpName);
     fsImpl.writeFileSync(tmpPath, text, { encoding: 'utf8', mode, flag: 'wx' });
+    if (chmodAfterRename) {
+      chmodBestEffortSync(tmpPath, mode, fsImpl);
+    }
     renameWithTransientRetrySync(tmpPath, absPath, {
       fsImpl,
       retryCount: normalizeTransientRetryCount(retryCount),
     });
-    if (chmodAfterRename) {
-      chmodBestEffortSync(absPath, mode, fsImpl);
-    }
     return { ok: true, reason: null };
   } catch (err) {
     unlinkTempNoFollowSafe(tmpPath, fsImpl);
@@ -686,13 +686,13 @@ async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
     const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     tmpPath = path.join(dir, tmpName);
     await fsp.writeFile(tmpPath, text, { encoding: 'utf8', mode, flag: 'wx' });
+    if (chmodAfterRename) {
+      await chmodBestEffortAsync(tmpPath, mode, fsp);
+    }
     await renameWithTransientRetryAsync(tmpPath, absPath, {
       fsImpl: effectiveFsImpl,
       retryDelaysMs: buildTransientRetryDelaysMs(retryCount),
     });
-    if (chmodAfterRename) {
-      await chmodBestEffortAsync(absPath, mode, fsp);
-    }
     return { ok: true, reason: null };
   } catch (err) {
     await unlinkTempNoFollowSafeAsync(tmpPath, effectiveFsImpl);
@@ -738,6 +738,10 @@ function sleepSyncMs(delayMs) {
     // Bounded fallback sleep when Atomics.wait throws or is unavailable.
   }
   void lastSyncSleepFallbackCode;
+}
+
+function getLastSyncSleepFallbackCode() {
+  return lastSyncSleepFallbackCode;
 }
 
 /**
@@ -907,6 +911,9 @@ const DANGEROUS_SPAWN_ENV_KEYS = new Set([
   'NODE_USE_ENV_PROXY',
   'NODE_COMPILE_CACHE',
   'NODE_V8_COVERAGE',
+  'NODE_ICU_DATA',
+  'ELECTRON_LOG_FILE',
+  'CHROME_DEVEL_SANDBOX',
   'HTTP_PROXY',
   'HTTPS_PROXY',
   'ALL_PROXY',
@@ -1161,6 +1168,7 @@ module.exports = {
   writeAtomicUtf8FileSafe,
   writeAtomicUtf8FileSafeAsync,
   sleepSyncMs,
+  getLastSyncSleepFallbackCode,
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,

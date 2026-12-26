@@ -424,7 +424,9 @@ function createUpdateManager({
   }
 
   async function persistUpdateStateAsync() {
-    if (disposed || !effectiveUpdateStatePath || isUnsafePlatformPath(effectiveUpdateStatePath)) return false;
+    if (disposed) return false;
+    if (!effectiveUpdateStatePath) return true;
+    if (isUnsafePlatformPath(effectiveUpdateStatePath)) return false;
     try {
       return await withExclusiveFileLockAsync(
         `${path.resolve(effectiveUpdateStatePath)}.lock`,
@@ -453,7 +455,9 @@ function createUpdateManager({
   }
 
   function persistUpdateState() {
-    if (disposed || !effectiveUpdateStatePath || isUnsafePlatformPath(effectiveUpdateStatePath)) return false;
+    if (disposed) return false;
+    if (!effectiveUpdateStatePath) return true;
+    if (isUnsafePlatformPath(effectiveUpdateStatePath)) return false;
     try {
       return withExclusiveFileLockSync(
         `${path.resolve(effectiveUpdateStatePath)}.lock`,
@@ -1159,7 +1163,9 @@ function createUpdateManager({
     const prevHostAvail = Boolean(stateCache.host && stateCache.host.updateAvailable);
     const step = await executeSelectedUpdateTargets(target, pluginId, tsRes.policy, prevHostAvail);
     if (step.disposed || disposed) return { ok: false, reason: 'ERR_UPDATE_MANAGER_DISPOSED', state: await getCachedStateAsync() };
-    stateCache.lastCheckedAt = nowIso;
+    if (!stateCache.lastCheckedAt || nowIso > stateCache.lastCheckedAt) {
+      stateCache.lastCheckedAt = nowIso;
+    }
     if (target === UPDATE_TARGETS.ALL || target === UPDATE_TARGETS.HOST) reconcileStaleHostState({ persist: false });
     const persisted = await persistUpdateStateAsync();
     const snapshot = await getCachedStateAsync();

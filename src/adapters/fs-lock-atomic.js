@@ -259,6 +259,7 @@ function tryAtomicReclaimStaleDir(lockPath, effectiveStaleMs) {
       }
     } catch (restoreErr) {
       recordLockWarning('RECLAIM_RESTORE_FAILED', restoreErr);
+      cleanupOrphanStaleDirSync(staleTmp, movedDir);
     }
     return LOCK_RECLAIM_STATES.BUSY;
   }
@@ -708,6 +709,7 @@ async function tryAtomicReclaimStaleDirAsync(lockPath, effectiveStaleMs, fsp = f
       }
     } catch (restoreErr) {
       recordLockWarning('RECLAIM_RESTORE_FAILED', restoreErr);
+      await cleanupOrphanStaleDirAsync(staleTmp, movedDir, fsp);
     }
     return LOCK_RECLAIM_STATES.BUSY;
   }
@@ -759,7 +761,7 @@ async function acquireExclusiveLockDetailedAsync(lockPath, staleMs = 60000, opti
     return { ok: false, code: LOCK_ERROR_CODES.PATH_MISSING, error: 'Missing lockPath' };
   }
   const fsp = (options && options.fsPromises) || fs.promises;
-  const retryDelaysMs = Array.isArray(options && options.retryDelaysMs) ? options.retryDelaysMs : [15, 30, 60, 120, 200];
+  const retryDelaysMs = normalizeRetryDelaysMs(options && options.retryDelaysMs, [15, 30, 60, 120, 200]);
   const effectiveStaleMs = Math.max(Number(staleMs) || 60000, 2000);
   try {
     if (isUnsafePlatformPath(lockPath)) throw new Error('ERR_UNSAFE_PLATFORM_PATH');

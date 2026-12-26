@@ -48,19 +48,6 @@ const {
   readFileBoundedNoFollowAsync,
 } = require('./fs-safety');
 
-const SAFE_MAIN_HOOK_BUILTINS = freezeEnum({
-  path: require('node:path'),
-  'node:path': require('node:path'),
-  crypto: require('node:crypto'),
-  'node:crypto': require('node:crypto'),
-  events: require('node:events'),
-  'node:events': require('node:events'),
-  util: require('node:util'),
-  'node:util': require('node:util'),
-  url: require('node:url'),
-  'node:url': require('node:url'),
-});
-
 const ALLOWED_BUNDLE_EXTS = new Set(['.js', '.cjs', '.json']);
 const MAX_BUNDLE_FILES = 256;
 const MAX_BUNDLE_DIRS = 256;
@@ -478,7 +465,7 @@ function createMaterializedCleanupFn(tempDirReal, writtenFiles, createdDirs, onC
         if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
         fs.rmdirSync(dp);
       } catch (err) {
-        if (err && err.code !== 'ENOENT' && typeof onCleanupError === 'function') {
+        if (err && err.code !== 'ENOENT' && err.code !== 'ENOTEMPTY' && typeof onCleanupError === 'function') {
           onCleanupError(toSafeErrorCode(err, 'ERR_MAIN_HOOK_CLEANUP_DIR'));
         }
       }
@@ -611,7 +598,14 @@ function executeVerifiedMainHookBundle(snapshot, entryRelPosix, { onCleanupError
  * @returns {unknown}
  */
 function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
-  return executeVerifiedMainHookBundle(snapshot, entryRelPosix).exports;
+  const loaded = executeVerifiedMainHookBundle(snapshot, entryRelPosix);
+  try {
+    return loaded.exports;
+  } finally {
+    if (typeof loaded.cleanup === 'function') {
+      loaded.cleanup();
+    }
+  }
 }
 
 function extractSnapshotErrorReason(err) {
@@ -903,7 +897,6 @@ async function loadVerifiedMainHookModuleAsync(entryPath, pluginRootDir, manifes
 
 module.exports = {
   TRUST_POLICY_SCHEMA_VERSION,
-  SAFE_MAIN_HOOK_BUILTINS,
   sha256Hex,
   loadTrustPolicyFile,
   loadTrustPolicyFileAsync,

@@ -152,7 +152,7 @@ function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
         const alt = lower === cur ? cur.toUpperCase() : lower;
         if (alt === cur) return false;
         const stAlt = fs.lstatSync(alt, { bigint: true });
-        return stOrig.dev === stAlt.dev && stOrig.ino === stAlt.ino;
+        return stOrig.ino !== 0n && stAlt.ino !== 0n && stOrig.dev === stAlt.dev && stOrig.ino === stAlt.ino;
       } catch (_probeErr) {
         const parent = path.dirname(cur);
         if (!parent || parent === cur) return false;
@@ -218,7 +218,13 @@ function buildNodeOptionsWithRequire(existingNodeOptions, bootstrapFilePath) {
  * @returns {string}
  */
 function buildUnpackagedBootstrapSource(loaderScriptPath) {
+  if (typeof loaderScriptPath !== 'string' || !loaderScriptPath.trim() || isUnsafePlatformPath(loaderScriptPath)) {
+    throw new Error('ERR_UNSAFE_LOADER_PATH');
+  }
   const absLoader = path.resolve(loaderScriptPath);
+  if (isUnsafePlatformPath(absLoader)) {
+    throw new Error('ERR_UNSAFE_LOADER_PATH');
+  }
   return `'use strict';
 if (process.type !== 'browser') return;
 const path = require('node:path');
@@ -227,13 +233,28 @@ const scrub = ${scrubOwnRequireFromNodeOptions.toString()};
 const nextOpts = scrub(process.env.NODE_OPTIONS || '', __filename);
 if (nextOpts) process.env.NODE_OPTIONS = nextOpts;
 else delete process.env.NODE_OPTIONS;
+const SYSTEM_ALIAS_SYMLINK_DIRS = Object.freeze({
+  '/var': '/private/var',
+  '/tmp': '/private/tmp',
+  '/etc': '/private/etc',
+});
 function hasUnsafeAncestor(target) {
   let cur = path.dirname(path.resolve(target));
   for (let i = 0; i < 256; i += 1) {
     if (!cur) return true;
     try {
       const st = fs.lstatSync(cur);
-      if (st.isSymbolicLink() || !st.isDirectory()) return true;
+      if (st.isSymbolicLink()) {
+        const expected = SYSTEM_ALIAS_SYMLINK_DIRS[cur];
+        if (!expected) return true;
+        try {
+          if (fs.realpathSync(cur) !== expected) return true;
+        } catch (_rpErr) {
+          return true;
+        }
+      } else if (!st.isDirectory()) {
+        return true;
+      }
     } catch (stErr) {
       if (!stErr || stErr.code !== 'ENOENT') return true;
     }
@@ -271,6 +292,12 @@ function createEnvLauncherTransport() {
     buildNodeOptionsWithRequire,
     buildUnpackagedBootstrapSource,
     launchUnpackaged({ electronExecPath, appArgs = [], bootstrapFilePath, env = process.env, cwd = undefined }) {
+      if (typeof electronExecPath !== 'string' || !electronExecPath.trim() || isUnsafePlatformPath(electronExecPath)) {
+        throw new Error('ERR_UNSAFE_EXEC_PATH');
+      }
+      if (cwd !== undefined && cwd !== null && (typeof cwd !== 'string' || isUnsafePlatformPath(cwd))) {
+        throw new Error('ERR_UNSAFE_EXEC_PATH');
+      }
       const nextEnv = sanitizeChildSpawnEnv(env);
       let existingNodeOptions = '';
       if (env && typeof env === 'object') {

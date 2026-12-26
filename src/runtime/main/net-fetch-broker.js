@@ -30,6 +30,7 @@ const {
 const { NET_CHANNELS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 const {
   SENSITIVE_REDIRECT_STRIP_HEADERS,
+  normalizeSecretHeadersSpec,
   resolveSecretHeaders,
 } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
@@ -443,10 +444,11 @@ function createNetFetchBroker({
       const resolved = await Promise.resolve(resolver(pluginBinding));
       return Array.isArray(resolved) ? resolved : [];
     } catch (err) {
+      const errCode = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_NET_POLICY_RESOLVER_FAILED';
       recordDiag(
         DIAGNOSTIC_LOG_LEVELS.WARN,
         'NET_POLICY_RESOLVER_FAILED',
-        `${pluginBinding && pluginBinding.pluginId ? pluginBinding.pluginId : 'unknown'}: ${err && err.message ? err.message : String(err)}`
+        `${pluginBinding && pluginBinding.pluginId ? pluginBinding.pluginId : 'unknown'}: ${errCode}`
       );
       return [];
     }
@@ -462,10 +464,14 @@ function createNetFetchBroker({
         return { ...namedLoopbackTargets, ...resolvedMap };
       }
     } catch (dynMapErr) {
+      const errCode =
+        dynMapErr && typeof dynMapErr.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(dynMapErr.code)
+          ? dynMapErr.code
+          : 'ERR_NET_NAMED_LOOPBACK_RESOLVER_FAILED';
       recordDiag(
         DIAGNOSTIC_LOG_LEVELS.WARN,
         'NET_NAMED_LOOPBACK_RESOLVER_FAILED',
-        `${pluginBinding && pluginBinding.pluginId ? pluginBinding.pluginId : 'unknown'}: ${dynMapErr && dynMapErr.message ? dynMapErr.message : String(dynMapErr)}`
+        `${pluginBinding && pluginBinding.pluginId ? pluginBinding.pluginId : 'unknown'}: ${errCode}`
       );
     }
     return namedLoopbackTargets;
@@ -499,32 +505,57 @@ function createNetFetchBroker({
     ) {
       return { ok: false, failure: makeNetFailure('ERR_NET_FORBIDDEN_HEADER'), headers: currentHeaders, changed: false };
     }
+    const prevalidated = normalizeSecretHeadersSpec(rawSecretHeaders);
+    if (!prevalidated.ok) {
+      return { ok: false, failure: makeNetFailure(prevalidated.reason), headers: currentHeaders, changed: false };
+    }
     let lookupFnForPlugin = null;
-    if (typeof resolvePluginSecret === 'function' && typeof pluginBinding.pluginId === 'string' && pluginBinding.pluginId) {
+    if (
+      prevalidated.entries.length > 0 &&
+      typeof resolvePluginSecret === 'function' &&
+      typeof pluginBinding.pluginId === 'string' &&
+      pluginBinding.pluginId
+    ) {
       const prefetched = new Map();
-      const rawMap =
-        rawSecretHeaders && typeof rawSecretHeaders === 'object' && !Array.isArray(rawSecretHeaders)
-          ? rawSecretHeaders
-          : null;
-      if (rawMap) {
-        const keys = new Set();
-        for (const spec of Object.values(rawMap)) {
-          if (typeof spec === 'string' && spec.trim()) keys.add(spec.trim());
-          else if (spec && typeof spec === 'object') {
-            if (typeof spec.secretKey === 'string' && spec.secretKey.trim()) keys.add(spec.secretKey.trim());
-            if (typeof spec.key === 'string' && spec.key.trim()) keys.add(spec.key.trim());
-          }
+      const keys = new Set();
+      for (let i = 0; i < prevalidated.entries.length; i += 1) {
+        const entry = prevalidated.entries[i];
+        if (entry && typeof entry.secretKey === 'string' && entry.secretKey) {
+          keys.add(entry.secretKey);
         }
+      }
+      try {
         await Promise.all(
           Array.from(keys).map(async (secretKey) => {
             const val = await Promise.resolve(resolvePluginSecret(pluginBinding.pluginId, secretKey, pluginBinding));
             prefetched.set(secretKey, val);
           })
         );
+      } catch (err) {
+        const errCode =
+          err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code)
+            ? err.code
+            : 'ERR_SECRETS_RESOLVE_FAILED';
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_SECRET_RESOLVE_FAILED', errCode);
+        return {
+          ok: false,
+          failure: makeNetFailure('ERR_SECRETS_RESOLVE_FAILED'),
+          headers: currentHeaders,
+          changed: false,
+        };
       }
       lookupFnForPlugin = (secretKey) => {
         if (prefetched.has(secretKey)) return prefetched.get(secretKey);
-        return resolvePluginSecret(pluginBinding.pluginId, secretKey, pluginBinding);
+        try {
+          return resolvePluginSecret(pluginBinding.pluginId, secretKey, pluginBinding);
+        } catch (err) {
+          const errCode =
+            err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code)
+              ? err.code
+              : 'ERR_SECRETS_RESOLVE_FAILED';
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_SECRET_RESOLVE_FAILED', errCode);
+          return null;
+        }
       };
     }
     const secretRes = resolveSecretHeaders(rawSecretHeaders, lookupFnForPlugin);

@@ -75,6 +75,7 @@ function createRendererInjector({
   const kernelGenByWcId = new Map(); // wcId -> claimed docGenId
   const hostTokensByWcId = new Map(); // wcId -> per-document-generation CSPRNG kernel auth token
   const injectedPluginsByWcId = new Map(); // wcId -> Set<pluginId>
+  const injectedBundleShaByWcId = new Map(); // wcId -> Map<pluginId, string>
   const trustedSettingsByWcId = new Map(); // wcId -> Map<pluginId, { pluginId, fileName, maxBytes }>
   const trustedConfigByWcId = new Map(); // wcId -> Map<pluginId, { pluginId, scopes }>
   const trustedSecretsByWcId = new Map(); // wcId -> Map<pluginId, { pluginId, maxKeys, maxBytes, allowRead }>
@@ -529,6 +530,7 @@ function createRendererInjector({
   }
 
   async function disposeInactivePlugins(contents, wcId, injectedSet, activeIds, hostToken, isStillCurrent, clearPluginBindings) {
+    const shaMap = injectedBundleShaByWcId.get(wcId);
     for (const oldId of Array.from(injectedSet)) {
       if (!isStillCurrent()) return false;
       if (activeIds.has(oldId)) continue;
@@ -538,7 +540,9 @@ function createRendererInjector({
           `globalThis.__addonHostKernel && globalThis.__addonHostKernel.disposePlugin(${JSON.stringify(oldId)}, ${JSON.stringify(hostToken)})`,
           `dispose:${oldId}`
         );
+        if (!isStillCurrent()) return false;
         injectedSet.delete(oldId);
+        if (shaMap) shaMap.delete(oldId);
         clearPluginBindings(oldId);
         setWindowLifecycleState(wcId, oldId, LIFECYCLE_STATES.DISPOSED);
       } catch (err) {
@@ -613,6 +617,12 @@ function createRendererInjector({
       }
       injectedSet.add(addon.pluginId);
       if (execRes && execRes.ok) {
+        let shaMap = injectedBundleShaByWcId.get(wcId);
+        if (!shaMap) {
+          shaMap = new Map();
+          injectedBundleShaByWcId.set(wcId, shaMap);
+        }
+        if (emittedBundle.bundleSha256) shaMap.set(addon.pluginId, emittedBundle.bundleSha256);
         const stillValid = await finalizeAddonSettingsBinding(
           contents,
           wcId,
@@ -653,6 +663,7 @@ function createRendererInjector({
     const verified = await readVerifiedRendererBundleAsync(pluginRootDir, addon.manifest, policy, {
       strictTrustPolicy,
     });
+    if (!isStillCurrent()) return false;
     if (!verified.ok) {
       setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
       const isMissing =
@@ -678,6 +689,7 @@ function createRendererInjector({
       return true;
     }
     const spec = await buildAddonInjectionSpecAsync(addon, verified);
+    if (!isStillCurrent()) return false;
     const staged = await stagePluginInWorld(contents, wcId, addon, spec, hostToken, injectedSet, isStillCurrent);
     if (staged.aborted) return false;
     if (!staged.runNonce) return true;
@@ -686,7 +698,7 @@ function createRendererInjector({
       addon,
       spec,
       staged.runNonce,
-      { registerModulesSource, entryKey: verified.snapshot.entryKey }
+      { registerModulesSource, entryKey: verified.snapshot.entryKey, bundleSha256: verified.bundleSha256 || verified.snapshot.bundleSha256 || null }
     );
   }
 
@@ -707,12 +719,36 @@ function createRendererInjector({
     if (!isStillCurrent()) return;
 
     const plan = await planProvider();
+    if (!isStillCurrent()) return;
     const policy = await policyProvider();
+    if (!isStillCurrent()) return;
     const activeRendererAddons = (plan.active || []).filter((a) => Boolean(a?.resolvedEntries?.rendererBundleRoot));
-    const activeIds = new Set(activeRendererAddons.map((a) => a.pluginId));
     const injectedSet = injectedPluginsByWcId.get(wcId) || new Set();
+    const shaMap = injectedBundleShaByWcId.get(wcId) || new Map();
     const maps = ensureWcBindingMaps(wcId);
     const hostToken = hostTokensByWcId.get(wcId) || null;
+    const activeIds = new Set();
+    const verifiedByPluginId = new Map();
+
+    for (const addon of activeRendererAddons) {
+      if (!isStillCurrent()) return;
+      if (!injectedSet.has(addon.pluginId)) {
+        activeIds.add(addon.pluginId);
+        continue;
+      }
+      const pluginRootDir = addon.resolvedEntries && addon.resolvedEntries.pluginRootDir;
+      if (!pluginRootDir) continue;
+      const checkRes = await readVerifiedRendererBundleAsync(pluginRootDir, addon.manifest, policy, {
+        strictTrustPolicy,
+      });
+      if (!isStillCurrent()) return;
+      const curSha = checkRes && checkRes.ok ? checkRes.bundleSha256 || checkRes.snapshot?.bundleSha256 || null : null;
+      const prevSha = shaMap.get(addon.pluginId) || null;
+      if (checkRes && checkRes.ok && (!prevSha || curSha === prevSha)) {
+        activeIds.add(addon.pluginId);
+        verifiedByPluginId.set(addon.pluginId, checkRes);
+      }
+    }
 
     try {
       const keepGoing = await disposeInactivePlugins(
@@ -756,16 +792,19 @@ function createRendererInjector({
           if (delivMap && delivMap.get(pluginId) === nextKey) return;
           const genId = kernelGenByWcId.get(wcId);
           const hostToken = hostTokensByWcId.get(wcId);
+          const startNavSeq = navAttemptSeqByWcId.get(wcId) || 0;
           const latest = originResolver.getState(wcId);
           if (!genId || !hostToken || !latest || latest.docGenId !== genId) return;
           const curUrl = typeof contents.getURL === 'function' ? contents.getURL() : latest.pinnedUrl;
           if (!originResolver.isAllowedUrl(curUrl)) return;
+          const isStillCurrent = createDocumentCurrencyChecker(contents, wcId, genId, startNavSeq);
           try {
             await execInWorld(
               contents,
               `globalThis.__addonHostKernel && globalThis.__addonHostKernel.pushPluginSettings(${JSON.stringify(pluginId)}, ${serializeSafeInlineJson(snapshot)}, ${JSON.stringify(hostToken)})`,
               `settings-push:${pluginId}`
             );
+            if (!isStillCurrent()) return;
             setDeliveredSettingsKey(wcId, pluginId, snapshot);
           } catch (err) {
             recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_PUSH_ERR', `${pluginId}@wc${wcId}: ${err && err.message ? err.message : String(err)}`);
@@ -882,6 +921,7 @@ function createRendererInjector({
     kernelGenByWcId.delete(wcId);
     hostTokensByWcId.delete(wcId);
     injectedPluginsByWcId.delete(wcId);
+    injectedBundleShaByWcId.delete(wcId);
     trustedSettingsByWcId.delete(wcId);
     trustedConfigByWcId.delete(wcId);
     trustedSecretsByWcId.delete(wcId);
@@ -902,6 +942,10 @@ function createRendererInjector({
     if (lifecycleCleanupsByWcId.has(wcId)) {
       detachWebContents(wcId);
       clearWebContentsState(wcId);
+      if (originResolver && typeof originResolver.clearWebContents === 'function') {
+        originResolver.clearWebContents(wcId);
+      }
+      syncSettingsBridgeBindings();
     }
     webContentsByWcId.set(wcId, contents);
 

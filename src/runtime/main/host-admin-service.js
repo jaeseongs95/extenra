@@ -200,11 +200,15 @@ function resolveJsEntryFromWindowsCmdShim(cmdFilePath) {
   if (!relFromShim || relFromShim === '..' || relFromShim.startsWith(`..${path.sep}`) || path.isAbsolute(relFromShim)) {
     return null;
   }
+  const candStat = lstatSafeNoFollow(candidate);
   if (
     isUnsafePlatformPath(candidate) ||
     !isSafeShellQuotedPath(candidate) ||
     hasUnsafeAncestorDirectory(candidate) ||
-    !isRegularNonSymlinkFile(candidate)
+    !candStat ||
+    candStat.isSymbolicLink() ||
+    !candStat.isFile() ||
+    statNlinkExceedsOne(candStat)
   ) {
     return null;
   }
@@ -339,11 +343,15 @@ async function resolveJsEntryFromWindowsCmdShimAsync(cmdFilePath) {
   if (!relFromShim || relFromShim === '..' || relFromShim.startsWith(`..${path.sep}`) || path.isAbsolute(relFromShim)) {
     return null;
   }
+  const candStat = await lstatSafeNoFollowAsync(candidate);
   if (
     isUnsafePlatformPath(candidate) ||
     !isSafeShellQuotedPath(candidate) ||
     (await hasUnsafeAncestorDirectoryAsync(candidate)) ||
-    !(await isRegularNonSymlinkFileAsync(candidate))
+    !candStat ||
+    candStat.isSymbolicLink() ||
+    !candStat.isFile() ||
+    statNlinkExceedsOne(candStat)
   ) {
     return null;
   }
@@ -2343,7 +2351,11 @@ function createHostAdminService({
         }
     });
 
-    if (resolvedCli && !isUnsafePlatformPath(resolvedCli) && (await isRegularNonSymlinkFileAsync(resolvedCli))) {
+    if (resolvedCli && !isUnsafePlatformPath(resolvedCli)) {
+      const cliStat = await lstatSafeNoFollowAsync(resolvedCli);
+      if (!cliStat || cliStat.isSymbolicLink() || !cliStat.isFile() || statNlinkExceedsOne(cliStat)) {
+        return makeAdminFailure('ERR_HOST_CLI_ENTRY_MISSING', {}, 'ERR_HOST_CLI_ENTRY_MISSING');
+      }
       const allowCliMetaNodeExec = Boolean(
         cliMeta &&
         cliMeta.ok &&
@@ -3138,17 +3150,25 @@ function createHostAdminService({
           loadRawManifestsAsync,
           recordDiag,
         });
+        let sourceRecordExtra = null;
         if (res && res.ok) {
-          if (typeof activeUpdateManager.recordPluginSourceAsync === 'function') {
-            await activeUpdateManager.recordPluginSourceAsync(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED });
-          } else {
-            activeUpdateManager.recordPluginSource(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED });
+          const recRes = typeof activeUpdateManager.recordPluginSourceAsync === 'function'
+            ? await activeUpdateManager.recordPluginSourceAsync(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED })
+            : activeUpdateManager.recordPluginSource(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED });
+          if (!recRes || recRes.ok === false) {
+            const recReason = (recRes && recRes.reason) || 'ERR_PLUGIN_SOURCES_WRITE_FAILED';
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PLUGIN_SOURCE_RECORD_ERR', `${res.pluginId}: ${recReason}`);
+            sourceRecordExtra = { sourceRecorded: false, sourceRecordReason: recReason };
           }
           if (res.trustLevel !== TRUST_LEVELS.TRUSTED) {
             await notifyPolicyOrAddonsChanged();
           }
         }
-        return { ...(res || { ok: false, reason: 'ERR_GITHUB_INSTALL_FAILED' }), state: await getStateAsync() };
+        return {
+          ...(res || { ok: false, reason: 'ERR_GITHUB_INSTALL_FAILED' }),
+          ...(sourceRecordExtra || {}),
+          state: await getStateAsync(),
+        };
       } catch (err) {
         const extractedCode = extractSnapshotErrorReason(err, '');
         const reason = extractedCode && isStrictDiagnosticCode(extractedCode) ? extractedCode : 'ERR_GITHUB_INSTALL_FAILED';

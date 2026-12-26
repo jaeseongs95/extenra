@@ -33,9 +33,17 @@ const { loadRawManifestsFromDirAsync } = require('../manifest-loader');
 const { installAddonFromGitHub } = require('../../runtime/main/github-addon-installer');
 const { DEFAULT_TRUSTED_SOURCES_FILENAME } = require('../../runtime/main/trusted-asset-verifier');
 const { createUpdateManager } = require('../../runtime/main/update-manager');
-const { lstatSafeNoFollow } = require('../fs-safety');
+const {
+  isUnsafePlatformPath,
+  hasUnsafeAncestorDirectory,
+  lstatSafeNoFollow,
+  statNlinkExceedsOne,
+} = require('../fs-safety');
 
 function removeManifestEntryNoFollow(filePath) {
+  if (isUnsafePlatformPath(filePath) || hasUnsafeAncestorDirectory(filePath)) {
+    return false;
+  }
   const st = lstatSafeNoFollow(filePath);
   if (!st) return false;
   if (st.isSymbolicLink()) {
@@ -51,6 +59,9 @@ function removeManifestEntryNoFollow(filePath) {
     }
   }
   if (st.isFile()) {
+    if (statNlinkExceedsOne(st)) {
+      return false;
+    }
     fs.unlinkSync(filePath);
     return true;
   }
@@ -208,6 +219,13 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
       const targetPath = path.join(paths.ADDONS_DIR, `${pluginId}.json`);
       if (!isDirectChildOfDir(paths.ADDONS_DIR, targetPath)) {
         return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
+      }
+      if (isUnsafePlatformPath(paths.ADDONS_DIR) || hasUnsafeAncestorDirectory(paths.ADDONS_DIR)) {
+        return { ok: false, reason: 'ERR_ADDONS_DIR_SYMLINK_FORBIDDEN' };
+      }
+      const addonsDirStat = lstatSafeNoFollow(paths.ADDONS_DIR);
+      if (addonsDirStat && (addonsDirStat.isSymbolicLink() || !addonsDirStat.isDirectory())) {
+        return { ok: false, reason: 'ERR_ADDONS_DIR_SYMLINK_FORBIDDEN' };
       }
 
       const lockRes = acquireExclusiveLockDetailed(paths.ADDONS_LOCK_PATH, 30000);
