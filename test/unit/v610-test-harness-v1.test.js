@@ -398,6 +398,22 @@ test('INV-2 & INV-3: TestHarnessV1 DTO parity, password masking, trusted/untrust
   await host.mountPlugin(otherManifest, (c) => {
     c.ui.registerStatusItem({ id: 'other-st', text: 'Other' });
   });
+  const errToast = ctx.ui.showToast({
+    variant: 'error',
+    title: 'Err Trigger',
+    message: 'Trigger harness-demo error',
+    durationMs: 0,
+    action: {
+      label: 'Fail',
+      onClick: () => {
+        throw new Error('harness-demo-recorded-error');
+      },
+    },
+  });
+  host.triggerToastAction(errToast.id, { trusted: true });
+  const preFilteredErrors = host.getErrors({ pluginId: 'harness-demo' });
+  assert.ok(preFilteredErrors.length >= 1, 'expected at least one harness-demo error recorded before prototype pollution');
+
   const ownStatus = ctx.ui.registerStatusItem({ id: 'own-st', text: 'Own' });
   const preFilteredStatuses = host.getStatusItems({ pluginId: 'harness-demo' });
   assert.equal(preFilteredStatuses.length, 1);
@@ -406,7 +422,7 @@ test('INV-2 & INV-3: TestHarnessV1 DTO parity, password masking, trusted/untrust
     const unfilteredStatuses = host.getStatusItems({});
     assert.equal(unfilteredStatuses.length, 2, 'polluted Object.prototype.pluginId must not narrow getStatusItems({})');
     const unfilteredErrors = host.getErrors({});
-    assert.equal(unfilteredErrors.length, 0);
+    assert.ok(unfilteredErrors.some((e) => e.pluginId === 'harness-demo'), 'polluted Object.prototype.pluginId must not narrow getErrors({})');
   } finally {
     delete Object.prototype.pluginId;
     if (ownStatus && typeof ownStatus.dispose === 'function') ownStatus.dispose();

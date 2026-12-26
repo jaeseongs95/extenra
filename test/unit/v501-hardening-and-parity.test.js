@@ -1177,16 +1177,19 @@ test('TC-V501-09: fs-lock-atomic, fs-safety, build-remote, host-admin-service, a
   try {
     // 1. fs-lock-atomic heartbeat refresh + external removal cleanup (mocked timers) + sentinel/owner edges
     t.mock.timers.enable({ apis: ['setInterval'] });
-    const hbLock = path.join(tmpDir, 'hb.lock');
-    const acquired = acquireExclusiveLockDetailed(hbLock, 6000);
-    assert.equal(acquired.ok, true);
-    t.mock.timers.tick(2500);
-    assert.equal(fs.existsSync(hbLock), true);
-    // Remove lock externally -> next heartbeat stops cleanly without throwing
-    fs.rmSync(hbLock, { recursive: true, force: true });
-    t.mock.timers.tick(2500);
-    releaseExclusiveLock(hbLock, acquired.token);
-    t.mock.timers.reset();
+    try {
+      const hbLock = path.join(tmpDir, 'hb.lock');
+      const acquired = acquireExclusiveLockDetailed(hbLock, 6000);
+      assert.equal(acquired.ok, true);
+      t.mock.timers.tick(2500);
+      assert.equal(fs.existsSync(hbLock), true);
+      // Remove lock externally -> next heartbeat stops cleanly without throwing
+      fs.rmSync(hbLock, { recursive: true, force: true });
+      t.mock.timers.tick(2500);
+      releaseExclusiveLock(hbLock, acquired.token);
+    } finally {
+      t.mock.timers.reset();
+    }
 
     // Legacy non-file sentinel directory at <lockPath>.target rejected
     const sentinelLock = path.join(tmpDir, 'sent.lock');

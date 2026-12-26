@@ -12391,19 +12391,25 @@ function createThemeAndI18n(doc, win, opts) {
             hasKnownLocaleKey = true;
           }
         }
-        let keyMatchesTemplateVar = false;
-        if (allLocaleTagStringEntries && _TEMPLATE_VAR_RE) {
+        let allKeysAreTemplateVars = false;
+        if (allLocaleTagStringEntries && hasKnownLocaleKey && _TEMPLATE_VAR_RE) {
+          const varNames = _ObjectCreate(null);
           _TEMPLATE_VAR_RE.lastIndex = 0;
           let vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
           while (vm !== null) {
-            if (_ObjectHasOwn(dictOrParams, vm[1])) {
-              keyMatchesTemplateVar = true;
-              break;
-            }
+            varNames[vm[1]] = true;
             vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
           }
+          allKeysAreTemplateVars = true;
+          for (let i = 0; i < ownKeys.length; i += 1) {
+            if (!_ObjectHasOwn(varNames, ownKeys[i])) {
+              allKeysAreTemplateVars = false;
+              break;
+            }
+          }
         }
-        if (allLocaleTagStringEntries && hasKnownLocaleKey && !keyMatchesTemplateVar) {
+        const enEchoesTemplate = _ObjectHasOwn(dictOrParams, 'en') && dictOrParams.en === template;
+        if (allLocaleTagStringEntries && hasKnownLocaleKey && (!allKeysAreTemplateVars || enEchoesTemplate)) {
           if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
             template = dictOrParams[locale];
           } else if (_ObjectHasOwn(dictOrParams, shortLocale) && typeof dictOrParams[shortLocale] === 'string') {

@@ -125,7 +125,8 @@ test('remote-host-transport ignores polluted Object.prototype.hydrateKey', async
         }),
       });
       const res = await tr.hydrate();
-      assert.equal(typeof res.connected, 'boolean');
+      assert.equal(res.configured, false);
+      assert.equal(res.connected, false);
       assert.equal(protoHydrateCalls, 0);
     }
   );
@@ -133,14 +134,22 @@ test('remote-host-transport ignores polluted Object.prototype.hydrateKey', async
 
 test('kernel boot rejects whitespace hostToken, guards reportPluginError, and shadows thenable on TestHarnessV1 DTOs', async () => {
   const host = createTestHost({ surface: 'desktop', locale: 'en' });
-  const kernel = createRendererKernel({ doc: host.doc, win: host.win });
+  const kernel = createRendererKernel(host.doc, host.win);
 
   for (const badToken of [' '.repeat(24), `tok-${'x'.repeat(16)}\n`, `tok-${'x'.repeat(16)}\t`]) {
-    const badRes = kernel.boot({ hostToken: badToken });
+    const badRes = kernel.boot({ docGenId: 1, hostToken: badToken, surface: 'desktop' });
     assert.equal(badRes.ok, false);
     assert.equal(badRes.reason, 'ERR_INVALID_HOST_TOKEN');
   }
   assert.throws(() => kernel.reportPluginError('p1', 'err'), /ERR_FORBIDDEN_HOST_TOKEN/);
+
+  const validTok = 'valid-kernel-token-0123456789abcdef';
+  const okBoot = kernel.boot({ docGenId: 1, hostToken: validTok, surface: 'desktop' });
+  assert.equal(okBoot.ok, true);
+  kernel.reportPluginError('p1', new Error('recorded-kernel-err'), validTok);
+  const recordedErrs = kernel.getErrors(validTok).filter((e) => e && e.pluginId === 'p1');
+  assert.equal(recordedErrs.length, 1);
+  assert.match(String(recordedErrs[0].detail || ''), /recorded-kernel-err/);
 
   const manifest = {
     schemaVersion: 4,

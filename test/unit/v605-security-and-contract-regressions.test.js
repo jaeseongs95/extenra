@@ -319,7 +319,13 @@ test('js-sink-analyzer handles own-key ordering, Object.assign(dom, globalThis.x
     'dep.js': 'throw new Error("boom");',
     'entry.js': 'require("./dep.js"); module.exports = function () {};',
   });
-  assert.equal(typeof crossThrow.ok, 'boolean');
+  assert.equal(crossThrow.ok, true, `benign cross-module throw must pass: ${JSON.stringify(crossThrow.violations)}`);
+
+  const crossThrowSink = analyzeGraph({
+    'dep.js': 'throw "javascript:alert(1)";',
+    'entry.js': 'try { require("./dep.js"); } catch (e) { location.href = e; }',
+  });
+  assert.equal(crossThrowSink.ok, false, 'cross-module throw into URI sink must be blocked');
 
   const entriesNonFp = analyzeSingle('const m = new Map([["safeKey", 1]]); const first = [...m.entries()][0][0]; console.log(first);');
   assert.equal(entriesNonFp.ok, true, `Unexpected FP on [...entries()][0][0]: ${JSON.stringify(entriesNonFp.violations)}`);
@@ -388,7 +394,7 @@ test('build-runtime scanAstZeroDepFile blocks indirect bypasses and scanPublicHy
   assert.deepEqual(clean, []);
 });
 
-test('build-hub rejects javascript: releaseBaseUrl and emits CSP meta tag with valid SHA-256 script hash', () => {
+test('build-hub rejects javascript: releaseBaseUrl and emits CSP meta tag with script-src self and valid style-src SHA-256 hash', () => {
   assert.throws(
     () => buildHub.buildHubFiles({ releaseBaseUrl: 'javascript:alert(1)' }),
     /releaseBaseUrl|https|protocol|URL/i
@@ -805,7 +811,7 @@ test('main runtime guards junctions, short writes, __proto__, cookies, storage p
       }
       throw err;
     }
-    await assert.rejects(() => syncPluginDirectoryPreservingData(stagedDir, linkTarget));
+    await assert.rejects(() => syncPluginDirectoryPreservingData(stagedDir, linkTarget), /ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK/);
     assert.equal(typeof installAddonFromGitHub, 'function');
   });
 });
@@ -844,17 +850,47 @@ test('remote-web blocks javascript variants in href/srcset/ping and prevents GM/
     });
     const conn = await tr.connect({ baseUrl: 'https://127.0.0.1:18999', token: 't'.repeat(32) });
     assert.equal(gmProtoCalled, false, 'polluted Object.prototype.GM_xmlhttpRequest must never be invoked');
-    assert.equal(typeof conn.ok, 'boolean');
-    assert.equal(fetchCalled || conn.ok === false, true);
+    assert.equal(conn.ok, true);
+    assert.equal(fetchCalled, true);
   });
 
-  let uaGetterCalled = false;
-  withPatchedProto(Object.prototype, 'userAgent', { get() { uaGetterCalled = true; return 'polluted-ua'; } }, () => {
-    const br = createRemoteHostBridge({ win: { location: { origin: 'https://remote.example' } }, doc });
-    const st = br.getStatus();
-    assert.equal(st.profileId, 'remote-web');
-    assert.equal(uaGetterCalled, false, 'polluted Object.prototype.userAgent must not be read');
-  });
+  let clipGetterCalled = false;
+  let protoWriteCalled = false;
+  await withPatchedProto(
+    Object.prototype,
+    'clipboard',
+    {
+      get() {
+        clipGetterCalled = true;
+        return { writeText: async () => { protoWriteCalled = true; } };
+      },
+    },
+    async () => {
+      const br = createRemoteHostBridge({ win: { location: { origin: 'https://remote.example' }, navigator: {} }, doc });
+      const res = await br.port.writeClipboardText('hello');
+      assert.equal(res.ok, false);
+      assert.equal(res.reason, 'ERR_CLIPBOARD_UNAVAILABLE');
+      assert.equal(clipGetterCalled, false, 'polluted Object.prototype.clipboard must not be read');
+      assert.equal(protoWriteCalled, false);
+    }
+  );
+  let protoWriteTextCalled = false;
+  await withPatchedProto(
+    Object.prototype,
+    'writeText',
+    {
+      value: async () => {
+        protoWriteTextCalled = true;
+      },
+    },
+    async () => {
+      const br = createRemoteHostBridge({ win: { location: { origin: 'https://remote.example' }, navigator: { clipboard: {} } }, doc });
+      const res = await br.port.writeClipboardText('hello');
+      assert.equal(res.ok, false);
+      assert.equal(res.reason, 'ERR_CLIPBOARD_UNAVAILABLE');
+      assert.equal(protoWriteTextCalled, false, 'polluted Object.prototype.writeText must not be invoked');
+    }
+  );
 });
 
 // ============================================================================

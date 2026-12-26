@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "84b3bd7f",
-  "buildSha256": "84b3bd7f3bf832d49211e56a296484088345400dd48432e642734dfec82dd27d",
+  "buildSha8": "7e1e7334",
+  "buildSha256": "7e1e7334ce83a6c3350808a114b5577ccda4b6c11c0ef6583aca07c81887fc5b",
   "fileCount": 78,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -10,8 +10,8 @@
     "packages/sdk/src/analyzer-policy.js": "6e484b3dd199d138d66dcf6f64745d555253119d7bf04bc2fb61963820a053a3",
     "packages/sdk/src/js-sink-analyzer.js": "09c99bebd9f1791f46da9daaecb2c64282ac053e4b61fc05a77ccd186aaa43dc",
     "preload/preload-bridge.cjs": "e29c137393fb5f075f611d982f415d264f8764e662da8154489dd56c601a6502",
-    "renderer/kernel-bundle.cjs": "61c413f18dfff6a0a93980c7e62782ed2f958b9ceef546fce518065cf98e874e",
-    "renderer/remote-kernel-bundle.cjs": "6af5e68ffd1a3c86c327246965f81521e4cc08e39192a930e2c4402c4129daf9",
+    "renderer/kernel-bundle.cjs": "170f2b1b9b4cd0ce2b05b6b8a9426024c26384ed17cc7e3e344784018c59cf45",
+    "renderer/remote-kernel-bundle.cjs": "83a9dbfa04c39593b6426ecc90fcbacc749ff8103dcb65b7aa5f72e834ad0f49",
     "schemas/addon-manifest.v4.schema.json": "99af1ecfeb508e30a9fe24ced729dd1082837de6533571248def8b93465d9077",
     "scripts/build-remote.js": "ce809b50b7e5e097e4f750773581a77bb2c06877427173f2cd91df55c741ac37",
     "scripts/build-runtime.js": "f4a5eee10e61f516a1755af06c0207ea3eb5d1c1e55f7b3d67fd55fa62e8438e",

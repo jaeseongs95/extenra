@@ -192,3 +192,111 @@ app.whenReady().then(async () => {
     }
   })
 );
+
+test(
+  'v6.1.0 (Real Chromium): Tier-2 closed shadow, dynamic theme contrast, canvas isolation, and trusted input',
+  { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
+  veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-E2E-0014', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v610-e2e-0014-'));
+    try {
+      const kernelPath = path.join(REPO_ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
+      const iifePath = path.join(REPO_ROOT, 'packages', 'sdk', 'dist', 'test-harness-browser.js');
+      const mainFile = path.join(tmpDir, 'main.cjs');
+      const outFile = path.join(tmpDir, 'result.json');
+      const script = `
+'use strict';
+const fs = require('node:fs');
+const { app, BrowserWindow } = require('electron');
+const flags = ${JSON.stringify(CI_ELECTRON_FLAGS)};
+for (const f of flags) {
+  const eq = f.indexOf('=');
+  if (f.startsWith('--')) {
+    if (eq > 0) app.commandLine.appendSwitch(f.slice(2, eq), f.slice(eq + 1));
+    else app.commandLine.appendSwitch(f.slice(2));
+  }
+}
+app.whenReady().then(async () => {
+  let win;
+  try {
+    win = new BrowserWindow({
+      width: 1024,
+      height: 768,
+      show: false,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    });
+    await win.loadURL('data:text/html;charset=utf-8,<!doctype html><html><body style="background:%23111;color:%23eee"><h1>Isolation</h1></body></html>');
+    const kernelSrc = fs.readFileSync(${JSON.stringify(kernelPath)}, 'utf8');
+    const iifeSrc = fs.readFileSync(${JSON.stringify(iifePath)}, 'utf8');
+    const tok = 'chromium-e2e-0014-token-0123456789abcdef';
+    await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: kernelSrc }]);
+    await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: iifeSrc }]);
+    const snap = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: \`(() => {
+        const k = globalThis.__addonHostKernel;
+        const tok = \${JSON.stringify(tok)};
+        k.boot({ docGenId: 1, hostToken: tok, surface: 'desktop' });
+        const ctx = k.createPluginHandle({
+          pluginId: 'e2e-0014-demo',
+          displayName: 'E2E 0014 Demo',
+          version: '1.0.0',
+          trustLevel: 'restricted',
+          compatibility: { apiVersion: 3, surfaces: ['desktop'] },
+          permissions: { ui: { overlays: true } },
+        }, tok);
+        const ov = ctx.ui.openModal({
+          title: 'Tier 2 Modal',
+          state: { secret: 'mask-me', visible: 'ok' },
+          tree: {
+            type: 'stack',
+            id: 't2-root',
+            children: [
+              { type: 'input', id: 't2-pw', field: 'secret', inputType: 'password', label: 'Secret' },
+              { type: 'text', id: 't2-txt', text: 'Isolated content' },
+            ],
+          },
+        });
+        const harness = globalThis.ExtenraTestHarness.createKernelTestHarness(k, tok);
+        const st = harness.getOverlayState(ov.overlayId);
+        const dlgEl = document.querySelector('dialog[data-addon-host-v3-overlay="modal"]');
+        return {
+          elementNull: ov.element === null,
+          bodyElNull: ov.bodyEl === null,
+          getElNull: ov.getElementById('t2-root') === null,
+          shadowClosed: Boolean(dlgEl && dlgEl.firstElementChild && dlgEl.firstElementChild.shadowRoot === null),
+          secretMasked: st.secret === null,
+          visiblePreserved: st.visible === 'ok',
+          styleHasTokens: typeof harness.getOverlayStyleText(ov.overlayId) === 'string' && harness.getOverlayStyleText(ov.overlayId).includes('--ag-'),
+        };
+      })()\`,
+    }]);
+    fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify(snap), 'utf8');
+  } catch (err) {
+    fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ fatal: String(err && err.stack || err) }), 'utf8');
+  } finally {
+    if (win) win.destroy();
+    app.exit(0);
+  }
+});
+`;
+      fs.writeFileSync(mainFile, script, 'utf8');
+      const childEnv = { ...process.env };
+      delete childEnv.ELECTRON_RUN_AS_NODE;
+      await execFileAsync(ELECTRON_BIN, [...CI_ELECTRON_FLAGS, mainFile], {
+        cwd: REPO_ROOT,
+        timeout: 30000,
+        env: childEnv,
+      });
+      const res = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+      assert.equal(res.fatal, undefined, res.fatal);
+      assert.equal(res.elementNull, true);
+      assert.equal(res.bodyElNull, true);
+      assert.equal(res.getElNull, true);
+      assert.equal(res.shadowClosed, true);
+      assert.equal(res.secretMasked, true);
+      assert.equal(res.visiblePreserved, true);
+      assert.equal(res.styleHasTokens, true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  })
+);

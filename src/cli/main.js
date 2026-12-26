@@ -48,6 +48,44 @@ function getProfileIdFromContext(ctx, fallbackProfile) {
  * @param {{ hostLifecycle: import('../core/host-ports').HostLifecyclePort, addonStore: import('../core/host-ports').AddonStorePort, trustPolicy?: object | null, defaultProfile: Record<string, unknown>, hostVersion?: string }} deps
  * @returns {{ loadHostProfileFromFile: (profilePath: string) => Record<string, unknown>, resolveContext: (overrides?: object | null, profile?: Record<string, unknown>) => object, buildStatusReport: Function, buildDoctorReport: Function, validateAddonManifestFile: Function, registerAddonManifestFile: Function, unregisterAddonManifest: Function, getHelpText: () => string, runCli: (argv?: string[]) => Promise<Record<string, unknown>> }}
  */
+function getCliHelpText(hostVersion = pkg.version) {
+  return [
+    `Extenra v${hostVersion}`,
+    '',
+    'Usage: extenra [options] <command>  (alias: addon-host)',
+    '',
+    'Commands:',
+    '  --status                               Read-only JSON status report',
+    '  --doctor                               Read-only conflict & host integrity diagnostics',
+    '  --validate <manifest.json>             Validate an AddonManifest.v4 file',
+    '  --register <manifest.json>             Validate & atomically register a manifest',
+    '  --unregister <pluginId>                Unregister a plugin manifest',
+    '  --install-github <url> [--ref <ref>]   Install & register an Extenra-compatible plugin from GitHub',
+    '  update check [--host | --plugins]      Check verified host & plugin updates against trusted sources',
+    '  update host [--ref <tag>]              Stage verified host runtime update to latest/tag release',
+    '  update plugin <pluginId> [--ref <tag>] Update a bound plugin from its verified release',
+    '  update bind <pluginId> <githubUrl>     Bind a plugin to a trusted GitHub repository source',
+    '  trust-source list                      Inspect trusted-sources.json allowlist & auto-update settings',
+    '  trust-source add-owner <owner>         Add a trusted GitHub owner/org',
+    '  trust-source remove-owner <owner>      Remove a trusted GitHub owner/org',
+    '  trust-source add-repo <owner/repo> [--pubkey <pemFile>] [--require-sig] [--plugin-ids <a,b>]',
+    '  trust-source remove-repo <owner/repo>  Remove a trusted GitHub repository entry',
+    '  --install [--refresh-orig]             Install single shared host bootstrap hook',
+    '  --upgrade [--refresh-orig]             Upgrade host bootstrap from prior version',
+    '  --reconcile [--handoff] [--relaunch]   Idempotently restore host after native app auto-update',
+    '  --launch                               Reconcile while closed, then launch target host app',
+    '  --rollback [--force]                   Restore original host bundle byte-identically',
+    '  trust approve <pluginId>               Pin plugin SHA-256 digests in host trust policy',
+    '  trust revoke <pluginId>                Revoke plugin trust approval',
+    '  trust list                             List approved plugin SHA-256 trust pins',
+    '  --version, -v                          Print version',
+    '  --help, -h                             Print this help',
+    '',
+    'Options:',
+    '  --profile <path-to-profile.js>         Use a custom HostProfile module',
+  ].join('\n');
+}
+
 function createCliApp({
   hostLifecycle,
   addonStore,
@@ -231,41 +269,7 @@ function createCliApp({
   }
 
   function getHelpText() {
-    return [
-      `Extenra v${hostVersion}`,
-      '',
-      'Usage: extenra [options] <command>  (alias: addon-host)',
-      '',
-      'Commands:',
-      '  --status                               Read-only JSON status report',
-      '  --doctor                               Read-only conflict & host integrity diagnostics',
-      '  --validate <manifest.json>             Validate an AddonManifest.v4 file',
-      '  --register <manifest.json>             Validate & atomically register a manifest',
-      '  --unregister <pluginId>                Unregister a plugin manifest',
-      '  --install-github <url> [--ref <ref>]   Install & register an Extenra-compatible plugin from GitHub',
-      '  update check [--host | --plugins]      Check verified host & plugin updates against trusted sources',
-      '  update host [--ref <tag>]              Stage verified host runtime update to latest/tag release',
-      '  update plugin <pluginId> [--ref <tag>] Update a bound plugin from its verified release',
-      '  update bind <pluginId> <githubUrl>     Bind a plugin to a trusted GitHub repository source',
-      '  trust-source list                      Inspect trusted-sources.json allowlist & auto-update settings',
-      '  trust-source add-owner <owner>         Add a trusted GitHub owner/org',
-      '  trust-source remove-owner <owner>      Remove a trusted GitHub owner/org',
-      '  trust-source add-repo <owner/repo> [--pubkey <pemFile>] [--require-sig] [--plugin-ids <a,b>]',
-      '  trust-source remove-repo <owner/repo>  Remove a trusted GitHub repository entry',
-      '  --install [--refresh-orig]             Install single shared host bootstrap hook',
-      '  --upgrade [--refresh-orig]             Upgrade host bootstrap from prior version',
-      '  --reconcile [--handoff] [--relaunch]   Idempotently restore host after native app auto-update',
-      '  --launch                               Reconcile while closed, then launch target host app',
-      '  --rollback [--force]                   Restore original host bundle byte-identically',
-      '  trust approve <pluginId>               Pin plugin SHA-256 digests in host trust policy',
-      '  trust revoke <pluginId>                Revoke plugin trust approval',
-      '  trust list                             List approved plugin SHA-256 trust pins',
-      '  --version, -v                          Print version',
-      '  --help, -h                             Print this help',
-      '',
-      'Options:',
-      '  --profile <path-to-profile.js>         Use a custom HostProfile module',
-    ].join('\n');
+    return getCliHelpText(hostVersion);
   }
 
   function emitCliJson(out, checkOk = true) {
@@ -665,4 +669,5 @@ function createCliApp({
 
 module.exports = {
   createCliApp,
+  getCliHelpText,
 };

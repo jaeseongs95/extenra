@@ -2149,18 +2149,24 @@ test('dom-guard blocks unsafe URLs on media/link attrs and rejects foreign shado
   function ShadowRoot() {}
   const foreignShadow = Object.create(ShadowRoot.prototype);
   const prevShadow = globalThis.ShadowRoot;
+  const domGuardPath = require.resolve('../../src/adapters/remote-web/dom-guard');
+  const prevCached = require.cache[domGuardPath];
   globalThis.ShadowRoot = ShadowRoot;
   try {
-    // Re-load dom-guard with ShadowRoot available? Also verify trusted helper path directly
-    assert.equal(typeof clearChildrenSafe, 'function');
+    delete require.cache[domGuardPath];
+    const freshDomGuard = require(domGuardPath);
+    assert.throws(
+      () => freshDomGuard.clearChildrenSafe(foreignShadow),
+      (err) => Boolean(err && err.code === 'ERR_UNTRUSTED_SHADOW_ROOT')
+    );
     const host = doc.createElement('div');
     const child = doc.createElement('span');
     host.appendChild(child);
-    clearChildrenSafe(host);
+    freshDomGuard.clearChildrenSafe(host);
     assert.equal(host.childNodes.length, 0);
-    // Keep foreignShadow reference checked so no dead var
-    assert.ok(foreignShadow instanceof ShadowRoot);
   } finally {
+    if (prevCached) require.cache[domGuardPath] = prevCached;
+    else delete require.cache[domGuardPath];
     if (prevShadow === undefined) delete globalThis.ShadowRoot;
     else globalThis.ShadowRoot = prevShadow;
   }

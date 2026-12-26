@@ -437,6 +437,16 @@ async function main(argv = process.argv.slice(2), options = {}) {
     process.stdout.write(hostVersion + '\n');
     return { ok: true, version: hostVersion };
   }
+  if (hasHelp && !hasVersion && !hasCustomProfile) {
+    if (args.length !== 1 || (args[0] !== '--help' && args[0] !== '-h')) {
+      throw makeInvalidCliOptionError(`Unknown, duplicate, or invalid option: ${args.join(' ')}`);
+    }
+    const { getCliHelpText } = require('../src/cli/main');
+    const hostVersion = require('../package.json').version;
+    const text = getCliHelpText(hostVersion);
+    process.stdout.write(text + '\n');
+    return { ok: true, help: text };
+  }
 
   const isRemoteWeb =
     selectedProfileAlias === HOST_SURFACES.REMOTE_WEB || selectedProfileAlias === 'antigravity-remote-web';
