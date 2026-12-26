@@ -2462,39 +2462,69 @@ function createHostAdminService({
     };
   }
 
+  function finishPrefsWrite(writeRes, diagCode, subject, failExtras) {
+    if (!writeRes.ok) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagCode, `${subject}: ${writeRes.reason}`);
+      return { ok: false, reason: writeRes.reason, ...failExtras };
+    }
+    return { ok: true };
+  }
+
+  function runPrefsLockedSync({ filePath, lockErrPrefix, diagCode, subject, failExtras, mutate }) {
+    const pathErr = validatePrefsPathForLock(filePath, lockErrPrefix);
+    if (pathErr) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagCode, `${subject}: ${pathErr}`);
+      return { ok: false, reason: pathErr, ...failExtras };
+    }
+    return withExclusiveFileLockSync(`${path.resolve(filePath)}.lock`, mutate, {
+      onLockError: (lockRes) => {
+        const reason = mapPrefsLockError(lockErrPrefix, lockRes);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagCode, `${subject}: ${reason}`);
+        return { ok: false, reason, ...failExtras };
+      },
+    });
+  }
+
+  async function runPrefsLockedAsync({ filePath, lockErrPrefix, diagCode, subject, failExtras, mutate }) {
+    const pathErr = validatePrefsPathForLock(filePath, lockErrPrefix);
+    if (pathErr) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagCode, `${subject}: ${pathErr}`);
+      return { ok: false, reason: pathErr, ...failExtras };
+    }
+    return withExclusiveFileLockAsync(`${path.resolve(filePath)}.lock`, mutate, {
+      onLockError: (lockRes) => {
+        const reason = mapPrefsLockError(lockErrPrefix, lockRes);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagCode, `${subject}: ${reason}`);
+        return { ok: false, reason, ...failExtras };
+      },
+    });
+  }
+
   function setRemoteAddonPreference(pluginId, enabled) {
     if (typeof pluginId !== 'string' || !isValidHostPluginId(pluginId.trim())) {
       return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, state: null };
     }
     const cleanId = pluginId.trim();
     const nextEnabled = Boolean(enabled);
-    const pathErr = validatePrefsPathForLock(effectiveRemotePrefsPath, 'ERR_REMOTE_PREFS');
-    if (pathErr) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${pathErr}`);
-      return { ok: false, reason: pathErr, state: null };
-    }
-    const mutateRes = withExclusiveFileLockSync(
-      `${path.resolve(effectiveRemotePrefsPath)}.lock`,
-      () => {
+    const mutateRes = runPrefsLockedSync({
+      filePath: effectiveRemotePrefsPath,
+      lockErrPrefix: 'ERR_REMOTE_PREFS',
+      diagCode: 'REMOTE_PREFS_WRITE_ERR',
+      subject: cleanId,
+      failExtras: { state: null },
+      mutate: () => {
         const built = buildNextRemotePrefsPayload(readRemotePreferencesFile(effectiveRemotePrefsPath), cleanId, nextEnabled);
-        if (!built.ok) return built;
-        const writeRes = writeRemotePreferencesFileAtomic(effectiveRemotePrefsPath, built.payload);
-        if (!writeRes.ok) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${writeRes.reason}`);
-          return { ok: false, reason: writeRes.reason };
-        }
-        return { ok: true };
+        if (!built.ok) return { ok: false, reason: built.reason, state: null };
+        return finishPrefsWrite(
+          writeRemotePreferencesFileAtomic(effectiveRemotePrefsPath, built.payload),
+          'REMOTE_PREFS_WRITE_ERR',
+          cleanId,
+          { state: null }
+        );
       },
-      {
-        onLockError: (lockRes) => {
-          const reason = mapPrefsLockError('ERR_REMOTE_PREFS', lockRes);
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${reason}`);
-          return { ok: false, reason };
-        },
-      }
-    );
+    });
     if (!mutateRes.ok) {
-      return { ok: false, reason: mutateRes.reason, state: null };
+      return mutateRes;
     }
     return {
       ok: true,
@@ -2511,37 +2541,29 @@ function createHostAdminService({
     }
     const cleanId = pluginId.trim();
     const nextEnabled = Boolean(enabled);
-    const pathErr = validatePrefsPathForLock(effectiveRemotePrefsPath, 'ERR_REMOTE_PREFS');
-    if (pathErr) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${pathErr}`);
-      return { ok: false, reason: pathErr, state: null };
-    }
-    const mutateRes = await withExclusiveFileLockAsync(
-      `${path.resolve(effectiveRemotePrefsPath)}.lock`,
-      async () => {
+    const mutateRes = await runPrefsLockedAsync({
+      filePath: effectiveRemotePrefsPath,
+      lockErrPrefix: 'ERR_REMOTE_PREFS',
+      diagCode: 'REMOTE_PREFS_WRITE_ERR',
+      subject: cleanId,
+      failExtras: { state: null },
+      mutate: async () => {
         const built = buildNextRemotePrefsPayload(
           await readRemotePreferencesFileAsync(effectiveRemotePrefsPath),
           cleanId,
           nextEnabled
         );
-        if (!built.ok) return built;
-        const writeRes = await writeRemotePreferencesFileAtomicAsync(effectiveRemotePrefsPath, built.payload);
-        if (!writeRes.ok) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${writeRes.reason}`);
-          return { ok: false, reason: writeRes.reason };
-        }
-        return { ok: true };
+        if (!built.ok) return { ok: false, reason: built.reason, state: null };
+        return finishPrefsWrite(
+          await writeRemotePreferencesFileAtomicAsync(effectiveRemotePrefsPath, built.payload),
+          'REMOTE_PREFS_WRITE_ERR',
+          cleanId,
+          { state: null }
+        );
       },
-      {
-        onLockError: (lockRes) => {
-          const reason = mapPrefsLockError('ERR_REMOTE_PREFS', lockRes);
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${reason}`);
-          return { ok: false, reason };
-        },
-      }
-    );
+    });
     if (!mutateRes.ok) {
-      return { ok: false, reason: mutateRes.reason, state: null };
+      return mutateRes;
     }
     return {
       ok: true,
@@ -2583,34 +2605,27 @@ function createHostAdminService({
     if (!normalized) {
       return { ok: false, reason: 'ERR_INVALID_HOST_LOCALE', hostLocale: null };
     }
-    const pathErr = validatePrefsPathForLock(effectiveHostPrefsPath, 'ERR_HOST_PREFS');
-    if (pathErr) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${normalized}: ${pathErr}`);
-      return { ok: false, reason: pathErr, hostLocale: null };
-    }
-    return withExclusiveFileLockSync(
-      `${path.resolve(effectiveHostPrefsPath)}.lock`,
-      () => {
+    return runPrefsLockedSync({
+      filePath: effectiveHostPrefsPath,
+      lockErrPrefix: 'ERR_HOST_PREFS',
+      diagCode: 'HOST_PREFS_WRITE_ERR',
+      subject: normalized,
+      failExtras: { hostLocale: null },
+      mutate: () => {
         const built = buildNextHostLocalePayload(
           readHostPreferencesFile(effectiveHostPrefsPath, { forbiddenHosts: forbiddenNetHostsList }),
           normalized
         );
         if (!built.ok) return { ok: false, reason: built.reason, hostLocale: null };
-        const writeRes = writeHostPreferencesFileAtomic(effectiveHostPrefsPath, built.payload);
-        if (!writeRes.ok) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${normalized}: ${writeRes.reason}`);
-          return { ok: false, reason: writeRes.reason, hostLocale: null };
-        }
-        return { ok: true, reason: null, hostLocale: normalized };
+        const res = finishPrefsWrite(
+          writeHostPreferencesFileAtomic(effectiveHostPrefsPath, built.payload),
+          'HOST_PREFS_WRITE_ERR',
+          normalized,
+          { hostLocale: null }
+        );
+        return res.ok ? { ok: true, reason: null, hostLocale: normalized } : res;
       },
-      {
-        onLockError: (lockRes) => {
-          const reason = mapPrefsLockError('ERR_HOST_PREFS', lockRes);
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${normalized}: ${reason}`);
-          return { ok: false, reason, hostLocale: null };
-        },
-      }
-    );
+    });
   }
 
   async function setHostLocaleAsync(locale) {
@@ -2618,34 +2633,27 @@ function createHostAdminService({
     if (!normalized) {
       return { ok: false, reason: 'ERR_INVALID_HOST_LOCALE', hostLocale: null };
     }
-    const pathErr = validatePrefsPathForLock(effectiveHostPrefsPath, 'ERR_HOST_PREFS');
-    if (pathErr) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${normalized}: ${pathErr}`);
-      return { ok: false, reason: pathErr, hostLocale: null };
-    }
-    return withExclusiveFileLockAsync(
-      `${path.resolve(effectiveHostPrefsPath)}.lock`,
-      async () => {
+    return runPrefsLockedAsync({
+      filePath: effectiveHostPrefsPath,
+      lockErrPrefix: 'ERR_HOST_PREFS',
+      diagCode: 'HOST_PREFS_WRITE_ERR',
+      subject: normalized,
+      failExtras: { hostLocale: null },
+      mutate: async () => {
         const built = buildNextHostLocalePayload(
           await readHostPreferencesFileAsync(effectiveHostPrefsPath, { forbiddenHosts: forbiddenNetHostsList }),
           normalized
         );
         if (!built.ok) return { ok: false, reason: built.reason, hostLocale: null };
-        const writeRes = await writeHostPreferencesFileAtomicAsync(effectiveHostPrefsPath, built.payload);
-        if (!writeRes.ok) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${normalized}: ${writeRes.reason}`);
-          return { ok: false, reason: writeRes.reason, hostLocale: null };
-        }
-        return { ok: true, reason: null, hostLocale: normalized };
+        const res = finishPrefsWrite(
+          await writeHostPreferencesFileAtomicAsync(effectiveHostPrefsPath, built.payload),
+          'HOST_PREFS_WRITE_ERR',
+          normalized,
+          { hostLocale: null }
+        );
+        return res.ok ? { ok: true, reason: null, hostLocale: normalized } : res;
       },
-      {
-        onLockError: (lockRes) => {
-          const reason = mapPrefsLockError('ERR_HOST_PREFS', lockRes);
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${normalized}: ${reason}`);
-          return { ok: false, reason, hostLocale: null };
-        },
-      }
-    );
+    });
   }
 
   function extractPluginNetApprovalsFromRead(res, cleanId) {
@@ -2710,35 +2718,28 @@ function createHostAdminService({
       return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, approvals: null };
     }
     const cleanId = pluginId.trim();
-    const pathErr = validatePrefsPathForLock(effectiveHostPrefsPath, 'ERR_HOST_PREFS');
-    if (pathErr) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${pathErr}`);
-      return { ok: false, reason: pathErr, approvals: null };
-    }
-    return withExclusiveFileLockSync(
-      `${path.resolve(effectiveHostPrefsPath)}.lock`,
-      () => {
+    return runPrefsLockedSync({
+      filePath: effectiveHostPrefsPath,
+      lockErrPrefix: 'ERR_HOST_PREFS',
+      diagCode: 'HOST_PREFS_WRITE_ERR',
+      subject: cleanId,
+      failExtras: { approvals: null },
+      mutate: () => {
         const built = buildNextPluginNetApprovalsPayload(
           readHostPreferencesFile(effectiveHostPrefsPath, { forbiddenHosts: forbiddenNetHostsList }),
           cleanId,
           approval
         );
         if (!built.ok) return { ok: false, reason: built.reason, approvals: null };
-        const writeRes = writeHostPreferencesFileAtomic(effectiveHostPrefsPath, built.payload);
-        if (!writeRes.ok) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${writeRes.reason}`);
-          return { ok: false, reason: writeRes.reason, approvals: null };
-        }
-        return { ok: true, reason: null, pluginId: cleanId, approvals: built.norm };
+        const res = finishPrefsWrite(
+          writeHostPreferencesFileAtomic(effectiveHostPrefsPath, built.payload),
+          'HOST_PREFS_WRITE_ERR',
+          cleanId,
+          { approvals: null }
+        );
+        return res.ok ? { ok: true, reason: null, pluginId: cleanId, approvals: built.norm } : res;
       },
-      {
-        onLockError: (lockRes) => {
-          const reason = mapPrefsLockError('ERR_HOST_PREFS', lockRes);
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${reason}`);
-          return { ok: false, reason, approvals: null };
-        },
-      }
-    );
+    });
   }
 
   async function setPluginNetApprovalsAsync(pluginId, approval = {}) {
@@ -2746,35 +2747,28 @@ function createHostAdminService({
       return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, approvals: null };
     }
     const cleanId = pluginId.trim();
-    const pathErr = validatePrefsPathForLock(effectiveHostPrefsPath, 'ERR_HOST_PREFS');
-    if (pathErr) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${pathErr}`);
-      return { ok: false, reason: pathErr, approvals: null };
-    }
-    return withExclusiveFileLockAsync(
-      `${path.resolve(effectiveHostPrefsPath)}.lock`,
-      async () => {
+    return runPrefsLockedAsync({
+      filePath: effectiveHostPrefsPath,
+      lockErrPrefix: 'ERR_HOST_PREFS',
+      diagCode: 'HOST_PREFS_WRITE_ERR',
+      subject: cleanId,
+      failExtras: { approvals: null },
+      mutate: async () => {
         const built = buildNextPluginNetApprovalsPayload(
           await readHostPreferencesFileAsync(effectiveHostPrefsPath, { forbiddenHosts: forbiddenNetHostsList }),
           cleanId,
           approval
         );
         if (!built.ok) return { ok: false, reason: built.reason, approvals: null };
-        const writeRes = await writeHostPreferencesFileAtomicAsync(effectiveHostPrefsPath, built.payload);
-        if (!writeRes.ok) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${writeRes.reason}`);
-          return { ok: false, reason: writeRes.reason, approvals: null };
-        }
-        return { ok: true, reason: null, pluginId: cleanId, approvals: built.norm };
+        const res = finishPrefsWrite(
+          await writeHostPreferencesFileAtomicAsync(effectiveHostPrefsPath, built.payload),
+          'HOST_PREFS_WRITE_ERR',
+          cleanId,
+          { approvals: null }
+        );
+        return res.ok ? { ok: true, reason: null, pluginId: cleanId, approvals: built.norm } : res;
       },
-      {
-        onLockError: (lockRes) => {
-          const reason = mapPrefsLockError('ERR_HOST_PREFS', lockRes);
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${reason}`);
-          return { ok: false, reason, approvals: null };
-        },
-      }
-    );
+    });
   }
 
   function findRegisteredManifestForPlugin(cleanId) {

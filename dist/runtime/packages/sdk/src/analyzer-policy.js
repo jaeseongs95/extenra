@@ -281,13 +281,21 @@ function classifyRuleId(msg) {
   return RULE_IDS.POLICY;
 }
 
-const LEADING_MODULE_TAG_RE = /^\[([^\]]+)\]\s*(.*)$/;
+function parseLeadingModuleTag(text) {
+  if (!text.startsWith('[')) return null;
+  const closeIdx = text.indexOf(']');
+  if (closeIdx <= 1) return null;
+  return {
+    file: text.slice(1, closeIdx),
+    body: text.slice(closeIdx + 1).trimStart(),
+  };
+}
 
 function classifyViolationMessage(rawMsg, fallbackFile = null) {
   const text = String(rawMsg || '');
-  const m = LEADING_MODULE_TAG_RE.exec(text);
-  const file = m ? m[1] : fallbackFile || null;
-  const body = m ? m[2] : text;
+  const parsed = parseLeadingModuleTag(text);
+  const file = parsed ? parsed.file : fallbackFile || null;
+  const body = parsed ? parsed.body : text;
   const ruleId = classifyRuleId(body);
   const rule = RULE_CATALOG[ruleId] || RULE_CATALOG[RULE_IDS.POLICY];
   return Object.freeze({

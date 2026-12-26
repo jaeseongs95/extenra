@@ -19225,7 +19225,7 @@ function preprocessBundleModuleSourceWithMeta(bufOrStr, modKey) {
   if (raw.startsWith('#!')) {
     const m = BUNDLE_SHEBANG_PREFIX_RE.exec(raw);
     if (m) {
-      if (/\r\n|[\r\n\u2028\u2029]$/.test(m[0])) removedLines = 1;
+      if (/(?:\r\n|[\r\n\u2028\u2029])$/.test(m[0])) removedLines = 1;
       raw = raw.slice(m[0].length);
     }
   }

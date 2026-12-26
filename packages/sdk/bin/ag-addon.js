@@ -1078,32 +1078,12 @@ function runCheckInternal(targetDir, options = {}) {
     checkDeclaredIntegrity(manifest, rendererBundleSha256, mainHookBundleSha256, errors);
   }
 
-  if (validatorRes && !validatorRes.ok) {
-    return {
-      result: {
-        ok: false,
-        command: SDK_COMMAND.CHECK,
-        reason: validatorRes.reason,
-        pluginId: manifest.pluginId || null,
-        schemaVersion: manifest.schemaVersion || null,
-        manifestFileName: manifestCheck.manifestFileName,
-        rendererBundleSha256,
-        rendererBundleFileCount,
-        mainHookBundleSha256,
-        policyVersion: policy.POLICY_VERSION,
-        policyRevision: policy.POLICY_REVISION,
-        diagnostics,
-        errors,
-      },
-      bundleSnapshot,
-      mainHookBuffer,
-    };
-  }
-
+  const validatorFailed = Boolean(validatorRes && !validatorRes.ok);
   return {
     result: {
-      ok: errors.length === 0,
+      ok: !validatorFailed && errors.length === 0,
       command: SDK_COMMAND.CHECK,
+      ...(validatorFailed ? { reason: validatorRes.reason } : {}),
       pluginId: manifest.pluginId || null,
       schemaVersion: manifest.schemaVersion || null,
       manifestFileName: manifestCheck.manifestFileName,
