@@ -93,10 +93,15 @@ npm exec --no -- extenra-addon <command> [--manifest <path>] [dir] [pluginId]
 | 명령어 | 인자 | 설명 |
 | --- | --- | --- |
 | `init` | `[dir] [pluginId]` | `pluginId` 검증 후 기본 모듈형 `AddonManifest.v4` 플러그인 골격 생성(`addon-manifest.json`, `src/index.js`, `src/ui.js`) |
-| `check` | `[--manifest <path>] [dir]` | 매니페스트 스키마(fail-closed), 번들 경로·심볼릭 링크·하드링크 격리 및 교차 모듈 정적 스크립트 안전성 검사 |
-| `dev` | `[--manifest <path>] [dir]` | 개발 모드 검증 실행 |
-| `build` | `[--manifest <path>] [--from-esm <esmDir>] [dir]` | 검증(선택적 비순환 ESM→CJS 변환 포함) 후 `dist/`(`addon-manifest.json`, `rendererBundle` 파일 트리, 선택적 `mainHookScript`, `SHA256SUMS.txt`) 생성 |
-| `pack` | `[--manifest <path>] [--from-esm <esmDir>] [dir]` | `rendererBundleSha256`, 선택적 `mainHookBundleSha256`, 파일별 `SHA256SUMS.txt`가 포함된 배포용 `dist/` 패키지 생성 |
+| `check` | `[--manifest <path>] [--policy <1>] [--format <json|text>] [dir]` | 매니페스트 스키마(fail-closed), 번들 경로·심볼릭 링크·하드링크 격리 및 교차 모듈 정적 스크립트 안전성 검사 |
+| `dev` | `[--manifest <path>] [--policy <1>] [--format <json|text>] [dir]` | 개발 모드 검증 실행 |
+| `build` | `[--manifest <path>] [--from-esm <esmDir>] [--policy <1>] [--format <json|text>] [dir]` | 검증(선택적 비순환 ESM→CJS 변환 포함) 후 `dist/`(`addon-manifest.json`, `rendererBundle` 파일 트리, 선택적 `mainHookScript`, `SHA256SUMS.txt`) 생성 |
+| `pack` | `[--manifest <path>] [--from-esm <esmDir>] [--policy <1>] [--format <json|text>] [dir]` | `rendererBundleSha256`, 선택적 `mainHookBundleSha256`, 파일별 `SHA256SUMS.txt`가 포함된 배포용 `dist/` 패키지 생성 |
+
+SDK `check`/`dev`/`build`/`pack` 옵션:
+
+- `--policy <1>`: 버전화된 정적 분석 정책 계약 선택(`1`, 기본값 `1`; 미지원 버전은 `ERR_SDK_UNSUPPORTED_POLICY_VERSION`으로 fail-closed 거부).
+- `--format <json|text>`: 구조화된 JSON(기본값) 또는 사람 친화적 텍스트 진단 출력 선택(`init`은 JSON 출력만 지원).
 
 ## 호스트 데이터 파일
 

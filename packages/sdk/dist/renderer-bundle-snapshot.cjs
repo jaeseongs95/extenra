@@ -1236,6 +1236,11 @@ function sleepSyncMs(delayMs) {
   void lastSyncSleepFallbackCode;
 }
 
+/**
+ * Returns the error code recorded by the most recent synchronous sleep fallback.
+ *
+ * @returns {string | null}
+ */
 function getLastSyncSleepFallbackCode() {
   return lastSyncSleepFallbackCode;
 }

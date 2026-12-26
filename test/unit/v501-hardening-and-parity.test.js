@@ -1457,7 +1457,7 @@ test('TC-V501-11: toast-manager dialog theme/focus-trap, secrets-vault async EBU
   assert.equal(sr.activeElement, lastBtn);
 
   // Cancel resolves false cleanly
-  dlg.dispatchEvent({ type: 'cancel', preventDefault() {} });
+  dlg.dispatchEvent({ type: 'cancel', isTrusted: true, preventDefault() {} });
   assert.equal(await confirmPromise, false);
   tm.disposePlugin('tm-plug');
 

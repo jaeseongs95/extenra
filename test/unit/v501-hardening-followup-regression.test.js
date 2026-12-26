@@ -299,7 +299,7 @@ test('shared-world renderer and remote-web modules resist prototype iterator tam
     listedTabs = tabs.listTabs();
 
     const pages = createSettingsPageCoordinator();
-    pages.registerSettingsPage('p1', { id: 'main', title: 'Main', schema: { type: 'stack', children: [] } });
+    pages.registerSettingsPage({ pluginId: 'p1', displayName: 'P1' }, { id: 'main', title: 'Main', schema: { type: 'stack', children: [] } });
     listedPages = pages.listSettingsPages();
     pages.disposePlugin('p1');
 

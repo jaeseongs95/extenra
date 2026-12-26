@@ -137,17 +137,23 @@ app.whenReady().then(async () => {
     if (snap.cancelBox && snap.cancelBox.width > 0 && snap.cancelBox.height > 0) {
       const x = Math.round(snap.cancelBox.x + snap.cancelBox.width / 2);
       const y = Math.round(snap.cancelBox.y + snap.cancelBox.height / 2);
-      try { win.setOpacity(0); } catch (_e) {}
+      let setOpacityErr = null;
+      try { win.setOpacity(0); } catch (e) { setOpacityErr = String(e && e.message || e); }
       win.showInactive();
       win.webContents.focus();
       await win.webContents.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
       win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
       win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
       win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
-      await new Promise((r) => setTimeout(r, 150));
-      afterClickDialogCount = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
-        code: \`globalThis.ExtenraTestHarness.createKernelTestHarness(globalThis.__addonHostKernel, \${JSON.stringify(tok)}).getDialogs().length\`,
-      }]);
+      const pollDeadline = Date.now() + 3000;
+      do {
+        afterClickDialogCount = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+          code: \`globalThis.ExtenraTestHarness.createKernelTestHarness(globalThis.__addonHostKernel, \${JSON.stringify(tok)}).getDialogs().length\`,
+        }]);
+        if (afterClickDialogCount === 0) break;
+        await win.webContents.executeJavaScript('new Promise((r) => requestAnimationFrame(r))');
+      } while (Date.now() < pollDeadline);
+      void setOpacityErr;
     }
 
     fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ ...snap, afterClickDialogCount }), 'utf8');

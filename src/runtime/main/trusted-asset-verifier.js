@@ -842,6 +842,12 @@ function parseSha256SumsTextDetailed(text) {
   return { map, conflictedCount: conflicted.size };
 }
 
+/**
+ * Parses a `SHA256SUMS.txt` payload into a filename-to-digest map.
+ *
+ * @param {string} text
+ * @returns {Map<string, string>}
+ */
 function parseSha256SumsText(text) {
   return parseSha256SumsTextDetailed(text).map;
 }

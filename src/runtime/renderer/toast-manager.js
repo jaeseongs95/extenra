@@ -334,7 +334,7 @@ function createToastAndDialogManager(doc, win, options) {
         : toastHostEl.attachShadow(srInit);
       if (!toastShadowRoot) {
         toastHostEl = null;
-        throw new Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
       }
       toastStyleEl = doc.createElement('style');
       updateToastThemeCss();
@@ -663,7 +663,7 @@ function createToastAndDialogManager(doc, win, options) {
             : null
           : wrap.attachShadow(dlgSrInit);
         if (!sr) {
-          throw new Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
         }
       }
       const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';

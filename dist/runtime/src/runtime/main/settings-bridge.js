@@ -290,8 +290,15 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
     return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt, { transient: isTransientLockError(err) });
   }
 
-  const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl);
-  if (reservedKeys.has(normalizePathKey(resolvedTarget, fsImpl))) {
+  let reservedKeys;
+  let targetKey;
+  try {
+    reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl);
+    targetKey = normalizePathKey(resolvedTarget, fsImpl);
+  } catch (err) {
+    return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt, { transient: isTransientLockError(err) });
+  }
+  if (reservedKeys.has(targetKey)) {
     return makeSettingsReadError('ERR_SETTINGS_RESERVED_PATH', updatedAt);
   }
 
@@ -502,8 +509,15 @@ async function prepareSettingsSnapshotWriteAsync(settingsDataDir, spec, rawJson,
   if (!checked.ok) return checked;
   const { fileName, formattedBuf, resolvedBase, resolvedTarget } = checked;
 
-  const reservedKeys = await buildReservedSetAsync(resolvedBase, reservedFilePaths, fsImpl, recordDiag);
-  if (reservedKeys.has(await normalizePathKeyAsync(resolvedTarget, fsImpl))) {
+  let reservedKeys;
+  let targetKey;
+  try {
+    reservedKeys = await buildReservedSetAsync(resolvedBase, reservedFilePaths, fsImpl, recordDiag);
+    targetKey = await normalizePathKeyAsync(resolvedTarget, fsImpl);
+  } catch (_err) {
+    return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
+  }
+  if (reservedKeys.has(targetKey)) {
     return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
   }
   try {
@@ -579,8 +593,15 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
   if (!checked.ok) return checked;
   const { fileName, formattedBuf, resolvedBase, resolvedTarget } = checked;
 
-  const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl, recordDiag);
-  if (reservedKeys.has(normalizePathKey(resolvedTarget, fsImpl))) {
+  let reservedKeys;
+  let targetKey;
+  try {
+    reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl, recordDiag);
+    targetKey = normalizePathKey(resolvedTarget, fsImpl);
+  } catch (_err) {
+    return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
+  }
+  if (reservedKeys.has(targetKey)) {
     return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
   }
 

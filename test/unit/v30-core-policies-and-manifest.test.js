@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const Module = require('node:module');
+const { spawnSync } = require('node:child_process');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -285,25 +285,38 @@ test('TC-V30-04: SOLID #0 zero-vendor-literal CI gate passes & thin shim stays s
   assert.doesNotThrow(() => acorn.parse(collisionShim, { ecmaVersion: 'latest' }), 'Deduped shim must parse cleanly');
   const tmpShimDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-shim-')));
   const shimFile = path.join(tmpShimDir, 'addon-host-loader.cjs');
-  const origModuleLoad = Module._load;
-  let shimExports;
+  const runnerFile = path.join(tmpShimDir, 'run-shim.cjs');
+  let targets;
   try {
     fs.writeFileSync(shimFile, collisionShim, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    Module._load = function stubbedLoad(request, parent, isMain) {
-      if (parent && parent.filename === shimFile && request !== 'node:path') {
-        return { initMain() {}, createHostRuntimeController() {} };
-      }
-      return origModuleLoad.call(this, request, parent, isMain);
-    };
-    shimExports = require(shimFile);
+    fs.writeFileSync(
+      runnerFile,
+      [
+        "'use strict';",
+        "const Module = require('node:module');",
+        "const path = require('node:path');",
+        "const shimFile = path.resolve(__dirname, 'addon-host-loader.cjs');",
+        'const origLoad = Module._load;',
+        'Module._load = function stubbedLoad(request, parent, isMain) {',
+        "  if (parent && parent.filename === shimFile && request !== 'node:path') {",
+        '    return { initMain() {}, createHostRuntimeController() {} };',
+        '  }',
+        '  return origLoad.call(this, request, parent, isMain);',
+        '};',
+        'const mod = require(shimFile);',
+        'process.stdout.write(JSON.stringify(mod.HOST_CFG.profile.namedLoopbackTargets));',
+      ].join('\n'),
+      { encoding: 'utf8', flag: 'wx', mode: 0o600 }
+    );
+    const child = spawnSync(process.execPath, [runnerFile], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(child.status, 0, child.stderr || child.stdout);
+    targets = JSON.parse(child.stdout);
   } finally {
-    Module._load = origModuleLoad;
-    delete require.cache[shimFile];
     fs.rmSync(tmpShimDir, { recursive: true, force: true });
   }
-  assert.equal(shimExports.HOST_CFG.profile.namedLoopbackTargets['antigravity-sidecar'], 18910);
-  assert.equal(shimExports.HOST_CFG.profile.namedLoopbackTargets['antigravity.google.com'], 18911);
-  assert.equal(shimExports.HOST_CFG.profile.namedLoopbackTargets['[data-testid="sidebar"]'], 18912);
+  assert.equal(targets['antigravity-sidecar'], 18910);
+  assert.equal(targets['antigravity.google.com'], 18911);
+  assert.equal(targets['[data-testid="sidebar"]'], 18912);
 
   // REG: Restricted plugin cannot declare well-known host.statusbar service in manifest
   const badHostSvc = validateAddonManifest({

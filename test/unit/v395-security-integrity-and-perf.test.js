@@ -1693,7 +1693,7 @@ test('TC-V395-11: @extenra/sdk blocks multi-candidate reassignment, code-point c
 
   // Reusable GitHub Actions template checks
   const wf = fs.readFileSync(path.join(__dirname, '..', '..', 'packages', 'sdk', 'templates', 'addon-release.yml'), 'utf8');
-  assert.ok(wf.includes('-*|*..*|/*'));
+  assert.ok(wf.includes('""|-*|/*|..|../*|*/..|*/../*'));
   assert.ok(wf.includes('persist-credentials: false'));
   assert.ok(wf.includes('contents: read'));
   const usesLines = wf.match(/uses:\s+[^\s]+/g) || [];

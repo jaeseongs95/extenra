@@ -728,7 +728,7 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
 // ============================================================================
 test('TC-V396-08: addon-release.yml rejects empty string addon-dir, pins Node 24 upload-artifact, and uses lockfile-installed SDK CLI', () => {
   const wf = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'templates', 'addon-release.yml'), 'utf8');
-  assert.ok(wf.includes('""|-*|*..*|/*'));
+  assert.ok(wf.includes('""|-*|/*|..|../*|*/..|*/../*'));
   assert.ok(wf.includes('timeout-minutes:'));
   assert.ok(wf.includes('npm ci'));
   assert.ok(wf.includes('npm exec --no -- extenra-addon check -- "$ADDON_DIR"'));

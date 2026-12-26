@@ -11,6 +11,30 @@ const POLICY_VERSION = 1;
 const POLICY_REVISION = '1.0';
 const SUPPORTED_POLICY_VERSIONS = Object.freeze([POLICY_VERSION]);
 
+const RULE_IDS = Object.freeze(
+  Object.assign(Object.create(null), {
+    EVAL: 'EXA-EVAL-001',
+    DOM: 'EXA-DOM-001',
+    URI: 'EXA-URI-001',
+    BLOB: 'EXA-BLOB-001',
+    MOD: 'EXA-MOD-001',
+    PARSE: 'EXA-PARSE-001',
+    DYN_DOM: 'EXA-DYN-DOM-001',
+    DYN_URI: 'EXA-DYN-URI-001',
+    DYN_CALL: 'EXA-DYN-CALL-001',
+    LIMIT_FOLD: 'EXA-LIMIT-FOLD-001',
+    LIMIT_CALL: 'EXA-LIMIT-CALL-001',
+    LIMIT_BUDGET: 'EXA-LIMIT-BUDGET-001',
+    POLICY: 'EXA-POLICY-001',
+  })
+);
+
+const POLICY_ERROR_CODES = Object.freeze(
+  Object.assign(Object.create(null), {
+    UNSUPPORTED_POLICY_VERSION: 'ERR_SDK_UNSUPPORTED_POLICY_VERSION',
+  })
+);
+
 const RULE_TIERS = Object.freeze(
   Object.assign(Object.create(null), {
     CONFIRMED_SINK: 'CONFIRMED_SINK',
@@ -71,8 +95,9 @@ const PRINTABLE_ASCII_ONLY_RE = /^[\x20-\x7e]+$/;
 
 function isSafeNonExecutableBlobMime(raw) {
   if (typeof raw !== 'string') return false;
+  if (!raw || !PRINTABLE_ASCII_ONLY_RE.test(raw)) return false;
   const trimmed = raw.trim();
-  if (!trimmed || !PRINTABLE_ASCII_ONLY_RE.test(trimmed)) return false;
+  if (!trimmed) return false;
   return SAFE_NON_EXECUTABLE_BLOB_MIME_RE.test(trimmed);
 }
 
@@ -91,91 +116,91 @@ function makeRule(ruleId, tier, title, remediation, securityCritical) {
 
 const RULE_CATALOG_LIST = Object.freeze([
   makeRule(
-    'EXA-EVAL-001',
+    RULE_IDS.EVAL,
     RULE_TIERS.CONFIRMED_SINK,
     'Dynamic code execution sink',
     'Remove dynamic code execution, string timers, constructor escapes, and dynamic import().',
     true
   ),
   makeRule(
-    'EXA-DOM-001',
+    RULE_IDS.DOM,
     RULE_TIERS.CONFIRMED_SINK,
     'Unsafe DOM element or attribute sink',
     'Use declarative h() elements, textContent, and static non-event attribute names.',
     true
   ),
   makeRule(
-    'EXA-URI-001',
+    RULE_IDS.URI,
     RULE_TIERS.CONFIRMED_SINK,
     'Dangerous URI scheme sink',
     'Allow only validated https: or safe relative URLs; reject scriptable schemes.',
     true
   ),
   makeRule(
-    'EXA-BLOB-001',
+    RULE_IDS.BLOB,
     RULE_TIERS.CONFIRMED_SINK,
     'Unverified or executable Blob/File URL sink',
     'Prefer ctx.files.exportText({ filename, content, mimeType }) with an allowlisted MIME type.',
     true
   ),
   makeRule(
-    'EXA-MOD-001',
+    RULE_IDS.MOD,
     RULE_TIERS.CONFIRMED_SINK,
     'Disallowed module or JSON structure',
     'Use static relative CommonJS require() calls and safe JSON keys only.',
     true
   ),
   makeRule(
-    'EXA-PARSE-001',
+    RULE_IDS.PARSE,
     RULE_TIERS.CONFIRMED_SINK,
     'Source parse or encoding error',
     'Ensure all bundled JavaScript and JSON modules are valid UTF-8 and standard ECMAScript.',
     true
   ),
   makeRule(
-    'EXA-DYN-DOM-001',
+    RULE_IDS.DYN_DOM,
     RULE_TIERS.DYNAMIC_TARGET,
     'Unresolved dynamic DOM sink target',
     'Pass static string literals to element creation, attribute, and handler APIs.',
     false
   ),
   makeRule(
-    'EXA-DYN-URI-001',
+    RULE_IDS.DYN_URI,
     RULE_TIERS.DYNAMIC_TARGET,
     'Unresolved dynamic URI target',
     'Validate and normalize URL values through a static helper before assigning URI properties.',
     false
   ),
   makeRule(
-    'EXA-DYN-CALL-001',
+    RULE_IDS.DYN_CALL,
     RULE_TIERS.DYNAMIC_TARGET,
     'Unresolved dynamic privileged call or property access',
     'Replace dynamic bracket dispatch with a Map/Set lookup or an explicit allowlisted switch.',
     false
   ),
   makeRule(
-    'EXA-LIMIT-FOLD-001',
+    RULE_IDS.LIMIT_FOLD,
     RULE_TIERS.ANALYZER_LIMIT,
     'Static analysis limit reached on expression',
     'Simplify the expression using Map/Set, Object.hasOwn lookup helpers, or smaller literal sets.',
     false
   ),
   makeRule(
-    'EXA-LIMIT-CALL-001',
+    RULE_IDS.LIMIT_CALL,
     RULE_TIERS.ANALYZER_LIMIT,
     'Static analysis limit reached on call target',
     'Invoke functions directly or dispatch through an explicit allowlisted Map or switch.',
     false
   ),
   makeRule(
-    'EXA-LIMIT-BUDGET-001',
+    RULE_IDS.LIMIT_BUDGET,
     RULE_TIERS.ANALYZER_LIMIT,
     'Bundle static analysis budget exceeded',
     'Reduce circular shared state or split large generated data into static JSON modules.',
     false
   ),
   makeRule(
-    'EXA-POLICY-001',
+    RULE_IDS.POLICY,
     RULE_TIERS.ANALYZER_LIMIT,
     'Policy violation',
     'Review the reported location and use static declarative host APIs.',
@@ -199,34 +224,61 @@ function scrubPublicMessage(raw) {
 
 function classifyRuleId(msg) {
   const lower = String(msg || '').toLowerCase();
-  if (lower.includes('budget exceeded')) return 'EXA-LIMIT-BUDGET-001';
-  if (lower.includes('syntax error') || lower.includes('err_bundle_syntax_invalid') || lower.includes('parse_error') || lower.includes('invalid-utf8')) {
-    return 'EXA-PARSE-001';
+  if (lower.includes('budget exceeded')) return RULE_IDS.LIMIT_BUDGET;
+  if (lower.includes('syntax error') || lower.includes('err_bundle_syntax_invalid') || lower.includes('parse_error') || lower.includes('invalid-utf8') || lower.includes('in json')) {
+    return RULE_IDS.PARSE;
   }
-  if (lower.includes('blob url') || lower.includes('executable blob')) return 'EXA-BLOB-001';
-  if (lower.includes('require') || lower.includes('unsafe_json_proto_key') || lower.includes('module_not_found') || lower.includes('module-level arguments')) {
-    return 'EXA-MOD-001';
+  if (lower.includes('blob url') || lower.includes('executable blob')) return RULE_IDS.BLOB;
+  if (
+    lower.includes('require') ||
+    lower.includes('unsafe_json_proto_key') ||
+    lower.includes('err_json_max_depth_exceeded') ||
+    lower.includes('module_not_found') ||
+    lower.includes('module-level arguments') ||
+    lower.includes('static import declaration') ||
+    lower.includes('static module re-export')
+  ) {
+    return RULE_IDS.MOD;
   }
   if (lower.includes('truncated callable') || lower.includes('truncated constructor') || lower.includes('callable target')) {
-    return 'EXA-LIMIT-CALL-001';
+    return RULE_IDS.LIMIT_CALL;
   }
-  if (lower.includes('truncated ')) return 'EXA-LIMIT-FOLD-001';
+  if (lower.includes('truncated ')) return RULE_IDS.LIMIT_FOLD;
   if (/\buri\b/.test(lower) || /\bscheme\b/.test(lower)) {
-    return lower.includes('dynamic') || lower.includes('unresolved') ? 'EXA-DYN-URI-001' : 'EXA-URI-001';
+    return lower.includes('dynamic') || lower.includes('unresolved') ? RULE_IDS.DYN_URI : RULE_IDS.URI;
   }
-  if (lower.includes('eval') || lower.includes('timer') || lower.includes('dynamic import') || lower.includes('dynamic code') || lower.includes('constructor sink')) {
-    return 'EXA-EVAL-001';
+  if (
+    lower.includes('eval') ||
+    lower.includes('timer') ||
+    lower.includes('dynamic import') ||
+    lower.includes('dynamic code') ||
+    lower.includes('constructor sink') ||
+    lower.includes('constructor escape') ||
+    lower.includes('setprototypeof') ||
+    lower.includes('with statement')
+  ) {
+    return RULE_IDS.EVAL;
   }
   if (lower.includes('dynamic dom') || lower.includes('dynamic attribute') || lower.includes('unresolved dom')) {
-    return 'EXA-DYN-DOM-001';
+    return RULE_IDS.DYN_DOM;
   }
-  if (lower.includes('dom ') || lower.includes('attribute sink') || lower.includes('execcommand') || lower.includes('srcdoc')) {
-    return 'EXA-DOM-001';
+  if (
+    lower.includes('dom ') ||
+    lower.includes('document.write') ||
+    lower.includes('document.writeln') ||
+    lower.includes('document.open') ||
+    lower.includes('attribute node sink') ||
+    lower.includes('serviceworker.register') ||
+    lower.includes('attribute sink') ||
+    lower.includes('execcommand') ||
+    lower.includes('srcdoc')
+  ) {
+    return RULE_IDS.DOM;
   }
   if (lower.includes('dynamic ') || lower.includes('unresolved ') || lower.includes('computed property') || lower.includes('destructuring') || lower.includes('descriptor') || lower.includes('object.assign')) {
-    return 'EXA-DYN-CALL-001';
+    return RULE_IDS.DYN_CALL;
   }
-  return 'EXA-POLICY-001';
+  return RULE_IDS.POLICY;
 }
 
 const LEADING_MODULE_TAG_RE = /^\[([^\]]+)\]\s*(.*)$/;
@@ -237,7 +289,7 @@ function classifyViolationMessage(rawMsg, fallbackFile = null) {
   const file = m ? m[1] : fallbackFile || null;
   const body = m ? m[2] : text;
   const ruleId = classifyRuleId(body);
-  const rule = RULE_CATALOG[ruleId] || RULE_CATALOG['EXA-POLICY-001'];
+  const rule = RULE_CATALOG[ruleId] || RULE_CATALOG[RULE_IDS.POLICY];
   return Object.freeze({
     ruleId: rule.ruleId,
     tier: rule.tier,
@@ -250,31 +302,62 @@ function classifyViolationMessage(rawMsg, fallbackFile = null) {
   });
 }
 
+function readOwnValue(obj, key) {
+  return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function buildDiagnosticsFromEntries(rawViolations, locEntries = null) {
   const out = [];
   const seen = new Set();
   if (Array.isArray(locEntries) && locEntries.length > 0) {
+    const coveredRaw = new Set();
     for (let i = 0; i < locEntries.length; i += 1) {
       const entry = locEntries[i];
-      if (!entry || typeof entry.rawMessage !== 'string') continue;
-      const base = classifyViolationMessage(entry.rawMessage, entry.file || null);
-      const line = typeof entry.line === 'number' && entry.line >= 1 ? entry.line : null;
-      const column = typeof entry.column === 'number' && entry.column >= 0 ? entry.column : null;
-      const key = `${base.ruleId}|${base.file || ''}|${line === null ? '' : line}|${column === null ? '' : column}|${line === null ? base.message : ''}`;
+      if (!entry || typeof entry !== 'object') continue;
+      const rawMessage = readOwnValue(entry, 'rawMessage');
+      if (typeof rawMessage !== 'string') continue;
+      const entryFile = readOwnValue(entry, 'file');
+      coveredRaw.add(rawMessage);
+      if (typeof entryFile === 'string' && entryFile) {
+        coveredRaw.add(`[${entryFile}] ${rawMessage}`);
+      }
+      const entryRuleId = readOwnValue(entry, 'ruleId');
+      const base = classifyViolationMessage(rawMessage, typeof entryFile === 'string' && entryFile ? entryFile : null);
+      const overrideRule =
+        typeof entryRuleId === 'string' && Object.hasOwn(RULE_CATALOG, entryRuleId) ? RULE_CATALOG[entryRuleId] : null;
+      const ruleId = overrideRule ? overrideRule.ruleId : base.ruleId;
+      const tier = overrideRule ? overrideRule.tier : base.tier;
+      const severity = overrideRule ? overrideRule.defaultSeverity : base.severity;
+      const remediation = overrideRule ? overrideRule.remediation : base.remediation;
+      const rawLine = readOwnValue(entry, 'line');
+      const rawCol = readOwnValue(entry, 'column');
+      const line = typeof rawLine === 'number' && Number.isFinite(rawLine) && rawLine >= 1 ? rawLine : null;
+      const column = typeof rawCol === 'number' && Number.isFinite(rawCol) && rawCol >= 0 ? rawCol : null;
+      const key = `${ruleId}|${base.file || ''}|${line === null ? '' : line}|${column === null ? '' : column}|${line === null ? base.message : ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(
         Object.freeze({
-          ruleId: base.ruleId,
-          tier: base.tier,
-          severity: base.severity,
+          ruleId,
+          tier,
+          severity,
           file: base.file,
           line,
           column,
           message: base.message,
-          remediation: base.remediation,
+          remediation,
         })
       );
+    }
+    const list = Array.isArray(rawViolations) ? rawViolations : [];
+    for (let i = 0; i < list.length; i += 1) {
+      const raw = list[i];
+      if (typeof raw !== 'string' || coveredRaw.has(raw)) continue;
+      const diag = classifyViolationMessage(raw);
+      const key = `${diag.ruleId}|${diag.file || ''}|${diag.message}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(diag);
     }
     return out;
   }
@@ -293,11 +376,21 @@ function validatePolicyVersion(raw) {
   if (raw === undefined || raw === null || raw === '') {
     return { ok: true, policyVersion: POLICY_VERSION, policyRevision: POLICY_REVISION };
   }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || !SUPPORTED_POLICY_VERSIONS.includes(raw)) {
+      return {
+        ok: false,
+        reason: POLICY_ERROR_CODES.UNSUPPORTED_POLICY_VERSION,
+        error: `Unsupported analyzer policy version: ${String(raw)}. Supported versions: ${SUPPORTED_POLICY_VERSIONS.join(', ')}`,
+      };
+    }
+    return { ok: true, policyVersion: raw, policyRevision: POLICY_REVISION };
+  }
   const str = String(raw).trim();
-  if (!/^\d+$/.test(str)) {
+  if (!/^[1-9]\d*$/.test(str)) {
     return {
       ok: false,
-      reason: 'ERR_SDK_UNSUPPORTED_POLICY_VERSION',
+      reason: POLICY_ERROR_CODES.UNSUPPORTED_POLICY_VERSION,
       error: `Unsupported analyzer policy version: ${str}. Supported versions: ${SUPPORTED_POLICY_VERSIONS.join(', ')}`,
     };
   }
@@ -305,7 +398,7 @@ function validatePolicyVersion(raw) {
   if (!SUPPORTED_POLICY_VERSIONS.includes(num)) {
     return {
       ok: false,
-      reason: 'ERR_SDK_UNSUPPORTED_POLICY_VERSION',
+      reason: POLICY_ERROR_CODES.UNSUPPORTED_POLICY_VERSION,
       error: `Unsupported analyzer policy version: ${str}. Supported versions: ${SUPPORTED_POLICY_VERSIONS.join(', ')}`,
     };
   }
@@ -322,12 +415,29 @@ function formatDiagnosticsText(result) {
   const diags = result && Array.isArray(result.diagnostics) ? result.diagnostics : [];
   for (let i = 0; i < diags.length; i += 1) {
     const d = diags[i];
+    if (!d || typeof d !== 'object') continue;
+    const rawSev = readOwnValue(d, 'severity');
+    const severity = typeof rawSev === 'string' && rawSev ? rawSev.toUpperCase() : DIAGNOSTIC_SEVERITY.ERROR.toUpperCase();
+    const rawRuleId = readOwnValue(d, 'ruleId');
+    const ruleId = typeof rawRuleId === 'string' && rawRuleId ? rawRuleId : RULE_IDS.POLICY;
+    const rawTier = readOwnValue(d, 'tier');
+    const tier = typeof rawTier === 'string' && rawTier ? rawTier : RULE_TIERS.ANALYZER_LIMIT;
+    const rawFile = readOwnValue(d, 'file');
+    const file = typeof rawFile === 'string' && rawFile ? rawFile : null;
+    const rawLine = readOwnValue(d, 'line');
+    const line = typeof rawLine === 'number' && Number.isFinite(rawLine) ? rawLine : null;
+    const rawCol = readOwnValue(d, 'column');
+    const column = typeof rawCol === 'number' && Number.isFinite(rawCol) ? rawCol : null;
+    const rawMessage = readOwnValue(d, 'message');
+    const message = typeof rawMessage === 'string' ? rawMessage : '';
+    const rawRemediation = readOwnValue(d, 'remediation');
+    const remediation = typeof rawRemediation === 'string' ? rawRemediation : '';
     const loc =
-      d.file
-        ? `${d.file}${d.line !== null ? `:${d.line}${d.column !== null ? `:${d.column}` : ''}` : ''}`
+      file
+        ? `${file}${line !== null ? `:${line}${column !== null ? `:${column}` : ''}` : ''}`
         : '<bundle>';
-    lines.push(`  [${d.severity.toUpperCase()}] ${d.ruleId} (${d.tier}) ${loc} - ${d.message}`);
-    if (d.remediation) lines.push(`    fix: ${d.remediation}`);
+    lines.push(`  [${severity}] ${ruleId} (${tier}) ${loc} - ${message}`);
+    if (remediation) lines.push(`    fix: ${remediation}`);
   }
   const errs = result && Array.isArray(result.errors) ? result.errors : [];
   if (diags.length === 0 && errs.length > 0) {
@@ -345,6 +455,8 @@ module.exports = Object.freeze({
   POLICY_VERSION,
   POLICY_REVISION,
   SUPPORTED_POLICY_VERSIONS,
+  RULE_IDS,
+  POLICY_ERROR_CODES,
   RULE_TIERS,
   DIAGNOSTIC_SEVERITY,
   SAFE_EXPORT_MIME_TYPES,

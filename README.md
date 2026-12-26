@@ -59,7 +59,7 @@ Expected output from `--doctor` (abbreviated):
 {
   "ok": true,
   "healthy": true,
-  "installedBuildSha8": "51181fd6"
+  "installedBuildSha8": "b99c26e7"
 }
 ```
 
@@ -120,9 +120,10 @@ Browse the full [Documentation Index](docs/guide.md) organized by task:
 | [Remote Web Delivery Guide](docs/REMOTE_WEB.md) | How-to | Public HTTPS `@require` userscripts, MV3 extension, LAN QR transfer, and Remote Host Bridge |
 | [CLI and Configuration Reference](docs/cli-reference.md) | Reference | Authoritative flags, files, SDK CLI commands, and error codes |
 | [AddonManifest.v4 & API V3 Reference](docs/API_V3.md) | Reference | Modular bundle contract, 3-Tier UI APIs, capability-gated namespaces, and `@extenra/sdk` harness |
+| [Analyzer Policy v1 Reference](docs/analyzer-policy.md) | Reference | Versioned static analyzer policy contract, rule catalog, diagnostic tiers, and allowlisted export MIME types |
 | [Architecture Overview](docs/ARCHITECTURE.md) | Explanation | Hexagonal ports-and-adapters layout, staged runtime, and design trade-offs |
 | [ADR-0002: Modular Renderer Bundles](docs/architecture/decisions/0002-multi-file-modular-renderer-addons.md) | Decision | Architecture decision record for `v6.0.0` `AddonManifest.v4` multi-file renderer bundles |
-| [ADR-0003: Runtime Boundary & Governance Exceptions](docs/architecture/decisions/0003-runtime-boundary-and-governance-exceptions.md) | Decision | In-memory hook boundary, profile platform semantics, commit history policy, and pre-release review gate |
+| [ADR-0003: Runtime Boundary & Governance Exceptions](docs/architecture/decisions/0003-runtime-boundary-and-governance-exceptions.md) | Decision | Zero `node:vm` execution, bounded module loading, profile platform semantics, commit history policy, and pre-release review gate |
 | [Security Model & Trust Boundaries](docs/security-model.md) | Explanation | Isolation layers, trust pinning, network egress controls, and safe deployment |
 | [Security Policy](SECURITY.md) | Policy | Supported versions and private vulnerability reporting |
 | [Release Notes Archive](docs/releases/README.md) | Reference | Versioned bilingual release history archived under `docs/releases/` |

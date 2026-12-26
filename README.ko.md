@@ -59,7 +59,7 @@ node ./bin/addon-host.js --doctor
 {
   "ok": true,
   "healthy": true,
-  "installedBuildSha8": "51181fd6"
+  "installedBuildSha8": "b99c26e7"
 }
 ```
 
@@ -120,9 +120,10 @@ Extenra는 일반 UI 확장과 특권 호스트 기능 사이의 경계를 엄�
 | [원격 웹 배포 가이드](docs/REMOTE_WEB.ko.md) | 하우투 | 공개 HTTPS `@require` 유저스크립트, MV3 확장, LAN QR 전송 및 원격 호스트 브리지 |
 | [CLI 및 설정 레퍼런스](docs/cli-reference.ko.md) | 레퍼런스 | 공식 플래그, 파일 경로, SDK CLI 명령 및 오류 코드 |
 | [AddonManifest.v4 및 API V3 레퍼런스](docs/API_V3.ko.md) | 레퍼런스 | 모듈형 번들 계약, 3계층 UI API, 역량 제한 네임스페이스 및 `@extenra/sdk` 테스트 하네스 |
+| [정적 분석 정책 v1 레퍼런스](docs/analyzer-policy.ko.md) | 레퍼런스 | 버전화된 정적 분석 정책 계약, 규칙 카탈로그, 진단 등급 및 허용 내보내기 MIME 목록 |
 | [아키텍처 개요](docs/ARCHITECTURE.ko.md) | 설명 | 헥사고날 포트·어댑터 구조, 스테이징 런타임 및 설계 트레이드오프 |
 | [ADR-0002: 다중 파일 모듈형 렌더러 애드온](docs/architecture/decisions/0002-multi-file-modular-renderer-addons.ko.md) | 결정 기록 | `v6.0.0` `AddonManifest.v4` 다중 파일 렌더러 번들 아키텍처 결정 기록 |
-| [ADR-0003: 런타임 경계 및 거버넌스 예외 정책](docs/architecture/decisions/0003-runtime-boundary-and-governance-exceptions.ko.md) | 결정 기록 | 인메모리 훅 경계, 프로필 플랫폼 의미론, 커밋 이력 보존 및 릴리즈 전 검수 게이트 |
+| [ADR-0003: 런타임 경계 및 거버넌스 예외 정책](docs/architecture/decisions/0003-runtime-boundary-and-governance-exceptions.ko.md) | 결정 기록 | `node:vm` 전면 제거, 제한된 모듈 로딩, 프로필 플랫폼 의미론, 커밋 이력 보존 및 릴리즈 전 검수 게이트 |
 | [보안 모델 및 신뢰 경계](docs/security-model.ko.md) | 설명 | 격리 계층, 신뢰 피닝, 네트워크 송신 통제 및 안전 배포 지침 |
 | [보안 정책](SECURITY.ko.md) | 정책 | 지원 버전 및 비공개 취약점 제보 절차 |
 | [릴리즈 노트 아카이브](docs/releases/README.ko.md) | 레퍼런스 | `docs/releases/`에 정리된 버전별 이중언어 릴리즈 변경 이력 |

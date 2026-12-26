@@ -5566,7 +5566,8 @@ function createHostSettingsUi(doc, win, opts) {
           tag === 'LI' ||
           role === 'tab' ||
           role === 'button' ||
-          (mountedListParent && cur.parentElement === mountedListParent)
+          (mountedListParent && cur.parentElement === mountedListParent) ||
+          cur.parentElement === clickHost
         ) {
           navItemEl = cur;
           break;

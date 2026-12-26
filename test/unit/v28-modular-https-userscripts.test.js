@@ -116,7 +116,7 @@ function makeMockDom(urlStr) {
       },
       click() {
         if (this.disabled) return;
-        this.dispatchEvent({ type: 'click', target: this, preventDefault() {}, stopPropagation() {} });
+        this.dispatchEvent({ type: 'click', target: this, currentTarget: this, isTrusted: true, preventDefault() {}, stopPropagation() {} });
       },
       focus() {},
       attachShadow(init) {

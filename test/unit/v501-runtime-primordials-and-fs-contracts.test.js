@@ -2978,6 +2978,7 @@ test('Async Main services enforce trust approval/revocation, backup rotation/res
         fileCount: mode === 'count' ? reqFiles.length + 1 : reqFiles.length,
         files,
       };
+      entries.push(makeTarEntry('pkg/package.json', Buffer.from(JSON.stringify({ name: 'extenra', version: '5.0.2' }), 'utf8')));
       entries.push(makeTarEntry('pkg/dist/runtime/build-manifest.json', Buffer.from(JSON.stringify(manifestObj), 'utf8')));
       return zlib.gzipSync(Buffer.concat([...entries, Buffer.alloc(1024, 0)]));
     };
@@ -3900,6 +3901,7 @@ test('Atomic lock heartbeat/identity protection, self-update swap rollback/unrea
     }
     const buildSha256 = hasher.digest('hex');
     const buildSha8 = buildSha256.slice(0, 8);
+    tarEntries.push(makeTarEntry('pkg/package.json', Buffer.from(JSON.stringify({ name: 'extenra', version: '5.0.2' }), 'utf8')));
     tarEntries.push(
       makeTarEntry(
         'pkg/dist/runtime/build-manifest.json',

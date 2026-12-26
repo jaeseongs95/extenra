@@ -1009,12 +1009,21 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
   const th = createTestHost({ surface: 'desktop', hostVersion: '5.0.1', locale: 'ko' });
   const { doc, win } = th;
   let focusedEl = null;
+  const shadowMap = new WeakMap();
   const origCreate = doc.createElement.bind(doc);
   doc.createElement = (tag) => {
     const el = origCreate(tag);
     el.focus = () => {
       focusedEl = el;
     };
+    if (typeof el.attachShadow === 'function') {
+      const origAttachShadow = el.attachShadow.bind(el);
+      el.attachShadow = (init) => {
+        const sr = origAttachShadow(init);
+        if (sr) shadowMap.set(el, sr);
+        return sr;
+      };
+    }
     return el;
   };
   win.navigator = { ...(win.navigator || {}), language: 'ko-KR' };
@@ -1023,7 +1032,8 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
     if (!n) return out;
     if (typeof n.getAttribute === 'function' && n.getAttribute('aria-label')) out.push(n.getAttribute('aria-label'));
     for (const c of n.childNodes || n.children || []) collectAria(c, out);
-    if (n.shadowRoot) collectAria(n.shadowRoot, out);
+    const sr = n.shadowRoot || n._shadow || shadowMap.get(n);
+    if (sr) collectAria(sr, out);
     return out;
   };
 

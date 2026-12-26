@@ -479,15 +479,15 @@ function createCliApp({
     if (!trust) return { ok: false, reason: 'ERR_TRUST_POLICY_PORT_NOT_CONFIGURED' };
     const sub = args[1];
     if (sub === 'approve') {
-      validateCliAllowedArgs(args, new Set([]), 1, 2);
+      validateCliAllowedArgs(args, new Set(['--json']), 1, 2);
       return trust.approvePlugin(ctx, args[2]);
     }
     if (sub === 'revoke') {
-      validateCliAllowedArgs(args, new Set([]), 1, 2);
+      validateCliAllowedArgs(args, new Set(['--json']), 1, 2);
       return trust.revokePlugin(ctx, args[2]);
     }
     if (sub === 'list') {
-      validateCliAllowedArgs(args, new Set([]), 0, 2);
+      validateCliAllowedArgs(args, new Set(['--json']), 0, 2);
       return trust.listApproved(ctx);
     }
     throw new Error(`Unsupported trust subcommand: ${String(sub || '')}`);

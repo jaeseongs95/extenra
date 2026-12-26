@@ -552,9 +552,14 @@ function makeMinimalAddon(pluginId, overrides = {}) {
       trustLevel: 'trusted',
       permissions: { ui: { surfaces: ['settings'] }, ...(overrides.permissions || {}) },
     },
-    register(ctx) {
-      if (typeof overrides.onRegister === 'function') return overrides.onRegister(ctx);
-      return undefined;
+    entryKey: 'index.js',
+    registerModules(defineJs) {
+      defineJs('index.js', (module) => {
+        module.exports = function register(ctx) {
+          if (typeof overrides.onRegister === 'function') return overrides.onRegister(ctx);
+          return undefined;
+        };
+      });
     },
   };
 }
@@ -582,6 +587,20 @@ test('dom-guard blocks unsafe schemes inside srcset and ping and allows safe URL
       ping: 'https://ok.example/p1 da\nta:text/html,hi',
     }),
     /Forbidden URL scheme in attribute ping/
+  );
+
+  assert.throws(
+    () => domGuard.createElementSafe(doc, 'a', {
+      ping: 'https://ok.example/p\tjavascript:alert(1)',
+    }),
+    /Forbidden URL scheme in attribute ping/
+  );
+
+  assert.throws(
+    () => domGuard.createElementSafe(doc, 'img', {
+      srcset: 'https://ok.example/a.png\x01javascript:alert(1)',
+    }),
+    /Forbidden URL scheme in attribute srcset/
   );
 
   const safeLink = domGuard.createElementSafe(doc, 'a', {
@@ -721,9 +740,8 @@ test('remote-bootstrap drawer handles SVG icon cloning, IME Enter guard, net con
     },
   });
   assert.equal(boot1.ok, true, boot1.reason || boot1.error || 'boot1 failed');
-  if (readStorageRes) {
-    assert.equal(typeof readStorageRes.then, 'function');
-  }
+  assert.ok(readStorageRes, 'expected addonA onRegister to invoke ctx.storage.get');
+  assert.equal(typeof readStorageRes.then, 'function');
 
   const sr = boot1.controller.drawerUi && (boot1.controller.drawerUi.shadowRoot || (boot1.controller.drawerUi.hostEl && typeof boot1.controller.drawerUi.hostEl._getAttachedShadow === 'function' ? boot1.controller.drawerUi.hostEl._getAttachedShadow() : null));
   assert.ok(sr);
@@ -846,8 +864,13 @@ test('remote-bootstrap removes stale addon cards when addon status updates and a
   const remoteBoot = loadFreshRemoteBootstrapIsolated();
   const profile = { ...ANTIGRAVITY_REMOTE_WEB_PROFILE, id: 'test-cov-abort-profile' };
   let finishAsync;
+  let markStarted;
+  const startedAsync = new Promise((resolve) => {
+    markStarted = resolve;
+  });
   const asyncAddon = makeMinimalAddon('addon-async', {
     onRegister() {
+      markStarted();
       return new Promise((resolve) => {
         finishAsync = resolve;
       });
@@ -862,9 +885,10 @@ test('remote-bootstrap removes stale addon cards when addon status updates and a
     packedAddons: [asyncAddon],
     allowLoopbackHttp: true,
   });
+  await startedAsync;
+  if (typeof finishAsync === 'function') finishAsync(undefined);
   const bootRes = await bootPromise;
   assert.equal(bootRes.ok, true, bootRes.reason || bootRes.error || 'bootRes failed');
-  if (typeof finishAsync === 'function') finishAsync(undefined);
   bootRes.controller.dispose();
 });
 

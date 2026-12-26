@@ -1375,6 +1375,11 @@ function diagnoseAsarState(paths, profile) {
   };
 }
 
+/**
+ * Returns a snapshot copy of recent ASAR patcher diagnostics.
+ *
+ * @returns {Array<Record<string, unknown>>}
+ */
 function getAsarDiagnostics() {
   return recentAsarDiagnostics.slice();
 }

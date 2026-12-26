@@ -221,7 +221,9 @@ function buildUnpackagedBootstrapSource(loaderScriptPath) {
   if (typeof loaderScriptPath !== 'string' || !loaderScriptPath.trim() || isUnsafePlatformPath(loaderScriptPath)) {
     throw new Error('ERR_UNSAFE_LOADER_PATH');
   }
-  const absLoader = path.resolve(loaderScriptPath);
+  const absLoader = /^[A-Za-z]:[\\/]/.test(loaderScriptPath)
+    ? path.win32.normalize(loaderScriptPath)
+    : path.resolve(loaderScriptPath);
   if (isUnsafePlatformPath(absLoader)) {
     throw new Error('ERR_UNSAFE_LOADER_PATH');
   }

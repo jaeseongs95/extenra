@@ -192,7 +192,8 @@ function createStorageV3(win, options) {
   }
 
   function safeFormatErrorText(err) {
-    return safeFormatErrorMessage(err);
+    const formatted = safeFormatErrorMessage(err);
+    return formatted === 'ERR_UNSERIALIZABLE_ERROR' ? '[unstringifiable_error]' : formatted;
   }
 
   function resolvePersistenceMode() {

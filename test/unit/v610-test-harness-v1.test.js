@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
-const { createTestHost, createKernelTestHarness, TEST_HARNESS_VERSION } = require('../../packages/sdk/src/test-host');
+const { createTestHost, TEST_HARNESS_VERSION } = require('../../packages/sdk/src/test-host');
 const { createSectionActionRegistry } = require('../../src/runtime/renderer/section-action-registry');
 const { createToastAndDialogManager } = require('../../src/runtime/renderer/toast-manager');
 const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
@@ -289,7 +289,7 @@ test('Phase 0 hardening: non-canvas inline settings page exposes bodyEl: null', 
     assert.equal(opened.ok, true);
     assert.equal(opened.reason, null);
     assert.ok(opened.handle, 'inline handle must exist once mounted');
-    assert.equal(opened.handle.bodyEl, null, 'non-canvas inline page must not leak closed shadowRoot child node');
+    assert.equal(opened.handle.bodyEl === null, true, 'non-canvas inline page must not leak closed shadowRoot child node');
     const st = ui.getSettingsUiState();
     assert.equal(st.activePluginPageKey, 'p-inline:pg-s');
     assert.equal(st.nativePanelVisible, false);
@@ -385,12 +385,31 @@ test('INV-2 & INV-3: TestHarnessV1 DTO parity, password masking, trusted/untrust
   assert.equal(afterClearSummary.activeTimerCount, 0);
 
   // Prototype pollution on filter does not leak into TestHarnessV1 queries
-  Object.prototype.pluginId = 'polluted-plugin';
+  const otherManifest = {
+    schemaVersion: 4,
+    pluginId: 'other-demo',
+    displayName: 'Other Demo',
+    version: '1.0.0',
+    trustLevel: 'restricted',
+    compatibility: { apiVersion: 3, surfaces: ['desktop'] },
+    permissions: { ui: { overlays: true, statusItems: true } },
+    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js' } },
+  };
+  await host.mountPlugin(otherManifest, (c) => {
+    c.ui.registerStatusItem({ id: 'other-st', text: 'Other' });
+  });
+  const ownStatus = ctx.ui.registerStatusItem({ id: 'own-st', text: 'Own' });
+  const preFilteredStatuses = host.getStatusItems({ pluginId: 'harness-demo' });
+  assert.equal(preFilteredStatuses.length, 1);
+  Object.prototype.pluginId = 'other-demo';
   try {
-    assert.equal(host.getErrors({}).length >= 0, true);
-    assert.equal(host.getStatusItems({}).length >= 0, true);
+    const unfilteredStatuses = host.getStatusItems({});
+    assert.equal(unfilteredStatuses.length, 2, 'polluted Object.prototype.pluginId must not narrow getStatusItems({})');
+    const unfilteredErrors = host.getErrors({});
+    assert.equal(unfilteredErrors.length, 0);
   } finally {
     delete Object.prototype.pluginId;
+    if (ownStatus && typeof ownStatus.dispose === 'function') ownStatus.dispose();
   }
 
   // Schema overlay DTO, node snapshot, event gate, shadowRoot.activeElement focus parity, cleanup

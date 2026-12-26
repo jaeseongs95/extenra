@@ -10272,8 +10272,8 @@ function handleExecutorCallExpr(node, channelId, childState, out, depth, budget)
       }
       if (collectObjectFlags(node.callee.object, childState, depth + 1).has(OBJ_FLAG.REFLECT)) {
         const arg0 = Array.isArray(node.arguments) ? node.arguments[0] : null;
-        const r0 = arg0 ? extractAstRhsRec(arg0, childState, depth + 1) : null;
-        if (r0 && r0.settlerIds.has(channelId)) {
+        const firstArgRec = arg0 ? extractAstRhsRec(arg0, childState, depth + 1) : null;
+        if (firstArgRec && firstArgRec.settlerIds.has(channelId)) {
           out.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
           markFoldOverflow(childState);
           return;
@@ -17662,9 +17662,9 @@ class AstScopeSummaryBuilder {
           targetIds = objRec.settlerIds;
           forceOverflow = true;
         } else if (collectObjectFlags(callNode.callee.object, passState, 1).has(OBJ_FLAG.REFLECT) && safeArgs[0]) {
-          const r0 = extractAstRhsRec(safeArgs[0], passState, 1);
-          if (r0 && r0.settlerIds.size > 0) {
-            targetIds = r0.settlerIds;
+          const firstArgRec = extractAstRhsRec(safeArgs[0], passState, 1);
+          if (firstArgRec && firstArgRec.settlerIds.size > 0) {
+            targetIds = firstArgRec.settlerIds;
             forceOverflow = true;
           }
         }
@@ -19022,9 +19022,9 @@ class AstSinkAnalyzer {
           targetIds = objRec.settlerIds;
           forceOverflow = true;
         } else if (collectObjectFlags(node.callee.object, this.state, 1).has(OBJ_FLAG.REFLECT) && safeArgs[0]) {
-          const r0 = extractAstRhsRec(safeArgs[0], this.state, 1);
-          if (r0 && r0.settlerIds.size > 0) {
-            targetIds = r0.settlerIds;
+          const firstArgRec = extractAstRhsRec(safeArgs[0], this.state, 1);
+          if (firstArgRec && firstArgRec.settlerIds.size > 0) {
+            targetIds = firstArgRec.settlerIds;
             forceOverflow = true;
           }
         }

@@ -1421,9 +1421,9 @@ app.whenReady().then(async () => {
         const tmCalls = shadowCalls.slice(beforeToastCalls);
         const toastHostEl = document.body.querySelector('[data-addon-host-toast-root="1"]') || Array.from(document.body.children).find((el) => el.shadowRoot === null && createdShadows.has(el) && createdShadows.get(el).querySelector('.ag-toast-list'));
         const dlgEl = document.body.querySelector('dialog');
-        const dlgWrap = dlgEl && dlgEl.parentElement;
+        const dlgInnerShadowNull = Boolean(dlgEl && dlgEl.firstChild && dlgEl.firstChild.shadowRoot === null);
         const toastShadowNull = Boolean(toastHostEl && toastHostEl.shadowRoot === null);
-        const dlgShadowNull = Boolean(dlgEl && dlgEl.shadowRoot === null);
+        const dlgShadowNull = Boolean(dlgEl && dlgEl.shadowRoot === null && dlgInnerShadowNull);
         const allTmClosed = tmCalls.length >= 2 && tmCalls.every((c) => c.mode === 'closed');
         tm.dispose();
         await confirmPromise.catch(() => {});

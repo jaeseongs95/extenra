@@ -15196,7 +15196,7 @@ function createToastAndDialogManager(doc, win, options) {
         : toastHostEl.attachShadow(srInit);
       if (!toastShadowRoot) {
         toastHostEl = null;
-        throw new Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
       }
       toastStyleEl = doc.createElement('style');
       updateToastThemeCss();
@@ -15525,7 +15525,7 @@ function createToastAndDialogManager(doc, win, options) {
             : null
           : wrap.attachShadow(dlgSrInit);
         if (!sr) {
-          throw new Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
         }
       }
       const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
@@ -16826,7 +16826,8 @@ function createStorageV3(win, options) {
   }
 
   function safeFormatErrorText(err) {
-    return safeFormatErrorMessage(err);
+    const formatted = safeFormatErrorMessage(err);
+    return formatted === 'ERR_UNSERIALIZABLE_ERROR' ? '[unstringifiable_error]' : formatted;
   }
 
   function resolvePersistenceMode() {
@@ -20173,10 +20174,11 @@ const {
  */
 
 /**
- * Creates and returns a configured settings page coordinator instance.
+ * Encodes a collision-free scoped key for a plugin settings page.
  *
- * @param {{ settingsTabs?: unknown | null, openTier2Modal?: unknown | null, openTier3Modal?: unknown | null }} [options]
- * @returns {Record<string, unknown>}
+ * @param {string} pluginId
+ * @param {string} pageId
+ * @returns {string}
  */
 function encodeScopedPageKey(pluginId, pageId) {
   const pid = _String(pluginId || '');
@@ -20187,6 +20189,12 @@ function encodeScopedPageKey(pluginId, pageId) {
   return `${pid.length}:${pid}:${pgid}`;
 }
 
+/**
+ * Creates and returns a configured settings page coordinator instance.
+ *
+ * @param {{ settingsTabs?: unknown | null, openTier2Modal?: unknown | null, openTier3Modal?: unknown | null }} [options]
+ * @returns {Record<string, unknown>}
+ */
 function createSettingsPageCoordinator(options) {
   const settingsTabs = getOwn(options, 'settingsTabs') || null;
   const openTier2Modal = getOwn(options, 'openTier2Modal') || null;
@@ -28580,7 +28588,8 @@ function createHostSettingsUi(doc, win, opts) {
           tag === 'LI' ||
           role === 'tab' ||
           role === 'button' ||
-          (mountedListParent && cur.parentElement === mountedListParent)
+          (mountedListParent && cur.parentElement === mountedListParent) ||
+          cur.parentElement === clickHost
         ) {
           navItemEl = cur;
           break;

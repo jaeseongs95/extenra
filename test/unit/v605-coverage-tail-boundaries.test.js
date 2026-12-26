@@ -2513,27 +2513,31 @@ test('fs-lock-atomic records heartbeat/close/release warnings and re-checks stal
     const origLutimes = fs.lutimesSync;
     const origCloseSync = fs.closeSync;
     t.mock.timers.enable({ apis: ['setInterval'] });
-    const acq = acquireExclusiveLockDetailed(lockHb, 1500);
-    assert.equal(acq.ok, true);
-    withPatchedProps(
-      fs,
-      {
-        lutimesSync() {
-          throw makeCodedError('EPERM', 'lutimes denied');
+    let acq;
+    try {
+      acq = acquireExclusiveLockDetailed(lockHb, 1500);
+      assert.equal(acq.ok, true);
+      withPatchedProps(
+        fs,
+        {
+          lutimesSync() {
+            throw makeCodedError('EPERM', 'lutimes denied');
+          },
+          closeSync(fd) {
+            const stack = new Error().stack || '';
+            if (stack.includes('refreshOwnedLockActivitySafe')) {
+              throw makeCodedError('EIO', 'close failed');
+            }
+            return origCloseSync.call(fs, fd);
+          },
         },
-        closeSync(fd) {
-          const stack = new Error().stack || '';
-          if (stack.includes('refreshOwnedLockActivitySafe')) {
-            throw makeCodedError('EIO', 'close failed');
-          }
-          return origCloseSync.call(fs, fd);
-        },
-      },
-      () => {
-        t.mock.timers.tick(600);
-      }
-    );
-    t.mock.timers.reset();
+        () => {
+          t.mock.timers.tick(600);
+        }
+      );
+    } finally {
+      t.mock.timers.reset();
+    }
     // Release with rmdir throwing to cover sync LOCK_RELEASE_FAILED (535-536)
     const origRmdirSync = fs.rmdirSync;
     withPatchedProps(

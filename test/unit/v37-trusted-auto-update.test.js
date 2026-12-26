@@ -70,10 +70,12 @@ function buildValidFakeRuntimeDir(rootDir, { overrideContent = null } = {}) {
   fs.mkdirSync(path.join(rtDir, 'main'), { recursive: true });
   fs.mkdirSync(path.join(rtDir, 'preload'), { recursive: true });
   fs.mkdirSync(path.join(rtDir, 'renderer'), { recursive: true });
+  fs.mkdirSync(path.join(rtDir, 'tools'), { recursive: true });
   const files = {
     'main/init-main.js': overrideContent || "'use strict'; module.exports = { initMain() {}, createHostRuntimeController() {} };\n",
     'preload/preload-bridge.cjs': "'use strict';\n",
     'renderer/kernel-bundle.cjs': "globalThis.__addonHostKernel = { boot() {} };\n",
+    'tools/build-remote-cli.cjs': "'use strict';\n",
   };
   const manifestFiles = {};
   const hasher = crypto.createHash('sha256');

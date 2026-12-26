@@ -336,12 +336,16 @@ test('manifest-validator: covers SemVer prerelease edges, confined path fsPort e
   assert.equal(manifestValidator.compareSemver('1.0.0-alpha', '1.0.0-beta'), -1);
   assert.equal(manifestValidator.compareSemver('1.0.0-beta', '1.0.0-alpha'), 1);
 
-  // resolveConfinedScriptPath without fsPort (portable path normalization)
-  const portOk = manifestValidator.resolveConfinedScriptPath('./sub\\.\\nested/../index.js', 'plugins/demo///', {
+  // resolveConfinedScriptPath without fsPort rejects backslashes/traversal and normalizes valid relative paths
+  const portBad = manifestValidator.resolveConfinedScriptPath('./sub\\.\\nested/../index.js', 'plugins/demo///', {
+    checkExists: false,
+  });
+  assert.equal(portBad.ok, false);
+  const portOk = manifestValidator.resolveConfinedScriptPath('./sub/nested/index.js', 'plugins/demo///', {
     checkExists: false,
   });
   assert.equal(portOk.ok, true);
-  assert.equal(portOk.resolvedPath, 'plugins/demo/sub/index.js');
+  assert.equal(portOk.resolvedPath, 'plugins/demo/sub/nested/index.js');
 
   const portEmptyBase = manifestValidator.resolveConfinedScriptPath('a//index.js', '', { checkExists: false });
   assert.equal(portEmptyBase.ok, true);
@@ -784,18 +788,47 @@ test('cli/main: covers context profileId fallbacks, profile loaders, invalid JSO
     assert.equal(failList.ok, false);
     assert.equal(process.exitCode, 1);
 
-    // --reconcile where flag value is immediately followed by another '--flag', plus valid flag values
+    // --reconcile rejects missing flag value before another '--flag', and accepts valid flag values
     process.exitCode = 0;
-    await captureStdout(() => appWithTrust.runCli(['--reconcile', '--parent-pid', '--handoff']));
+    await assert.rejects(
+      () => appWithTrust.runCli(['--reconcile', '--parent-pid', '--handoff']),
+      /ERR_INVALID_CLI_OPTION/
+    );
+    await captureStdout(() => appWithTrust.runCli(['--reconcile', '--parent-pid', '1234', '--handoff']));
     assert.equal(lastReconcileOpts.handoff, true);
-    assert.equal(lastReconcileOpts.parentPid, null);
+    assert.equal(lastReconcileOpts.parentPid, 1234);
+    await assert.rejects(
+      () =>
+        appWithTrust.runCli([
+          '--reconcile',
+          '--parent-pid',
+          '1234',
+          '--wait-timeout',
+          '2000',
+          '--prev-bundle-sha',
+          'abc',
+          '--ack-file',
+        ]),
+      /ERR_INVALID_CLI_OPTION:missing value for --ack-file/
+    );
+    const ackPath = path.join(tmpDir, 'reconcile.ack');
     await captureStdout(() =>
-      appWithTrust.runCli(['--reconcile', '--parent-pid', '1234', '--wait-timeout', '2000', '--prev-bundle-sha', 'abc', '--ack-file'])
+      appWithTrust.runCli([
+        '--reconcile',
+        '--parent-pid',
+        '1234',
+        '--wait-timeout',
+        '2000',
+        '--prev-bundle-sha',
+        'abc',
+        '--ack-file',
+        ackPath,
+      ])
     );
     assert.equal(lastReconcileOpts.parentPid, 1234);
     assert.equal(lastReconcileOpts.waitTimeoutMs, 2000);
     assert.equal(lastReconcileOpts.prevBundleSha, 'abc');
-    assert.equal(lastReconcileOpts.ackFilePath, null);
+    assert.equal(lastReconcileOpts.ackFilePath, ackPath);
   } finally {
     process.exitCode = prevExitCode || 0;
     rmSafe(tmpDir);
@@ -2068,9 +2101,11 @@ test('scripts/build-hub: covers curated userscript edges, AST violation guard, h
       /PACKED_ADDON_AST_VIOLATIONS|CURATED_BUNDLE_AST_VIOLATIONS/
     );
 
-    // buildHubFiles with & without hostLibSha256 + buildHubToDir
-    const filesWithSha = buildHub.buildHubFiles({ hostLibSha256: '0123456789abcdef', version: '3.9.9' });
-    assert.ok(filesWithSha['index.html'].includes('#sha256=0123456789abcdef'));
+    // buildHubFiles rejects non-64-hex hostLibSha256 and accepts valid 64-hex + buildHubToDir
+    assert.throws(() => buildHub.buildHubFiles({ hostLibSha256: '0123456789abcdef', version: '3.9.9' }), /ERR_INVALID_HUB_HOST_LIB_SHA256/);
+    const validSha64 = '0123456789abcdef'.repeat(4);
+    const filesWithSha = buildHub.buildHubFiles({ hostLibSha256: validSha64, version: '3.9.9' });
+    assert.ok(filesWithSha['index.html'].includes(`#sha256=${validSha64}`));
     const written = buildHub.buildHubToDir(tmpDir, { version: '3.9.9' });
     assert.equal(written.ok, true);
     assert.deepEqual(written.files, ['hub-manifest.json', 'hub.js', 'index.html']);

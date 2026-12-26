@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const acorn = require('../../packages/sdk/dist/acorn.cjs');
 const policy = require('../../packages/sdk/src/analyzer-policy');
@@ -85,6 +85,8 @@ test('AnalyzerPolicyV1 negative corpus blocks sinks, MIME bypass variants, proto
     ['proto-defineProperties-dyn-key', `const o = Object.create(null); const k = '__pro' + 'to__'; const d = { [k]: { value: { poll: 1 } } }; Object.defineProperties(o, d);`, 'EXA-'],
     ['numeric-plus-unresolved-string', `function f(x) { let i = 0; while (i < 10) { i = i + x; } return document[i]; }`, 'EXA-DYN-CALL-001'],
     ['win-blob-polluted', `function dl(win, a, text) { const B = win?.Blob || Blob; const u = URL.createObjectURL(new B([text], { type: 'application/json' })); a.href = u; }`, 'EXA-BLOB-001'],
+    ['win-blob-direct-new', `function dl(win, a, text) { const u = URL.createObjectURL(new (win?.Blob)([text], { type: 'application/json' })); a.href = u; }`, 'EXA-BLOB-001'],
+    ['local-reassigned-blob-fn', `function dl(a, cond) { let Blob = globalThis.Blob; if (cond) Blob = function Fake() {}; const u = URL.createObjectURL(new Blob(['x'], { type: 'text/plain' })); a.href = u; }`, 'EXA-BLOB-001'],
     ['local-shadowed-blob-fn', `function dl(a) { const Blob = function FakeBlob() {}; const u = URL.createObjectURL(new Blob(['x'], { type: 'text/plain' })); a.href = u; }`, 'EXA-BLOB-001'],
     ['local-shadowed-blob-let', `function dl(a) { let Blob; const u = URL.createObjectURL(new Blob(['x'], { type: 'text/plain' })); a.href = u; }`, 'EXA-BLOB-001'],
     ['strict-numeric-bool-array-index', `function f(cond) { const idx = cond ? true : 0; const arr = ['safe', 'eval']; return window[arr[idx]]('1'); }`, 'EXA-EVAL-001'],
@@ -157,12 +159,13 @@ test('AnalyzerPolicyV1 diagnostics, rule catalog, and CLI --policy / --format te
     const secDiag = policy.classifyViolationMessage('Security check failure during validation');
     assert.notEqual(secDiag.ruleId, 'EXA-URI-001', 'substring "uri" inside "security"/"during" must not trigger EXA-URI-001');
 
-    const badInitOut = execFileSync(
+    const badInitRes = spawnSync(
       process.execPath,
-      ['-e', `const { spawnSync } = require('node:child_process'); const r = spawnSync(process.execPath, [${JSON.stringify(cliBin)}, 'init', '--format', 'text', ${JSON.stringify(tmpDir)}], { encoding: 'utf8' }); process.stdout.write(r.stdout);`],
+      [cliBin, 'init', '--format', 'text', tmpDir],
       { encoding: 'utf8' }
     );
-    assert.equal(JSON.parse(badInitOut).ok, false, 'init --format text must return JSON error, not text formatter output');
+    assert.equal(badInitRes.status !== 0, true);
+    assert.equal(JSON.parse(badInitRes.stdout).ok, false, 'init --format text must return JSON error, not text formatter output');
 
     for (const rule of policy.RULE_CATALOG_LIST) {
       assert.deepEqual(scanPublicHygiene(rule.title, rule.ruleId), []);

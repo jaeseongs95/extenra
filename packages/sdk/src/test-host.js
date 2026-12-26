@@ -1602,24 +1602,18 @@ function createTestHost({
       return findElementDeep(sr, 'classEither', 'ag-ui-body', 'ag-inline-body');
     },
     emitUpdateStatus(pluginId, status = {}) {
-      const prev = pluginUpdatesStore.get(pluginId);
-      const next = Object.create(null);
-      if (prev && typeof prev === 'object') {
-        for (const k of Object.keys(prev)) {
-          if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-          next[k] = prev[k];
-        }
-      }
-      if (status && typeof status === 'object') {
-        for (const k of Object.keys(status)) {
-          if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-          next[k] = status[k];
-        }
-      }
-      next.pluginId = pluginId;
-      pluginUpdatesStore.set(pluginId, next);
-      const pluginsMap = Object.create(null);
-      pluginsMap[pluginId] = next;
+      const safeEntries = (obj) =>
+        obj && typeof obj === 'object'
+          ? Object.entries(obj).filter(([k]) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype')
+          : [];
+      const merged = Object.fromEntries([
+        ...safeEntries(pluginUpdatesStore.get(pluginId)),
+        ...safeEntries(status),
+        ['pluginId', pluginId],
+      ]);
+      pluginUpdatesStore.set(pluginId, merged);
+      const isSafeId = pluginId !== '__proto__' && pluginId !== 'constructor' && pluginId !== 'prototype';
+      const pluginsMap = isSafeId ? Object.fromEntries([[pluginId, merged]]) : Object.create(null);
       return kernel.pushUpdateStatus({ kind: 'plugin-update-status', state: { plugins: pluginsMap } }, hostToken);
     },
     disposePlugin(pluginId) {

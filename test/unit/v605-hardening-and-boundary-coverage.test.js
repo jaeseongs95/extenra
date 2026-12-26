@@ -2135,8 +2135,11 @@ test('dom-guard blocks unsafe URLs on media/link attrs and rejects foreign shado
     data: 'data:text/html,boom',
   };
   for (const [k, v] of Object.entries(badAttrs)) {
-    const el = createElementSafe(doc, 'div', { attrs: { [k]: v } });
-    assert.equal(el.getAttribute(k), null, `expected ${k} blocked`);
+    assert.throws(
+      () => createElementSafe(doc, 'div', { [k]: v }),
+      /Forbidden URL scheme|ERR_FORBIDDEN/i,
+      `expected ${k} blocked`
+    );
   }
 
   function ShadowRoot() {}

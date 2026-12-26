@@ -68,9 +68,9 @@ function analyzeSingle(source) {
 function analyzeGraph(files, entry = 'entry.js') {
   const modules = new Map();
   for (const [id, src] of Object.entries(files)) {
-    modules.set(id, { id, source: src });
+    modules.set(id, src);
   }
-  return analyzeModuleGraph(modules, { entryId: entry });
+  return analyzeModuleGraph(modules, entry, { acorn });
 }
 
 function withPatchedProto(proto, key, descriptor, fn) {
@@ -353,6 +353,28 @@ test('build-runtime scanAstZeroDepFile blocks indirect bypasses and scanPublicHy
     ['ext-dep.js', 'require("left-pad");'],
     ['abs-req.js', 'require("/etc/passwd");'],
     ['computed-req.js', 'require("./" + "a");'],
+    ['var04-concat.js', 'const m = require("node:module"); m["create".concat("Require")](__filename);'],
+    ['var05-charcode.js', 'const m = require("node:module"); m[String.fromCharCode(99,114,101,97,116,101,82,101,113,117,105,114,101)](__filename);'],
+    ['var06-req-alias.js', `const r = require; r("node:" + ${JSON.stringify('v' + 'm')});`],
+    ['var07-seq-req.js', `(0, require)(${JSON.stringify('node:' + 'v' + 'm')});`],
+    ['var08-mod-req.js', `module.require(${JSON.stringify('node:' + 'v' + 'm')});`],
+    ['var09-mod-load.js', `require("node:module")._load(${JSON.stringify('node:' + 'v' + 'm')});`],
+    ['var10-fn-proto-ctor.js', 'Function.prototype.constructor("return 1")();'],
+    ['var11-arrow-ctor.js', '(() => {}).constructor("return 1")();'],
+    ['var12-seq-reflect.js', 'const m = require("node:module"); (0, Reflect.get)(m, "createRequire");'],
+    ['var13-global-reflect.js', 'const m = require("node:module"); globalThis.Reflect.get(m, "createRequire");'],
+    ['var14-reflect-call.js', 'const m = require("node:module"); Reflect.get.call(null, m, "createRequire");'],
+    ['var15-reflect-apply.js', 'const m = require("node:module"); Reflect.apply(Reflect.get, null, [m, "createRequire"]);'],
+    ['var16-gopd.js', 'const m = require("node:module"); Object.getOwnPropertyDescriptors(m);'],
+    ['var17-plus-eq.js', 'const m = require("node:module"); let k = "create"; k += "Require"; m[k](__filename);'],
+    ['var18-5hop.js', 'const m = require("node:module"); const a = "createRequire"; const b = a; const c = b; const d = c; const e = d; m[e](__filename);'],
+    ['var19-param-key.js', 'function f(k) { const m = require("node:module"); return m[k]; } f("createRequire");'],
+    ['var20-timer-str.js', 'setTimeout("1+1", 0);'],
+    ['var21-proc-bind.js', 'process.binding("fs");'],
+    ['var22-destr-concat.js', 'const { ["create".concat("Require")]: cr } = require("node:module"); cr(__filename);'],
+    ['var23-global-concat.js', 'globalThis["ev".concat("al")]("1+1");'],
+    ['var24-reverse-join.js', 'const m = require("node:module"); m["eriuqeRetaerc".split("").reverse().join("")](__filename);'],
+    ['var25-new-module-compile.js', 'const Mod = require("node:module"); new Mod("x")._compile("1+1", "x.js");'],
   ];
   for (const [name, code] of bypasses) {
     const viols = writeAndScan(name, code);
@@ -375,14 +397,13 @@ test('build-hub rejects javascript: releaseBaseUrl and emits CSP meta tag with v
   const html = files['index.html'];
   const cspMatch = /content="([^"]*script-src[^"]*)"/i.exec(html);
   assert.ok(cspMatch, 'Expected CSP meta tag with script-src');
-  const shaMatch = /'sha256-([A-Za-z0-9+/=]+)'/.exec(cspMatch[1]);
-  if (shaMatch) {
-    const inlineMatch = /<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/i.exec(html);
-    if (inlineMatch && inlineMatch[1]) {
-      const digest = crypto.createHash('sha256').update(inlineMatch[1], 'utf8').digest('base64');
-      assert.equal(shaMatch[1], digest);
-    }
-  }
+  assert.equal(/<script(?:\s[^>]*)?>\s*[^<\s]/i.test(html), false, 'Hub HTML must contain zero inline scripts');
+  const styleShaMatch = /style-src\s+'sha256-([A-Za-z0-9+/=]+)'/.exec(cspMatch[1]);
+  assert.ok(styleShaMatch, 'Expected style-src sha256 hash in CSP meta tag');
+  const inlineStyleMatch = /<style(?:\s[^>]*)?>([\s\S]*?)<\/style>/i.exec(html);
+  assert.ok(inlineStyleMatch && inlineStyleMatch[1].length > 0, 'Expected inline style block matching CSP hash');
+  const styleDigest = crypto.createHash('sha256').update(inlineStyleMatch[1], 'utf8').digest('base64');
+  assert.equal(styleShaMatch[1], styleDigest);
 });
 
 test('json-schema-validator handles 40-level DAG uniqueItems in bounded linear-like time', () => {
@@ -565,40 +586,56 @@ test('main runtime guards junctions, short writes, __proto__, cookies, storage p
   const protoRes = adminSvc.setRemoteAddonPreference('__proto__', true);
   assert.equal(protoRes.ok, false);
 
-  // 3. net-fetch-broker pluginBinding pollution, set-cookie2, and 139-char requestId isolation
-  const seenHeaders = [];
-  const broker = createNetFetchBroker({
-    fetchFn: async (_url, init) => {
-      seenHeaders.push(init.headers);
-      return new Response('ok', {
-        status: 200,
-        headers: { 'content-type': 'text/plain', 'set-cookie': 'a=1', 'set-cookie2': 'b=2' },
-      });
+  // 3. net-fetch-broker pluginBinding pollution, set-cookie2 stripping, and 139-char requestId isolation
+  const mockHttps = {
+    request(_opts, cb) {
+      const req = new EventEmitter();
+      req.setTimeout = () => {};
+      req.write = () => true;
+      req.destroy = () => {};
+      req.end = () => {
+        const res = new EventEmitter();
+        res.statusCode = 200;
+        res.headers = { 'content-type': 'text/plain', 'set-cookie': 'a=1', 'set-cookie2': 'b=2' };
+        cb(res);
+        process.nextTick(() => {
+          res.emit('data', Buffer.from('ok'));
+          res.emit('end');
+        });
+      };
+      return req;
     },
+  };
+  const broker = createNetFetchBroker({
+    lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    httpsModule: mockHttps,
   });
   const bindingRes = await withPatchedProto(Object.prototype, 'allowUserApprovedHttps', { value: true }, () =>
     broker.fetchForPlugin(
-      { pluginId: 'nb-p', trustLevel: 'restricted', permissions: { net: {} } },
-      { url: 'https://example.com/', method: 'GET', requestId: 'r'.repeat(139) }
+      { pluginId: 'nb-p', trustLevel: 'restricted', httpsHosts: ['example.com'] },
+      'https://blocked.example.com/',
+      { method: 'GET', requestId: 'r'.repeat(139) }
     )
   );
   assert.equal(bindingRes.ok, false);
+  assert.notEqual(bindingRes.reason, 'ERR_NET_INVALID_URL', 'must evaluate trust/host policy instead of failing URL shape');
   const okBroker = await broker.fetchForPlugin(
-    { pluginId: 'nb-p', trustLevel: 'restricted', permissions: { net: { allowedHosts: ['example.com'] } } },
-    { url: 'https://example.com/', method: 'GET', requestId: 'x'.repeat(139) }
+    { pluginId: 'nb-p', trustLevel: 'restricted', httpsHosts: ['example.com'] },
+    'https://example.com/',
+    { method: 'GET', requestId: 'x'.repeat(139) }
   );
-  if (okBroker.ok && okBroker.headers) {
-    assert.equal(okBroker.headers['set-cookie'], undefined);
-    assert.equal(okBroker.headers['set-cookie2'], undefined);
-  }
+  assert.equal(okBroker.ok, true, `expected mock broker request ok, got ${JSON.stringify(okBroker)}`);
+  assert.equal(okBroker.headers['set-cookie'], undefined);
+  assert.equal(okBroker.headers['set-cookie2'], undefined);
 
   // 4. plugin-storage-store ignores Object.prototype.exp
   const store = createPluginStorageStore({ storageDir: path.join(dir, 'store') });
   withPatchedProto(Object.prototype, 'exp', { value: 1 }, () => {
-    const saved = store.writeBucket('p-store', '{"k1":"v1"}');
+    const saved = store.writeBucket('p-store', '{"k1":{"v":"v1"}}');
     assert.equal(saved.ok, true);
     const loaded = store.readBucket('p-store');
     assert.equal(loaded.ok, true);
+    assert.deepEqual({ ...loaded.data.k1 }, { v: 'v1', exp: null });
   });
 
   // 5. host-self-updater rejects missing version / empty package.json
@@ -711,14 +748,43 @@ test('main runtime guards junctions, short writes, __proto__, cookies, storage p
 
   // 9. main-hook-runner cleans up late rejected disposer safely
   const mhrDiags = [];
+  const mhrRoot = path.join(dir, 'mhr');
+  const mhrPluginDir = path.join(mhrRoot, 'mhr-p');
+  fs.mkdirSync(mhrPluginDir, { recursive: true });
+  const hookPath = path.join(mhrPluginDir, 'hook.js');
+  fs.writeFileSync(
+    hookPath,
+    "'use strict';\nmodule.exports = { activate() {}, dispose() { return new Promise((_, rej) => setTimeout(() => rej(new Error('late-dispose-boom')), 5)); } };\n",
+    'utf8'
+  );
   const runner = createMainHookRunner({
-    pluginsRootDir: path.join(dir, 'mhr'),
+    pluginsRootDir: mhrRoot,
     strictTrustPolicy: false,
-    mainHookTimeoutMs: 25,
+    mainHookTimeoutMs: 100,
     recordDiag: (_l, c) => mhrDiags.push(c),
   });
+  await runner.reconcile(
+    [
+      {
+        pluginId: 'mhr-p',
+        manifest: {
+          schemaVersion: 4,
+          pluginId: 'mhr-p',
+          displayName: 'MHR P',
+          version: '1.0.0',
+          trustLevel: 'trusted',
+          capabilities: ['main'],
+          entry: { mainHookScript: 'hook.js' },
+        },
+        resolvedEntries: { mainHookScript: hookPath },
+      },
+    ],
+    {}
+  );
+  assert.deepEqual(runner.getActivePluginIds(), ['mhr-p']);
   await runner.disposeAll();
   assert.equal(runner.getActivePluginIds().length, 0);
+  assert.equal(mhrDiags.includes('MAIN_HOOK_DISPOSE_ERR'), true, `Expected MAIN_HOOK_DISPOSE_ERR, got ${JSON.stringify(mhrDiags)}`);
 
   // 10. github-addon-installer rejects junction/symlink targetDir
   await t.test('rejects symlink/junction targetDir', async (st) => {
@@ -748,7 +814,7 @@ test('main runtime guards junctions, short writes, __proto__, cookies, storage p
 // 5. Remote Web: dom-guard, remote-host-transport, remote-host-bridge
 // ============================================================================
 
-test('remote-web blocks javascript variants in href/srcset/ping and prevents GM/navigator prototype pollution', () => {
+test('remote-web blocks javascript variants in href/srcset/ping and prevents GM/navigator prototype pollution', async () => {
   const { doc } = makeFakeDom();
   const variants = [
     'javascript:alert(1)',
@@ -766,14 +832,28 @@ test('remote-web blocks javascript variants in href/srcset/ping and prevents GM/
     assert.throws(() => domGuard.createElementSafe(doc, 'a', { ping: v }), /Forbidden URL scheme/);
   }
 
-  withPatchedProto(Object.prototype, 'GM_xmlhttpRequest', { value: () => { throw new Error('polluted'); } }, () => {
-    const tr = createRemoteHostTransport({ win: { location: { origin: 'https://remote.example' } }, fetchFn: null });
-    assert.equal(typeof tr.connect, 'function');
+  let gmProtoCalled = false;
+  await withPatchedProto(Object.prototype, 'GM_xmlhttpRequest', { value: () => { gmProtoCalled = true; throw new Error('polluted'); } }, async () => {
+    let fetchCalled = false;
+    const tr = createRemoteHostTransport({
+      win: { location: { origin: 'https://remote.example' } },
+      fetchFn: async () => {
+        fetchCalled = true;
+        return { ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => JSON.stringify({ ok: true }) };
+      },
+    });
+    const conn = await tr.connect({ baseUrl: 'https://127.0.0.1:18999', token: 't'.repeat(32) });
+    assert.equal(gmProtoCalled, false, 'polluted Object.prototype.GM_xmlhttpRequest must never be invoked');
+    assert.equal(typeof conn.ok, 'boolean');
+    assert.equal(fetchCalled || conn.ok === false, true);
   });
 
-  withPatchedProto(Object.prototype, 'userAgent', { value: 'polluted-ua' }, () => {
+  let uaGetterCalled = false;
+  withPatchedProto(Object.prototype, 'userAgent', { get() { uaGetterCalled = true; return 'polluted-ua'; } }, () => {
     const br = createRemoteHostBridge({ win: { location: { origin: 'https://remote.example' } }, doc });
-    assert.equal(typeof br.getStatus, 'function');
+    const st = br.getStatus();
+    assert.equal(st.profileId, 'remote-web');
+    assert.equal(uaGetterCalled, false, 'polluted Object.prototype.userAgent must not be read');
   });
 });
 
@@ -795,32 +875,73 @@ test('renderer guards image-set/image CSS, frozen proto then, nested headers, cl
   const { doc, win, body } = makeFakeDom();
   const ti = createThemeAndI18n(doc, win, { defaultLocale: 'ko' });
   const ctx = createAddonContextV3({
-    pluginMeta: { pluginId: 'ctx-p', displayName: 'Ctx', trustLevel: 'restricted' },
+    pluginMeta: {
+      pluginId: 'ctx-p',
+      displayName: 'Ctx',
+      trustLevel: 'restricted',
+      permissions: { net: { httpsHosts: ['example.com'] } },
+    },
     pluginId: 'ctx-p',
     trustLevel: 'restricted',
-    permissions: { net: { allowedHosts: ['example.com'] } },
+    assertActive: () => {},
     addDisposer: () => {},
     themeAndI18n: ti,
+    hostBridge: {
+      netFetch: () => ({
+        ok: true,
+        status: 200,
+        headers: { nested: { marker: 'ok' } },
+        bodyText: 'ok',
+      }),
+    },
     storageV3: { createPluginStorage: () => ({ get: async () => null, set: async () => ({ ok: true }) }) },
   });
-  assert.equal(typeof ctx, 'object');
+  await withPatchedProto(Object.prototype, 'then', { value: (r) => r('NESTED_HIJACK') }, async () => {
+    const netRes = await ctx.net.fetch('https://example.com/', { method: 'GET' });
+    assert.equal(netRes.ok, true);
+    const awaitedNested = await netRes.headers.nested;
+    assert.equal(awaitedNested.marker, 'ok', 'nested response header object must shadow polluted Object.prototype.then');
+  });
 
-  const sm = createSlotManager(doc, win, {
+  const sm = createSlotManager(doc, {
     styleManager: { registerShadowRoot() {}, unregisterShadowRoot() {} },
   });
-  assert.throws(() =>
-    sm.mountSlot(
-      { pluginId: 'sl-p', trustLevel: 'restricted' },
-      { slotId: 'a:b', container: body, allowLightDom: true }
-    )
+  assert.throws(
+    () =>
+      sm.mountSlot(
+        { pluginId: 'sl-p', trustLevel: 'restricted', uiSlots: [{ slotId: 'a:b', slot: 'panel', shadow: true }] },
+        'a:b',
+        { container: body, shadow: false }
+      ),
+    /ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN/
   );
 
+  const closedToastShadows = new WeakMap();
+  const origCreateElement = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const el = origCreateElement(tag);
+    const origAttach = el.attachShadow.bind(el);
+    el.attachShadow = (init) => {
+      const sr = origAttach(init);
+      closedToastShadows.set(el, sr);
+      return sr;
+    };
+    return el;
+  };
   const tm = createToastAndDialogManager(doc, win, {});
   const tHandle = tm.showToast({ pluginId: 'tm-p', displayName: 'TM' }, { message: 'Hi', durationMs: 5000 });
   assert.equal(typeof tHandle.dismiss, 'function');
+  const toastHostEl = body.children.find((c) => c.getAttribute('data-addon-host-toast-root') === '1');
+  const toastSr = closedToastShadows.get(toastHostEl);
+  assert.ok(toastSr && toastHostEl.shadowRoot === null, 'toast host must use closed Shadow DOM');
+  const closeBtn = toastSr.querySelector('button');
+  assert.ok(closeBtn, 'expected toast close button');
+  closeBtn.dispatchEvent({ type: 'click', isTrusted: false, target: closeBtn, currentTarget: closeBtn });
+  assert.equal(tm.listToastSnapshots().length, 1, 'untrusted click must not dismiss toast');
   for (let i = 0; i < 20; i += 1) {
     tm.showToast({ pluginId: 'tm-p', displayName: 'TM' }, { message: `M${i}`, durationMs: 5000 });
   }
+  assert.equal(tm.listToastSnapshots().length, 5, 'visible toast stack must be capped at 5');
   tm.dispose();
 
   const items10k = Array.from({ length: 10000 }, (_, i) => ({ id: `i${i}`, label: `Item ${i}` }));
