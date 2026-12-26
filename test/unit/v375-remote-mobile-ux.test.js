@@ -1062,10 +1062,15 @@ test('TC-V380-SETTINGS-01: native Settings host hides floating pill, injects Set
   assert.equal(shell.getAttribute('data-open'), 'false');
   assert.equal(injectedBtn.focusedCount, 1);
 
-  // User enables floating pill manually, re-render reuses existingBtn, Escape focuses pillBtn now
+  // User enables floating pill manually; Escape still restores focus to prior opener (injectedBtn),
+  // and falls back to visible pillBtn when opened without a prior activeElement
   pillToggleBtn.click({ isTrusted: true });
   assert.equal(pillBtn.hasAttribute('hidden'), false);
   assert.equal(pillToggleBtn.textContent, '플로팅 버튼 숨김');
+  boot.controller.drawerUi.setOpen(true);
+  win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
+  assert.equal(injectedBtn.focusedCount, 2);
+  doc.activeElement = null;
   boot.controller.drawerUi.setOpen(true);
   win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
   assert.equal(pillBtn.focusedCount >= 1, true);
