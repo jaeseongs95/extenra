@@ -2708,7 +2708,10 @@ test('renderer privileged UI, coordinators, and kernel reject Object.prototype p
     });
     assert.ok(mountedInlineHandle);
     assert.equal(mountedInlineHandle.attributionBadge.textContent, 'Addon: p-trusted');
-    const inlineBtn = mountedInlineHandle.getElementById('legit-btn');
+    assert.equal(mountedInlineHandle.getElementById('legit-btn'), null);
+    const closedRoots = adminUi.getClosedShadowRoots();
+    const inlineRoot = closedRoots[0];
+    const inlineBtn = inlineRoot.querySelector('[data-ag-node-id="legit-btn"]');
     assert.ok(inlineBtn);
     inlineBtn.dispatchEvent({ type: 'click', isTrusted: true });
     mountedInlineHandle.close();

@@ -816,6 +816,7 @@ test('TC-V372-CTX-02: context-v3 overlays (modal/panel/popup), escape stack, out
     });
     modal2.element.dispatchEvent({
       type: 'cancel',
+      isTrusted: true,
       preventDefault() {
         cancelPrevented = true;
       },

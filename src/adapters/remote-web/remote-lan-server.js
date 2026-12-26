@@ -531,6 +531,8 @@ function startRemoteLanServer(rawOptions = null) {
       });
   });
 
+  server.headersTimeout = 10000;
+  server.requestTimeout = 15000;
   let closePromise = null;
 
   function close(reason = 'manual') {
@@ -545,8 +547,16 @@ function startRemoteLanServer(rawOptions = null) {
       onceTimer = null;
     }
     closePromise = new Promise((resolve) => {
+      let forceTimer = null;
+      const clearForceTimer = () => {
+        if (forceTimer) {
+          clearTimeout(forceTimer);
+          forceTimer = null;
+        }
+      };
       try {
         server.close((closeErr) => {
+          clearForceTimer();
           if (typeof onClose === 'function') {
             try {
               onClose({ reason, downloadCount });
@@ -565,7 +575,18 @@ function startRemoteLanServer(rawOptions = null) {
           }
           resolve({ ok: true, reason, downloadCount });
         });
+        if (typeof server.closeIdleConnections === 'function') {
+          server.closeIdleConnections();
+        }
+        if (typeof server.closeAllConnections === 'function') {
+          forceTimer = setTimeout(() => {
+            forceTimer = null;
+            server.closeAllConnections();
+          }, 250);
+          if (typeof forceTimer.unref === 'function') forceTimer.unref();
+        }
       } catch (err) {
+        clearForceTimer();
         resolve({
           ok: false,
           reason,

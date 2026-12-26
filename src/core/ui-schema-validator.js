@@ -29,6 +29,8 @@ const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 
+const MAX_OPTIONS_PER_CONTROL = 500;
+
 function pushErrorSafe(errors, msg) {
   const desc = _ObjectCreate(null);
   desc.value = msg;
@@ -335,6 +337,8 @@ function validateUiTree(tree) {
       const optionsVal = ownProp(node, 'options');
       if (!_ArrayIsArray(optionsVal)) {
         pushErrorSafe(errors, `${pathLabel}: ${nodeType} node requires options array`);
+      } else if (optionsVal.length > MAX_OPTIONS_PER_CONTROL) {
+        pushErrorSafe(errors, `${pathLabel}: ${nodeType} options exceeds maximum length (${MAX_OPTIONS_PER_CONTROL})`);
       }
     }
     if (nodeType === UI_NODE_TYPE.LIST) {

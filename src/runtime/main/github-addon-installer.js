@@ -793,7 +793,7 @@ function detectCommonRootPrefix(entries) {
   for (let i = 0; i < entries.length; i += 1) {
     const raw = normalizeSlashesTrimEnd(entries[i].rawName || '');
     if (!raw || raw === '.' || raw === './.') continue;
-    if (!raw.includes('/')) return '';
+    if (!entries[i].isDir && !raw.includes('/')) return '';
     const top = raw.split('/')[0];
     if (!top || top === '.' || top === '..') return '';
     if (firstTop === null) {

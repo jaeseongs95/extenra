@@ -26,6 +26,7 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
   const channel = portalBridge && typeof portalBridge.channel === 'string' ? portalBridge.channel.trim() : '';
   const stateByWcId = new Map();
   const lifecycleCleanupsByWcId = new Map();
+  const attachedContentsByWcId = new Map();
 
   let mode = channel ? PORTAL_ARBITER_MODES.ARMED : PORTAL_ARBITER_MODES.DISABLED;
   let capturedNativeHandler = null;
@@ -175,6 +176,7 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
   }
 
   function detachWebContentsLifecycle(wcId) {
+    attachedContentsByWcId.delete(wcId);
     const cleanup = lifecycleCleanupsByWcId.get(wcId);
     if (cleanup) {
       lifecycleCleanupsByWcId.delete(wcId);
@@ -188,8 +190,14 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
     if (typeof wcId !== 'number' || !Number.isInteger(wcId)) return;
     if (typeof contents.isDestroyed === 'function' && contents.isDestroyed()) return;
     if (lifecycleCleanupsByWcId.has(wcId)) {
-      return;
+      if (attachedContentsByWcId.get(wcId) === contents) {
+        return;
+      }
+      detachWebContentsLifecycle(wcId);
+      revokeAllPluginClaims(wcId, { resetNative: true });
+      stateByWcId.delete(wcId);
     }
+    attachedContentsByWcId.set(wcId, contents);
     // R-1: Revoke on committed main-frame navigation (NOT pre-commit did-start-navigation)
     const onNavigate = () => {
       revokeAllPluginClaims(contents, { resetNative: true });

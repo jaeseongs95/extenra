@@ -877,7 +877,7 @@ test('TC-COV95-R04: status-item-registry covers fallback clicks, shadow theme, e
   const hostDiv = body.querySelector('[data-addon-host-fallback-statusbar="1"]');
   assert.ok(hostDiv);
   assert.equal(hostDiv.getAttribute('data-custom-nt'), 'true');
-  const btns = hostDiv.shadowRoot.querySelectorAll('button');
+  const btns = doc._getShadowRoot(hostDiv).querySelectorAll('button');
   assert.equal(btns.length, 2);
   // First button is priority 10 ('b'), second is priority 50 ('a')
   btns[1].dispatchEvent({ type: 'click', isTrusted: false });
@@ -1041,11 +1041,15 @@ test('TC-COV95-R05: toast-manager covers shadow toast actions/close, confirm & p
   input3.dispatchEvent({ type: 'keydown', key: 'Enter', isTrusted: true });
   assert.equal(await promptP1, 'typed-secret');
 
-  // Prompt dialog: string shorthand + <dialog> cancel event
+  // Prompt dialog: string shorthand + <dialog> cancel event (untrusted ignored, trusted cancels)
   const promptP2 = tm.prompt({ pluginId: 'p-t' }, 'Your name?');
   const dlg4 = body.querySelector('dialog[data-addon-host-modal-dialog="1"]');
+  let preventedUntrusted = false;
+  dlg4.dispatchEvent({ type: 'cancel', preventDefault: () => { preventedUntrusted = true; } });
+  assert.equal(preventedUntrusted, true);
+  assert.equal(tm.listDialogSnapshots().length, 1);
   let prevented = false;
-  dlg4.dispatchEvent({ type: 'cancel', preventDefault: () => { prevented = true; } });
+  dlg4.dispatchEvent({ type: 'cancel', isTrusted: true, preventDefault: () => { prevented = true; } });
   assert.equal(prevented, true);
   assert.equal(await promptP2, null);
 
@@ -1692,7 +1696,7 @@ test('TC-COV95-REN-01: section-action-registry covers shield attrs, existing sty
   // Invoke handler error paths (isolated without breaking subsequent working actions)
   const inv1 = reg.invokeSectionAction('p1', 'a1', { altKey: true });
   assert.equal(inv1.ok, false);
-  assert.equal(inv1.reason, 'CLICK_FAIL');
+  assert.equal(inv1.reason, 'ERR_SECTION_ACTION_CLICK_FAILED');
   assert.equal(a1Clicks.length, 1);
   assert.equal(a1Clicks[0].ver, 'dedup');
   assert.equal(a1Clicks[0].payload.altKey, true);
@@ -1940,7 +1944,7 @@ test('TC-COV95-REN-02: context-v3 covers layoutModes, remote bridge secrets pers
   assert.ok(modalOv.getPlacement());
   assert.equal(Object.getPrototypeOf(modalOv.getState()), null);
   assert.deepEqual({ ...modalOv.getState() }, { a: 1 });
-  assert.ok(modalOv.getElementById('tx'));
+  assert.equal(modalOv.getElementById('tx'), null);
   modalOv.update({ type: 'stack', id: 's', children: [{ type: 'text', id: 'tx', text: 'Updated' }] }, { a: 2 });
   themeAndI18n.setLocale('ko');
 
@@ -1948,7 +1952,7 @@ test('TC-COV95-REN-02: context-v3 covers layoutModes, remote bridge secrets pers
   assert.equal(panelOv.kind, 'panel');
 
   // Close modalOv FIRST (not top of v3EscapeStack -> tests removeFromEscapeStack shift lines 106-108!)
-  modalOv.element.dispatchEvent({ type: 'cancel', preventDefault() {} });
+  modalOv.element.dispatchEvent({ type: 'cancel', isTrusted: true, preventDefault() {} });
   assert.ok(prevFocused >= 1);
 
   // Open popup with outside click & anchorEl -> inside overlay / inside anchor stays open, outside closes
@@ -2079,7 +2083,7 @@ test('TC-COV95-REN-03: kernel covers grid merge CSS, pre-boot guards, deepFreeze
 
   // Trigger >200 recorded errors to hit ring-buffer shift (line 300)
   for (let i = 0; i < 205; i += 1) {
-    k.reportPluginError('p-err', `e${i}`);
+    k.reportPluginError('p-err', `e${i}`, tok);
   }
   assert.equal(k.getErrors(tok).length, 200);
 
@@ -2649,7 +2653,7 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
     inlineSchemaHandle.setTitle('Renamed Inline');
     inlineSchemaHandle.update(null, { x: 2 });
     assert.equal(inlineSchemaHandle.getState().x, 2);
-    assert.ok(inlineSchemaHandle.getElementById('pg-tx'));
+    assert.equal(inlineSchemaHandle.getElementById('pg-tx'), null);
     themeAndI18n.setLocale('en'); // updates title via getTitle listener!
 
     // Clicking navElement / pluginNavElement inside sidebar while open -> ignored by listClickHandler (lines 2795-2803)

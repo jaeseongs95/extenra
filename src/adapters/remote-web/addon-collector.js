@@ -50,24 +50,36 @@ function readOwn(obj, key, defaultVal) {
   return _ObjectHasOwn(obj, key) && obj[key] !== undefined ? obj[key] : defaultVal;
 }
 
+const _ObjectDefineProperty = Object.defineProperty;
+
+function pushOwn(arr, val) {
+  const desc = _ObjectCreate(null);
+  desc.value = val;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  _ObjectDefineProperty(arr, arr.length, desc);
+}
+
 function copyOwnArray(src) {
   const out = [];
   if (!_ArrayIsArray(src)) return out;
   for (let i = 0; i < src.length; i += 1) {
     if (_ObjectHasOwn(src, i)) {
-      out[out.length] = src[i];
+      pushOwn(out, src[i]);
     }
   }
   return out;
 }
 
 function copyOwnValueSafe(val, depth = 0) {
-  if (depth > 8 || val === null || typeof val !== 'object') return val;
+  if (depth > 8) return null;
+  if (val === null || typeof val !== 'object') return val;
   if (_ArrayIsArray(val)) {
     const out = [];
     for (let i = 0; i < val.length; i += 1) {
       if (_ObjectHasOwn(val, i)) {
-        out[out.length] = copyOwnValueSafe(val[i], depth + 1);
+        pushOwn(out, copyOwnValueSafe(val[i], depth + 1));
       }
     }
     return out;

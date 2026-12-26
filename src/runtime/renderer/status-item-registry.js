@@ -45,6 +45,8 @@ const {
   setNestedMap,
   deleteNestedMap,
   isTrustedUiEvent,
+  captureDomPrimordials,
+  MODULE_DOM_PRIMORDIALS,
   reportSafeWarn,
 } = require('./primordials');
 
@@ -84,7 +86,7 @@ const FALLBACK_BAR_CSS = `
 }
 .ag-status-btn:hover { background: var(--ag-surface-hover, rgba(255, 255, 255, 0.08)); }
 .ag-status-btn:focus-visible {
-  outline: 2px solid var(--ag-primary, #2563eb);
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 2px;
 }
 .ag-status-badge {
@@ -171,6 +173,8 @@ function createStatusItemRegistry(doc, _win, options) {
     return null;
   }
 
+  const domPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(_win);
+
   function syncFallbackThemeCss(explicitMode = null) {
     if (!fallbackStyleEl) return;
     const mode = explicitMode || (themeAndI18n ? themeAndI18n.getSnapshot().mode : THEME_MODES.DARK);
@@ -186,7 +190,8 @@ function createStatusItemRegistry(doc, _win, options) {
       const th = themeAndI18n.createThemeHandle();
       if (th && typeof th.onDidChange === 'function') {
         unsubFallbackTheme = th.onDidChange((snap) => {
-          syncFallbackThemeCss(snap && snap.mode ? snap.mode : null);
+          const mode = getOwn(snap, 'mode');
+          syncFallbackThemeCss(mode ? mode : null);
         });
       }
     } catch (err) {
@@ -231,10 +236,17 @@ function createStatusItemRegistry(doc, _win, options) {
       if (!_ObjectHasOwn(extraNoTranslateAttributes, i)) continue;
       fallbackHostEl.setAttribute(extraNoTranslateAttributes[i], 'true');
     }
-    if (typeof fallbackHostEl.attachShadow === 'function') {
+    if (domPrims.hasNativeDom || typeof fallbackHostEl.attachShadow === 'function') {
       const srInit = _ObjectCreate(null);
-      defineSafeDataProp(srInit, 'mode', SHADOW_MODES.OPEN);
-      const sr = fallbackHostEl.attachShadow(srInit);
+      defineSafeDataProp(srInit, 'mode', SHADOW_MODES.CLOSED);
+      const sr = domPrims.hasNativeDom
+        ? domPrims.attachShadow
+          ? domPrims.attachShadow(fallbackHostEl, srInit)
+          : null
+        : fallbackHostEl.attachShadow(srInit);
+      if (!sr) {
+        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+      }
       const styleEl = doc.createElement('style');
       fallbackStyleEl = styleEl;
       lastFallbackThemeMode = null;
@@ -301,7 +313,9 @@ function createStatusItemRegistry(doc, _win, options) {
       let j = i - 1;
       while (j >= 0) {
         const prev = sorted[j];
-        const keyCmp = prev.key < cur.key ? -1 : 1;
+        let keyCmp = 0;
+        if (prev.key < cur.key) keyCmp = -1;
+        else if (prev.key > cur.key) keyCmp = 1;
         const cmp = prev.priority !== cur.priority ? prev.priority - cur.priority : keyCmp;
         if (cmp <= 0) break;
         defineSafeDataProp(sorted, j + 1, prev);
@@ -377,7 +391,8 @@ function createStatusItemRegistry(doc, _win, options) {
               priority: rec.priority,
               onClick: (ev) => {
                 if (typeof rec.onClick === 'function') {
-                  rec.onClick(buildClickPayload(rec, ev, ev && ev.anchorEl ? ev.anchorEl : null));
+                  const evAnchor = getOwn(ev, 'anchorEl') || null;
+                  rec.onClick(buildClickPayload(rec, ev, evAnchor));
                 }
               },
             });

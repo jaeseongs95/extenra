@@ -715,7 +715,7 @@ test('TC-V375-RUX-04: pointer drag repositions pill vertically, backdrop dismiss
     // pointercancel reverts active drag
     pill.dispatchEvent({ type: 'pointerdown', isTrusted: true, clientY: 500, pointerId: 3 });
     win.dispatchEvent({ type: 'pointermove', isTrusted: true, clientY: 420 });
-    win.dispatchEvent({ type: 'pointercancel' });
+    win.dispatchEvent({ type: 'pointercancel', isTrusted: true });
     assert.equal(shell.style['--rah-pill-bottom'], '258px');
 
     // Clamps extreme upward drag to vh - 120

@@ -16,7 +16,7 @@ const _Boolean = Boolean;
  */
 
 const { TRUST_LEVELS, STYLE_SCOPES, CORE_ERROR_CODES } = require('../../core/domain-enums');
-const { reportSafeWarn, getOwn, _StringIndexOf } = require('./primordials');
+const { reportSafeWarn, getOwn, freezeNullDict, _StringIndexOf } = require('./primordials');
 
 const _FunctionCall = Function.prototype.call;
 const _Error = Error;
@@ -776,6 +776,20 @@ function isDisallowedTypeCall(str, openParenIdx, closeParenIdx) {
   return !testRegexSafe(SAFE_IMAGE_TYPE_MIME_RE, decodedMime);
 }
 
+const ALLOWED_IMAGE_INNER_FN_MAP = freezeNullDict({
+  url: true,
+  'image-set': true,
+  '-webkit-image-set': true,
+  '-moz-image-set': true,
+  '-o-image-set': true,
+  'linear-gradient': true,
+  'repeating-linear-gradient': true,
+  'radial-gradient': true,
+  'repeating-radial-gradient': true,
+  'conic-gradient': true,
+  'repeating-conic-gradient': true,
+});
+
 function hasDisallowedImageFunctionArgs(str, openParenIdx, closeParenIdx, allowTypeCall) {
   let i = openParenIdx + 1;
   while (i < closeParenIdx) {
@@ -791,15 +805,26 @@ function hasDisallowedImageFunctionArgs(str, openParenIdx, closeParenIdx, allowT
     if (ch === ':' || (ch === '/' && i + 1 < closeParenIdx && str[i + 1] === '/')) {
       return true;
     }
-    if (allowTypeCall && (ch === 't' || ch === 'T') && (i === openParenIdx + 1 || !isAsciiIdentChar(str[i - 1]))) {
-      const maybeType = _StringToLowerCase(_StringSlice(str, i, i + 5));
-      if (maybeType === 'type(') {
-        const typeClose = findMatchingCloseParen(str, i + 4);
-        if (typeClose === -1 || typeClose >= closeParenIdx) return true;
-        if (isDisallowedTypeCall(str, i + 4, typeClose)) return true;
-        i = typeClose + 1;
-        continue;
+    if (isAsciiIdentChar(ch) && (i === openParenIdx + 1 || !isAsciiIdentChar(str[i - 1]))) {
+      let end = i + 1;
+      while (end < closeParenIdx && isAsciiIdentChar(str[end])) end += 1;
+      let wsEnd = end;
+      while (wsEnd < closeParenIdx && isWhitespaceChar(str[wsEnd])) wsEnd += 1;
+      if (wsEnd < closeParenIdx && str[wsEnd] === '(') {
+        const innerFn = _StringToLowerCase(_StringSlice(str, i, end));
+        if (allowTypeCall && innerFn === 'type') {
+          const typeClose = findMatchingCloseParen(str, wsEnd);
+          if (typeClose === -1 || typeClose >= closeParenIdx) return true;
+          if (isDisallowedTypeCall(str, wsEnd, typeClose)) return true;
+          i = typeClose + 1;
+          continue;
+        }
+        if (!_ObjectHasOwn(ALLOWED_IMAGE_INNER_FN_MAP, innerFn)) {
+          return true;
+        }
       }
+      i = end;
+      continue;
     }
     i += 1;
   }

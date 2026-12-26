@@ -68,6 +68,9 @@ const VALID_ALIGNS = (() => {
 })();
 
 function toFiniteNumber(value, fallback) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return fallback;
+  }
   const n = _Number(value);
   return _NumberIsFinite(n) ? n : fallback;
 }
@@ -424,9 +427,13 @@ function createPlacementEngine(doc, win, options) {
       el.style.bottom = 'auto';
       if (placement.width) {
         el.style.width = `${placement.width}px`;
+      } else {
+        el.style.width = '';
       }
       if (placement.zone === PLACEMENT_ZONES.DRAWER && placement.height) {
         el.style.height = `${placement.height}px`;
+      } else {
+        el.style.height = '';
       }
       el.style.maxWidth = `${placement.maxWidth}px`;
       el.style.maxHeight = `${placement.maxHeight}px`;

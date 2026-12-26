@@ -197,6 +197,7 @@ function createRuntimeTreeFixtures(baseDir, version = '6.1.0') {
     'main/init-main.js': Buffer.from("'use strict'; module.exports = {};\n", 'utf8'),
     'preload/preload-bridge.cjs': Buffer.from("'use strict';\n", 'utf8'),
     'renderer/kernel-bundle.cjs': Buffer.from("'use strict';\n", 'utf8'),
+    'tools/build-remote-cli.cjs': Buffer.from("'use strict';\n", 'utf8'),
   };
   const fileHashes = {};
   const hasher = crypto.createHash('sha256');
@@ -221,6 +222,7 @@ function createRuntimeTreeFixtures(baseDir, version = '6.1.0') {
   const manifestBuf = Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   fs.writeFileSync(path.join(baseDir, 'build-manifest.json'), manifestBuf);
   const tarEntries = [
+    { name: 'package.json', content: Buffer.from(JSON.stringify({ name: '@extenra/host', version }) + '\n', 'utf8') },
     { name: 'dist/runtime/build-manifest.json', content: manifestBuf },
     ...Object.entries(files).map(([rel, buf]) => ({ name: `dist/runtime/${rel}`, content: buf })),
   ];

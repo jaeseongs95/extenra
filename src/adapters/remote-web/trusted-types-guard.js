@@ -18,7 +18,8 @@ const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectProto = Object.prototype;
 const _ObjectGetPrototypeOf = Object.getPrototypeOf;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+const _FunctionCall = Function.prototype.call;
+const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
 const _RegExp = RegExp;
 const _WeakMap = WeakMap;
 const _WeakMapGet = Function.prototype.call.bind(WeakMap.prototype.get);
@@ -171,13 +172,13 @@ function createScopedTrustedTypesGuard(win, opts) {
     supported: _Boolean(tt),
     hasPolicy: _Boolean(policy),
     createError,
-    createSafeScriptUrl(urlStr) {
-      const safeUrlStr = assertSameOriginScriptUrl(urlStr);
-      if (policy && typeof policy.createScriptURL === 'function') {
-        return policy.createScriptURL(safeUrlStr);
-      }
-      return safeUrlStr;
-    },
+      createSafeScriptUrl(urlStr) {
+        const safeUrlStr = assertSameOriginScriptUrl(urlStr);
+        if (policy && _ObjectHasOwn(policy, 'createScriptURL') && typeof policy.createScriptURL === 'function') {
+          return _FunctionCall.call(policy.createScriptURL, policy, safeUrlStr);
+        }
+        return safeUrlStr;
+      },
     assertNoHtmlSink() {
       throw new SecurityPolicyError('ERR_HTML_SINK_FORBIDDEN', 'Remote web addon host forbids HTML string sinks');
     },

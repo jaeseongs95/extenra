@@ -429,7 +429,11 @@ function decodeBase64UrlToUtf8(input) {
   for (let i = 0; i < bytes.length; i += 1) {
     u8[i] = bytes[i];
   }
-  return _textDecoderDecode(new _TextDecoder('utf-8'), u8);
+  try {
+    return _textDecoderDecode(new _TextDecoder('utf-8', { fatal: true }), u8);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -849,7 +853,7 @@ function tryProbeStorage(label, probeFn, probeErrors) {
 function resolveBrowserStorage(storage, win, rawOptions = null) {
   const allowLocalStorage = readOwnOpt(rawOptions, 'allowLocalStorage', true);
   const capturedGm = readOwnOpt(rawOptions, 'capturedGm', null);
-  if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
+  if (storage && typeof readPropExcludingObjectProto(storage, 'getItem') === 'function' && typeof readPropExcludingObjectProto(storage, 'setItem') === 'function') {
     return { store: storage, kind: TRANSPORT_STORAGE_KINDS.INJECTED };
   }
   const probeErrors = [];
@@ -978,8 +982,9 @@ function createRemoteHostTransport(rawOpts) {
 
   function clearStoredConfig() {
     try {
+      const rmFn = readPropExcludingObjectProto(store, 'removeItem');
       const cleared =
-        typeof store.removeItem === 'function' ? store.removeItem(storageKey) : store.setItem(storageKey, '');
+        typeof rmFn === 'function' ? _FunctionCall.call(rmFn, store, storageKey) : store.setItem(storageKey, '');
       if (cleared === false) {
         lastError = 'ERR_REMOTE_STORAGE_CLEAR_FAILED';
         return false;
@@ -1045,7 +1050,7 @@ function createRemoteHostTransport(rawOpts) {
     } catch (_acErr) {
       controller = null;
     }
-    let extAborted = !!(extSignal && extSignal.aborted);
+    let extAborted = !!(extSignal && readPropExcludingObjectProto(extSignal, 'aborted'));
     const abortSafely = () => {
       if (!controller) return;
       try {
@@ -1058,8 +1063,13 @@ function createRemoteHostTransport(rawOpts) {
       extAborted = true;
       abortSafely();
     };
-    if (extSignal && typeof extSignal.addEventListener === 'function') {
-      extSignal.addEventListener('abort', onExtAbort, ONCE_LISTENER_OPTIONS);
+    const extAddFn = extSignal ? readPropExcludingObjectProto(extSignal, 'addEventListener') : null;
+    if (typeof extAddFn === 'function') {
+      try {
+        _FunctionCall.call(extAddFn, extSignal, 'abort', onExtAbort, ONCE_LISTENER_OPTIONS);
+      } catch (_addErr) {
+        lastError = 'ERR_REMOTE_ABORT_ATTACH_FAILED';
+      }
     }
     const timer =
       controller && controller.signal && typeof safeTimers.setTimeout === 'function'
@@ -1068,19 +1078,19 @@ function createRemoteHostTransport(rawOpts) {
 
     const cleanupFetch = () => {
       if (timer && typeof safeTimers.clearTimeout === 'function') safeTimers.clearTimeout(timer);
-      if (extSignal && typeof extSignal.removeEventListener === 'function') {
+      const extRmFn = extSignal ? readPropExcludingObjectProto(extSignal, 'removeEventListener') : null;
+      if (typeof extRmFn === 'function') {
         try {
-          extSignal.removeEventListener('abort', onExtAbort);
+          _FunctionCall.call(extRmFn, extSignal, 'abort', onExtAbort);
         } catch (_rmErr) {
-          // Listener may already be detached by a closed signal.
-          extAborted = true;
+          lastError = 'ERR_REMOTE_ABORT_DETACH_FAILED';
         }
       }
     };
 
     const handleFetchError = (err) => {
       cleanupFetch();
-      if (extAborted || (extSignal && extSignal.aborted)) {
+      if (extAborted || (extSignal && readPropExcludingObjectProto(extSignal, 'aborted'))) {
         return attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null });
       }
       const errName = err && typeof err === 'object' ? readPropExcludingObjectProto(err, 'name') : null;
@@ -1174,16 +1184,18 @@ function createRemoteHostTransport(rawOpts) {
         const finish = (out) => {
           if (settled) return;
           settled = true;
-          if (extSignal && onExtAbort && typeof extSignal.removeEventListener === 'function') {
+          const extRmFn = extSignal ? readPropExcludingObjectProto(extSignal, 'removeEventListener') : null;
+          if (onExtAbort && typeof extRmFn === 'function') {
             try {
-              extSignal.removeEventListener('abort', onExtAbort);
+              _FunctionCall.call(extRmFn, extSignal, 'abort', onExtAbort);
             } catch (rmErr) {
               lastError = `ERR_REMOTE_ABORT_DETACH_FAILED:${rmErr && rmErr.message ? rmErr.message : _String(rmErr)}`;
             }
           }
           resolve(shadowThenableOnResolvedValue(out));
         };
-        if (extSignal && typeof extSignal.addEventListener === 'function') {
+        const extAddFn = extSignal ? readPropExcludingObjectProto(extSignal, 'addEventListener') : null;
+        if (typeof extAddFn === 'function') {
           onExtAbort = () => {
             if (xhrHandle && typeof xhrHandle.abort === 'function') {
               try {
@@ -1196,7 +1208,11 @@ function createRemoteHostTransport(rawOpts) {
               attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null })
             );
           };
-          extSignal.addEventListener('abort', onExtAbort, ONCE_LISTENER_OPTIONS);
+          try {
+            _FunctionCall.call(extAddFn, extSignal, 'abort', onExtAbort, ONCE_LISTENER_OPTIONS);
+          } catch (_addErr) {
+            lastError = 'ERR_REMOTE_ABORT_ATTACH_FAILED';
+          }
         }
         try {
           const gmOpts = _ObjectCreate(null);
@@ -1283,7 +1299,7 @@ function createRemoteHostTransport(rawOpts) {
       extraOpts && _ObjectHasOwn(extraOpts, 'signal') && extraOpts.signal && typeof extraOpts.signal === 'object'
         ? extraOpts.signal
         : null;
-    if (extSignal && extSignal.aborted) {
+    if (extSignal && readPropExcludingObjectProto(extSignal, 'aborted')) {
       return makeResolvedPromise(
         attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null })
       );
@@ -1369,8 +1385,9 @@ function createRemoteHostTransport(rawOpts) {
       }
       return getStatus();
     };
-    if (store && typeof store.hydrateKey === 'function') {
-      return invokePromiseSafe(() => store.hydrateKey(storageKey), finishHydrate, finishHydrate);
+    const hydrateFn = store ? readPropExcludingObjectProto(store, 'hydrateKey') : null;
+    if (typeof hydrateFn === 'function') {
+      return invokePromiseSafe(() => _FunctionCall.call(hydrateFn, store, storageKey), finishHydrate, finishHydrate);
     }
     return makeResolvedPromise(finishHydrate());
   }

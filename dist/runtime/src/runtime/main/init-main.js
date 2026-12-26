@@ -1121,7 +1121,7 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   function attachWebContents(contents) {
-    if (!contents) return;
+    if (disposed || !contents) return;
     portalArbiter.attachWebContentsLifecycle(contents);
     rendererInjector.attachWebContents(contents);
   }
@@ -1129,6 +1129,8 @@ function createHostRuntimeController(cfg, deps = {}) {
   let started = false;
   let disposed = false;
   let initialMainHookReconcileScheduled = false;
+  let onWebContentsCreated = null;
+  let onWillQuit = null;
 
   let mainHookReconcileQueue = Promise.resolve();
 
@@ -1170,9 +1172,13 @@ function createHostRuntimeController(cfg, deps = {}) {
     });
     // 4. Observe web-contents-created for eligible defaultSession webContents
     if (app && typeof app.on === 'function') {
-      app.on('web-contents-created', (_ev, contents) => {
+      onWebContentsCreated = (_ev, contents) => {
         attachWebContents(contents);
-      });
+      };
+      onWillQuit = () => {
+        void controller.dispose();
+      };
+      app.on('web-contents-created', onWebContentsCreated);
       app.whenReady().then(async () => {
         if (disposed) return;
         if (!initialMainHookReconcileScheduled) {
@@ -1187,28 +1193,14 @@ function createHostRuntimeController(cfg, deps = {}) {
           recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_AUTOSTART_ERR', err && err.message ? err.message : String(err));
         });
         updateManager.startScheduler();
+      }).catch((readyErr) => {
+        recordDiag(
+          DIAGNOSTIC_LOG_LEVELS.ERROR,
+          'APP_WHEN_READY_ERR',
+          readyErr && typeof readyErr.code === 'string' ? readyErr.code : 'ERR_APP_WHEN_READY_FAILED'
+        );
       });
-      app.on('will-quit', () => {
-        disposed = true;
-        Promise.resolve(updateManager.dispose()).catch((err) => {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANAGER_DISPOSE_ERR', err && err.message ? err.message : String(err));
-        });
-        Promise.resolve(remoteBridgeServer.dispose()).catch((err) => {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_DISPOSE_ERR', err && err.message ? err.message : String(err));
-        });
-        updateSurvivalHook.dispose();
-        settingsBridge.dispose();
-        portalArbiter.dispose();
-        Promise.resolve(mainHookRunner.disposeAll())
-          .catch((err) => {
-            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_DISPOSE_ERR', err && err.message ? err.message : String(err));
-          })
-          .finally(() =>
-            Promise.resolve(portAllocator.dispose()).catch((err) => {
-              recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_ALLOC_DISPOSE_ERR', err && err.message ? err.message : String(err));
-            })
-          );
-      });
+      app.on('will-quit', onWillQuit);
     }
 
     return controller;
@@ -1250,6 +1242,18 @@ function createHostRuntimeController(cfg, deps = {}) {
     refreshSettingsBridge: () => settingsBridge.refreshNow(),
     dispose: () => {
       disposed = true;
+      if (app && typeof app.removeListener === 'function') {
+        if (onWebContentsCreated) {
+          app.removeListener('web-contents-created', onWebContentsCreated);
+          onWebContentsCreated = null;
+        }
+        if (onWillQuit) {
+          app.removeListener('will-quit', onWillQuit);
+          onWillQuit = null;
+        }
+      }
+      rendererInjector.dispose();
+      preloadRegistrar.unregister();
       const updateDone = Promise.resolve(updateManager.dispose()).catch((err) => {
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANAGER_DISPOSE_ERR', err && err.message ? err.message : String(err));
       });
@@ -1259,7 +1263,9 @@ function createHostRuntimeController(cfg, deps = {}) {
       updateSurvivalHook.dispose();
       settingsBridge.dispose();
       portalArbiter.dispose();
-      const hooksDone = Promise.resolve(mainHookRunner.disposeAll());
+      const hooksDone = Promise.resolve(mainHookRunner.disposeAll()).catch((err) => {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_DISPOSE_ERR', err && err.message ? err.message : String(err));
+      });
       return Promise.all([updateDone, bridgeDone, hooksDone]).then(async ([, , hookResult]) => {
         await portAllocator.dispose();
         return hookResult;

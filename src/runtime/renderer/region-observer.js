@@ -363,17 +363,16 @@ function createRegionObserver(doc, win, options) {
         flush(false);
       }
     };
-    let compositionListenersAttached = false;
-    if (deferDuringComposition && doc && typeof doc.addEventListener === 'function') {
-      doc.addEventListener('compositionstart', onCompositionStart, true);
-      doc.addEventListener('compositionend', onCompositionDone, true);
-      doc.addEventListener('compositioncancel', onCompositionDone, true);
-      doc.addEventListener('blur', onCompositionDone, true);
-      compositionListenersAttached = true;
-    }
-
     let mo = null;
+    let compositionListenersAttached = false;
     if (typeof MutationObs === 'function' && targetEl) {
+      if (deferDuringComposition && doc && typeof doc.addEventListener === 'function') {
+        doc.addEventListener('compositionstart', onCompositionStart, true);
+        doc.addEventListener('compositionend', onCompositionDone, true);
+        doc.addEventListener('compositioncancel', onCompositionDone, true);
+        doc.addEventListener('blur', onCompositionDone, true);
+        compositionListenersAttached = true;
+      }
       mo = new MutationObs((records) => {
         if (disconnected || paused) return;
         const filtered = filterBatch(records);

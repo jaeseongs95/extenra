@@ -36,6 +36,7 @@ const {
 } = require('./trusted-asset-verifier');
 const {
   isUnsafePlatformPath,
+  hasUnsafeAncestorDirectory,
   hasUnsafeAncestorDirectoryAsync,
   lstatSafeNoFollowAsync,
   statNlinkExceedsOne,
@@ -58,6 +59,7 @@ const REQUIRED_RUNTIME_FILES = Object.freeze([
   'main/init-main.js',
   'preload/preload-bridge.cjs',
   'renderer/kernel-bundle.cjs',
+  'tools/build-remote-cli.cjs',
 ]);
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -200,7 +202,16 @@ async function checkHostUpdate({
     };
   }
 
-  const cmp = currentHostVersion ? compareSemver(latestVersion, currentHostVersion) : 1;
+  if (typeof currentHostVersion !== 'string' || !currentHostVersion.trim() || !parseSemver(currentHostVersion)) {
+    return {
+      ok: false,
+      reason: 'ERR_INVALID_HOST_VERSION',
+      currentVersion: currentHostVersion || null,
+      latestVersion,
+      checkedAt,
+    };
+  }
+  const cmp = compareSemver(latestVersion, currentHostVersion);
   if (cmp === null) {
     return {
       ok: false,
@@ -375,16 +386,27 @@ function verifyDistRuntimeTreeIntegrity(runtimeDir) {
   if (!runtimeDir || typeof runtimeDir !== 'string') {
     return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
   }
+  if (isUnsafePlatformPath(runtimeDir)) {
+    return { ok: false, reason: 'ERR_RUNTIME_DIR_UNSAFE_PATH' };
+  }
+  const resolvedRuntimeDir = path.resolve(runtimeDir);
+  try {
+    if (hasUnsafeAncestorDirectory(resolvedRuntimeDir)) {
+      return { ok: false, reason: 'ERR_RUNTIME_DIR_UNSAFE_PATH' };
+    }
+  } catch (err) {
+    return { ok: false, reason: toSafeUpdaterErrCode(err, 'ERR_RUNTIME_DIR_UNSAFE_PATH') };
+  }
   let dirStat;
   try {
-    dirStat = lstatSafeNoFollow(runtimeDir);
+    dirStat = lstatSafeNoFollow(resolvedRuntimeDir);
   } catch (err) {
     return { ok: false, reason: toSafeUpdaterErrCode(err, 'ERR_RUNTIME_DIR_UNSAFE_PATH') };
   }
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
   }
-  const realRuntimeDir = fs.realpathSync(runtimeDir);
+  const realRuntimeDir = fs.realpathSync(resolvedRuntimeDir);
   const manifestRead = readFileBoundedNoFollowSync(path.join(realRuntimeDir, 'build-manifest.json'), {
     maxBytes: 512 * 1024,
     encoding: 'utf8',
@@ -437,16 +459,27 @@ async function verifyDistRuntimeTreeIntegrityAsync(runtimeDir, fsPromises = fs.p
   if (!runtimeDir || typeof runtimeDir !== 'string') {
     return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
   }
+  if (isUnsafePlatformPath(runtimeDir)) {
+    return { ok: false, reason: 'ERR_RUNTIME_DIR_UNSAFE_PATH' };
+  }
+  const resolvedRuntimeDir = path.resolve(runtimeDir);
+  try {
+    if (await hasUnsafeAncestorDirectoryAsync(resolvedRuntimeDir, { fsPromises })) {
+      return { ok: false, reason: 'ERR_RUNTIME_DIR_UNSAFE_PATH' };
+    }
+  } catch (err) {
+    return { ok: false, reason: toSafeUpdaterErrCode(err, 'ERR_RUNTIME_DIR_UNSAFE_PATH') };
+  }
   let dirStat;
   try {
-    dirStat = await lstatSafeNoFollowAsync(runtimeDir, fsPromises);
+    dirStat = await lstatSafeNoFollowAsync(resolvedRuntimeDir, fsPromises);
   } catch (err) {
     return { ok: false, reason: toSafeUpdaterErrCode(err, 'ERR_RUNTIME_DIR_UNSAFE_PATH') };
   }
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
   }
-  const realRuntimeDir = await fsPromises.realpath(runtimeDir);
+  const realRuntimeDir = await fsPromises.realpath(resolvedRuntimeDir);
   const manifestRead = await readFileBoundedNoFollowAsync(path.join(realRuntimeDir, 'build-manifest.json'), {
     maxBytes: 512 * 1024,
     encoding: 'utf8',
@@ -730,6 +763,9 @@ function patchLoaderShimVersionAndRuntime(shimSource, { nextVersion, nextBuildSh
     return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
   }
 
+  if (Buffer.byteLength(updated, 'utf8') > 4096) {
+    return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
+  }
   return { ok: true, reason: null, source: updated };
 }
 
@@ -798,7 +834,7 @@ async function downloadNamedHostReleaseAsset(archiveAsset, sourceEval, releaseVe
   if (!dlRes || !dlRes.ok || !dlRes.buffer) {
     return { ok: false, reason: dlRes?.reason || 'ERR_GITHUB_DOWNLOAD_FAILED' };
   }
-  const hasPublishedChecksums = Boolean(releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0);
+  const hasPublishedChecksums = Boolean(releaseVerify.checksumAssetName || (releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0));
   const integrity = verifyDownloadedAssetIntegrity({
     assetName: archiveAsset.name,
     buffer: dlRes.buffer,
@@ -823,7 +859,7 @@ async function downloadHostReleaseArchive(hostSource, sourceEval, relMeta, relea
   if (archiveAsset) {
     return downloadNamedHostReleaseAsset(archiveAsset, sourceEval, releaseVerify, fetchBufferFn);
   }
-  if (sourceEval.requireSignature || (releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0)) {
+  if (sourceEval.requireSignature || releaseVerify.checksumAssetName || (releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0)) {
     return { ok: false, reason: 'ERR_ASSET_CHECKSUM_MISSING' };
   }
   const tarballUrl = `https://codeload.github.com/${hostSource.owner}/${hostSource.repo}/tar.gz/${encodeURIComponent(relMeta.tagName)}`;
@@ -899,24 +935,23 @@ async function extractAndVerifyHostRuntimeAsync(archiveBuffer, extractDir, targe
     encoding: 'utf8',
     fsPromises,
   });
-  if (pkgRead.ok && typeof pkgRead.text === 'string') {
-    try {
-      const extractedPkg = parseSafeJson(pkgRead.text);
-      const foundVersion = extractedPkg && typeof extractedPkg === 'object' && typeof extractedPkg.version === 'string'
-        ? extractedPkg.version.trim()
-        : '';
-      if (!foundVersion || !parseSemver(foundVersion) || foundVersion !== targetVersion) {
-        return {
-          ok: false,
-          reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH',
-          expectedVersion: targetVersion,
-          foundVersion: foundVersion || null,
-        };
-      }
-    } catch (_pkgErr) {
-      return { ok: false, reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH' };
+  if (!pkgRead.ok || typeof pkgRead.text !== 'string') {
+    return { ok: false, reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH' };
+  }
+  try {
+    const extractedPkg = parseSafeJson(pkgRead.text);
+    const foundVersion = extractedPkg && typeof extractedPkg === 'object' && typeof extractedPkg.version === 'string'
+      ? extractedPkg.version.trim()
+      : '';
+    if (!foundVersion || !parseSemver(foundVersion) || foundVersion !== targetVersion) {
+      return {
+        ok: false,
+        reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH',
+        expectedVersion: targetVersion,
+        foundVersion: foundVersion || null,
+      };
     }
-  } else if (pkgRead.kind !== BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+  } catch (_pkgErr) {
     return { ok: false, reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH' };
   }
   const extractedRuntimeDir = await locateExtractedRuntimeDirAsync(extractDir, fsPromises);

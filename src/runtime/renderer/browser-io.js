@@ -847,7 +847,8 @@ function createBrowserIo(doc, win, options) {
             isNativeWin && _FileProto && _ObjectIsPrototypeOf(_FileProto, file) && _FileNameGet
               ? _ReflectApply(_FileNameGet, file, [])
               : file.name;
-          const size = _NumberIsFinite(_Number(rawSize)) ? _Number(rawSize) : 0;
+          const coercedSize = _Number(rawSize);
+          const size = _NumberIsFinite(coercedSize) ? coercedSize : 0;
           if (size > limit) {
             finish({ ok: false, cancelled: false, reason: 'ERR_FILE_TOO_LARGE' });
             return;

@@ -246,6 +246,8 @@ test('Phase 0 hardening: section-action rejects missing isTrusted, toast prevent
     throw new Error('REMOVE_FAILED');
   };
   dlgEl.dispatchEvent({ type: 'cancel', preventDefault() {} });
+  assert.equal(tm.listDialogSnapshots().length, 1, 'untrusted cancel must be ignored');
+  dlgEl.dispatchEvent({ type: 'cancel', isTrusted: true, preventDefault() {} });
   assert.equal(await dlgPromise, false, 'dialog Promise must still resolve even if removeChild throws');
   assert.deepEqual(tm.listDialogSnapshots(), []);
   tm.dispose();

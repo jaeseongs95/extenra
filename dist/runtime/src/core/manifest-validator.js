@@ -157,7 +157,26 @@ function compareSemver(a, b) {
 function hasControlChar(s) {
   for (let i = 0; i < s.length; i += 1) {
     const code = s.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069) ||
+      code === 0xfeff
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasLeadingOrTrailingSpaceSegment(rawPath) {
+  const segs = String(rawPath || '').split(/[\\/]+/);
+  for (let i = 0; i < segs.length; i += 1) {
+    const seg = segs[i];
+    if (!seg || seg === '.' || seg === '..') continue;
+    if (seg.startsWith(' ') || seg.endsWith('.') || seg.endsWith(' ')) return true;
   }
   return false;
 }
@@ -169,13 +188,7 @@ function trimRightDotsAndSpaces(s) {
 }
 
 function hasTrailingDotOrSpaceSegment(rawPath) {
-  const segs = String(rawPath || '').split(/[\\/]+/);
-  for (let i = 0; i < segs.length; i += 1) {
-    const seg = segs[i];
-    if (!seg || seg === '.' || seg === '..') continue;
-    if (seg.endsWith('.') || seg.endsWith(' ')) return true;
-  }
-  return false;
+  return hasLeadingOrTrailingSpaceSegment(rawPath);
 }
 
 function hasDisallowedEntrySegmentOrColon(relScript) {
@@ -227,8 +240,7 @@ function isEscapingRelativePath(rel, sep) {
 
 function isUnsafeCoreRelPath(raw) {
   if (typeof raw !== 'string') return true;
-  const trimmed = raw.trim();
-  if (!trimmed || hasControlChar(raw)) return true;
+  if (!raw || raw !== raw.trim() || hasControlChar(raw)) return true;
   if (raw.startsWith('/') || raw.startsWith('\\') || raw.includes('\\') || raw.includes(':')) return true;
   if (hasTrailingDotOrSpaceSegment(raw) || hasDisallowedEntrySegmentOrColon(raw)) return true;
   return false;
@@ -345,12 +357,13 @@ function resolveConfinedScriptPath(
     return { ok: false, reason: 'EMPTY_ENTRY_SCRIPT' };
   }
   if (
+    relScript !== relScript.trim() ||
+    relScript.includes('\\') ||
     hasControlChar(relScript) ||
     relScript !== relScript.normalize('NFC') ||
     hasTrailingDotOrSpaceSegment(relScript) ||
     hasDisallowedEntrySegmentOrColon(relScript) ||
-    relScript.startsWith('/') ||
-    relScript.startsWith('\\')
+    relScript.startsWith('/')
   ) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }

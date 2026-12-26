@@ -308,6 +308,7 @@ function createRuntimeArchiveFixture(version) {
     files,
   };
   tarEntries.push({ name: 'runtime/build-manifest.json', data: JSON.stringify(manifest, null, 2) });
+  tarEntries.push({ name: 'package.json', data: JSON.stringify({ name: '@extenra/host', version }) + '\n' });
   return {
     buildSha8,
     buildSha256,

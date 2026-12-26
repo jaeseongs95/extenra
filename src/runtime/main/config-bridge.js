@@ -832,8 +832,13 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
     }
 
     const candidateFile = path.join(realPluginDir, fileName);
-    if (reservedKeys && reservedKeys.has(normalizePathKey(candidateFile, fsImpl))) {
-      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_RESERVED_PATH' }));
+    try {
+      if (reservedKeys && reservedKeys.has(normalizePathKey(candidateFile, fsImpl))) {
+        items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_RESERVED_PATH' }));
+        continue;
+      }
+    } catch (_err) {
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_STAT_FAILED' }));
       continue;
     }
 
@@ -983,8 +988,13 @@ async function readPluginFilesScopeSnapshotAsync(scopeId, hostScope, effectiveMa
     }
 
     const candidateFile = path.join(realPluginDir, fileName);
-    if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(candidateFile, fsImpl))) {
-      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_RESERVED_PATH' }));
+    try {
+      if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(candidateFile, fsImpl))) {
+        items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_RESERVED_PATH' }));
+        continue;
+      }
+    } catch (_err) {
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_STAT_FAILED' }));
       continue;
     }
 

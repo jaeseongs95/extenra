@@ -1434,10 +1434,22 @@ test('host-settings-ui: inline page shadow isolation rollback, fallback without 
     assert.equal(handle.element.style.display, 'block');
     uiOk.dispose();
 
-    // Case F: non-shadow fallback (omitAttachShadow=true) mounts inline schema & canvas without throwing
+    // Case F: non-shadow fallback (omitAttachShadow=true) fails closed for restricted and mounts direct for trusted
     const hNoShadow = makeInlineHarness({ omitAttachShadow: true });
+    assert.throws(
+      () =>
+        hNoShadow.inlineHost.mountInlinePage({
+          pluginMeta: { pluginId: 'plug-ns-r', displayName: 'NoShadowRestricted', trustLevel: 'restricted' },
+          pageId: 'ns-canvas-r',
+          key: 'plug-ns-r:ns-canvas-r',
+          title: 'No Shadow Restricted',
+          kind: SETTINGS_PAGE_KINDS.CANVAS,
+          spec: { render() {} },
+        }),
+      /ERR_RESTRICTED_SHADOW_ISOLATION_FAILED/
+    );
     const noShadowHandle = hNoShadow.inlineHost.mountInlinePage({
-      pluginMeta: { pluginId: 'plug-ns', displayName: 'NoShadow' },
+      pluginMeta: { pluginId: 'plug-ns', displayName: 'NoShadow', trustLevel: 'trusted' },
       pageId: 'ns-canvas',
       key: 'plug-ns:ns-canvas',
       title: 'No Shadow',

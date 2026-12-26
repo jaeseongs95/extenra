@@ -217,9 +217,9 @@ test('TC-COV90-M01: config-bridge readFileScopeSnapshot, readPluginFilesScopeSna
     const reservedPfKey = (process.platform === 'win32' || process.platform === 'darwin'
       ? path.join(pfRootRes, 'res-dir', 'mcp.json').toLowerCase()
       : path.join(pfRootRes, 'res-dir', 'mcp.json'));
-    const fakeDirStat = { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false };
-    const fakeSymStat = { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
-    const fakeFileStat = (size = 10) => ({ isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true, size });
+    const fakeDirStat = { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false, dev: 1n, ino: 10n };
+    const fakeSymStat = { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false, dev: 1n, ino: 11n };
+    const fakeFileStat = (size = 10) => ({ isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true, size, dev: 1n, ino: 42n });
     const mockFs = {
       lstatSync(p) {
         if (p === pfRootRes) return fakeDirStat;

@@ -212,7 +212,7 @@ function createLoopbackPortAllocator({
     return run;
   }
 
-  function buildDeniedPortSet(extraExcludePort = null) {
+  function buildDeniedPortSet(extraExcludePort = null, activeLeases = leasesByKey) {
     const denied = new Set(DEFAULT_RESERVED_DENY_PORTS);
     try {
       const extras = typeof getExtraDeniedPorts === 'function' ? getExtraDeniedPorts() : [];
@@ -222,13 +222,11 @@ function createLoopbackPortAllocator({
         }
       }
     } catch (err) {
-      recordDiag(
-        DIAGNOSTIC_LOG_LEVELS.WARN,
-        'ERR_EXTRA_DENIED_PORTS_FAILED',
-        err && err.message ? err.message : String(err)
-      );
+      const errCode = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_EXTRA_DENIED_PORTS_FAILED';
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'ERR_EXTRA_DENIED_PORTS_FAILED', errCode);
     }
-    for (const lease of leasesByKey.values()) {
+    const sourceLeases = activeLeases && typeof activeLeases.values === 'function' ? activeLeases : leasesByKey;
+    for (const lease of sourceLeases.values()) {
       if (isValidPortNumber(lease.port)) denied.add(lease.port);
     }
     if (isValidPortNumber(extraExcludePort)) {
@@ -248,14 +246,6 @@ function createLoopbackPortAllocator({
       });
     }
     return sanitizePublicLeaseView(lease);
-  }
-
-  function countPluginLeases(pluginId) {
-    let count = 0;
-    for (const lease of leasesByKey.values()) {
-      if (lease.pluginId === pluginId) count += 1;
-    }
-    return count;
   }
 
   function getPreferredPortForTarget(target) {
@@ -585,7 +575,10 @@ function createLoopbackPortAllocator({
     }
 
     const preferredPort = existing && forceRotate ? null : getPreferredPortForTarget(target);
-    const deniedPorts = buildDeniedPortSet(existing && forceRotate && isValidPortNumber(existing.port) ? existing.port : null);
+    const deniedPorts = buildDeniedPortSet(
+      existing && forceRotate && isValidPortNumber(existing.port) ? existing.port : null,
+      activeLeases
+    );
     const acquired = await acquireFreePort({ preferredPort, deniedPorts, probePortFn, recordDiag });
     if (disposed) {
       return { ok: false, reason: 'ERR_PORT_ALLOCATOR_DISPOSED' };

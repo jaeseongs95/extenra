@@ -308,10 +308,10 @@ function buildReservedSet(reservedFilePaths, fsImpl = fs) {
   for (const candidate of candidates) {
     if (typeof candidate !== 'string' || !candidate.trim() || isUnsafePlatformPath(candidate)) continue;
     const resolved = path.resolve(candidate);
-    out.add(normalizePathKey(resolved));
+    out.add(normalizePathKey(resolved, fsImpl));
     try {
       if (lstatSafeNoFollow(resolved, fsImpl)) {
-        out.add(normalizePathKey(fsImpl.realpathSync(resolved)));
+        out.add(normalizePathKey(fsImpl.realpathSync(resolved), fsImpl));
       }
     } catch (err) {
       if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR') {
@@ -571,7 +571,7 @@ function readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reserved
 
   const ancestorCheck = checkAncestorSymlinks(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
   if (!ancestorCheck.ok) return makeFileScopeSnapshot(scopeId, updatedAt, { reason: ancestorCheck.reason, displayPath });
-  if (reservedKeys && reservedKeys.has(normalizePathKey(resolvedTarget))) {
+  if (reservedKeys && reservedKeys.has(normalizePathKey(resolvedTarget, fsImpl))) {
     return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH', displayPath });
   }
 
@@ -598,7 +598,7 @@ function readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reserved
   if (path.dirname(realTarget) !== realParent) {
     return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_REALPATH_ESCAPE', displayPath });
   }
-  if (reservedKeys && reservedKeys.has(normalizePathKey(realTarget))) {
+  if (reservedKeys && reservedKeys.has(normalizePathKey(realTarget, fsImpl))) {
     return makeFileScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_RESERVED_PATH', displayPath });
   }
   const readRes = readRegularFileBounded(realTarget, effectiveMaxBytes, fsImpl);
@@ -673,7 +673,7 @@ function extractSiblingMetaFromReadRes(readRes) {
 function readConfinedSiblingMeta(realPluginDir, metaFileName, reservedKeys, fsImpl) {
   if (!isSafeSingleFileName(metaFileName)) return null;
   const candidate = path.join(realPluginDir, metaFileName);
-  if (reservedKeys && reservedKeys.has(normalizePathKey(candidate))) return null;
+  if (reservedKeys && reservedKeys.has(normalizePathKey(candidate, fsImpl))) return null;
   try {
     const st = fsImpl.lstatSync(candidate);
     if (st.isSymbolicLink() || !st.isFile() || st.size > 32768) return null;
@@ -801,7 +801,10 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
     let dirStat;
     try {
       dirStat = fsImpl.lstatSync(candidateDir);
-    } catch (_err) {
+    } catch (statErr) {
+      if (statErr && statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR') {
+        process.stderr.write(`[config-bridge] plugin dir stat warning: ${toClosedConfigErrCode(statErr, 'ERR_STAT_FAILED')}\n`);
+      }
       continue;
     }
     if (dirStat.isSymbolicLink()) {
@@ -819,7 +822,8 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
     let realPluginDir;
     try {
       realPluginDir = fsImpl.realpathSync(candidateDir);
-    } catch (_err) {
+    } catch (rpErr) {
+      process.stderr.write(`[config-bridge] plugin dir realpath warning: ${toClosedConfigErrCode(rpErr, 'ERR_REALPATH_FAILED')}\n`);
       continue;
     }
     if (path.dirname(realPluginDir) !== realRoot) {
@@ -828,8 +832,13 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
     }
 
     const candidateFile = path.join(realPluginDir, fileName);
-    if (reservedKeys && reservedKeys.has(normalizePathKey(candidateFile))) {
-      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_RESERVED_PATH' }));
+    try {
+      if (reservedKeys && reservedKeys.has(normalizePathKey(candidateFile, fsImpl))) {
+        items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_RESERVED_PATH' }));
+        continue;
+      }
+    } catch (_err) {
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_STAT_FAILED' }));
       continue;
     }
 
@@ -948,7 +957,10 @@ async function readPluginFilesScopeSnapshotAsync(scopeId, hostScope, effectiveMa
     let dirStat;
     try {
       dirStat = await fsp.lstat(candidateDir);
-    } catch (_err) {
+    } catch (statErr) {
+      if (statErr && statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR') {
+        process.stderr.write(`[config-bridge] plugin dir stat warning: ${toClosedConfigErrCode(statErr, 'ERR_STAT_FAILED')}\n`);
+      }
       continue;
     }
     if (dirStat.isSymbolicLink()) {
@@ -966,7 +978,8 @@ async function readPluginFilesScopeSnapshotAsync(scopeId, hostScope, effectiveMa
     let realPluginDir;
     try {
       realPluginDir = await fsp.realpath(candidateDir);
-    } catch (_err) {
+    } catch (rpErr) {
+      process.stderr.write(`[config-bridge] plugin dir realpath warning: ${toClosedConfigErrCode(rpErr, 'ERR_REALPATH_FAILED')}\n`);
       continue;
     }
     if (path.dirname(realPluginDir) !== realRoot) {
@@ -975,8 +988,13 @@ async function readPluginFilesScopeSnapshotAsync(scopeId, hostScope, effectiveMa
     }
 
     const candidateFile = path.join(realPluginDir, fileName);
-    if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(candidateFile, fsImpl))) {
-      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_RESERVED_PATH' }));
+    try {
+      if (reservedKeys && reservedKeys.has(await normalizePathKeyAsync(candidateFile, fsImpl))) {
+        items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_RESERVED_PATH' }));
+        continue;
+      }
+    } catch (_err) {
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_STAT_FAILED' }));
       continue;
     }
 
@@ -1187,12 +1205,23 @@ function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
                   restoreNeeded = true;
                 }
                 if (restoreNeeded) {
+                  let restored = false;
                   try {
                     if (!lstatSafeNoFollow(lockPath, fsImpl, { bigint: true })) {
                       fsImpl.renameSync(staleTmp, lockPath);
+                      restored = true;
                     }
                   } catch (restoreErr) {
                     process.stderr.write(`[config-bridge] stale lock restore warning: ${toClosedConfigErrCode(restoreErr, 'ERR_LOCK_RESTORE')}\n`);
+                  }
+                  if (!restored) {
+                    try {
+                      fsImpl.unlinkSync(staleTmp);
+                    } catch (rmRestoredErr) {
+                      if (rmRestoredErr && rmRestoredErr.code !== 'ENOENT') {
+                        process.stderr.write(`[config-bridge] stale lock cleanup warning: ${toClosedConfigErrCode(rmRestoredErr, 'ERR_STALE_UNLINK')}\n`);
+                      }
+                    }
                   }
                   return { ok: false, retry: true, immediate: false, reason: 'ERR_CONFIG_LOCK_BUSY' };
                 }
@@ -1326,12 +1355,23 @@ async function tryAcquireAdvisoryLockOnceAsync(lockPath, staleLockMs, fsImpl) {
                   restoreNeeded = true;
                 }
                 if (restoreNeeded) {
+                  let restored = false;
                   try {
                     if (!(await lstatSafeNoFollowAsync(lockPath, fsp, { bigint: true }))) {
                       await fsp.rename(staleTmp, lockPath);
+                      restored = true;
                     }
                   } catch (restoreErr) {
                     process.stderr.write(`[config-bridge] stale lock restore warning: ${toClosedConfigErrCode(restoreErr, 'ERR_LOCK_RESTORE')}\n`);
+                  }
+                  if (!restored) {
+                    try {
+                      await fsp.unlink(staleTmp);
+                    } catch (rmRestoredErr) {
+                      if (rmRestoredErr && rmRestoredErr.code !== 'ENOENT') {
+                        process.stderr.write(`[config-bridge] stale lock cleanup warning: ${toClosedConfigErrCode(rmRestoredErr, 'ERR_STALE_UNLINK')}\n`);
+                      }
+                    }
                   }
                   return { ok: false, retry: true, immediate: false, reason: 'ERR_CONFIG_LOCK_BUSY' };
                 }
@@ -1750,7 +1790,7 @@ function prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reserv
   const checked = validateConfigScopeWriteInput(hostScope, effectiveMaxBytes, rawJson);
   if (!checked.ok) return checked;
   const { parsed, formattedBuf, resolvedTarget, resolvedParent, baseName } = checked;
-  if (reservedKeys && reservedKeys.has(normalizePathKey(resolvedTarget))) {
+  if (reservedKeys && reservedKeys.has(normalizePathKey(resolvedTarget, fsImpl))) {
     return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
   }
 
@@ -1783,7 +1823,7 @@ function prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reserv
   }
 
   const plan = buildPreparedConfigScopePlan(parsed, formattedBuf, baseName, realParent);
-  if (reservedKeys && reservedKeys.has(normalizePathKey(plan.finalTarget))) {
+  if (reservedKeys && reservedKeys.has(normalizePathKey(plan.finalTarget, fsImpl))) {
     return { ok: false, result: makeWriteFailureResult('ERR_CONFIG_RESERVED_PATH') };
   }
   return plan;

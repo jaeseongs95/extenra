@@ -587,6 +587,7 @@ test('scanAstZeroDepFile folds array join, sequence exprs, computed keys, aliase
     );
     assert.deepEqual(computedMemberHits, [
       'FORBIDDEN_DYNAMIC_EVAL:Function',
+      'FORBIDDEN_DYNAMIC_EVAL:Function',
       'FORBIDDEN_DESTRUCTURE:createRequire',
     ]);
 

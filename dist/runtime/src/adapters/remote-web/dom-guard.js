@@ -51,7 +51,7 @@ const _StringSplit = Function.prototype.call.bind(String.prototype.split);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringFromCharCode = String.fromCharCode;
 
-const FORBIDDEN_TAG_LIST = _ObjectFreeze(['script', 'iframe', 'object', 'embed', 'base', 'link', 'meta', 'style']);
+const FORBIDDEN_TAG_LIST = _ObjectFreeze(['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'base', 'link', 'meta', 'style']);
 const FORBIDDEN_TAG_MAP = _ObjectFreeze(
   (() => {
     const m = _ObjectCreate(null);
@@ -158,12 +158,19 @@ function isTokenSeparatorExcludingAsciiCtrl(code) {
 
 function splitTokensByPredicate(raw, isSep) {
   const tokens = [];
+  let count = 0;
   let start = -1;
   for (let i = 0; i < raw.length; i += 1) {
     const code = _StringCharCodeAt(raw, i);
     if (isSep(code)) {
       if (start !== -1) {
-        tokens[tokens.length] = _StringSlice(raw, start, i);
+        _ObjectDefineProperty(tokens, count, {
+          value: _StringSlice(raw, start, i),
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+        count += 1;
         start = -1;
       }
     } else if (start === -1) {
@@ -171,7 +178,13 @@ function splitTokensByPredicate(raw, isSep) {
     }
   }
   if (start !== -1) {
-    tokens[tokens.length] = _StringSlice(raw, start);
+    _ObjectDefineProperty(tokens, count, {
+      value: _StringSlice(raw, start),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    count += 1;
   }
   return tokens;
 }

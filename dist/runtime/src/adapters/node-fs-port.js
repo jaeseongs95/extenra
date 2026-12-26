@@ -6,6 +6,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { isUnsafePlatformPath } = require('./fs-safety');
 
 /**
  * Creates the Node.js implementation of {@link import('../core/fs-port').FileSystemPort}.
@@ -17,6 +18,7 @@ function createNodeFileSystemPort() {
   return Object.freeze({
     sep: path.sep,
     existsSync(targetPath) {
+      if (isUnsafePlatformPath(targetPath)) return false;
       try {
         fs.lstatSync(targetPath);
         return true;
@@ -25,6 +27,7 @@ function createNodeFileSystemPort() {
       }
     },
     isFileSync(targetPath) {
+      if (isUnsafePlatformPath(targetPath)) return false;
       try {
         const st = fs.lstatSync(targetPath);
         return !st.isSymbolicLink() && st.isFile();
@@ -33,6 +36,7 @@ function createNodeFileSystemPort() {
       }
     },
     isDirectorySync(targetPath) {
+      if (isUnsafePlatformPath(targetPath)) return false;
       try {
         const st = fs.lstatSync(targetPath);
         return !st.isSymbolicLink() && st.isDirectory();
@@ -41,6 +45,7 @@ function createNodeFileSystemPort() {
       }
     },
     isSymbolicLinkSync(targetPath) {
+      if (isUnsafePlatformPath(targetPath)) return false;
       try {
         return fs.lstatSync(targetPath).isSymbolicLink();
       } catch (_err) {
@@ -48,9 +53,13 @@ function createNodeFileSystemPort() {
       }
     },
     realpathSync(targetPath) {
+      if (isUnsafePlatformPath(targetPath)) {
+        throw new Error('ERR_UNSAFE_PLATFORM_PATH');
+      }
       return fs.realpathSync(targetPath);
     },
     async existsAsync(targetPath) {
+      if (isUnsafePlatformPath(targetPath)) return false;
       try {
         await fsp.lstat(targetPath);
         return true;
@@ -59,6 +68,7 @@ function createNodeFileSystemPort() {
       }
     },
     async isFileAsync(targetPath) {
+      if (isUnsafePlatformPath(targetPath)) return false;
       try {
         const st = await fsp.lstat(targetPath);
         return !st.isSymbolicLink() && st.isFile();
@@ -67,6 +77,7 @@ function createNodeFileSystemPort() {
       }
     },
     async isDirectoryAsync(targetPath) {
+      if (isUnsafePlatformPath(targetPath)) return false;
       try {
         const st = await fsp.lstat(targetPath);
         return !st.isSymbolicLink() && st.isDirectory();
@@ -75,6 +86,7 @@ function createNodeFileSystemPort() {
       }
     },
     async isSymbolicLinkAsync(targetPath) {
+      if (isUnsafePlatformPath(targetPath)) return false;
       try {
         return (await fsp.lstat(targetPath)).isSymbolicLink();
       } catch (_err) {
@@ -82,6 +94,9 @@ function createNodeFileSystemPort() {
       }
     },
     async realpathAsync(targetPath) {
+      if (isUnsafePlatformPath(targetPath)) {
+        throw new Error('ERR_UNSAFE_PLATFORM_PATH');
+      }
       return fsp.realpath(targetPath);
     },
     resolve(...parts) {

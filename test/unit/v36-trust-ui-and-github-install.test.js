@@ -934,8 +934,10 @@ test('TC-V36-CLI-01: CLI --install-github delegates to AddonStorePort.installFro
       assert.equal(cliOk.ok, true);
       assert.equal(cliOk.ref, 'v1.0.0');
 
-      const cliMissing = await fakeCli.runCli(['--install-github'], { addonsDir, pluginsRootDir });
-      assert.equal(cliMissing.reason, 'ERR_MISSING_GITHUB_URL');
+      await assert.rejects(
+        () => fakeCli.runCli(['--install-github'], { addonsDir, pluginsRootDir }),
+        /ERR_INVALID_CLI_OPTION:missing value for --install-github/
+      );
       process.exitCode = 0;
     } finally {
       process.stdout.write = stdoutOrig;

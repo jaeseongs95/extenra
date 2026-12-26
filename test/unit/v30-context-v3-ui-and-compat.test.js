@@ -214,17 +214,20 @@ test('TC-V30-07: Tier 2 openPopup placement flip/shift, mobile bottom-sheet swit
   assert.equal(p1.shifted, true);
   assert.ok(p1.left + 320 <= 1000);
 
-  // visibleWhen hides local-url when provider === 'google'
-  const urlInputBefore = popup.getElementById('local-url');
+  // Schema-driven overlays keep DOM host-owned (getElementById must NOT leak live DOM nodes)
+  assert.equal(popup.getElementById('local-url'), null);
+  const urlWrapBefore = popup.element.shadowRoot.querySelector('[data-ag-node-id="local-url"]');
+  const urlInputBefore = urlWrapBefore && urlWrapBefore.querySelector('input');
   assert.ok(urlInputBefore);
   assert.equal(urlInputBefore.parentNode.hidden, true);
 
   // In-place ID patch preserves exact DOM element reference & updates visibleWhen
   popup.update(makeTree('Connected'), { provider: 'ollama', localUrl: 'http://127.0.0.1:11434' });
-  const urlInputAfter = popup.getElementById('local-url');
+  const urlWrapAfter = popup.element.shadowRoot.querySelector('[data-ag-node-id="local-url"]');
+  const urlInputAfter = urlWrapAfter && urlWrapAfter.querySelector('input');
   assert.equal(urlInputAfter, urlInputBefore, 'ID-based patch must preserve exact input element identity');
   assert.equal(urlInputAfter.parentNode.hidden, false);
-  assert.equal(popup.getElementById('status').textContent, 'Connected');
+  assert.equal(popup.element.shadowRoot.querySelector('[data-ag-node-id="status"]').textContent, 'Connected');
 
   // Shrinking viewport <= 640px automatically switches to mobile bottom-sheet
   host.setViewport(390, 844);

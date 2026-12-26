@@ -75,7 +75,6 @@ const {
   _StringTrim,
   _StringToLowerCase,
   _StringToUpperCase,
-  _StringStartsWith,
   _StringIncludes,
   _StringReplace,
   _NumberIsFinite,
@@ -83,14 +82,19 @@ const {
   _MathMax,
   _MathMin,
   _MathAbs,
+  _DateNow,
   defineSafeDataProp,
   pushSafeOwn,
+  getOwn,
+  setNestedMap,
+  hasNestedMap,
   freezeNullDict,
   regexTestSafe,
   captureSafeTimers,
   captureDomPrimordials,
   MODULE_DOM_PRIMORDIALS,
-  isNativeTrustedEvent,
+  isTrustedUiEvent,
+  safeFormatErrorMessage,
   ONCE_LISTENER_OPTIONS,
   reportSafeWarn,
   _Boolean,
@@ -117,9 +121,19 @@ const _ClipboardWriteTextNative =
     ? _uncurry(Clipboard.prototype.writeText)
     : null;
 
-function getOwn(obj, key) {
-  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
-  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
+function readOwnErrorMessage(err) {
+  if (!err || typeof err !== 'object') return '';
+  try {
+    const ownMsg = getOwn(err, 'message');
+    if (typeof ownMsg === 'string') return ownMsg;
+    if (err instanceof _Error) {
+      const msg = safeFormatErrorMessage(err);
+      return msg === 'ERR_UNSERIALIZABLE_ERROR' ? '' : msg;
+    }
+  } catch {
+    return '';
+  }
+  return '';
 }
 
 function makeNullProtoObj(entries) {
@@ -158,24 +172,6 @@ function toNullProtoDeep(val, depth = 0) {
   return out;
 }
 
-function uncurryMethod(proto, prop) {
-  if (!proto) return null;
-  const fn = proto[prop];
-  return typeof fn === 'function' ? _uncurry(fn) : null;
-}
-
-function uncurryProtoGetter(proto, prop) {
-  if (!proto) return null;
-  const desc = _getOwnPropDesc(proto, prop);
-  return desc && typeof desc.get === 'function' ? _uncurry(desc.get) : null;
-}
-
-function uncurryProtoSetter(proto, prop) {
-  if (!proto) return null;
-  const desc = _getOwnPropDesc(proto, prop);
-  return desc && typeof desc.set === 'function' ? _uncurry(desc.set) : null;
-}
-
 const _NativeMutationObserver =
   typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
     ? globalThis.MutationObserver
@@ -183,7 +179,9 @@ const _NativeMutationObserver =
 function snapshotChildren(list) {
   const out = [];
   if (!list || typeof list.length !== 'number') return out;
-  for (let i = 0; i < list.length; i += 1) pushSafeOwn(out, list[i]);
+  for (let i = 0; i < list.length; i += 1) {
+    if (_ObjectHasOwn(list, i)) pushSafeOwn(out, list[i]);
+  }
   return out;
 }
 
@@ -580,10 +578,10 @@ const PANEL_CSS = `
   --accent: #38bdf8;
   --accent-strong: #0369a1;
   --btn-primary-bg: rgba(56, 189, 248, 0.16);
-  --btn-primary-border: rgba(56, 189, 248, 0.35);
+  --btn-primary-border: #38bdf8;
   --btn-primary-fg: #7dd3fc;
   --btn-primary-hover-bg: rgba(56, 189, 248, 0.24);
-  --btn-primary-hover-border: rgba(56, 189, 248, 0.5);
+  --btn-primary-hover-border: var(--accent);
   --code-bg: rgba(0, 0, 0, 0.28);
   --code-fg: #e2e8f0;
   --panel-inset-bg: rgba(15, 23, 42, 0.42);
@@ -615,10 +613,10 @@ const PANEL_CSS = `
   --accent: #0369a1;
   --accent-strong: #0369a1;
   --btn-primary-bg: rgba(3, 105, 161, 0.1);
-  --btn-primary-border: rgba(3, 105, 161, 0.35);
+  --btn-primary-border: #0369a1;
   --btn-primary-fg: #075985;
   --btn-primary-hover-bg: rgba(3, 105, 161, 0.18);
-  --btn-primary-hover-border: rgba(3, 105, 161, 0.5);
+  --btn-primary-hover-border: var(--accent);
   --code-bg: rgba(15, 23, 42, 0.06);
   --code-fg: #0f172a;
   --panel-inset-bg: rgba(15, 23, 42, 0.04);
@@ -774,6 +772,7 @@ const PANEL_CSS = `
   padding: 4px 8px;
   cursor: pointer;
   line-height: 1.2;
+  white-space: nowrap;
   transition: background-color 120ms ease, color 120ms ease;
 }
 
@@ -799,7 +798,7 @@ const PANEL_CSS = `
   gap: 6px;
   padding: 6px 12px;
   border-radius: 8px;
-  border: 1px solid var(--card-border);
+  border: 1px solid var(--input-border);
   background: var(--card-bg);
   color: var(--text-primary);
   font-size: 12px;
@@ -810,7 +809,7 @@ const PANEL_CSS = `
 
 .ah-btn:hover:not(:disabled) {
   background: var(--card-bg-hover);
-  border-color: rgba(148, 163, 184, 0.32);
+  border-color: var(--text-muted);
 }
 
 .ah-btn:focus-visible {
@@ -1568,7 +1567,7 @@ function resolveLanguage(win, doc, overrideLang) {
     const nav = win && win.navigator;
     let navLang = null;
     if (nav) {
-      const fallbackNavLang = _ArrayIsArray(nav.languages) ? nav.languages[0] : '';
+      const fallbackNavLang = _ArrayIsArray(nav.languages) && _ObjectHasOwn(nav.languages, 0) ? nav.languages[0] : '';
       navLang = normalizeLang(nav.language || fallbackNavLang);
     }
     if (navLang) return navLang;
@@ -1874,6 +1873,8 @@ function createHostSettingsUi(doc, win, opts) {
   let pluginShadowRoot = null;
   let pluginStyleEl = null;
   let inlineHeaderStyleEl = null;
+  let headerShadowRef = null;
+  let canvasHostElement = null;
   let activeInlineOverlayId = null;
   let activeNativeTabLabel = null;
   let localInlineOverlaySeq = 0;
@@ -1881,7 +1882,6 @@ function createHostSettingsUi(doc, win, opts) {
   let statusBannerSlot = null;
   let panelImeComposing = false;
   let pendingDeferredPanelRender = false;
-  let panelListenersAttached = false;
   let pendingScrollToRemoteBridge = false;
   let activePluginPageKey = null;
   let activePluginOwnerId = null;
@@ -2565,11 +2565,7 @@ function createHostSettingsUi(doc, win, opts) {
   }
 
   function isTrustedEvent(ev, expectedTarget) {
-    if (!ev || typeof ev !== 'object') return false;
-    if (domPrims.hasNativeDom) {
-      return isNativeTrustedEvent(ev, expectedTarget, domPrims);
-    }
-    return ev.isTrusted === true;
+    return isTrustedUiEvent(ev, expectedTarget, domPrims);
   }
 
   function onTrusted(el, eventName, handler) {
@@ -2618,8 +2614,9 @@ function createHostSettingsUi(doc, win, opts) {
     if (themeAndI18n && typeof themeAndI18n.getSnapshot === 'function') {
       try {
         const snap = themeAndI18n.getSnapshot();
-        if (snap && (snap.mode === THEME_MODES.LIGHT || snap.mode === THEME_MODES.DARK)) {
-          return snap.mode;
+        const snapMode = getOwn(snap, 'mode');
+        if (snapMode === THEME_MODES.LIGHT || snapMode === THEME_MODES.DARK) {
+          return snapMode;
         }
       } catch (err) {
         reportSafeWarn('host-settings-ui:resolveThemeMode', err);
@@ -2757,7 +2754,7 @@ function createHostSettingsUi(doc, win, opts) {
       },
       (err) => {
         if (mySeq === stateSeq) {
-          lastError = formatErrDetail(t.bridgeSaveError, resolveActionErrorReason(err?.message, t));
+          lastError = formatErrDetail(t.bridgeSaveError, resolveActionErrorReason(readOwnErrorMessage(err), t));
         }
         finish();
       }
@@ -2813,7 +2810,7 @@ function createHostSettingsUi(doc, win, opts) {
       },
       (err) => {
         if (mySeq === stateSeq) {
-          lastError = formatErrDetail(t.rebuildError, resolveActionErrorReason(err?.message, t));
+          lastError = formatErrDetail(t.rebuildError, resolveActionErrorReason(readOwnErrorMessage(err), t));
         }
         finish();
       }
@@ -2851,7 +2848,7 @@ function createHostSettingsUi(doc, win, opts) {
       },
       (err) => {
         if (mySeq === stateSeq) {
-          lastError = formatErrDetail(t.saveError, resolveActionErrorReason(err?.message, t));
+          lastError = formatErrDetail(t.saveError, resolveActionErrorReason(readOwnErrorMessage(err), t));
         }
         finish();
       }
@@ -2904,7 +2901,7 @@ function createHostSettingsUi(doc, win, opts) {
       },
       (err) => {
         if (mySeq === stateSeq) {
-          lastError = formatErrDetail(t.trustApproveError, resolveActionErrorReason(err?.message, t));
+          lastError = formatErrDetail(t.trustApproveError, resolveActionErrorReason(readOwnErrorMessage(err), t));
         }
         finish();
       }
@@ -2944,7 +2941,7 @@ function createHostSettingsUi(doc, win, opts) {
       },
       (err) => {
         if (mySeq === stateSeq) {
-          lastError = formatErrDetail(t.trustRevokeError, resolveActionErrorReason(err?.message, t));
+          lastError = formatErrDetail(t.trustRevokeError, resolveActionErrorReason(readOwnErrorMessage(err), t));
         }
         finish();
       }
@@ -2996,7 +2993,7 @@ function createHostSettingsUi(doc, win, opts) {
       },
       (err) => {
         if (mySeq === stateSeq) {
-          lastError = formatErrDetail(t.githubInstallError, resolveActionErrorReason(err?.message, t));
+          lastError = formatErrDetail(t.githubInstallError, resolveActionErrorReason(readOwnErrorMessage(err), t));
         }
         finish();
       }
@@ -3033,7 +3030,7 @@ function createHostSettingsUi(doc, win, opts) {
       },
       (err) => {
         if (mySeq === stateSeq) {
-          lastError = formatErrDetail(t.updatesCheckError, resolveActionErrorReason(err?.message, t));
+          lastError = formatErrDetail(t.updatesCheckError, resolveActionErrorReason(readOwnErrorMessage(err), t));
         }
         finish();
       }
@@ -3071,7 +3068,7 @@ function createHostSettingsUi(doc, win, opts) {
       },
       (err) => {
         if (mySeq === stateSeq) {
-          lastError = formatErrDetail(t.hostUpdateError, resolveActionErrorReason(err?.message, t));
+          lastError = formatErrDetail(t.hostUpdateError, resolveActionErrorReason(readOwnErrorMessage(err), t));
         }
         finish();
       }
@@ -3116,7 +3113,7 @@ function createHostSettingsUi(doc, win, opts) {
       },
       (err) => {
         if (mySeq === stateSeq) {
-          lastError = formatErrDetail(t.pluginUpdateError, resolveActionErrorReason(err?.message, t));
+          lastError = formatErrDetail(t.pluginUpdateError, resolveActionErrorReason(readOwnErrorMessage(err), t));
         }
         finish();
       }
@@ -3160,7 +3157,7 @@ function createHostSettingsUi(doc, win, opts) {
       },
       (err) => {
         if (mySeq === stateSeq) {
-          lastError = formatErrDetail(t.trustedSourcesError, resolveActionErrorReason(err?.message, t));
+          lastError = formatErrDetail(t.trustedSourcesError, resolveActionErrorReason(readOwnErrorMessage(err), t));
         }
         finish();
       }
@@ -3206,7 +3203,7 @@ function createHostSettingsUi(doc, win, opts) {
       },
       (err) => {
         if (mySeq === stateSeq) {
-          lastError = formatErrDetail(t.sourceBindError, resolveActionErrorReason(err?.message, t));
+          lastError = formatErrDetail(t.sourceBindError, resolveActionErrorReason(readOwnErrorMessage(err), t));
         }
         finish();
       }
@@ -3538,11 +3535,20 @@ function createHostSettingsUi(doc, win, opts) {
     safeSetAttribute(urlInput, 'aria-label', t.githubInstallTitle);
     safeSetAttribute(urlInput, 'data-ah-github-url', '1');
     safeSetAttribute(urlInput, 'spellcheck', 'false');
+    let urlComposing = false;
+    let urlCompositionEndAt = 0;
+    onTrusted(urlInput, 'compositionstart', () => {
+      urlComposing = true;
+    });
+    onTrusted(urlInput, 'compositionend', () => {
+      urlComposing = false;
+      urlCompositionEndAt = _DateNow();
+    });
     onTrusted(urlInput, 'input', () => {
       githubRepoInput = urlInput.value;
     });
     onTrusted(urlInput, 'keydown', (ev) => {
-      if (ev.isComposing || ev.keyCode === 229) return;
+      if (urlComposing || ev.isComposing || ev.keyCode === 229 || _DateNow() - urlCompositionEndAt < 50) return;
       if (ev.key === 'Enter') {
         if (typeof ev.preventDefault === 'function') ev.preventDefault();
         githubRepoInput = urlInput.value;
@@ -3811,6 +3817,32 @@ function createHostSettingsUi(doc, win, opts) {
     }
   }
 
+  function syncPendingActionControlsInPlace() {
+    if (!panelRootEl || typeof panelRootEl.querySelectorAll !== 'function') return;
+    const t = COPY[getLanguage()] || COPY.en;
+    const ghInputs = panelRootEl.querySelectorAll('[data-ah-github-url]');
+    for (let i = 0; i < ghInputs.length; i += 1) {
+      if (ghInputs[i] && 'disabled' in ghInputs[i]) ghInputs[i].disabled = githubInstallBusy;
+    }
+    const ghBtns = panelRootEl.querySelectorAll('[data-ah-github-install-btn]');
+    for (let i = 0; i < ghBtns.length; i += 1) {
+      const btn = ghBtns[i];
+      if (!btn) continue;
+      if ('disabled' in btn) btn.disabled = githubInstallBusy;
+      btn.textContent = githubInstallBusy ? t.githubInstalling : t.githubInstallBtn;
+      if (githubInstallBusy) safeSetAttribute(btn, 'aria-busy', 'true');
+      else safeRemoveAttribute(btn, 'aria-busy');
+    }
+    const bindCtrls = panelRootEl.querySelectorAll('[data-ah-bind-input], [data-ah-bind-save], [data-ah-bind-cancel]');
+    for (let i = 0; i < bindCtrls.length; i += 1) {
+      if (bindCtrls[i] && 'disabled' in bindCtrls[i]) bindCtrls[i].disabled = bindSourceBusy;
+    }
+    const trustedCtrls = panelRootEl.querySelectorAll('[data-ah-trusted-sources-panel] input, [data-ah-trusted-sources-panel] button, [data-ah-trusted-sources-panel] textarea');
+    for (let i = 0; i < trustedCtrls.length; i += 1) {
+      if (trustedCtrls[i] && 'disabled' in trustedCtrls[i]) trustedCtrls[i].disabled = trustedSourcesBusy;
+    }
+  }
+
   function ensurePanelContainers() {
     if (panelStyleEl && panelRootEl && panelStyleEl.parentNode === shadowRoot && panelRootEl.parentNode === shadowRoot) {
       return panelRootEl;
@@ -3822,10 +3854,7 @@ function createHostSettingsUi(doc, win, opts) {
     panelStyleEl.textContent = PANEL_CSS;
     safeAppendChild(shadowRoot, panelStyleEl);
     panelRootEl = createEl('div', 'ah-root');
-    panelListenersAttached = false;
-    if (!panelListenersAttached) {
-      panelListenersAttached = true;
-      safeAddEventListener(panelRootEl, 'compositionstart', () => {
+    safeAddEventListener(panelRootEl, 'compositionstart', () => {
         panelImeComposing = true;
       });
       const flushIfDeferred = () => {
@@ -3850,7 +3879,6 @@ function createHostSettingsUi(doc, win, opts) {
           timers.setTimeout(flushIfDeferred, 0);
         }
       });
-    }
     safeAppendChild(shadowRoot, panelRootEl);
     return panelRootEl;
   }
@@ -3957,11 +3985,12 @@ function createHostSettingsUi(doc, win, opts) {
   function appendSettingsPageButtons(actionRow, addon, pluginPages, renderedPageKeys, t) {
     const addonPluginId = getOwn(addon, 'pluginId');
     for (let j = 0; j < pluginPages.length; j += 1) {
+      if (!_ObjectHasOwn(pluginPages, j)) continue;
       const page = pluginPages[j];
       const pageId = getOwn(page, 'id');
       const pageTitle = getOwn(page, 'title');
       const pageKey = `${addonPluginId}:${pageId}`;
-      _SetAdd(renderedPageKeys, pageKey);
+      setNestedMap(renderedPageKeys, addonPluginId, pageId, true);
       const btnLabel = pluginPages.length === 1 ? t.openSettings : pageTitle;
       const openBtn = createEl('button', 'ah-btn ah-btn-primary', btnLabel);
       safeSetAttribute(openBtn, 'type', 'button');
@@ -4191,7 +4220,7 @@ function createHostSettingsUi(doc, win, opts) {
   function appendExtraPluginPagesBar(root, registeredPages, renderedPageKeys, t) {
     const extraPages = _ArrayFilter(
       registeredPages,
-      (pg) => pg && !_SetHas(renderedPageKeys, `${getOwn(pg, 'pluginId')}:${getOwn(pg, 'id')}`)
+      (pg) => pg && !hasNestedMap(renderedPageKeys, getOwn(pg, 'pluginId'), getOwn(pg, 'id'))
     );
     if (extraPages.length === 0 || !settingsPageCoordinator || typeof settingsPageCoordinator.openSettingsPage !== 'function') {
       return;
@@ -4217,7 +4246,7 @@ function createHostSettingsUi(doc, win, opts) {
 
   function appendAddonsSection(root, registeredPages, t) {
     const pagesByPlugin = groupSettingsPagesByPlugin(registeredPages);
-    const renderedPageKeys = new _Set();
+    const renderedPageKeys = new _Map();
 
     safeAppendChild(root, createEl('h3', 'ah-section-title', t.sectionAddons));
     const rawAddons = getOwn(lastState, 'addons');
@@ -4689,6 +4718,7 @@ function createHostSettingsUi(doc, win, opts) {
     if (!forceRebuild && hasExistingDom && (panelImeComposing || getActiveEditableInPanel())) {
       updateStatusBannerInPlace();
       syncBridgeDisabledInPlace();
+      syncPendingActionControlsInPlace();
       pendingDeferredPanelRender = true;
       return;
     }
@@ -4757,11 +4787,12 @@ function createHostSettingsUi(doc, win, opts) {
         return res;
       },
       (err) => {
+        const ownErrMsg = readOwnErrorMessage(err);
         if (mySeq === stateSeq) {
-          lastError = formatErrDetail(t.loadError, resolveActionErrorReason(err?.message, t));
+          lastError = formatErrDetail(t.loadError, resolveActionErrorReason(ownErrMsg, t));
         }
         finish();
-        const rawErrMsg = err?.message ? _StringTrim(_String(err.message)) : '';
+        const rawErrMsg = ownErrMsg ? _StringTrim(_String(ownErrMsg)) : '';
         return {
           ok: false,
           reason: regexTestSafe(_SAFE_ERR_CODE_RE, rawErrMsg) ? rawErrMsg : 'ERR_HOST_ADMIN_REFRESH_FAILED',
@@ -4782,11 +4813,30 @@ function createHostSettingsUi(doc, win, opts) {
     if (pluginShadowRoot) {
       while (pluginShadowRoot.firstChild) safeRemoveChild(pluginShadowRoot, pluginShadowRoot.firstChild);
     }
+    if (canvasHostElement && canvasHostElement.parentNode) {
+      try {
+        safeRemoveChild(canvasHostElement.parentNode, canvasHostElement);
+      } catch (err) {
+        reportSafeWarn('host-settings-ui:closePluginPane:canvasHost', err);
+      }
+    }
+    if (pluginPaneHostElement && pluginPaneHostElement !== pluginShadowRoot) {
+      while (pluginPaneHostElement.firstChild) {
+        safeRemoveChild(pluginPaneHostElement, pluginPaneHostElement.firstChild);
+      }
+    }
+    canvasHostElement = null;
+    headerShadowRef = null;
     pluginStyleEl = null;
     inlineHeaderStyleEl = null;
     canvasStyleEl = null;
-    if (pluginPaneHostElement && pluginPaneHostElement.style) {
-      pluginPaneHostElement.style.display = 'none';
+    if (pluginPaneHostElement) {
+      safeRemoveAttribute(pluginPaneHostElement, 'data-addon-host-owner');
+      safeRemoveAttribute(pluginPaneHostElement, 'data-addon-host-settings-page');
+      safeRemoveAttribute(pluginPaneHostElement, 'data-ag-overlay-id');
+      if (pluginPaneHostElement.style) {
+        pluginPaneHostElement.style.display = 'none';
+      }
     }
     if (typeof closer === 'function') {
       try {
@@ -4847,6 +4897,10 @@ function createHostSettingsUi(doc, win, opts) {
           closePluginPane({ restoreNative: true });
           throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
         }
+      } else if (getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED) {
+        pluginPaneHostElement = null;
+        closePluginPane({ restoreNative: true });
+        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
       } else {
         pluginShadowRoot = pluginPaneHostElement;
       }
@@ -4901,9 +4955,10 @@ function createHostSettingsUi(doc, win, opts) {
       safeAppendChild(headerActions, localeSwitch.element);
     }
     safeAppendChild(header, headerActions);
-    let headerShadowRef = null;
+    headerShadowRef = null;
     inlineHeaderStyleEl = null;
     canvasStyleEl = null;
+    canvasHostElement = null;
     if (domPrims.hasNativeDom || typeof header.attachShadow === 'function' || isCanvas) {
       const headerHost = safeCreateElement('div');
       safeSetAttribute(headerHost, 'data-addon-host-attribution-host', '1');
@@ -4923,6 +4978,9 @@ function createHostSettingsUi(doc, win, opts) {
           closePluginPane({ restoreNative: true });
           throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
         }
+      } else if (getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED) {
+        closePluginPane({ restoreNative: true });
+        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
       } else {
         safeAppendChild(pageWrap, header);
       }
@@ -4933,8 +4991,21 @@ function createHostSettingsUi(doc, win, opts) {
     let bodyEl;
     let canvasShadowRef = null;
     if (isCanvas && (domPrims.hasNativeDom || typeof pageWrap.attachShadow === 'function')) {
+      const slotWrap = safeCreateElement('div');
+      slotWrap.className = 'ag-inline-canvas-slot-wrap';
+      slotWrap.style.display = 'flex';
+      slotWrap.style.flexDirection = 'column';
+      slotWrap.style.flex = '1 1 auto';
+      slotWrap.style.minHeight = '0';
+      slotWrap.style.width = '100%';
+      const canvasSlot = safeCreateElement('slot');
+      safeSetAttribute(canvasSlot, 'name', 'canvas');
+      safeAppendChild(slotWrap, canvasSlot);
+      safeAppendChild(pageWrap, slotWrap);
+
       const canvasHost = safeCreateElement('div');
       canvasHost.className = 'ag-inline-canvas-host';
+      safeSetAttribute(canvasHost, 'slot', 'canvas');
       canvasHost.style.display = 'flex';
       canvasHost.style.flexDirection = 'column';
       canvasHost.style.flex = '1 1 auto';
@@ -4952,13 +5023,17 @@ function createHostSettingsUi(doc, win, opts) {
           throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
         }
         canvasShadowRef = canvasShadow;
+        canvasHostElement = canvasHost;
         const cStyle = safeCreateElement('style');
         cStyle.textContent = combinedInlineCss;
         canvasStyleEl = cStyle;
         safeAppendChild(canvasShadow, cStyle);
         bodyEl = createEl('div', 'ag-inline-body');
         safeAppendChild(canvasShadow, bodyEl);
-        safeAppendChild(pageWrap, canvasHost);
+        safeAppendChild(pluginPaneHostElement, canvasHost);
+      } else if (getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED) {
+        closePluginPane({ restoreNative: true });
+        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
       } else {
         bodyEl = createEl('div', 'ag-inline-body');
         safeAppendChild(pageWrap, bodyEl);
@@ -5002,6 +5077,14 @@ function createHostSettingsUi(doc, win, opts) {
       }
       if (activeInlineOverlayId === inlineOverlayId) {
         activeInlineOverlayId = null;
+      }
+      if (schemaController && typeof schemaController.dispose === 'function') {
+        try {
+          schemaController.dispose();
+        } catch (err) {
+          reportSafeWarn('host-settings-ui:inlinePage:disposeSchemaController', err);
+        }
+        schemaController = null;
       }
       if (typeof unsubTitleLocale === 'function') {
         try {
@@ -5054,11 +5137,11 @@ function createHostSettingsUi(doc, win, opts) {
           titleEl.textContent = nextTitle;
         }
       },
-      getState: () => (schemaController ? schemaController.getState() : null),
-      getElementById: (nodeId) => (schemaController ? schemaController.getElementById(nodeId) : null),
+      getState: () => (closed || !schemaController ? null : schemaController.getState()),
+      getElementById: () => null,
       close() {
         if (closed) return false;
-        if (activePluginPageKey === key) {
+        if (activePluginCloseFn === notifyClosedOnce) {
           closePluginPane({ restoreNative: true });
         } else {
           notifyClosedOnce();
@@ -5094,7 +5177,7 @@ function createHostSettingsUi(doc, win, opts) {
         getStyleText: () => (pluginStyleEl ? _String(pluginStyleEl.textContent || '') : null),
         getBorderRadius: () => (pluginPaneHostElement && pluginPaneHostElement.style ? pluginPaneHostElement.style.borderRadius || null : null),
         isOpen: () => !closed,
-        getState: () => (schemaController ? schemaController.getState() : null),
+        getState: () => (closed || !schemaController ? null : schemaController.getMaskedState()),
         getNodeSnapshot: (target) =>
           buildOverlayNodeSnapshot(resolveOverlayTargetElement(bodyEl, header, target), inlineBodyFocusRoot, doc, inlineHeaderFocusRoot),
         getTargetViewportBox: (target) => readElementViewportBox(resolveOverlayTargetElement(bodyEl, header, target)),
@@ -5236,8 +5319,42 @@ function createHostSettingsUi(doc, win, opts) {
     return tag === 'BUTTON' || tag === 'A';
   }
 
+  function normalizeClonedTabItem(btn) {
+    safeRemoveAttribute(btn, 'id');
+    safeRemoveAttribute(btn, 'aria-current');
+    safeRemoveAttribute(btn, 'aria-selected');
+    safeRemoveAttribute(btn, 'data-state');
+    safeRemoveAttribute(btn, 'data-active');
+    const existingTabIndex = safeGetAttribute(btn, 'tabindex');
+    if (existingTabIndex !== null && existingTabIndex !== undefined && _StringTrim(_String(existingTabIndex)) === '-1') {
+      safeRemoveAttribute(btn, 'tabindex');
+    }
+    stripClonedIds(btn);
+  }
+
   function ensureKeyboardActivatable(el, onActivate) {
-    if (!el || isNativeFocusableButtonOrLink(el)) return;
+    if (!el) return;
+    if (isNativeFocusableButtonOrLink(el)) {
+      const existingTabIndex = safeGetAttribute(el, 'tabindex');
+      if (existingTabIndex !== null && existingTabIndex !== undefined && _StringTrim(_String(existingTabIndex)) === '-1') {
+        safeSetAttribute(el, 'tabindex', '0');
+      }
+      const tag = el.tagName ? _StringToUpperCase(_String(el.tagName)) : '';
+      const hasHref = tag === 'A' && safeGetAttribute(el, 'href') !== null;
+      if (tag === 'BUTTON' || hasHref) return;
+      if (existingTabIndex === null || existingTabIndex === undefined) {
+        safeSetAttribute(el, 'tabindex', '0');
+      }
+      onTrusted(el, 'keydown', (ev) => {
+        if (!ev || ev.isComposing || ev.keyCode === 229) return;
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          onActivate();
+        }
+      });
+      return;
+    }
     const existingRole = safeGetAttribute(el, 'role');
     if (!existingRole) {
       safeSetAttribute(el, 'role', 'button');
@@ -5260,11 +5377,7 @@ function createHostSettingsUi(doc, win, opts) {
     let btn;
     if (referenceItem && typeof referenceItem.cloneNode === 'function') {
       btn = referenceItem.cloneNode(true);
-      safeRemoveAttribute(btn, 'id');
-      safeRemoveAttribute(btn, 'aria-current');
-      safeRemoveAttribute(btn, 'data-state');
-      safeRemoveAttribute(btn, 'data-active');
-      stripClonedIds(btn);
+      normalizeClonedTabItem(btn);
       if (btn.tagName && _StringToUpperCase(_String(btn.tagName)) === 'BUTTON') {
         safeSetAttribute(btn, 'type', 'button');
       }
@@ -5344,11 +5457,7 @@ function createHostSettingsUi(doc, win, opts) {
     let btn;
     if (referenceItem && typeof referenceItem.cloneNode === 'function') {
       btn = referenceItem.cloneNode(true);
-      safeRemoveAttribute(btn, 'id');
-      safeRemoveAttribute(btn, 'aria-current');
-      safeRemoveAttribute(btn, 'data-state');
-      safeRemoveAttribute(btn, 'data-active');
-      stripClonedIds(btn);
+      normalizeClonedTabItem(btn);
       if (btn.tagName && _StringToUpperCase(_String(btn.tagName)) === 'BUTTON') {
         safeSetAttribute(btn, 'type', 'button');
       }
@@ -5433,26 +5542,47 @@ function createHostSettingsUi(doc, win, opts) {
     listClickHandler = (ev) => {
       if (!isTrustedEvent(ev, clickHost)) return;
       const target = ev && ev.target;
-      if (!target || !navElement || (!isOpen && !activePluginPageKey)) return;
+      if (!target || !navElement) return;
       if (target === navElement || (navElement.contains && navElement.contains(target))) {
         return;
       }
       for (let i = 0; i < pluginNavElements.length; i += 1) {
+        if (!_ObjectHasOwn(pluginNavElements, i)) continue;
         const pNav = pluginNavElements[i];
         if (pNav && (target === pNav || (pNav.contains && pNav.contains(target)))) {
           return;
         }
       }
-      if (clickHost && clickHost.contains && clickHost.contains(target)) {
-        const clickedLabel = _StringTrim(_String(target.textContent || ''));
-        activeNativeTabLabel = clickedLabel || null;
-        closePanel({ restoreNative: false });
-        closePluginPane({ restoreNative: true });
-        if (!isOpen && !activePluginPageKey) {
-          restoreNativeActiveSiblings();
-          lastActiveTheme = null;
-          restoreNativeContentChildren();
+      if (!clickHost || !clickHost.contains || !clickHost.contains(target)) return;
+      if (target === clickHost || target === mountedListParent) return;
+      let navItemEl = null;
+      let cur = target;
+      while (cur && cur !== clickHost && cur !== mountedListParent) {
+        const tag = typeof cur.tagName === 'string' ? _StringToUpperCase(_String(cur.tagName)) : '';
+        const role = safeGetAttribute(cur, 'role');
+        if (
+          tag === 'BUTTON' ||
+          tag === 'A' ||
+          tag === 'LI' ||
+          role === 'tab' ||
+          role === 'button' ||
+          (mountedListParent && cur.parentElement === mountedListParent)
+        ) {
+          navItemEl = cur;
+          break;
         }
+        cur = cur.parentElement;
+      }
+      if (!navItemEl || navItemEl === clickHost || navItemEl === mountedListParent) return;
+      const clickedLabel = _StringTrim(_String(navItemEl.textContent || ''));
+      activeNativeTabLabel = clickedLabel || null;
+      if (!isOpen && !activePluginPageKey) return;
+      closePanel({ restoreNative: false });
+      closePluginPane({ restoreNative: true });
+      if (!isOpen && !activePluginPageKey) {
+        restoreNativeActiveSiblings();
+        lastActiveTheme = null;
+        restoreNativeContentChildren();
       }
     };
     safeAddEventListener(clickHost, 'click', listClickHandler, true);
@@ -5483,8 +5613,12 @@ function createHostSettingsUi(doc, win, opts) {
     shadowRoot = null;
     panelStyleEl = null;
     panelRootEl = null;
+    statusBannerSlot = null;
+    activeNativeTabLabel = null;
     pluginPaneHostElement = null;
     pluginShadowRoot = null;
+    headerShadowRef = null;
+    canvasHostElement = null;
     pluginStyleEl = null;
     pendingScrollToRemoteBridge = false;
     mountedListParent = null;
@@ -5621,7 +5755,8 @@ function createHostSettingsUi(doc, win, opts) {
         if (th && typeof th.onDidChange === 'function') {
           unsubTheme = th.onDidChange((snap) => {
             if (disposed) return;
-            syncHostThemeAttribute(snap && snap.mode ? snap.mode : null);
+            const snapMode = getOwn(snap, 'mode');
+            syncHostThemeAttribute(snapMode ? snapMode : null);
           });
         }
       } catch (_e) {
@@ -5766,8 +5901,11 @@ function createHostSettingsUi(doc, win, opts) {
     panelStyleEl = null;
     panelRootEl = null;
     statusBannerSlot = null;
+    activeNativeTabLabel = null;
     pluginPaneHostElement = null;
     pluginShadowRoot = null;
+    headerShadowRef = null;
+    canvasHostElement = null;
     pluginStyleEl = null;
     inlineHeaderStyleEl = null;
     canvasStyleEl = null;
@@ -5800,8 +5938,7 @@ function createHostSettingsUi(doc, win, opts) {
         defineSafeDataProp(scrollOpts, 'block', 'center');
         bridgeEl.scrollIntoView(scrollOpts);
       }
-      const existingTabIndex =
-        typeof bridgeEl.getAttribute === 'function' ? bridgeEl.getAttribute('tabindex') : null;
+      const existingTabIndex = safeGetAttribute(bridgeEl, 'tabindex');
       if (existingTabIndex === null || existingTabIndex === undefined) {
         safeSetAttribute(bridgeEl, 'tabindex', '-1');
       }
@@ -5853,6 +5990,7 @@ function createHostSettingsUi(doc, win, opts) {
       const roots = [];
       if (shadowRoot) pushSafeOwn(roots, shadowRoot);
       if (pluginShadowRoot) pushSafeOwn(roots, pluginShadowRoot);
+      if (headerShadowRef) pushSafeOwn(roots, headerShadowRef);
       return _ObjectFreeze(roots);
     },
     getElements: () => ({

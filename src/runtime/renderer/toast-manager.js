@@ -29,6 +29,7 @@ const {
   _ObjectHasOwn,
   _String,
   _StringTrim,
+  _StringToLowerCase,
   _NumberIsFinite,
   _Boolean,
   _DateNow,
@@ -39,7 +40,10 @@ const {
   pushSafeOwn,
   getOwn,
   isTrustedUiEvent,
+  captureDomPrimordials,
+  MODULE_DOM_PRIMORDIALS,
   captureSafeTimers,
+  safeFormatErrorMessage,
   reportSafeWarn,
 } = require('./primordials');
 
@@ -160,7 +164,7 @@ const TOAST_CSS = `
   color: var(--ag-text, #f1f5f9);
 }
 .ag-toast-close:focus-visible {
-  outline: 2px solid var(--ag-primary, #2563eb);
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 1px;
 }
 .ag-toast-msg {
@@ -257,6 +261,7 @@ function createToastAndDialogManager(doc, win, options) {
   const rawOnPortalClaim = getOwn(options, 'onPortalClaimChange');
   const onPortalClaimChange = typeof rawOnPortalClaim === 'function' ? rawOnPortalClaim : null;
   const rawOnError = getOwn(options, 'onError');
+  const domPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(win);
   const onError = typeof rawOnError === 'function' ? rawOnError : null;
   let toastHostEl = null;
   let toastShadowRoot = null;
@@ -319,10 +324,18 @@ function createToastAndDialogManager(doc, win, options) {
     toastHostEl = doc.createElement('div');
     toastHostEl.setAttribute('data-addon-host-toast-root', '1');
     applyNoTranslate(toastHostEl);
-    if (typeof toastHostEl.attachShadow === 'function') {
+    if (domPrims.hasNativeDom || typeof toastHostEl.attachShadow === 'function') {
       const srInit = _ObjectCreate(null);
       defineSafeDataProp(srInit, 'mode', SHADOW_MODES.CLOSED);
-      toastShadowRoot = toastHostEl.attachShadow(srInit);
+      toastShadowRoot = domPrims.hasNativeDom
+        ? domPrims.attachShadow
+          ? domPrims.attachShadow(toastHostEl, srInit)
+          : null
+        : toastHostEl.attachShadow(srInit);
+      if (!toastShadowRoot) {
+        toastHostEl = null;
+        throw new Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+      }
       toastStyleEl = doc.createElement('style');
       updateToastThemeCss();
       ensureToastThemeSubscription();
@@ -417,6 +430,8 @@ function createToastAndDialogManager(doc, win, options) {
         if (card.parentNode && typeof card.parentNode.removeChild === 'function') {
           card.parentNode.removeChild(card);
         }
+      } catch (removeErr) {
+        reportSafeWarn(`toast-manager:removeCard:${ownerPluginId}`, removeErr);
       } finally {
         _MapDelete(activeToastMeta, id);
         if (toastMetaRec) {
@@ -478,14 +493,14 @@ function createToastAndDialogManager(doc, win, options) {
       actBtn.className = 'ag-toast-btn';
       actBtn.textContent = spec.action.label;
       actBtn.addEventListener('click', (ev) => {
-        if (!isTrustedUiEvent(ev, actBtn)) return;
+        if (dismissed || !isTrustedUiEvent(ev, actBtn, domPrims)) return;
         dismiss();
         try {
           spec.action.onClick();
         } catch (err) {
           if (typeof onError === 'function') {
             try {
-              onError(ownerPluginId, `toast_action_failed: ${err && err.message ? err.message : _String(err)}`);
+              onError(ownerPluginId, `toast_action_failed: ${safeFormatErrorMessage(err)}`);
             } catch (reportErr) {
               reportSafeWarn('toast-manager:onErrorCallback', reportErr);
             }
@@ -638,9 +653,19 @@ function createToastAndDialogManager(doc, win, options) {
 
       const wrap = doc.createElement('div');
       dlg.appendChild(wrap);
-      const dlgSrInit = _ObjectCreate(null);
-      defineSafeDataProp(dlgSrInit, 'mode', SHADOW_MODES.CLOSED);
-      const sr = typeof wrap.attachShadow === 'function' ? wrap.attachShadow(dlgSrInit) : wrap;
+      let sr = wrap;
+      if (domPrims.hasNativeDom || typeof wrap.attachShadow === 'function') {
+        const dlgSrInit = _ObjectCreate(null);
+        defineSafeDataProp(dlgSrInit, 'mode', SHADOW_MODES.CLOSED);
+        sr = domPrims.hasNativeDom
+          ? domPrims.attachShadow
+            ? domPrims.attachShadow(wrap, dlgSrInit)
+            : null
+          : wrap.attachShadow(dlgSrInit);
+        if (!sr) {
+          throw new Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        }
+      }
       const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
 
       let settled = false;
@@ -768,7 +793,11 @@ function createToastAndDialogManager(doc, win, options) {
       let inputEl = null;
       if (mode === DIALOG_MODES.PROMPT) {
         inputEl = doc.createElement('input');
-        inputEl.type = opts.inputType === 'password' ? 'password' : 'text';
+        const normalizedPromptType =
+          typeof opts.inputType === 'string' && _StringToLowerCase(_StringTrim(opts.inputType)) === 'password'
+            ? 'password'
+            : 'text';
+        inputEl.type = normalizedPromptType;
         inputEl.className = 'ag-input';
         inputEl.setAttribute('aria-label', resolvedTitle);
         inputEl.setAttribute('spellcheck', 'false');
@@ -837,11 +866,16 @@ function createToastAndDialogManager(doc, win, options) {
 
       if (typeof dlg.addEventListener === 'function') {
         dlg.addEventListener('cancel', (ev) => {
-          if (ev && ev.isTrusted === false) return;
+          if (!isTrustedUiEvent(ev, dlg, domPrims)) {
+            if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+            return;
+          }
           if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
           finish(mode === DIALOG_MODES.PROMPT ? null : false);
         });
-        dlg.addEventListener('close', () => {
+        dlg.addEventListener('close', (ev) => {
+          if (dlg.open === true && !isTrustedUiEvent(ev, dlg, domPrims)) return;
+          if (dlg.open === true) return;
           finish(mode === DIALOG_MODES.PROMPT ? null : false);
         });
         dlg.addEventListener('keydown', (ev) => {
@@ -945,14 +979,26 @@ function createToastAndDialogManager(doc, win, options) {
     if (tSet) {
       const toasts = [];
       _SetForEach(tSet, (h) => { pushSafeOwn(toasts, h); });
-      for (let i = 0; i < toasts.length; i += 1) toasts[i].dismiss();
+      for (let i = 0; i < toasts.length; i += 1) {
+        try {
+          toasts[i].dismiss();
+        } catch (err) {
+          reportSafeWarn(`toast-manager:disposePlugin:toast:${pluginId}`, err);
+        }
+      }
       _MapDelete(toastsByPlugin, pluginId);
     }
     const dSet = _MapGet(dialogsByPlugin, pluginId);
     if (dSet) {
       const dialogs = [];
       _SetForEach(dSet, (d) => { pushSafeOwn(dialogs, d); });
-      for (let i = 0; i < dialogs.length; i += 1) dialogs[i].close();
+      for (let i = 0; i < dialogs.length; i += 1) {
+        try {
+          dialogs[i].close();
+        } catch (err) {
+          reportSafeWarn(`toast-manager:disposePlugin:dialog:${pluginId}`, err);
+        }
+      }
       _MapDelete(dialogsByPlugin, pluginId);
     }
   }

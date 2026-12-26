@@ -25,6 +25,7 @@ const {
 } = require('./fs-safety');
 const { withExclusiveFileLockSync, withExclusiveFileLockAsync } = require('../../adapters/fs-lock-atomic');
 const { sha256Hex } = require('./trust-verifier');
+const { validatePluginId } = require('../../core/manifest-validator');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { normalizeSafeReasonCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const {
@@ -44,7 +45,6 @@ const MAX_CHECKSUM_ASSET_BYTES = 512 * 1024;
 const MAX_SIG_ASSET_BYTES = 16 * 1024;
 const GITHUB_OWNER_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
-const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\.|$)/i;
 
@@ -189,11 +189,21 @@ function normalizeTrustedRepoEntry(raw) {
   }
 
   const allowedPluginIds = [];
-  if (Array.isArray(raw.allowedPluginIds)) {
+  if (raw.allowedPluginIds !== undefined && raw.allowedPluginIds !== null) {
+    if (!Array.isArray(raw.allowedPluginIds)) {
+      throw new Error('ERR_TRUSTED_SOURCES_CORRUPTED');
+    }
     const seenIds = new Set();
     for (let i = 0; i < raw.allowedPluginIds.length; i += 1) {
-      const id = typeof raw.allowedPluginIds[i] === 'string' ? raw.allowedPluginIds[i].trim() : '';
-      if (id && PLUGIN_ID_RE.test(id) && !seenIds.has(id)) {
+      const rawId = raw.allowedPluginIds[i];
+      if (typeof rawId !== 'string') {
+        throw new Error('ERR_TRUSTED_SOURCES_CORRUPTED');
+      }
+      const id = rawId.trim();
+      if (!id || !validatePluginId(id).ok) {
+        throw new Error('ERR_TRUSTED_SOURCES_CORRUPTED');
+      }
+      if (!seenIds.has(id)) {
         seenIds.add(id);
         allowedPluginIds.push(id);
       }
@@ -787,11 +797,13 @@ function isChecksumAssetName(name) {
  * @param {string} text
  * @returns {Map<string, string>}
  */
-function parseSha256SumsText(text) {
+function parseSha256SumsTextDetailed(text) {
   const map = new Map();
   const lowerToName = new Map();
   const conflicted = new Set();
-  if (typeof text !== 'string' || !text.trim()) return map;
+  if (typeof text !== 'string' || !text.trim()) {
+    return { map, conflictedCount: 0 };
+  }
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trim();
@@ -809,7 +821,10 @@ function parseSha256SumsText(text) {
       continue;
     }
     const lowerName = cleanName.toLowerCase();
-    if (WINDOWS_RESERVED_NAME_RE.test(cleanName) || conflicted.has(lowerName)) {
+    if (WINDOWS_RESERVED_NAME_RE.test(cleanName)) {
+      continue;
+    }
+    if (conflicted.has(lowerName)) {
       continue;
     }
     if (lowerToName.has(lowerName)) {
@@ -824,7 +839,11 @@ function parseSha256SumsText(text) {
       map.set(cleanName, hex);
     }
   }
-  return map;
+  return { map, conflictedCount: conflicted.size };
+}
+
+function parseSha256SumsText(text) {
+  return parseSha256SumsTextDetailed(text).map;
 }
 
 /**
@@ -978,7 +997,11 @@ async function verifyReleaseChecksumsAndSignature({
     return { ok: false, reason: csDigestCheck.reason };
   }
 
-  const checksumsMap = parseSha256SumsText(csBuf.toString('utf8'));
+  const checksumsParsed = parseSha256SumsTextDetailed(csBuf.toString('utf8'));
+  if (checksumsParsed.conflictedCount > 0 || checksumsParsed.map.size === 0) {
+    return { ok: false, reason: 'ERR_ASSET_CHECKSUM_INVALID' };
+  }
+  const checksumsMap = checksumsParsed.map;
   let signatureVerified = false;
   if (sigAsset && sourceRule && sourceRule.publicKeyPem) {
     const sigRes = await fetchBufferFn(sigAsset.browser_download_url);

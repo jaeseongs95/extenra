@@ -20,6 +20,8 @@ const {
   _String,
   _Number,
   _NumberIsFinite,
+  _MathMin,
+  _MathFloor,
   _ObjectCreate,
   _ObjectFreeze,
   _ObjectGetOwnPropertyDescriptor,
@@ -346,7 +348,7 @@ function createServiceBus(options) {
       return hardenReturnedPromise(p);
     }
     const rawTimeout = _Number(getOwn(opts, 'timeoutMs'));
-    const timeoutMs = _NumberIsFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 10000;
+    const timeoutMs = _NumberIsFinite(rawTimeout) && rawTimeout > 0 ? _MathMin(2147483647, _MathFloor(rawTimeout)) : 10000;
     const p = new _Promise((resolve) => {
       let settled = false;
       let timer = null;

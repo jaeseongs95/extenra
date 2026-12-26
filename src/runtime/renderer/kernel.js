@@ -45,6 +45,7 @@ const {
   pushSafeOwn,
   getOwn,
   reportSafeWarn,
+  safeFormatErrorMessage,
   _NumberNaN,
   _Boolean,
   _ArraySlice,
@@ -148,6 +149,7 @@ function buildUiGridMergeCss(uiGridMerges) {
   if (!_ArrayIsArray(uiGridMerges) || uiGridMerges.length === 0) return '';
   const blocks = [];
   for (let i = 0; i < uiGridMerges.length; i += 1) {
+    if (!_ObjectHasOwn(uiGridMerges, i)) continue;
     const spec = uiGridMerges[i];
     if (!spec || typeof spec !== 'object' || _ArrayIsArray(spec)) continue;
     const rawSection = getOwn(spec, 'section');
@@ -585,13 +587,22 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     return `rn-${nonceSeq}-${hex}`;
   }
 
+  function isValidHostToken(tok) {
+    if (typeof tok !== 'string' || tok.length < 16) return false;
+    for (let i = 0; i < tok.length; i += 1) {
+      const code = _StringCharCodeAt(tok, i);
+      if (code < 0x21 || code > 0x7e) return false;
+    }
+    return true;
+  }
+
   function assertHostToken(providedToken) {
     if (!booted || hostToken === null || typeof providedToken !== 'string' || providedToken !== hostToken) {
       throw new _Error('ERR_FORBIDDEN_HOST_TOKEN');
     }
   }
 
-  function reportPluginError(pluginId, detail) {
+  function recordPluginError(pluginId, detail) {
     const entry = {};
     defineSafeOwnProp(entry, 'pluginId', _String(pluginId || 'unknown'));
     defineSafeOwnProp(entry, 'detail', _String(detail || ''));
@@ -606,6 +617,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     }
   }
 
+  function reportPluginError(pluginId, detail, token) {
+    assertHostToken(token);
+    recordPluginError(pluginId, detail);
+  }
+
   function boot(cfg) {
     const safeCfg = cfg && typeof cfg === 'object' ? cfg : {};
     const cfgToken = getOwn(safeCfg, 'hostToken');
@@ -615,57 +631,64 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       }
       return shadowThenableOnResolvedValue({ ok: true, alreadyBooted: true, docGenId, hostProfileId });
     }
-    if (typeof cfgToken !== 'string' || cfgToken.length < 16) {
+    if (!isValidHostToken(cfgToken)) {
       return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_INVALID_HOST_TOKEN' });
     }
-    hostToken = cfgToken;
-    docGenId = _Number(getOwn(safeCfg, 'docGenId')) || 1;
+    const nextDocGenId = _Number(getOwn(safeCfg, 'docGenId')) || 1;
     const cfgProfileId = getOwn(safeCfg, 'hostProfileId');
-    hostProfileId = typeof cfgProfileId === 'string' && cfgProfileId ? cfgProfileId : null;
+    let nextHostProfileId = typeof cfgProfileId === 'string' && cfgProfileId ? cfgProfileId : null;
     const cfgHostVer = getOwn(safeCfg, 'hostVersion');
-    if (typeof cfgHostVer === 'string' && cfgHostVer) {
-      hostVersion = cfgHostVer;
-    }
+    const nextHostVersion = typeof cfgHostVer === 'string' && cfgHostVer ? cfgHostVer : hostVersion;
     const cfgExtraNoTranslate = getOwn(safeCfg, 'extraNoTranslateAttributes');
-    extraNoTranslateAttributes = _ArrayIsArray(cfgExtraNoTranslate)
+    const nextExtraNoTranslateAttributes = _ArrayIsArray(cfgExtraNoTranslate)
       ? _ArraySlice(cfgExtraNoTranslate)
       : [];
     const cfgUiAnchors = getOwn(safeCfg, 'uiAnchors');
-    uiAnchors = cfgUiAnchors && typeof cfgUiAnchors === 'object' ? cfgUiAnchors : {};
+    const nextUiAnchors = cfgUiAnchors && typeof cfgUiAnchors === 'object' ? cfgUiAnchors : {};
 
     // HostBridgePort: accept direct cfg.hostBridge injection (e.g. Remote Web adapter)
     // or single-claim Electron preload bootstrap (`claim(nonce)`).
+    let nextHostBridge = null;
     const cfgHostBridge = getOwn(safeCfg, 'hostBridge');
     if (cfgHostBridge !== undefined && cfgHostBridge !== null) {
       try {
-        hostBridge = wrapHostBridgePort(cfgHostBridge);
+        nextHostBridge = wrapHostBridgePort(cfgHostBridge);
       } catch (err) {
         return shadowThenableOnResolvedValue({
           ok: false,
-          reason: err && err.message ? err.message : 'ERR_INVALID_HOST_BRIDGE_PORT',
+          reason: safeFormatErrorMessage(err) || 'ERR_INVALID_HOST_BRIDGE_PORT',
         });
       }
     } else {
       const bootstrap = win && win.__addonHostBootstrap;
       if (bootstrap && typeof bootstrap.claim === 'function' && getOwn(safeCfg, 'claimNonce')) {
         try {
-          hostBridge = wrapHostBridgePort(bootstrap.claim(getOwn(safeCfg, 'claimNonce')));
+          nextHostBridge = wrapHostBridgePort(bootstrap.claim(getOwn(safeCfg, 'claimNonce')));
         } catch (err) {
           return shadowThenableOnResolvedValue({
             ok: false,
-            reason: err && err.message ? err.message : 'ERR_BRIDGE_CLAIM_FAILED',
+            reason: safeFormatErrorMessage(err) || 'ERR_BRIDGE_CLAIM_FAILED',
           });
         }
       }
     }
-    if (!hostProfileId && hostBridge && hostBridge.profileId) {
-      hostProfileId = hostBridge.profileId;
+    if (!nextHostProfileId && nextHostBridge && nextHostBridge.profileId) {
+      nextHostProfileId = nextHostBridge.profileId;
     }
-    hostSurface =
+    const nextHostSurface =
       getOwn(safeCfg, 'surface') === HOST_SURFACES.REMOTE_WEB ||
-      (typeof hostProfileId === 'string' && _StringIndexOf(hostProfileId, 'remote') !== -1)
+      (typeof nextHostProfileId === 'string' && _StringIndexOf(nextHostProfileId, 'remote') !== -1)
         ? HOST_SURFACES.REMOTE_WEB
         : HOST_SURFACES.DESKTOP;
+
+    hostToken = cfgToken;
+    docGenId = nextDocGenId;
+    hostProfileId = nextHostProfileId;
+    hostVersion = nextHostVersion;
+    extraNoTranslateAttributes = nextExtraNoTranslateAttributes;
+    uiAnchors = nextUiAnchors;
+    hostBridge = nextHostBridge;
+    hostSurface = nextHostSurface;
 
     bootSafeTimers = captureSafeTimers(win);
     styleManager = createStyleManager(doc);
@@ -687,7 +710,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         try {
           hostBridge.setPortalClaim(claimId, active);
         } catch (err) {
-          reportPluginError('host', `portal_claim_failed: ${err && err.message ? err.message : _String(err)}`);
+          recordPluginError('host', `portal_claim_failed: ${safeFormatErrorMessage(err)}`);
         }
       }
     };
@@ -702,7 +725,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
               try {
                 observeAsyncValue(hostBridge.setHostLocale(nextLocale), undefined, () => undefined);
               } catch (err) {
-                reportPluginError('host', `set_host_locale_failed: ${err && err.message ? err.message : _String(err)}`);
+                recordPluginError('host', `set_host_locale_failed: ${safeFormatErrorMessage(err)}`);
               }
             }
           : null,
@@ -711,10 +734,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       themeAndI18n,
       extraNoTranslateAttributes,
       onPortalClaimChange,
-      onError: reportPluginError,
+      onError: recordPluginError,
     });
-    eventBus = createEventBus({ reportPluginError });
-    storageV3 = createStorageV3(win, { getHostBridge: () => hostBridge, onError: reportPluginError });
+    eventBus = createEventBus({ reportPluginError: recordPluginError });
+    storageV3 = createStorageV3(win, { getHostBridge: () => hostBridge, onError: recordPluginError });
     serviceBus = createServiceBus({
       onServiceRegistryChange: (serviceName) => {
         if (serviceName === 'host.statusbar' && statusItemRegistry) {
@@ -722,7 +745,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         }
       },
       onBusError: (ctx, err) => {
-        reportPluginError('__service_bus__', `${ctx}: ${err && err.message ? err.message : _String(err)}`);
+        recordPluginError('__service_bus__', `${ctx}: ${safeFormatErrorMessage(err)}`);
       },
     });
     statusItemRegistry = createStatusItemRegistry(doc, win, {
@@ -731,7 +754,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       extraNoTranslateAttributes,
       surface: hostSurface,
       onError: (ctx, err) => {
-        reportPluginError('__status_bar__', `${ctx}: ${err && err.message ? err.message : _String(err)}`);
+        recordPluginError('__status_bar__', `${ctx}: ${safeFormatErrorMessage(err)}`);
       },
     });
     const safeUiAnchors = uiAnchors;
@@ -747,7 +770,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       extraNoTranslateAttributes,
       surface: hostSurface,
       onError: (ctx, err) => {
-        reportPluginError('__section_action__', `${ctx}: ${err && err.message ? err.message : _String(err)}`);
+        recordPluginError('__section_action__', `${ctx}: ${safeFormatErrorMessage(err)}`);
       },
     });
     settingsPageCoordinator = createSettingsPageCoordinator({
@@ -829,7 +852,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           try {
             fns[i]();
           } catch (err) {
-            reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+            recordPluginError(pluginId, safeFormatErrorMessage(err));
           }
         }
         _SetClear(set);
@@ -845,7 +868,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           try {
             marks[i]();
           } catch (err) {
-            reportPluginError(pluginId, `dispose_mark_failed: ${err && err.message ? err.message : _String(err)}`);
+            recordPluginError(pluginId, `dispose_mark_failed: ${safeFormatErrorMessage(err)}`);
           }
         }
         _SetClear(markers);
@@ -987,7 +1010,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           const dyn = a.getLabel();
           if (typeof dyn === 'string' && dyn) return dyn;
         } catch (err) {
-          reportPluginError('host', `action_label_failed: ${err && err.message ? err.message : _String(err)}`);
+          recordPluginError('host', `action_label_failed: ${safeFormatErrorMessage(err)}`);
         }
       }
       return a ? a.label : '';
@@ -1029,7 +1052,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
             try {
               entry.run();
             } catch (err) {
-              reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+              recordPluginError(pluginId, safeFormatErrorMessage(err));
             }
           }
         };
@@ -1039,7 +1062,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
             try {
               win.removeEventListener('keydown', onKey, false);
             } catch (err) {
-              reportPluginError(pluginId, `shortcut_unbind_failed: ${err && err.message ? err.message : _String(err)}`);
+              recordPluginError(pluginId, `shortcut_unbind_failed: ${safeFormatErrorMessage(err)}`);
             }
           }
         };
@@ -1145,7 +1168,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (typeof rawJson !== 'string') return { ok: false, errorCode: 'ERR_CONFIG_INVALID_JSON' };
         return { ok: true, rawJson };
       } catch (err) {
-        const msg = err && err.message ? err.message : 'ERR_CONFIG_INVALID_JSON';
+        const msg = safeFormatErrorMessage(err) || 'ERR_CONFIG_INVALID_JSON';
         if (msg === CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY) return { ok: false, errorCode: 'ERR_CONFIG_UNSAFE_PROTO_KEY' };
         if (msg === CORE_ERROR_CODES.SETTINGS_INVALID_JSON) return { ok: false, errorCode: 'ERR_CONFIG_INVALID_JSON' };
         return { ok: false, errorCode: msg };
@@ -1263,7 +1286,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         try {
           cleanPayload = sanitizeJsonPayload(actionPayload);
         } catch (err) {
-          const msg = err && err.message ? err.message : 'ERR_INVALID_CONFIG_ACTION_PAYLOAD';
+          const msg = safeFormatErrorMessage(err) || 'ERR_INVALID_CONFIG_ACTION_PAYLOAD';
           return makeRejectedPromise(new _Error(msg));
         }
       }
@@ -1386,7 +1409,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         try {
           cbs[i](ev);
         } catch (err) {
-          reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+          recordPluginError(pluginId, safeFormatErrorMessage(err));
         }
       }
     };
@@ -1454,11 +1477,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         try {
           const ret = listener(ev);
           observeAsyncValue(ret, undefined, (err) => {
-            reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+            recordPluginError(pluginId, safeFormatErrorMessage(err));
             return undefined;
           });
         } catch (err) {
-          reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+          recordPluginError(pluginId, safeFormatErrorMessage(err));
         }
       };
       target.addEventListener(type, safeListener, opts);
@@ -1471,7 +1494,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           try {
             target.removeEventListener(type, safeListener, opts);
           } catch (err) {
-            reportPluginError(pluginId, `listener_remove_failed: ${err && err.message ? err.message : _String(err)}`);
+            recordPluginError(pluginId, `listener_remove_failed: ${safeFormatErrorMessage(err)}`);
           }
         }
       };
@@ -1484,12 +1507,12 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       try {
         const ret = fn();
         const obs = observeAsyncValue(ret, undefined, (err) => {
-          reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+          recordPluginError(pluginId, safeFormatErrorMessage(err));
           return undefined;
         });
         return obs.isAsync ? obs.promise : ret;
       } catch (err) {
-        reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+        recordPluginError(pluginId, safeFormatErrorMessage(err));
         return undefined;
       }
     };
@@ -1572,7 +1595,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       try {
         rawJson = safeJsonStringify(sanitizeJsonPayload(nextData));
       } catch (err) {
-        return makeRejectedPromise(new _Error(err && err.message ? err.message : CORE_ERROR_CODES.SETTINGS_INVALID_JSON));
+        return makeRejectedPromise(new _Error(safeFormatErrorMessage(err) || CORE_ERROR_CODES.SETTINGS_INVALID_JSON));
       }
       if (typeof rawJson !== 'string') return makeRejectedPromise(new _Error(CORE_ERROR_CODES.SETTINGS_INVALID_JSON));
       return safeResolveAndThen(hostBridge.saveSettings(pluginId, rawJson), normalizeSaveSettingsResult);
@@ -1586,7 +1609,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       hostVersion,
       uiAnchors,
       hostBridge,
-      onPluginError: (detail) => reportPluginError(pluginId, detail),
+      onPluginError: (detail) => recordPluginError(pluginId, detail),
       extraNoTranslateAttributes,
       styleManager,
       slotManager,
@@ -1701,11 +1724,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       try {
         const ret = cbs[i](frozen);
         observeAsyncValue(ret, undefined, (err) => {
-          reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+          recordPluginError(pluginId, safeFormatErrorMessage(err));
           return undefined;
         });
       } catch (err) {
-        reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+        recordPluginError(pluginId, safeFormatErrorMessage(err));
       }
     }
     return shadowThenableOnResolvedValue({ ok: true, delivered });
@@ -1729,14 +1752,14 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     _MapDelete(stagedHandles, runNonce);
     const { pluginId, handle } = entry;
     const failPlugin = (err) => {
-      const detail = err && err.message ? _String(err.message) : _String(err);
+      const detail = safeFormatErrorMessage(err);
       try {
         disposePluginInternal(pluginId);
       } catch (disposeErr) {
         reportSafeWarn('kernel:disposePluginInternal', disposeErr);
       }
       try {
-        reportPluginError(pluginId, detail);
+        recordPluginError(pluginId, detail);
       } catch (reportErr) {
         reportSafeWarn('kernel:reportPluginError', reportErr);
       }
@@ -1834,10 +1857,10 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     const resError = res && typeof res === 'object' ? getOwn(res, 'error') : undefined;
     const resResult = res && typeof res === 'object' ? getOwn(res, 'result') : undefined;
     if (resOk === false && resReason === 'ERR_SETTINGS_TAB_SELECT_FAILED') {
-      reportPluginError(pluginId, resError || resReason);
+      recordPluginError(pluginId, resError || resReason);
     } else if (resOk === true && resResult !== undefined) {
       observeAsyncValue(resResult, undefined, (err) => {
-        reportPluginError(pluginId, err && err.message ? err.message : _String(err));
+        recordPluginError(pluginId, safeFormatErrorMessage(err));
         return undefined;
       });
     }
@@ -1858,7 +1881,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
             const dynLabel = a.getLabel();
             resolvedLabel = _String(dynLabel || a.label);
           } catch (labelErr) {
-            reportPluginError(a.pluginId, labelErr && labelErr.message ? labelErr.message : _String(labelErr));
+            recordPluginError(a.pluginId, safeFormatErrorMessage(labelErr));
             resolvedLabel = a.label;
           }
         }
@@ -1867,7 +1890,7 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         pushSafeOwn(out, item);
       });
     });
-    return shadowThenableOnResolvedValue(out);
+    return shadowThenableDeep(out);
   }
 
   function invokeHostAction(targetPluginId, actionId, args, token) {
@@ -1880,10 +1903,16 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     if (!a || typeof a.run !== 'function') {
       return shadowThenableOnResolvedValue({ ok: false, reason: `ERR_ACTION_NOT_FOUND:${targetPluginId}:${actionId}` });
     }
+    const safeArgs = [];
+    if (_ArrayIsArray(args)) {
+      for (let i = 0; i < args.length; i += 1) {
+        defineSafeOwnProp(safeArgs, i, _ObjectHasOwn(args, i) ? args[i] : undefined);
+      }
+    }
     try {
-      const result = _ReflectApply(a.run, undefined, _ArrayIsArray(args) ? args : []);
+      const result = _ReflectApply(a.run, undefined, safeArgs);
       const obs = observeAsyncValue(result, undefined, (err) => {
-        reportPluginError(targetPluginId, err && err.message ? err.message : _String(err));
+        recordPluginError(targetPluginId, safeFormatErrorMessage(err));
         return undefined;
       });
       return shadowThenableOnResolvedValue({
@@ -1892,8 +1921,8 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         result: obs.isAsync ? obs.promise : shadowThenableDeep(result),
       });
     } catch (err) {
-      const detail = err && err.message ? err.message : _String(err);
-      reportPluginError(targetPluginId, detail);
+      const detail = safeFormatErrorMessage(err);
+      recordPluginError(targetPluginId, detail);
       return shadowThenableOnResolvedValue({ ok: false, reason: 'ERR_ACTION_EXEC_FAILED', error: detail });
     }
   }
@@ -1937,11 +1966,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         try {
           const ret = cbs[i](ev);
           observeAsyncValue(ret, undefined, (err) => {
-            reportPluginError(pid, err && err.message ? err.message : _String(err));
+            recordPluginError(pid, safeFormatErrorMessage(err));
             return undefined;
           });
         } catch (err) {
-          reportPluginError(pid, err && err.message ? err.message : _String(err));
+          recordPluginError(pid, safeFormatErrorMessage(err));
         }
       }
     });
@@ -2074,15 +2103,19 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     reportPluginError,
     getToasts: (filter, token) => {
       assertHostToken(token);
-      return toastManager && typeof toastManager.listToastSnapshots === 'function'
-        ? toastManager.listToastSnapshots(filter)
-        : _ObjectFreeze([]);
+      return shadowThenableDeep(
+        toastManager && typeof toastManager.listToastSnapshots === 'function'
+          ? toastManager.listToastSnapshots(filter)
+          : _ObjectFreeze([])
+      );
     },
     getDialogs: (filter, token) => {
       assertHostToken(token);
-      return toastManager && typeof toastManager.listDialogSnapshots === 'function'
-        ? toastManager.listDialogSnapshots(filter)
-        : _ObjectFreeze([]);
+      return shadowThenableDeep(
+        toastManager && typeof toastManager.listDialogSnapshots === 'function'
+          ? toastManager.listDialogSnapshots(filter)
+          : _ObjectFreeze([])
+      );
     },
     getOverlays: (filter, token) => {
       assertHostToken(token);
@@ -2094,31 +2127,31 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
         if (typeof fKind === 'string' && fKind && rec.kind !== fKind) return;
         pushSafeOwn(out, buildOverlaySummaryDto(rec));
       });
-      return _ObjectFreeze(out);
+      return shadowThenableDeep(_ObjectFreeze(out));
     },
     getOverlayState: (overlayId, token) => {
       assertHostToken(token);
       const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
       if (!rec || typeof rec.getState !== 'function') return null;
-      return clonePlainJsonValue(rec.getState());
+      return shadowThenableDeep(clonePlainJsonValue(rec.getState()));
     },
     getOverlayNode: (overlayId, target, token) => {
       assertHostToken(token);
       const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
       if (!rec || typeof rec.getNodeSnapshot !== 'function') return null;
-      return rec.getNodeSnapshot(target);
+      return shadowThenableDeep(rec.getNodeSnapshot(target));
     },
     getOverlayPlacement: (overlayId, token) => {
       assertHostToken(token);
       const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
       if (!rec || typeof rec.getPlacement !== 'function') return null;
-      return rec.getPlacement();
+      return shadowThenableDeep(rec.getPlacement());
     },
     repositionOverlay: (overlayId, token) => {
       assertHostToken(token);
       const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
       if (!rec || typeof rec.reposition !== 'function') return null;
-      return rec.reposition();
+      return shadowThenableDeep(rec.reposition());
     },
     getOverlayStyleText: (overlayId, token) => {
       assertHostToken(token);
@@ -2132,36 +2165,46 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       const kind = getOwn(scope, 'kind');
       if (kind === 'toast-close' || kind === 'toast-action') {
         const toastId = getOwn(scope, 'toastId');
-        return toastManager && typeof toastManager.getToastViewportBox === 'function' && typeof toastId === 'string'
-          ? toastManager.getToastViewportBox(toastId, kind)
-          : null;
+        return shadowThenableDeep(
+          toastManager && typeof toastManager.getToastViewportBox === 'function' && typeof toastId === 'string'
+            ? toastManager.getToastViewportBox(toastId, kind)
+            : null
+        );
       }
       if (kind === 'dialog-confirm' || kind === 'dialog-cancel' || kind === 'dialog-input') {
         const dialogId = getOwn(scope, 'dialogId');
-        return toastManager && typeof toastManager.getDialogViewportBox === 'function' && typeof dialogId === 'string'
-          ? toastManager.getDialogViewportBox(dialogId, kind)
-          : null;
+        return shadowThenableDeep(
+          toastManager && typeof toastManager.getDialogViewportBox === 'function' && typeof dialogId === 'string'
+            ? toastManager.getDialogViewportBox(dialogId, kind)
+            : null
+        );
       }
       if (kind === 'overlay') {
         const overlayId = getOwn(scope, 'overlayId');
         const target = getOwn(scope, 'target');
         const rec = typeof overlayId === 'string' ? _MapGet(overlayHarnessRecords, overlayId) : null;
-        return rec && typeof rec.getTargetViewportBox === 'function' ? rec.getTargetViewportBox(target) : null;
+        return shadowThenableDeep(
+          rec && typeof rec.getTargetViewportBox === 'function' ? rec.getTargetViewportBox(target) : null
+        );
       }
       if (kind === 'fallback-status-item') {
         const pid = getOwn(scope, 'pluginId');
         const itemId = getOwn(scope, 'itemId');
-        return statusItemRegistry && typeof statusItemRegistry.getFallbackItemViewportBox === 'function' && typeof pid === 'string' && typeof itemId === 'string'
-          ? statusItemRegistry.getFallbackItemViewportBox(pid, itemId)
-          : null;
+        return shadowThenableDeep(
+          statusItemRegistry && typeof statusItemRegistry.getFallbackItemViewportBox === 'function' && typeof pid === 'string' && typeof itemId === 'string'
+            ? statusItemRegistry.getFallbackItemViewportBox(pid, itemId)
+            : null
+        );
       }
       return null;
     },
     getSettingsUiState: (token) => {
       assertHostToken(token);
-      return hostSettingsUi && typeof hostSettingsUi.getSettingsUiState === 'function'
-        ? hostSettingsUi.getSettingsUiState()
-        : null;
+      return shadowThenableDeep(
+        hostSettingsUi && typeof hostSettingsUi.getSettingsUiState === 'function'
+          ? hostSettingsUi.getSettingsUiState()
+          : null
+      );
     },
     getMountedArtifactSummary: (pluginId, token) => {
       assertHostToken(token);
@@ -2202,26 +2245,37 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
           : 0;
       const timerCounter = _MapGet(pluginTimerCounters, pid);
       const activeTimerCount = typeof timerCounter === 'function' ? timerCounter() : 0;
-      return _ObjectFreeze({
-        pluginId: pid,
-        ownerNodeCount: domCounts.ownerNodeCount,
-        slotCount: domCounts.slotCount,
-        overlayCount,
-        toastCount,
-        dialogCount,
-        statusItemCount,
-        sectionActionCount,
-        settingsPageCount,
-        styleCount: domCounts.styleCount,
-        sharedStyleCount: domCounts.sharedStyleCount,
-        activeObserverCount,
-        activeListenerCount: activeDisposerCount,
-        activeTimerCount,
-      });
+      return shadowThenableOnResolvedValue(
+        _ObjectFreeze({
+          pluginId: pid,
+          ownerNodeCount: domCounts.ownerNodeCount,
+          slotCount: domCounts.slotCount,
+          overlayCount,
+          toastCount,
+          dialogCount,
+          statusItemCount,
+          sectionActionCount,
+          settingsPageCount,
+          styleCount: domCounts.styleCount,
+          sharedStyleCount: domCounts.sharedStyleCount,
+          activeObserverCount,
+          activeListenerCount: activeDisposerCount,
+          activeTimerCount,
+        })
+      );
     },
     getErrors: (token) => {
       assertHostToken(token);
-      return _ArraySlice(recordedErrors);
+      const out = [];
+      for (let i = 0; i < recordedErrors.length; i += 1) {
+        if (!_ObjectHasOwn(recordedErrors, i)) continue;
+        const entry = recordedErrors[i];
+        const copy = {};
+        defineSafeOwnProp(copy, 'pluginId', entry && typeof entry === 'object' ? _String(getOwn(entry, 'pluginId') || 'unknown') : 'unknown');
+        defineSafeOwnProp(copy, 'detail', entry && typeof entry === 'object' ? _String(getOwn(entry, 'detail') || '') : '');
+        pushSafeOwn(out, _ObjectFreeze(shadowThenableOnResolvedValue(copy)));
+      }
+      return shadowThenableOnResolvedValue(_ObjectFreeze(out));
     },
     getBridgeStatus: (token) => {
       assertHostToken(token);
@@ -2229,16 +2283,16 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     },
     listSettingsTabs: (token) => {
       assertHostToken(token);
-      return settingsTabs ? settingsTabs.listTabs() : [];
+      return shadowThenableDeep(settingsTabs ? settingsTabs.listTabs() : []);
     },
     selectSettingsTab,
     listSettingsPages: (token) => {
       assertHostToken(token);
-      return settingsPageCoordinator ? settingsPageCoordinator.listSettingsPages() : [];
+      return shadowThenableDeep(settingsPageCoordinator ? settingsPageCoordinator.listSettingsPages() : []);
     },
     openSettingsPage: (pid, pageId, token) => {
       assertHostToken(token);
-      return shadowThenableOnResolvedValue(
+      return shadowThenableDeep(
         settingsPageCoordinator
           ? settingsPageCoordinator.openSettingsPage(pid, pageId)
           : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' }
@@ -2246,11 +2300,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     },
     listStatusItems: (token) => {
       assertHostToken(token);
-      return statusItemRegistry ? statusItemRegistry.listStatusItems() : [];
+      return shadowThenableDeep(statusItemRegistry ? statusItemRegistry.listStatusItems() : []);
     },
     invokeStatusItem: (pid, itemId, clickEv, token) => {
       assertHostToken(token);
-      return shadowThenableOnResolvedValue(
+      return shadowThenableDeep(
         statusItemRegistry
           ? statusItemRegistry.invokeStatusItem(pid, itemId, clickEv)
           : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' }
@@ -2258,11 +2312,11 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     },
     listSectionActions: (token) => {
       assertHostToken(token);
-      return sectionActionRegistry ? sectionActionRegistry.listSectionActions() : [];
+      return shadowThenableDeep(sectionActionRegistry ? sectionActionRegistry.listSectionActions() : []);
     },
     invokeSectionAction: (pid, actionId, clickEv, token) => {
       assertHostToken(token);
-      return shadowThenableOnResolvedValue(
+      return shadowThenableDeep(
         sectionActionRegistry
           ? sectionActionRegistry.invokeSectionAction(pid, actionId, clickEv)
           : { ok: false, reason: 'ERR_KERNEL_NOT_BOOTED' }
@@ -2294,27 +2348,27 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
     },
     getSurfaceBounds: (surfaceIdOrOpts, token) => {
       assertHostToken(token);
-      return surfaceGeometry ? surfaceGeometry.getSurfaceBounds(surfaceIdOrOpts) : null;
+      return shadowThenableDeep(surfaceGeometry ? surfaceGeometry.getSurfaceBounds(surfaceIdOrOpts) : null);
     },
     getActiveSurface: (token) => {
       assertHostToken(token);
-      return surfaceGeometry ? surfaceGeometry.getActiveSurface() : null;
+      return shadowThenableDeep(surfaceGeometry ? surfaceGeometry.getActiveSurface() : null);
     },
     listSurfaces: (token) => {
       assertHostToken(token);
-      return surfaceGeometry ? surfaceGeometry.listSurfaces() : _ObjectFreeze([RESERVED_SURFACE_IDS.VIEWPORT]);
+      return shadowThenableDeep(surfaceGeometry ? surfaceGeometry.listSurfaces() : _ObjectFreeze([RESERVED_SURFACE_IDS.VIEWPORT]));
     },
   });
 }
 
 if (typeof globalThis !== 'undefined' && typeof globalThis.document !== 'undefined') {
   if (!globalThis.__addonHostKernel) {
-    Object.defineProperty(globalThis, '__addonHostKernel', {
-      value: createRendererKernel(globalThis.document, globalThis.window || globalThis),
-      writable: false,
-      configurable: false,
-      enumerable: false,
-    });
+    const kernelDesc = _ObjectCreate(null);
+    kernelDesc.value = createRendererKernel(globalThis.document, globalThis.window || globalThis);
+    kernelDesc.writable = false;
+    kernelDesc.configurable = false;
+    kernelDesc.enumerable = false;
+    Object.defineProperty(globalThis, '__addonHostKernel', kernelDesc);
   }
 }
 

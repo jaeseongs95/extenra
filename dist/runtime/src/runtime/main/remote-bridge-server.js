@@ -681,6 +681,13 @@ async function writeRemoteBridgeConfigFileAtomicAsync(configPath, data) {
 }
 
 function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
+  const rawCl = req && req.headers ? req.headers['content-length'] : undefined;
+  if (typeof rawCl === 'string' && /^\d+$/.test(rawCl.trim())) {
+    const parsedCl = Number(rawCl.trim());
+    if (Number.isSafeInteger(parsedCl) && parsedCl > maxBytes) {
+      return Promise.resolve({ ok: false, status: 413, reason: 'ERR_REMOTE_BRIDGE_BODY_TOO_LARGE' });
+    }
+  }
   return new Promise((resolve) => {
     const chunks = [];
     let total = 0;
@@ -783,6 +790,7 @@ function createRemoteBridgeServer({
   let server = null;
   let startPromise = null;
   let pendingStartServer = null;
+  let pendingStartAbort = null;
   let startPersistDepth = 0;
   let lifecycleSeq = 0;
   let listeningPort = null;
@@ -868,7 +876,13 @@ function createRemoteBridgeServer({
     if (config.publicUrl) {
       const pubParsed = URL.parse(config.publicUrl);
       if (pubParsed && String(pubParsed.hostname || '').toLowerCase() === hostname) {
-        if (parsedHost.port !== pubParsed.port) return false;
+        const pubScheme = pubParsed.protocol === 'https:' ? 'https:' : 'http:';
+        const parsedForPub = URL.parse(`${pubScheme}//${rawHost}`);
+        if (!parsedForPub || String(parsedForPub.hostname || '').toLowerCase() !== hostname) return false;
+        const defaultPort = pubScheme === 'https:' ? '443' : '80';
+        const pubPort = pubParsed.port || defaultPort;
+        const reqPort = parsedForPub.port || defaultPort;
+        if (reqPort !== pubPort) return false;
         return true;
       }
     }
@@ -1024,15 +1038,25 @@ function createRemoteBridgeServer({
       if (alreadyDrained) {
         sendAndClose(false);
       } else {
+        let drainedBytes = 0;
+        const MAX_DRAIN_BYTES = 8 * 1024 * 1024;
         const onDrained = () => sendAndClose(false);
+        const onDrainData = (chunk) => {
+          drainedBytes += chunk ? chunk.length : 0;
+          if (drainedBytes > MAX_DRAIN_BYTES) {
+            sendAndClose(true);
+          }
+        };
         req.once('end', onDrained);
         req.once('close', onDrained);
         req.once('aborted', onDrained);
+        if (typeof req.on === 'function') req.on('data', onDrainData);
         detachReqListeners = () => {
           if (typeof req.removeListener !== 'function') return;
           req.removeListener('end', onDrained);
           req.removeListener('close', onDrained);
           req.removeListener('aborted', onDrained);
+          req.removeListener('data', onDrainData);
         };
       }
       return;
@@ -1118,7 +1142,7 @@ function createRemoteBridgeServer({
             pluginId: cleanId,
             fileName: manifest.settingsBridge.fileName.trim(),
             maxBytes: manifest.settingsBridge.maxBytes,
-            rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
+            rejectSecrets: !(Object.hasOwn(manifest.settingsBridge, 'rejectSecrets') && manifest.settingsBridge.rejectSecrets === false),
           }
         : null;
     const configScopes =
@@ -1564,7 +1588,7 @@ function createRemoteBridgeServer({
         recordDiag(
           DIAGNOSTIC_LOG_LEVELS.WARN,
           'REMOTE_BRIDGE_SETTINGS_SNAPSHOT_ERR',
-          `${verified.pluginId}: ${snapErr && snapErr.message ? snapErr.message : String(snapErr)}`
+          `${verified.pluginId}: ${toSafeClosedErrCode(snapErr, 'ERR_SETTINGS_SNAPSHOT_FAILED')}`
         );
       }
     }
@@ -1744,8 +1768,10 @@ function createRemoteBridgeServer({
     lifecycleSeq += 1;
     const pendingStart = startPromise;
     const pendingSrv = pendingStartServer;
+    const pendingAbort = pendingStartAbort;
     startPromise = null;
     pendingStartServer = null;
+    pendingStartAbort = null;
     const current = server;
     server = null;
     listeningPort = null;
@@ -1790,6 +1816,9 @@ function createRemoteBridgeServer({
       } catch (err) {
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_CLOSE_ERR', toSafeClosedErrCode(err, 'ERR_CLOSE_FAILED'));
       }
+      if (typeof pendingAbort === 'function') {
+        pendingAbort();
+      }
       return closeCurrent();
     }
     return closeCurrent();
@@ -1808,10 +1837,18 @@ function createRemoteBridgeServer({
     const mySeq = (lifecycleSeq += 1);
     let createdPromise = null;
     createdPromise = new Promise((resolve) => {
+      let settled = false;
+      let onCloseBeforeListening = null;
       const finishStart = (result) => {
+        if (settled) return;
+        settled = true;
+        if (onCloseBeforeListening) {
+          nextServer.removeListener('close', onCloseBeforeListening);
+        }
         if (createdPromise && startPromise === createdPromise) {
           startPromise = null;
           pendingStartServer = null;
+          pendingStartAbort = null;
         }
         resolve(result);
       };
@@ -1859,10 +1896,24 @@ function createRemoteBridgeServer({
         });
       };
 
+      onCloseBeforeListening = () => {
+        nextServer.removeListener('error', onStartupError);
+        const abortReason = disposed ? 'ERR_REMOTE_BRIDGE_DISPOSED' : 'ERR_REMOTE_BRIDGE_STOPPED';
+        finishStart({
+          ok: false,
+          reason: abortReason,
+          diagnostic: normalizeHostDiagnostic({ code: abortReason }),
+        });
+      };
       pendingStartServer = nextServer;
+      pendingStartAbort = onCloseBeforeListening;
       nextServer.once('error', onStartupError);
+      nextServer.once('close', onCloseBeforeListening);
       nextServer.listen(config.port, config.bindHost, async () => {
         nextServer.removeListener('error', onStartupError);
+        if (onCloseBeforeListening) {
+          nextServer.removeListener('close', onCloseBeforeListening);
+        }
         if (disposed || mySeq !== lifecycleSeq) {
           closeNextServerSafely();
           const abortReason = disposed ? 'ERR_REMOTE_BRIDGE_DISPOSED' : 'ERR_REMOTE_BRIDGE_STOPPED';

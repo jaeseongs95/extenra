@@ -58,7 +58,6 @@ const {
   statNlinkExceedsOne,
 } = require('./fs-safety');
 
-const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const MIN_STORAGE_MAX_BYTES = 1024;
 const MAX_STORAGE_MAX_BYTES = 262144;
 const DEFAULT_STORAGE_MAX_BYTES = 65536;
@@ -199,6 +198,10 @@ function ensureSafeStorageDir(storageDir, fsImpl) {
     if (hasUnsafeAncestorDirectory(resolved, { fsImpl })) {
       return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
     }
+    const created = lstatOrNull(fsImpl, resolved);
+    if (!created || created.isSymbolicLink() || !created.isDirectory()) {
+      return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
+    }
   }
   const realDir = fsImpl.realpathSync(resolved);
   return { ok: true, reason: null, realDir };
@@ -220,6 +223,10 @@ async function ensureSafeStorageDirAsync(storageDir, fsp) {
   } else {
     await fsp.mkdir(resolved, { recursive: true, mode: 0o700 });
     if (await hasUnsafeAncestorDirectoryAsync(resolved, { fsPromises: fsp })) {
+      return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
+    }
+    const created = await lstatSafeNoFollowAsync(resolved, fsp, { bigint: true });
+    if (!created || created.isSymbolicLink() || !created.isDirectory()) {
       return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
     }
   }
@@ -448,7 +455,6 @@ function createPluginStorageStore({ storageDir = null, fsImpl = fs, recordDiag =
 }
 
 module.exports = {
-  PLUGIN_ID_RE,
   DEFAULT_STORAGE_MAX_BYTES,
   clampMaxBytes,
   createPluginStorageStore,

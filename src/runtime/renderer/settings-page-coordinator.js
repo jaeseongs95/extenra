@@ -14,6 +14,7 @@ const {
   _ReflectApply,
   _Error,
   _String,
+  _StringIndexOf,
   _StringTrim,
   _NumberIsFinite,
   pushSafeOwn,
@@ -44,6 +45,15 @@ const {
  * @param {{ settingsTabs?: unknown | null, openTier2Modal?: unknown | null, openTier3Modal?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
+function encodeScopedPageKey(pluginId, pageId) {
+  const pid = _String(pluginId || '');
+  const pgid = _String(pageId || '');
+  if (_StringIndexOf(pid, ':') === -1 && _StringIndexOf(pgid, ':') === -1) {
+    return `${pid}:${pgid}`;
+  }
+  return `${pid.length}:${pid}:${pgid}`;
+}
+
 function createSettingsPageCoordinator(options) {
   const settingsTabs = getOwn(options, 'settingsTabs') || null;
   const openTier2Modal = getOwn(options, 'openTier2Modal') || null;
@@ -102,8 +112,12 @@ function createSettingsPageCoordinator(options) {
       throw new _Error('ERR_INVALID_SETTINGS_PAGE_ID');
     }
     const pageId = _StringTrim(rawId);
-    const pluginId = getOwn(pluginMeta, 'pluginId');
-    const key = `${pluginId}:${pageId}`;
+    const rawPluginId = getOwn(pluginMeta, 'pluginId');
+    if (typeof rawPluginId !== 'string' || !_StringTrim(rawPluginId)) {
+      throw new _Error('ERR_INVALID_SETTINGS_PAGE_PLUGIN_ID');
+    }
+    const pluginId = _StringTrim(rawPluginId);
+    const key = encodeScopedPageKey(pluginId, pageId);
     const resolveTitle = () => {
       const getTitleFn = getOwn(spec, 'getTitle');
       if (typeof getTitleFn === 'function') {
@@ -187,9 +201,9 @@ function createSettingsPageCoordinator(options) {
         const curSchema = currentSchema;
         const curGetState = getOwn(spec, 'getState');
         const curState = currentState;
-        const curOnChange = getOwn(spec, 'onChange');
-        const curOnAction = getOwn(spec, 'onAction');
         const curWidth = getOwn(spec, 'width');
+        const boundOnChange = bindSpecMethod('onChange');
+        const boundOnAction = bindSpecMethod('onAction');
         openedHandle = openTier2Modal(pluginMeta, {
           title: liveTitle,
           getTitle: typeof curGetTitle === 'function' ? resolveTitle : null,
@@ -197,8 +211,8 @@ function createSettingsPageCoordinator(options) {
           placement: { zone: PLACEMENT_ZONES.SURFACE_CENTER, width: curWidth || 560 },
           tree: typeof curGetSchema === 'function' ? _ReflectApply(curGetSchema, spec, []) : curSchema,
           state: typeof curGetState === 'function' ? _ReflectApply(curGetState, spec, []) : curState || {},
-          onChange: typeof curOnChange === 'function' ? curOnChange : null,
-          onAction: typeof curOnAction === 'function' ? curOnAction : null,
+          onChange: typeof boundOnChange === 'function' ? boundOnChange : null,
+          onAction: typeof boundOnAction === 'function' ? boundOnAction : null,
           onClose: () => {
             onClosed();
             const curOnClose = getOwn(spec, 'onClose');
@@ -395,7 +409,8 @@ function createSettingsPageCoordinator(options) {
     listSettingsPages,
     openSettingsPage,
     setInlineHost,
-    getActivePageKey: () => (activePluginId !== null && activePageId !== null ? `${activePluginId}:${activePageId}` : null),
+    getActivePageKey: () =>
+      activePluginId !== null && activePageId !== null ? encodeScopedPageKey(activePluginId, activePageId) : null,
     disposePlugin,
     onChange,
   });

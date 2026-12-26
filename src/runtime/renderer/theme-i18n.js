@@ -468,32 +468,47 @@ function createThemeAndI18n(doc, win, opts) {
     let template = _String(key || '');
     let vars = params;
     if (dictOrParams && typeof dictOrParams === 'object' && !_ArrayIsArray(dictOrParams)) {
-      const matchesKeyValue =
-        (_ObjectHasOwn(dictOrParams, locale) && dictOrParams[locale] === template) ||
-        (_ObjectHasOwn(dictOrParams, shortLocale) && dictOrParams[shortLocale] === template) ||
-        (_ObjectHasOwn(dictOrParams, 'en') && dictOrParams.en === template);
-      let matchesTemplateVar = false;
-      if (params === null && !matchesKeyValue && _TEMPLATE_VAR_RE) {
-        _TEMPLATE_VAR_RE.lastIndex = 0;
-        let vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
-        while (vm !== null) {
-          if (_ObjectHasOwn(dictOrParams, vm[1])) {
-            matchesTemplateVar = true;
+      if (params !== null) {
+        if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
+          template = dictOrParams[locale];
+        } else if (_ObjectHasOwn(dictOrParams, shortLocale) && typeof dictOrParams[shortLocale] === 'string') {
+          template = dictOrParams[shortLocale];
+        } else if (_ObjectHasOwn(dictOrParams, 'en') && typeof dictOrParams.en === 'string') {
+          template = dictOrParams.en;
+        }
+      } else {
+        const ownKeys = _ObjectKeys(dictOrParams);
+        let allLocaleTagStringEntries = ownKeys.length > 0;
+        for (let i = 0; i < ownKeys.length; i += 1) {
+          const dk = ownKeys[i];
+          if (typeof dictOrParams[dk] !== 'string' || !regexTestSafe(_SAFE_LOCALE_RE, dk)) {
+            allLocaleTagStringEntries = false;
             break;
           }
-          vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
         }
-      }
-      if (matchesTemplateVar) {
-        vars = dictOrParams;
-      } else if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
-        template = dictOrParams[locale];
-      } else if (_ObjectHasOwn(dictOrParams, shortLocale) && typeof dictOrParams[shortLocale] === 'string') {
-        template = dictOrParams[shortLocale];
-      } else if (_ObjectHasOwn(dictOrParams, 'en') && typeof dictOrParams.en === 'string') {
-        template = dictOrParams.en;
-      } else {
-        vars = dictOrParams;
+        let soleKeyIsTemplateVar = false;
+        if (allLocaleTagStringEntries && ownKeys.length === 1 && _TEMPLATE_VAR_RE) {
+          _TEMPLATE_VAR_RE.lastIndex = 0;
+          let vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
+          while (vm !== null) {
+            if (vm[1] === ownKeys[0]) {
+              soleKeyIsTemplateVar = true;
+              break;
+            }
+            vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
+          }
+        }
+        if (allLocaleTagStringEntries && !soleKeyIsTemplateVar) {
+          if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
+            template = dictOrParams[locale];
+          } else if (_ObjectHasOwn(dictOrParams, shortLocale) && typeof dictOrParams[shortLocale] === 'string') {
+            template = dictOrParams[shortLocale];
+          } else if (_ObjectHasOwn(dictOrParams, 'en') && typeof dictOrParams.en === 'string') {
+            template = dictOrParams.en;
+          }
+        } else {
+          vars = dictOrParams;
+        }
       }
     }
     if (vars && typeof vars === 'object') {

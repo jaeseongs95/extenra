@@ -179,7 +179,7 @@ function createSlotManager(doc, options) {
       const shadowInit = _ObjectCreate(null);
       shadowInit.mode = SHADOW_MODES.OPEN;
       shadowRoot = hostEl.attachShadow(shadowInit);
-      if (!shadowRoot && !isTrusted) {
+      if (!shadowRoot) {
         throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
       }
       const inner = doc.createElement('div');
@@ -194,7 +194,14 @@ function createSlotManager(doc, options) {
         styleManager.registerShadowRoot(pluginId, slotId, shadowRoot);
       }
     }
-    container.appendChild(hostEl);
+    try {
+      container.appendChild(hostEl);
+    } catch (appendErr) {
+      if (shadowRoot && styleManager) {
+        styleManager.unregisterShadowRoot(pluginId, slotId, shadowRoot);
+      }
+      throw appendErr;
+    }
 
     const rec = _ObjectCreate(null);
     rec.hostEl = hostEl;

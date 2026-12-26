@@ -291,7 +291,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   }
 
   const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl);
-  if (reservedKeys.has(normalizePathKey(resolvedTarget))) {
+  if (reservedKeys.has(normalizePathKey(resolvedTarget, fsImpl))) {
     return makeSettingsReadError('ERR_SETTINGS_RESERVED_PATH', updatedAt);
   }
 
@@ -320,7 +320,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   if (!isRealTargetInBaseDir(realBase, realTarget)) {
     return makeSettingsReadError('ERR_SETTINGS_REALPATH_ESCAPE', updatedAt);
   }
-  if (reservedKeys.has(normalizePathKey(realTarget))) {
+  if (reservedKeys.has(normalizePathKey(realTarget, fsImpl))) {
     return makeSettingsReadError('ERR_SETTINGS_RESERVED_PATH', updatedAt);
   }
 
@@ -379,7 +379,7 @@ function parseSettingsSnapshotBuffer(buf, spec, updatedAt) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return makeSettingsReadError(CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT, updatedAt);
   }
-  if (!spec || spec.rejectSecrets !== false) {
+  if (!spec || !(Object.hasOwn(spec, 'rejectSecrets') && spec.rejectSecrets === false)) {
     const secretHit = findPlaintextSecretInObject(parsed);
     if (secretHit.found) {
       return makeSettingsReadError(CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN, updatedAt);
@@ -477,7 +477,7 @@ function validateAndSerializeSettingsWriteInput(settingsDataDir, spec, rawJson) 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return makeSettingsWriteFailure(CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT);
   }
-  if (!spec || spec.rejectSecrets !== false) {
+  if (!spec || !(Object.hasOwn(spec, 'rejectSecrets') && spec.rejectSecrets === false)) {
     const secretHit = findPlaintextSecretInObject(parsed);
     if (secretHit.found) {
       return makeSettingsWriteFailure(CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN);
@@ -580,7 +580,7 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
   const { fileName, formattedBuf, resolvedBase, resolvedTarget } = checked;
 
   const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl, recordDiag);
-  if (reservedKeys.has(normalizePathKey(resolvedTarget))) {
+  if (reservedKeys.has(normalizePathKey(resolvedTarget, fsImpl))) {
     return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
   }
 
@@ -644,7 +644,7 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
     if (!isRealTargetInBaseDir(realBase, realTarget)) {
       return makeSettingsWriteFailure('ERR_SETTINGS_REALPATH_ESCAPE');
     }
-    if (reservedKeys.has(normalizePathKey(realTarget))) {
+    if (reservedKeys.has(normalizePathKey(realTarget, fsImpl))) {
       return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
     }
   }
@@ -1073,7 +1073,7 @@ function createSettingsBridge({
     const existing = bindings.get(pluginId);
     const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
     const maxBytes = clampMaxBytes(spec && spec.maxBytes);
-    const rejectSecrets = !spec || spec.rejectSecrets !== false;
+    const rejectSecrets = !spec || !(Object.hasOwn(spec, 'rejectSecrets') && spec.rejectSecrets === false);
     if (existing && existing.fileName === fileName && existing.maxBytes === maxBytes && existing.rejectSecrets === rejectSecrets) {
       // Propagate detected file changes to already-bound windows instead of silently advancing lastKey
       const shouldEmit = existing.lastKey !== null;
@@ -1122,7 +1122,7 @@ function createSettingsBridge({
     }
     const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
     const maxBytes = clampMaxBytes(spec && spec.maxBytes);
-    const rejectSecrets = !spec || spec.rejectSecrets !== false;
+    const rejectSecrets = !spec || !(Object.hasOwn(spec, 'rejectSecrets') && spec.rejectSecrets === false);
     const writeRes = writeSettingsFileSnapshot(settingsDataDir, { fileName, maxBytes, rejectSecrets }, rawJson, {
       reservedFilePaths,
       fsImpl,
@@ -1221,7 +1221,7 @@ function createSettingsBridge({
     }
     const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
     const maxBytes = clampMaxBytes(spec && spec.maxBytes);
-    const rejectSecrets = !spec || spec.rejectSecrets !== false;
+    const rejectSecrets = !spec || !(Object.hasOwn(spec, 'rejectSecrets') && spec.rejectSecrets === false);
     const writeRes = await writeSettingsFileSnapshotAsync(settingsDataDir, { fileName, maxBytes, rejectSecrets }, rawJson, {
       reservedFilePaths,
       fsImpl,
@@ -1238,7 +1238,7 @@ function createSettingsBridge({
       const pluginId = item.pluginId;
       const fileName = item.fileName.trim();
       const maxBytes = clampMaxBytes(item.maxBytes);
-      const rejectSecrets = item.rejectSecrets !== false;
+      const rejectSecrets = !(Object.hasOwn(item, 'rejectSecrets') && item.rejectSecrets === false);
       nextIds.add(pluginId);
       const existing = bindings.get(pluginId);
       if (!existing || existing.fileName !== fileName || existing.maxBytes !== maxBytes || existing.rejectSecrets !== rejectSecrets) {
@@ -1324,7 +1324,7 @@ function createSettingsBridge({
     const existing = bindings.get(pluginId);
     const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
     const maxBytes = clampMaxBytes(spec && spec.maxBytes);
-    const rejectSecrets = !spec || spec.rejectSecrets !== false;
+    const rejectSecrets = !spec || !(Object.hasOwn(spec, 'rejectSecrets') && spec.rejectSecrets === false);
     let entry = existing;
     let shouldEmit = false;
     if (existing && existing.fileName === fileName && existing.maxBytes === maxBytes && existing.rejectSecrets === rejectSecrets) {

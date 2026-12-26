@@ -60,7 +60,8 @@ function createSettingsTabCoordinator() {
       try {
         const dynamic = tab.getLabel();
         if (typeof dynamic === 'string' && dynamic) return dynamic;
-      } catch (_err) {
+      } catch (err) {
+        reportSafeWarn('settings-tab-coordinator:resolveTabLabel', err);
         return tab.label;
       }
     }

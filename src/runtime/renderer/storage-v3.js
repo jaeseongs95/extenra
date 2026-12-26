@@ -192,16 +192,7 @@ function createStorageV3(win, options) {
   }
 
   function safeFormatErrorText(err) {
-    if (err && typeof err === 'object') {
-      const msg = getOwn(err, 'message');
-      if (typeof msg === 'string' && msg) return msg;
-    }
-    try {
-      return _String(err);
-    } catch (_fmtErr) {
-      reportSafeWarn('storage-v3:safeFormatErrorText', _fmtErr);
-      return '[unstringifiable_error]';
-    }
+    return safeFormatErrorMessage(err);
   }
 
   function resolvePersistenceMode() {

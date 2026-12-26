@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const PUBLIC_HYGIENE_FORBIDDEN_RE = /\b(?:(?:SEC|sec)-(?:\d+|REG)|SEC-(?!FETCH\b|CH\b|WEBSOCKET\b|GPC\b|PURPOSE\b)[A-Z][A-Z0-9]*|[Ww][Aa][Vv][Ee]\s*\d+(?=\b|[A-Z_]|$)|[Rr]\d+(?:-(?:[Bb][Ll][Kk]|[Ss][Ee][Cc]|[Nn][Bb]|[Ff])\d+)?|[Ss]\d+[A-Za-z]?-[Ff]\d+|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|D-\d{4}|TC-D\d{4}|[Ii]-\d{4}|i0\d{3}|P[1-5]-F\d+|[Ss]-\d{4}|[Tt]-\d{4}|(?:VER|TR)-\d+|[A-Z][A-Z0-9_]{6,}-ADR-\d+)\b|\b(?:[Ss][Oo][Nn][Aa][Rr]|[Ss][Oo][Nn][Aa][Rr][Qq][Uu][Bb][Ee]|[Nn][Ee][Xx][Uu][Ss])\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.(?:dev|internal|local|lan|corp|home|arpa)\b/;
+const PUBLIC_HYGIENE_FORBIDDEN_RE = /\b(?:(?:SEC|sec)-(?:\d+|REG)|SEC-(?!FETCH\b|CH\b|WEBSOCKET\b|GPC\b|PURPOSE\b)[A-Z][A-Z0-9]*|[Ww][Aa][Vv][Ee]\s*\d+(?=\b|[A-Z_]|$)|[Rr]\d+(?:-(?:[Bb][Ll][Kk]|[Ss][Ee][Cc]|[Nn][Bb]|[Ff])\d+)?|[Ss]\d+[A-Za-z]?-[Ff]\d+|W\d+-\d+|BLK-\d+|NB-\d+|D-R\d+-\d+|D-\d{4}|TC-D\d{4}|[Ii]-\d{4}|i0\d{3}|P[1-5]-F\d+|[Ss]-\d{4}|[Tt]-\d{4}|(?:[Vv][Ee][Rr]|[Tt][Rr])-\d+|[A-Z][A-Z0-9_]{6,}-ADR-\d+)\b|\b(?:[Ss][Oo][Nn][Aa][Rr]|[Ss][Oo][Nn][Aa][Rr][Qq][Uu][Bb][Ee]|[Nn][Ee][Xx][Uu][Ss])\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.(?:dev|internal|local|lan|corp|home|arpa)\b/;
 function scanPublicHygiene(text, label = '<input>') {
   const violations = [];
   const lines = String(text || '').split(/\r?\n/);

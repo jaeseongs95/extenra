@@ -17,7 +17,6 @@ const {
   evaluateUiCondition,
   readStateField,
 } = require('../../core/ui-schema-validator');
-const { safeJsonStringify } = require('../../core/primordial-json');
 const { UI_NODE_TYPE } = require('../../core/domain-enums');
 const {
   _Map,
@@ -32,6 +31,7 @@ const {
   _Set,
   _SetAdd,
   _SetHas,
+  _SetForEach,
   _ArrayIsArray,
   _ArrayJoin,
   _ObjectCreate,
@@ -39,6 +39,7 @@ const {
   _ObjectKeys,
   _ObjectHasOwn,
   _Error,
+  _DateNow,
   _String,
   _StringTrim,
   _StringToLowerCase,
@@ -59,21 +60,66 @@ const {
 } = require('./primordials');
 
 const MAX_SIG_NODES = 4096;
+const MAX_OPTIONS_PER_CONTROL = 500;
 const DEFAULT_LIST_PAGE_SIZE = 200;
 const _NumberIsNaN = Number.isNaN;
 let moduleFieldAriaSeq = 0;
 
-function cloneStateNullProto(src) {
-  const out = _ObjectCreate(null);
-  if (src && typeof src === 'object') {
-    const keys = _ObjectKeys(src);
-    for (let i = 0; i < keys.length; i += 1) {
-      const k = keys[i];
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-      defineSafeDataProp(out, k, src[k]);
+function cloneStateNullProto(src, depth = 0) {
+  if (depth > 16 || src === null || typeof src !== 'object') {
+    return src;
+  }
+  if (_ArrayIsArray(src)) {
+    const arr = [];
+    for (let i = 0; i < src.length; i += 1) {
+      if (_ObjectHasOwn(src, i)) {
+        defineSafeDataProp(arr, i, cloneStateNullProto(src[i], depth + 1));
+      }
     }
+    return arr;
+  }
+  const out = _ObjectCreate(null);
+  const keys = _ObjectKeys(src);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    defineSafeDataProp(out, k, cloneStateNullProto(src[k], depth + 1));
   }
   return out;
+}
+
+function collectPasswordFieldPaths(node, outSet) {
+  if (!node || typeof node !== 'object') return;
+  const nodeType = getOwn(node, 'type');
+  if (nodeType === UI_NODE_TYPE.INPUT) {
+    const rawInputType = getOwn(node, 'inputType');
+    if (typeof rawInputType === 'string' && _StringToLowerCase(_StringTrim(rawInputType)) === 'password') {
+      const pathKey = getOwn(node, 'field') || getOwn(node, 'id');
+      if (typeof pathKey === 'string' && pathKey) {
+        _SetAdd(outSet, pathKey);
+      }
+    }
+  }
+  const children = getOwn(node, 'children');
+  if (_ArrayIsArray(children)) {
+    for (let i = 0; i < children.length; i += 1) {
+      if (_ObjectHasOwn(children, i)) collectPasswordFieldPaths(children[i], outSet);
+    }
+  }
+}
+
+function isPasswordInputElement(el) {
+  if (!el || typeof el !== 'object') return false;
+  if (typeof el.type === 'string' && _StringToLowerCase(_StringTrim(el.type)) === 'password') {
+    return true;
+  }
+  if (typeof el.getAttribute === 'function') {
+    const attrType = el.getAttribute('type');
+    if (typeof attrType === 'string' && _StringToLowerCase(_StringTrim(attrType)) === 'password') {
+      return true;
+    }
+  }
+  return false;
 }
 
 function encodeValueSignature(val, state, depth) {
@@ -419,7 +465,7 @@ const SCHEMA_UI_CSS = `
 }
 .ag-btn:hover:not(:disabled) {
   background: var(--ag-surface-hover, rgba(255, 255, 255, 0.11));
-  border-color: rgba(148, 163, 184, 0.34);
+  border-color: var(--ag-border-strong, #64748b);
 }
 .ag-btn:focus-visible {
   outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
@@ -748,7 +794,7 @@ function setStateField(state, fieldPath, nextVal) {
     const k = parts[i];
     if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') return;
     if (!_ObjectHasOwn(cur, k) || !cur[k] || typeof cur[k] !== 'object') {
-      defineSafeDataProp(cur, k, {});
+      defineSafeDataProp(cur, k, _ObjectCreate(null));
     }
     cur = cur[k];
   }
@@ -966,7 +1012,8 @@ function createSchemaUiController(doc, containerEl, options) {
       syncTabRovingTabindex(entry.btn);
       emitChange(resolveFieldName(), entry.optVal);
     };
-    for (let i = 0; i < opts.length; i += 1) {
+    const optsLen = opts.length > MAX_OPTIONS_PER_CONTROL ? MAX_OPTIONS_PER_CONTROL : opts.length;
+    for (let i = 0; i < optsLen; i += 1) {
       if (!_ObjectHasOwn(opts, i)) continue;
       const o = opts[i];
       const isObjOpt = _Boolean(o && typeof o === 'object');
@@ -1052,13 +1099,18 @@ function createSchemaUiController(doc, containerEl, options) {
     return btn;
   }
 
-  function populateListItems(listEl, rawItems, listState) {
+  function populateListItems(listEl, rawItems, listState, focusNewIndex = -1) {
     let focusedItemId = null;
     let focusedActionId = null;
     let focusedActionIdx = null;
     const listRoot = typeof listEl.getRootNode === 'function' ? listEl.getRootNode() : null;
     const activeEl = (listRoot && listRoot.activeElement) || doc.activeElement;
-    if (activeEl && typeof activeEl.getAttribute === 'function') {
+    if (
+      focusNewIndex < 0 &&
+      activeEl &&
+      typeof activeEl.getAttribute === 'function' &&
+      (typeof listEl.contains !== 'function' || listEl.contains(activeEl))
+    ) {
       focusedItemId = activeEl.getAttribute('data-ag-item-id');
       focusedActionId = activeEl.getAttribute('data-ag-action-id');
       focusedActionIdx = activeEl.getAttribute('data-ag-action-idx');
@@ -1073,6 +1125,7 @@ function createSchemaUiController(doc, containerEl, options) {
     let restoreFocusEl = null;
     let restoreFallbackBtn = null;
     let restoreFallbackLi = null;
+    let newFocusTarget = null;
     for (let i = 0; i < renderCount; i += 1) {
       if (!_ObjectHasOwn(items, i)) continue;
       const item = items[i];
@@ -1157,8 +1210,12 @@ function createSchemaUiController(doc, containerEl, options) {
       if (isFocusedRow) {
         restoreFallbackLi = li;
       }
+      if (focusNewIndex >= 0 && i === focusNewIndex && !newFocusTarget) {
+        newFocusTarget = li;
+      }
       listEl.appendChild(li);
     }
+    let nextMoreBtn = null;
     if (items.length > renderCount) {
       const remaining = items.length - renderCount;
       const moreRow = doc.createElement('li');
@@ -1172,16 +1229,21 @@ function createSchemaUiController(doc, containerEl, options) {
         : `Show more (${remaining} more)`;
       moreBtn.addEventListener('click', (ev) => {
         if (!isTrustedUiEvent(ev, moreBtn)) return;
+        const prevCount = renderCount;
         const nextState = listState || { limit: pageLimit };
         nextState.limit = pageLimit + DEFAULT_LIST_PAGE_SIZE;
-        populateListItems(listEl, rawItems, nextState);
+        populateListItems(listEl, rawItems, nextState, prevCount);
       });
+      nextMoreBtn = moreBtn;
       moreRow.appendChild(moreBtn);
       listEl.appendChild(moreRow);
     }
-    const targetFocus = restoreFocusEl || restoreFallbackBtn || restoreFallbackLi;
+    const targetFocus =
+      focusNewIndex >= 0
+        ? newFocusTarget || nextMoreBtn
+        : restoreFocusEl || restoreFallbackBtn || restoreFallbackLi;
     if (targetFocus && typeof targetFocus.focus === 'function') {
-      if (targetFocus === restoreFallbackLi && typeof targetFocus.setAttribute === 'function') {
+      if ((targetFocus === restoreFallbackLi || targetFocus === newFocusTarget) && typeof targetFocus.setAttribute === 'function') {
         targetFocus.setAttribute('tabindex', '-1');
       }
       try {
@@ -1351,11 +1413,12 @@ function createSchemaUiController(doc, containerEl, options) {
           }
         }
         if (ref.controlEl && nodeType === UI_NODE_TYPE.INPUT) {
+          const normInputType = typeof nodeInputType === 'string' ? _StringToLowerCase(_StringTrim(nodeInputType)) : '';
           ref.controlEl.type =
-            nodeInputType === 'password' || nodeInputType === 'number' || nodeInputType === 'url'
-              ? nodeInputType
+            normInputType === 'password' || normInputType === 'number' || normInputType === 'url'
+              ? normInputType
               : 'text';
-          if (nodeInputType === 'password' || nodeInputType === 'url') {
+          if (normInputType === 'password' || normInputType === 'url') {
             ref.controlEl.setAttribute('spellcheck', 'false');
           } else if (typeof ref.controlEl.removeAttribute === 'function') {
             ref.controlEl.removeAttribute('spellcheck');
@@ -1379,10 +1442,11 @@ function createSchemaUiController(doc, containerEl, options) {
           // Rebuild options only when changed
           const rawOptions = getOwn(node, 'options');
           const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
-          const optSig = safeSignature(opts);
-          if (optSig === null || ref.optSig !== optSig) {
+          const cappedLen = opts.length > MAX_OPTIONS_PER_CONTROL ? MAX_OPTIONS_PER_CONTROL : opts.length;
+          const optSig = ref.optionsRef === opts ? ref.optSig : safeSignature(opts);
+          if (ref.optionsRef !== opts && (optSig === null || ref.optSig !== optSig)) {
             while (ref.controlEl.firstChild) ref.controlEl.removeChild(ref.controlEl.firstChild);
-            for (let i = 0; i < opts.length; i += 1) {
+            for (let i = 0; i < cappedLen; i += 1) {
               if (!_ObjectHasOwn(opts, i)) continue;
               const o = opts[i];
               const isObjOpt = _Boolean(o && typeof o === 'object');
@@ -1393,6 +1457,7 @@ function createSchemaUiController(doc, containerEl, options) {
               ref.controlEl.appendChild(optEl);
             }
             ref.optSig = optSig;
+            ref.optionsRef = opts;
           }
           if (val !== undefined && val !== null) ref.controlEl.value = _String(val);
         }
@@ -1410,14 +1475,15 @@ function createSchemaUiController(doc, containerEl, options) {
             : { btnClass: 'ag-segmented-btn', valueAttr: 'data-ag-segment-value', activeAttr: 'aria-pressed', role: null };
           const rawOptions = getOwn(node, 'options');
           const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
-          const optSig = safeSignature(opts);
-          if (optSig === null || ref.optSig !== optSig) {
+          const optSig = ref.optionsRef === opts ? ref.optSig : safeSignature(opts);
+          if (ref.optionsRef !== opts && (optSig === null || ref.optSig !== optSig)) {
             const getLiveField = () => {
               const cur = (ref.liveSpec && ref.liveSpec.current) || node;
               return getOwn(cur, 'field') || getOwn(cur, 'id');
             };
             renderOptionButtons(ref.controlEl, opts, val, getLiveField, btnCfg);
             ref.optSig = optSig;
+            ref.optionsRef = opts;
           } else {
             const activeStr = val !== undefined && val !== null ? _String(val) : '';
             const kids = ref.controlEl.childNodes || [];
@@ -1619,17 +1685,27 @@ function createSchemaUiController(doc, containerEl, options) {
         controlEl.setAttribute('id', inputControlId);
         if (labelEl) labelEl.setAttribute('for', inputControlId);
         const nodeInputType = getOwn(node, 'inputType');
+        const normInputType = typeof nodeInputType === 'string' ? _StringToLowerCase(_StringTrim(nodeInputType)) : '';
         const nodeInputMode = getOwn(node, 'inputMode');
         const nodePlaceholder = getOwn(node, 'placeholder');
         const nodeError = getOwn(node, 'error');
-        controlEl.type = nodeInputType === 'password' || nodeInputType === 'number' || nodeInputType === 'url' ? nodeInputType : 'text';
-        if (nodeInputType === 'password' || nodeInputType === 'url') {
+        controlEl.type = normInputType === 'password' || normInputType === 'number' || normInputType === 'url' ? normInputType : 'text';
+        if (normInputType === 'password' || normInputType === 'url') {
           controlEl.setAttribute('spellcheck', 'false');
         }
         controlEl.className = 'ag-input';
         if (nodeInputMode) controlEl.setAttribute('inputmode', _String(nodeInputMode));
         if (nodePlaceholder) controlEl.setAttribute('placeholder', _String(nodePlaceholder));
         controlEl.value = stateVal !== undefined && stateVal !== null ? _String(stateVal) : '';
+        let isInputComposing = false;
+        let inputCompositionEndAt = 0;
+        controlEl.addEventListener('compositionstart', () => {
+          isInputComposing = true;
+        });
+        controlEl.addEventListener('compositionend', () => {
+          isInputComposing = false;
+          inputCompositionEndAt = _DateNow();
+        });
         controlEl.addEventListener('input', (ev) => {
           if (!isTrustedUiEvent(ev, controlEl)) return;
           const cur = liveSpec.current || node;
@@ -1638,7 +1714,15 @@ function createSchemaUiController(doc, containerEl, options) {
         });
         controlEl.addEventListener('keydown', (ev) => {
           if (!ev || ev.key !== 'Enter') return;
-          if (ev.isComposing || ev.keyCode === 229 || !isTrustedUiEvent(ev, controlEl)) return;
+          if (
+            isInputComposing ||
+            ev.isComposing ||
+            ev.keyCode === 229 ||
+            _DateNow() - inputCompositionEndAt < 50 ||
+            !isTrustedUiEvent(ev, controlEl)
+          ) {
+            return;
+          }
           const cur = liveSpec.current || node;
           const submitActionId = getOwn(cur, 'submitActionId');
           if (submitActionId) {
@@ -1700,8 +1784,9 @@ function createSchemaUiController(doc, containerEl, options) {
         controlEl.className = 'ag-select';
         const rawOptions = getOwn(node, 'options');
         const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
+        const cappedLen = opts.length > MAX_OPTIONS_PER_CONTROL ? MAX_OPTIONS_PER_CONTROL : opts.length;
         optSig = safeSignature(opts);
-        for (let i = 0; i < opts.length; i += 1) {
+        for (let i = 0; i < cappedLen; i += 1) {
           if (!_ObjectHasOwn(opts, i)) continue;
           const o = opts[i];
           const isObjOpt = _Boolean(o && typeof o === 'object');
@@ -1969,6 +2054,16 @@ function createSchemaUiController(doc, containerEl, options) {
     return cloneStateNullProto(currentState);
   }
 
+  function getMaskedState() {
+    const cloned = cloneStateNullProto(currentState);
+    const pwPaths = new _Set();
+    collectPasswordFieldPaths(currentTree, pwPaths);
+    _SetForEach(pwPaths, (pathStr) => {
+      setStateField(cloned, pathStr, null);
+    });
+    return cloned;
+  }
+
   function getElementById(nodeId) {
     const ref = _MapGet(elementsById, nodeId);
     return ref ? ref.controlEl || ref.wrapperEl : null;
@@ -1991,6 +2086,7 @@ function createSchemaUiController(doc, containerEl, options) {
   return _ObjectFreeze({
     update,
     getState,
+    getMaskedState,
     getElementById,
     dispose,
   });
@@ -2406,7 +2502,17 @@ function isShadowRootLike(root) {
 }
 
 function resolveFocusedElementInRoot(sr, doc, headerSr = null) {
-  if (sr && sr.activeElement) return sr.activeElement;
+  const bodyActive = sr && sr.activeElement ? sr.activeElement : null;
+  if (
+    bodyActive &&
+    headerSr &&
+    headerSr.activeElement &&
+    ((headerSr.host && bodyActive === headerSr.host) ||
+      (typeof bodyActive.getAttribute === 'function' && bodyActive.getAttribute('data-addon-host-attribution-host') === '1'))
+  ) {
+    return headerSr.activeElement;
+  }
+  if (bodyActive) return bodyActive;
   if (headerSr && headerSr.activeElement) return headerSr.activeElement;
   const docActive = doc && doc.activeElement ? doc.activeElement : null;
   if (!docActive) return null;
@@ -2443,8 +2549,9 @@ function buildOverlayNodeSnapshot(el, sr, doc, headerSr = null) {
   }
   const active = resolveFocusedElementInRoot(sr, doc, headerSr);
   const tag = typeof el.tagName === 'string' ? _StringToUpperCase(el.tagName) : null;
+  const isPassword = tag === 'INPUT' && isPasswordInputElement(el);
   const isCheckable = tag === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio');
-  const rawValue = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ? el.value : null;
+  const rawValue = isPassword ? null : tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ? el.value : null;
   const rawTabIndex = getAttr('tabindex');
   let tabIndex = null;
   const trimmedTabIndex = typeof rawTabIndex === 'string' ? _StringTrim(rawTabIndex) : '';

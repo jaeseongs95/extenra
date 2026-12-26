@@ -45,6 +45,7 @@ function isSingleNodeIgnored(cur, extraAttrs, ignoreSet) {
       return true;
     }
     for (let i = 0; i < extraAttrs.length; i += 1) {
+      if (!_ObjectHasOwn(extraAttrs, i)) continue;
       const attrVal = cur.getAttribute(extraAttrs[i]);
       if (attrVal !== null && attrVal !== 'false') return true;
     }
@@ -76,7 +77,9 @@ function walkAncestorsIgnored(node, extraAttrs, ignoreSet, visited) {
 
 function buildSetFromArray(arr) {
   const s = new _Set();
-  for (let i = 0; i < arr.length; i += 1) _SetAdd(s, arr[i]);
+  for (let i = 0; i < arr.length; i += 1) {
+    if (_ObjectHasOwn(arr, i)) _SetAdd(s, arr[i]);
+  }
   return s;
 }
 
@@ -192,6 +195,7 @@ function isInsideSelectorList(node, selectors, options) {
   while (cur && cur.nodeType === 1 && hops < maxHops) {
     hops += 1;
     for (let i = 0; i < selectors.length; i += 1) {
+      if (!_ObjectHasOwn(selectors, i)) continue;
       if (matchesDomSelector(cur, selectors[i], getAttr)) return true;
     }
     cur = cur.parentElement || cur.parentNode;

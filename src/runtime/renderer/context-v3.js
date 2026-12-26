@@ -52,6 +52,9 @@ const {
   captureSafeTimers,
   createSafeAbortController,
   reportSafeWarn,
+  safeFormatErrorMessage,
+  isTrustedUiEvent,
+  MODULE_DOM_PRIMORDIALS,
   _Number,
   _Boolean,
 } = require('./primordials');
@@ -505,7 +508,7 @@ function createAddonContextV3(rawOptions) {
   function reportNonFatal(label, err, isPluginCallback = false) {
     if (isPluginCallback && typeof onPluginError === 'function') {
       try {
-        onPluginError(`${label}: ${err && err.message ? err.message : _String(err)}`);
+        onPluginError(`${label}: ${safeFormatErrorMessage(err)}`);
         return;
       } catch (cbErr) {
         warnContextNonFatal(`${pluginId}:${label}:onPluginError`, cbErr);
@@ -787,48 +790,48 @@ function createAddonContextV3(rawOptions) {
         }
       });
     }
-    if (typeof optGetTitle === 'function' && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
-      try {
-        titleLocaleCleanup = themeAndI18n.onLocaleDidChange(() => {
-          if (closed) return;
-          try {
-            const liveGetTitle = getOwn(opts, 'getTitle');
-            const liveTitle = getOwn(opts, 'title');
-            if (typeof liveGetTitle !== 'function') return;
-            const nextTitle = _String(_ReflectApply(liveGetTitle, opts, []) || liveTitle || '');
-            setTitle(nextTitle);
-            el.setAttribute('aria-label', nextTitle || displayName || pluginId);
-          } catch (err) {
-            reportNonFatal('overlay_get_title_failed', err, true);
-          }
-        });
-      } catch (err) {
-        titleLocaleCleanup = null;
-        reportNonFatal('overlay_locale_subscribe_failed', err);
-      }
-    }
-
     let schemaController = null;
     const optTree = getOwn(opts, 'tree');
     const hasSchemaTree = _Boolean(optTree && typeof optTree === 'object');
-    if (hasSchemaTree) {
-      const optState = getOwn(opts, 'state');
-      const optOnChange = getOwn(opts, 'onChange');
-      const optOnAction = getOwn(opts, 'onAction');
-      schemaController = createSchemaUiController(doc, body, {
-        tree: optTree,
-        state: optState || {},
-        onChange: typeof optOnChange === 'function' ? optOnChange : null,
-        onAction: typeof optOnAction === 'function' ? optOnAction : null,
-        onError:
-          typeof onPluginError === 'function'
-            ? (err, kind) => onPluginError(`overlay_${kind || 'callback'}_failed: ${err && err.message ? err.message : _String(err)}`)
-            : null,
-        themeAndI18n,
-      });
-    }
-
     try {
+      if (typeof optGetTitle === 'function' && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
+        try {
+          titleLocaleCleanup = themeAndI18n.onLocaleDidChange(() => {
+            if (closed) return;
+            try {
+              const liveGetTitle = getOwn(opts, 'getTitle');
+              const liveTitle = getOwn(opts, 'title');
+              if (typeof liveGetTitle !== 'function') return;
+              const nextTitle = _String(_ReflectApply(liveGetTitle, opts, []) || liveTitle || '');
+              setTitle(nextTitle);
+              el.setAttribute('aria-label', nextTitle || displayName || pluginId);
+            } catch (err) {
+              reportNonFatal('overlay_get_title_failed', err, true);
+            }
+          });
+        } catch (err) {
+          titleLocaleCleanup = null;
+          reportNonFatal('overlay_locale_subscribe_failed', err);
+        }
+      }
+
+      if (hasSchemaTree) {
+        const optState = getOwn(opts, 'state');
+        const optOnChange = getOwn(opts, 'onChange');
+        const optOnAction = getOwn(opts, 'onAction');
+        schemaController = createSchemaUiController(doc, body, {
+          tree: optTree,
+          state: optState || {},
+          onChange: typeof optOnChange === 'function' ? optOnChange : null,
+          onAction: typeof optOnAction === 'function' ? optOnAction : null,
+          onError:
+            typeof onPluginError === 'function'
+              ? (err, kind) => onPluginError(`overlay_${kind || 'callback'}_failed: ${safeFormatErrorMessage(err)}`)
+              : null,
+          themeAndI18n,
+        });
+      }
+
       if (kind === OVERLAY_KINDS.POPUP) {
         parentModalEntry = findActiveModalHostForPopup(doc, pluginId);
       }
@@ -882,6 +885,10 @@ function createAddonContextV3(rawOptions) {
 
       if (isModal && typeof el.addEventListener === 'function') {
         el.addEventListener('cancel', (ev) => {
+          if (!isTrustedUiEvent(ev, el, MODULE_DOM_PRIMORDIALS)) {
+            if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+            return;
+          }
           if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
           close();
         });
@@ -964,7 +971,7 @@ function createAddonContextV3(rawOptions) {
           getStyleText: () => (chromeStyleEl ? _String(chromeStyleEl.textContent || '') : null),
           getBorderRadius: () => (el && el.style ? el.style.borderRadius || null : null),
           isOpen: () => !closed,
-          getState: () => (schemaController ? schemaController.getState() : null),
+          getState: () => (schemaController ? schemaController.getMaskedState() : null),
           getNodeSnapshot: (target) => buildOverlayNodeSnapshot(resolveOverlayTargetElement(sr, sr, target), sr, doc),
           getTargetViewportBox: (target) => readElementViewportBox(resolveOverlayTargetElement(sr, sr, target)),
         });
@@ -1009,7 +1016,7 @@ function createAddonContextV3(rawOptions) {
         if (!closed && typeof setTitle === 'function') setTitle(nextTitle);
       },
       getState: () => (schemaController ? schemaController.getState() : null),
-      getElementById: (nodeId) => (schemaController ? schemaController.getElementById(nodeId) : null),
+      getElementById: () => null,
       close,
     });
   }
@@ -1521,6 +1528,9 @@ function createAddonContextV3(rawOptions) {
       const disposeStore = () => {
         if (storeDisposed) return;
         storeDisposed = true;
+        if (typeof removeDisposer === 'function') {
+          removeDisposer(disposeStore);
+        }
         for (let i = entries.length - 1; i >= 0; i -= 1) {
           const d = entries[i];
           try {

@@ -84,11 +84,7 @@ function isTransientLockError(err) {
  */
 function normalizePathKey(p, fsImpl = fs) {
   const resolved = path.resolve(p);
-  try {
-    return isFilesystemCaseInsensitiveAtPath(resolved, fsImpl) ? resolved.toLowerCase() : resolved;
-  } catch (_err) {
-    return resolved;
-  }
+  return isFilesystemCaseInsensitiveAtPath(resolved, fsImpl) ? resolved.toLowerCase() : resolved;
 }
 
 /**
@@ -100,11 +96,7 @@ function normalizePathKey(p, fsImpl = fs) {
  */
 async function normalizePathKeyAsync(p, fsImpl = fs) {
   const resolved = path.resolve(p);
-  try {
-    return (await isFilesystemCaseInsensitiveAtPathAsync(resolved, fsImpl)) ? resolved.toLowerCase() : resolved;
-  } catch (_err) {
-    return resolved;
-  }
+  return (await isFilesystemCaseInsensitiveAtPathAsync(resolved, fsImpl)) ? resolved.toLowerCase() : resolved;
 }
 
 function clampMaxBytes(raw) {

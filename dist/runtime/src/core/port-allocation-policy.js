@@ -69,19 +69,17 @@ function isValidPortNumber(port) {
  * @returns {boolean}
  */
 function isValidPortPluginId(pluginId) {
-  if (typeof pluginId !== 'string') return false;
-  const trimmed = pluginId.trim();
+  if (typeof pluginId !== 'string' || !pluginId || pluginId !== pluginId.trim()) return false;
   if (
-    !trimmed ||
-    trimmed.includes('..') ||
-    trimmed.endsWith('.') ||
-    FORBIDDEN_PLUGIN_IDS.has(trimmed) ||
-    trimmed.startsWith('host.')
+    pluginId.includes('..') ||
+    pluginId.endsWith('.') ||
+    FORBIDDEN_PLUGIN_IDS.has(pluginId) ||
+    pluginId.startsWith('host.')
   ) {
     return false;
   }
-  if (WINDOWS_RESERVED_PLUGIN_ID_RE.test(trimmed)) return false;
-  return PORT_PLUGIN_ID_RE.test(trimmed);
+  if (WINDOWS_RESERVED_PLUGIN_ID_RE.test(pluginId)) return false;
+  return PORT_PLUGIN_ID_RE.test(pluginId);
 }
 
 /**

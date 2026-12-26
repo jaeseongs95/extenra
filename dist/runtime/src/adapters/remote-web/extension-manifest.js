@@ -10,7 +10,7 @@
  *   `permissions: ["storage"]`, and zero `host_permissions`, `background`, or `web_accessible_resources`.
  */
 
-const { SecurityPolicyError } = require('./origin-guard');
+const { SecurityPolicyError, validateRawUrlSyntax } = require('./origin-guard');
 
 const EXTENSION_CONTENT_SCRIPT_FILENAME = 'content-script.js';
 const SAFE_SCRIPT_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -18,6 +18,7 @@ const MV3_NUMERIC_VERSION_RE = /^\d+(?:\.\d+){0,3}$/;
 const SHA_HEX_RE = /^[a-f0-9]{6,64}$/i;
 
 const _FunctionCall = Function.prototype.call;
+const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
@@ -30,16 +31,63 @@ const _SetAdd = _FunctionCall.bind(Set.prototype.add);
 const _SetForEach = _FunctionCall.bind(Set.prototype.forEach);
 const _SetSize = _FunctionCall.bind(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
 const _String = String;
+const _StringCharCodeAt = _FunctionCall.bind(String.prototype.charCodeAt);
+const _StringIndexOf = _FunctionCall.bind(String.prototype.indexOf);
+const _StringSlice = _FunctionCall.bind(String.prototype.slice);
 const _StringTrim = _FunctionCall.bind(String.prototype.trim);
 const _StringToLowerCase = _FunctionCall.bind(String.prototype.toLowerCase);
 const _StringIncludes = _FunctionCall.bind(String.prototype.includes);
 const _StringStartsWith = _FunctionCall.bind(String.prototype.startsWith);
 const _StringEndsWith = _FunctionCall.bind(String.prototype.endsWith);
-const _StringReplace = _FunctionCall.bind(String.prototype.replace);
 const _StringSplit = _FunctionCall.bind(String.prototype.split);
 const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
 const _URL = typeof URL === 'function' ? URL : null;
 const _URLParse = _URL && typeof _URL.parse === 'function' ? _URL.parse : null;
+const _URLProto = _URL && _URL.prototype ? _URL.prototype : null;
+const _getUrlProtocol = _URLProto && Object.getOwnPropertyDescriptor(_URLProto, 'protocol')?.get
+  ? _FunctionCall.bind(Object.getOwnPropertyDescriptor(_URLProto, 'protocol').get)
+  : (u) => u.protocol;
+const _getUrlUsername = _URLProto && Object.getOwnPropertyDescriptor(_URLProto, 'username')?.get
+  ? _FunctionCall.bind(Object.getOwnPropertyDescriptor(_URLProto, 'username').get)
+  : (u) => u.username;
+const _getUrlPassword = _URLProto && Object.getOwnPropertyDescriptor(_URLProto, 'password')?.get
+  ? _FunctionCall.bind(Object.getOwnPropertyDescriptor(_URLProto, 'password').get)
+  : (u) => u.password;
+const _getUrlPort = _URLProto && Object.getOwnPropertyDescriptor(_URLProto, 'port')?.get
+  ? _FunctionCall.bind(Object.getOwnPropertyDescriptor(_URLProto, 'port').get)
+  : (u) => u.port;
+const _getUrlPathname = _URLProto && Object.getOwnPropertyDescriptor(_URLProto, 'pathname')?.get
+  ? _FunctionCall.bind(Object.getOwnPropertyDescriptor(_URLProto, 'pathname').get)
+  : (u) => u.pathname;
+const _getUrlSearch = _URLProto && Object.getOwnPropertyDescriptor(_URLProto, 'search')?.get
+  ? _FunctionCall.bind(Object.getOwnPropertyDescriptor(_URLProto, 'search').get)
+  : (u) => u.search;
+const _getUrlHash = _URLProto && Object.getOwnPropertyDescriptor(_URLProto, 'hash')?.get
+  ? _FunctionCall.bind(Object.getOwnPropertyDescriptor(_URLProto, 'hash').get)
+  : (u) => u.hash;
+const _getUrlHostname = _URLProto && Object.getOwnPropertyDescriptor(_URLProto, 'hostname')?.get
+  ? _FunctionCall.bind(Object.getOwnPropertyDescriptor(_URLProto, 'hostname').get)
+  : (u) => u.hostname;
+
+function pushOwn(arr, len, val) {
+  _ObjectDefineProperty(arr, len, { value: val, writable: true, enumerable: true, configurable: true });
+  return len + 1;
+}
+
+function stripLeadingV(raw) {
+  if (!raw) return raw;
+  const c0 = _StringCharCodeAt(raw, 0);
+  return c0 === 0x76 || c0 === 0x56 ? _StringSlice(raw, 1) : raw;
+}
+
+function takeBeforePlusOrHyphen(raw) {
+  const idxPlus = _StringIndexOf(raw, '+');
+  const idxHyphen = _StringIndexOf(raw, '-');
+  if (idxPlus === -1 && idxHyphen === -1) return raw;
+  if (idxPlus === -1) return _StringSlice(raw, 0, idxHyphen);
+  if (idxHyphen === -1) return _StringSlice(raw, 0, idxPlus);
+  return _StringSlice(raw, 0, idxPlus < idxHyphen ? idxPlus : idxHyphen);
+}
 
 function readOwn(obj, key, defaultVal) {
   if (!obj || typeof obj !== 'object') return defaultVal;
@@ -66,8 +114,8 @@ function normalizeMv3Version(rawVersion) {
   if (typeof rawVersion !== 'string' || !_StringTrim(rawVersion)) {
     throw new SecurityPolicyError('ERR_INVALID_EXTENSION_VERSION', 'Extension version must be a non-empty string.');
   }
-  const stripped = _StringReplace(_StringTrim(rawVersion), /^v/i, '');
-  const numericPart = _StringSplit(stripped, /[+-]/)[0];
+  const stripped = stripLeadingV(_StringTrim(rawVersion));
+  const numericPart = takeBeforePlusOrHyphen(stripped);
   if (_RegExpExec(MV3_NUMERIC_VERSION_RE, numericPart) === null) {
     throw new SecurityPolicyError(
       'ERR_INVALID_EXTENSION_VERSION',
@@ -76,8 +124,10 @@ function normalizeMv3Version(rawVersion) {
   }
   const rawSegments = _StringSplit(numericPart, '.');
   const segments = [];
+  let segCount = 0;
   let hasPositive = false;
   for (let i = 0; i < rawSegments.length; i += 1) {
+    if (!_ObjectHasOwn(rawSegments, i)) continue;
     const seg = _Number(rawSegments[i]);
     if (!_NumberIsInteger(seg) || seg < 0 || seg > 65535) {
       throw new SecurityPolicyError(
@@ -86,7 +136,7 @@ function normalizeMv3Version(rawVersion) {
       );
     }
     if (seg > 0) hasPositive = true;
-    segments[segments.length] = seg;
+    segCount = pushOwn(segments, segCount, seg);
   }
   if (!hasPositive) {
     throw new SecurityPolicyError(
@@ -128,6 +178,12 @@ function buildExtensionMatchPatterns(allowedOrigins) {
         `Invalid MV3 extension origin entry: ${_String(raw)}`
       );
     }
+    if (typeof validateRawUrlSyntax === 'function' && !validateRawUrlSyntax(trimmed).ok) {
+      throw new SecurityPolicyError(
+        'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
+        `Invalid MV3 extension origin syntax: ${_String(raw)}`
+      );
+    }
 
     const parsed = parseUrlSafe(trimmed);
     if (!parsed) {
@@ -137,31 +193,32 @@ function buildExtensionMatchPatterns(allowedOrigins) {
       );
     }
 
-    if (_StringToLowerCase(_String(parsed.protocol || '')) !== 'https:') {
+    if (_StringToLowerCase(_String(_getUrlProtocol(parsed) || '')) !== 'https:') {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
         `MV3 extension origin must use https: protocol: ${_String(raw)}`
       );
     }
-    if (parsed.username || parsed.password) {
+    if (_getUrlUsername(parsed) || _getUrlPassword(parsed)) {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
         `MV3 extension origin must not include credentials: ${_String(raw)}`
       );
     }
-    if (parsed.port !== '') {
+    if (_getUrlPort(parsed) !== '') {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
         `MV3 extension match patterns do not allow custom ports: ${_String(raw)}`
       );
     }
-    if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+    const pathname = _getUrlPathname(parsed);
+    if ((pathname && pathname !== '/') || _getUrlSearch(parsed) || _getUrlHash(parsed)) {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
         `MV3 extension origin must not include path, query, or fragment: ${_String(raw)}`
       );
     }
-    const hostname = _StringToLowerCase(_String(parsed.hostname || ''));
+    const hostname = _StringToLowerCase(_String(_getUrlHostname(parsed) || ''));
     if (!hostname || _StringIncludes(hostname, '*') || _StringStartsWith(hostname, '.') || _StringEndsWith(hostname, '.')) {
       throw new SecurityPolicyError(
         'ERR_EXTENSION_ALLOWED_ORIGINS_INVALID',
@@ -179,8 +236,9 @@ function buildExtensionMatchPatterns(allowedOrigins) {
     );
   }
   const arr = [];
+  let arrCount = 0;
   _SetForEach(patterns, (val) => {
-    arr[arr.length] = val;
+    arrCount = pushOwn(arr, arrCount, val);
   });
   _ArraySort(arr, (a, b) => (a < b ? -1 : _Number(a > b)));
   return _ObjectFreeze(arr);
@@ -217,9 +275,9 @@ function buildMv3ExtensionManifest(rawOptions = null) {
     (typeof profileDisplayName === 'string' && _StringTrim(profileDisplayName)) ||
     (typeof profileId === 'string' && _StringTrim(profileId)) ||
     'Remote Web';
-  const name = `${rawDisplayName} Addon Host`.slice(0, 75);
+  const name = _StringSlice(`${rawDisplayName} Addon Host`, 0, 75);
   const mv3Version = normalizeMv3Version(version);
-  const rawVerClean = _StringReplace(_StringTrim(_String(version)), /^v/i, '');
+  const rawVerClean = stripLeadingV(_StringTrim(_String(version)));
   const cleanSha8 =
     typeof contentSha8 === 'string' && _RegExpExec(SHA_HEX_RE, _StringTrim(contentSha8)) !== null
       ? _StringToLowerCase(_StringTrim(contentSha8))
@@ -227,8 +285,10 @@ function buildMv3ExtensionManifest(rawOptions = null) {
   const versionName = cleanSha8 ? `${rawVerClean} (${cleanSha8})` : rawVerClean;
   const matches = buildExtensionMatchPatterns(readOwn(profile, 'allowedOrigins', undefined));
   const matchesCopy = [];
+  let mCount = 0;
   for (let i = 0; i < matches.length; i += 1) {
-    matchesCopy[matchesCopy.length] = matches[i];
+    if (!_ObjectHasOwn(matches, i)) continue;
+    mCount = pushOwn(matchesCopy, mCount, matches[i]);
   }
 
   return {

@@ -288,7 +288,7 @@ function canonicalItemKey(val, seen, depth, budget, memo) {
 
 function registerComplexDuplicateCheck(item, seenComplexBuckets, budget, memo) {
   const bucketKey = canonicalItemKey(item, new Set(), 0, budget, memo);
-  if (budget.overflow || budget.sawDepth) return true;
+  if (budget.overflow || budget.sawDepth) return 'overflow';
   const bucket = seenComplexBuckets.get(bucketKey);
   if (!bucket) {
     seenComplexBuckets.set(bucketKey, [item]);
@@ -321,10 +321,10 @@ function hasDuplicateItems(arr) {
       const primKey = item === null ? 'n:null' : `${typeof item}:${Object.is(item, -0) ? '0' : String(item)}`;
       if (seenPrimitives.has(primKey)) return true;
       seenPrimitives.add(primKey);
-    } else if (registerComplexDuplicateCheck(item, seenComplexBuckets, budget, memo)) {
-      return true;
-    } else if (budget.overflow) {
-      return 'overflow';
+    } else {
+      const complexRes = registerComplexDuplicateCheck(item, seenComplexBuckets, budget, memo);
+      if (complexRes) return complexRes;
+      if (budget.overflow) return 'overflow';
     }
   }
   return false;

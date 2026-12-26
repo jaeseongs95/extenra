@@ -240,15 +240,19 @@ test(
             });
             globalThis.__v3Popup = popup;
 
-            const inp = popup.getElementById('name-input');
+            const getElNull = popup.getElementById('name-input') === null;
+            const inpWrap = popup.element.shadowRoot.querySelector('[data-ag-node-id="name-input"]');
+            const inp = inpWrap && inpWrap.querySelector('input');
             inp.focus();
             const activeBefore = popup.element.shadowRoot.activeElement === inp;
             popup.update(makeTree('Patched'), { name: 'Alice' });
             const activeAfter = popup.element.shadowRoot.activeElement === inp;
-            const sameNode = popup.getElementById('name-input') === inp;
+            const afterWrap = popup.element.shadowRoot.querySelector('[data-ag-node-id="name-input"]');
+            const sameNode = Boolean(afterWrap && afterWrap.querySelector('input') === inp);
 
             // Synthetic .click() MUST be blocked by ev.isTrusted check
-            const btn = popup.getElementById('act-btn');
+            const btnWrap = popup.element.shadowRoot.querySelector('[data-ag-node-id="act-btn"]');
+            const btn = btnWrap && btnWrap.tagName === 'BUTTON' ? btnWrap : btnWrap && btnWrap.querySelector('button');
             btn.click();
             const afterSynthetic = globalThis.__v3ActionCount;
             const btnRect = btn.getBoundingClientRect();
@@ -256,6 +260,7 @@ test(
 
             return {
               badgeText: popup.attributionBadge.textContent,
+              getElNull,
               activeBefore,
               activeAfter,
               sameNode,
