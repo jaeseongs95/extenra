@@ -253,6 +253,21 @@ function buildExtensionMatchPatterns(allowedOrigins) {
   return _ObjectFreeze(arr);
 }
 
+function sanitizeManifestHeaderText(raw, fallback) {
+  const str = typeof raw === 'string' ? raw : '';
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const c = _StringCharCodeAt(str, i);
+    if (c <= 0x1f || c === 0x7f) {
+      out += ' ';
+    } else {
+      out += str[i];
+    }
+  }
+  const trimmed = _StringTrim(out);
+  return trimmed || fallback;
+}
+
 /**
  * Generates a Manifest V3 browser extension `manifest.json` object for the Remote Web bundle.
  *
@@ -280,13 +295,15 @@ function buildMv3ExtensionManifest(rawOptions = null) {
 
   const profileDisplayName = readOwn(profile, 'displayName', null);
   const profileId = readOwn(profile, 'id', null);
-  const rawDisplayName =
+  const rawDisplayName = sanitizeManifestHeaderText(
     (typeof profileDisplayName === 'string' && _StringTrim(profileDisplayName)) ||
-    (typeof profileId === 'string' && _StringTrim(profileId)) ||
-    'Remote Web';
+      (typeof profileId === 'string' && _StringTrim(profileId)) ||
+      'Remote Web',
+    'Remote Web'
+  );
   const name = _StringSlice(`${rawDisplayName} Addon Host`, 0, 75);
   const mv3Version = normalizeMv3Version(version);
-  const rawVerClean = stripLeadingV(_StringTrim(_String(version)));
+  const rawVerClean = sanitizeManifestHeaderText(stripLeadingV(_StringTrim(_String(version))), mv3Version);
   const cleanSha8 =
     typeof contentSha8 === 'string' && _RegExpExec(SHA_HEX_RE, _StringTrim(contentSha8)) !== null
       ? _StringToLowerCase(_StringTrim(contentSha8))

@@ -145,6 +145,8 @@ const _OrigPromiseSpeciesGetterString =
   typeof _OrigPromiseSpeciesGetter === 'function' ? _FunctionToString(_OrigPromiseSpeciesGetter) : null;
 const _NOOP = () => undefined;
 const _HARDENED_PROMISES = new _WeakSet();
+const _SHADOWED_GETTERS = new _WeakSet();
+const _ObjectCtor = Object;
 
 const _AsyncFunctionProto = _ObjectGetPrototypeOf(async function () {});
 const _GeneratorFunctionProto = _ObjectGetPrototypeOf(function* () {});
@@ -1036,6 +1038,43 @@ function defineSafeThenShadowIfMissing(obj) {
   }
 }
 
+function wrapOwnGetterAccessorSafe(propDesc) {
+  const clonedAcc = cloneOwnDescriptorSafe(propDesc);
+  if (!clonedAcc) return null;
+  if (typeof clonedAcc.get === 'function' && !_WeakSetHas(_SHADOWED_GETTERS, clonedAcc.get)) {
+    const origGet = clonedAcc.get;
+    const wrappedGet = function shadowedGetter() {
+      return shadowThenableDeepInner(_ReflectApply(origGet, this, []), new _WeakMap(), 0);
+    };
+    _WeakSetAdd(_SHADOWED_GETTERS, wrappedGet);
+    clonedAcc.get = wrappedGet;
+  }
+  return clonedAcc;
+}
+
+function getExtensibleCollectionSlotKind(val) {
+  if (_MapSizeGet) {
+    try { _MapSizeGet(val); return 'map'; } catch { /* not a Map */ }
+  }
+  if (_SetSizeGet) {
+    try { _SetSizeGet(val); return 'set'; } catch { /* not a Set */ }
+  }
+  return null;
+}
+
+function isUnpoisonedPlainObjectCtor() {
+  const ctorDesc = _ObjectGetOwnPropertyDescriptor(_ObjectPrototype, 'constructor');
+  if (
+    !ctorDesc ||
+    _ObjectHasOwn(ctorDesc, 'get') ||
+    _ObjectHasOwn(ctorDesc, 'set') ||
+    ctorDesc.value !== _ObjectCtor
+  ) {
+    return false;
+  }
+  return hasNoStaticSpecies(_ObjectCtor);
+}
+
 function copyShadowedOwnProps(src, dst, seenMap, depth, skipLength) {
   let hasOwnThen = false;
   const keys = getAllOwnKeys(src);
@@ -1062,14 +1101,8 @@ function copyShadowedOwnProps(src, dst, seenMap, depth, skipLength) {
       continue;
     }
     if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
-      const clonedAcc = cloneOwnDescriptorSafe(propDesc);
+      const clonedAcc = wrapOwnGetterAccessorSafe(propDesc);
       if (clonedAcc) {
-        if (typeof clonedAcc.get === 'function') {
-          const origGet = clonedAcc.get;
-          clonedAcc.get = function shadowedGetter() {
-            return shadowThenableDeepInner(_ReflectApply(origGet, this, []), new _WeakMap(), 0);
-          };
-        }
         try { _ObjectDefineProperty(dst, k, clonedAcc); } catch { /* skip non-redefinable intrinsic */ }
       }
       continue;
@@ -1121,30 +1154,29 @@ function cloneAndShadowSlotObject(val, slotKind, seenMap, depth, freezeResult) {
     return freezeResult ? _ObjectFreeze(clone) : clone;
   } else {
     const mirror = _ObjectCreate(_ObjectGetPrototypeOf(val));
-    const handler = {
-      get(_t, prop, receiver) {
-        if (prop === 'then') {
-          if (_ObjectHasOwn(mirror, 'then')) return mirror.then;
-          return undefined;
-        }
-        if (_ObjectHasOwn(mirror, prop)) return mirror[prop];
-        const rawVal = _ReflectGet(val, prop, val);
-        if (typeof rawVal === 'function' && prop !== 'constructor') {
-          return function boundSlotMethod() {
-            const callThis = this === receiver || this === undefined ? val : this;
-            return _ReflectApply(rawVal, callThis, arguments);
-          };
-        }
-        return rawVal;
-      },
-      has(_t, prop) {
-        if (prop === 'then') return true;
-        return prop in mirror || prop in val;
-      },
-      getOwnPropertyDescriptor(_t, prop) {
-        if (_ObjectHasOwn(mirror, prop)) return _ObjectGetOwnPropertyDescriptor(mirror, prop);
+    const handler = _ObjectCreate(null);
+    handler.get = function getSlotProp(_t, prop, receiver) {
+      if (prop === 'then') {
+        if (_ObjectHasOwn(mirror, 'then')) return mirror.then;
         return undefined;
-      },
+      }
+      if (_ObjectHasOwn(mirror, prop)) return mirror[prop];
+      const rawVal = _ReflectGet(val, prop, val);
+      if (typeof rawVal === 'function' && prop !== 'constructor') {
+        return function boundSlotMethod() {
+          const callThis = this === receiver || this === undefined ? val : this;
+          return _ReflectApply(rawVal, callThis, arguments);
+        };
+      }
+      return rawVal;
+    };
+    handler.has = function hasSlotProp(_t, prop) {
+      if (prop === 'then') return true;
+      return prop in mirror || prop in val;
+    };
+    handler.getOwnPropertyDescriptor = function getSlotOwnPropDesc(_t, prop) {
+      if (_ObjectHasOwn(mirror, prop)) return _ObjectGetOwnPropertyDescriptor(mirror, prop);
+      return undefined;
     };
     if (freezeResult) {
       handler.set = () => false;
@@ -1173,7 +1205,7 @@ function cloneAndShadowPlainTree(val, seenMap, depth, freezeResult, preserveProt
   if (isArr) {
     clone = [];
   } else {
-    let proto = _ObjectPrototype;
+    let proto;
     try {
       proto = _ObjectGetPrototypeOf(val);
     } catch {
@@ -1202,7 +1234,7 @@ function cloneAndShadowFunction(val, seenMap, depth, freezeResult) {
       if (dstDesc && !dstDesc.configurable) continue;
     }
     if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
-      const clonedAcc = cloneOwnDescriptorSafe(propDesc);
+      const clonedAcc = wrapOwnGetterAccessorSafe(propDesc);
       if (clonedAcc) {
         try {
           _ObjectDefineProperty(wrapper, k, clonedAcc);
@@ -1242,7 +1274,8 @@ function shadowThenableDeepInner(val, seenMap, depth) {
   if (_WeakMapHas(seenMap, val)) {
     return _WeakMapGet(seenMap, val);
   }
-  if (isNativePromise(val)) {
+  const isArr = _ArrayIsArray(val);
+  if (!isArr && isNativePromise(val)) {
     const safeP = _WeakSetHas(_HARDENED_PROMISES, val) ? val : hardenReturnedPromise(val);
     _WeakMapSet(seenMap, val, safeP);
     return safeP;
@@ -1267,7 +1300,20 @@ function shadowThenableDeepInner(val, seenMap, depth) {
       const k = fnKeys[i];
       if (k === 'then' || k === 'prototype') continue;
       const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
-      if (!propDesc || _ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) continue;
+      if (!propDesc) continue;
+      if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
+        if (typeof propDesc.get === 'function' && !_WeakSetHas(_SHADOWED_GETTERS, propDesc.get)) {
+          if (propDesc.configurable) {
+            const wrappedAcc = wrapOwnGetterAccessorSafe(propDesc);
+            if (wrappedAcc) {
+              _ObjectDefineProperty(val, k, wrappedAcc);
+            }
+          } else {
+            needsFnClone = true;
+          }
+        }
+        continue;
+      }
       const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
       if (nextVal !== propDesc.value) {
         if (propDesc.configurable) {
@@ -1294,16 +1340,19 @@ function shadowThenableDeepInner(val, seenMap, depth) {
     _WeakMapSet(seenMap, val, masked);
     return masked;
   }
-  const slotKind = getBuiltinInternalSlotKind(val);
   if (!isExt) {
-    if (slotKind !== null) {
-      return cloneAndShadowSlotObject(val, slotKind, seenMap, depth, true);
+    if (!isArr) {
+      const slotKind = getBuiltinInternalSlotKind(val);
+      if (slotKind !== null) {
+        return cloneAndShadowSlotObject(val, slotKind, seenMap, depth, true);
+      }
     }
     return cloneAndShadowPlainTree(val, seenMap, depth, true, !isPlainObjectOrArrayForClone(val));
   }
   defineSafeThenShadowIfMissing(val);
   _WeakMapSet(seenMap, val, val);
-  if (slotKind === 'map') {
+  const collectionKind = isArr ? null : getExtensibleCollectionSlotKind(val);
+  if (collectionKind === 'map') {
     const entries = [];
     let changed = false;
     _MapForEach(val, (mv, mk) => {
@@ -1318,7 +1367,7 @@ function shadowThenableDeepInner(val, seenMap, depth) {
         _MapSet(val, entries[i][0], entries[i][1]);
       }
     }
-  } else if (slotKind === 'set') {
+  } else if (collectionKind === 'set') {
     const entries = [];
     let changed = false;
     _SetForEach(val, (sv) => {
@@ -1334,47 +1383,44 @@ function shadowThenableDeepInner(val, seenMap, depth) {
     }
   }
   let needsPlainClone = false;
-  if (_ArrayIsArray(val)) {
-    for (let i = 0; i < val.length; i += 1) {
-      const itemDesc = _ObjectGetOwnPropertyDescriptor(val, i);
-      if (!itemDesc || _ObjectHasOwn(itemDesc, 'get') || _ObjectHasOwn(itemDesc, 'set')) continue;
-      const nextItem = shadowThenableDeepInner(itemDesc.value, seenMap, depth + 1);
-      if (nextItem !== itemDesc.value) {
-        if (itemDesc.configurable) {
-          _ObjectDefineProperty(
-            val,
-            i,
-            makeDataDesc(nextItem, _Boolean(itemDesc.writable), _Boolean(itemDesc.enumerable), true)
-          );
+  const keys = getAllOwnKeys(val);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === 'then' || (isArr && k === 'length')) continue;
+    const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
+    if (!propDesc) continue;
+    if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
+      if (typeof propDesc.get === 'function' && !_WeakSetHas(_SHADOWED_GETTERS, propDesc.get)) {
+        if (propDesc.configurable) {
+          const wrappedAcc = wrapOwnGetterAccessorSafe(propDesc);
+          if (wrappedAcc) {
+            _ObjectDefineProperty(val, k, wrappedAcc);
+          }
         } else {
           needsPlainClone = true;
         }
       }
+      continue;
     }
-  } else {
-    const keys = getAllOwnKeys(val);
-    for (let i = 0; i < keys.length; i += 1) {
-      const k = keys[i];
-      if (k === 'then') continue;
-      const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
-      if (!propDesc || _ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) continue;
-      const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
-      if (nextVal !== propDesc.value) {
-        if (propDesc.configurable) {
-          _ObjectDefineProperty(
-            val,
-            k,
-            makeDataDesc(nextVal, _Boolean(propDesc.writable), _Boolean(propDesc.enumerable), true)
-          );
-        } else {
-          needsPlainClone = true;
-        }
+    const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
+    if (nextVal !== propDesc.value) {
+      if (propDesc.configurable) {
+        _ObjectDefineProperty(
+          val,
+          k,
+          makeDataDesc(nextVal, _Boolean(propDesc.writable), _Boolean(propDesc.enumerable), true)
+        );
+      } else {
+        needsPlainClone = true;
       }
     }
   }
   if (needsPlainClone) {
-    if (slotKind !== null) {
-      return cloneAndShadowSlotObject(val, slotKind, seenMap, depth, false);
+    if (!isArr) {
+      const slotKind = collectionKind !== null ? collectionKind : getBuiltinInternalSlotKind(val);
+      if (slotKind !== null) {
+        return cloneAndShadowSlotObject(val, slotKind, seenMap, depth, false);
+      }
     }
     if (isPlainObjectOrArrayForClone(val)) {
       return cloneAndShadowPlainTree(val, seenMap, depth, false, false);
@@ -1382,6 +1428,69 @@ function shadowThenableDeepInner(val, seenMap, depth) {
     return cloneAndShadowPlainTree(val, seenMap, depth, false, true);
   }
   return shadowThenableOnResolvedValue(val);
+}
+
+function shadowThenablePlainJsonInner(val, seenMap, depth) {
+  if (val === null || typeof val !== 'object') {
+    return val;
+  }
+  if (depth > MAX_SHADOW_DEPTH) {
+    throw new _Error('ERR_THENABLE_SHADOW_DEPTH');
+  }
+  if (_WeakMapHas(seenMap, val)) {
+    return _WeakMapGet(seenMap, val);
+  }
+  if (!isPlainObjectOrArrayForClone(val) || !_ObjectIsExtensible(val)) {
+    return shadowThenableDeepInner(val, seenMap, depth);
+  }
+  _WeakMapSet(seenMap, val, val);
+  if (_ArrayIsArray(val)) {
+    defineSafeThenShadowIfMissing(val);
+    for (let i = 0; i < val.length; i += 1) {
+      if (_ObjectHasOwn(val, i)) {
+        const nextItem = shadowThenablePlainJsonInner(val[i], seenMap, depth + 1);
+        if (nextItem !== val[i]) {
+          _ObjectDefineProperty(val, i, makeDataDesc(nextItem, true, true, true));
+        }
+      }
+    }
+    return val;
+  }
+  const ownThenDesc = _ObjectGetOwnPropertyDescriptor(val, 'then');
+  if (ownThenDesc) {
+    if (_ObjectHasOwn(ownThenDesc, 'get') || _ObjectHasOwn(ownThenDesc, 'set') || typeof ownThenDesc.value === 'function') {
+      return shadowThenableDeepInner(val, seenMap, depth);
+    }
+    const nextThen = shadowThenablePlainJsonInner(ownThenDesc.value, seenMap, depth + 1);
+    _ObjectDefineProperty(val, 'then', makeDataDesc(nextThen, false, _Boolean(ownThenDesc.enumerable), false));
+  } else {
+    _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, false, false, false));
+  }
+  const keys = _ObjectKeys(val);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === 'then') continue;
+    const child = val[k];
+    const nextChild = shadowThenablePlainJsonInner(child, seenMap, depth + 1);
+    if (nextChild !== child) {
+      _ObjectDefineProperty(val, k, makeDataDesc(nextChild, true, true, true));
+    }
+  }
+  return val;
+}
+
+/**
+ * Fast-path recursive thenable shadowing for freshly created host JSON trees
+ * (e.g. `JSON.parse`, `sanitizeBusPayload`), avoiding per-node slot-probe exceptions.
+ *
+ * @param {unknown} val
+ * @returns {unknown}
+ */
+function shadowThenablePlainJson(val) {
+  if (val === null || typeof val !== 'object') {
+    return val;
+  }
+  return shadowThenablePlainJsonInner(val, new _WeakMap(), 0);
 }
 
 /**
@@ -1508,6 +1617,22 @@ function invokePromiseNoopThen(target) {
 function isNativePromise(val) {
   if (val === null || typeof val !== 'object') return false;
   if (_WeakSetHas(_HARDENED_PROMISES, val)) return true;
+  if (!_ObjectHasOwn(val, 'constructor')) {
+    let fastProto = null;
+    try {
+      fastProto = _ObjectGetPrototypeOf(val);
+    } catch {
+      fastProto = undefined;
+    }
+    if ((fastProto === _ObjectPrototype || fastProto === null) && (fastProto === null || isUnpoisonedPlainObjectCtor())) {
+      try {
+        invokePromiseNoopThen(val);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
   const directProbe = probePromiseBrandOnTarget(val, val);
   if (directProbe !== null) return directProbe;
   if (!_ObjectHasOwn(val, 'constructor')) {
@@ -1910,6 +2035,7 @@ module.exports = {
   pinSafePromiseConstructor,
   shadowThenableOnResolvedValue,
   shadowThenableDeep,
+  shadowThenablePlainJson,
   hardenReturnedPromise,
   isNativePromise,
   makeResolvedPromise,

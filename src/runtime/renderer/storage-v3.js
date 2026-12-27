@@ -15,7 +15,7 @@
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
 const { STORAGE_PERSISTENCE_MODES } = require('../../core/domain-enums');
 const { safeJsonStringify } = require('../../core/primordial-json');
-const { makeResolvedPromise, makeRejectedPromise, observeAsyncValue, safeResolveAndThen, shadowThenableOnResolvedValue, shadowThenableDeep } = require('./promise-safe');
+const { makeResolvedPromise, makeRejectedPromise, observeAsyncValue, safeResolveAndThen, shadowThenableOnResolvedValue, shadowThenableDeep, shadowThenablePlainJson } = require('./promise-safe');
 const {
   _ObjectFreeze,
   _ObjectCreate,
@@ -457,7 +457,7 @@ function createStorageV3(win, options) {
             _MapDelete(bucket.map, key);
             return persistExpiryCleanup(undefined);
           }
-          return shadowThenableDeep(sanitizeBusPayload(rec.v));
+          return shadowThenablePlainJson(sanitizeBusPayload(rec.v));
         });
       },
 
@@ -470,7 +470,7 @@ function createStorageV3(win, options) {
             if (rec.exp !== null && rec.exp <= now) {
               pushSafe(expired, k);
             } else {
-              defineSafeDataProp(out, k, shadowThenableDeep(sanitizeBusPayload(rec.v)));
+              defineSafeDataProp(out, k, shadowThenablePlainJson(sanitizeBusPayload(rec.v)));
             }
           });
           const guardedOut = shadowThenableOnResolvedValue(out);

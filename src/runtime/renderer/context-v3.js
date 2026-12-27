@@ -75,10 +75,15 @@ const {
   reportSafeWarn,
   safeFormatErrorMessage,
   isTrustedUiEvent,
+  readEventModifierSafe,
+  readEventPropSafe,
+  safePreventDefault,
   captureDomPrimordials,
   MODULE_DOM_PRIMORDIALS,
   _Number,
   _Boolean,
+  regexTestSafe,
+  freezeNullDict,
 } = require('./primordials');
 const {
   _Promise,
@@ -89,7 +94,19 @@ const {
   safeResolveAndThen,
   shadowThenableOnResolvedValue,
   shadowThenableDeep,
+  shadowThenablePlainJson,
 } = require('./promise-safe');
+
+const FORM_CONTROL_TAGS = freezeNullDict({
+  BUTTON: true,
+  INPUT: true,
+  SELECT: true,
+  TEXTAREA: true,
+  OPTION: true,
+  OPTGROUP: true,
+  FIELDSET: true,
+});
+const INTEGER_TABINDEX_RE = /^\s*[+-]?\d+\s*$/;
 
 // Null-prototype descriptor isolates property definition from inherited Object.prototype accessors.
 function defineSafeReadOnlyProp(target, key, value) {
@@ -223,7 +240,7 @@ function decorateNetResponse(res) {
   attachNonEnumerableMethod(out, 'json', () => {
     try {
       const parsed = _JSONParse(_String(out.bodyText !== undefined && out.bodyText !== null ? out.bodyText : ''));
-      return makeResolvedPromise(shadowThenableDeep(parsed));
+      return makeResolvedPromise(shadowThenablePlainJson(parsed));
     } catch (err) {
       return makeRejectedPromise(err);
     }
@@ -828,9 +845,32 @@ function createAddonContextV3(rawOptions) {
     let canvasThemeUnsub = null;
     const isOverlayFocusableVisible = (candidate, rootBoundary) => {
       if (!candidate) return false;
-      if (candidate.disabled === true) return false;
-      if (typeof candidate.hasAttribute === 'function' && candidate.hasAttribute('disabled')) return false;
-      if (typeof candidate.getAttribute === 'function' && candidate.getAttribute('tabindex') === '-1') return false;
+      const candTag = typeof candidate.tagName === 'string' ? _StringToUpperCase(_String(candidate.tagName)) : '';
+      if (_ObjectHasOwn(FORM_CONTROL_TAGS, candTag) && candidate.disabled === true) return false;
+      if (typeof candidate.hasAttribute === 'function' && candidate.hasAttribute('disabled') && _ObjectHasOwn(FORM_CONTROL_TAGS, candTag)) {
+        return false;
+      }
+      if (typeof candidate.hasAttribute === 'function' && candidate.hasAttribute('tabindex')) {
+        const rawTi = candidate.getAttribute('tabindex');
+        if (typeof rawTi !== 'string' || !regexTestSafe(INTEGER_TABINDEX_RE, rawTi) || _Number(rawTi) < 0) {
+          return false;
+        }
+      }
+      if (candTag === 'SUMMARY') {
+        const p = candidate.parentElement || candidate.parentNode;
+        const pTag = p && typeof p.tagName === 'string' ? _StringToUpperCase(_String(p.tagName)) : '';
+        if (pTag !== 'DETAILS') return false;
+        const kids = p.children || p.childNodes || [];
+        let firstSummary = null;
+        for (let k = 0; k < kids.length; k += 1) {
+          const ch = kids[k];
+          if (ch && typeof ch.tagName === 'string' && _StringToUpperCase(_String(ch.tagName)) === 'SUMMARY') {
+            firstSummary = ch;
+            break;
+          }
+        }
+        if (candidate !== firstSummary) return false;
+      }
       if (typeof candidate.matches === 'function') {
         try {
           if (candidate.matches(':disabled')) return false;
@@ -852,7 +892,10 @@ function createAddonContextV3(rawOptions) {
             return false;
           }
         }
-        if (cur.style && (cur.style.display === 'none' || cur.style.visibility === 'hidden')) {
+        if (
+          cur.style &&
+          (cur.style.display === 'none' || cur.style.visibility === 'hidden' || cur.style.visibility === 'collapse')
+        ) {
           return false;
         }
         if (cur !== prev && typeof cur.tagName === 'string') {
@@ -881,7 +924,7 @@ function createAddonContextV3(rawOptions) {
       if (win && typeof win.getComputedStyle === 'function') {
         try {
           const cs = win.getComputedStyle(candidate);
-          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse')) return false;
         } catch (_csErr) {
           // Ignore getComputedStyle error on detached mock elements.
         }
@@ -971,9 +1014,42 @@ function createAddonContextV3(rawOptions) {
           if (prevChromeCleanup) prevChromeCleanup();
         };
       }
+      let isOverlayComposing = false;
+      let overlayCompositionEndAt = 0;
+      if (typeof el.addEventListener === 'function') {
+        el.addEventListener(
+          'compositionstart',
+          () => {
+            isOverlayComposing = true;
+          },
+          true
+        );
+        el.addEventListener(
+          'compositionend',
+          () => {
+            isOverlayComposing = false;
+            overlayCompositionEndAt = _DateNow();
+          },
+          true
+        );
+      }
+      const focusModalCandidate = (list, fromEnd) => {
+        const start = fromEnd ? list.length - 1 : 0;
+        const step = fromEnd ? -1 : 1;
+        for (let idx = start; idx >= 0 && idx < list.length; idx += step) {
+          const cand = list[idx];
+          if (!cand || typeof cand.focus !== 'function') continue;
+          cand.focus();
+          if (!domPrims.hasNativeDom) return true;
+          const nowActive = (canvasSr && canvasSr.activeElement) || sr.activeElement || doc.activeElement;
+          if (nowActive === cand) return true;
+        }
+        return false;
+      };
       if (isModal && typeof el.addEventListener === 'function') {
         el.addEventListener('keydown', (ev) => {
-          if (!ev || ev.key !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
+          const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+          if (evKey !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
           const focusableSel =
             'button:not(:disabled):not([disabled]):not([hidden]), input:not(:disabled):not([disabled]):not([hidden]), select:not(:disabled):not([disabled]):not([hidden]), textarea:not(:disabled):not([disabled]):not([hidden]), a[href]:not([hidden]), summary:not([hidden]), [tabindex]:not([tabindex="-1"]):not([hidden])';
           const headerFocusables = sr.querySelectorAll(focusableSel);
@@ -1001,12 +1077,13 @@ function createAddonContextV3(rawOptions) {
           const first = focusables[0];
           const last = focusables[focusables.length - 1];
           const active = (canvasSr && canvasSr.activeElement) || sr.activeElement || doc.activeElement;
-          if (ev.shiftKey && active === first) {
-            if (typeof ev.preventDefault === 'function') ev.preventDefault();
-            if (typeof last.focus === 'function') last.focus();
-          } else if (!ev.shiftKey && active === last) {
-            if (typeof ev.preventDefault === 'function') ev.preventDefault();
-            if (typeof first.focus === 'function') first.focus();
+          const shiftKey = readEventModifierSafe(ev, 'shiftKey', domPrims.keyShiftKeyGet);
+          if (shiftKey && active === first) {
+            safePreventDefault(ev, domPrims);
+            focusModalCandidate(focusables, true);
+          } else if (!shiftKey && active === last) {
+            safePreventDefault(ev, domPrims);
+            focusModalCandidate(focusables, false);
           }
         });
       }
@@ -1101,11 +1178,9 @@ function createAddonContextV3(rawOptions) {
 
       if (isModal && typeof el.addEventListener === 'function') {
         el.addEventListener('cancel', (ev) => {
-          if (!isTrustedUiEvent(ev, el, domPrims)) {
-            if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-            return;
-          }
-          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          safePreventDefault(ev, domPrims);
+          if (!isTrustedUiEvent(ev, el, domPrims)) return;
+          if (isOverlayComposing || _DateNow() - overlayCompositionEndAt < 50) return;
           close();
         });
       }
@@ -1127,14 +1202,28 @@ function createAddonContextV3(rawOptions) {
 
       if (win && typeof win.addEventListener === 'function') {
         const onKeyDown = (ev) => {
-          if (closed || !ev || ev.key !== 'Escape') return;
+          if (closed || !ev) return;
+          const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+          if (evKey !== 'Escape') return;
           if (v3EscapeStack.length > 0 && v3EscapeStack[v3EscapeStack.length - 1] !== close) return;
-          if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
+          const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
+          const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
+          const evDefaultPrevented =
+            readEventPropSafe(ev, 'defaultPrevented', domPrims.eventDefaultPreventedGet, false) === true;
+          if (
+            isOverlayComposing ||
+            evComposing ||
+            evKeyCode === 229 ||
+            _DateNow() - overlayCompositionEndAt < 50 ||
+            evDefaultPrevented
+          ) {
+            return;
+          }
           if (!isTrustedUiEvent(ev, win, domPrims)) return;
           if (escapeHandlers.length > 0) {
             const topHandler = escapeHandlers[escapeHandlers.length - 1];
             escapeHandlers.length -= 1;
-            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            safePreventDefault(ev, domPrims);
             if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
             try {
               if (topHandler() !== false) return;
@@ -1143,7 +1232,7 @@ function createAddonContextV3(rawOptions) {
               return;
             }
           }
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          safePreventDefault(ev, domPrims);
           if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
           close();
         };
@@ -1190,9 +1279,9 @@ function createAddonContextV3(rawOptions) {
           isOpen: () => !closed,
           getState: () => (schemaController ? schemaController.getMaskedState() : null),
           getNodeSnapshot: (target) => {
-            const searchRoot = canvasSr || sr;
-            const found = resolveOverlayTargetElement(searchRoot, searchRoot, target) || (canvasSr ? resolveOverlayTargetElement(sr, sr, target) : null);
-            return buildOverlayNodeSnapshot(found, found && canvasSr && resolveOverlayTargetElement(canvasSr, canvasSr, target) ? canvasSr : sr, doc);
+            const inCanvas = canvasSr ? resolveOverlayTargetElement(canvasSr, canvasSr, target) : null;
+            const found = inCanvas || resolveOverlayTargetElement(sr, sr, target);
+            return buildOverlayNodeSnapshot(found, inCanvas ? canvasSr : sr, doc);
           },
           getTargetViewportBox: (target) => {
             const searchRoot = canvasSr || sr;
@@ -1328,19 +1417,19 @@ function createAddonContextV3(rawOptions) {
 
   const getRemoteBridgeStateFn = () => {
     if (!supportsRemoteHostBridge) {
-      return _ObjectFreeze({ available: false, connected: false, baseUrl: null });
+      return _ObjectFreeze(shadowThenableOnResolvedValue({ available: false, connected: false, baseUrl: null }));
     }
     try {
       const st = hostBridge.getRemoteBridgeStatus();
       const rawBaseUrl = getOwn(st, 'baseUrl');
-      return _ObjectFreeze({
+      return _ObjectFreeze(shadowThenableOnResolvedValue({
         available: true,
         connected: !!(st && getOwn(st, 'connected') === true),
         baseUrl: typeof rawBaseUrl === 'string' ? rawBaseUrl : null,
-      });
+      }));
     } catch (_err) {
       reportSafeWarn(`context-v3:getRemoteBridgeSnapshot(${pluginId})`, _err);
-      return _ObjectFreeze({ available: true, connected: false, baseUrl: null });
+      return _ObjectFreeze(shadowThenableOnResolvedValue({ available: true, connected: false, baseUrl: null }));
     }
   };
 
@@ -1479,11 +1568,11 @@ function createAddonContextV3(rawOptions) {
       if (typeof openHostBridgeDialog === 'function') {
         return openHostBridgeDialog();
       }
-      return _ObjectFreeze({
+      return _ObjectFreeze(shadowThenableOnResolvedValue({
         ok: false,
         reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE',
         diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' })),
-      });
+      }));
     },
     registerSettingsPage(spec) {
       assertActive();

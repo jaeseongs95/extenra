@@ -37,13 +37,9 @@ const {
   getOwn,
   regexTestSafe,
   reportSafeWarn,
+  MODULE_DOM_PRIMORDIALS,
   _Number,
 } = require('./primordials');
-
-const _NativeMutationObserver =
-  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
-    ? globalThis.MutationObserver
-    : null;
 
 const _RGB_COLOR_RE = /^rgba?\(\s*([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*[,/]\s*([0-9.]+))?\s*\)$/i;
 const HOST_LOCALE_STORAGE_KEY = 'addon-host:settings-ui-lang';
@@ -142,6 +138,7 @@ const DARK_TOKENS = freezeNullDict({
   '--ag-border': 'rgba(255, 255, 255, 0.09)',
   '--ag-border-strong': '#64748b',
   '--ag-input-border': '#64748b',
+  '--ag-progress-track': '#090d14',
   '--ag-toggle-off-bg': '#64748b',
   '--ag-toggle-off-border': '#94a3b8',
   '--ag-text': '#f1f5f9',
@@ -181,6 +178,7 @@ const LIGHT_TOKENS = freezeNullDict({
   '--ag-border': 'rgba(15, 23, 42, 0.11)',
   '--ag-border-strong': '#64748b',
   '--ag-input-border': '#64748b',
+  '--ag-progress-track': '#e2e8f0',
   '--ag-toggle-off-bg': '#64748b',
   '--ag-toggle-off-border': '#475569',
   '--ag-text': '#0f172a',
@@ -353,7 +351,7 @@ function createThemeAndI18n(doc, win, opts) {
   try {
     const MutationObs =
       (win && win !== globalThis && typeof win.MutationObserver === 'function' ? win.MutationObserver : null) ||
-      _NativeMutationObserver ||
+      MODULE_DOM_PRIMORDIALS.MutationObserverCtor ||
       (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
     if (typeof MutationObs === 'function' && doc) {
       themeObserver = new MutationObs(scheduleMediaCheck);
@@ -574,11 +572,14 @@ function createThemeAndI18n(doc, win, opts) {
     return (key, params = null) => {
       const k = _String(key || '');
       if (!k) return '';
+      const rawLocale = _String(getLocale() || 'en');
+      const fullLoc = _StringToLowerCase(rawLocale);
       const lang = getLanguage();
-      const fullLoc = _StringToLowerCase(_String(getLocale() || 'en'));
+      const hitKey = resolveLocaleDictKey(safeBundles, rawLocale, fullLoc, lang);
       const langDict =
-        (_ObjectHasOwn(safeBundles, fullLoc) && safeBundles[fullLoc] && typeof safeBundles[fullLoc] === 'object' ? safeBundles[fullLoc] : null) ||
-        (_ObjectHasOwn(safeBundles, lang) && safeBundles[lang] && typeof safeBundles[lang] === 'object' ? safeBundles[lang] : null);
+        hitKey !== null && safeBundles[hitKey] && typeof safeBundles[hitKey] === 'object'
+          ? safeBundles[hitKey]
+          : null;
       const enDict = _ObjectHasOwn(safeBundles, 'en') && safeBundles.en && typeof safeBundles.en === 'object' ? safeBundles.en : null;
       const tpl =
         (langDict && _ObjectHasOwn(langDict, k) && typeof langDict[k] === 'string'

@@ -135,7 +135,7 @@ const IMAGE_FN_NAME_MAP = createLookupMap([
   'image',
   'src',
 ]);
-const KEYFRAMES_NAME_RE = /^@-?(?:webkit-)?keyframes\s+([a-zA-Z0-9_-]+)/i;
+const KEYFRAMES_NAME_RE = /^@-?(?:webkit-)?keyframes\s+(?:"((?:\\.|[^"\\])+)"|'((?:\\.|[^'\\])+)'|((?:\\.|[^\s{;])+))/i;
 const ANIM_DECL_RE = /(^|[;{])(\s*animation(?:-name)?\s*:)([^;}]+)/gi;
 const IDENT_TOKEN_RE = /[a-zA-Z0-9_-]+/g;
 
@@ -881,6 +881,12 @@ function hasDisallowedOwnerUrl(str) {
       i += 1;
       continue;
     }
+    if (ch === '/' && i + 1 < str.length && str[i + 1] === '*') {
+      const endComment = _StringIndexOf(str, '*/', i + 2);
+      if (endComment === -1) return true;
+      i = endComment + 2;
+      continue;
+    }
     if (ch === '"' || ch === "'") {
       quote = ch;
       i += 1;
@@ -987,9 +993,35 @@ function hasForbiddenOwnerNesting(cleanCss, inKeyframes = false) {
 }
 
 function hasDisallowedOwnerAtRule(decoded) {
+  let quote = null;
   let i = 0;
   while (i < decoded.length) {
-    if (decoded[i] !== '@') {
+    const ch = decoded[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && i + 1 < decoded.length && decoded[i + 1] === '*') {
+      const endComment = _StringIndexOf(decoded, '*/', i + 2);
+      if (endComment === -1) return true;
+      i = endComment + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch !== '@') {
       i += 1;
       continue;
     }
@@ -1109,13 +1141,25 @@ function validateSafeCssText(cssText, opts) {
     }
     if (
       hasDisallowedOwnerUrl(strippedSpace) ||
+      (strippedCollapsed !== strippedSpace && hasDisallowedOwnerUrl(strippedCollapsed)) ||
       (decoded !== strippedSpace && hasDisallowedOwnerUrl(decoded)) ||
       (identDecoded !== strippedSpace && hasDisallowedOwnerUrl(identDecoded)) ||
+      (identDecodedSpace !== strippedSpace &&
+        identDecodedSpace !== identDecoded &&
+        hasDisallowedOwnerUrl(identDecodedSpace)) ||
+      (identDecodedCollapsed !== strippedSpace &&
+        identDecodedCollapsed !== identDecoded &&
+        identDecodedCollapsed !== identDecodedSpace &&
+        hasDisallowedOwnerUrl(identDecodedCollapsed)) ||
       hasDisallowedOwnerImageFunction(strippedSpace) ||
       (strippedCollapsed !== strippedSpace && hasDisallowedOwnerImageFunction(strippedCollapsed)) ||
       (identDecoded !== strippedSpace && hasDisallowedOwnerImageFunction(identDecoded)) ||
+      (identDecodedSpace !== strippedSpace &&
+        identDecodedSpace !== identDecoded &&
+        hasDisallowedOwnerImageFunction(identDecodedSpace)) ||
       (identDecodedCollapsed !== identDecoded &&
         identDecodedCollapsed !== strippedCollapsed &&
+        identDecodedCollapsed !== identDecodedSpace &&
         hasDisallowedOwnerImageFunction(identDecodedCollapsed))
     ) {
       return { ok: false, reason: 'ERR_UNSAFE_CSS_CONSTRUCT' };
@@ -1271,7 +1315,8 @@ function collectDeclaredKeyframes(cleanCss, nameSet) {
       collectDeclaredKeyframes(body, nameSet);
     } else {
       const km = _RegExpExec(KEYFRAMES_NAME_RE, prelude);
-      if (km && km[1]) _SetAdd(nameSet, km[1]);
+      const kfName = km ? km[1] || km[2] || km[3] : '';
+      if (kfName) _SetAdd(nameSet, kfName);
     }
     i = closeIdx + 1;
   }
@@ -1338,18 +1383,19 @@ function scopeCssToOwner(cssText, pluginId, sharedKeyframes) {
       const trimmed = _StringTrim(parts[idx]);
       if (!trimmed) continue;
       let scoped;
+      const lowerTrimmed = _StringToLowerCase(trimmed);
       const isExactHostSelector =
-        _StringStartsWith(trimmed, ':host') &&
-        (trimmed.length === 5 ||
-          trimmed[5] === '(' ||
-          trimmed[5] === ':' ||
-          trimmed[5] === '.' ||
-          trimmed[5] === '[' ||
-          trimmed[5] === ' ' ||
-          trimmed[5] === '>' ||
-          trimmed[5] === '+' ||
-          trimmed[5] === '~' ||
-          trimmed[5] === ',');
+        _StringStartsWith(lowerTrimmed, ':host') &&
+        (lowerTrimmed.length === 5 ||
+          lowerTrimmed[5] === '(' ||
+          lowerTrimmed[5] === ':' ||
+          lowerTrimmed[5] === '.' ||
+          lowerTrimmed[5] === '[' ||
+          isWhitespaceChar(lowerTrimmed[5]) ||
+          lowerTrimmed[5] === '>' ||
+          lowerTrimmed[5] === '+' ||
+          lowerTrimmed[5] === '~' ||
+          lowerTrimmed[5] === ',');
       if (isExactHostSelector) {
         scoped = trimmed;
       } else if (
@@ -1400,11 +1446,12 @@ function scopeCssToOwner(cssText, pluginId, sharedKeyframes) {
     } else if (_StringStartsWith(lowerPrelude, '@keyframes') || _StringStartsWith(lowerPrelude, '@-webkit-keyframes')) {
       const trimmedPrelude = _StringTrim(prelude);
       const km = _RegExpExec(KEYFRAMES_NAME_RE, trimmedPrelude);
-      if (km && km[1]) {
-        const nameIdx = _StringIndexOf(prelude, km[1]);
+      const kfName = km ? km[1] || km[2] || km[3] : '';
+      if (kfName) {
+        const nameIdx = _StringIndexOf(prelude, kfName);
         const scopedPrelude =
           nameIdx >= 0
-            ? `${_StringSlice(prelude, 0, nameIdx)}${km[1]}${kfSuffix}${_StringSlice(prelude, nameIdx + km[1].length)}`
+            ? `${_StringSlice(prelude, 0, nameIdx)}${kfName}${kfSuffix}${_StringSlice(prelude, nameIdx + kfName.length)}`
             : prelude;
         out += `${scopedPrelude}{${body}}`;
       } else {

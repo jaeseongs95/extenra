@@ -737,6 +737,10 @@ const SCHEMA_UI_CSS = `
   outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 2px;
 }
+.ag-tab-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .ag-field-error {
   font-size: 11.5px;
   color: var(--ag-danger, #f87171);
@@ -745,24 +749,32 @@ const SCHEMA_UI_CSS = `
 .ag-progress {
   appearance: none;
   -webkit-appearance: none;
+  box-sizing: border-box;
   width: 100%;
-  height: 6px;
-  border: none;
+  height: 8px;
+  border: 1px solid var(--ag-border-strong, #64748b);
   border-radius: 999px;
   overflow: hidden;
-  background: var(--ag-border-strong, rgba(255, 255, 255, 0.14));
+  background: var(--ag-progress-track, #090d14);
 }
 .ag-progress::-webkit-progress-bar {
-  background: var(--ag-border-strong, rgba(255, 255, 255, 0.14));
+  background: var(--ag-progress-track, #090d14);
   border-radius: 999px;
 }
 .ag-progress::-webkit-progress-value {
-  background: var(--ag-primary-hover, #3b82f6);
+  background: var(--ag-accent, #38bdf8);
   border-radius: 999px;
 }
-.ag-progress[data-variant="success"]::-webkit-progress-value { background: var(--ag-success, #4ade80); }
-.ag-progress[data-variant="warning"]::-webkit-progress-value { background: var(--ag-warning, #fbbf24); }
-.ag-progress[data-variant="danger"]::-webkit-progress-value { background: var(--ag-danger, #f87171); }
+.ag-progress::-moz-progress-bar {
+  background: var(--ag-accent, #38bdf8);
+  border-radius: 999px;
+}
+.ag-progress[data-variant="success"]::-webkit-progress-value,
+.ag-progress[data-variant="success"]::-moz-progress-bar { background: var(--ag-success, #4ade80); }
+.ag-progress[data-variant="warning"]::-webkit-progress-value,
+.ag-progress[data-variant="warning"]::-moz-progress-bar { background: var(--ag-warning, #fbbf24); }
+.ag-progress[data-variant="danger"]::-webkit-progress-value,
+.ag-progress[data-variant="danger"]::-moz-progress-bar { background: var(--ag-danger, #f87171); }
 .ag-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .ag-list-item {
   display: flex;
@@ -935,7 +947,6 @@ function createSchemaUiController(doc, containerEl, options) {
       }
       const kids = controlEl.childNodes || [];
       const isTabsControl = controlEl.getAttribute('data-ag-tabs') === '1';
-      let rovingTab = null;
       for (let i = 0; i < kids.length; i += 1) {
         const kid = kids[i];
         if (kid && 'disabled' in kid) {
@@ -943,22 +954,43 @@ function createSchemaUiController(doc, containerEl, options) {
             typeof kid.getAttribute === 'function' && kid.getAttribute('data-ag-opt-disabled') === '1';
           kid.disabled = disabled || optDisabled;
         }
-        if (isTabsControl && kid && typeof kid.setAttribute === 'function') {
-          if (disabled) {
-            kid.setAttribute('tabindex', '-1');
-          } else if (!rovingTab && typeof kid.getAttribute === 'function' && kid.getAttribute('aria-selected') === 'true') {
-            rovingTab = kid;
+      }
+      if (isTabsControl) {
+        syncTabsRovingTabindex(controlEl, disabled ? null : undefined, disabled);
+      }
+    }
+  }
+
+  function syncTabsRovingTabindex(tablistEl, preferredBtn, groupDisabled = false) {
+    if (!tablistEl) return;
+    const kids = tablistEl.childNodes || [];
+    let target = null;
+    if (!groupDisabled) {
+      if (preferredBtn && !preferredBtn.disabled && typeof preferredBtn.setAttribute === 'function') {
+        target = preferredBtn;
+      } else {
+        for (let i = 0; i < kids.length; i += 1) {
+          const kid = kids[i];
+          if (kid && !kid.disabled && typeof kid.getAttribute === 'function' && kid.getAttribute('aria-selected') === 'true') {
+            target = kid;
+            break;
+          }
+        }
+        if (!target) {
+          for (let i = 0; i < kids.length; i += 1) {
+            const kid = kids[i];
+            if (kid && !kid.disabled) {
+              target = kid;
+              break;
+            }
           }
         }
       }
-      if (isTabsControl && !disabled) {
-        if (!rovingTab && kids.length > 0) rovingTab = kids[0];
-        for (let i = 0; i < kids.length; i += 1) {
-          const kid = kids[i];
-          if (kid && typeof kid.setAttribute === 'function') {
-            kid.setAttribute('tabindex', kid === rovingTab ? '0' : '-1');
-          }
-        }
+    }
+    for (let i = 0; i < kids.length; i += 1) {
+      const kid = kids[i];
+      if (kid && typeof kid.setAttribute === 'function') {
+        kid.setAttribute('tabindex', !groupDisabled && kid === target && !kid.disabled ? '0' : '-1');
       }
     }
   }
@@ -1009,34 +1041,7 @@ function createSchemaUiController(doc, containerEl, options) {
     const resolveFieldName = () => (typeof fieldNameOrGetter === 'function' ? fieldNameOrGetter() : fieldNameOrGetter);
     const syncTabRovingTabindex = (selectedBtn) => {
       if (cfg.role !== 'tab') return;
-      const kids = targetEl.childNodes || [];
-      let matched = null;
-      if (selectedBtn && !selectedBtn.disabled && typeof selectedBtn.setAttribute === 'function') {
-        matched = selectedBtn;
-      } else {
-        for (let j = 0; j < kids.length; j += 1) {
-          const kid = kids[j];
-          if (kid && !kid.disabled && typeof kid.getAttribute === 'function' && kid.getAttribute(cfg.activeAttr) === 'true') {
-            matched = kid;
-            break;
-          }
-        }
-        if (!matched) {
-          for (let j = 0; j < kids.length; j += 1) {
-            const kid = kids[j];
-            if (kid && !kid.disabled) {
-              matched = kid;
-              break;
-            }
-          }
-        }
-      }
-      for (let j = 0; j < kids.length; j += 1) {
-        const kid = kids[j];
-        if (kid && typeof kid.setAttribute === 'function') {
-          kid.setAttribute('tabindex', kid === matched && !kid.disabled ? '0' : '-1');
-        }
-      }
+      syncTabsRovingTabindex(targetEl, selectedBtn || undefined, false);
     };
     const activateEntry = (entry) => {
       if (!entry || !entry.btn || entry.btn.disabled) return;
@@ -1497,6 +1502,9 @@ function createSchemaUiController(doc, containerEl, options) {
               const optEl = doc.createElement('option');
               optEl.value = _String(rawOptVal);
               optEl.textContent = _String(isObjOpt ? getOwn(o, 'label') || rawOptVal : o);
+              if (isObjOpt && getOwn(o, 'disabled') === true) {
+                optEl.disabled = true;
+              }
               ref.controlEl.appendChild(optEl);
             }
             ref.optSig = optSig;
@@ -1530,23 +1538,15 @@ function createSchemaUiController(doc, containerEl, options) {
           } else {
             const activeStr = val !== undefined && val !== null ? _String(val) : '';
             const kids = ref.controlEl.childNodes || [];
-            let activeKid = null;
             for (let i = 0; i < kids.length; i += 1) {
               const kid = kids[i];
               if (kid && typeof kid.getAttribute === 'function' && typeof kid.setAttribute === 'function') {
                 const isSelected = kid.getAttribute(btnCfg.valueAttr) === activeStr;
                 kid.setAttribute(btnCfg.activeAttr, isSelected ? 'true' : 'false');
-                if (isSelected && !activeKid) activeKid = kid;
               }
             }
             if (isTabs) {
-              const rovingTarget = activeKid || (kids.length > 0 ? kids[0] : null);
-              for (let i = 0; i < kids.length; i += 1) {
-                const kid = kids[i];
-                if (kid && typeof kid.setAttribute === 'function') {
-                  kid.setAttribute('tabindex', kid === rovingTarget ? '0' : '-1');
-                }
-              }
+              syncTabsRovingTabindex(ref.controlEl, undefined, false);
             }
           }
           applyCommonFlags(ref.wrapperEl, ref.controlEl, node);
@@ -1852,6 +1852,9 @@ function createSchemaUiController(doc, containerEl, options) {
           const optEl = doc.createElement('option');
           optEl.value = _String(rawOptVal);
           optEl.textContent = _String(isObjOpt ? getOwn(o, 'label') || rawOptVal : o);
+          if (isObjOpt && getOwn(o, 'disabled') === true) {
+            optEl.disabled = true;
+          }
           controlEl.appendChild(optEl);
         }
         if (stateVal !== undefined && stateVal !== null) controlEl.value = _String(stateVal);

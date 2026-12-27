@@ -72,8 +72,12 @@ function copyOwnArray(src) {
   return out;
 }
 
+const MAX_MANIFEST_COPY_DEPTH = 16;
+
 function copyOwnValueSafe(val, depth = 0) {
-  if (depth > 8) return null;
+  if (depth > MAX_MANIFEST_COPY_DEPTH) {
+    throw new Error('ERR_MANIFEST_MAX_DEPTH_EXCEEDED');
+  }
   if (val === null || typeof val !== 'object') return val;
   if (_ArrayIsArray(val)) {
     const out = [];

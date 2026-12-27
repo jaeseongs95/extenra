@@ -41,6 +41,9 @@ const {
   pushSafeOwn,
   getOwn,
   isTrustedUiEvent,
+  readEventModifierSafe,
+  readEventPropSafe,
+  safePreventDefault,
   captureDomPrimordials,
   MODULE_DOM_PRIMORDIALS,
   captureSafeTimers,
@@ -814,11 +817,14 @@ function createToastAndDialogManager(doc, win, options) {
           promptCompositionEndAt = _DateNow();
         });
         inputEl.addEventListener('keydown', (ev) => {
-          if (!ev || ev.key !== 'Enter') return;
+          const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+          if (evKey !== 'Enter') return;
+          const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
+          const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
           if (
             isPromptComposing ||
-            ev.isComposing ||
-            ev.keyCode === 229 ||
+            evComposing ||
+            evKeyCode === 229 ||
             _DateNow() - promptCompositionEndAt < 50 ||
             !isTrustedUiEvent(ev, inputEl, domPrims)
           ) {
@@ -867,11 +873,8 @@ function createToastAndDialogManager(doc, win, options) {
 
       if (typeof dlg.addEventListener === 'function') {
         dlg.addEventListener('cancel', (ev) => {
-          if (!isTrustedUiEvent(ev, dlg, domPrims)) {
-            if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-            return;
-          }
-          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          safePreventDefault(ev, domPrims);
+          if (!isTrustedUiEvent(ev, dlg, domPrims)) return;
           finish(mode === DIALOG_MODES.PROMPT ? null : false);
         });
         dlg.addEventListener('close', () => {
@@ -879,17 +882,19 @@ function createToastAndDialogManager(doc, win, options) {
           finish(mode === DIALOG_MODES.PROMPT ? null : false);
         });
         dlg.addEventListener('keydown', (ev) => {
-          if (!ev || ev.key !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
+          const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+          if (evKey !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
           const focusables = sr.querySelectorAll(FOCUSABLE_SELECTOR);
           if (!focusables || focusables.length === 0) return;
           const first = focusables[0];
           const last = focusables[focusables.length - 1];
           const active = sr.activeElement || doc.activeElement;
-          if (ev.shiftKey && active === first) {
-            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          const shiftKey = readEventModifierSafe(ev, 'shiftKey', domPrims.keyShiftKeyGet);
+          if (shiftKey && active === first) {
+            safePreventDefault(ev, domPrims);
             if (typeof last.focus === 'function') last.focus();
-          } else if (!ev.shiftKey && active === last) {
-            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          } else if (!shiftKey && active === last) {
+            safePreventDefault(ev, domPrims);
             if (typeof first.focus === 'function') first.focus();
           }
         });

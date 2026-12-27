@@ -385,6 +385,7 @@ function createSettingsPageCoordinator(options) {
       const overlayId = handle && typeof handle.overlayId === 'string' ? handle.overlayId : null;
       return { ok: true, reason: null, handle, overlayId };
     } catch (_err) {
+      reportSafeWarn(`settings-page-coordinator:openSettingsPage(${pluginId}:${pageId})`, _err);
       return { ok: false, reason: 'ERR_SETTINGS_PAGE_RENDER_FAILED' };
     }
   }

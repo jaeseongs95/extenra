@@ -96,6 +96,10 @@ const {
   captureDomPrimordials,
   MODULE_DOM_PRIMORDIALS,
   isTrustedUiEvent,
+  readEventPropSafe,
+  safePreventDefault,
+  safeStopPropagation,
+  safeEventTarget,
   ONCE_LISTENER_OPTIONS,
   reportSafeWarn,
   _Boolean,
@@ -111,7 +115,6 @@ const INLINE_SURFACE_MODES = freezeNullDict({
 // EventTarget.prototype.addEventListener, Element.prototype.attachShadow, Node.prototype.appendChild,
 // Element.prototype.setAttribute, Document.prototype.createElement, or Event.prototype.isTrusted
 // cannot intercept or forge Admin UI actions.
-const _uncurry = Function.prototype.bind.bind(Function.prototype.call);
 const _WS_COLLAPSE_RE = /\s+/g;
 const _DASH_ALPHA_RE = /-([a-z])/g;
 const _HEADING_TAG_RE = /^H[1-6]$/;
@@ -125,7 +128,7 @@ const NON_TAB_TAGS = freezeNullDict({
 });
 const _ClipboardWriteTextNative =
   typeof Clipboard === 'function' && Clipboard.prototype && typeof Clipboard.prototype.writeText === 'function'
-    ? _uncurry(Clipboard.prototype.writeText)
+    ? Clipboard.prototype.writeText
     : null;
 
 function readOwnErrorMessage(err) {
@@ -560,6 +563,7 @@ const COPY = freezeNullDict({
 
 const PANEL_CSS = `
 :host {
+  color-scheme: dark;
   display: block;
   width: 100%;
   height: 100%;
@@ -607,6 +611,7 @@ const PANEL_CSS = `
 }
 
 :host([data-theme="light"]) {
+  color-scheme: light;
   color: #0f172a;
   --card-bg: rgba(15, 23, 42, 0.03);
   --card-bg-hover: rgba(15, 23, 42, 0.055);
@@ -1320,6 +1325,31 @@ const PANEL_CSS = `
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+.ah-input::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.ah-select option {
+  background: #161b24;
+  color: #f1f5f9;
+}
+
+:host([data-theme="light"]) .ah-select option {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.ah-input[aria-invalid="true"] {
+  border-color: var(--err-border);
+}
+
+.ah-inline-field-err {
+  font-size: 11.5px;
+  color: var(--err-fg);
+  margin: 0;
+}
+
 .ah-input:focus-visible,
 .ah-select:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -1536,6 +1566,13 @@ const INLINE_PLUGIN_PANE_CSS = `
   gap: 12px;
   flex: 1 1 auto;
   min-height: 0;
+  overflow-y: auto;
+}
+`;
+
+const INLINE_HEADER_HOST_CSS = `
+:host {
+  height: auto;
 }
 `;
 
@@ -2754,9 +2791,9 @@ function createHostSettingsUi(doc, win, opts) {
     if (pluginStyleEl && themeAndI18n && typeof themeAndI18n.buildTokenCss === 'function') {
       try {
         const tokenCss = themeAndI18n.buildTokenCss(mode);
-        const combined = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
+        const combined = `${INLINE_PLUGIN_PANE_CSS}\n${tokenCss}\n${SCHEMA_UI_CSS}`;
         pluginStyleEl.textContent = combined;
-        if (inlineHeaderStyleEl) inlineHeaderStyleEl.textContent = combined;
+        if (inlineHeaderStyleEl) inlineHeaderStyleEl.textContent = `${combined}\n${INLINE_HEADER_HOST_CSS}`;
         if (canvasStyleEl) canvasStyleEl.textContent = combined;
       } catch (err) {
         reportSafeWarn('host-settings-ui:syncThemeTokenCss', err);
@@ -2770,7 +2807,7 @@ function createHostSettingsUi(doc, win, opts) {
         return invokePromiseSafe(
           () => {
             if (domPrims.hasNativeDom && _ClipboardWriteTextNative) {
-              return _ClipboardWriteTextNative(capturedClipboard, text);
+              return _ReflectApply(_ClipboardWriteTextNative, capturedClipboard, [text]);
             }
             return _ReflectApply(capturedClipboardWriteText, capturedClipboard, [text]);
           },
@@ -3666,11 +3703,23 @@ function createHostSettingsUi(doc, win, opts) {
     onTrusted(urlInput, 'input', () => {
       githubInputClearPending = false;
       githubRepoInput = urlInput.value;
+      if (lastError === t.githubInstallEmpty) {
+        lastError = null;
+        safeRemoveAttribute(urlInput, 'aria-invalid');
+        safeRemoveAttribute(urlInput, 'aria-describedby');
+      }
     });
+    if (lastError === t.githubInstallEmpty) {
+      safeSetAttribute(urlInput, 'aria-invalid', 'true');
+      safeSetAttribute(urlInput, 'aria-describedby', 'ah-github-url-err');
+    }
     onTrusted(urlInput, 'keydown', (ev) => {
-      if (urlComposing || ev.isComposing || ev.keyCode === 229 || _DateNow() - urlCompositionEndAt < 50) return;
-      if (ev.key === 'Enter') {
-        if (typeof ev.preventDefault === 'function') ev.preventDefault();
+      const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
+      const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
+      const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+      if (urlComposing || evComposing || evKeyCode === 229 || _DateNow() - urlCompositionEndAt < 50) return;
+      if (evKey === 'Enter') {
+        safePreventDefault(ev, domPrims);
         githubRepoInput = urlInput.value;
         void handleInstallFromGitHub(t);
       }
@@ -3691,6 +3740,12 @@ function createHostSettingsUi(doc, win, opts) {
     });
     safeAppendChild(row, installBtn);
     safeAppendChild(card, row);
+    if (lastError === t.githubInstallEmpty) {
+      const urlErrEl = createEl('p', 'ah-inline-field-err', t.githubInstallEmpty);
+      safeSetAttribute(urlErrEl, 'id', 'ah-github-url-err');
+      safeSetAttribute(urlErrEl, 'role', 'alert');
+      safeAppendChild(card, urlErrEl);
+    }
     appendTrustedSourcesSection(card, t);
     safeAppendChild(root, card);
   }
@@ -5030,7 +5085,7 @@ function createHostSettingsUi(doc, win, opts) {
           pluginPaneHostElement = null;
           pluginShadowRoot = null;
           closePluginPane({ restoreNative: true });
-          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED', { cause: shErr });
         }
         if (!pluginShadowRoot) {
           pluginPaneHostElement = null;
@@ -5063,7 +5118,7 @@ function createHostSettingsUi(doc, win, opts) {
     }
 
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(getOwn(themeAndI18n.getSnapshot(), 'mode') || THEME_MODES.DARK) : '';
-    const combinedInlineCss = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
+    const combinedInlineCss = `${INLINE_PLUGIN_PANE_CSS}\n${tokenCss}\n${SCHEMA_UI_CSS}`;
     const styleEl = safeCreateElement('style');
     styleEl.textContent = combinedInlineCss;
     pluginStyleEl = styleEl;
@@ -5112,7 +5167,7 @@ function createHostSettingsUi(doc, win, opts) {
           if (!headerShadow) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
           headerShadowRef = headerShadow;
           const hStyle = safeCreateElement('style');
-          hStyle.textContent = combinedInlineCss;
+          hStyle.textContent = `${combinedInlineCss}\n${INLINE_HEADER_HOST_CSS}`;
           inlineHeaderStyleEl = hStyle;
           safeAppendChild(headerShadow, hStyle);
           safeAppendChild(headerShadow, header);
@@ -5120,7 +5175,7 @@ function createHostSettingsUi(doc, win, opts) {
         } catch (shErr) {
           reportSafeWarn('host-settings-ui:inlineHeaderShadow', shErr);
           closePluginPane({ restoreNative: true });
-          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED', { cause: shErr });
         }
       } else if (getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED) {
         closePluginPane({ restoreNative: true });
@@ -5168,7 +5223,7 @@ function createHostSettingsUi(doc, win, opts) {
         } catch (cErr) {
           reportSafeWarn('host-settings-ui:inlineCanvasShadow', cErr);
           closePluginPane({ restoreNative: true });
-          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED', { cause: cErr });
         }
         canvasShadowRef = canvasShadow;
         canvasHostElement = canvasHost;
@@ -5407,7 +5462,7 @@ function createHostSettingsUi(doc, win, opts) {
         restoreNativeActiveSiblings();
         lastActiveTheme = null;
         restoreNativeContentChildren();
-        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED', { cause: shErr });
       }
     }
     syncHostThemeAttribute();
@@ -5470,8 +5525,8 @@ function createHostSettingsUi(doc, win, opts) {
     navClickTarget = el;
     navClickHandler = (ev) => {
       if (!isTrustedEvent(ev, el)) return;
-      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      safePreventDefault(ev, domPrims);
+      safeStopPropagation(ev, domPrims);
       openPanel();
     };
     safeAddEventListener(el, 'click', navClickHandler);
@@ -5517,10 +5572,13 @@ function createHostSettingsUi(doc, win, opts) {
         safeSetAttribute(el, 'tabindex', '0');
       }
       onTrusted(el, 'keydown', (ev) => {
-        if (!ev || ev.isComposing || ev.keyCode === 229) return;
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
-          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
+        const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
+        const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+        if (!ev || evComposing || evKeyCode === 229) return;
+        if (evKey === 'Enter' || evKey === ' ') {
+          safePreventDefault(ev, domPrims);
+          safeStopPropagation(ev, domPrims);
           onActivate();
         }
       });
@@ -5535,10 +5593,13 @@ function createHostSettingsUi(doc, win, opts) {
       safeSetAttribute(el, 'tabindex', '0');
     }
     onTrusted(el, 'keydown', (ev) => {
-      if (!ev || ev.isComposing || ev.keyCode === 229) return;
-      if (ev.key === 'Enter' || ev.key === ' ') {
-        if (typeof ev.preventDefault === 'function') ev.preventDefault();
-        if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
+      const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
+      const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+      if (!ev || evComposing || evKeyCode === 229) return;
+      if (evKey === 'Enter' || evKey === ' ') {
+        safePreventDefault(ev, domPrims);
+        safeStopPropagation(ev, domPrims);
         onActivate();
       }
     });
@@ -5665,8 +5726,8 @@ function createHostSettingsUi(doc, win, opts) {
       }
     };
     onTrusted(btn, 'click', (ev) => {
-      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      safePreventDefault(ev, domPrims);
+      safeStopPropagation(ev, domPrims);
       openThisPage();
     });
     ensureKeyboardActivatable(btn, openThisPage);
@@ -5713,7 +5774,7 @@ function createHostSettingsUi(doc, win, opts) {
     clickHostElement = clickHost;
     listClickHandler = (ev) => {
       if (!isTrustedEvent(ev, clickHost)) return;
-      const target = ev && ev.target;
+      const target = safeEventTarget(ev, domPrims);
       if (!target || !navElement) return;
       if (target === navElement || (navElement.contains && navElement.contains(target))) {
         return;

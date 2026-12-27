@@ -685,7 +685,10 @@ function createChromeLocalStorageAdapter(storageArea, onStorageError = null) {
             }
             const keyArr = [];
             defineOwnDataProp(keyArr, 0, key);
-            const ret = _FunctionCall.call(getFn, storageArea, keyArr, (items) => resolve(shadowThenableOnResolvedValue(items || {})));
+            const ret = _ReflectApply(getFn, storageArea, [
+        keyArr,
+        (items) => resolve(shadowThenableOnResolvedValue(items || {})),
+      ]);
             if (ret && typeof readPropExcludingObjectProto(ret, 'then') === 'function') {
               void safeResolveAndThen(
                 ret,
@@ -707,12 +710,12 @@ function createChromeLocalStorageAdapter(storageArea, onStorageError = null) {
     writeKey(key, val) {
       const payload = _ObjectCreate(null);
       defineOwnDataProp(payload, key, val);
-      return typeof setFn === 'function' ? _FunctionCall.call(setFn, storageArea, payload) : null;
+      return typeof setFn === 'function' ? _ReflectApply(setFn, storageArea, [payload]) : null;
     },
     removeKey(key) {
       const keyArr = [];
       defineOwnDataProp(keyArr, 0, key);
-      return typeof removeFn === 'function' ? _FunctionCall.call(removeFn, storageArea, keyArr) : null;
+      return typeof removeFn === 'function' ? _ReflectApply(removeFn, storageArea, [keyArr]) : null;
     },
   });
 }
@@ -846,14 +849,14 @@ function createGmAsyncStorageAdapter(gmObj, onStorageError = null) {
     failClosedWrite: true,
     rollbackOnAsyncReject: true,
     readKey(key) {
-      return typeof getValFn === 'function' ? _FunctionCall.call(getValFn, gmObj, key, null) : null;
+      return typeof getValFn === 'function' ? _ReflectApply(getValFn, gmObj, [key, null]) : null;
     },
     writeKey(key, val) {
-      return typeof setValFn === 'function' ? _FunctionCall.call(setValFn, gmObj, key, val) : null;
+      return typeof setValFn === 'function' ? _ReflectApply(setValFn, gmObj, [key, val]) : null;
     },
     removeKey(key) {
-      if (typeof delValFn === 'function') return _FunctionCall.call(delValFn, gmObj, key);
-      return typeof setValFn === 'function' ? _FunctionCall.call(setValFn, gmObj, key, null) : null;
+      if (typeof delValFn === 'function') return _ReflectApply(delValFn, gmObj, [key]);
+      return typeof setValFn === 'function' ? _ReflectApply(setValFn, gmObj, [key, null]) : null;
     },
   });
 }
@@ -1009,7 +1012,7 @@ function createRemoteHostTransport(rawOpts) {
     try {
       const rmFn = readPropExcludingObjectProto(store, 'removeItem');
       const cleared =
-        typeof rmFn === 'function' ? _FunctionCall.call(rmFn, store, storageKey) : store.setItem(storageKey, '');
+        typeof rmFn === 'function' ? _ReflectApply(rmFn, store, [storageKey]) : store.setItem(storageKey, '');
       if (cleared === false) {
         lastError = 'ERR_REMOTE_STORAGE_CLEAR_FAILED';
         return false;
@@ -1091,7 +1094,7 @@ function createRemoteHostTransport(rawOpts) {
     const extAddFn = readSignalPropSafe(extSignal, 'addEventListener');
     if (typeof extAddFn === 'function') {
       try {
-        _FunctionCall.call(extAddFn, extSignal, 'abort', onExtAbort, ONCE_LISTENER_OPTIONS);
+        _ReflectApply(extAddFn, extSignal, ['abort', onExtAbort, ONCE_LISTENER_OPTIONS]);
       } catch (_addErr) {
         lastError = 'ERR_REMOTE_ABORT_ATTACH_FAILED';
       }
@@ -1106,7 +1109,7 @@ function createRemoteHostTransport(rawOpts) {
       const extRmFn = readSignalPropSafe(extSignal, 'removeEventListener');
       if (typeof extRmFn === 'function') {
         try {
-          _FunctionCall.call(extRmFn, extSignal, 'abort', onExtAbort);
+          _ReflectApply(extRmFn, extSignal, ['abort', onExtAbort]);
         } catch (_rmErr) {
           lastError = 'ERR_REMOTE_ABORT_DETACH_FAILED';
         }
@@ -1212,7 +1215,7 @@ function createRemoteHostTransport(rawOpts) {
           const extRmFn = readSignalPropSafe(extSignal, 'removeEventListener');
           if (onExtAbort && typeof extRmFn === 'function') {
             try {
-              _FunctionCall.call(extRmFn, extSignal, 'abort', onExtAbort);
+              _ReflectApply(extRmFn, extSignal, ['abort', onExtAbort]);
             } catch (rmErr) {
               lastError = `ERR_REMOTE_ABORT_DETACH_FAILED:${rmErr && rmErr.message ? rmErr.message : _String(rmErr)}`;
             }
@@ -1231,7 +1234,7 @@ function createRemoteHostTransport(rawOpts) {
               }
               if (typeof abortFn === 'function') {
                 try {
-                  _FunctionCall.call(abortFn, xhrHandle);
+                  _ReflectApply(abortFn, xhrHandle, []);
                 } catch (abortErr) {
                   lastError = `ERR_REMOTE_ABORT_FAILED:${abortErr && abortErr.message ? abortErr.message : _String(abortErr)}`;
                 }
@@ -1242,7 +1245,7 @@ function createRemoteHostTransport(rawOpts) {
             );
           };
           try {
-            _FunctionCall.call(extAddFn, extSignal, 'abort', onExtAbort, ONCE_LISTENER_OPTIONS);
+            _ReflectApply(extAddFn, extSignal, ['abort', onExtAbort, ONCE_LISTENER_OPTIONS]);
           } catch (_addErr) {
             lastError = 'ERR_REMOTE_ABORT_ATTACH_FAILED';
           }
@@ -1420,7 +1423,7 @@ function createRemoteHostTransport(rawOpts) {
     };
     const hydrateFn = store ? readPropExcludingObjectProto(store, 'hydrateKey') : null;
     if (typeof hydrateFn === 'function') {
-      return invokePromiseSafe(() => _FunctionCall.call(hydrateFn, store, storageKey), finishHydrate, finishHydrate);
+      return invokePromiseSafe(() => _ReflectApply(hydrateFn, store, [storageKey]), finishHydrate, finishHydrate);
     }
     return makeResolvedPromise(finishHydrate());
   }

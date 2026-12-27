@@ -5,7 +5,7 @@
  */
 
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
-const { observeAsyncValue, shadowThenableOnResolvedValue, shadowThenableDeep } = require('./promise-safe');
+const { observeAsyncValue, shadowThenableOnResolvedValue, shadowThenablePlainJson } = require('./promise-safe');
 const {
   _Error,
   _Boolean,
@@ -128,7 +128,7 @@ function createEventBus(options) {
         defineOwnDataProp(metaObj, 'sourcePluginId', pluginId);
         const safeMeta = _ObjectFreeze(shadowThenableOnResolvedValue(metaObj));
         const safePayload =
-          cleanPayload === undefined ? undefined : shadowThenableDeep(sanitizeBusPayload(cleanPayload));
+          cleanPayload === undefined ? undefined : shadowThenablePlainJson(sanitizeBusPayload(cleanPayload));
         const ret = entry.handler(
           safePayload,
           safeMeta

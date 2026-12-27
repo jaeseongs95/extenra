@@ -61,6 +61,9 @@ const {
   _Number,
   _NumberIsInteger,
   isTrustedUiEvent,
+  readAnyEventModifierSafe,
+  captureDomPrimordials,
+  MODULE_DOM_PRIMORDIALS,
 } = require('./primordials');
 
 const SECTION_INSERT_POSITIONS = freezeNullDict({
@@ -72,10 +75,6 @@ const SECTION_INSERT_POSITIONS = freezeNullDict({
 
 const _WHITESPACE_RE = /\s+/g;
 const _SINGLE_WS_RE = /\s/;
-const _NativeMutationObserver =
-  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
-    ? globalThis.MutationObserver
-    : null;
 function snapshotArrayLike(list) {
   const out = [];
   if (!list || typeof list.length !== 'number') return out;
@@ -84,7 +83,7 @@ function snapshotArrayLike(list) {
 }
 function resolveMutationObserver(win) {
   if (win && win !== globalThis && typeof win.MutationObserver === 'function') return win.MutationObserver;
-  return _NativeMutationObserver || (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
+  return MODULE_DOM_PRIMORDIALS.MutationObserverCtor || (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
 }
 
 const SAFE_ACTION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
@@ -516,6 +515,7 @@ function reconcileGroupChildren(grp, desiredButtons) {
  * @returns {Record<string, unknown>}
  */
 function createSectionActionRegistry(doc, win, options) {
+  const domPrims = captureDomPrimordials(win);
   const rawUiSectionTargets = getOwn(options, 'uiSectionTargets');
   const uiSectionTargets = rawUiSectionTargets && typeof rawUiSectionTargets === 'object' ? rawUiSectionTargets : {};
   const rawDefaultExcludes = getOwn(options, 'defaultExcludeAncestorSelectors');
@@ -743,12 +743,12 @@ function createSectionActionRegistry(doc, win, options) {
     btn.appendChild(labelSpan);
 
     btn.addEventListener('click', (ev) => {
-      if (!isTrustedUiEvent(ev, btn)) return;
+      if (!isTrustedUiEvent(ev, btn, domPrims)) return;
       invokeRecord(rec, {
-        shiftKey: _Boolean(ev && ev.shiftKey),
-        ctrlKey: _Boolean(ev && ev.ctrlKey),
-        metaKey: _Boolean(ev && ev.metaKey),
-        altKey: _Boolean(ev && ev.altKey),
+        shiftKey: readAnyEventModifierSafe(ev, domPrims, 'shiftKey'),
+        ctrlKey: readAnyEventModifierSafe(ev, domPrims, 'ctrlKey'),
+        metaKey: readAnyEventModifierSafe(ev, domPrims, 'metaKey'),
+        altKey: readAnyEventModifierSafe(ev, domPrims, 'altKey'),
         anchorEl: btn,
       });
     });
@@ -990,11 +990,7 @@ function createSectionActionRegistry(doc, win, options) {
       tooltip: typeof rawTooltip === 'string' ? rawTooltip : '',
       badge: rawBadge !== undefined && rawBadge !== null ? _String(rawBadge) : null,
       order:
-        rawOrder !== undefined &&
-        rawOrder !== null &&
-        rawOrder !== '' &&
-        !(typeof rawOrder === 'string' && _StringTrim(rawOrder) === '') &&
-        typeof rawOrder !== 'boolean' &&
+        (typeof rawOrder === 'number' || (typeof rawOrder === 'string' && _StringTrim(rawOrder) !== '')) &&
         _NumberIsFinite(_Number(rawOrder))
           ? _Number(rawOrder)
           : 100,
@@ -1027,11 +1023,7 @@ function createSectionActionRegistry(doc, win, options) {
         if (pTooltip !== undefined) record.tooltip = typeof pTooltip === 'string' ? pTooltip : '';
         if (pBadge !== undefined) record.badge = pBadge === null ? null : _String(pBadge);
         if (
-          pOrder !== undefined &&
-          pOrder !== null &&
-          pOrder !== '' &&
-          !(typeof pOrder === 'string' && _StringTrim(pOrder) === '') &&
-          typeof pOrder !== 'boolean' &&
+          (typeof pOrder === 'number' || (typeof pOrder === 'string' && _StringTrim(pOrder) !== '')) &&
           _NumberIsFinite(_Number(pOrder))
         ) {
           record.order = _Number(pOrder);

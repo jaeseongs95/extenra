@@ -61,9 +61,9 @@ const {
   _ReflectApply,
   _ObjectKeys,
   _ObjectCreate,
+  _ObjectDefineProperty,
   _ObjectFreeze,
   _ObjectHasOwn,
-  _ObjectGetOwnPropertyDescriptor,
   _ArrayIsArray,
   _ArraySlice,
   _ArrayJoin,
@@ -2451,7 +2451,7 @@ if (typeof globalThis !== 'undefined' && typeof globalThis.document !== 'undefin
     kernelDesc.writable = false;
     kernelDesc.configurable = false;
     kernelDesc.enumerable = false;
-    Object.defineProperty(globalThis, '__addonHostKernel', kernelDesc);
+    _ObjectDefineProperty(globalThis, '__addonHostKernel', kernelDesc);
   }
 }
 
