@@ -27,7 +27,9 @@ function withExecTimeout(promise, timeoutMs, label) {
     const t = setTimeout(() => {
       if (done) return;
       done = true;
-      reject(new Error(`ERR_RENDERER_EXEC_TIMEOUT:${label}:${timeoutMs}ms`));
+      const err = new Error(`ERR_RENDERER_EXEC_TIMEOUT:${label}:${timeoutMs}ms`);
+      err.code = 'ERR_RENDERER_EXEC_TIMEOUT';
+      reject(err);
     }, timeoutMs);
     Promise.resolve(promise).then(
       (v) => {
@@ -207,7 +209,9 @@ function createRendererInjector({
 
   async function execInWorld(contents, code, label) {
     if (!contents || (typeof contents.isDestroyed === 'function' && contents.isDestroyed())) {
-      throw new Error('ERR_CONTENTS_DESTROYED');
+      const err = new Error('ERR_CONTENTS_DESTROYED');
+      err.code = 'ERR_CONTENTS_DESTROYED';
+      throw err;
     }
     return withExecTimeout(
       contents.executeJavaScriptInIsolatedWorld(worldId, [{ code }]),

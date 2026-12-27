@@ -619,7 +619,7 @@ function createCliApp({
 
   async function runCli(argv = process.argv.slice(2), overrides = null, profile = baseProfile) {
     const args = Array.isArray(argv) ? argv.slice() : [];
-    const effectiveProfile = hasCliFlag(args, '--profile') ? extractProfileFromArgs(args, profile) : profile;
+    const effectiveProfile = hasCliFlag(args, '--profile') ? extractProfileFromArgs(args, profile) : (profile || baseProfile);
     if (hasCliFlag(args, '--help') || hasCliFlag(args, '-h')) {
       if (args.length !== 1 || (args[0] !== '--help' && args[0] !== '-h')) {
         throw new Error(`ERR_INVALID_CLI_OPTION:${args.join(' ')}`);

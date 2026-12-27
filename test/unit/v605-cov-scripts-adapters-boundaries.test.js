@@ -610,6 +610,7 @@ test('scanAstZeroDepFile folds array join, sequence exprs, computed keys, aliase
       ].join('\n')
     );
     assert.deepEqual(aliasHits, [
+      'FORBIDDEN_PRIVILEGED_ESCAPE:Reflect',
       'FORBIDDEN_DESTRUCTURE:getOwnPropertyDescriptors',
       'FORBIDDEN_REFLECTIVE_ACCESS:createRequire',
       'FORBIDDEN_REFLECTIVE_ACCESS:dlopen',

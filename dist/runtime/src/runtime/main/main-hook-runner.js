@@ -21,6 +21,7 @@ function withTimeout(promiseOrVal, timeoutMs, label) {
       if (settled) return;
       settled = true;
       const err = new Error(`ERR_MAIN_HOOK_TIMEOUT:${label}:${timeoutMs}ms`);
+      err.code = 'ERR_MAIN_HOOK_TIMEOUT';
       timeoutErrorSet.add(err);
       reject(err);
     }, timeoutMs);

@@ -87,7 +87,7 @@ function resolveCandidateNodeBinaryNames() {
  * Checks whether valid external node binary.
  *
  * @param {string} nodePath
- * @param {{ appExecutablePath?: unknown, asarPath?: unknown, electronExecPath?: unknown | null }} options
+ * @param {{ appExecutablePath?: unknown, asarPath?: unknown, electronExecPath?: unknown | null, recordDiag?: unknown }} options
  * @returns {boolean}
  */
 function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, electronExecPath = null, recordDiag = null } = {}) {
@@ -394,7 +394,11 @@ function createUpdateSurvivalHook({
         unlinkRegularFileSafe(cancelFilePath, recordDiag);
         unlinkRegularFileSafe(ackFilePath, recordDiag);
         const closedCode = toClosedErrCode(spawnErr, 'ERR_RECONCILE_SPAWN_FAILED');
-        lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${closedCode}` };
+        lastHandoff = {
+          ok: false,
+          failOpen: true,
+          reason: closedCode === 'ERR_RECONCILE_SPAWN_FAILED' ? closedCode : `ERR_RECONCILE_SPAWN_FAILED:${closedCode}`,
+        };
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', closedCode);
         return false;
       }
@@ -454,7 +458,11 @@ function createUpdateSurvivalHook({
       unlinkRegularFileSafe(cancelFilePath, recordDiag);
       unlinkRegularFileSafe(ackFilePath, recordDiag);
       const closedCode = toClosedErrCode(err, 'ERR_RECONCILE_SPAWN_FAILED');
-      lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${closedCode}` };
+      lastHandoff = {
+        ok: false,
+        failOpen: true,
+        reason: closedCode === 'ERR_RECONCILE_SPAWN_FAILED' ? closedCode : `ERR_RECONCILE_SPAWN_FAILED:${closedCode}`,
+      };
       recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', closedCode);
       return false;
     }

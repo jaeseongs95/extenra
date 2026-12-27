@@ -189,10 +189,12 @@ test('TC-V373-LOCK-01: isPidAlive, acquirePluginSyncLock, releasePluginSyncLock 
           }
           return fs.lstatSync(p);
         },
-        writeFileSync(p, data, opts) {
-          raceWriteCalls += 1;
-          if (raceWriteCalls === 1) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
-          return fs.writeFileSync(p, data, opts);
+        openSync(p, flags, mode) {
+          if (String(p).endsWith('.extenra-sync.lock') && flags === 'wx') {
+            raceWriteCalls += 1;
+            if (raceWriteCalls === 1) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+          }
+          return fs.openSync(p, flags, mode);
         },
       },
     });

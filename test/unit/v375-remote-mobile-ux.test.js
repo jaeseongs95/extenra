@@ -1070,10 +1070,23 @@ test('TC-V380-SETTINGS-01: native Settings host hides floating pill, injects Set
   boot.controller.drawerUi.setOpen(true);
   win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
   assert.equal(injectedBtn.focusedCount, 2);
-  doc.activeElement = null;
+  doc.activeElement = doc.body;
+  const prevPillFocusCount = pillBtn.focusedCount;
   boot.controller.drawerUi.setOpen(true);
   win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
-  assert.equal(pillBtn.focusedCount >= 1, true);
+  assert.equal(pillBtn.focusedCount, prevPillFocusCount + 1, 'Escape must fall back to visible pillBtn when prior activeElement is document.body');
+
+  // Hidden/disabled prior trigger must also fall back to visible pillBtn
+  const tempHiddenTrigger = doc.createElement('button');
+  doc.body.appendChild(tempHiddenTrigger);
+  doc.activeElement = tempHiddenTrigger;
+  boot.controller.drawerUi.setOpen(true);
+  tempHiddenTrigger.setAttribute('hidden', 'true');
+  tempHiddenTrigger.hidden = true;
+  win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
+  assert.equal(pillBtn.focusedCount, prevPillFocusCount + 2, 'Escape must skip hidden prior opener and fall back to visible pillBtn');
+  assert.equal(tempHiddenTrigger.focusedCount || 0, 0);
+  doc.body.removeChild(tempHiddenTrigger);
 
   // Switch back to hidden
   pillToggleBtn.click({ isTrusted: true });

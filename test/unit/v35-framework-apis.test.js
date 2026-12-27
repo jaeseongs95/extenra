@@ -563,9 +563,11 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     });
     assert.equal(typeof cmdH.update, 'function');
     assert.equal(ctx.ui.listCommands().some((c) => c.actionId === 'v35-cmd' && c.label === 'Cmd V35'), true);
-    host.win.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, shiftKey: true, target: host.doc.body, preventDefault() {}, stopPropagation() {} });
+    host.win.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, shiftKey: true, isTrusted: false, target: host.doc.body, preventDefault() {}, stopPropagation() {} });
+    assert.equal(cmdRan, 0);
+    host.win.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, shiftKey: true, isTrusted: true, target: host.doc.body, preventDefault() {}, stopPropagation() {} });
     assert.equal(cmdRan, 1);
-    host.win.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, shiftKey: true, isComposing: true, target: host.doc.body });
+    host.win.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, shiftKey: true, isTrusted: true, isComposing: true, target: host.doc.body });
     assert.equal(cmdRan, 1);
     cmdH.update({ label: 'Cmd Renamed', getLabel: null });
     assert.equal(ctx.ui.listCommands().some((c) => c.actionId === 'v35-cmd' && c.label === 'Cmd Renamed'), true);

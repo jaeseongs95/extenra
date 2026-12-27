@@ -464,21 +464,29 @@ function makeFakeValidDistRuntime(rootDir) {
   fs.mkdirSync(path.join(rootDir, 'main'), { recursive: true });
   fs.mkdirSync(path.join(rootDir, 'preload'), { recursive: true });
   fs.mkdirSync(path.join(rootDir, 'renderer'), { recursive: true });
+  fs.mkdirSync(path.join(rootDir, 'tools'), { recursive: true });
   const files = {
     'main/init-main.js': "'use strict';\nmodule.exports = {};\n",
     'preload/preload-bridge.cjs': "'use strict';\nmodule.exports = {};\n",
     'renderer/kernel-bundle.cjs': "'use strict';\n",
+    'tools/build-remote-cli.cjs': "'use strict';\n",
   };
   const hashes = {};
-  for (const [rel, body] of Object.entries(files)) {
+  const digestHasher = crypto.createHash('sha256');
+  for (const rel of Object.keys(files).sort()) {
+    const body = files[rel];
     const abs = path.join(rootDir, ...rel.split('/'));
     fs.writeFileSync(abs, body, 'utf8');
-    hashes[rel] = sha256Hex(body);
+    const h = sha256Hex(body);
+    hashes[rel] = h;
+    digestHasher.update(`${rel}\0${h}\n`, 'utf8');
   }
-  const buildSha8 = 'a1b2c3d4';
+  const buildSha256 = digestHasher.digest('hex');
+  const buildSha8 = buildSha256.slice(0, 8);
   const manifest = {
     schemaVersion: 4,
     buildSha8,
+    buildSha256,
     files: hashes,
   };
   fs.writeFileSync(path.join(rootDir, 'build-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
@@ -1204,7 +1212,8 @@ test('main-hook-runner logs port release error, late timeout dispose/reject erro
       return origSet(k, v);
     };
     await runner2.disposeAll();
-    assert.ok(diags2.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('state write failed')));
+    assert.ok(diags2.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('E_STATE')));
+    assert.equal(diags2.some((d) => d.detail.includes('state write failed')), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

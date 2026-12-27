@@ -117,6 +117,7 @@ function filterSafeNodeOptions(rawNodeOptions) {
  *
  * @param {Record<string, unknown>} rawNodeOptions
  * @param {string} targetPath
+ * @param {Function} [isUnsafePathFn]
  * @returns {string}
  */
 function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath, isUnsafePathFn = isUnsafePlatformPath) {

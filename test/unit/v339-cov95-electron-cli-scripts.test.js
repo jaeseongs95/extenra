@@ -1445,14 +1445,33 @@ test('electron-host-lifecycle-port: covers dist runtime errors, loader unreadabl
 
     // Create a valid minimal dist/runtime bundle in tmpDir
     const goodDist = path.join(tmpDir, 'good-dist');
-    const sha8 = 'a1b2c3d4';
+    const cryptoMod = require('node:crypto');
     fs.mkdirSync(path.join(goodDist, 'main'), { recursive: true });
     fs.mkdirSync(path.join(goodDist, 'preload'), { recursive: true });
     fs.mkdirSync(path.join(goodDist, 'renderer'), { recursive: true });
-    fs.writeFileSync(path.join(goodDist, 'build-manifest.json'), JSON.stringify({ buildSha8: sha8 }), 'utf8');
-    fs.writeFileSync(path.join(goodDist, 'main', 'init-main.js'), 'module.exports = {};\n', 'utf8');
-    fs.writeFileSync(path.join(goodDist, 'preload', 'preload-bridge.cjs'), 'module.exports = {};\n', 'utf8');
-    fs.writeFileSync(path.join(goodDist, 'renderer', 'kernel-bundle.cjs'), 'module.exports = {};\n', 'utf8');
+    fs.mkdirSync(path.join(goodDist, 'tools'), { recursive: true });
+    const goodFiles = {
+      'main/init-main.js': 'module.exports = {};\n',
+      'preload/preload-bridge.cjs': 'module.exports = {};\n',
+      'renderer/kernel-bundle.cjs': 'module.exports = {};\n',
+      'tools/build-remote-cli.cjs': "'use strict';\n",
+    };
+    const goodHashes = {};
+    const goodHasher = cryptoMod.createHash('sha256');
+    for (const rel of Object.keys(goodFiles).sort()) {
+      const abs = path.join(goodDist, ...rel.split('/'));
+      fs.writeFileSync(abs, goodFiles[rel], 'utf8');
+      const h = cryptoMod.createHash('sha256').update(goodFiles[rel], 'utf8').digest('hex');
+      goodHashes[rel] = h;
+      goodHasher.update(`${rel}\0${h}\n`, 'utf8');
+    }
+    const goodSha256 = goodHasher.digest('hex');
+    const sha8 = goodSha256.slice(0, 8);
+    fs.writeFileSync(
+      path.join(goodDist, 'build-manifest.json'),
+      JSON.stringify({ schemaVersion: 4, buildSha8: sha8, buildSha256: goodSha256, files: goodHashes }),
+      'utf8'
+    );
 
     const mockTransport = {
       id: 'mock-asar',
@@ -1501,11 +1520,11 @@ test('electron-host-lifecycle-port: covers dist runtime errors, loader unreadabl
     const diagShaMis = portNoDist.diagnoseHost({ activeProfile: ANTIGRAVITY_HOST_PROFILE, paths: shaMisPaths });
     assert.equal(diagShaMis.stagedRuntimeReason, 'ERR_STAGED_RUNTIME_SHA_MISMATCH');
 
-    // Now match sha8, make main/init-main.js a DIRECTORY
+    // Now match sha8, make main/init-main.js a DIRECTORY (manifest without valid files map fails closed as invalid)
     fs.writeFileSync(path.join(wrongRtDir, 'build-manifest.json'), JSON.stringify({ buildSha8: sha8 }), 'utf8');
     fs.mkdirSync(path.join(wrongRtDir, 'main', 'init-main.js'), { recursive: true });
     const diagDirReq = portNoDist.diagnoseHost({ activeProfile: ANTIGRAVITY_HOST_PROFILE, paths: shaMisPaths });
-    assert.equal(diagDirReq.stagedRuntimeReason, 'ERR_STAGED_RUNTIME_FILE_MISSING:main/init-main.js');
+    assert.equal(diagDirReq.stagedRuntimeReason, 'ERR_STAGED_RUNTIME_MANIFEST_INVALID');
 
     // installHost: RUNTIME_STAGE_FAILED when paths.RUNTIME_DIR is a regular file
     const rtFailPaths = makeIsolatedPaths(path.join(tmpDir, 'rt-fail'));
@@ -2010,7 +2029,7 @@ test('scripts/build-runtime: covers AST 0-dep violations, preloadStrict, kernel 
     assert.ok(viols.includes('FORBIDDEN_MEMBER:createRequire'));
     assert.ok(viols.includes('FORBIDDEN_MEMBER:dlopen'));
     assert.ok(viols.includes('FORBIDDEN_DYNAMIC_REQUIRE'));
-    assert.ok(viols.includes('FORBIDDEN_EXTERNAL_REQUIRE:lodash'));
+    assert.ok(viols.includes('FORBIDDEN_BUILTIN_MODULE:lodash'));
 
     // preloadStrict check
     const fPreload = path.join(badDir, 'preload', 'preload-bridge.cjs');

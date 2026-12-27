@@ -18,6 +18,9 @@ const {
   reportSafeWarn,
   getOwn,
   freezeNullDict,
+  defineSafeDataProp: defineOwnDataProp,
+  pushSafeOwn: pushOwnSafe,
+  regexTestSafe: testRegexSafe,
   _Boolean,
   _Error,
   _String,
@@ -34,7 +37,6 @@ const {
   _ObjectCreate,
   _ObjectFreeze,
   _ObjectHasOwn,
-  _ObjectDefineProperty,
   _RegExpExec,
   _Map,
   _MapGet,
@@ -50,29 +52,12 @@ const {
   _SetSize,
 } = require('./primordials');
 
-function defineOwnDataProp(target, key, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.enumerable = true;
-  desc.writable = true;
-  desc.configurable = true;
-  _ObjectDefineProperty(target, key, desc);
-}
-
-function pushOwnSafe(arr, value) {
-  defineOwnDataProp(arr, arr.length, value);
-}
-
 function createLookupMap(keys) {
   const map = _ObjectCreate(null);
   for (let i = 0; i < keys.length; i += 1) {
     map[keys[i]] = true;
   }
   return _ObjectFreeze(map);
-}
-
-function testRegexSafe(re, str) {
-  return _RegExpExec(re, str) !== null;
 }
 
 function isWhitespaceChar(ch) {
@@ -1065,31 +1050,63 @@ function validateSafeCssText(cssText, opts) {
     return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SYNTAX' };
   }
   if (scope === STYLE_SCOPES.OWNER) {
+    const identDecodedSpace =
+      strippedSpace === normalized ? identDecoded : decodeIdentEscapesForUrlCheck(strippedSpace);
+    const identDecodedCollapsed =
+      strippedCollapsed === normalized ? identDecoded : decodeIdentEscapesForUrlCheck(strippedCollapsed);
     if (
       testRegexSafe(AT_RULE_ESCAPE_RE, strippedSpace) ||
       (strippedCollapsed !== strippedSpace && testRegexSafe(AT_RULE_ESCAPE_RE, strippedCollapsed))
     ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_AT_RULE' };
     }
-    if (hasDisallowedOwnerAtRule(decoded)) {
+    if (
+      hasDisallowedOwnerAtRule(decoded) ||
+      (identDecodedSpace !== decoded && hasDisallowedOwnerAtRule(identDecodedSpace)) ||
+      (identDecodedCollapsed !== decoded &&
+        identDecodedCollapsed !== identDecodedSpace &&
+        hasDisallowedOwnerAtRule(identDecodedCollapsed))
+    ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_AT_RULE' };
     }
     if (
       hasForbiddenOwnerSiblingSelector(strippedSpace) ||
-      (decoded !== strippedSpace && hasForbiddenOwnerSiblingSelector(decoded))
+      (decoded !== strippedSpace && hasForbiddenOwnerSiblingSelector(decoded)) ||
+      (identDecodedSpace !== strippedSpace &&
+        identDecodedSpace !== decoded &&
+        hasForbiddenOwnerSiblingSelector(identDecodedSpace)) ||
+      (identDecodedCollapsed !== strippedSpace &&
+        identDecodedCollapsed !== decoded &&
+        identDecodedCollapsed !== identDecodedSpace &&
+        hasForbiddenOwnerSiblingSelector(identDecodedCollapsed))
     ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SELECTOR' };
     }
     const strippedQuotes = stripCssQuotedStrings(decoded);
+    const strippedIdentSpaceQuotes =
+      identDecodedSpace !== decoded ? stripCssQuotedStrings(identDecodedSpace) : strippedQuotes;
+    const strippedIdentCollapsedQuotes =
+      identDecodedCollapsed !== decoded && identDecodedCollapsed !== identDecodedSpace
+        ? stripCssQuotedStrings(identDecodedCollapsed)
+        : strippedQuotes;
     if (
       testRegexSafe(FORBIDDEN_NESTING_RE, strippedQuotes) ||
+      (strippedIdentSpaceQuotes !== strippedQuotes && testRegexSafe(FORBIDDEN_NESTING_RE, strippedIdentSpaceQuotes)) ||
+      (strippedIdentCollapsedQuotes !== strippedQuotes &&
+        strippedIdentCollapsedQuotes !== strippedIdentSpaceQuotes &&
+        testRegexSafe(FORBIDDEN_NESTING_RE, strippedIdentCollapsedQuotes)) ||
       hasForbiddenOwnerNesting(strippedSpace) ||
-      (decoded !== strippedSpace && hasForbiddenOwnerNesting(decoded))
+      (decoded !== strippedSpace && hasForbiddenOwnerNesting(decoded)) ||
+      (identDecodedSpace !== strippedSpace &&
+        identDecodedSpace !== decoded &&
+        hasForbiddenOwnerNesting(identDecodedSpace)) ||
+      (identDecodedCollapsed !== strippedSpace &&
+        identDecodedCollapsed !== decoded &&
+        identDecodedCollapsed !== identDecodedSpace &&
+        hasForbiddenOwnerNesting(identDecodedCollapsed))
     ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_NESTING' };
     }
-    const identDecodedCollapsed =
-      strippedCollapsed === normalized ? identDecoded : decodeIdentEscapesForUrlCheck(strippedCollapsed);
     if (
       hasDisallowedOwnerUrl(strippedSpace) ||
       (decoded !== strippedSpace && hasDisallowedOwnerUrl(decoded)) ||
@@ -1321,7 +1338,19 @@ function scopeCssToOwner(cssText, pluginId, sharedKeyframes) {
       const trimmed = _StringTrim(parts[idx]);
       if (!trimmed) continue;
       let scoped;
-      if (_StringStartsWith(trimmed, ':host')) {
+      const isExactHostSelector =
+        _StringStartsWith(trimmed, ':host') &&
+        (trimmed.length === 5 ||
+          trimmed[5] === '(' ||
+          trimmed[5] === ':' ||
+          trimmed[5] === '.' ||
+          trimmed[5] === '[' ||
+          trimmed[5] === ' ' ||
+          trimmed[5] === '>' ||
+          trimmed[5] === '+' ||
+          trimmed[5] === '~' ||
+          trimmed[5] === ',');
+      if (isExactHostSelector) {
         scoped = trimmed;
       } else if (
         trimmed === ownerPrefix ||

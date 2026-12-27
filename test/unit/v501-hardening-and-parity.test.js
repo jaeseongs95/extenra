@@ -281,7 +281,7 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
         pluginId,
         displayName: pluginId,
         version: '1.0.0',
-        trustLevel: 'restricted',
+        trustLevel: 'trusted',
         capabilities: ['renderer'],
         permissions: { ui: { overlays: true } },
       },
@@ -347,7 +347,7 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
       getTitle: () => (currentLocale === 'ko' ? '동적 제목' : 'Dynamic Title'),
     });
     assert.ok(modalA);
-    assert.equal(modalA.element, null, 'Restricted modal must keep handle.element null');
+    assert.ok(modalA.bodyEl, 'Trusted canvas modal exposes bodyEl');
     const modalEl = findOverlays(doc1.body, 'modal', 'plugin-a')[0];
     assert.ok(modalEl);
     assert.equal(modalEl.parentNode === doc1.body, true);
@@ -402,14 +402,14 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
     assert.equal(lastOwnerRoot.activeElement === lastFocusable, true);
 
     // 2. Same plugin + same doc + connected modal -> popup mounts INSIDE modalEl
-    sameDocPopup = ctxADoc1.ui.openPopup({ title: 'Same Doc Popup' });
+    sameDocPopup = ctxADoc1.ui.openPopup({ title: 'Same Doc Popup', tree: { type: 'text', text: 'Same Doc' } });
     assert.equal(sameDocPopup.element, null);
     const sameDocPopupEl = findOverlays(modalEl, 'popup', 'plugin-a')[0];
     assert.equal(Boolean(sameDocPopupEl && sameDocPopupEl.parentNode === modalEl), true);
     sameDocPopup.close();
 
     // 3. Same plugin + DIFFERENT doc2 -> popup MUST mount in doc2.body, NEVER in doc1's modalEl
-    crossDocPopup = ctxADoc2.ui.openPopup({ title: 'Cross Doc Popup' });
+    crossDocPopup = ctxADoc2.ui.openPopup({ title: 'Cross Doc Popup', tree: { type: 'text', text: 'Cross Doc' } });
     assert.equal(crossDocPopup.element, null);
     const crossDocPopupEl = findOverlays(doc2.body, 'popup', 'plugin-a')[0];
     assert.equal(Boolean(crossDocPopupEl && crossDocPopupEl.parentNode === doc2.body), true, 'Cross-document popup must mount in targetDoc.body');
@@ -417,7 +417,7 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
     crossDocPopup.close();
 
     // 4. DIFFERENT plugin-b + same doc1 -> popup MUST mount in doc1.body, NEVER in plugin-a's modalEl
-    crossPluginPopup = ctxBDoc1.ui.openPopup({ title: 'Cross Plugin Popup' });
+    crossPluginPopup = ctxBDoc1.ui.openPopup({ title: 'Cross Plugin Popup', tree: { type: 'text', text: 'Cross Plugin' } });
     assert.equal(crossPluginPopup.element, null);
     const crossPluginPopupEl = findOverlays(doc1.body, 'popup', 'plugin-b')[0];
     assert.equal(Boolean(crossPluginPopupEl && crossPluginPopupEl.parentNode === doc1.body), true, 'Cross-plugin popup must mount in doc.body');
@@ -426,7 +426,7 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
 
     // 5. Same plugin + same doc + DETACHED modal (isConnected === false) -> popup MUST mount in doc1.body
     modalEl.isConnected = false;
-    detachedHostPopup = ctxADoc1.ui.openPopup({ title: 'Detached Host Popup' });
+    detachedHostPopup = ctxADoc1.ui.openPopup({ title: 'Detached Host Popup', tree: { type: 'text', text: 'Detached' } });
     assert.equal(detachedHostPopup.element, null);
     const detachedHostPopupEl = findOverlays(doc1.body, 'popup', 'plugin-a')[0];
     assert.equal(Boolean(detachedHostPopupEl && detachedHostPopupEl.parentNode === doc1.body), true, 'Detached modal must not host new popups');

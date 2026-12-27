@@ -508,12 +508,13 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
     assert.equal(controller.getAddonLifecycleStates()['sonar-reject-hook'], 'DISPOSED');
     const diags = controller.getDiagnostics();
     assert.ok(
-      diags.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('ASYNC_HOOK_DISPOSE_BOOM')),
-      'Broker onDispose async rejection must be caught and recorded in diagnostics'
+      diags.filter((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('ERR_MAIN_HOOK_DISPOSE_FAILED')).length >= 2,
+      'Broker onDispose and exported dispose() async rejections must be caught and recorded with closed diagnostic codes'
     );
-    assert.ok(
-      diags.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('EXPORTED_DISPOSE_BOOM')),
-      'Exported dispose() async rejection must be caught and recorded in diagnostics'
+    assert.equal(
+      diags.some((d) => d.detail.includes('ASYNC_HOOK_DISPOSE_BOOM') || d.detail.includes('EXPORTED_DISPOSE_BOOM')),
+      false,
+      'Raw exception messages must not leak into diagnostics'
     );
     assert.equal(ipcHandleHandlers.size, 0, 'dispose() must remove registered ipcMain.handle listeners');
     assert.equal(ipcOnHandlers.size, 0, 'dispose() must remove registered ipcMain.on listeners');

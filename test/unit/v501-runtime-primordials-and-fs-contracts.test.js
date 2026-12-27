@@ -3127,7 +3127,8 @@ test('Async advisory lock write/close/unlink faults, settings bounded-read/watch
       {},
       { fsImpl: noisyWriteFs }
     );
-    assert.equal(noisyRes.ok, true);
+    assert.equal(noisyRes.ok, false);
+    assert.equal(noisyRes.reason, 'ERR_CONFIG_BACKUP_FAILED');
 
     // Backup ancestor symlink rejected both in writePrivateBackupAsync and resolveBackupDirContextAsync
     const nestedBakDir = path.join(bakDir, 'nested');
@@ -3162,6 +3163,15 @@ test('Async advisory lock write/close/unlink faults, settings bounded-read/watch
         },
       },
     };
+    // Ensure at least one valid backup exists before verifying concurrent vanished backup skip
+    const seedBakRes = await writeFileScopeSnapshotAsync(
+      'main',
+      { path: cfgFile, backupDir: bakDir, maxBytes: 4096 },
+      4096,
+      '{"v":4}',
+      {}
+    );
+    assert.equal(seedBakRes.ok, true);
     const vanishedBridge = createConfigBridge({
       configScopes: { 's:rw': { kind: 'file', path: cfgFile, access: 'rw', backupDir: bakDir, maxBytes: 4096 } },
       fsImpl: vanishedBakFs,
@@ -4488,7 +4498,9 @@ test('Targeted boundary invariants: remote hydrateSettings secret/cache faults, 
         if (sbMidDispose) sbMidDispose.dispose();
       },
     });
-    assert.equal((await sbMidDispose.writeSnapshotForPluginAsync('p1', { fileName: 'prefs.json' }, '{"a":3}')).ok, true);
+    const midDisposeRes = await sbMidDispose.writeSnapshotForPluginAsync('p1', { fileName: 'prefs.json' }, '{"a":3}');
+    assert.equal(midDisposeRes.ok, false);
+    assert.equal(midDisposeRes.reason, 'ERR_SETTINGS_BRIDGE_DISPOSED');
 
     // 4. config-bridge async: writeTempConfigBufferAsync primary ENOSPC + close error, and close-only error after fsync noise
     const cfgDir = path.join(tmpDir, 'cfg-tmp-fault');
@@ -6497,7 +6509,7 @@ test('build-runtime AST zero-dep scanner, build-hub generator/routing, and slot-
     );
     const viols = scanAstZeroDepFile(badFile, { rootDir: astDir });
     assert.ok(viols.includes('FORBIDDEN_DYNAMIC_REQUIRE'));
-    assert.ok(viols.includes('FORBIDDEN_EXTERNAL_REQUIRE:left-pad'));
+    assert.ok(viols.includes('FORBIDDEN_BUILTIN_MODULE:left-pad'));
     assert.ok(viols.includes('MISSING_RELATIVE_REQUIRE:./missing-rel'));
     assert.ok(viols.includes('MISSING_RELATIVE_REQUIRE:../outside-root'));
     assert.ok(viols.includes('FORBIDDEN_DYNAMIC_IMPORT'));

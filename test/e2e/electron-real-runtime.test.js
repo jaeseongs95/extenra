@@ -113,17 +113,13 @@ test(
             return 'OK';
           },
         });
-        const modal = addonHost.ui.openModal({ title: 'E2E Modal' });
-        modal.bodyEl.textContent = 'MODAL_BODY_OK';
-        const pop = addonHost.ui.openPopup({ title: 'E2E Popover' });
-        const popBtn = document.createElement('button');
-        popBtn.id = 'e2e-pop-btn';
-        popBtn.textContent = 'POPOVER_OK';
-        popBtn.addEventListener('click', () => {
-          document.documentElement.setAttribute('data-e2e-pop-clicked', 'yes');
-        });
-        pop.bodyEl.appendChild(popBtn);
-        globalThis.__e2ePopBtn = popBtn;
+        let restrictedCanvasBlocked = false;
+        try {
+          addonHost.ui.openModal({ title: 'Restricted Canvas' });
+        } catch (rcErr) {
+          restrictedCanvasBlocked = Boolean(rcErr && String(rcErr.message || '').includes('ERR_RESTRICTED_CANVAS_FORBIDDEN'));
+        }
+        document.documentElement.setAttribute('data-e2e-f1-restricted-canvas-blocked', restrictedCanvasBlocked ? 'yes' : 'no');
         };
         `,
         'utf8'
@@ -160,6 +156,17 @@ test(
         el.textContent = 'E2E_SECOND_READY';
         addonHost.ui.injectStyle('s2', '.e2e-second{color:blue}');
         addonHost.ui.invokeCommand('e2e-first', 'e2e-act');
+        const modal = addonHost.ui.openModal({ title: 'E2E Modal' });
+        modal.bodyEl.textContent = 'MODAL_BODY_OK';
+        const pop = addonHost.ui.openPopup({ title: 'E2E Popover' });
+        const popBtn = document.createElement('button');
+        popBtn.id = 'e2e-pop-btn';
+        popBtn.textContent = 'POPOVER_OK';
+        popBtn.addEventListener('click', () => {
+          document.documentElement.setAttribute('data-e2e-pop-clicked', 'yes');
+        });
+        pop.bodyEl.appendChild(popBtn);
+        globalThis.__e2ePopBtn = popBtn;
         addonHost.lifecycle.onDispose(() => {
           document.documentElement.setAttribute('data-e2e-second-disposed', 'yes');
         });
@@ -337,7 +344,7 @@ test(
             initial.popClicked = popAction ? popAction.popClicked : null;
 
             // Real Escape #1 closes top-most popover while <dialog> stays open; Escape #2 closes <dialog>
-            try { win.setOpacity(0); } catch (_e) {}
+            try { win.setOpacity(0); } catch (_e) { void _e; }
             win.showInactive();
             win.webContents.focus();
             await waitFor(() =>

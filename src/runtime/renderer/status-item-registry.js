@@ -45,6 +45,7 @@ const {
   setNestedMap,
   deleteNestedMap,
   isTrustedUiEvent,
+  readEventModifierSafe,
   captureDomPrimordials,
   MODULE_DOM_PRIMORDIALS,
   reportSafeWarn,
@@ -285,10 +286,10 @@ function createStatusItemRegistry(doc, _win, options) {
     return _ObjectFreeze({
       pluginId: record.pluginId,
       itemId: record.id,
-      shiftKey: getOwn(ev, 'shiftKey') === true,
-      ctrlKey: getOwn(ev, 'ctrlKey') === true,
-      metaKey: getOwn(ev, 'metaKey') === true,
-      altKey: getOwn(ev, 'altKey') === true,
+      shiftKey: readEventModifierSafe(ev, 'shiftKey', domPrims.mouseShiftKeyGet),
+      ctrlKey: readEventModifierSafe(ev, 'ctrlKey', domPrims.mouseCtrlKeyGet),
+      metaKey: readEventModifierSafe(ev, 'metaKey', domPrims.mouseMetaKeyGet),
+      altKey: readEventModifierSafe(ev, 'altKey', domPrims.mouseAltKeyGet),
       anchorEl: anchorEl || null,
     });
   }

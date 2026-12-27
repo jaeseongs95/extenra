@@ -46,6 +46,11 @@ const {
   getOwn,
   reportSafeWarn,
   safeFormatErrorMessage,
+  isTrustedUiEvent,
+  readEventModifierSafe,
+  readEventPropSafe,
+  captureDomPrimordials,
+  MODULE_DOM_PRIMORDIALS,
   _Error,
   _String,
   _Number,
@@ -920,13 +925,16 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
 
   function dispose(token) {
     assertHostToken(token);
+    const pidSet = new _Set();
     const pids = [];
-    _MapForEach(pluginV3Contexts, (_ctx, pid) => {
-      pushSafeOwn(pids, pid);
-    });
-    _MapForEach(pluginDisposers, (_s, pid) => {
-      if (pids.indexOf(pid) === -1) pushSafeOwn(pids, pid);
-    });
+    const collectPid = (_v, pid) => {
+      if (!_SetHas(pidSet, pid)) {
+        _SetAdd(pidSet, pid);
+        pushSafeOwn(pids, pid);
+      }
+    };
+    _MapForEach(pluginV3Contexts, collectPid);
+    _MapForEach(pluginDisposers, collectPid);
     for (let i = 0; i < pids.length; i += 1) {
       try {
         disposePluginInternal(pids[i]);
@@ -1094,13 +1102,25 @@ function createRendererKernel(doc = globalThis.document, win = globalThis.window
       let unbindShortcut = null;
       const combo = parseCommandShortcut(getOwn(spec, 'shortcut'));
       if (combo && win && typeof win.addEventListener === 'function') {
+        const keyDomPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(win);
         const onKey = (ev) => {
-          if (disposed || !ev || ev.isTrusted === false || ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) {
+          if (disposed || !isTrustedUiEvent(ev, win, keyDomPrims)) return;
+          if (
+            readEventModifierSafe(ev, 'isComposing', keyDomPrims.keyIsComposingGet) ||
+            readEventPropSafe(ev, 'keyCode', keyDomPrims.keyKeyCodeGet, 0) === 229 ||
+            readEventModifierSafe(ev, 'defaultPrevented', keyDomPrims.eventDefaultPreventedGet)
+          ) {
             return;
           }
-          const k = typeof ev.key === 'string' ? _StringToLowerCase(ev.key) : '';
+          const rawKey = readEventPropSafe(ev, 'key', keyDomPrims.keyKeyGet, '');
+          const k = typeof rawKey === 'string' ? _StringToLowerCase(rawKey) : '';
           if (k !== combo.key) return;
-          if (!!ev.ctrlKey !== combo.ctrl || !!ev.shiftKey !== combo.shift || !!ev.altKey !== combo.alt || !!ev.metaKey !== combo.meta) {
+          if (
+            readEventModifierSafe(ev, 'ctrlKey', keyDomPrims.keyCtrlKeyGet) !== combo.ctrl ||
+            readEventModifierSafe(ev, 'shiftKey', keyDomPrims.keyShiftKeyGet) !== combo.shift ||
+            readEventModifierSafe(ev, 'altKey', keyDomPrims.keyAltKeyGet) !== combo.alt ||
+            readEventModifierSafe(ev, 'metaKey', keyDomPrims.keyMetaKeyGet) !== combo.meta
+          ) {
             return;
           }
           if (typeof ev.preventDefault === 'function') ev.preventDefault();

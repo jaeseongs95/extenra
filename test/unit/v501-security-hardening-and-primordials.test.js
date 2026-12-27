@@ -1487,7 +1487,7 @@ test('asar-patcher, electron-host-lifecycle-port, and manifest-loader enforce TO
       },
     });
     assert.equal(resHlDist.ok, false);
-    assert.equal(resHlDist.phase, 'RUNTIME_STAGE_FAILED');
+    assert.equal(resHlDist.phase, 'DIST_RUNTIME_MISSING');
     fs.unlinkSync(hlDistPeer);
     fs.unlinkSync(hlExtraFile);
 

@@ -315,6 +315,7 @@ test('TC-SG-006: Kernel addonHost exposes getSurfaceBounds/getActiveSurface/list
   // 2. openModal({ placement: { zone: 'surface-center', surface: 'customizations-page' } }) aligns dialog to surface & tracks resize
   const modal = handle.ui.openModal({
     title: 'Surface Modal',
+    tree: { type: 'text', text: 'Surface Modal' },
     placement: { zone: 'surface-center', surface: 'customizations-page', width: 400, height: 300 },
   });
   const initPlace = modal.getPlacement();

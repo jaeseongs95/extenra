@@ -6465,7 +6465,7 @@ test('TC-V600-54: async lock recovery/rollback, ASAR patch readiness guards, and
           if (titleCalls > 1) throw new Error('GET_TITLE_BOOM');
           return 'T';
         },
-        body: { type: 'text', text: 'ok' },
+        tree: { type: 'text', text: 'ok' },
       });
       if (typeof localeListener === 'function') localeListener();
       if (dlg && typeof dlg.close === 'function') dlg.close();
@@ -9157,7 +9157,7 @@ origPromThen.call(
     let onCloseCalled = false;
     const pop = ctxV3.ui.openPopup({
       anchor: makeEl('button'),
-      body: { type: 'text', text: 'hi' },
+      tree: { type: 'text', text: 'hi' },
       onClose: () => { onCloseCalled = true; },
     });
     pop.close();

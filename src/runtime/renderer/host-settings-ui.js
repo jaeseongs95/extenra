@@ -76,8 +76,11 @@ const {
   _StringToUpperCase,
   _StringIncludes,
   _StringReplace,
+  _StringSlice,
+  _RegExpExec,
   _NumberIsFinite,
   _NumberIsInteger,
+  _NumberParseInt,
   _MathMax,
   _MathMin,
   _MathAbs,
@@ -93,7 +96,6 @@ const {
   captureDomPrimordials,
   MODULE_DOM_PRIMORDIALS,
   isTrustedUiEvent,
-  safeFormatErrorMessage,
   ONCE_LISTENER_OPTIONS,
   reportSafeWarn,
   _Boolean,
@@ -110,11 +112,17 @@ const INLINE_SURFACE_MODES = freezeNullDict({
 // Element.prototype.setAttribute, Document.prototype.createElement, or Event.prototype.isTrusted
 // cannot intercept or forge Admin UI actions.
 const _uncurry = Function.prototype.bind.bind(Function.prototype.call);
-const _callCaptured = _uncurry(Function.prototype.call);
 const _WS_COLLAPSE_RE = /\s+/g;
 const _DASH_ALPHA_RE = /-([a-z])/g;
 const _HEADING_TAG_RE = /^H[1-6]$/;
 const _SAFE_ERR_CODE_RE = /^ERR_[A-Z0-9_]+$/;
+const _RGB_COLOR_PARSE_RE =
+  /^rgba?\(\s*([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$/i;
+const _HEX_COLOR_PARSE_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+const NON_TAB_TAGS = freezeNullDict({
+  H1: true, H2: true, H3: true, H4: true, H5: true, H6: true,
+  HR: true, HEADER: true, FOOTER: true, P: true, LABEL: true,
+});
 const _ClipboardWriteTextNative =
   typeof Clipboard === 'function' && Clipboard.prototype && typeof Clipboard.prototype.writeText === 'function'
     ? _uncurry(Clipboard.prototype.writeText)
@@ -167,10 +175,6 @@ function toNullProtoDeep(val, depth = 0) {
   return out;
 }
 
-const _NativeMutationObserver =
-  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
-    ? globalThis.MutationObserver
-    : null;
 function snapshotChildren(list) {
   const out = [];
   if (!list || typeof list.length !== 'number') return out;
@@ -587,12 +591,18 @@ const PANEL_CSS = `
   --warn-fg: #fbbf24;
   --warn-border: #f59e0b;
   --err-bg: rgba(239, 68, 68, 0.14);
-  --err-fg: #f87171;
+  --err-fg: #fca5a5;
   --err-border: #f87171;
+  --btn-warn-hover-bg: rgba(245, 158, 11, 0.22);
+  --btn-danger-hover-bg: rgba(239, 68, 68, 0.22);
+  --btn-danger-solid-bg: #b91c1c;
+  --btn-danger-solid-hover-bg: #991b1b;
+  --btn-danger-solid-border: #ef4444;
+  --btn-danger-solid-fg: #ffffff;
   --chip-bg: rgba(148, 163, 184, 0.12);
   --chip-fg: #cbd5e1;
   --switch-off: #64748b;
-  --switch-on: #22c55e;
+  --switch-on: #15803d;
   --focus-ring: #38bdf8;
 }
 
@@ -622,8 +632,14 @@ const PANEL_CSS = `
   --warn-fg: #92400e;
   --warn-border: #b45309;
   --err-bg: rgba(220, 38, 38, 0.1);
-  --err-fg: #b91c1c;
+  --err-fg: #991b1b;
   --err-border: #dc2626;
+  --btn-warn-hover-bg: rgba(180, 83, 9, 0.16);
+  --btn-danger-hover-bg: rgba(220, 38, 38, 0.14);
+  --btn-danger-solid-bg: #b91c1c;
+  --btn-danger-solid-hover-bg: #991b1b;
+  --btn-danger-solid-border: #991b1b;
+  --btn-danger-solid-fg: #ffffff;
   --chip-bg: rgba(15, 23, 42, 0.07);
   --chip-fg: #334155;
   --switch-off: #64748b;
@@ -836,7 +852,7 @@ const PANEL_CSS = `
 }
 
 .ah-btn-warn:hover:not(:disabled) {
-  background: rgba(245, 158, 11, 0.22);
+  background: var(--btn-warn-hover-bg);
 }
 
 .ah-btn-danger {
@@ -846,7 +862,7 @@ const PANEL_CSS = `
 }
 
 .ah-btn-danger:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.22);
+  background: var(--btn-danger-hover-bg);
 }
 
 .ah-install-card {
@@ -885,6 +901,16 @@ const PANEL_CSS = `
 .ah-trust-confirm--revoke {
   background: var(--err-bg);
   border-color: var(--err-border);
+}
+
+.ah-trust-confirm--revoke .ah-btn-danger {
+  background: var(--btn-danger-solid-bg);
+  border-color: var(--btn-danger-solid-border);
+  color: var(--btn-danger-solid-fg);
+}
+
+.ah-trust-confirm--revoke .ah-btn-danger:hover:not(:disabled) {
+  background: var(--btn-danger-solid-hover-bg);
 }
 
 .ah-trust-confirm-title {
@@ -1715,15 +1741,99 @@ function buildDesktopStatusBadge(addon, t, createBadgeFn, setAttrFn) {
   return createBadgeFn(t.statusPending, 'warn', true);
 }
 
-function isStaleThemeTextColor(rawColor, isLight) {
-  if (typeof rawColor !== 'string' || !rawColor) return false;
+function parseCssColor(rawColor) {
+  if (typeof rawColor !== 'string' || !rawColor) return null;
   const s = _StringToLowerCase(_StringTrim(rawColor));
-  const m = regexTestSafe(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/, s)
-    ? /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(s)
-    : null;
-  if (!m) return false;
-  const avg = (_Number(m[1]) + _Number(m[2]) + _Number(m[3])) / 3;
-  return isLight ? avg > 180 : avg < 80;
+  if (!s || s === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+  const m = _RegExpExec(_RGB_COLOR_PARSE_RE, s);
+  if (m) {
+    const r = _Number(m[1]);
+    const g = _Number(m[2]);
+    const b = _Number(m[3]);
+    let a = 1;
+    if (m[4] !== undefined) {
+      const aStr = m[4];
+      if (aStr.length > 0 && aStr[aStr.length - 1] === '%') {
+        a = _Number(_StringSlice(aStr, 0, aStr.length - 1)) / 100;
+      } else {
+        a = _Number(aStr);
+      }
+    }
+    if (!_NumberIsFinite(r) || !_NumberIsFinite(g) || !_NumberIsFinite(b) || !_NumberIsFinite(a)) return null;
+    return {
+      r: _MathMax(0, _MathMin(255, r)),
+      g: _MathMax(0, _MathMin(255, g)),
+      b: _MathMax(0, _MathMin(255, b)),
+      a: _MathMax(0, _MathMin(1, a)),
+    };
+  }
+  const hm = _RegExpExec(_HEX_COLOR_PARSE_RE, s);
+  if (hm) {
+    const hex = hm[1];
+    if (hex.length === 3) {
+      return {
+        r: _NumberParseInt(hex[0] + hex[0], 16),
+        g: _NumberParseInt(hex[1] + hex[1], 16),
+        b: _NumberParseInt(hex[2] + hex[2], 16),
+        a: 1,
+      };
+    }
+    return {
+      r: _NumberParseInt(_StringSlice(hex, 0, 2), 16),
+      g: _NumberParseInt(_StringSlice(hex, 2, 4), 16),
+      b: _NumberParseInt(_StringSlice(hex, 4, 6), 16),
+      a: 1,
+    };
+  }
+  return null;
+}
+
+function compositeColorOver(fg, bg) {
+  const a = fg.a;
+  const inv = 1 - a;
+  return {
+    r: fg.r * a + bg.r * inv,
+    g: fg.g * a + bg.g * inv,
+    b: fg.b * a + bg.b * inv,
+    a: 1,
+  };
+}
+
+function srgbToLinear(ch) {
+  const s = ch / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance(rgb) {
+  return 0.2126 * srgbToLinear(rgb.r) + 0.7152 * srgbToLinear(rgb.g) + 0.0722 * srgbToLinear(rgb.b);
+}
+
+function wcagContrastRatio(rgbA, rgbB) {
+  const lA = relativeLuminance(rgbA);
+  const lB = relativeLuminance(rgbB);
+  const hi = lA > lB ? lA : lB;
+  const lo = lA > lB ? lB : lA;
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function hasValidThemeContrast(fgStr, bgStr, minRatio = 4.5) {
+  const fg = parseCssColor(fgStr);
+  const bg = parseCssColor(bgStr);
+  if (!fg || !bg || fg.a <= 0 || bg.a <= 0) return false;
+  const effFg = fg.a < 1 ? compositeColorOver(fg, bg) : fg;
+  return wcagContrastRatio(effFg, bg) >= minRatio;
+}
+
+function isValidActiveNavColorPair(bgStr, fgStr, isLight) {
+  const bg = parseCssColor(bgStr);
+  const fg = parseCssColor(fgStr);
+  if (!bg || !fg || bg.a <= 0.01 || fg.a <= 0.01) return false;
+  const baseRgb = isLight ? { r: 255, g: 255, b: 255, a: 1 } : { r: 13, g: 17, b: 23, a: 1 };
+  const effBg = compositeColorOver(bg, baseRgb);
+  const bgLum = relativeLuminance(effBg);
+  if (isLight ? bgLum < 0.5 : bgLum > 0.35) return false;
+  const effFg = compositeColorOver(fg, effBg);
+  return wcagContrastRatio(effFg, effBg) >= 4.5;
 }
 
 function isVisibleBgColor(rawBg) {
@@ -2261,12 +2371,10 @@ function createHostSettingsUi(doc, win, opts) {
           const cs = win.getComputedStyle(node);
           if (cs && isVisibleBgColor(cs.backgroundColor)) {
             const bgStr = _String(cs.backgroundColor || '');
-            const isLowAlphaWhite =
-              isLight && _StringIncludes(_StringToLowerCase(bgStr), '255, 255, 255');
-            const staleColor = cs.color && isStaleThemeTextColor(_String(cs.color), isLight);
-            if (!isLowAlphaWhite && !staleColor) {
+            const fgStr = _String(cs.color || defaults.activeColor);
+            if (isValidActiveNavColorPair(bgStr, fgStr, isLight)) {
               activeBg = bgStr;
-              if (cs.color) activeColor = cs.color;
+              activeColor = fgStr;
             }
           }
         } catch (err) {
@@ -2302,9 +2410,10 @@ function createHostSettingsUi(doc, win, opts) {
         colorPriority: readPriority('color'),
       });
       setImportantStyle(node, 'background-color', 'transparent');
-      if (navInactiveColor) {
-        setImportantStyle(node, 'color', navInactiveColor);
-      }
+      const safeInactiveColor = hasValidThemeContrast(navInactiveColor, isLight ? '#ffffff' : '#0d1117', 4.5)
+        ? navInactiveColor
+        : (isLight ? '#334155' : '#cbd5e1');
+      setImportantStyle(node, 'color', safeInactiveColor);
     }
     return { activeBg, activeColor };
   }
@@ -2663,7 +2772,7 @@ function createHostSettingsUi(doc, win, opts) {
             if (domPrims.hasNativeDom && _ClipboardWriteTextNative) {
               return _ClipboardWriteTextNative(capturedClipboard, text);
             }
-            return _callCaptured(capturedClipboardWriteText, capturedClipboard, text);
+            return _ReflectApply(capturedClipboardWriteText, capturedClipboard, [text]);
           },
           () => {
             flashCopyButton(triggerBtn, true, t);
@@ -3555,6 +3664,7 @@ function createHostSettingsUi(doc, win, opts) {
       urlCompositionEndAt = _DateNow();
     });
     onTrusted(urlInput, 'input', () => {
+      githubInputClearPending = false;
       githubRepoInput = urlInput.value;
     });
     onTrusted(urlInput, 'keydown', (ev) => {
@@ -3833,11 +3943,11 @@ function createHostSettingsUi(doc, win, opts) {
     const ghInputs = panelRootEl.querySelectorAll('[data-ah-github-url]');
     for (let i = 0; i < ghInputs.length; i += 1) {
       if (ghInputs[i] && 'disabled' in ghInputs[i]) ghInputs[i].disabled = githubInstallBusy;
-      if (githubInputClearPending && ghInputs[i] && 'value' in ghInputs[i]) {
+      if (githubInputClearPending && githubRepoInput === '' && ghInputs[i] && 'value' in ghInputs[i]) {
         ghInputs[i].value = '';
       }
     }
-    if (githubInputClearPending && ghInputs.length > 0) {
+    if (githubInputClearPending && githubRepoInput === '' && ghInputs.length > 0) {
       githubInputClearPending = false;
     }
     const ghBtns = panelRootEl.querySelectorAll('[data-ah-github-install-btn]');
@@ -4739,6 +4849,7 @@ function createHostSettingsUi(doc, win, opts) {
       return;
     }
     pendingDeferredPanelRender = false;
+    githubInputClearPending = false;
 
     const scrollSnap = collectScrollSnapshots();
     const anchorContainer = resolvePanelAnchorContainer(scrollSnap);
@@ -5067,7 +5178,15 @@ function createHostSettingsUi(doc, win, opts) {
         safeAppendChild(canvasShadow, cStyle);
         bodyEl = createEl('div', 'ag-inline-body');
         safeAppendChild(canvasShadow, bodyEl);
-        safeAppendChild(slotWrap, canvasHost);
+        if (pluginPaneHostElement && pluginShadowRoot && pluginShadowRoot !== pluginPaneHostElement) {
+          const canvasSlot = safeCreateElement('slot');
+          safeSetAttribute(canvasSlot, 'name', 'canvas');
+          safeAppendChild(slotWrap, canvasSlot);
+          safeSetAttribute(canvasHost, 'slot', 'canvas');
+          safeAppendChild(pluginPaneHostElement, canvasHost);
+        } else {
+          safeAppendChild(slotWrap, canvasHost);
+        }
       } else if (getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED) {
         closePluginPane({ restoreNative: true });
         throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
@@ -5268,14 +5387,28 @@ function createHostSettingsUi(doc, win, opts) {
     hideOtherContentChildren();
 
     if (!paneHostElement || paneHostElement.parentElement !== mountedContentPane) {
-      paneHostElement = safeCreateElement('div');
-      safeSetAttribute(paneHostElement, PANE_ATTR, 'true');
-      applyShieldAttributes(paneHostElement, extraNoTranslateAttributes, safeSetAttribute);
-      paneHostElement.style.width = '100%';
-      paneHostElement.style.height = '100%';
-      paneHostElement.style.overflow = 'hidden';
-      shadowRoot = safeAttachShadow(paneHostElement, SHADOW_MODES.CLOSED);
-      safeAppendChild(mountedContentPane, paneHostElement);
+      const nextHost = safeCreateElement('div');
+      safeSetAttribute(nextHost, PANE_ATTR, 'true');
+      applyShieldAttributes(nextHost, extraNoTranslateAttributes, safeSetAttribute);
+      nextHost.style.width = '100%';
+      nextHost.style.height = '100%';
+      nextHost.style.overflow = 'hidden';
+      try {
+        const nextShadow = safeAttachShadow(nextHost, SHADOW_MODES.CLOSED);
+        if (!nextShadow) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        paneHostElement = nextHost;
+        shadowRoot = nextShadow;
+        safeAppendChild(mountedContentPane, paneHostElement);
+      } catch (shErr) {
+        reportSafeWarn('host-settings-ui:openPanelShadow', shErr);
+        paneHostElement = null;
+        shadowRoot = null;
+        isOpen = false;
+        restoreNativeActiveSiblings();
+        lastActiveTheme = null;
+        restoreNativeContentChildren();
+        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+      }
     }
     syncHostThemeAttribute();
     paneHostElement.style.display = 'block';
@@ -5596,10 +5729,6 @@ function createHostSettingsUi(doc, win, opts) {
       if (target === clickHost || target === mountedListParent) return;
       let navItemEl = null;
       let cur = target;
-      const NON_TAB_TAGS = freezeNullDict({
-        H1: true, H2: true, H3: true, H4: true, H5: true, H6: true,
-        HR: true, HEADER: true, FOOTER: true, P: true, LABEL: true,
-      });
       while (cur && cur !== clickHost && cur !== mountedListParent) {
         if (mountedListParent && typeof cur.contains === 'function' && cur.contains(mountedListParent)) {
           cur = cur.parentElement;
@@ -5634,7 +5763,7 @@ function createHostSettingsUi(doc, win, opts) {
             _StringIncludes(clsLower, 'badge'));
         const textLen = _StringTrim(_String(cur.textContent || '')).length;
         const isLeafLikeSibling =
-          (cur.parentElement === mountedListParent || cur.parentElement === clickHost) &&
+          cur.parentElement === mountedListParent &&
           !_ObjectHasOwn(NON_TAB_TAGS, tag) &&
           !isNonTabRole &&
           !isNonTabClass &&
@@ -5864,7 +5993,6 @@ function createHostSettingsUi(doc, win, opts) {
     ensureMount();
     const MO =
       (win && win !== globalThis && typeof win.MutationObserver === 'function' ? win.MutationObserver : null) ||
-      _NativeMutationObserver ||
       domPrims.MutationObserverCtor ||
       (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
     const observeTarget = doc && (doc.documentElement || doc.body);

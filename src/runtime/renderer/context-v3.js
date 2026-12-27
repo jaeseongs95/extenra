@@ -51,6 +51,7 @@ const {
   _ArrayIsArray,
   _ArrayJoin,
   _StringTrim,
+  _StringToUpperCase,
   _Set,
   _SetAdd,
   _SetDelete,
@@ -595,6 +596,9 @@ function createAddonContextV3(rawOptions) {
     const optTree = getOwn(opts, 'tree');
     const hasSchemaTree = _Boolean(optTree && typeof optTree === 'object');
     const isRestrictedPlugin = getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED;
+    if (isRestrictedPlugin && !hasSchemaTree) {
+      throw new _Error('ERR_RESTRICTED_CANVAS_FORBIDDEN');
+    }
     for (let i = 0; i < extraNoTranslateAttributes.length; i += 1) {
       if (!_ObjectHasOwn(extraNoTranslateAttributes, i)) continue;
       el.setAttribute(extraNoTranslateAttributes[i], 'true');
@@ -623,7 +627,7 @@ function createAddonContextV3(rawOptions) {
     }
     const shadowInit = _ObjectCreate(null);
     const useClosedShadow = hasSchemaTree || isRestrictedPlugin || domPrims.hasNativeDom;
-    defineSafeDataProp(shadowInit, 'mode', useClosedShadow ? SHADOW_MODES.CLOSED : SHADOW_MODES.OPEN);
+    defineSafeDataProp(shadowInit, 'mode', SHADOW_MODES.CLOSED);
     let sr = null;
     if (domPrims.hasNativeDom || domPrims.attachShadow || typeof shadowHost.attachShadow === 'function') {
       try {
@@ -807,6 +811,7 @@ function createAddonContextV3(rawOptions) {
       showLocaleSwitch: getOwn(opts, 'showLocaleSwitch') === true,
       themeAndI18n,
     });
+    chromeCleanup = disposeChrome;
     if (body && body.parentNode && body.previousSibling && body.previousSibling.style) {
       body.previousSibling.style.position = 'relative';
       body.previousSibling.style.zIndex = '2';
@@ -820,81 +825,191 @@ function createAddonContextV3(rawOptions) {
     }
     let canvasSr = null;
     let overlayBodyEl = body;
-    if (!hasSchemaTree && (domPrims.hasNativeDom || domPrims.attachShadow || typeof body.attachShadow === 'function')) {
-      const canvasHost = doc.createElement('div');
-      canvasHost.className = 'ag-overlay-canvas-host';
-      if (canvasHost.style) {
-        canvasHost.style.position = 'relative';
-        canvasHost.style.width = '100%';
-        canvasHost.style.height = '100%';
-        canvasHost.style.contain = 'layout paint';
-        canvasHost.style.isolation = 'isolate';
-      }
-      const cInit = _ObjectCreate(null);
-      defineSafeDataProp(cInit, 'mode', SHADOW_MODES.CLOSED);
-      try {
-        canvasSr = domPrims.attachShadow
-          ? domPrims.attachShadow(canvasHost, cInit)
-          : canvasHost.attachShadow(cInit);
-      } catch (_cErr) {
-        if (isRestrictedPlugin || domPrims.hasNativeDom) {
-          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+    let canvasThemeUnsub = null;
+    const isOverlayFocusableVisible = (candidate, rootBoundary) => {
+      if (!candidate) return false;
+      if (candidate.disabled === true) return false;
+      if (typeof candidate.hasAttribute === 'function' && candidate.hasAttribute('disabled')) return false;
+      if (typeof candidate.getAttribute === 'function' && candidate.getAttribute('tabindex') === '-1') return false;
+      if (typeof candidate.matches === 'function') {
+        try {
+          if (candidate.matches(':disabled')) return false;
+        } catch (_matchErr) {
+          // Ignore unsupported pseudo-selector in minimal DOMs.
         }
-        canvasSr = null;
       }
-      if (canvasSr) {
-        const cStyle = doc.createElement('style');
-        cStyle.textContent = tokenCss;
-        canvasSr.appendChild(cStyle);
-        overlayBodyEl = doc.createElement('div');
-        overlayBodyEl.className = 'ag-overlay-canvas-body';
-        canvasSr.appendChild(overlayBodyEl);
-        body.appendChild(canvasHost);
-      } else if (isRestrictedPlugin || domPrims.hasNativeDom) {
-        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+      let prev = candidate;
+      let cur = candidate;
+      let hops = 0;
+      while (cur && cur !== rootBoundary && hops < 64) {
+        if (cur.hidden === true || cur.inert === true) return false;
+        if (typeof cur.hasAttribute === 'function') {
+          if (
+            cur.hasAttribute('hidden') ||
+            cur.hasAttribute('inert') ||
+            cur.getAttribute('aria-hidden') === 'true'
+          ) {
+            return false;
+          }
+        }
+        if (cur.style && (cur.style.display === 'none' || cur.style.visibility === 'hidden')) {
+          return false;
+        }
+        if (cur !== prev && typeof cur.tagName === 'string') {
+          const tag = _StringToUpperCase(_String(cur.tagName));
+          if (tag === 'DETAILS' && !cur.open && cur.hasAttribute && !cur.hasAttribute('open')) {
+            const pTag = typeof prev.tagName === 'string' ? _StringToUpperCase(_String(prev.tagName)) : '';
+            if (pTag !== 'SUMMARY') return false;
+          }
+          if (tag === 'FIELDSET' && (cur.disabled === true || (cur.hasAttribute && cur.hasAttribute('disabled')))) {
+            let firstLegend = null;
+            const kids = cur.children || cur.childNodes || [];
+            for (let k = 0; k < kids.length; k += 1) {
+              const ch = kids[k];
+              if (ch && typeof ch.tagName === 'string' && _StringToUpperCase(_String(ch.tagName)) === 'LEGEND') {
+                firstLegend = ch;
+                break;
+              }
+            }
+            if (prev !== firstLegend) return false;
+          }
+        }
+        prev = cur;
+        cur = cur.parentElement || cur.parentNode;
+        hops += 1;
       }
-    }
+      if (win && typeof win.getComputedStyle === 'function') {
+        try {
+          const cs = win.getComputedStyle(candidate);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+        } catch (_csErr) {
+          // Ignore getComputedStyle error on detached mock elements.
+        }
+      }
+      if (domPrims.hasNativeDom && typeof candidate.getClientRects === 'function') {
+        try {
+          const rects = candidate.getClientRects();
+          if (!rects || rects.length === 0) return false;
+        } catch (_rectErr) {
+          // Ignore layout error in minimal environments.
+        }
+      }
+      return true;
+    };
     const badgeText = badge ? _String(badge.textContent || '') : `Addon: ${_String(displayName)}`;
-    const attributionBadgeFacade = _ObjectFreeze({
+    const attributionBadgeFacade = _ObjectFreeze(shadowThenableOnResolvedValue({
       get textContent() { return badgeText; },
       get tagName() { return 'SPAN'; },
       get role() { return 'note'; },
-    });
-    chromeCleanup = disposeChrome;
-    if (isModal && typeof el.addEventListener === 'function') {
-      el.addEventListener('keydown', (ev) => {
-        if (!ev || ev.key !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
-        const focusableSel =
-          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
-        const headerFocusables = sr.querySelectorAll(focusableSel);
-        const focusables = [];
-        if (headerFocusables) {
-          for (let i = 0; i < headerFocusables.length; i += 1) {
-            pushSafe(focusables, headerFocusables[i]);
-          }
+    }));
+    try {
+      if (!hasSchemaTree && (domPrims.hasNativeDom || domPrims.attachShadow || typeof body.attachShadow === 'function')) {
+        const canvasHost = doc.createElement('div');
+        canvasHost.className = 'ag-overlay-canvas-host';
+        if (canvasHost.style) {
+          canvasHost.style.position = 'relative';
+          canvasHost.style.width = '100%';
+          canvasHost.style.height = '100%';
+          canvasHost.style.contain = 'layout paint';
+          canvasHost.style.isolation = 'isolate';
         }
-        if (canvasSr && typeof canvasSr.querySelectorAll === 'function') {
-          const canvasFocusables = canvasSr.querySelectorAll(focusableSel);
-          if (canvasFocusables) {
-            for (let i = 0; i < canvasFocusables.length; i += 1) {
-              pushSafe(focusables, canvasFocusables[i]);
+        const cInit = _ObjectCreate(null);
+        defineSafeDataProp(cInit, 'mode', SHADOW_MODES.CLOSED);
+        try {
+          canvasSr = domPrims.attachShadow
+            ? domPrims.attachShadow(canvasHost, cInit)
+            : canvasHost.attachShadow(cInit);
+        } catch (_cErr) {
+          if (isRestrictedPlugin || domPrims.hasNativeDom) {
+            throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          }
+          canvasSr = null;
+        }
+        if (canvasSr) {
+          const cStyle = doc.createElement('style');
+          cStyle.textContent = tokenCss;
+          canvasSr.appendChild(cStyle);
+          if (themeAndI18n && typeof themeAndI18n.createThemeHandle === 'function') {
+            try {
+              const th = themeAndI18n.createThemeHandle();
+              if (th && typeof th.onDidChange === 'function') {
+                canvasThemeUnsub = th.onDidChange((snap) => {
+                  if (closed) return;
+                  const nextMode = getOwn(snap, 'mode') || 'dark';
+                  cStyle.textContent = themeAndI18n.buildTokenCss(nextMode);
+                });
+              }
+            } catch (thErr) {
+              reportNonFatal('overlay_canvas_theme_subscribe_failed', thErr);
             }
           }
+          overlayBodyEl = doc.createElement('div');
+          overlayBodyEl.className = 'ag-overlay-canvas-body';
+          canvasSr.appendChild(overlayBodyEl);
+          if (sr !== shadowHost) {
+            const slotEl = doc.createElement('slot');
+            slotEl.setAttribute('name', 'canvas');
+            body.appendChild(slotEl);
+            canvasHost.setAttribute('slot', 'canvas');
+            shadowHost.appendChild(canvasHost);
+          } else {
+            body.appendChild(canvasHost);
+          }
+        } else if (isRestrictedPlugin || domPrims.hasNativeDom) {
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
         }
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        const active = (canvasSr && canvasSr.activeElement) || sr.activeElement || doc.activeElement;
-        if (ev.shiftKey && active === first) {
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
-          if (typeof last.focus === 'function') last.focus();
-        } else if (!ev.shiftKey && active === last) {
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
-          if (typeof first.focus === 'function') first.focus();
-        }
-      });
-    }
-    try {
+      }
+      if (canvasThemeUnsub) {
+        const prevChromeCleanup = chromeCleanup;
+        chromeCleanup = () => {
+          try {
+            canvasThemeUnsub();
+          } catch (unsubErr) {
+            reportNonFatal('overlay_canvas_theme_unsub_failed', unsubErr);
+          }
+          canvasThemeUnsub = null;
+          if (prevChromeCleanup) prevChromeCleanup();
+        };
+      }
+      if (isModal && typeof el.addEventListener === 'function') {
+        el.addEventListener('keydown', (ev) => {
+          if (!ev || ev.key !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
+          const focusableSel =
+            'button:not(:disabled):not([disabled]):not([hidden]), input:not(:disabled):not([disabled]):not([hidden]), select:not(:disabled):not([disabled]):not([hidden]), textarea:not(:disabled):not([disabled]):not([hidden]), a[href]:not([hidden]), summary:not([hidden]), [tabindex]:not([tabindex="-1"]):not([hidden])';
+          const headerFocusables = sr.querySelectorAll(focusableSel);
+          const focusables = [];
+          if (headerFocusables) {
+            for (let i = 0; i < headerFocusables.length; i += 1) {
+              const cand = headerFocusables[i];
+              if (isOverlayFocusableVisible(cand, sr)) {
+                pushSafe(focusables, cand);
+              }
+            }
+          }
+          if (canvasSr && typeof canvasSr.querySelectorAll === 'function') {
+            const canvasFocusables = canvasSr.querySelectorAll(focusableSel);
+            if (canvasFocusables) {
+              for (let i = 0; i < canvasFocusables.length; i += 1) {
+                const cand = canvasFocusables[i];
+                if (isOverlayFocusableVisible(cand, canvasSr)) {
+                  pushSafe(focusables, cand);
+                }
+              }
+            }
+          }
+          if (focusables.length === 0) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          const active = (canvasSr && canvasSr.activeElement) || sr.activeElement || doc.activeElement;
+          if (ev.shiftKey && active === first) {
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (typeof last.focus === 'function') last.focus();
+          } else if (!ev.shiftKey && active === last) {
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (typeof first.focus === 'function') first.focus();
+          }
+        });
+      }
       if (typeof optGetTitle === 'function' && themeAndI18n && typeof themeAndI18n.onLocaleDidChange === 'function') {
         try {
           titleLocaleCleanup = themeAndI18n.onLocaleDidChange(() => {
@@ -1091,7 +1206,7 @@ function createAddonContextV3(rawOptions) {
       throw mountErr;
     }
 
-    return _ObjectFreeze({
+    return _ObjectFreeze(shadowThenableOnResolvedValue({
       overlayId,
       kind,
       surfaceMode: kind,
@@ -1129,7 +1244,7 @@ function createAddonContextV3(rawOptions) {
       getState: () => (schemaController ? schemaController.getState() : null),
       getElementById: () => null,
       close,
-    });
+    }));
   }
 
   function createStyleElementSafe(cssText) {
@@ -1269,11 +1384,11 @@ function createAddonContextV3(rawOptions) {
       const rawUnsub = eventBus.on(pluginId, 'host:remote-bridge-changed', (payload) => {
         const rawBaseUrl = getOwn(payload, 'baseUrl');
         cb(
-          _ObjectFreeze({
+          _ObjectFreeze(shadowThenableOnResolvedValue({
             available: supportsRemoteHostBridge,
             connected: !!(payload && getOwn(payload, 'connected') === true),
             baseUrl: typeof rawBaseUrl === 'string' ? rawBaseUrl : null,
-          })
+          }))
         );
       });
       const unsub = () => {
@@ -1542,7 +1657,7 @@ function createAddonContextV3(rawOptions) {
         const nextVisible = doc ? !doc.hidden : true;
         if (nextVisible === lastVisible && reason === 'visibilitychange') return;
         lastVisible = nextVisible;
-        cb(_ObjectFreeze({ visible: nextVisible, reason }));
+        cb(_ObjectFreeze(shadowThenableOnResolvedValue({ visible: nextVisible, reason })));
       };
       const cleanups = [];
       if (doc && typeof doc.addEventListener === 'function') {
@@ -1904,12 +2019,12 @@ function createAddonContextV3(rawOptions) {
               forbiddenHosts: [],
             }
           );
-          return _ObjectFreeze({
+          return _ObjectFreeze(shadowThenableOnResolvedValue({
             allowed: !!check.ok,
             channel: check.channel || null,
             reason: check.ok ? null : check.reason || null,
             requiresUserApproval: !!(!check.ok && netUserApprovedHttps),
-          });
+          }));
         },
         fetch(url, init = {}) {
           assertActive();
@@ -2289,7 +2404,9 @@ function createAddonContextV3(rawOptions) {
         },
         listAnchors() {
           assertActive();
-          return uiAnchors && typeof uiAnchors === 'object' ? _ObjectFreeze(_ObjectKeys(uiAnchors)) : _ObjectFreeze([]);
+          return uiAnchors && typeof uiAnchors === 'object'
+            ? _ObjectFreeze(shadowThenableOnResolvedValue(_ObjectKeys(uiAnchors)))
+            : _ObjectFreeze(shadowThenableOnResolvedValue([]));
         },
         isElementInsideIgnored(nodeOrEvent, opts) {
           return isElementInsideIgnored(nodeOrEvent, opts);

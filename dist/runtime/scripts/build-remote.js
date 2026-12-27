@@ -1671,27 +1671,6 @@ function inferExprTags(node, ctx, depth = 0) {
     inferMemberExprTags(node, ctx, depth, out);
     return out;
   }
-  if (node.type === 'TaggedTemplateExpression') {
-    const tag = node.tag;
-    const isStringRaw =
-      tag &&
-      tag.type === 'MemberExpression' &&
-      tag.object?.type === 'Identifier' &&
-      tag.object.name === 'String' &&
-      getStaticMemberName(tag, ctx, depth + 1) === 'raw';
-    if (isStringRaw && node.quasi && Array.isArray(node.quasi.quasis)) {
-      let out = String(node.quasi.quasis[0]?.value?.raw || '');
-      const exprs = Array.isArray(node.quasi.expressions) ? node.quasi.expressions : [];
-      for (let i = 0; i < exprs.length; i += 1) {
-        const part = evalStaticString(exprs[i], ctx, depth + 1);
-        if (part === null) return null;
-        out += part + String(node.quasi.quasis[i + 1]?.value?.raw || '');
-        if (out.length > MAX_STATIC_STR_LEN) return null;
-      }
-      return out;
-    }
-    return null;
-  }
   if (node.type === 'CallExpression') {
     const calleeTags = inferExprTags(node.callee, ctx, depth + 1);
     const args = Array.isArray(node.arguments) ? node.arguments : [];

@@ -48,7 +48,6 @@ const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
 const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
 const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _StringSplit = Function.prototype.call.bind(String.prototype.split);
 const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringFromCharCode = String.fromCharCode;
 
@@ -184,9 +183,12 @@ function hasForbiddenToken(raw) {
 function hasForbiddenUrlInSrcset(value) {
   const raw = _String(value || '');
   if (hasForbiddenToken(raw)) return true;
-  const candidates = _StringSplit(raw, ',');
-  for (let i = 0; i < candidates.length; i += 1) {
-    if (hasForbiddenToken(candidates[i])) return true;
+  let start = 0;
+  for (let i = 0; i <= raw.length; i += 1) {
+    if (i === raw.length || _StringCharCodeAt(raw, i) === 0x2c) {
+      if (hasForbiddenToken(_StringSlice(raw, start, i))) return true;
+      start = i + 1;
+    }
   }
   return false;
 }

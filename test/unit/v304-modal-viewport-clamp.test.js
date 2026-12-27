@@ -20,6 +20,7 @@ test('v3.0.4: openModal propagates max-height through shadowHost into .ag-ui-she
 
   const modal = ctx.ui.openModal({
     title: '한국어 번역 설정',
+    tree: { type: 'text', text: '설정 내용' },
     placement: { zone: 'surface-center', width: 520 },
   });
 

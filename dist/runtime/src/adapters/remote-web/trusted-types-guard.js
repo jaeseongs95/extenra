@@ -158,7 +158,7 @@ function createScopedTrustedTypesGuard(win, opts) {
           throw new SecurityPolicyError('ERR_DYNAMIC_SCRIPT_SINK_FORBIDDEN', 'Remote web addon host forbids dynamic script strings');
         };
         policyRules.createScriptURL = assertSameOriginScriptUrl;
-        policy = tt.createPolicy(validName, policyRules);
+        policy = _FunctionCall.call(rawCreatePolicy, tt, validName, policyRules);
         _MapSet(perWin, cacheKey, policy);
       } catch (err) {
         createError = err && err.message ? err.message : _String(err);
@@ -172,14 +172,14 @@ function createScopedTrustedTypesGuard(win, opts) {
     supported: _Boolean(tt),
     hasPolicy: _Boolean(policy),
     createError,
-      createSafeScriptUrl(urlStr) {
-        const safeUrlStr = assertSameOriginScriptUrl(urlStr);
-        const createFn = policy ? readPropExcludingObjectProto(policy, 'createScriptURL') : null;
-        if (typeof createFn === 'function') {
-          return _FunctionCall.call(createFn, policy, safeUrlStr);
-        }
-        return safeUrlStr;
-      },
+    createSafeScriptUrl(urlStr) {
+      const safeUrlStr = assertSameOriginScriptUrl(urlStr);
+      const createFn = policy ? readPropExcludingObjectProto(policy, 'createScriptURL') : null;
+      if (typeof createFn === 'function') {
+        return _FunctionCall.call(createFn, policy, safeUrlStr);
+      }
+      return safeUrlStr;
+    },
     assertNoHtmlSink() {
       throw new SecurityPolicyError('ERR_HTML_SINK_FORBIDDEN', 'Remote web addon host forbids HTML string sinks');
     },

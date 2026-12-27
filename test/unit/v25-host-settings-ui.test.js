@@ -964,6 +964,7 @@ test('TC-V25-007: host-settings-ui mounts reliably across div/li/wrapped/icon-sp
     host.appendChild(projectsHeading);
 
     const projectLink = doc.createElement('div');
+    projectLink.setAttribute('role', 'button');
     projectLink.textContent = variant === 'late-ko-translation' ? 'Workspace' : '개발자';
     sidebar.appendChild(projectLink);
 

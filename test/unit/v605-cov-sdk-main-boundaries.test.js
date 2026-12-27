@@ -1896,7 +1896,8 @@ test('main-hook-runner handles cleanup failures during init/dispose and disposeA
     );
     assert.equal(states2.get('init-fail'), LIFECYCLE_STATES.FAILED);
     assert.equal(diags2.some((d) => d.code === 'MAIN_HOOK_CLEANUP_ERR' && d.msg.includes('ERR_INIT_CLEAN')), true);
-    assert.equal(diags2.some((d) => d.code === 'MAIN_HOOK_ACTIVATE_FAILED' && d.msg.includes('net-getter-boom')), true);
+    assert.equal(diags2.some((d) => d.code === 'MAIN_HOOK_ACTIVATE_FAILED' && d.msg.includes('ERR_MAIN_HOOK_ACTIVATE_FAILED')), true);
+    assert.equal(diags2.some((d) => d.msg.includes('net-getter-boom')), false);
 
     // 3. Missing cleanup and lifecycleStates throwing during disposeAll hit disposeAll catch.
     const diags3 = [];
@@ -1923,7 +1924,8 @@ test('main-hook-runner handles cleanup failures during init/dispose and disposeA
     );
     throwOnDisposing = true;
     await runner3.disposeAll();
-    assert.equal(diags3.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.msg.includes('state-set-boom')), true);
+    assert.equal(diags3.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.msg.includes('ERR_MAIN_HOOK_DISPOSE_FAILED')), true);
+    assert.equal(diags3.some((d) => d.msg.includes('state-set-boom')), false);
   } finally {
     require.cache[trustVerifierPath] = savedTv;
     if (savedRunner) {

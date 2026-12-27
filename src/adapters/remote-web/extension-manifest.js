@@ -41,7 +41,6 @@ const _StringToLowerCase = _FunctionCall.bind(String.prototype.toLowerCase);
 const _StringIncludes = _FunctionCall.bind(String.prototype.includes);
 const _StringStartsWith = _FunctionCall.bind(String.prototype.startsWith);
 const _StringEndsWith = _FunctionCall.bind(String.prototype.endsWith);
-const _StringSplit = _FunctionCall.bind(String.prototype.split);
 const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
 const _URL = typeof URL === 'function' ? URL : null;
 const _URLParse = _URL && typeof _URL.parse === 'function' ? _URL.parse : null;
@@ -129,13 +128,14 @@ function normalizeMv3Version(rawVersion) {
       `Invalid MV3 extension version: ${_String(rawVersion)}`
     );
   }
-  const rawSegments = _StringSplit(numericPart, '.');
   const segments = [];
   let segCount = 0;
   let hasPositive = false;
-  for (let i = 0; i < rawSegments.length; i += 1) {
-    if (!_ObjectHasOwn(rawSegments, i)) continue;
-    const seg = _Number(rawSegments[i]);
+  let pos = 0;
+  while (pos <= numericPart.length) {
+    const nextDot = _StringIndexOf(numericPart, '.', pos);
+    const part = nextDot === -1 ? _StringSlice(numericPart, pos) : _StringSlice(numericPart, pos, nextDot);
+    const seg = _Number(part);
     if (!_NumberIsInteger(seg) || seg < 0 || seg > 65535) {
       throw new SecurityPolicyError(
         'ERR_INVALID_EXTENSION_VERSION',
@@ -144,6 +144,8 @@ function normalizeMv3Version(rawVersion) {
     }
     if (seg > 0) hasPositive = true;
     segCount = pushOwn(segments, segCount, seg);
+    if (nextDot === -1) break;
+    pos = nextDot + 1;
   }
   if (!hasPositive) {
     throw new SecurityPolicyError(

@@ -1164,8 +1164,7 @@ test('host-self-updater applyHostUpdate covers pre-inspect errors, async unliste
     });
     assert.ok(diags.some((d) => d.code === 'HOST_SELF_UPDATE_BACKUP_CLEANUP_ERR'), JSON.stringify(diags));
     assert.ok(diags.some((d) => d.code === 'HOST_SELF_UPDATE_TEMP_CLEANUP_ERR'), JSON.stringify(diags));
-    assert.ok(stderrChunks.some((s) => s.includes('chmod warning')));
-    assert.ok(stderrChunks.some((s) => s.includes('post-commit diag warning')));
+    assert.equal(stderrChunks.length, 0);
 
     // 4. Fail after creating new runtime and fail rollback removal -> rollbackFailed: true
     fs.rmSync(targetRt, { recursive: true, force: true });
@@ -2501,8 +2500,7 @@ test('config-bridge covers sleep fallback, active advisory token preservation, r
       );
       assert.equal(wRes.ok, true);
     });
-    assert.ok(stderrOut.some((s) => s.includes('chmod warning')));
-    assert.ok(stderrOut.some((s) => s.includes('backup rotate unlink warning')));
+    assert.equal(stderrOut.length, 0);
 
     // Atomics.wait throws during advisory lock contention
     const stderrSleep = [];
@@ -2526,7 +2524,7 @@ test('config-bridge covers sleep fallback, active advisory token preservation, r
       });
     });
     fs.unlinkSync(lockFile);
-    assert.ok(stderrSleep.some((s) => s.includes('sync sleep fallback')));
+    assert.equal(stderrSleep.length, 0);
 
     // listBackupsForPlugin sync + async stat diagnostics and unsafe backupDir path
     fs.writeFileSync(path.join(bakDir, 'settings.json.2020-01-02T00-00-00-000Z.abcd0002.bak'), '{"v":2}', 'utf8');
@@ -3209,7 +3207,7 @@ test('additional targeted boundaries for github-addon-installer, remote-bridge-s
       assert.equal(syncRes.backupCleaned, false);
       assert.ok(rmRenameCount >= 2);
     });
-    assert.ok(ghiStderr.some((s) => s.includes('PLUGIN_SYNC_BACKUP_CLEANUP_ERR')));
+    assert.equal(ghiStderr.some((s) => s.includes('PLUGIN_SYNC_BACKUP_CLEANUP_ERR')), false);
 
     // 2. remote-bridge-server: readRemoteBridgeConfigFileAsync EACCES diagnostic + res.end throw during error handler
     const rbsDiags = [];
@@ -3407,7 +3405,7 @@ test('update-survival-hook and main-hook-runner handle stat errors, ack read err
         assert.equal(isValidExternalNodeBinary(nodePath), false);
       });
     });
-    assert.ok(stderrLines.some((s) => s.includes('node stat warning')));
+    assert.equal(stderrLines.length, 0);
 
     // waitForAckFileSync returns false on non-ENOENT read error and accepts READY: prefix
     const ackPath = path.join(tmp, 'ack.txt');

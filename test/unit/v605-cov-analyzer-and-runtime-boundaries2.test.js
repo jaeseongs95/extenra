@@ -538,7 +538,7 @@ test('host-admin-service resolves extensionless commands with empty PATHEXT and 
     };
     const syncRes = captureStderr(() => isCommandOnPath('extenra-noext', { pathEnv: binDir, pathExtEnv: '' }));
     assert.equal(syncRes.value, false);
-    assert.match(syncRes.stderr, /\[host-admin-service\] path lookup warning: ERR_PATH_LOOKUP/);
+    assert.equal(syncRes.stderr, '');
     fs.accessSync = origAccessSync;
 
     // Async path lookup with empty PATHEXT via getStateAsync()
@@ -563,7 +563,7 @@ test('host-admin-service resolves extensionless commands with empty PATHEXT and 
     };
     const asyncRes = await captureStderr(() => svc.getStateAsync());
     assert.equal(asyncRes.value.remoteBundle.buildCommandRunnable, false);
-    assert.match(asyncRes.stderr, /\[host-admin-service\] path lookup warning: ERR_PATH_LOOKUP/);
+    assert.equal(asyncRes.stderr, '');
 
     // Async path lookup rejects non-wrapper extension when PATHEXT is non-empty
     fs.promises.access = origAccessAsync;
@@ -980,13 +980,15 @@ test('config-bridge skips unreadable plugin dirs in sync/async snapshots and rec
     };
     const syncSnap = readPluginFilesScopeSnapshot('p', scopeSpec, 65536, { fsImpl: fsWrap });
     assert.equal(syncSnap.ok, true);
-    assert.equal(syncSnap.items.length, 1);
-    assert.equal(syncSnap.items[0].pluginId, 'alpha');
+    assert.equal(syncSnap.items.length, 2);
+    assert.equal(syncSnap.items.some((it) => it.pluginId === 'alpha' && it.status === 'ok'), true);
+    assert.equal(syncSnap.items.some((it) => it.reason === 'ERR_CONFIG_STAT_FAILED'), true);
 
     const asyncSnap = await readPluginFilesScopeSnapshotAsync('p', scopeSpec, 65536, { fsImpl: fsWrap });
     assert.equal(asyncSnap.ok, true);
-    assert.equal(asyncSnap.items.length, 1);
-    assert.equal(asyncSnap.items[0].pluginId, 'alpha');
+    assert.equal(asyncSnap.items.length, 2);
+    assert.equal(asyncSnap.items.some((it) => it.pluginId === 'alpha' && it.status === 'ok'), true);
+    assert.equal(asyncSnap.items.some((it) => it.reason === 'ERR_CONFIG_STAT_FAILED'), true);
 
     // Entry count exceeding maxEntries (1024) sets truncated=true in both sync and async paths
     const manyNames = Array.from({ length: 1030 }, (_, i) => `entry-${String(i).padStart(4, '0')}`);
@@ -1028,7 +1030,7 @@ test('config-bridge skips unreadable plugin dirs in sync/async snapshots and rec
       )
     );
     assert.equal(writeRes.value.ok, true, writeRes.value.reason || 'expected write success after reclaiming corrupt stale lock');
-    assert.match(writeRes.stderr, /stale lock (?:token )?parse warning: ERR_LOCK_PARSE/);
+    assert.equal(writeRes.stderr, '');
     assert.deepEqual(JSON.parse(fs.readFileSync(cfgPath, 'utf8')), { v: 2 });
 
     // Re-entrant write while active in-process lock token is present refuses to reclaim its own lock

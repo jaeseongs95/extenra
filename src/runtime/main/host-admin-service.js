@@ -1352,7 +1352,7 @@ function isOfflineConfigBridgeManifest(manifest, remoteProfileId) {
  * Creates the main-process Host Administration Service powering Desktop & Remote Settings UI state,
  * addon trust approval/revocation, GitHub install/update orchestration, and Remote Web rebuilds.
  *
- * @param {Record<string, unknown>} options
+ * @param {Record<string, unknown>} [rawOpts]
  * @returns {Record<string, Function>}
  */
 function createHostAdminService(rawOpts = {}) {

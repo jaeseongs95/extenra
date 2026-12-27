@@ -56,6 +56,7 @@ const _StringPadStart = _uncurry(String.prototype.padStart);
 
 const _Number = Number;
 const _NumberNaN = Number.NaN;
+const _NumberIsNaN = Number.isNaN;
 const _NumberParseInt = Number.parseInt;
 const _NumberToString = _uncurry(Number.prototype.toString);
 const _Boolean = Boolean;
@@ -589,6 +590,10 @@ function captureDomPrimordials(scope) {
   const elementProto = ElementCtor ? ElementCtor.prototype : null;
   const nodeProto = NodeCtor ? NodeCtor.prototype : null;
   const documentProto = DocumentCtor ? DocumentCtor.prototype : null;
+  const MouseEventCtor = g && typeof g.MouseEvent === 'function' ? g.MouseEvent : null;
+  const KeyboardEventCtor = g && typeof g.KeyboardEvent === 'function' ? g.KeyboardEvent : null;
+  const mouseEventProto = MouseEventCtor ? MouseEventCtor.prototype : null;
+  const keyboardEventProto = KeyboardEventCtor ? KeyboardEventCtor.prototype : null;
 
   return _ObjectFreeze({
     hasNativeDom: _Boolean(ElementCtor && EventTargetCtor && EventCtor),
@@ -612,7 +617,44 @@ function captureDomPrimordials(scope) {
     eventTypeGet: uncurryProtoGetterSafe(eventProto, 'type'),
     eventIsTrustedGet: uncurryProtoGetterSafe(eventProto, 'isTrusted'),
     eventCurrentTargetGet: uncurryProtoGetterSafe(eventProto, 'currentTarget'),
+    eventDefaultPreventedGet: uncurryProtoGetterSafe(eventProto, 'defaultPrevented'),
+    mouseShiftKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'shiftKey'),
+    mouseCtrlKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'ctrlKey'),
+    mouseMetaKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'metaKey'),
+    mouseAltKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'altKey'),
+    keyShiftKeyGet: uncurryProtoGetterSafe(keyboardEventProto, 'shiftKey'),
+    keyCtrlKeyGet: uncurryProtoGetterSafe(keyboardEventProto, 'ctrlKey'),
+    keyMetaKeyGet: uncurryProtoGetterSafe(keyboardEventProto, 'metaKey'),
+    keyAltKeyGet: uncurryProtoGetterSafe(keyboardEventProto, 'altKey'),
+    keyKeyGet: uncurryProtoGetterSafe(keyboardEventProto, 'key'),
+    keyIsComposingGet: uncurryProtoGetterSafe(keyboardEventProto, 'isComposing'),
+    keyKeyCodeGet: uncurryProtoGetterSafe(keyboardEventProto, 'keyCode'),
   });
+}
+
+function readEventModifierSafe(ev, prop, nativeGetter) {
+  if (!ev || typeof ev !== 'object') return false;
+  if (typeof nativeGetter === 'function') {
+    try {
+      return nativeGetter(ev) === true;
+    } catch (_err) {
+      // Fall back to own property only for non-native mock events.
+    }
+  }
+  return getOwn(ev, prop) === true;
+}
+
+function readEventPropSafe(ev, prop, nativeGetter, fallback = undefined) {
+  if (!ev || typeof ev !== 'object') return fallback;
+  if (typeof nativeGetter === 'function') {
+    try {
+      return nativeGetter(ev);
+    } catch (_err) {
+      // Fall back to own property only for non-native mock events.
+    }
+  }
+  const ownVal = getOwn(ev, prop);
+  return ownVal === undefined ? fallback : ownVal;
 }
 
 const MODULE_DOM_PRIMORDIALS = captureDomPrimordials(_rootGlobal);
@@ -781,6 +823,7 @@ out._StringPadStart = _StringPadStart;
 out._StringReplace = _StringReplace;
 out._Number = _Number;
 out._NumberNaN = _NumberNaN;
+out._NumberIsNaN = _NumberIsNaN;
 out._NumberParseInt = _NumberParseInt;
 out._NumberToString = _NumberToString;
 out._Boolean = _Boolean;
@@ -844,6 +887,8 @@ out.captureDomPrimordials = captureDomPrimordials;
 out.MODULE_DOM_PRIMORDIALS = MODULE_DOM_PRIMORDIALS;
 out.isNativeTrustedEvent = isNativeTrustedEvent;
 out.isTrustedUiEvent = isTrustedUiEvent;
+out.readEventModifierSafe = readEventModifierSafe;
+out.readEventPropSafe = readEventPropSafe;
 out.getNestedMap = getNestedMap;
 out.hasNestedMap = hasNestedMap;
 out.setNestedMap = setNestedMap;

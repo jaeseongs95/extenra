@@ -381,7 +381,6 @@ function createThemeAndI18n(doc, win, opts) {
 
   function getSnapshot() {
     const mode = detectMode();
-    currentMode = mode;
     return mode === THEME_MODES.LIGHT ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
   }
 
@@ -462,19 +461,38 @@ function createThemeAndI18n(doc, win, opts) {
     reportSafeWarn('theme-i18n:storageListen', err);
   }
 
+  function resolveLocaleDictKey(dict, rawLocale, lowerLocale, shortLocale) {
+    if (_ObjectHasOwn(dict, rawLocale) && typeof dict[rawLocale] === 'string') return rawLocale;
+    if (_ObjectHasOwn(dict, lowerLocale) && typeof dict[lowerLocale] === 'string') return lowerLocale;
+    const keys = _ObjectKeys(dict);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (typeof dict[k] === 'string' && _StringToLowerCase(k) === lowerLocale) {
+        return k;
+      }
+    }
+    if (_ObjectHasOwn(dict, shortLocale) && typeof dict[shortLocale] === 'string') return shortLocale;
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (typeof dict[k] === 'string' && _StringToLowerCase(k) === shortLocale) {
+        return k;
+      }
+    }
+    if (_ObjectHasOwn(dict, 'en') && typeof dict.en === 'string') return 'en';
+    return null;
+  }
+
   function translate(key, dictOrParams = null, params = null) {
-    const locale = _StringToLowerCase(_String(getLocale()));
+    const rawLocale = _StringTrim(_String(getLocale()));
+    const locale = _StringToLowerCase(rawLocale);
     const shortLocale = _StringSplit(locale, '-')[0];
     let template = _String(key || '');
     let vars = params;
     if (dictOrParams && typeof dictOrParams === 'object' && !_ArrayIsArray(dictOrParams)) {
       if (params !== null) {
-        if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
-          template = dictOrParams[locale];
-        } else if (_ObjectHasOwn(dictOrParams, shortLocale) && typeof dictOrParams[shortLocale] === 'string') {
-          template = dictOrParams[shortLocale];
-        } else if (_ObjectHasOwn(dictOrParams, 'en') && typeof dictOrParams.en === 'string') {
-          template = dictOrParams.en;
+        const hitKey = resolveLocaleDictKey(dictOrParams, rawLocale, locale, shortLocale);
+        if (hitKey !== null) {
+          template = dictOrParams[hitKey];
         }
       } else {
         const ownKeys = _ObjectKeys(dictOrParams);
@@ -486,7 +504,8 @@ function createThemeAndI18n(doc, win, opts) {
             allLocaleTagStringEntries = false;
             break;
           }
-          if (dk === locale || dk === shortLocale || dk === 'en' || dk === 'ko') {
+          const dkLower = _StringToLowerCase(dk);
+          if (dkLower === locale || dkLower === shortLocale || dkLower === 'en' || dkLower === 'ko') {
             hasKnownLocaleKey = true;
           }
         }
@@ -509,12 +528,9 @@ function createThemeAndI18n(doc, win, opts) {
         }
         const enEchoesTemplate = _ObjectHasOwn(dictOrParams, 'en') && dictOrParams.en === template;
         if (allLocaleTagStringEntries && hasKnownLocaleKey && (!allKeysAreTemplateVars || enEchoesTemplate)) {
-          if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
-            template = dictOrParams[locale];
-          } else if (_ObjectHasOwn(dictOrParams, shortLocale) && typeof dictOrParams[shortLocale] === 'string') {
-            template = dictOrParams[shortLocale];
-          } else if (_ObjectHasOwn(dictOrParams, 'en') && typeof dictOrParams.en === 'string') {
-            template = dictOrParams.en;
+          const hitKey = resolveLocaleDictKey(dictOrParams, rawLocale, locale, shortLocale);
+          if (hitKey !== null) {
+            template = dictOrParams[hitKey];
           }
         } else {
           vars = dictOrParams;

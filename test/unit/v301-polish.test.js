@@ -411,9 +411,9 @@ test('v3.0.1: Desktop HostSettingsUi mounts ui.registerSettingsPage in left side
   const headerShadow = closedRoots[1];
   assert.ok(pluginShadowRoot);
   assert.equal(
-    pluginPaneHostElement.querySelector('[data-addon-host-canvas-host="1"]') === null,
+    pluginShadowRoot.querySelector('[data-addon-host-canvas-host="1"]') === null,
     true,
-    'canvasHost must never sit in Light DOM'
+    'canvasHost must never sit inside closed pluginShadowRoot'
   );
   assert.equal(
     !headerShadow || headerShadow.querySelector('[data-addon-host-canvas-host="1"]') === null,
@@ -421,8 +421,18 @@ test('v3.0.1: Desktop HostSettingsUi mounts ui.registerSettingsPage in left side
     'canvasHost must not sit inside closed headerShadow'
   );
   const slotWrap = pluginShadowRoot.querySelector('.ag-inline-canvas-slot-wrap');
-  const innerCanvasHost = slotWrap && slotWrap.querySelector('[data-addon-host-canvas-host="1"]');
+  const hasCanvasSlot = Boolean(
+    slotWrap &&
+      Array.isArray(slotWrap.children) &&
+      slotWrap.children.some((c) => c && String(c.tagName || '').toUpperCase() === 'SLOT' && c.getAttribute('name') === 'canvas')
+  );
+  assert.equal(hasCanvasSlot, true, 'pluginShadowRoot must project canvasHost via named slot');
+  const innerCanvasHost = (pluginPaneHostElement.children || []).find(
+    (c) => c && c.getAttribute('data-addon-host-canvas-host') === '1' && c.getAttribute('slot') === 'canvas'
+  );
   assert.ok(innerCanvasHost && innerCanvasHost.shadowRoot && innerCanvasHost.shadowRoot.textContent.includes('MCP Settings Rendered'));
+  assert.equal(innerCanvasHost.parentElement === pluginPaneHostElement, true);
+  assert.equal(pluginPaneHostElement.shadowRoot, null);
 
   // Opening Addon Manager panel also shows a Settings button on the addon card, which switches cleanly to the inline plugin pane
   ui.openPanel();

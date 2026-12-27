@@ -1051,7 +1051,7 @@ test('TC-COV90-M03: remote-bridge-server, host-admin-service, secrets-vault, and
       assert.equal(hTimeout.getStatus().lastHandoff.reason, 'ERR_RECONCILE_ACK_TIMEOUT');
       const hThrow = makeHook(() => { throw new Error('SYNC_SPAWN_BOOM'); });
       assert.equal(hThrow.trySpawnHandoffHelper(), false);
-      assert.ok(hThrow.getStatus().lastHandoff.reason.includes('SYNC_SPAWN_BOOM'));
+      assert.equal(hThrow.getStatus().lastHandoff.reason, 'ERR_RECONCILE_SPAWN_FAILED');
     } finally {
       for (const f of trackedAckFiles) {
         try { fs.rmSync(f, { force: true }); } catch (_e) {}

@@ -187,7 +187,12 @@ function shortenHomePath(rawPath, fsImpl = fs) {
     }
   }
   for (const home of candidates) {
-    const caseInsensitive = isFilesystemCaseInsensitiveAtPath(home, fsImpl);
+    let caseInsensitive = false;
+    try {
+      caseInsensitive = isFilesystemCaseInsensitiveAtPath(home, fsImpl);
+    } catch (_err) {
+      caseInsensitive = false;
+    }
     const cmpResolved = caseInsensitive ? resolved.toLowerCase() : resolved;
     const cmpHome = caseInsensitive ? home.toLowerCase() : home;
     if (cmpResolved === cmpHome) return '~';
@@ -211,7 +216,12 @@ async function shortenHomePathAsync(rawPath, fsImpl = fs) {
     }
   }
   for (const home of candidates) {
-    const caseInsensitive = await isFilesystemCaseInsensitiveAtPathAsync(home, fsImpl);
+    let caseInsensitive = false;
+    try {
+      caseInsensitive = await isFilesystemCaseInsensitiveAtPathAsync(home, fsImpl);
+    } catch (_err) {
+      caseInsensitive = false;
+    }
     const cmpResolved = caseInsensitive ? resolved.toLowerCase() : resolved;
     const cmpHome = caseInsensitive ? home.toLowerCase() : home;
     if (cmpResolved === cmpHome) return '~';
@@ -254,6 +264,7 @@ async function deriveScopeDisplayPathAsync(spec, fsImpl = fs) {
  * Derives scope display path.
  *
  * @param {Record<string, unknown>} spec
+ * @param {Record<string, unknown>} [fsImpl]
  * @returns {string | null}
  */
 function deriveScopeDisplayPath(spec, fsImpl = fs) {

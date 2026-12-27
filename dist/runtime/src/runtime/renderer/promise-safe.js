@@ -81,12 +81,14 @@ const _RegExpFlagsGet =
 const _Map = Map;
 const _MapGet = Function.prototype.call.bind(Map.prototype.get);
 const _MapSet = Function.prototype.call.bind(Map.prototype.set);
+const _MapClear = Function.prototype.call.bind(Map.prototype.clear);
 const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
 const _MapSizeDesc = _ObjectGetOwnPropertyDescriptor(Map.prototype, 'size');
 const _MapSizeGet =
   _MapSizeDesc && typeof _MapSizeDesc.get === 'function'
     ? Function.prototype.call.bind(_MapSizeDesc.get)
     : null;
+const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
 const _SetSizeDesc = _ObjectGetOwnPropertyDescriptor(Set.prototype, 'size');
 const _SetSizeGet =
   _SetSizeDesc && typeof _SetSizeDesc.get === 'function'
@@ -731,45 +733,53 @@ function isNativePromiseCtorSpeciesSafe(ctor, expectedProto) {
 }
 
 function isNonExtensiblePromiseSpeciesSafe(p) {
-  if (_ObjectHasOwn(p, 'constructor')) {
-    const ownDesc = _ObjectGetOwnPropertyDescriptor(p, 'constructor');
-    if (!ownDesc || _ObjectHasOwn(ownDesc, 'get') || _ObjectHasOwn(ownDesc, 'set')) return false;
-    const ownVal = _ObjectHasOwn(ownDesc, 'value') ? ownDesc.value : undefined;
-    if (ownVal === undefined) return true;
-    return isNativePromiseCtorSpeciesSafe(ownVal, undefined);
-  }
-  const proto = _ObjectGetPrototypeOf(p);
-  if (proto === null) {
-    return true;
-  }
-  const protoDesc = _ObjectGetOwnPropertyDescriptor(proto, 'constructor');
-  if (
-    !protoDesc ||
-    _ObjectHasOwn(protoDesc, 'get') ||
-    _ObjectHasOwn(protoDesc, 'set') ||
-    !_ObjectHasOwn(protoDesc, 'value')
-  ) {
+  try {
+    if (_ObjectHasOwn(p, 'constructor')) {
+      const ownDesc = _ObjectGetOwnPropertyDescriptor(p, 'constructor');
+      if (!ownDesc || _ObjectHasOwn(ownDesc, 'get') || _ObjectHasOwn(ownDesc, 'set')) return false;
+      const ownVal = _ObjectHasOwn(ownDesc, 'value') ? ownDesc.value : undefined;
+      if (ownVal === undefined) return true;
+      return isNativePromiseCtorSpeciesSafe(ownVal, undefined);
+    }
+    const proto = _ObjectGetPrototypeOf(p);
+    if (proto === null) {
+      return true;
+    }
+    const protoDesc = _ObjectGetOwnPropertyDescriptor(proto, 'constructor');
+    if (
+      !protoDesc ||
+      _ObjectHasOwn(protoDesc, 'get') ||
+      _ObjectHasOwn(protoDesc, 'set') ||
+      !_ObjectHasOwn(protoDesc, 'value')
+    ) {
+      return false;
+    }
+    if (proto === _PromisePrototype) {
+      return protoDesc.value === _Promise && isPromiseSpeciesUnpoisoned();
+    }
+    return isNativePromiseCtorSpeciesSafe(protoDesc.value, proto);
+  } catch {
     return false;
   }
-  if (proto === _PromisePrototype) {
-    return protoDesc.value === _Promise && isPromiseSpeciesUnpoisoned();
-  }
-  return isNativePromiseCtorSpeciesSafe(protoDesc.value, proto);
 }
 
 function readStaticDataConstructor(val) {
-  let cur = val;
-  let hops = 0;
-  while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
-    if (_ObjectHasOwn(cur, 'constructor')) {
-      const desc = _ObjectGetOwnPropertyDescriptor(cur, 'constructor');
-      if (!desc || _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set')) return null;
-      return _ObjectHasOwn(desc, 'value') ? desc.value : undefined;
+  try {
+    let cur = val;
+    let hops = 0;
+    while (cur !== null && hops < MAX_RESOLVE_DEPTH) {
+      if (_ObjectHasOwn(cur, 'constructor')) {
+        const desc = _ObjectGetOwnPropertyDescriptor(cur, 'constructor');
+        if (!desc || _ObjectHasOwn(desc, 'get') || _ObjectHasOwn(desc, 'set')) return null;
+        return _ObjectHasOwn(desc, 'value') ? desc.value : undefined;
+      }
+      cur = _ObjectGetPrototypeOf(cur);
+      hops += 1;
     }
-    cur = _ObjectGetPrototypeOf(cur);
-    hops += 1;
+    return cur === null ? undefined : null;
+  } catch {
+    return null;
   }
-  return cur === null ? undefined : null;
 }
 
 function tryPatchOwnConstructor(target, ctorValue) {
@@ -1054,6 +1064,12 @@ function copyShadowedOwnProps(src, dst, seenMap, depth, skipLength) {
     if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
       const clonedAcc = cloneOwnDescriptorSafe(propDesc);
       if (clonedAcc) {
+        if (typeof clonedAcc.get === 'function') {
+          const origGet = clonedAcc.get;
+          clonedAcc.get = function shadowedGetter() {
+            return shadowThenableDeepInner(_ReflectApply(origGet, this, []), new _WeakMap(), 0);
+          };
+        }
         try { _ObjectDefineProperty(dst, k, clonedAcc); } catch { /* skip non-redefinable intrinsic */ }
       }
       continue;
@@ -1105,7 +1121,7 @@ function cloneAndShadowSlotObject(val, slotKind, seenMap, depth, freezeResult) {
     return freezeResult ? _ObjectFreeze(clone) : clone;
   } else {
     const mirror = _ObjectCreate(_ObjectGetPrototypeOf(val));
-    const proxy = new _Proxy(mirror, {
+    const handler = {
       get(_t, prop, receiver) {
         if (prop === 'then') {
           if (_ObjectHasOwn(mirror, 'then')) return mirror.then;
@@ -1129,9 +1145,21 @@ function cloneAndShadowSlotObject(val, slotKind, seenMap, depth, freezeResult) {
         if (_ObjectHasOwn(mirror, prop)) return _ObjectGetOwnPropertyDescriptor(mirror, prop);
         return undefined;
       },
-    });
+    };
+    if (freezeResult) {
+      handler.set = () => false;
+      handler.defineProperty = () => false;
+      handler.deleteProperty = () => false;
+      handler.setPrototypeOf = () => false;
+      handler.preventExtensions = () => true;
+      handler.isExtensible = () => false;
+    }
+    const proxy = new _Proxy(mirror, handler);
     _WeakMapSet(seenMap, val, proxy);
     copyShadowedOwnProps(val, mirror, seenMap, depth, false);
+    if (freezeResult) {
+      _ObjectFreeze(mirror);
+    }
     return proxy;
   }
   _WeakMapSet(seenMap, val, clone);
@@ -1214,6 +1242,11 @@ function shadowThenableDeepInner(val, seenMap, depth) {
   if (_WeakMapHas(seenMap, val)) {
     return _WeakMapGet(seenMap, val);
   }
+  if (isNativePromise(val)) {
+    const safeP = _WeakSetHas(_HARDENED_PROMISES, val) ? val : hardenReturnedPromise(val);
+    _WeakMapSet(seenMap, val, safeP);
+    return safeP;
+  }
   if (typeof val === 'function') {
     let fnIsExt = false;
     try {
@@ -1270,6 +1303,36 @@ function shadowThenableDeepInner(val, seenMap, depth) {
   }
   defineSafeThenShadowIfMissing(val);
   _WeakMapSet(seenMap, val, val);
+  if (slotKind === 'map') {
+    const entries = [];
+    let changed = false;
+    _MapForEach(val, (mv, mk) => {
+      const nk = shadowThenableDeepInner(mk, seenMap, depth + 1);
+      const nv = shadowThenableDeepInner(mv, seenMap, depth + 1);
+      if (nk !== mk || nv !== mv) changed = true;
+      _ObjectDefineProperty(entries, entries.length, makeDataDesc([nk, nv], true, true, true));
+    });
+    if (changed) {
+      _MapClear(val);
+      for (let i = 0; i < entries.length; i += 1) {
+        _MapSet(val, entries[i][0], entries[i][1]);
+      }
+    }
+  } else if (slotKind === 'set') {
+    const entries = [];
+    let changed = false;
+    _SetForEach(val, (sv) => {
+      const nv = shadowThenableDeepInner(sv, seenMap, depth + 1);
+      if (nv !== sv) changed = true;
+      _ObjectDefineProperty(entries, entries.length, makeDataDesc(nv, true, true, true));
+    });
+    if (changed) {
+      _SetClear(val);
+      for (let i = 0; i < entries.length; i += 1) {
+        _SetAdd(val, entries[i]);
+      }
+    }
+  }
   let needsPlainClone = false;
   if (_ArrayIsArray(val)) {
     for (let i = 0; i < val.length; i += 1) {
@@ -1448,7 +1511,12 @@ function isNativePromise(val) {
   const directProbe = probePromiseBrandOnTarget(val, val);
   if (directProbe !== null) return directProbe;
   if (!_ObjectHasOwn(val, 'constructor')) {
-    const proto = _ObjectGetPrototypeOf(val);
+    let proto = null;
+    try {
+      proto = _ObjectGetPrototypeOf(val);
+    } catch {
+      return false;
+    }
     if (proto !== null && !isBuiltinPrototype(proto, true)) {
       const protoProbe = probePromiseBrandOnTarget(val, proto);
       if (protoProbe !== null) return protoProbe;

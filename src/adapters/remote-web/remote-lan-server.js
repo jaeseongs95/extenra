@@ -136,9 +136,9 @@ function pickLanIpv4Address(networkInterfaces = null) {
       if (addr.startsWith('169.254.')) continue; // link-local APIPA
       const item = { address: addr, isVirtual, name };
       if (isPrivateLanIpv4(addr)) {
-        privateCandidates[privateCandidates.length] = item;
+        privateCandidates.push(item);
       } else {
-        otherCandidates[otherCandidates.length] = item;
+        otherCandidates.push(item);
       }
     }
   }
@@ -207,7 +207,7 @@ function resolveDistAssets(distDir) {
         continue;
       }
       _SetAdd(seenCandidates, name);
-      candidatePool[candidatePool.length] = name;
+      candidatePool.push(name);
     }
   };
   appendCandidates(manifestFiles);

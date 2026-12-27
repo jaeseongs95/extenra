@@ -993,6 +993,7 @@ function createSectionActionRegistry(doc, win, options) {
         rawOrder !== undefined &&
         rawOrder !== null &&
         rawOrder !== '' &&
+        !(typeof rawOrder === 'string' && _StringTrim(rawOrder) === '') &&
         typeof rawOrder !== 'boolean' &&
         _NumberIsFinite(_Number(rawOrder))
           ? _Number(rawOrder)
@@ -1029,6 +1030,7 @@ function createSectionActionRegistry(doc, win, options) {
           pOrder !== undefined &&
           pOrder !== null &&
           pOrder !== '' &&
+          !(typeof pOrder === 'string' && _StringTrim(pOrder) === '') &&
           typeof pOrder !== 'boolean' &&
           _NumberIsFinite(_Number(pOrder))
         ) {

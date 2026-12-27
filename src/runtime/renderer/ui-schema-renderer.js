@@ -50,6 +50,7 @@ const {
   _Number,
   _NumberIsFinite,
   _NumberIsInteger,
+  _NumberIsNaN,
   _NumberNaN,
   defineSafeDataProp,
   pushSafeOwn,
@@ -63,7 +64,6 @@ const {
 const MAX_SIG_NODES = 4096;
 const MAX_OPTIONS_PER_CONTROL = 500;
 const DEFAULT_LIST_PAGE_SIZE = 200;
-const _NumberIsNaN = Number.isNaN;
 let moduleFieldAriaSeq = 0;
 
 function cloneStateNullProto(src, depth = 0) {
@@ -939,7 +939,9 @@ function createSchemaUiController(doc, containerEl, options) {
       for (let i = 0; i < kids.length; i += 1) {
         const kid = kids[i];
         if (kid && 'disabled' in kid) {
-          kid.disabled = disabled;
+          const optDisabled =
+            typeof kid.getAttribute === 'function' && kid.getAttribute('data-ag-opt-disabled') === '1';
+          kid.disabled = disabled || optDisabled;
         }
         if (isTabsControl && kid && typeof kid.setAttribute === 'function') {
           if (disabled) {
@@ -1071,6 +1073,10 @@ function createSchemaUiController(doc, containerEl, options) {
       }
       btn.setAttribute(cfg.valueAttr, optVal);
       btn.setAttribute(cfg.activeAttr, activeStr === optVal ? 'true' : 'false');
+      if (isObjOpt && getOwn(o, 'disabled') === true) {
+        btn.disabled = true;
+        btn.setAttribute('data-ag-opt-disabled', '1');
+      }
       btn.textContent = optLabel;
       const entry = { btn, optVal };
       pushSafeOwn(btnEntries, entry);
@@ -1334,18 +1340,19 @@ function createSchemaUiController(doc, containerEl, options) {
 
   function syncLabelEl(ref, labelText, tagName, className) {
     const clean = labelText !== undefined && labelText !== null ? _String(labelText) : '';
+    const targetParent = ref.labelParentEl || ref.wrapperEl;
     if (clean) {
-      if (!ref.labelEl && ref.wrapperEl) {
+      if (!ref.labelEl && targetParent) {
         ref.labelEl = doc.createElement(tagName);
         ref.labelEl.className = className;
         if (tagName === 'label' && ref.controlEl && typeof ref.controlEl.getAttribute === 'function') {
           const ctrlId = ref.controlEl.getAttribute('id');
           if (ctrlId) ref.labelEl.setAttribute('for', ctrlId);
         }
-        if (ref.wrapperEl.firstChild && typeof ref.wrapperEl.insertBefore === 'function') {
-          ref.wrapperEl.insertBefore(ref.labelEl, ref.wrapperEl.firstChild);
-        } else if (typeof ref.wrapperEl.appendChild === 'function') {
-          ref.wrapperEl.appendChild(ref.labelEl);
+        if (targetParent.firstChild && typeof targetParent.insertBefore === 'function') {
+          targetParent.insertBefore(ref.labelEl, targetParent.firstChild);
+        } else if (typeof targetParent.appendChild === 'function') {
+          targetParent.appendChild(ref.labelEl);
         }
       }
       if (ref.labelEl) ref.labelEl.textContent = clean;
@@ -1473,14 +1480,14 @@ function createSchemaUiController(doc, containerEl, options) {
         return true;
       }
       case UI_NODE_TYPE.SELECT:
-        syncLabelEl(ref, nodeLabel, 'span', 'ag-field-label');
+        syncLabelEl(ref, nodeLabel, 'label', 'ag-field-label');
         if (ref.controlEl) {
-          // Rebuild options only when changed
+          // Rebuild options when signature changes (including in-place array mutations)
           const rawOptions = getOwn(node, 'options');
           const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
           const cappedLen = opts.length > MAX_OPTIONS_PER_CONTROL ? MAX_OPTIONS_PER_CONTROL : opts.length;
-          const optSig = ref.optionsRef === opts ? ref.optSig : computeOptionsSignature(opts);
-          if (ref.optionsRef !== opts && (optSig === null || ref.optSig !== optSig)) {
+          const optSig = computeOptionsSignature(opts);
+          if (optSig === null || ref.optSig !== optSig) {
             while (ref.controlEl.firstChild) ref.controlEl.removeChild(ref.controlEl.firstChild);
             for (let i = 0; i < cappedLen; i += 1) {
               if (!_ObjectHasOwn(opts, i)) continue;
@@ -1511,8 +1518,8 @@ function createSchemaUiController(doc, containerEl, options) {
             : { btnClass: 'ag-segmented-btn', valueAttr: 'data-ag-segment-value', activeAttr: 'aria-pressed', role: null };
           const rawOptions = getOwn(node, 'options');
           const opts = _ArrayIsArray(rawOptions) ? rawOptions : [];
-          const optSig = ref.optionsRef === opts ? ref.optSig : computeOptionsSignature(opts);
-          if (ref.optionsRef !== opts && (optSig === null || ref.optSig !== optSig)) {
+          const optSig = computeOptionsSignature(opts);
+          if (optSig === null || ref.optSig !== optSig) {
             const getLiveField = () => {
               const cur = (ref.liveSpec && ref.liveSpec.current) || node;
               return getOwn(cur, 'field') || getOwn(cur, 'id');
@@ -1550,7 +1557,7 @@ function createSchemaUiController(doc, containerEl, options) {
         const nodeMin = getOwn(node, 'min');
         const nodeMax = getOwn(node, 'max');
         const nodeStep = getOwn(node, 'step');
-        syncLabelEl(ref, nodeLabel, 'span', 'ag-field-label');
+        syncLabelEl(ref, nodeLabel, 'label', 'ag-field-label');
         if (ref.controlEl) {
           if (nodeMin !== undefined) ref.controlEl.setAttribute('min', _String(nodeMin));
           else if (typeof ref.controlEl.removeAttribute === 'function') ref.controlEl.removeAttribute('min');
@@ -1607,6 +1614,7 @@ function createSchemaUiController(doc, containerEl, options) {
     let wrapperEl = null;
     let controlEl = null;
     let labelEl = null;
+    let labelParentEl = null;
     let errorEl = null;
     let errorId = null;
     let childrenMountEl = null;
@@ -1703,9 +1711,12 @@ function createSchemaUiController(doc, containerEl, options) {
         wrapperEl.className = 'ag-field';
         const toggleRowEl = doc.createElement('label');
         toggleRowEl.className = 'ag-toggle-row';
-        labelEl = doc.createElement('span');
-        labelEl.className = 'ag-field-label';
-        labelEl.textContent = _String(nodeLabel || '');
+        labelParentEl = toggleRowEl;
+        if (nodeLabel) {
+          labelEl = doc.createElement('span');
+          labelEl.className = 'ag-field-label';
+          labelEl.textContent = _String(nodeLabel);
+        }
         controlEl = doc.createElement('input');
         controlEl.type = 'checkbox';
         controlEl.checked = _Boolean(stateVal);
@@ -1714,7 +1725,7 @@ function createSchemaUiController(doc, containerEl, options) {
           const cur = liveSpec.current || node;
           emitChange(getOwn(cur, 'field') || getOwn(cur, 'id'), _Boolean(controlEl.checked));
         });
-        toggleRowEl.appendChild(labelEl);
+        if (labelEl) toggleRowEl.appendChild(labelEl);
         toggleRowEl.appendChild(controlEl);
         wrapperEl.appendChild(toggleRowEl);
         break;
@@ -1934,6 +1945,7 @@ function createSchemaUiController(doc, containerEl, options) {
       wrapperEl,
       controlEl,
       labelEl,
+      labelParentEl,
       errorEl,
       errorId,
       childrenMountEl,
@@ -2613,7 +2625,7 @@ function buildOverlayNodeSnapshot(el, sr, doc, headerSr = null) {
   if (!isHidden) {
     let anc = el.parentNode || el.parentElement || null;
     let hops = 0;
-    while (anc && anc !== sr && anc !== headerSr && hops < 8) {
+    while (anc && anc !== sr && anc !== headerSr && hops < 32) {
       if (anc.hidden || (anc.hasAttribute && anc.hasAttribute('hidden'))) {
         isHidden = true;
         break;

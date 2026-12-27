@@ -821,7 +821,9 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
       fsImpl: pluginScanFs,
     });
     assert.equal(scanRes.ok, true);
-    assert.equal(scanRes.items.length, 0);
+    assert.equal(scanRes.items.length, 2);
+    assert.equal(scanRes.items.some((it) => it.pluginId === 'p-err-lstat' && it.reason === 'ERR_CONFIG_STAT_FAILED'), true);
+    assert.equal(scanRes.items.some((it) => it.pluginId === 'p-err-rp' && it.reason === 'ERR_CONFIG_REALPATH_FAILED'), true);
 
     // writeFileScopeSnapshot edge & error branches
     assert.equal(writeFileScopeSnapshot('s1', { path: dataFile }, 4096, 123).reason, 'ERR_CONFIG_INVALID_JSON');
@@ -2542,7 +2544,7 @@ test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, r
     });
     hooksToDispose.push(hSpawnNullErr);
     assert.equal(hSpawnNullErr.trySpawnHandoffHelper(), false);
-    assert.ok(hSpawnNullErr.getStatus().lastHandoff.reason.includes('SPAWN_ERROR'));
+    assert.equal(hSpawnNullErr.getStatus().lastHandoff.reason, 'ERR_RECONCILE_SPAWN_FAILED');
 
     const hTimeout = createUpdateSurvivalHook({
       updateSurvival: { ...validCfg, ackTimeoutMs: 10 },
@@ -2763,7 +2765,8 @@ test('TC-COV95-RI-01: renderer-injector timeout, kernel errors, settings/locale 
     await inj2.scheduleSync(wc2);
     allowUrlThrow = false;
     assert.equal(wc2ExecCalls - beforeAllowThrow, 0);
-    assert.ok(diags.some((d) => d.c === 'RENDERER_INJECT_QUEUE_ERR' && d.d.includes('ALLOW_URL_BOOM')));
+    assert.ok(diags.some((d) => d.c === 'RENDERER_INJECT_QUEUE_ERR' && d.d === 'ERR_RENDERER_INJECT_QUEUE_FAILED'));
+    assert.equal(diags.some((d) => d.d.includes('ALLOW_URL_BOOM')), false);
 
     // Boot & inject cleanly
     execBehavior = 'ok';
@@ -3327,7 +3330,8 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
         },
       }
     );
-    assert.equal(cbNoisyClose.ok, true);
+    assert.equal(cbNoisyClose.ok, false);
+    assert.equal(cbNoisyClose.reason, 'ERR_CONFIG_BACKUP_FAILED');
 
     // clampMaxBytes non-int ceiling & > maxAllowed via createConfigBridge
     const cbClamp = createConfigBridge({

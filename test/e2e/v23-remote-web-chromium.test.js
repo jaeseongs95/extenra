@@ -1869,32 +1869,34 @@ app.whenReady().then(async () => {
           registerModules(defineJs) {
             defineJs('index.js', function(module) {
               module.exports = function(ctx) {
+                const sectionChildren = [];
+                for (let i = 1; i <= 8; i += 1) {
+                  sectionChildren.push({
+                    type: 'section',
+                    id: 'e2e-sec-' + i,
+                    title: '설정 섹션 ' + i,
+                    children: [
+                      { type: 'text', id: 'e2e-sec-txt-' + i, text: '모바일 번역 옵션 상세 항목 ' + i },
+                    ],
+                  });
+                }
+                sectionChildren.push({
+                  type: 'row',
+                  id: 'e2e-foot-row',
+                  children: [
+                    { type: 'button', id: 'e2e-cancel-btn', label: '취소', actionId: 'cancel' },
+                    { type: 'button', id: 'e2e-save-btn', label: '저장 및 적용', variant: 'primary', actionId: 'save' },
+                  ],
+                });
                 const modal = ctx.ui.openModal({
                   title: '한국어 번역 설정',
                   placement: { zone: 'surface-center', width: 516 },
+                  tree: {
+                    type: 'stack',
+                    id: 'e2e-mob-root',
+                    children: sectionChildren,
+                  },
                 });
-                const card = document.createElement('div');
-                card.style.cssText = 'display:flex;flex-direction:column;gap:12px;color:#e5e7eb;font-size:13px';
-                for (let i = 1; i <= 8; i += 1) {
-                  const box = document.createElement('div');
-                  box.style.cssText = 'padding:28px 14px;border-radius:10px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.04)';
-                  box.textContent = '설정 섹션 ' + i;
-                  card.appendChild(box);
-                }
-                const foot = document.createElement('div');
-                foot.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;padding-top:4px';
-                const cancelBtn = document.createElement('button');
-                cancelBtn.type = 'button';
-                cancelBtn.textContent = '취소';
-                const saveBtn = document.createElement('button');
-                saveBtn.id = 'e2e-save-btn';
-                saveBtn.type = 'button';
-                saveBtn.textContent = '저장 및 적용';
-                saveBtn.style.cssText = 'padding:8px 14px;border-radius:8px;background:#2563eb;color:#fff;border:none';
-                foot.appendChild(cancelBtn);
-                foot.appendChild(saveBtn);
-                card.appendChild(foot);
-                modal.bodyEl.appendChild(card);
                 modal.reposition();
                 globalThis.__e2eCloseModal = () => modal.close();
               };
@@ -1917,9 +1919,9 @@ app.whenReady().then(async () => {
         const tRect = titleEl ? titleEl.getBoundingClientRect() : null;
         const bodyEl = sr ? sr.querySelector('.ag-ui-body') : null;
         if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
-        const canvasHost = sr ? sr.querySelector('.ag-overlay-canvas-host') : null;
+        const canvasHost = (sh ? sh.querySelector('.ag-overlay-canvas-host') : null) || (sr ? sr.querySelector('.ag-overlay-canvas-host') : null);
         const canvasSr = canvasHost ? (canvasHost.shadowRoot || (globalThis.__e2eClosedShadows && globalThis.__e2eClosedShadows.get(canvasHost)) || null) : null;
-        const saveBtn = (canvasSr ? canvasSr.getElementById('e2e-save-btn') : null) || (sr ? sr.getElementById('e2e-save-btn') : null);
+        const saveBtn = (canvasSr ? canvasSr.getElementById('e2e-save-btn') : null) || (sr ? (sr.getElementById('e2e-save-btn') || sr.querySelector('[data-ag-node-id="e2e-save-btn"]')) : null);
         const sRect = saveBtn ? saveBtn.getBoundingClientRect() : null;
         return {
           dialogBottom: dRect ? dRect.bottom : -1,

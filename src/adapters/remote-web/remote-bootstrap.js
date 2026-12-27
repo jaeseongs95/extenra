@@ -45,6 +45,7 @@ const {
   shadowThenableOnResolvedValue,
 } = require('../../runtime/renderer/promise-safe');
 const {
+  _ObjectCreate,
   _ObjectFreeze,
   _ObjectKeys,
   _ObjectHasOwn,
@@ -107,6 +108,7 @@ const {
   captureSafeTimers,
   captureDomPrimordials,
   isTrustedUiEvent,
+  reportSafeWarn,
   safeFormatErrorMessage,
 } = require('../../runtime/renderer/primordials');
 
@@ -226,9 +228,19 @@ function copyOwnArray(src) {
 
 function makeDisposedError(extra = null) {
   const diagnostic = normalizeHostDiagnostic({ code: 'ERR_REMOTE_HOST_DISPOSED' });
-  const base = extra ? { ok: false, ...extra, reason: 'ERR_REMOTE_HOST_DISPOSED', diagnostic } : { ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED', diagnostic };
-  if (base.hostRefreshed === false && base.hostRefreshReason) {
-    base.hostRefreshDiagnostic = normalizeHostDiagnostic({ code: base.hostRefreshReason });
+  const base = _ObjectCreate(null);
+  defineSafeDataProp(base, 'ok', false);
+  if (extra && typeof extra === 'object') {
+    const keys = _ObjectKeys(extra);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (_ObjectHasOwn(extra, k)) defineSafeDataProp(base, k, extra[k]);
+    }
+  }
+  defineSafeDataProp(base, 'reason', 'ERR_REMOTE_HOST_DISPOSED');
+  defineSafeDataProp(base, 'diagnostic', diagnostic);
+  if (getOwn(base, 'hostRefreshed') === false && getOwn(base, 'hostRefreshReason')) {
+    defineSafeDataProp(base, 'hostRefreshDiagnostic', normalizeHostDiagnostic({ code: getOwn(base, 'hostRefreshReason') }));
   }
   return base;
 }
@@ -752,20 +764,20 @@ function releaseMountedPlugins(docEl, pluginIds, docReg = null) {
   writeMountedPlugins(docEl, set);
 }
 
-const DRAWER_COPY = _ObjectFreeze({
-  en: _ObjectFreeze({
+const DRAWER_COPY = freezeNullDict({
+  en: freezeNullDict({
     pillLabel: 'Addons',
     profilePrefix: 'profile',
     panelAriaSuffix: 'Control Panel',
     langSwitchAria: 'Host language',
     closePanelAria: 'Close remote addon host panel',
-    tabs: _ObjectFreeze({
+    tabs: freezeNullDict({
       addons: 'Addons',
       settings: 'Settings Tabs',
       errors: 'Diagnostics',
       bridge: 'Host Bridge',
     }),
-    empty: _ObjectFreeze({
+    empty: freezeNullDict({
       addons: 'No addons packed in this remote bundle. Install modular addon Userscripts or run addon-host --build-remote.',
       settings: 'No plugin settings tabs registered.',
       errors: 'No runtime errors recorded.',
@@ -777,14 +789,14 @@ const DRAWER_COPY = _ObjectFreeze({
     showPill: 'Show Floating Button',
     hidePill: 'Hide Floating Button',
     floatingBtnLabel: 'Floating Button',
-    status: _ObjectFreeze({
+    status: freezeNullDict({
       active: 'active',
       failed: 'failed',
       disabled: 'disabled',
     }),
     skippedPrefix: 'skipped',
     openTab: 'Open',
-    netConsent: _ObjectFreeze({
+    netConsent: freezeNullDict({
       title: 'Allowed HTTPS Hosts (User Consent)',
       empty: 'No user-approved HTTPS hosts yet (default-deny).',
       approve: 'Approve',
@@ -792,7 +804,7 @@ const DRAWER_COPY = _ObjectFreeze({
       hostInputAriaPrefix: 'HTTPS host for',
       ephemeralNotice: 'Session only (not persisted across reloads).',
     }),
-    bridge: _ObjectFreeze({
+    bridge: freezeNullDict({
       title: 'Native Host Bridge',
       connected: 'Connected',
       disconnected: 'Disconnected',
@@ -810,7 +822,7 @@ const DRAWER_COPY = _ObjectFreeze({
       testConnection: 'Test Connection',
       disconnect: 'Disconnect',
     }),
-    errorMessages: _ObjectFreeze({
+    errorMessages: freezeNullDict({
       ERR_INVALID_PAIRING_CODE: 'Enter a valid pairing code.',
       ERR_REMOTE_BRIDGE_UNREACHABLE: 'Unable to reach the desktop host bridge.',
       ERR_REMOTE_AUTH_FAILED: 'Authentication failed. Check your bridge token.',
@@ -821,19 +833,19 @@ const DRAWER_COPY = _ObjectFreeze({
       ERR_SETTINGS_STORAGE_WRITE_FAILED: 'Could not save host settings in browser storage.',
     }),
   }),
-  ko: _ObjectFreeze({
+  ko: freezeNullDict({
     pillLabel: '애드온',
     profilePrefix: '프로필',
     panelAriaSuffix: '제어 패널',
     langSwitchAria: '호스트 언어',
     closePanelAria: '원격 애드온 호스트 패널 닫기',
-    tabs: _ObjectFreeze({
+    tabs: freezeNullDict({
       addons: '애드온',
       settings: '설정 탭',
       errors: '진단',
       bridge: '호스트 브리지',
     }),
-    empty: _ObjectFreeze({
+    empty: freezeNullDict({
       addons: '원격 번들에 포함된 애드온이 없습니다. 모듈형 애드온 유저스크립트를 설치하거나 addon-host --build-remote를 실행하세요.',
       settings: '등록된 플러그인 설정 탭이 없습니다.',
       errors: '기록된 런타임 오류가 없습니다.',
@@ -845,14 +857,14 @@ const DRAWER_COPY = _ObjectFreeze({
     showPill: '플로팅 버튼 표시',
     hidePill: '플로팅 버튼 숨김',
     floatingBtnLabel: '플로팅 버튼',
-    status: _ObjectFreeze({
+    status: freezeNullDict({
       active: '활성',
       failed: '실패',
       disabled: '비활성',
     }),
     skippedPrefix: '생략됨',
     openTab: '열기',
-    netConsent: _ObjectFreeze({
+    netConsent: freezeNullDict({
       title: '허용된 HTTPS 호스트 (사용자 동의)',
       empty: '사용자 승인된 HTTPS 호스트가 아직 없습니다 (기본 차단).',
       approve: '승인',
@@ -860,7 +872,7 @@ const DRAWER_COPY = _ObjectFreeze({
       hostInputAriaPrefix: 'HTTPS 호스트 입력:',
       ephemeralNotice: '현재 세션에서만 유지됩니다 (새로고침 시 초기화).',
     }),
-    bridge: _ObjectFreeze({
+    bridge: freezeNullDict({
       title: '네이티브 호스트 브리지',
       connected: '연결됨',
       disconnected: '연결 안 됨',
@@ -878,7 +890,7 @@ const DRAWER_COPY = _ObjectFreeze({
       testConnection: '연결 테스트',
       disconnect: '연결 해제',
     }),
-    errorMessages: _ObjectFreeze({
+    errorMessages: freezeNullDict({
       ERR_INVALID_PAIRING_CODE: '올바른 페어링 코드를 입력하세요.',
       ERR_REMOTE_BRIDGE_UNREACHABLE: '데스크톱 호스트 브리지에 연결할 수 없습니다.',
       ERR_REMOTE_AUTH_FAILED: '인증에 실패했습니다. 브리지 토큰을 확인하세요.',
@@ -2150,7 +2162,7 @@ function createAddonCardController(doc) {
     update(nextItem, nextCtx) {
       setTextSafe(titleEl, `${nextItem.displayName} (${nextItem.version})`);
       statusEl.setAttribute('class', nextItem.status === REMOTE_ADDON_STATUSES.ACTIVE ? 'rah-status-ok' : 'rah-status-err');
-      setTextSafe(statusEl, nextCtx.statusCopy[nextItem.status] || nextItem.status);
+      setTextSafe(statusEl, _ObjectHasOwn(nextCtx.statusCopy, nextItem.status) ? nextCtx.statusCopy[nextItem.status] : nextItem.status);
       setTextSafe(subEl, formatAddonSubText(nextItem, nextCtx.skippedPrefix));
 
       const pluginActs = _MapGet(nextCtx.actionsByPlugin, nextItem.pluginId) || [];
@@ -2316,35 +2328,62 @@ function runBridgeConnectCall(rawOptions = null) {
   const onUpdated = readOwnOpt(rawOptions, 'onUpdated', null);
   const uiState = readOwnOpt(rawOptions, 'uiState', null);
   const flagKey = readOwnOpt(rawOptions, 'flagKey', 'connectInFlight');
+  const errTarget = flagKey === 'manualInFlight' ? 'manual' : 'pairing';
   if (uiState && uiState[flagKey]) return;
   const submittedInputVal = inputToClear && typeof inputToClear.value === 'string' ? inputToClear.value : '';
   const reqSeq = uiState ? (uiState.connectSeq = (uiState.connectSeq || 0) + 1) : 0;
-  if (uiState) uiState[flagKey] = true;
+  let myFlagSeq = 0;
+  if (uiState) {
+    if (!uiState.flagSeqs) uiState.flagSeqs = _ObjectCreate(null);
+    myFlagSeq = (uiState.flagSeqs[flagKey] || 0) + 1;
+    uiState.flagSeqs[flagKey] = myFlagSeq;
+    uiState[flagKey] = true;
+    uiState.lastErrorTarget = errTarget;
+  }
   btn.disabled = true;
+  const releaseOwnInFlight = () => {
+    if (uiState) {
+      if (uiState.flagSeqs && uiState.flagSeqs[flagKey] === myFlagSeq) {
+        uiState[flagKey] = false;
+        btn.disabled = false;
+      }
+    } else {
+      btn.disabled = false;
+    }
+  };
   const isCurrent = () => !uiState || uiState.connectSeq === reqSeq;
   const onConnectErr = (err) => {
-    if (!isCurrent()) return;
-    if (uiState) uiState[flagKey] = false;
-    btn.disabled = false;
+    releaseOwnInFlight();
+    if (!isCurrent()) {
+      if (typeof onUpdated === 'function') onUpdated();
+      return;
+    }
     if (uiState) {
       uiState.localErrorCode = safeFormatErrorMessage(err) || 'ERR_REMOTE_BRIDGE_UNREACHABLE';
+      uiState.lastErrorTarget = errTarget;
     }
     if (typeof onUpdated === 'function') onUpdated();
   };
   void invokePromiseSafe(
     () => controls.connect(arg),
     (res) => {
-      if (!isCurrent()) return;
-      if (uiState) uiState[flagKey] = false;
-      btn.disabled = false;
+      releaseOwnInFlight();
+      if (!isCurrent()) {
+        if (typeof onUpdated === 'function') onUpdated();
+        return;
+      }
       if (getOwnBoolResult(res) === true) {
         if (inputToClear && inputToClear.value === submittedInputVal) {
           inputToClear.value = '';
         }
-        if (uiState) uiState.localErrorCode = null;
+        if (uiState) {
+          uiState.localErrorCode = null;
+          uiState.lastErrorTarget = null;
+        }
       } else if (uiState) {
         const resReason = res && typeof res === 'object' && _ObjectHasOwn(res, 'reason') ? res.reason : null;
         uiState.localErrorCode = resReason || 'ERR_REMOTE_BRIDGE_UNREACHABLE';
+        uiState.lastErrorTarget = errTarget;
       }
       if (typeof onUpdated === 'function') onUpdated();
     },
@@ -2367,10 +2406,12 @@ function runBridgePingCall(testBtn, controls, onUpdated, uiState = null) {
 function createHostBridgePaneController(doc, container, shadowRoot, controls, onUpdated, domPrims = null) {
   const uiState = {
     connectSeq: 0,
+    flagSeqs: _ObjectCreate(null),
     connectInFlight: false,
     manualInFlight: false,
     pingInFlight: false,
     localErrorCode: null,
+    lastErrorTarget: null,
     manualOpen: false,
     urlDirty: false,
     lastBaseUrl: '',
@@ -2553,15 +2594,25 @@ function createHostBridgePaneController(doc, container, shadowRoot, controls, on
     render(bridgeStatus, copy = DRAWER_COPY.en) {
       currentCopy = copy || DRAWER_COPY.en;
       const bCopy = (currentCopy && currentCopy.bridge) || DRAWER_COPY.en.bridge;
-      const st = bridgeStatus && typeof bridgeStatus === 'object' ? bridgeStatus : { configured: false, connected: false };
+      const st = bridgeStatus && typeof bridgeStatus === 'object' ? bridgeStatus : _ObjectCreate(null);
+      const stConfigured = getOwn(st, 'configured') === true;
+      const stConnected = getOwn(st, 'connected') === true;
+      const rawBaseUrl = getOwn(st, 'baseUrl');
+      const stBaseUrl = typeof rawBaseUrl === 'string' ? rawBaseUrl : '';
+      const rawHostVer = getOwn(st, 'hostVersion');
+      const stHostVersion = typeof rawHostVer === 'string' ? rawHostVer : '';
+      const rawBuildSha8 = getOwn(st, 'buildSha8');
+      const stBuildSha8 = typeof rawBuildSha8 === 'string' ? rawBuildSha8 : '';
+      const rawLastErr = getOwn(st, 'lastError');
+      const stLastError = typeof rawLastErr === 'string' ? rawLastErr : '';
       setTextSafe(headTitleEl, bCopy.title);
-      statusEl.setAttribute('class', st.connected ? 'rah-status-ok' : 'rah-meta');
-      statusEl.setAttribute('data-rah-bridge-status', st.connected ? 'connected' : 'disconnected');
-      setTextSafe(statusEl, st.connected ? bCopy.connected : bCopy.disconnected);
+      statusEl.setAttribute('class', stConnected ? 'rah-status-ok' : 'rah-meta');
+      statusEl.setAttribute('data-rah-bridge-status', stConnected ? 'connected' : 'disconnected');
+      setTextSafe(statusEl, stConnected ? bCopy.connected : bCopy.disconnected);
 
-      if (st.connected && st.baseUrl) {
-        const infoText = `${st.baseUrl}${st.hostVersion ? ` · ${bCopy.hostPrefix} v${st.hostVersion}` : ''}${st.buildSha8 ? ` (${st.buildSha8})` : ''}`;
-        infoEl.setAttribute('data-rah-bridge-url', st.baseUrl);
+      if (stConnected && stBaseUrl) {
+        const infoText = `${stBaseUrl}${stHostVersion ? ` · ${bCopy.hostPrefix} v${stHostVersion}` : ''}${stBuildSha8 ? ` (${stBuildSha8})` : ''}`;
+        infoEl.setAttribute('data-rah-bridge-url', stBaseUrl);
         setTextSafe(infoEl, infoText);
       } else {
         if (typeof infoEl.removeAttribute === 'function') infoEl.removeAttribute('data-rah-bridge-url');
@@ -2578,7 +2629,7 @@ function createHostBridgePaneController(doc, container, shadowRoot, controls, on
       if (urlInput) {
         urlInput.setAttribute('placeholder', bCopy.urlPlaceholder);
         urlInput.setAttribute('aria-label', bCopy.urlAria || 'Native Host Bridge URL');
-        const nextBase = st.baseUrl || '';
+        const nextBase = stBaseUrl;
         const active = shadowRoot && shadowRoot.activeElement ? shadowRoot.activeElement : null;
         if (active !== urlInput && (!uiState.urlDirty || uiState.lastBaseUrl !== nextBase) && nextBase && !urlInput.value) {
           urlInput.value = nextBase;
@@ -2594,7 +2645,7 @@ function createHostBridgePaneController(doc, container, shadowRoot, controls, on
         manualBtn.disabled = uiState.manualInFlight;
       }
       if (actionRow) {
-        if (st.configured || st.connected) {
+        if (stConfigured || stConnected) {
           if (actionRow.parentNode !== card) {
             if (typeof card.insertBefore === 'function') {
               card.insertBefore(actionRow, errEl);
@@ -2616,29 +2667,52 @@ function createHostBridgePaneController(doc, container, shadowRoot, controls, on
       }
       if (discBtn) setTextSafe(discBtn, bCopy.disconnect);
 
-      const displayErr = uiState.localErrorCode || st.lastError || '';
+      const displayErr = uiState.localErrorCode || stLastError || '';
+      const clearAriaErr = (el) => {
+        if (el && typeof el.removeAttribute === 'function') {
+          el.removeAttribute('aria-invalid');
+          el.removeAttribute('aria-describedby');
+        }
+      };
+      const setAriaErr = (el) => {
+        if (el && typeof el.setAttribute === 'function') {
+          el.setAttribute('aria-invalid', 'true');
+          el.setAttribute('aria-describedby', errId);
+        }
+      };
       if (displayErr) {
-        if (pairInput) {
-          pairInput.setAttribute('aria-invalid', 'true');
-          pairInput.setAttribute('aria-describedby', errId);
+        const errTarget = uiState.lastErrorTarget || (uiState.manualOpen ? 'manual' : 'pairing');
+        if (errTarget === 'manual') {
+          clearAriaErr(pairInput);
+          setAriaErr(urlInput);
+          setAriaErr(tokInput);
+        } else if (errTarget === 'both') {
+          setAriaErr(pairInput);
+          setAriaErr(urlInput);
+          setAriaErr(tokInput);
+        } else {
+          setAriaErr(pairInput);
+          clearAriaErr(urlInput);
+          clearAriaErr(tokInput);
         }
         errEl.removeAttribute('hidden');
         setTextSafe(errEl, formatRemoteUiError(displayErr, currentCopy));
       } else {
-        if (pairInput && typeof pairInput.removeAttribute === 'function') {
-          pairInput.removeAttribute('aria-invalid');
-          pairInput.removeAttribute('aria-describedby');
-        }
+        clearAriaErr(pairInput);
+        clearAriaErr(urlInput);
+        clearAriaErr(tokInput);
         errEl.setAttribute('hidden', 'true');
         setTextSafe(errEl, '');
       }
     },
     resetErrorState() {
       uiState.connectSeq = (uiState.connectSeq || 0) + 1;
+      uiState.flagSeqs = _ObjectCreate(null);
       uiState.connectInFlight = false;
       uiState.manualInFlight = false;
       uiState.pingInFlight = false;
       uiState.localErrorCode = null;
+      uiState.lastErrorTarget = null;
       if (connectBtn) connectBtn.disabled = false;
       if (manualBtn) manualBtn.disabled = false;
       if (testBtn) testBtn.disabled = false;
@@ -2665,16 +2739,8 @@ function createHostDrawerUi(rawOptions = null) {
   const domPrims = captureDomPrimordials(win);
   let drawerDisposed = false;
   const safeTimers = captureSafeTimers(win);
-  const uiDiagnostics = [];
   const recordUiDiag = (kind, err) => {
-    const detail = `${kind}: ${err && err.message ? err.message : _String(err)}`;
-    if (uiDiagnostics.length >= 50) {
-      for (let i = 1; i < uiDiagnostics.length; i += 1) {
-        uiDiagnostics[i - 1] = uiDiagnostics[i];
-      }
-      uiDiagnostics.length -= 1;
-    }
-    pushOwnSafe(uiDiagnostics, detail);
+    reportSafeWarn(`remote-bootstrap:${kind}`, err);
   };
   const profileExtraNoTranslate = readOwnOpt(profile, 'extraNoTranslateAttributes', null);
   const noTranslateAttrs = _ArrayIsArray(profileExtraNoTranslate) ? profileExtraNoTranslate : [];
@@ -2687,11 +2753,80 @@ function createHostDrawerUi(rawOptions = null) {
     cssText: '',
   });
   const { hostEl, shadowRoot } = shadowContainer;
+  const initialShadowChildCount = shadowRoot && shadowRoot.childNodes ? shadowRoot.childNodes.length : 0;
+  let domSyncTimer = null;
+  let domObserver = null;
+  let injectedSettingsNavWrap = null;
+  let injectedSettingsNavBtn = null;
+  let injectedSettingsNavLabelEl = null;
+  let injectedSettingsNavBadgeEl = null;
+  let winListenersAttached = false;
+  let hostListenerAttached = false;
+  let partialRestoreBackgroundInert = null;
+  let partialOnKeyDown = null;
+  let partialOnPointerMove = null;
+  let partialOnPointerUp = null;
+  let partialOnPointerCancel = null;
+  let partialOnResize = null;
+  let partialOnPeerSync = null;
+  const teardownDrawerResources = (isFailureRollback) => {
+    drawerDisposed = true;
+    if (typeof partialRestoreBackgroundInert === 'function') {
+      try {
+        partialRestoreBackgroundInert();
+      } catch (inertErr) {
+        recordUiDiag('inert_restore', inertErr);
+      }
+    }
+    if (domSyncTimer) {
+      if (typeof safeTimers.clearTimeout === 'function') {
+        safeTimers.clearTimeout(domSyncTimer);
+      }
+      domSyncTimer = null;
+    }
+    if (domObserver && typeof domObserver.disconnect === 'function') {
+      try {
+        domObserver.disconnect();
+      } catch (discErr) {
+        recordUiDiag('observer_disconnect', discErr);
+      }
+      domObserver = null;
+    }
+    if (injectedSettingsNavWrap && injectedSettingsNavWrap.parentNode && typeof injectedSettingsNavWrap.parentNode.removeChild === 'function') {
+      injectedSettingsNavWrap.parentNode.removeChild(injectedSettingsNavWrap);
+    }
+    injectedSettingsNavWrap = null;
+    injectedSettingsNavBtn = null;
+    injectedSettingsNavLabelEl = null;
+    injectedSettingsNavBadgeEl = null;
+    if (winListenersAttached && win && typeof win.removeEventListener === 'function') {
+      if (partialOnKeyDown) win.removeEventListener('keydown', partialOnKeyDown);
+      if (partialOnPointerMove) win.removeEventListener('pointermove', partialOnPointerMove);
+      if (partialOnPointerUp) win.removeEventListener('pointerup', partialOnPointerUp);
+      if (partialOnPointerCancel) win.removeEventListener('pointercancel', partialOnPointerCancel);
+      if (partialOnResize) win.removeEventListener('resize', partialOnResize);
+      winListenersAttached = false;
+    }
+    if (hostListenerAttached && partialOnPeerSync && typeof hostEl.removeEventListener === 'function') {
+      hostEl.removeEventListener(PEER_DRAWER_EVENTS.SYNC, partialOnPeerSync);
+      hostListenerAttached = false;
+    }
+    if (isFailureRollback && shadowContainer.reused) {
+      if (shadowRoot && shadowRoot.childNodes && typeof shadowRoot.removeChild === 'function') {
+        while (shadowRoot.childNodes.length > initialShadowChildCount) {
+          shadowRoot.removeChild(shadowRoot.childNodes[shadowRoot.childNodes.length - 1]);
+        }
+      }
+    } else if (hostEl && hostEl.parentNode && typeof hostEl.parentNode.removeChild === 'function') {
+      hostEl.parentNode.removeChild(hostEl);
+    }
+  };
 
-  if (!shadowContainer.reused) {
-    clearChildrenSafe(shadowRoot);
-    shadowRoot.appendChild(createStyleElementSafe(doc, DRAWER_CSS));
-  }
+  try {
+    if (!shadowContainer.reused) {
+      clearChildrenSafe(shadowRoot);
+      shadowRoot.appendChild(createStyleElementSafe(doc, DRAWER_CSS));
+    }
 
   const prefBase = storageNamespace || profileStorageNamespace || `remote-addon-host:${profile.id}`;
   const dockModeKey = `${prefBase}:dock-mode`;
@@ -2972,10 +3107,7 @@ function createHostDrawerUi(rawOptions = null) {
       ? savedPillVisRaw
       : null;
   let hasDetectedNativeSettingsHost = false;
-  let injectedSettingsNavWrap = null;
-  let injectedSettingsNavBtn = null;
-  let injectedSettingsNavLabelEl = null;
-  let injectedSettingsNavBadgeEl = null;
+  // Removed duplicate inner nav declarations (hoisted above for partial-init cleanup)
 
   let pillVisRow = null;
   let pillVisTitleEl = null;
@@ -3370,17 +3502,39 @@ function createHostDrawerUi(rawOptions = null) {
     }
   }
 
+  function isValidRestoreFocusTarget(el) {
+    if (!el || el === closeBtn || el.isConnected === false || typeof el.focus !== 'function') return false;
+    const tag = el.tagName ? _StringToUpperCase(_String(el.tagName)) : '';
+    if (el === (doc && doc.body) || el === (doc && doc.documentElement) || tag === 'BODY' || tag === 'HTML') {
+      const ti = typeof el.getAttribute === 'function' ? el.getAttribute('tabindex') : null;
+      if (!ti || ti === '-1') return false;
+    }
+    if (el === pillBtn && typeof pillBtn.hasAttribute === 'function' && pillBtn.hasAttribute('hidden')) return false;
+    if (el.disabled === true || el.hidden === true || el.inert === true) return false;
+    if (typeof el.hasAttribute === 'function' && (el.hasAttribute('disabled') || el.hasAttribute('hidden') || el.hasAttribute('inert'))) {
+      return false;
+    }
+    if (typeof el.closest === 'function') {
+      try {
+        if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+      } catch (closestErr) {
+        recordUiDiag('restore_focus_closest', closestErr);
+      }
+    }
+    return isSubtreeVisibleToBoundary(el, doc);
+  }
+
   function restoreCloseFocus(savedOverride = undefined) {
     const saved = savedOverride !== undefined ? savedOverride : prevFocusBeforeOpen;
     prevFocusBeforeOpen = null;
-    if (saved && saved !== closeBtn && saved.isConnected !== false && typeof saved.focus === 'function') {
-      if (saved !== pillBtn || (typeof pillBtn.hasAttribute !== 'function' || !pillBtn.hasAttribute('hidden'))) {
-        try {
-          saved.focus();
-          return;
-        } catch (focusErr) {
-          recordUiDiag('restore_focus', focusErr);
-        }
+    if (isValidRestoreFocusTarget(saved)) {
+      try {
+        saved.focus();
+        if (!domPrims.hasNativeDom) return;
+        const activeAfter = (shadowRoot && shadowRoot.activeElement) || (doc && doc.activeElement) || null;
+        if (activeAfter === saved) return;
+      } catch (focusErr) {
+        recordUiDiag('restore_focus', focusErr);
       }
     }
     if (typeof pillBtn.hasAttribute === 'function' && !pillBtn.hasAttribute('hidden') && typeof pillBtn.focus === 'function') {
@@ -3512,7 +3666,39 @@ function createHostDrawerUi(rawOptions = null) {
   });
 
   const DRAWER_FOCUSABLE_SELECTOR =
-    'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), select:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), summary, a[href], [tabindex]:not([tabindex="-1"])';
+    'button:not(:disabled):not([disabled]):not([hidden]), input:not(:disabled):not([disabled]):not([hidden]), select:not(:disabled):not([disabled]):not([hidden]), textarea:not(:disabled):not([disabled]):not([hidden]), summary, a[href], [tabindex]:not([tabindex="-1"])';
+
+  function isFirstLegendDirectChild(fieldsetEl, childEl) {
+    if (!fieldsetEl || !childEl) return false;
+    const tag = childEl.tagName ? _StringToUpperCase(_String(childEl.tagName)) : '';
+    if (tag !== 'LEGEND') return false;
+    const children = fieldsetEl.children || fieldsetEl.childNodes;
+    if (!children || typeof children.length !== 'number') return true;
+    for (let i = 0; i < children.length; i += 1) {
+      const c = children[i];
+      if (!c) continue;
+      const cTag = c.tagName ? _StringToUpperCase(_String(c.tagName)) : '';
+      if (cTag === 'LEGEND') return c === childEl;
+    }
+    return false;
+  }
+
+  function isInsideDisabledFieldset(node, boundary) {
+    let prev = node;
+    let cur = node && (node.parentElement || node.parentNode);
+    let hops = 0;
+    while (cur && cur !== boundary && hops < 64) {
+      const curTag = cur.tagName ? _StringToUpperCase(_String(cur.tagName)) : '';
+      if (curTag === 'FIELDSET') {
+        const isDisabled = cur.disabled === true || (typeof cur.hasAttribute === 'function' && cur.hasAttribute('disabled'));
+        if (isDisabled && !isFirstLegendDirectChild(cur, prev)) return true;
+      }
+      prev = cur;
+      cur = cur.parentElement || cur.parentNode;
+      hops += 1;
+    }
+    return false;
+  }
 
   function matchesFocusableCandidate(el) {
     if (!el || el.nodeType !== undefined && el.nodeType !== 1) return false;
@@ -3560,6 +3746,14 @@ function createHostDrawerUi(rawOptions = null) {
   function isDrawerFocusableVisible(el, boundary) {
     if (!el || el.disabled === true) return false;
     if (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled')) return false;
+    if (typeof el.matches === 'function') {
+      try {
+        if (el.matches(':disabled')) return false;
+      } catch (disMatchErr) {
+        recordUiDiag('focus_disabled_match', disMatchErr);
+      }
+    }
+    if (isInsideDisabledFieldset(el, boundary)) return false;
     if (typeof el.getAttribute === 'function' && el.getAttribute('tabindex') === '-1') return false;
     if (typeof el.closest === 'function') {
       try {
@@ -3741,6 +3935,12 @@ function createHostDrawerUi(rawOptions = null) {
     win.addEventListener('pointerup', onPointerUp);
     win.addEventListener('pointercancel', onPointerCancel);
     win.addEventListener('resize', onResize);
+    partialOnKeyDown = onKeyDown;
+    partialOnPointerMove = onPointerMove;
+    partialOnPointerUp = onPointerUp;
+    partialOnPointerCancel = onPointerCancel;
+    partialOnResize = onResize;
+    winListenersAttached = true;
   }
 
   // Never ingest unauthenticated Light-DOM peer payloads, answer spoofable DOM probe echoes,
@@ -3753,7 +3953,10 @@ function createHostDrawerUi(rawOptions = null) {
   };
   if (typeof hostEl.addEventListener === 'function') {
     hostEl.addEventListener(PEER_DRAWER_EVENTS.SYNC, onPeerSync);
+    partialOnPeerSync = onPeerSync;
+    hostListenerAttached = true;
   }
+  partialRestoreBackgroundInert = restoreBackgroundInert;
 
   const PRESERVED_INPUT_ATTRS = [
     'data-rah-net-input',
@@ -3894,7 +4097,7 @@ function createHostDrawerUi(rawOptions = null) {
     const inputSnap = captureDrawerInputSnapshot();
     const state =
       primaryDetached && !promotedToPeer
-        ? { addons: [], settingsTabs: [], hostActions: [], errors: [], remoteBridge: { configured: false, connected: false } }
+        ? { addons: [], settingsTabs: [], hostActions: [], errors: [], remoteBridge: _ObjectCreate(null) }
         : activeGetState();
     const primaryAddons = primaryDetached ? [] : state.addons;
     const activeCount = countAddonsByStatus(primaryAddons, REMOTE_ADDON_STATUSES.ACTIVE);
@@ -3925,12 +4128,12 @@ function createHostDrawerUi(rawOptions = null) {
     }
 
     _MapForEach(tabButtons, (btn, id) => {
-      setTextSafe(btn, copy.tabs[id] || id);
+      setTextSafe(btn, _ObjectHasOwn(copy.tabs, id) ? copy.tabs[id] : id);
       btn.setAttribute('aria-selected', id === activeTab ? 'true' : 'false');
       btn.setAttribute('tabindex', id === activeTab ? '0' : '-1');
       const ref = _MapGet(paneRefs, id);
       if (ref) {
-        if (ref.emptyEl && copy.empty && copy.empty[id]) {
+        if (ref.emptyEl && copy.empty && _ObjectHasOwn(copy.empty, id) && copy.empty[id]) {
           setTextSafe(ref.emptyEl, copy.empty[id]);
         }
         if (id === activeTab) {
@@ -3976,8 +4179,6 @@ function createHostDrawerUi(rawOptions = null) {
     if (!isOpen) refreshAutoClearance();
   }
 
-  let domSyncTimer = null;
-  let domObserver = null;
   function scheduleDomChromeSync() {
     if (drawerDisposed || domSyncTimer || typeof safeTimers.setTimeout !== 'function') return;
     domSyncTimer = safeTimers.setTimeout(() => {
@@ -4085,6 +4286,15 @@ function createHostDrawerUi(rawOptions = null) {
       setOpen(true);
     },
     render,
+    syncExternalChrome() {
+      if (drawerDisposed) return;
+      const activeLoc = normalizeHostLocale(typeof activeGetHostLocale === 'function' ? activeGetHostLocale() : HOST_LOCALES.EN);
+      const summary = syncDrawerShellSummary(shadowRoot);
+      const total = summary && typeof summary.total === 'number' ? summary.total : 0;
+      const active = summary && typeof summary.active === 'number' ? summary.active : 0;
+      if (typeof syncSettingsNavEntry === 'function') syncSettingsNavEntry(activeLoc, active, total);
+      syncPillVisibility();
+    },
     detachPrimary() {
       if (drawerDisposed || primaryDetached) return;
       primaryDetached = true;
@@ -4110,44 +4320,13 @@ function createHostDrawerUi(rawOptions = null) {
       render();
     },
     dispose() {
-      drawerDisposed = true;
-      restoreBackgroundInert();
-      if (domSyncTimer) {
-        if (typeof safeTimers.clearTimeout === 'function') {
-          safeTimers.clearTimeout(domSyncTimer);
-        }
-        domSyncTimer = null;
-      }
-      if (domObserver && typeof domObserver.disconnect === 'function') {
-        try {
-          domObserver.disconnect();
-        } catch (discErr) {
-          recordUiDiag('observer_disconnect', discErr);
-        }
-        domObserver = null;
-      }
-      if (injectedSettingsNavWrap && injectedSettingsNavWrap.parentNode && typeof injectedSettingsNavWrap.parentNode.removeChild === 'function') {
-        injectedSettingsNavWrap.parentNode.removeChild(injectedSettingsNavWrap);
-      }
-      injectedSettingsNavWrap = null;
-      injectedSettingsNavBtn = null;
-      injectedSettingsNavLabelEl = null;
-      injectedSettingsNavBadgeEl = null;
-      if (win && typeof win.removeEventListener === 'function') {
-        win.removeEventListener('keydown', onKeyDown);
-        win.removeEventListener('pointermove', onPointerMove);
-        win.removeEventListener('pointerup', onPointerUp);
-        win.removeEventListener('pointercancel', onPointerCancel);
-        win.removeEventListener('resize', onResize);
-      }
-      if (typeof hostEl.removeEventListener === 'function') {
-        hostEl.removeEventListener(PEER_DRAWER_EVENTS.SYNC, onPeerSync);
-      }
-      if (hostEl && hostEl.parentNode && typeof hostEl.parentNode.removeChild === 'function') {
-        hostEl.parentNode.removeChild(hostEl);
-      }
+      teardownDrawerResources(false);
     },
   });
+  } catch (initErr) {
+    teardownDrawerResources(true);
+    throw initErr;
+  }
 }
 
 function attachPeerDrawerContributor(rawOptions = null) {
@@ -4249,6 +4428,9 @@ function attachPeerDrawerContributor(rawOptions = null) {
     );
     renderErrorCardList(doc, errorsGroup, _ArrayIsArray(state.errors) ? state.errors : []);
     syncDrawerShellSummary(shadowRoot);
+    if (primaryDrawerUi && typeof primaryDrawerUi.syncExternalChrome === 'function') {
+      primaryDrawerUi.syncExternalChrome();
+    }
   }
 
   render();
@@ -4546,18 +4728,30 @@ function bootRemoteWebHost(rawOptions = null) {
     const profileUiSurfaces = readOwnOpt(profile, 'uiSurfaces', null);
     const profileUiGridMerges = readOwnOpt(profile, 'uiGridMerges', null);
     const profileUiSectionTargets = readOwnOpt(profile, 'uiSectionTargets', null);
-    const bootRes = activeKernel.boot({
-      docGenId,
-      hostToken,
-      hostProfileId: profile.id,
-      surface: HOST_SURFACES.REMOTE_WEB,
-      hostBridge: existingKernelState ? undefined : createSwappableBridgePort(kernelState),
-      uiAnchors: profileUiAnchors || {},
-      uiSurfaces: profileUiSurfaces || {},
-      uiGridMerges: _ArrayIsArray(profileUiGridMerges) ? profileUiGridMerges : [],
-      uiSectionTargets: profileUiSectionTargets || {},
-      extraNoTranslateAttributes: safeExtraNoTranslateAttributes,
-    });
+    let bootRes;
+    try {
+      bootRes = activeKernel.boot({
+        docGenId,
+        hostToken,
+        hostProfileId: profile.id,
+        surface: HOST_SURFACES.REMOTE_WEB,
+        hostBridge: existingKernelState ? undefined : createSwappableBridgePort(kernelState),
+        uiAnchors: profileUiAnchors || {},
+        uiSurfaces: profileUiSurfaces || {},
+        uiGridMerges: _ArrayIsArray(profileUiGridMerges) ? profileUiGridMerges : [],
+        uiSectionTargets: profileUiSectionTargets || {},
+        extraNoTranslateAttributes: safeExtraNoTranslateAttributes,
+      });
+    } catch (bootErr) {
+      _SetDelete(kernelState.bridges, bridge);
+      if (kernelState.currentBridge === bridge) {
+        kernelState.currentBridge = prevBridge;
+        kernelState.docGenId = prevDocGenId;
+        kernelState.profileId = prevProfileId;
+      }
+      bridge.dispose();
+      throw bootErr;
+    }
     if (!bootRes || bootRes.ok !== true) {
       _SetDelete(kernelState.bridges, bridge);
       if (kernelState.currentBridge === bridge) {
@@ -4584,12 +4778,61 @@ function bootRemoteWebHost(rawOptions = null) {
           fallbackDockEl: null,
           ownsFallbackDock: false,
           owners: new _Set(),
+          pendingPeers: new _Set(),
+          primaryDisposed: false,
           peerEntries: [],
           promotedPeer: null,
           mountedPlugins: new _Set(),
         };
     if (!activeDocReg.owners) activeDocReg.owners = new _Set();
+    if (!activeDocReg.pendingPeers) activeDocReg.pendingPeers = new _Set();
     if (!activeDocReg.peerEntries) activeDocReg.peerEntries = [];
+    const pendingPeerToken = isPeerCoexist ? {} : null;
+    if (pendingPeerToken) _SetAdd(activeDocReg.pendingPeers, pendingPeerToken);
+    if (!kernelState.bridgeDialogOpeners) kernelState.bridgeDialogOpeners = [];
+    const registerBridgeDialogOpener = (ownerToken, openFn) => {
+      if (typeof activeKernel.setHostBridgeDialogOpener !== 'function') return;
+      const list = kernelState.bridgeDialogOpeners;
+      let found = false;
+      for (let i = 0; i < list.length; i += 1) {
+        if (list[i] && list[i].ownerToken === ownerToken) {
+          list[i].openFn = openFn;
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        pushOwnSafe(list, { ownerToken, openFn });
+      }
+      if (!kernelState.bridgeDialogDispatcherInstalled) {
+        kernelState.bridgeDialogDispatcherInstalled = true;
+        activeKernel.setHostBridgeDialogOpener(() => {
+          const promoted = activeDocReg.promotedPeer;
+          if (promoted && promoted.controller && !promoted.controller.disposed && promoted.drawerUi && typeof promoted.drawerUi.openTab === 'function') {
+            promoted.drawerUi.openTab(DRAWER_TABS.BRIDGE);
+            return true;
+          }
+          const entries = kernelState.bridgeDialogOpeners;
+          for (let i = 0; i < entries.length; i += 1) {
+            const item = entries[i];
+            if (item && typeof item.openFn === 'function' && item.openFn() === true) {
+              return true;
+            }
+          }
+          return false;
+        }, hostToken);
+      }
+    };
+    const removeBridgeDialogOpener = (ownerToken) => {
+      if (!kernelState.bridgeDialogOpeners) return;
+      const next = [];
+      for (let i = 0; i < kernelState.bridgeDialogOpeners.length; i += 1) {
+        const item = kernelState.bridgeDialogOpeners[i];
+        if (item && item.ownerToken !== ownerToken) pushOwnSafe(next, item);
+      }
+      kernelState.bridgeDialogOpeners = next;
+    };
+    const openerOwnerToken = {};
     let fallbackDockEl = null;
     let ownsFallbackDock = false;
     const mountedSettingsPluginIds = new _Set();
@@ -4638,21 +4881,6 @@ function bootRemoteWebHost(rawOptions = null) {
       if (!nextPeer) return;
       if (typeof primaryUi.promotePeer === 'function') {
         primaryUi.promotePeer(nextPeer.callbacks);
-      }
-      if (
-        nextPeer.drawerUi &&
-        typeof nextPeer.drawerUi.openTab === 'function' &&
-        typeof activeKernel.setHostBridgeDialogOpener === 'function'
-      ) {
-        try {
-          activeKernel.setHostBridgeDialogOpener(() => {
-            if (!nextPeer.controller || nextPeer.controller.disposed) return false;
-            nextPeer.drawerUi.openTab(DRAWER_TABS.BRIDGE);
-            return true;
-          }, hostToken);
-        } catch (_openerErr) {
-          // Non-fatal during peer promotion teardown.
-        }
       }
       notifyAllLivePeersRender();
     };
@@ -4704,10 +4932,25 @@ function bootRemoteWebHost(rawOptions = null) {
           // Continue rolling back remaining boot resources.
         }
       }
-      if (!isPeerCoexist && _SetSize(activeDocReg.owners) === 0) {
+      if (
+        (!isPeerCoexist && _SetSize(activeDocReg.owners) === 0 && _SetSize(activeDocReg.pendingPeers) === 0) ||
+        (isPeerCoexist && activeDocReg.primaryDisposed && _SetSize(activeDocReg.owners) === 0 && _SetSize(activeDocReg.pendingPeers) === 0)
+      ) {
+        if (isPeerCoexist && activeDocReg.drawerUi && activeDocReg.drawerUi !== drawerUi) {
+          try {
+            activeDocReg.drawerUi.dispose();
+          } catch (_primDispErr) {
+            reportSafeWarn('remote-bootstrap:peer_rollback_dispose', _primDispErr);
+          }
+          activeDocReg.drawerHostEl = null;
+          activeDocReg.drawerShadowRoot = null;
+          activeDocReg.drawerUi = null;
+        }
         activeDocReg.active = false;
         activeDocReg.fallbackDockEl = null;
         activeDocReg.ownsFallbackDock = false;
+        activeDocReg.promotedPeer = null;
+        activeDocReg.peerEntries = [];
         deleteDocumentHostRecord(doc, profile.id, activeDocReg);
         if (
           docEl &&
@@ -4782,6 +5025,9 @@ function bootRemoteWebHost(rawOptions = null) {
           }
         }
         if (drawerUi) drawerUi.render();
+        if (isPeerCoexist && activeDocReg.drawerUi && activeDocReg.drawerUi !== drawerUi && typeof activeDocReg.drawerUi.render === 'function') {
+          activeDocReg.drawerUi.render();
+        }
       };
       if (!(status && status.connected)) {
         finishSync();
@@ -4943,16 +5189,12 @@ function bootRemoteWebHost(rawOptions = null) {
             activeDocReg.drawerUi = drawerUi;
           }
         }
-        if (
-          drawerUi &&
-          typeof drawerUi.openTab === 'function' &&
-          typeof activeKernel.setHostBridgeDialogOpener === 'function'
-        ) {
-          activeKernel.setHostBridgeDialogOpener(() => {
+        if (drawerUi && typeof drawerUi.openTab === 'function') {
+          registerBridgeDialogOpener(openerOwnerToken, () => {
             if (disposed) return false;
             drawerUi.openTab(DRAWER_TABS.BRIDGE);
             return true;
-          }, hostToken);
+          });
         }
       }
     } catch (drawerOrOpenerErr) {
@@ -5269,6 +5511,9 @@ function bootRemoteWebHost(rawOptions = null) {
             if (disposed || typeof activeKernel.setHostLocale !== 'function') return HOST_LOCALES.EN;
             const next = activeKernel.setHostLocale(locale, hostToken);
             if (drawerUi) drawerUi.render();
+            if (isPeerCoexist && activeDocReg.drawerUi && activeDocReg.drawerUi !== drawerUi && typeof activeDocReg.drawerUi.render === 'function') {
+              activeDocReg.drawerUi.render();
+            }
             notifyAllLivePeersRender();
             return next;
           },
@@ -5296,9 +5541,16 @@ function bootRemoteWebHost(rawOptions = null) {
             });
             _SetClear(mountedSettingsPluginIds);
             releaseMountedPlugins(docEl, mountedPluginIds, activeDocReg);
+            removeBridgeDialogOpener(openerOwnerToken);
             removeSelfPeerEntry();
             _SetDelete(activeDocReg.owners, controller);
-            const hasLivePeers = _SetSize(activeDocReg.owners) > 0;
+            if (pendingPeerToken && activeDocReg.pendingPeers) {
+              _SetDelete(activeDocReg.pendingPeers, pendingPeerToken);
+            }
+            if (!isPeerCoexist) {
+              activeDocReg.primaryDisposed = true;
+            }
+            const hasLivePeers = _SetSize(activeDocReg.owners) > 0 || _SetSize(activeDocReg.pendingPeers) > 0;
             if (isPeerCoexist) {
               if (drawerUi) drawerUi.dispose();
               if (hasLivePeers && activeDocReg.promotedPeer === selfPeerEntry) {
@@ -5362,9 +5614,15 @@ function bootRemoteWebHost(rawOptions = null) {
         // Track active controller strictly in private WeakMap (never expose on window).
         if (!disposed) {
           _SetAdd(activeDocReg.owners, controller);
+          if (pendingPeerToken && activeDocReg.pendingPeers) {
+            _SetDelete(activeDocReg.pendingPeers, pendingPeerToken);
+          }
           if (isPeerCoexist) {
             selfPeerEntry = { controller, callbacks: drawerCallbacks, drawerUi };
             pushOwnSafe(activeDocReg.peerEntries, selfPeerEntry);
+            if (activeDocReg.primaryDisposed && !activeDocReg.promotedPeer) {
+              promoteNextLivePeer();
+            }
           }
           setActiveControllerForProfile(registryHost, profile.id, controller);
         }

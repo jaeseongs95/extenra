@@ -235,8 +235,8 @@ function createSurfaceGeometry(doc, win, options) {
       return null;
     }
     if (width <= 0 || height <= 0) return null;
-    const right = _NumberIsFinite(_Number(rect.right)) ? _Number(rect.right) : left + width;
-    const bottom = _NumberIsFinite(_Number(rect.bottom)) ? _Number(rect.bottom) : top + height;
+    const right = typeof rect.right === 'number' && _NumberIsFinite(rect.right) ? rect.right : left + width;
+    const bottom = typeof rect.bottom === 'number' && _NumberIsFinite(rect.bottom) ? rect.bottom : top + height;
     return { left, top, right, bottom, width, height };
   }
 

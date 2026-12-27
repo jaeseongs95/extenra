@@ -663,14 +663,14 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
     );
 
   // Spoofed DOM dialog MUST NEVER hijack popups
-  const standalonePopup = ctxA.ui.openPopup({ title: 'Standalone Popup' });
+  const standalonePopup = ctxA.ui.openPopup({ title: 'Standalone Popup', tree: { type: 'text', text: 'Standalone' } });
   assert.equal(standalonePopup.element, null, 'Restricted popup must keep handle.element null');
   const standalonePopupEl = findOverlays(body, 'popup', 'r2-ui-a')[0];
   assert.equal(Boolean(standalonePopupEl && standalonePopupEl.parentNode === body), true, 'Spoofed <dialog> must not hijack popup');
   standalonePopup.close();
 
   // Host-owned modal of ctxA accepts same-plugin popup, rejects cross-plugin popup and persistent panel
-  const modal = ctxA.ui.openModal({ title: 'Outer Modal' });
+  const modal = ctxA.ui.openModal({ title: 'Outer Modal', tree: { type: 'text', text: 'Outer' } });
   assert.equal(modal.element, null, 'Restricted modal must keep handle.element null');
   const modalEl = findOverlays(body, 'modal', 'r2-ui-a')[0];
   assert.ok(modalEl, 'Mounted modal dialog must exist in body');
@@ -678,13 +678,14 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
   let spawnedDuringTeardown = null;
   const childPopup = ctxA.ui.openPopup({
     title: 'Inner Popup',
+    tree: { type: 'text', text: 'Inner' },
     onClose() {
       childPopClosed += 1;
-      spawnedDuringTeardown = ctxA.ui.openPopup({ title: 'Post-Teardown Popup' });
+      spawnedDuringTeardown = ctxA.ui.openPopup({ title: 'Post-Teardown Popup', tree: { type: 'text', text: 'Post' } });
     },
   });
-  const persistentPanel = ctxA.ui.openPanel({ title: 'Side Panel' });
-  const peerPopup = ctxB.ui.openPopup({ title: 'Peer Popup' });
+  const persistentPanel = ctxA.ui.openPanel({ title: 'Side Panel', tree: { type: 'text', text: 'Panel' } });
+  const peerPopup = ctxB.ui.openPopup({ title: 'Peer Popup', tree: { type: 'text', text: 'Peer' } });
 
   assert.equal(childPopup.element, null);
   assert.equal(persistentPanel.element, null);
@@ -708,12 +709,12 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
   peerPopup.close();
 
   // Out-of-order stacked modals: closing bottom modal preserves top modal in trusted active modal stack
-  const m1 = ctxA.ui.openModal({ title: 'Modal 1' });
-  const m2 = ctxA.ui.openModal({ title: 'Modal 2' });
+  const m1 = ctxA.ui.openModal({ title: 'Modal 1', tree: { type: 'text', text: 'M1' } });
+  const m2 = ctxA.ui.openModal({ title: 'Modal 2', tree: { type: 'text', text: 'M2' } });
   const m2El = findOverlays(body, 'modal', 'r2-ui-a')[1];
   assert.ok(m2El);
   m1.close();
-  const topModalPopup = ctxA.ui.openPopup({ title: 'Popup on Remaining Modal 2' });
+  const topModalPopup = ctxA.ui.openPopup({ title: 'Popup on Remaining Modal 2', tree: { type: 'text', text: 'Top' } });
   const topModalPopupEl = findOverlays(m2El, 'popup', 'r2-ui-a')[0];
   assert.equal(Boolean(topModalPopupEl && topModalPopupEl.parentNode === m2El), true, 'Remaining top modal must still host same-plugin popup after bottom modal closes');
   m2.close();

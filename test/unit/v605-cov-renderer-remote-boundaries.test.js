@@ -74,6 +74,7 @@ function matchesSingleToken(el, rawToken) {
   const token = String(rawToken || '').trim();
   if (!token) return false;
   if (token === '*') return el.nodeType === 1;
+  if (token === ':disabled') return el.disabled === true || (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled'));
   const withoutNot = token.replace(/:not\([^)]+\)/g, '');
   const tagMatch = /^([a-zA-Z0-9_-]+)/.exec(withoutNot);
   if (tagMatch && String(el.tagName || '').toUpperCase() !== tagMatch[1].toUpperCase()) {
@@ -1662,7 +1663,7 @@ test('remote-bootstrap: focus trap falls back to querySelectorAll when drawer.ch
   assert.equal(drawer.children, undefined);
 
   ctrl.drawerUi.setOpen(true);
-  const ev = env.win.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false });
+  const ev = env.win.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false, isTrusted: true });
   assert.equal(ev.defaultPrevented, true);
   assert.ok(shadow.activeElement);
   ctrl.dispose();

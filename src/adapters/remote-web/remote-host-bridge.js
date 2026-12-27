@@ -933,8 +933,15 @@ function createRemoteHostBridge(rawOptions = null) {
       );
     }
 
-    const safeData = toNullProtoJsonSafe(parsed.data);
-    const canonical = _JsonStringify(safeData);
+    let canonical;
+    try {
+      const safeData = toNullProtoJsonSafe(parsed.data);
+      canonical = _JsonStringify(safeData);
+    } catch (serErr) {
+      const errMsg = serErr && typeof serErr.message === 'string' ? serErr.message : '';
+      const reason = errMsg === 'ERR_JSON_MAX_DEPTH_EXCEEDED' ? 'ERR_JSON_MAX_DEPTH_EXCEEDED' : 'ERR_SETTINGS_INVALID_JSON';
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason, snapshot: null }));
+    }
     if (utf8ByteLength(canonical) > binding.maxBytes) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', snapshot: null }));
     }
