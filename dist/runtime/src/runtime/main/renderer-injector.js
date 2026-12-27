@@ -54,24 +54,46 @@ function withExecTimeout(promise, timeoutMs, label) {
  * @param {Record<string, unknown>} [options]
  * @returns {Record<string, Function>}
  */
-function createRendererInjector({
-  kernelBundleSource,
-  originResolver,
-  profile = {},
-  configScopes: hostConfigScopes = {},
-  hostVersion = HOST_VERSION,
-  worldId = ISOLATED_WORLD_ID,
-  strictTrustPolicy = true,
-  rendererExecTimeoutMs = 10000,
-  planProvider,
-  policyProvider,
-  hostLocaleProvider = null,
-  settingsBridge = null,
-  pluginStorageStore = null,
-  onPluginDeactivated = () => {},
-  recordDiag = () => {},
-  lifecycleStates = new Map(),
-} = {}) {
+function createRendererInjector(options = null) {
+  function ownProp(obj, key) {
+    return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
+  }
+
+  function ownObj(obj, key) {
+    const val = ownProp(obj, key);
+    return val && typeof val === 'object' && !Array.isArray(val) ? val : null;
+  }
+
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const kernelBundleSource = ownProp(opts, 'kernelBundleSource');
+  const originResolver = ownProp(opts, 'originResolver');
+  const rawProfile = ownProp(opts, 'profile');
+  const profile = rawProfile !== undefined ? rawProfile : {};
+  const rawConfigScopes = ownProp(opts, 'configScopes');
+  const hostConfigScopes = rawConfigScopes !== undefined ? rawConfigScopes : {};
+  const rawHostVersion = ownProp(opts, 'hostVersion');
+  const hostVersion = rawHostVersion !== undefined ? rawHostVersion : HOST_VERSION;
+  const rawWorldId = ownProp(opts, 'worldId');
+  const worldId = rawWorldId !== undefined ? rawWorldId : ISOLATED_WORLD_ID;
+  const rawStrictTrust = ownProp(opts, 'strictTrustPolicy');
+  const strictTrustPolicy = rawStrictTrust !== undefined ? rawStrictTrust : true;
+  const rawExecTimeout = ownProp(opts, 'rendererExecTimeoutMs');
+  const rendererExecTimeoutMs = rawExecTimeout !== undefined ? rawExecTimeout : 10000;
+  const planProvider = ownProp(opts, 'planProvider');
+  const policyProvider = ownProp(opts, 'policyProvider');
+  const rawHostLocaleProvider = ownProp(opts, 'hostLocaleProvider');
+  const hostLocaleProvider = rawHostLocaleProvider !== undefined ? rawHostLocaleProvider : null;
+  const rawSettingsBridge = ownProp(opts, 'settingsBridge');
+  const settingsBridge = rawSettingsBridge !== undefined ? rawSettingsBridge : null;
+  const rawPluginStorageStore = ownProp(opts, 'pluginStorageStore');
+  const pluginStorageStore = rawPluginStorageStore !== undefined ? rawPluginStorageStore : null;
+  const rawOnDeactivated = ownProp(opts, 'onPluginDeactivated');
+  const onPluginDeactivated = typeof rawOnDeactivated === 'function' ? rawOnDeactivated : () => {};
+  const rawRecordDiag = ownProp(opts, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : () => {};
+  const rawLifecycleStates = ownProp(opts, 'lifecycleStates');
+  const lifecycleStates = rawLifecycleStates !== undefined ? rawLifecycleStates : new Map();
+
   const queuesByWcId = new Map();
   const webContentsByWcId = new Map();
   const lifecycleCleanupsByWcId = new Map();
@@ -87,17 +109,8 @@ function createRendererInjector({
   const deliveredSettingsKeyByWcId = new Map(); // wcId -> Map<pluginId, string> (per-window delivery dedup)
   const lifecycleStatesByWcId = new Map(); // wcId -> Map<pluginId, state> (multi-window state isolation)
   const navAttemptSeqByWcId = new Map(); // wcId -> incremented on did-start-navigation to abort in-flight loops without bricking live doc
-  const pendingRevokedPlugins = new Set(); // synchronously revoked plugins awaiting World 998 dispose
+  const pendingRevokedPluginsByWcId = new Map(); // wcId -> Set<pluginId> synchronously revoked plugins awaiting World 998 dispose
   const revocationSeqByPlugin = new Map(); // per-plugin monotonic revocation counter to abort in-flight injections
-
-  function ownProp(obj, key) {
-    return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
-  }
-
-  function ownObj(obj, key) {
-    const val = ownProp(obj, key);
-    return val && typeof val === 'object' && !Array.isArray(val) ? val : null;
-  }
 
   function toClosedRendererDiagCode(err, fallback) {
     const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : '';
@@ -647,14 +660,25 @@ function createRendererInjector({
     const { contents, wcId, hostToken, injectedSet, maps, isStillCurrent } = worldCtx;
     const isPluginStillValid = () =>
       isStillCurrent() && (revocationSeqByPlugin.get(addon.pluginId) || 0) === startRevSeq;
-    if (!isPluginStillValid()) return false;
+    if (!isPluginStillValid()) {
+      if (isStillCurrent()) {
+        await clearAndDisposeAfterFailure(contents, addon.pluginId, runNonce, hostToken, 'dispose-after-revoke');
+      }
+      return isStillCurrent();
+    }
     const runCode = buildPluginPhase2Code(emittedBundle.registerModulesSource, emittedBundle.entryKey, runNonce);
     bindPreExecCapabilities(maps, addon.pluginId, spec);
     try {
       const execRes = await execInWorld(contents, runCode, `plugin:${addon.pluginId}`);
       if (!isPluginStillValid()) {
         maps.clearPluginBindings(addon.pluginId);
-        return false;
+        injectedSet.delete(addon.pluginId);
+        const revShaMap = injectedBundleShaByWcId.get(wcId);
+        if (revShaMap) revShaMap.delete(addon.pluginId);
+        if (isStillCurrent()) {
+          await clearAndDisposeAfterFailure(contents, addon.pluginId, runNonce, hostToken, 'dispose-after-revoke');
+        }
+        return isStillCurrent();
       }
       injectedSet.add(addon.pluginId);
       if (execRes && execRes.ok) {
@@ -677,7 +701,10 @@ function createRendererInjector({
           maps.clearPluginBindings(addon.pluginId);
           injectedSet.delete(addon.pluginId);
           shaMap.delete(addon.pluginId);
-          return false;
+          if (isStillCurrent()) {
+            await clearAndDisposeAfterFailure(contents, addon.pluginId, runNonce, hostToken, 'dispose-after-revoke');
+          }
+          return isStillCurrent();
         }
         setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.ACTIVE);
         return true;
@@ -692,7 +719,10 @@ function createRendererInjector({
         injectedSet.delete(addon.pluginId);
         const failShaMap = injectedBundleShaByWcId.get(wcId);
         if (failShaMap) failShaMap.delete(addon.pluginId);
-        return false;
+        if (isStillCurrent()) {
+          await clearAndDisposeAfterFailure(contents, addon.pluginId, runNonce, hostToken, 'dispose-after-revoke');
+        }
+        return isStillCurrent();
       }
       markAddonStageFailed(wcId, addon.pluginId, injectedSet, err && err.message ? err.message : String(err));
       await clearAndDisposeAfterFailure(contents, addon.pluginId, runNonce, hostToken, 'dispose-after-err');
@@ -734,10 +764,10 @@ function createRendererInjector({
         surface: EMITTER_SURFACES.DESKTOP,
       });
     } catch (emitErr) {
-      const detail = emitErr && emitErr.message ? emitErr.message : String(emitErr);
+      const diagCode = toClosedRendererDiagCode(emitErr, 'ERR_RENDERER_BUNDLE_EMIT_FAILED');
       setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
-      recordRendererError(addon.pluginId, detail);
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_BUNDLE_EMIT_FAILED', `${addon.pluginId}: ${detail}`);
+      recordRendererError(addon.pluginId, diagCode);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RENDERER_BUNDLE_EMIT_FAILED', `${addon.pluginId}: ${diagCode}`);
       return true;
     }
     const spec = await buildAddonInjectionSpecAsync(addon, verified);
@@ -782,6 +812,7 @@ function createRendererInjector({
     const isSameDocumentGen = createSameDocGenChecker(contents, wcId, expectedGenId);
     if (!isSameDocumentGen()) return;
 
+    const revSeqAtPlan = new Map(revocationSeqByPlugin);
     const plan = await planProvider();
     if (!isSameDocumentGen()) return;
     const policy = await policyProvider();
@@ -792,10 +823,12 @@ function createRendererInjector({
     const maps = ensureWcBindingMaps(wcId);
     const hostToken = hostTokensByWcId.get(wcId) || null;
     const activeIds = new Set();
-    const revSeqAtPlan = new Map(revocationSeqByPlugin);
 
     for (const addon of activeRendererAddons) {
       if (!isSameDocumentGen()) return;
+      if ((revocationSeqByPlugin.get(addon.pluginId) || 0) !== (revSeqAtPlan.get(addon.pluginId) || 0)) {
+        continue;
+      }
       if (!injectedSet.has(addon.pluginId)) {
         activeIds.add(addon.pluginId);
         continue;
@@ -806,6 +839,9 @@ function createRendererInjector({
         strictTrustPolicy,
       });
       if (!isSameDocumentGen()) return;
+      if ((revocationSeqByPlugin.get(addon.pluginId) || 0) !== (revSeqAtPlan.get(addon.pluginId) || 0)) {
+        continue;
+      }
       const curSha = checkRes && checkRes.ok ? checkRes.bundleSha256 || checkRes.snapshot?.bundleSha256 || null : null;
       const prevSha = shaMap.get(addon.pluginId) || null;
       if (checkRes && checkRes.ok && (!prevSha || curSha === prevSha)) {
@@ -826,16 +862,23 @@ function createRendererInjector({
       );
       if (!keepGoing) return;
 
-      for (const revId of Array.from(pendingRevokedPlugins)) {
-        if ((revocationSeqByPlugin.get(revId) || 0) !== (revSeqAtPlan.get(revId) || 0)) continue;
-        if (!injectedSet.has(revId) || activeIds.has(revId)) {
-          pendingRevokedPlugins.delete(revId);
+      const pendingForWc = pendingRevokedPluginsByWcId.get(wcId);
+      if (pendingForWc) {
+        for (const revId of Array.from(pendingForWc)) {
+          if ((revocationSeqByPlugin.get(revId) || 0) !== (revSeqAtPlan.get(revId) || 0)) continue;
+          if (!injectedSet.has(revId) || activeIds.has(revId)) {
+            pendingForWc.delete(revId);
+          }
+        }
+        if (pendingForWc.size === 0) {
+          pendingRevokedPluginsByWcId.delete(wcId);
         }
       }
 
       const worldCtx = { contents, wcId, hostToken, injectedSet, maps, isStillCurrent };
       for (const addon of activeRendererAddons) {
         if (!isStillCurrent()) return;
+        if ((revocationSeqByPlugin.get(addon.pluginId) || 0) !== (revSeqAtPlan.get(addon.pluginId) || 0)) continue;
         if (injectedSet.has(addon.pluginId)) continue;
         const ok = await injectSingleAddon(worldCtx, addon, policy);
         if (!ok) return;
@@ -950,7 +993,8 @@ function createRendererInjector({
 
   function isPluginActiveInWindow(wcId, pluginId) {
     if (typeof pluginId !== 'string' || !pluginId) return false;
-    if (pendingRevokedPlugins.has(pluginId)) return false;
+    const pendingForWc = pendingRevokedPluginsByWcId.get(wcId);
+    if (pendingForWc && pendingForWc.has(pluginId)) return false;
     const set = injectedPluginsByWcId.get(wcId);
     return Boolean(set && set.has(pluginId));
   }
@@ -1002,6 +1046,7 @@ function createRendererInjector({
     deliveredSettingsKeyByWcId.delete(wcId);
     clearWindowLifecycleStates(wcId);
     navAttemptSeqByWcId.delete(wcId);
+    pendingRevokedPluginsByWcId.delete(wcId);
   }
 
   function attachWebContents(contents) {
@@ -1041,6 +1086,7 @@ function createRendererInjector({
       pluginNetByWcId.delete(wcId);
       pluginStorageByWcId.delete(wcId);
       deliveredSettingsKeyByWcId.delete(wcId);
+      pendingRevokedPluginsByWcId.delete(wcId);
       clearWindowLifecycleStates(wcId);
       syncSettingsBridgeBindings();
       originResolver.rotateGeneration(wcId, url);
@@ -1058,6 +1104,7 @@ function createRendererInjector({
       pluginNetByWcId.delete(wcId);
       pluginStorageByWcId.delete(wcId);
       deliveredSettingsKeyByWcId.delete(wcId);
+      pendingRevokedPluginsByWcId.delete(wcId);
       clearWindowLifecycleStates(wcId);
       syncSettingsBridgeBindings();
       originResolver.rotateGeneration(wcId, '');
@@ -1201,18 +1248,26 @@ function createRendererInjector({
 
   function revokePluginImmediately(pluginId) {
     if (typeof pluginId !== 'string' || !pluginId) return;
-    pendingRevokedPlugins.add(pluginId);
     revocationSeqByPlugin.set(pluginId, (revocationSeqByPlugin.get(pluginId) || 0) + 1);
-    // Clear host-side privileged bindings & abort in-flight requests synchronously,
-    // while keeping injectedPluginsByWcId/injectedBundleShaByWcId intact so the
-    // follow-up reconcileAllWindows() still invokes execInWorld(disposePlugin) to tear down World 998 UI.
-    for (const wcId of new Set([
+    const knownWcIds = new Set([
+      ...webContentsByWcId.keys(),
+      ...injectedPluginsByWcId.keys(),
       ...trustedSettingsByWcId.keys(),
       ...trustedConfigByWcId.keys(),
       ...trustedSecretsByWcId.keys(),
       ...pluginNetByWcId.keys(),
       ...pluginStorageByWcId.keys(),
-    ])) {
+    ]);
+    // Clear host-side privileged bindings & abort in-flight requests synchronously,
+    // while keeping injectedPluginsByWcId/injectedBundleShaByWcId intact so the
+    // follow-up reconcileAllWindows() still invokes execInWorld(disposePlugin) to tear down World 998 UI.
+    for (const wcId of knownWcIds) {
+      let pendingForWc = pendingRevokedPluginsByWcId.get(wcId);
+      if (!pendingForWc) {
+        pendingForWc = new Set();
+        pendingRevokedPluginsByWcId.set(wcId, pendingForWc);
+      }
+      pendingForWc.add(pluginId);
       const maps = ensureWcBindingMaps(wcId);
       maps.clearPluginBindings(pluginId);
     }

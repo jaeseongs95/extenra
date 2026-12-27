@@ -226,16 +226,18 @@ const INTERNAL_TOKEN_SCRUB_RE =
   /\b(?:FoldOverflow|CallableOverflow|NonExactString|HasUnresolvedValue|DangerousBlobUrl|ExecutableBlob|SEC-\d+|I-\d{3,}|S-\d{3,}|T-\d{3,}|Wave\s*\d+)\b/gi;
 
 function scrubPublicMessage(raw) {
-  return String(raw || '').replace(INTERNAL_TOKEN_SCRUB_RE, 'restricted').trim();
+  return safePrimitiveString(raw).replace(INTERNAL_TOKEN_SCRUB_RE, 'restricted').trim();
 }
 
 function classifyRuleId(msg) {
-  const lower = String(msg || '').toLowerCase();
+  const lower = safePrimitiveString(msg).toLowerCase();
   if (lower.includes('budget exceeded')) return RULE_IDS.LIMIT_BUDGET;
   if (
     lower.includes('syntax error') ||
     lower.includes('err_bundle_syntax_invalid') ||
     lower.includes('parse_error') ||
+    lower.includes('parse-error') ||
+    lower.includes('invalid-json') ||
     lower.includes('invalid-utf8') ||
     lower.includes('in json') ||
     lower.includes('not valid json') ||
@@ -323,7 +325,7 @@ function parseLeadingModuleTag(text) {
 }
 
 function classifyViolationMessage(rawMsg, fallbackFile = null) {
-  const text = String(rawMsg || '');
+  const text = safePrimitiveString(rawMsg);
   const parsed = parseLeadingModuleTag(text);
   const file = parsed ? parsed.file : fallbackFile || null;
   const body = parsed ? parsed.body : text;

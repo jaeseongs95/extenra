@@ -656,22 +656,28 @@ test('remote-host-bridge saveSettings returns fail-closed ERR_JSON_MAX_DEPTH_EXC
   assert.equal(guard.createSafeScriptUrl('https://app.example.test/a.js'), 'trusted:https://app.example.test/a.js');
 });
 
-test('remote-bootstrap resists Object.prototype pollution, disables fieldset focus trap, handles connect races, partial init leak, and peer promotion', async () => {
+test('remote-bootstrap resists Object.prototype pollution, enforces focus trap invariants, cleans failed boot rollback, and avoids direct sidebar leaks', async () => {
   const { doc, win } = makeFakeDom({ href: 'https://antigravity.google.com/remote' });
-  const sidebar = doc.createElement('div');
+  const sidebar = doc.createElement('nav');
   sidebar.setAttribute('data-testid', 'settings-sidebar');
+  const existingNavBtn = doc.createElement('button');
+  existingNavBtn.textContent = 'General';
+  sidebar.appendChild(existingNavBtn);
   doc.body.appendChild(sidebar);
 
   const profile = {
     ...ANTIGRAVITY_REMOTE_WEB_PROFILE,
     locale: 'en',
     settingsUi: {
-      sidebarSelectors: ['[data-testid="settings-sidebar"]'],
-      itemSelectors: ['button'],
+      ...ANTIGRAVITY_REMOTE_WEB_PROFILE.settingsUi,
+      sidebarSelector: '[data-testid="settings-sidebar"]',
+      navItemSelector: 'button',
     },
   };
 
   let setterTriggered = false;
+  let leakedToken = null;
+  let pingHijacked = false;
   await withPollutedDescriptorAsync(
     Object.prototype,
     {
@@ -681,6 +687,20 @@ test('remote-bootstrap resists Object.prototype pollution, disables fieldset foc
       buildSha8: { value: 'deadbeef', configurable: true },
       pending: { value: 'POLLUTED_STATUS', configurable: true },
       bridge: { value: 'POLLUTED_EMPTY', configurable: true },
+      listSettingsTabs: {
+        value(tok) {
+          leakedToken = tok;
+          return [];
+        },
+        configurable: true,
+      },
+      ping: {
+        value() {
+          pingHijacked = true;
+          return Promise.resolve({ ok: true });
+        },
+        configurable: true,
+      },
       hostRefreshDiagnostic: {
         configurable: true,
         set() {
@@ -704,8 +724,14 @@ test('remote-bootstrap resists Object.prototype pollution, disables fieldset foc
         assert.equal(text.includes('SPOOFED_ERROR'), false);
         assert.equal(text.includes('99.99.99'), false);
         assert.equal(setterTriggered, false);
+        assert.equal(leakedToken, null);
+        assert.equal(pingHijacked, false);
 
-        // Fieldset disabled focus trap check: first <legend> button remains eligible, body button skipped
+        // Direct <nav><button> sidebar keeps nav button inside sidebar (never leaks duplicates to body)
+        const navBtnsInSidebar = sidebar.querySelectorAll('[data-rah-settings-nav="1"]');
+        assert.equal(navBtnsInSidebar.length, 1);
+
+        // Fieldset disabled + invalid tabindex + standalone summary + visibility:collapse focus trap check
         const drawer = sr.querySelector('.rah-drawer');
         const fs = doc.createElement('fieldset');
         fs.disabled = true;
@@ -718,14 +744,52 @@ test('remote-bootstrap resists Object.prototype pollution, disables fieldset foc
         blockedBtn.textContent = 'Blocked';
         fs.appendChild(legend);
         fs.appendChild(blockedBtn);
+        const badTabIndex = doc.createElement('div');
+        badTabIndex.setAttribute('tabindex', 'abc');
+        const negTabIndex = doc.createElement('div');
+        negTabIndex.setAttribute('tabindex', '-2');
+        const straySummary = doc.createElement('summary');
+        const collapseBtn = doc.createElement('button');
+        collapseBtn.style.visibility = 'collapse';
         drawer.appendChild(fs);
+        drawer.appendChild(badTabIndex);
+        drawer.appendChild(negTabIndex);
+        drawer.appendChild(straySummary);
+        drawer.appendChild(collapseBtn);
         boot.controller.drawerUi.setOpen(true);
         blockedBtn.focus();
         win.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false, isTrusted: true });
         assert.equal(sr.activeElement !== blockedBtn, true);
+        assert.equal(sr.activeElement !== badTabIndex, true);
+        assert.equal(sr.activeElement !== negTabIndex, true);
+        assert.equal(sr.activeElement !== straySummary, true);
+        assert.equal(sr.activeElement !== collapseBtn, true);
       } finally {
         boot.controller.dispose();
       }
+    }
+  );
+
+  // Object.prototype.ok = true must not bypass failed kernel.boot()
+  await withPollutedDescriptorAsync(
+    Object.prototype,
+    { ok: { value: true, configurable: true } },
+    async () => {
+      const deniedKernel = {
+        ...createRendererKernel(doc, win),
+        boot() {
+          return { reason: 'ERR_DENIED' };
+        },
+      };
+      const res = await bootRemoteWebHost({
+        win,
+        doc,
+        kernel: deniedKernel,
+        profile,
+        packedAddons: [],
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.reason, 'ERR_DENIED');
     }
   );
 

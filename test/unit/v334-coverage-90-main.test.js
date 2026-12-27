@@ -1054,7 +1054,7 @@ test('TC-COV90-M03: remote-bridge-server, host-admin-service, secrets-vault, and
       assert.equal(hThrow.getStatus().lastHandoff.reason, 'ERR_RECONCILE_SPAWN_FAILED');
     } finally {
       for (const f of trackedAckFiles) {
-        try { fs.rmSync(f, { force: true }); } catch (_e) { void _e; }
+        try { fs.rmSync(f, { force: true }); } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
       }
     }
 

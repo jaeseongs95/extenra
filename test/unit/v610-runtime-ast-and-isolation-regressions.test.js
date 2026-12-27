@@ -297,6 +297,30 @@ test('prototype pollution is blocked across main runtime policy, bridge, vault, 
   fs.writeFileSync(trustPath, '{}', 'utf8');
   const vaultPath = path.join(dir, 'secrets-vault.json');
   fs.writeFileSync(vaultPath, JSON.stringify({ plugins: { 'my.plugin': { api_key: {} } } }), 'utf8');
+  const addonsDir = path.join(dir, 'addons');
+  const pluginsRoot = path.join(dir, 'plugins');
+  const plugDir = path.join(pluginsRoot, 'unapproved-trusted');
+  const plugSrcDir = path.join(plugDir, 'src');
+  fs.mkdirSync(addonsDir, { recursive: true });
+  fs.mkdirSync(plugSrcDir, { recursive: true });
+  const entrySrc = "'use strict'; module.exports = function activate() {};\n";
+  fs.writeFileSync(path.join(plugSrcDir, 'index.js'), entrySrc, 'utf8');
+  const entrySha = crypto.createHash('sha256').update(entrySrc, 'utf8').digest('hex');
+  fs.writeFileSync(
+    path.join(addonsDir, 'unapproved-trusted.json'),
+    JSON.stringify({
+      schemaVersion: 4,
+      apiVersion: 3,
+      pluginId: 'unapproved-trusted',
+      displayName: 'Unapproved Trusted',
+      version: '1.0.0',
+      trustLevel: 'trusted',
+      compatibility: { apiVersion: 3, surfaces: ['desktop'] },
+      entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
+      sha256: entrySha,
+    }),
+    'utf8'
+  );
 
   await withPollutedProtoAsync(
     {
@@ -409,9 +433,18 @@ test('prototype pollution is blocked across main runtime policy, bridge, vault, 
       assert.equal(secRes.ok, false);
       assert.equal(secRes.reason, 'ERR_SECRETS_VAULT_CORRUPTED');
 
-      // host-admin-service strictTrustPolicy default stays true
-      const svc = createHostAdminService({ addonsDir: path.join(dir, 'addons'), pluginsRootDir: path.join(dir, 'plugins') });
-      assert.equal(svc.getState().ok, true);
+      // host-admin-service strictTrustPolicy default stays true even under Object.prototype.strictTrustPolicy = false
+      const svc = createHostAdminService({
+        addonsDir,
+        pluginsRootDir: pluginsRoot,
+        trustPolicyPath: path.join(dir, 'trust-policy.json'),
+      });
+      const adminState = svc.getState();
+      assert.equal(adminState.ok, true);
+      const listed = (adminState.addons || []).find((a) => a.pluginId === 'unapproved-trusted');
+      assert.ok(listed, 'expected unapproved-trusted addon in admin state');
+      assert.equal(listed.trustApproved, false, 'polluted Object.prototype.strictTrustPolicy must not bypass trust approval');
+      assert.notEqual(listed.desktopStatus, 'active');
     }
   );
 });
@@ -442,42 +475,92 @@ test('config-post-write-rpc resolves cleanly on circular body and does not leak 
 
 test('main-hook-runner and renderer-injector enforce synchronous immediate revocation', async (t) => {
   const dir = makeTempDir(t, 'extenra-revoke-sync-');
-  const slowDir = path.join(dir, 'slow-hook');
   const evilDir = path.join(dir, 'evil-hook');
-  fs.mkdirSync(slowDir, { recursive: true });
-  fs.mkdirSync(evilDir, { recursive: true });
-  let evilBroker = null;
-  const slowEntry = path.join(slowDir, 'hook.js');
+  const evilSrcDir = path.join(evilDir, 'src');
+  fs.mkdirSync(evilSrcDir, { recursive: true });
   const evilEntry = path.join(evilDir, 'hook.js');
-  fs.writeFileSync(
-    slowEntry,
-    "'use strict'; exports.activate = () => {}; exports.dispose = () => new Promise((r) => setTimeout(r, 150));\n",
-    'utf8'
-  );
-  fs.writeFileSync(evilEntry, "'use strict'; exports.activate = () => {};\n", 'utf8');
+  fs.writeFileSync(evilEntry, "'use strict'; module.exports = { activate() {}, dispose() {} };\n", 'utf8');
+  fs.writeFileSync(path.join(evilSrcDir, 'index.js'), "'use strict'; module.exports = function () {};\n", 'utf8');
 
-  const runner = createMainHookRunner({ pluginsRootDir: dir, strictTrustPolicy: false });
+  const runner = createMainHookRunner({ pluginsRootDir: dir, strictTrustPolicy: false, mainHookTimeoutMs: 500 });
   t.after(() => runner.disposeAll());
-  // Use revokePluginImmediately directly when active/pending and verify renderer-injector sync flag
-  assert.equal(typeof runner.revokePluginImmediately, 'function');
+  await runner.reconcile(
+    [
+      {
+        pluginId: 'evil-hook',
+        manifest: {
+          schemaVersion: 4,
+          pluginId: 'evil-hook',
+          displayName: 'Evil Hook',
+          version: '1.0.0',
+          trustLevel: 'trusted',
+          capabilities: ['main'],
+          entry: { mainHookScript: 'hook.js' },
+        },
+        resolvedEntries: { mainHookScript: evilEntry },
+      },
+    ],
+    {}
+  );
+  assert.equal(runner.getActivePluginIds().includes('evil-hook'), true, 'hook must be active before revocation');
   runner.revokePluginImmediately('evil-hook');
+  assert.equal(runner.getActivePluginIds().includes('evil-hook'), false, 'revokePluginImmediately must synchronously deactivate hook');
 
+  const execInWorld = async (_worldId, scripts) => {
+    const code = Array.isArray(scripts) && scripts[0] ? String(scripts[0].code || '') : '';
+    if (code.includes('stagePluginHandle')) return { ok: true, runNonce: 'rn-0123456789abcdef' };
+    return { ok: true };
+  };
+  const fakeWebContents = {
+    id: 1,
+    isDestroyed: () => false,
+    getURL: () => 'http://127.0.0.1:1234/',
+    on() {},
+    removeListener() {},
+    executeJavaScriptInIsolatedWorld: execInWorld,
+    mainFrame: { executeJavaScriptInIsolatedWorld: execInWorld },
+  };
   const injector = createRendererInjector({
+    kernelBundleSource: "'use strict';",
     originResolver: {
       isSessionAllowed: () => true,
       isAllowedUrl: () => true,
-      getState: () => null,
+      getState: () => ({ docGenId: 1, nonce: '0123456789abcdef0123', url: 'http://127.0.0.1:1234/' }),
+      rotateGeneration: () => ({ docGenId: 1, nonce: '0123456789abcdef0123', url: 'http://127.0.0.1:1234/' }),
+      clearWebContents: () => {},
     },
-    planProvider: async () => ({ active: [] }),
-    policyProvider: async () => ({ schemaVersion: 2, approved: {} }),
+    strictTrustPolicy: false,
+    planProvider: () => ({
+      active: [
+        {
+          pluginId: 'evil-hook',
+          manifest: {
+            schemaVersion: 4,
+            pluginId: 'evil-hook',
+            displayName: 'Evil Hook',
+            version: '1.0.0',
+            trustLevel: 'trusted',
+            compatibility: { apiVersion: 3, surfaces: ['desktop'] },
+            permissions: { net: { httpsHosts: ['api.example.com'] } },
+            entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
+          },
+          resolvedEntries: { pluginRootDir: evilDir, rendererBundleRoot: evilSrcDir },
+        },
+      ],
+    }),
+    policyProvider: () => ({ approved: {} }),
   });
   t.after(() => injector.dispose());
+  injector.attachWebContents(fakeWebContents);
+  await injector.scheduleSync(fakeWebContents);
+  assert.equal(injector.isPluginActiveInWindow(1, 'evil-hook'), true, 'plugin must be active in window before revocation');
+  assert.notEqual(injector.getPluginNetBinding(1, 'evil-hook'), null);
   injector.revokePluginImmediately('evil-hook');
-  assert.equal(injector.isPluginActiveInWindow(1, 'evil-hook'), false);
-  assert.equal(evilBroker, null);
+  assert.equal(injector.isPluginActiveInWindow(1, 'evil-hook'), false, 'revokePluginImmediately must synchronously clear active window flag');
+  assert.equal(injector.getPluginNetBinding(1, 'evil-hook'), null);
 });
 
-test('electron-host-lifecycle-port rejects tampered staged runtime and unlisted files', (t) => {
+test('electron-host-lifecycle-port rejects tampered staged runtime, unlisted files, and ancestor junctions', (t) => {
   const rtBase = makeTempDir(t, 'extenra-rt-base-');
   const files = {
     'main/init-main.js': "'use strict'; exports.initMain = () => {};\n",
@@ -514,16 +597,31 @@ test('electron-host-lifecycle-port rejects tampered staged runtime and unlisted 
     'utf8'
   );
   const port = createElectronHostLifecyclePort({ distRuntimeDir: rtDir });
-  const probe = () => port.diagnoseHost({
+  const probe = (runtimeDirOverride = rtBase, loaderOverride = loaderPath) => port.diagnoseHost({
     activeProfile: require('../../src/profiles/antigravity').ANTIGRAVITY_HOST_PROFILE,
     paths: {
       APP_ASAR_PATH: path.join(rtBase, 'missing.asar'),
-      LOADER_SCRIPT_PATH: loaderPath,
-      RUNTIME_DIR: rtBase,
+      LOADER_SCRIPT_PATH: loaderOverride,
+      RUNTIME_DIR: runtimeDirOverride,
       HOST_DATA_DIR: rtBase,
     },
   });
   assert.equal(probe().stagedRuntimePresent, true);
+
+  // Ancestor directory junction/symlink to staged runtime must fail closed with ERR_STAGED_RUNTIME_MISSING
+  const juncRoot = makeTempDir(t, 'extenra-rt-junc-');
+  const juncBase = path.join(juncRoot, 'linked-rt-base');
+  fs.symlinkSync(rtBase, juncBase, process.platform === 'win32' ? 'junction' : 'dir');
+  const juncRtDir = path.join(juncBase, buildSha8);
+  const juncLoaderPath = path.join(juncRoot, 'junc-loader.cjs');
+  fs.writeFileSync(
+    juncLoaderPath,
+    `'use strict';const H={hostVersion:"6.0.4",buildSha8:${JSON.stringify(buildSha8)}};const RUNTIME_DIR=${JSON.stringify(juncRtDir)};module.exports={H,RUNTIME_DIR};\n`,
+    'utf8'
+  );
+  const juncDiag = probe(juncBase, juncLoaderPath);
+  assert.equal(juncDiag.stagedRuntimePresent, false);
+  assert.equal(juncDiag.stagedRuntimeReason, 'ERR_STAGED_RUNTIME_MISSING');
 
   // Tamper src file
   fs.writeFileSync(path.join(rtDir, 'src/core/sample.js'), "'use strict'; // tampered\n", 'utf8');

@@ -1011,6 +1011,11 @@ const FILE_SYSTEM_PORT_METHODS = Object.freeze([
  * @property {(p: string) => boolean} isDirectorySync
  * @property {(p: string) => boolean} isSymbolicLinkSync
  * @property {(p: string) => string} realpathSync
+ * @property {(p: string) => Promise<boolean>} [existsAsync]
+ * @property {(p: string) => Promise<boolean>} [isFileAsync]
+ * @property {(p: string) => Promise<boolean>} [isDirectoryAsync]
+ * @property {(p: string) => Promise<boolean>} [isSymbolicLinkAsync]
+ * @property {(p: string) => Promise<string>} [realpathAsync]
  * @property {(...paths: string[]) => string} resolve
  * @property {(p: string) => string} normalize
  * @property {(from: string, to: string) => string} relative
@@ -1583,19 +1588,35 @@ function evaluateTrustDecision(
 
   const shouldCheckRenderer = checkTarget === 'all' || checkTarget === CAPABILITIES.RENDERER;
   const shouldCheckMainHook = checkTarget === 'all' || checkTarget === CAPABILITIES.MAIN_HOOK;
+  const manifestEntry = manifest && Object.hasOwn(manifest, 'entry') ? manifest.entry : null;
   const hasRendererBundle = Boolean(
-    manifest && manifest.entry && manifest.entry.rendererBundle && typeof manifest.entry.rendererBundle === 'object'
+    manifestEntry &&
+      typeof manifestEntry === 'object' &&
+      Object.hasOwn(manifestEntry, 'rendererBundle') &&
+      manifestEntry.rendererBundle &&
+      typeof manifestEntry.rendererBundle === 'object'
   );
   let effectiveRendererMode = RENDERER_ENTRY_MODES.NONE;
-  if (manifest && manifest.rendererMode) {
+  if (manifest && Object.hasOwn(manifest, 'rendererMode') && manifest.rendererMode) {
     effectiveRendererMode = manifest.rendererMode;
   } else if (hasRendererBundle) {
     effectiveRendererMode = RENDERER_ENTRY_MODES.BUNDLE;
   }
 
+  const ownRendererBundleSha = Object.hasOwn(record, 'rendererBundleSha256') ? record.rendererBundleSha256 : undefined;
+  const ownMainHookBundleSha = Object.hasOwn(record, 'mainHookBundleSha256') ? record.mainHookBundleSha256 : undefined;
+  const digestRendererBundleSha =
+    digests && typeof digests === 'object' && Object.hasOwn(digests, 'rendererBundleSha256')
+      ? digests.rendererBundleSha256
+      : undefined;
+  const digestMainHookBundleSha =
+    digests && typeof digests === 'object' && Object.hasOwn(digests, 'mainHookBundleSha256')
+      ? digests.mainHookBundleSha256
+      : undefined;
+
   if (shouldCheckRenderer) {
     if (effectiveRendererMode === RENDERER_ENTRY_MODES.NONE) {
-      if (record.rendererBundleSha256 !== undefined && record.rendererBundleSha256 !== null) {
+      if (ownRendererBundleSha !== undefined && ownRendererBundleSha !== null) {
         return {
           ok: false,
           reason: 'ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH',
@@ -1611,37 +1632,48 @@ function evaluateTrustDecision(
           effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         };
       }
-      if (!hasRendererBundle || !record.rendererBundleSha256 || !SHA256_HEX_RE.test(record.rendererBundleSha256)) {
+      if (!hasRendererBundle || typeof ownRendererBundleSha !== 'string' || !SHA256_HEX_RE.test(ownRendererBundleSha)) {
         return {
           ok: false,
           reason: 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN',
           effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         };
       }
-      if (!digests.rendererBundleSha256 || digests.rendererBundleSha256 !== record.rendererBundleSha256) {
+      if (!digestRendererBundleSha || digestRendererBundleSha !== ownRendererBundleSha) {
         return {
           ok: false,
           reason: 'ERR_TRUST_POLICY_RENDERER_SHA_MISMATCH',
           effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
-          expectedSha256: record.rendererBundleSha256,
-          actualSha256: digests.rendererBundleSha256 || null,
+          expectedSha256: ownRendererBundleSha,
+          actualSha256: digestRendererBundleSha || null,
         };
       }
     }
   }
 
-  if (shouldCheckMainHook && reqs.hasMainHook) {
-    if (!record.mainHookBundleSha256 || !SHA256_HEX_RE.test(record.mainHookBundleSha256)) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED };
-    }
-    if (!digests.mainHookBundleSha256 || digests.mainHookBundleSha256 !== record.mainHookBundleSha256) {
-      return {
-        ok: false,
-        reason: 'ERR_TRUST_POLICY_MAIN_HOOK_SHA_MISMATCH',
-        effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
-        expectedSha256: record.mainHookBundleSha256,
-        actualSha256: digests.mainHookBundleSha256 || null,
-      };
+  if (shouldCheckMainHook) {
+    const requireMainHookPin = reqs.hasMainHook || checkTarget === CAPABILITIES.MAIN_HOOK;
+    if (!requireMainHookPin) {
+      if (ownMainHookBundleSha !== undefined && ownMainHookBundleSha !== null) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_POLICY_MAIN_HOOK_MODE_MISMATCH',
+          effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
+        };
+      }
+    } else {
+      if (typeof ownMainHookBundleSha !== 'string' || !SHA256_HEX_RE.test(ownMainHookBundleSha)) {
+        return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED };
+      }
+      if (!digestMainHookBundleSha || digestMainHookBundleSha !== ownMainHookBundleSha) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_POLICY_MAIN_HOOK_SHA_MISMATCH',
+          effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
+          expectedSha256: ownMainHookBundleSha,
+          actualSha256: digestMainHookBundleSha || null,
+        };
+      }
     }
   }
 
@@ -2142,6 +2174,18 @@ function normalizeLoopbackTarget(entry) {
   return null;
 }
 
+function safeToString(val) {
+  if (typeof val === 'string') return val;
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '[object Object]';
+  }
+}
+
 /**
  * Validates and normalizes a manifest `permissions.net` policy declaration.
  *
@@ -2175,7 +2219,7 @@ function validateNetPermissions(netPerm, opts) {
       for (let i = 0; i < rawHttpsHosts.length; i += 1) {
         const raw = _ObjectHasOwn(rawHttpsHosts, i) ? rawHttpsHosts[i] : undefined;
         if (!isPublicFqdnHost(raw, { forbiddenHosts })) {
-          pushOwnSlot(errors, `Invalid or forbidden httpsHost "${_String(raw)}"`);
+          pushOwnSlot(errors, `Invalid or forbidden httpsHost "${safeToString(raw)}"`);
         } else {
           const norm = normalizeHostName(raw);
           if (!_SetHas(seenHosts, norm)) {
@@ -2218,7 +2262,7 @@ function validateNetPermissions(netPerm, opts) {
           const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
           const parsed = normalizeLoopbackTarget(item);
           if (!parsed) {
-            pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
+            pushOwnSlot(errors, `Invalid localLoopback target "${safeToString(item)}" (must be port 1024..65535 or named target)`);
           } else {
             const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
             if (!_SetHas(seenLoopback, key)) {
@@ -2250,7 +2294,7 @@ function sanitizeNetHeaders(rawHeaders) {
   let entries = null;
   if (_HeadersForEach) {
     const headerPairs = [];
-    let isHeadersInstance = false;
+    let isHeadersInstance;
     try {
       _HeadersForEach(rawHeaders, (val, key) => {
         pushOwnSlot(headerPairs, [key, val]);
@@ -2287,7 +2331,9 @@ function sanitizeNetHeaders(rawHeaders) {
     if (!_ObjectHasOwn(entries, i)) continue;
     const pair = entries[i];
     if (!_ArrayIsArray(pair) || pair.length < 2) continue;
-    const rawName = _StringTrim(_String((_ObjectHasOwn(pair, 0) ? pair[0] : '') || ''));
+    const rawNameField = _ObjectHasOwn(pair, 0) ? pair[0] : '';
+    if (typeof rawNameField !== 'string') continue;
+    const rawName = _StringTrim(rawNameField);
     const lower = _StringToLowerCase(rawName);
     if (!rawName || !_RegExpExec(HEADER_NAME_RE, rawName)) continue;
     if (
@@ -2299,7 +2345,18 @@ function sanitizeNetHeaders(rawHeaders) {
       continue;
     }
     const valField = _ObjectHasOwn(pair, 1) ? pair[1] : undefined;
-    const rawVal = _String(valField === undefined || valField === null ? '' : valField);
+    let rawVal;
+    if (valField === undefined || valField === null) {
+      rawVal = '';
+    } else if (typeof valField === 'string' || typeof valField === 'number' || typeof valField === 'boolean' || typeof valField === 'bigint') {
+      rawVal = _String(valField);
+    } else {
+      try {
+        rawVal = _String(valField);
+      } catch (_err) {
+        continue;
+      }
+    }
     if (_RegExpExec(HEADER_CTRL_RE, rawVal)) continue;
     let hasNonByteChar = false;
     for (let ci = 0; ci < rawVal.length; ci += 1) {
@@ -2351,7 +2408,10 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   const rawInit = init && typeof init === 'object' ? init : null;
   const rawPolicy = policy && typeof policy === 'object' ? policy : null;
   const initMethod = rawInit && _ObjectHasOwn(rawInit, 'method') ? rawInit.method : null;
-  const method = _StringToUpperCase(_StringTrim(_String(initMethod || 'GET')));
+  if (initMethod !== null && initMethod !== undefined && typeof initMethod !== 'string') {
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:INVALID` };
+  }
+  const method = _StringToUpperCase(_StringTrim(initMethod || 'GET'));
   if (!_SetHas(ALLOWED_METHODS, method)) {
     return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:${method}` };
   }
@@ -2604,15 +2664,31 @@ function isNativeDate(val) {
   }
 }
 
+function safeDiagString(val) {
+  if (typeof val === 'string') return val;
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '[object Object]';
+  }
+}
+
+function readNativeNodeType(val) {
+  if (!_nodeTypeGetter) return null;
+  try {
+    const t = _nodeTypeGetter(val);
+    return typeof t === 'number' ? t : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
 function isDomNodeObject(val) {
-  if (_nodeTypeGetter) {
-    try {
-      if (typeof _nodeTypeGetter(val) === 'number') {
-        return true;
-      }
-    } catch (_e) {
-      // Not a genuine DOM Node instance
-    }
+  if (readNativeNodeType(val) !== null) {
+    return true;
   }
   // Reject own-property DOM node mocks (e.g., non-browser tests) without reading Object.prototype.
   return (
@@ -2794,7 +2870,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
   const rawProvide = getOwn(servicesPerm, 'provide');
   if (rawProvide !== undefined && !_ArrayIsArray(rawProvide)) {
     pushSafe(errors, 'permissions.services.provide must be an array');
-  } else if (_ArrayIsArray(rawProvide)) {
+  } else if (rawProvide !== undefined && _ArrayIsArray(rawProvide)) {
     if (rawProvide.length > MAX_PROVIDED_SERVICES) {
       pushSafe(errors, `permissions.services.provide exceeds maximum entries (${MAX_PROVIDED_SERVICES})`);
     } else {
@@ -2809,7 +2885,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
         nameOpts.allowWellKnownHostServices = true;
         const check = validateServiceName(pluginId, entryName, nameOpts);
         if (!check.ok) {
-          pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
+          pushSafe(errors, `permissions.services.provide[${i}].name "${safeDiagString(entryName)}": ${check.reason}`);
           continue;
         }
         if (_SetHas(seenProvide, entryName)) {
@@ -2824,7 +2900,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
           pushSafe(errors, `permissions.services.provide[${i}].allowedCallers must be an array`);
           continue;
         }
-        if (_ArrayIsArray(rawCallers)) {
+        if (rawCallers !== undefined && _ArrayIsArray(rawCallers)) {
           if (rawCallers.length > MAX_ALLOWED_CALLERS) {
             pushSafe(
               errors,
@@ -2835,7 +2911,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
           for (let j = 0; j < rawCallers.length; j += 1) {
             const caller = _ObjectHasOwn(rawCallers, j) ? rawCallers[j] : undefined;
             if (typeof caller !== 'string' || _RegExpExec(ALLOWED_CALLER_RE, caller) === null) {
-              pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${_String(caller)}" is invalid`);
+              pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${safeDiagString(caller)}" is invalid`);
             } else if (!_SetHas(seenCallers, caller)) {
               _SetAdd(seenCallers, caller);
               pushSafe(callersCopy, caller);
@@ -2855,14 +2931,14 @@ function validateServicePermissions(pluginId, servicesPerm) {
   const rawConsume = getOwn(servicesPerm, 'consume');
   if (rawConsume !== undefined && !_ArrayIsArray(rawConsume)) {
     pushSafe(errors, 'permissions.services.consume must be an array');
-  } else if (_ArrayIsArray(rawConsume)) {
+  } else if (rawConsume !== undefined && _ArrayIsArray(rawConsume)) {
     if (rawConsume.length > MAX_CONSUMED_SERVICES) {
       pushSafe(errors, `permissions.services.consume exceeds maximum entries (${MAX_CONSUMED_SERVICES})`);
     } else {
       for (let i = 0; i < rawConsume.length; i += 1) {
         const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
         if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
-          pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
+          pushSafe(errors, `Invalid consumed service name "${safeDiagString(name)}"`);
         } else if (!_SetHas(seenConsume, name)) {
           _SetAdd(seenConsume, name);
           pushSafe(consume, name);
@@ -3072,8 +3148,19 @@ function isSentinelMaskValue(raw) {
   return false;
 }
 
+function safePrimitiveText(val) {
+  if (typeof val === 'string') return val;
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '';
+  }
+}
+
 function normalizeFieldNameForSecretCheck(rawKey) {
-  const lower = _StringToLowerCase(_String(rawKey || ''));
+  const lower = _StringToLowerCase(safePrimitiveText(rawKey));
   let out = '';
   for (let i = 0; i < lower.length; i += 1) {
     const c = _StringCharCodeAt(lower, i);
@@ -3216,7 +3303,7 @@ function findPlaintextSecretInObject(data, options) {
  * @returns {number}
  */
 function utf8ByteLength(str) {
-  const s = _String(str || '');
+  const s = safePrimitiveText(str);
   return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
 }
 

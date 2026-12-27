@@ -51,7 +51,7 @@ function makeTmpDir(prefix = 'extenra-v339-cov-') {
 function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
-  } catch (_e) { void _e; }
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function isNodeTestProtocolChunk(s) {

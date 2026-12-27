@@ -24,8 +24,7 @@ try {
   ELECTRON_BIN = null;
 }
 
-function veridgerKind() {}
-function veridgerCase(id, fn) { return typeof id === 'function' ? id : fn; }
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 veridgerKind('E2E');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -230,7 +229,8 @@ app.whenReady().then(async () => {
     const tok = 'chromium-e2e-0014-token-0123456789abcdef';
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: kernelSrc }]);
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: iifeSrc }]);
-    try { win.setOpacity(0); } catch (e) { void e; }
+    let setOpacityErr = null;
+    try { win.setOpacity(0); } catch (e) { setOpacityErr = String(e && e.message ? e.message : e); }
     win.showInactive();
     win.webContents.focus();
     const snap = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
@@ -318,7 +318,7 @@ app.whenReady().then(async () => {
       } while (Date.now() < deadline);
     }
 
-    fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ ...snap, trustedBtnClicks }), 'utf8');
+    fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ ...snap, setOpacityErr, trustedBtnClicks }), 'utf8');
   } catch (err) {
     fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ fatal: String(err && err.stack || err) }), 'utf8');
   } finally {

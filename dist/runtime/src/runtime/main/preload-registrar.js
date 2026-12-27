@@ -85,22 +85,30 @@ function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = P
     try {
       const existing = typeof defaultSes.getPreloadScripts === 'function' ? defaultSes.getPreloadScripts() : [];
       const found = Array.isArray(existing)
-        ? existing.find((p) => p && (p.id === preloadId || (p.filePath && path.resolve(p.filePath) === path.resolve(preloadPath))))
+        ? existing.find((p) => {
+            if (!p || typeof p !== 'object') return false;
+            const pId = Object.hasOwn(p, 'id') ? p.id : undefined;
+            const pPath = Object.hasOwn(p, 'filePath') && typeof p.filePath === 'string' ? p.filePath : '';
+            return pId === preloadId || (pPath && path.resolve(pPath) === path.resolve(preloadPath));
+          })
         : null;
       if (found) {
-        if (found.id === preloadId && found.filePath && path.resolve(found.filePath) !== path.resolve(preloadPath)) {
+        const foundId = Object.hasOwn(found, 'id') ? found.id : undefined;
+        const foundPath = Object.hasOwn(found, 'filePath') && typeof found.filePath === 'string' ? found.filePath : '';
+        if (foundId === preloadId && foundPath && path.resolve(foundPath) !== path.resolve(preloadPath)) {
           recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_ID_CONFLICT', String(preloadId));
           return { ok: false, reason: 'ERR_PRELOAD_ID_CONFLICT' };
         }
-        registeredId = found.id || preloadId;
+        registeredId = foundId || preloadId;
         return { ok: true, id: registeredId, alreadyRegistered: true };
       }
 
-      registeredId = defaultSes.registerPreloadScript({
-        type: 'frame',
-        filePath: preloadPath,
-        id: preloadId,
-      });
+      registeredId =
+        defaultSes.registerPreloadScript({
+          type: 'frame',
+          filePath: preloadPath,
+          id: preloadId,
+        }) || preloadId;
       recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'PRELOAD_REGISTERED_DEFAULT_SESSION', registeredId);
       return { ok: true, id: registeredId, alreadyRegistered: false };
     } catch (err) {

@@ -371,8 +371,7 @@ function isValidSdkPluginId(rawId) {
   if (typeof rawId !== 'string' || !PLUGIN_ID_RE.test(rawId)) return false;
   if (rawId.includes('..') || rawId.endsWith('.')) return false;
   if (FORBIDDEN_PLUGIN_IDS.has(rawId) || rawId.startsWith('host.')) return false;
-  if (isReservedWinEntrySegment(rawId)) return false;
-  return true;
+  return !isReservedWinEntrySegment(rawId);
 }
 
 function cleanupTmpFileBestEffort(tmpPath) {
@@ -1302,7 +1301,7 @@ function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel) 
       isBundleSyntaxErr ||
       (esmErr &&
         esmErr.code === SDK_CLI_ERROR.ESM_UNSUPPORTED_SYNTAX &&
-        /(?:parse-error|parse_error|invalid-json|invalid-utf8|not valid json|syntax error)/i.test(msg));
+        /parse-error|parse_error|invalid-json|invalid-utf8|not valid json|syntax error/i.test(msg));
     if (isParseLikeEsmErr) {
       const diagnostics =
         policyMod && typeof policyMod.buildDiagnosticsFromEntries === 'function'
@@ -1431,7 +1430,7 @@ function writeStagedChecksumsFile(stageDir, checksumEntries) {
  *
  * @param {string} targetDir
  * @param {'build' | 'pack'} [mode='build']
- * @param {{ manifest?: string | null, fromEsm?: string | null, validatorCandidates?: string[] }} [options]
+ * @param {{ manifest?: string | null, fromEsm?: string | null, policy?: string | null, validatorCandidates?: string[] }} [options]
  * @returns {Record<string, unknown>}
  */
 function cmdBuildOrPack(targetDir, mode = SDK_COMMAND.BUILD, options = {}) {

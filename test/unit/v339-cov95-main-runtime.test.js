@@ -81,7 +81,7 @@ function makeTmpDir(prefix) {
 function rmDirSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
-  } catch (_err) { void _err; }
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function createFakeHttpServerModule() {
@@ -2620,7 +2620,7 @@ test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, r
   } finally {
     for (const h of hooksToDispose) h.dispose();
     for (const f of trackedAckArtifacts) {
-      try { fs.rmSync(f, { force: true }); } catch (_e) { void _e; }
+      try { fs.rmSync(f, { force: true }); } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
     }
     rmDirSafe(tmpDir);
   }

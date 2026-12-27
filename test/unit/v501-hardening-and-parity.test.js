@@ -68,7 +68,7 @@ function makeTmpDir(prefix) {
 function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 25 });
-  } catch (_e) { void _e; }
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function makeFakeDomDocument() {
@@ -313,7 +313,7 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
         for (const fn of disposers) {
           try {
             fn();
-          } catch (_e) { void _e; }
+          } catch (disposeErr) { console.warn('[test-disposer]', disposeErr && disposeErr.message ? disposeErr.message : disposeErr); }
         }
       },
     };
@@ -437,7 +437,7 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
       if (h && typeof h.close === 'function') {
         try {
           h.close();
-        } catch (_e) { void _e; }
+        } catch (closeErr) { console.warn('[test-close]', closeErr && closeErr.message ? closeErr.message : closeErr); }
       }
     }
     hADoc1.disposeAll();

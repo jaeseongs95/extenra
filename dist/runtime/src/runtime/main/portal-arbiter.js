@@ -26,8 +26,15 @@ function toClosedPortalErrCode(err, fallback) {
  * @param {{ ipcMain?: unknown, portalBridge?: unknown | null, recordDiag?: unknown }} [options]
  * @returns {Record<string, unknown>}
  */
-function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => {} } = {}) {
-  const channel = portalBridge && typeof portalBridge.channel === 'string' ? portalBridge.channel.trim() : '';
+function createPortalArbiter(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const ipcMain = Object.hasOwn(opts, 'ipcMain') ? opts.ipcMain : undefined;
+  const portalBridge = Object.hasOwn(opts, 'portalBridge') ? opts.portalBridge : null;
+  const recordDiag = Object.hasOwn(opts, 'recordDiag') && typeof opts.recordDiag === 'function' ? opts.recordDiag : () => {};
+  const channel =
+    portalBridge && typeof portalBridge === 'object' && Object.hasOwn(portalBridge, 'channel') && typeof portalBridge.channel === 'string'
+      ? portalBridge.channel.trim()
+      : '';
   const stateByWcId = new Map();
   const lifecycleCleanupsByWcId = new Map();
   const attachedContentsByWcId = new Map();
@@ -184,7 +191,10 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
     return { ok: true, mode, effective, claimCount: entry.pluginClaims.size };
   }
 
-  function revokeAllPluginClaims(contentsOrWcId, { resetNative = false } = {}) {
+  function revokeAllPluginClaims(contentsOrWcId, revokeOpts = {}) {
+    const resetNative = Boolean(
+      revokeOpts && typeof revokeOpts === 'object' && Object.hasOwn(revokeOpts, 'resetNative') && revokeOpts.resetNative === true
+    );
     const wcId = typeof contentsOrWcId === 'number' ? contentsOrWcId : contentsOrWcId && contentsOrWcId.id;
     if (typeof wcId !== 'number' || !Number.isInteger(wcId)) return { ok: false, effective: false };
     const entry = stateByWcId.get(wcId);

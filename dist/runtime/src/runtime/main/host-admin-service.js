@@ -274,10 +274,15 @@ function classifyFoundCommandCandidate(commandName, candidate, pathExtEnv) {
   };
 }
 
-function resolveCommandOnPath(
-  commandName = DEFAULT_CLI_COMMAND_NAME,
-  { pathEnv = undefined, pathExtEnv = undefined } = {}
-) {
+function ownProp(obj, key) {
+  return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function resolveCommandOnPath(commandName = DEFAULT_CLI_COMMAND_NAME, options = null) {
+  const pathEnv = ownProp(options, 'pathEnv');
+  const pathExtEnv = ownProp(options, 'pathExtEnv');
+  const rawRecordDiag = ownProp(options, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
   const miss = { found: false, command: null, resolvedPath: null, directlyExecutable: false, jsEntryPath: null };
   if (typeof commandName !== 'string' || !commandName.trim() || UNSAFE_SHELL_PATH_RE.test(commandName)) {
     return miss;
@@ -302,7 +307,7 @@ function resolveCommandOnPath(
         if (matched) return matched;
       } catch (err) {
         if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) {
-          if (typeof recordDiag === 'function') {
+          if (recordDiag) {
             recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PATH_LOOKUP_ERR', toSafeClosedCode(err && err.code, 'ERR_PATH_LOOKUP'));
           }
         }
@@ -316,14 +321,14 @@ function resolveCommandOnPath(
  * Checks whether command on path.
  *
  * @param {string} [commandName]
- * @param {{ pathEnv?: unknown, pathExtEnv?: unknown }} [options]
+ * @param {{ pathEnv?: unknown, pathExtEnv?: unknown, recordDiag?: ((level: string, event: string, message: string) => void) | null }} [options]
  * @returns {boolean}
  */
-function isCommandOnPath(
-  commandName = DEFAULT_CLI_COMMAND_NAME,
-  { pathEnv = undefined, pathExtEnv = undefined } = {}
-) {
-  return resolveCommandOnPath(commandName, { pathEnv, pathExtEnv }).found;
+function isCommandOnPath(commandName = DEFAULT_CLI_COMMAND_NAME, options = null) {
+  const pathEnv = ownProp(options, 'pathEnv');
+  const pathExtEnv = ownProp(options, 'pathExtEnv');
+  const recordDiag = ownProp(options, 'recordDiag');
+  return resolveCommandOnPath(commandName, { pathEnv, pathExtEnv, recordDiag }).found;
 }
 
 async function resolveJsEntryFromWindowsCmdShimAsync(cmdFilePath) {
@@ -387,10 +392,11 @@ async function classifyFoundCommandCandidateAsync(commandName, candidate, pathEx
   return { found: true, command: commandName, resolvedPath: resolvedCand, directlyExecutable: true, jsEntryPath: null };
 }
 
-async function resolveCommandOnPathAsync(
-  commandName = DEFAULT_CLI_COMMAND_NAME,
-  { pathEnv = undefined, pathExtEnv = undefined } = {}
-) {
+async function resolveCommandOnPathAsync(commandName = DEFAULT_CLI_COMMAND_NAME, options = null) {
+  const pathEnv = ownProp(options, 'pathEnv');
+  const pathExtEnv = ownProp(options, 'pathExtEnv');
+  const rawRecordDiag = ownProp(options, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
   const miss = { found: false, command: null, resolvedPath: null, directlyExecutable: false, jsEntryPath: null };
   if (typeof commandName !== 'string' || !commandName.trim() || UNSAFE_SHELL_PATH_RE.test(commandName)) {
     return miss;
@@ -414,7 +420,7 @@ async function resolveCommandOnPathAsync(
         if (matched) return matched;
       } catch (err) {
         if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) {
-          if (typeof recordDiag === 'function') {
+          if (recordDiag) {
             recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PATH_LOOKUP_ERR', toSafeClosedCode(err && err.code, 'ERR_PATH_LOOKUP'));
           }
         }
@@ -685,16 +691,22 @@ function selectCliSubcommandResolution(safeCmd, argsSuffix, { explicitCli, bundl
   return finalizeCliSubcommandResult(safeCmd, argsSuffix, pathRes, null, metaRes.cliMetaError);
 }
 
-function resolveCliSubcommandTargetSync({
-  subcommandFlag = CLI_FLAG_BUILD_REMOTE,
-  remoteDistDir = null,
-  cliCommandName = DEFAULT_CLI_COMMAND_NAME,
-  cliEntryPath = null,
-  hostCliMetaPath = null,
-  bundledBuildRemoteCliPath = DEFAULT_BUNDLED_BUILD_REMOTE_CLI,
-  pathEnv = undefined,
-  pathExtEnv = undefined,
-} = {}) {
+function resolveCliSubcommandTargetSync(options = null) {
+  const rawSub = ownProp(options, 'subcommandFlag');
+  const subcommandFlag = rawSub !== undefined ? rawSub : CLI_FLAG_BUILD_REMOTE;
+  const rawDist = ownProp(options, 'remoteDistDir');
+  const remoteDistDir = rawDist !== undefined ? rawDist : null;
+  const rawCmd = ownProp(options, 'cliCommandName');
+  const cliCommandName = rawCmd !== undefined ? rawCmd : DEFAULT_CLI_COMMAND_NAME;
+  const rawCliEntry = ownProp(options, 'cliEntryPath');
+  const cliEntryPath = rawCliEntry !== undefined ? rawCliEntry : null;
+  const rawMeta = ownProp(options, 'hostCliMetaPath');
+  const hostCliMetaPath = rawMeta !== undefined ? rawMeta : null;
+  const rawBundled = ownProp(options, 'bundledBuildRemoteCliPath');
+  const bundledBuildRemoteCliPath = rawBundled !== undefined ? rawBundled : DEFAULT_BUNDLED_BUILD_REMOTE_CLI;
+  const pathEnv = ownProp(options, 'pathEnv');
+  const pathExtEnv = ownProp(options, 'pathExtEnv');
+  const recordDiag = ownProp(options, 'recordDiag') || null;
   const { safeCmd, argsSuffix } = parseCliSubcommandInputs(subcommandFlag, remoteDistDir, cliCommandName);
   const explicitCli = resolveSafeCliFileSync(cliEntryPath);
   const bundledCli =
@@ -705,7 +717,7 @@ function resolveCliSubcommandTargetSync({
   const hasMetaCli = Boolean(cliMeta && cliMeta.ok && cliMeta.cliEntryPath);
   const pathRes =
     !explicitCli && !bundledCli && !hasMetaCli
-      ? findCliCommandResolutionOnPath(safeCmd, { pathEnv, pathExtEnv })
+      ? findCliCommandResolutionOnPath(safeCmd, { pathEnv, pathExtEnv, recordDiag })
       : null;
   return {
     result: selectCliSubcommandResolution(safeCmd, argsSuffix, { explicitCli, bundledCli, cliMeta, pathRes }),
@@ -714,16 +726,22 @@ function resolveCliSubcommandTargetSync({
   };
 }
 
-async function resolveCliSubcommandTargetAsync({
-  subcommandFlag = CLI_FLAG_BUILD_REMOTE,
-  remoteDistDir = null,
-  cliCommandName = DEFAULT_CLI_COMMAND_NAME,
-  cliEntryPath = null,
-  hostCliMetaPath = null,
-  bundledBuildRemoteCliPath = DEFAULT_BUNDLED_BUILD_REMOTE_CLI,
-  pathEnv = undefined,
-  pathExtEnv = undefined,
-} = {}) {
+async function resolveCliSubcommandTargetAsync(options = null) {
+  const rawSub = ownProp(options, 'subcommandFlag');
+  const subcommandFlag = rawSub !== undefined ? rawSub : CLI_FLAG_BUILD_REMOTE;
+  const rawDist = ownProp(options, 'remoteDistDir');
+  const remoteDistDir = rawDist !== undefined ? rawDist : null;
+  const rawCmd = ownProp(options, 'cliCommandName');
+  const cliCommandName = rawCmd !== undefined ? rawCmd : DEFAULT_CLI_COMMAND_NAME;
+  const rawCliEntry = ownProp(options, 'cliEntryPath');
+  const cliEntryPath = rawCliEntry !== undefined ? rawCliEntry : null;
+  const rawMeta = ownProp(options, 'hostCliMetaPath');
+  const hostCliMetaPath = rawMeta !== undefined ? rawMeta : null;
+  const rawBundled = ownProp(options, 'bundledBuildRemoteCliPath');
+  const bundledBuildRemoteCliPath = rawBundled !== undefined ? rawBundled : DEFAULT_BUNDLED_BUILD_REMOTE_CLI;
+  const pathEnv = ownProp(options, 'pathEnv');
+  const pathExtEnv = ownProp(options, 'pathExtEnv');
+  const recordDiag = ownProp(options, 'recordDiag') || null;
   const { safeCmd, argsSuffix } = parseCliSubcommandInputs(subcommandFlag, remoteDistDir, cliCommandName);
   const explicitCli = await resolveSafeCliFileAsync(cliEntryPath);
   const bundledCli =
@@ -735,7 +753,7 @@ async function resolveCliSubcommandTargetAsync({
   const hasMetaCli = Boolean(cliMeta && cliMeta.ok && cliMeta.cliEntryPath);
   const pathRes =
     !explicitCli && !bundledCli && !hasMetaCli
-      ? await findCliCommandResolutionOnPathAsync(safeCmd, { pathEnv, pathExtEnv })
+      ? await findCliCommandResolutionOnPathAsync(safeCmd, { pathEnv, pathExtEnv, recordDiag })
       : null;
   return {
     result: selectCliSubcommandResolution(safeCmd, argsSuffix, { explicitCli, bundledCli, cliMeta, pathRes }),
@@ -850,10 +868,11 @@ function readRemotePreferencesFile(prefsPath) {
  * @returns {boolean}
  */
 function isAddonEnabledInRemotePreferences(prefs, pluginId) {
-  if (!prefs || !prefs.addons || typeof pluginId !== 'string') return true;
-  const rec = getOwnPlainObject(prefs.addons, pluginId);
+  const addons = ownProp(prefs, 'addons');
+  if (!addons || typeof addons !== 'object' || typeof pluginId !== 'string') return true;
+  const rec = getOwnPlainObject(addons, pluginId);
   if (!rec) return true;
-  return rec.enabled !== false;
+  return ownProp(rec, 'enabled') !== false;
 }
 
 function writeJsonFileAtomic(filePath, nextData, { maxBytes, tmpPrefix, errPrefix }) {
@@ -962,7 +981,8 @@ async function writeRemotePreferencesFileAtomicAsync(prefsPath, nextData) {
 function normalizePluginNetApprovalEntry(entry, forbiddenHosts = []) {
   const hosts = [];
   const seenHosts = new Set();
-  const rawHosts = Array.isArray(entry && entry.approvedHttpsHosts) ? entry.approvedHttpsHosts : [];
+  const rawHostsProp = ownProp(entry, 'approvedHttpsHosts');
+  const rawHosts = Array.isArray(rawHostsProp) ? rawHostsProp : [];
   for (let i = 0; i < rawHosts.length && hosts.length < 16; i += 1) {
     const raw = String(rawHosts[i] || '').trim();
     if (!raw) continue;
@@ -983,7 +1003,8 @@ function normalizePluginNetApprovalEntry(entry, forbiddenHosts = []) {
   }
   const ports = [];
   const seenPorts = new Set();
-  const rawPorts = Array.isArray(entry && entry.loopbackPorts) ? entry.loopbackPorts : [];
+  const rawPortsProp = ownProp(entry, 'loopbackPorts');
+  const rawPorts = Array.isArray(rawPortsProp) ? rawPortsProp : [];
   for (let i = 0; i < rawPorts.length && ports.length < 16; i += 1) {
     const n = Number(rawPorts[i]);
     if (Number.isInteger(n) && n >= 1024 && n <= 65535 && !seenPorts.has(n)) {
@@ -1490,12 +1511,14 @@ function createHostAdminService(rawOpts = {}) {
       recordDiag,
       disableScheduler: true,
     });
+  const rawProfileRemoteId = ownProp(profile, 'remoteProfileId');
   const effectiveRemoteProfileId =
-    typeof profile.remoteProfileId === 'string' && profile.remoteProfileId.trim()
-      ? profile.remoteProfileId.trim()
+    typeof rawProfileRemoteId === 'string' && rawProfileRemoteId.trim()
+      ? rawProfileRemoteId.trim()
       : null;
-  const effectiveRemoteCapabilities = Array.isArray(profile.remoteSupportedCapabilities)
-    ? profile.remoteSupportedCapabilities
+  const rawProfileRemoteCaps = ownProp(profile, 'remoteSupportedCapabilities');
+  const effectiveRemoteCapabilities = Array.isArray(rawProfileRemoteCaps)
+    ? rawProfileRemoteCaps
     : [CAPABILITIES.RENDERER];
 
   function finalizeTrustedAddonPinningResult({
@@ -1753,8 +1776,7 @@ function createHostAdminService(rawOpts = {}) {
     const desktopActive = stateCtx.desktopMaps.activeById.get(rawId) || null;
     const base = extractBasicAddonFields(entry, desktopActive);
     const privReqs = getPrivilegedRequirements(base.activeManifest);
-    const candidateAddon = desktopActive || stateCtx.remoteMaps.activeById.get(base.pluginId) || null;
-    return { desktopActive, base, privReqs, candidateAddon };
+    return { desktopActive, base, privReqs };
   }
 
   function assembleAddonStateItem(prefix, trustInfo, stateCtx) {
@@ -1869,6 +1891,7 @@ function createHostAdminService(rawOpts = {}) {
       bundledBuildRemoteCliPath: effectiveBundledBuildRemoteCliPath,
       pathEnv,
       pathExtEnv,
+      recordDiag,
     };
   }
 
@@ -2227,7 +2250,8 @@ function createHostAdminService(rawOpts = {}) {
       return { ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' };
     }
     const fullStatus = remoteBridgeServer.getStatus({ includeSecrets: true });
-    const value = fullStatus && typeof fullStatus[fieldName] === 'string' ? fullStatus[fieldName] : '';
+    const rawValue = ownProp(fullStatus, fieldName);
+    const value = typeof rawValue === 'string' ? rawValue : '';
     if (!value) {
       return { ok: false, reason: missingReason };
     }
@@ -2254,7 +2278,8 @@ function createHostAdminService(rawOpts = {}) {
       typeof remoteBridgeServer.getStatusAsync === 'function'
         ? await remoteBridgeServer.getStatusAsync({ includeSecrets: true })
         : remoteBridgeServer.getStatus({ includeSecrets: true });
-    const value = fullStatus && typeof fullStatus[fieldName] === 'string' ? fullStatus[fieldName] : '';
+    const rawValue = ownProp(fullStatus, fieldName);
+    const value = typeof rawValue === 'string' ? rawValue : '';
     if (!value) {
       return { ok: false, reason: missingReason };
     }
@@ -3171,9 +3196,10 @@ function createHostAdminService(rawOpts = {}) {
           typeof activeUpdateManager.getPluginSourcesAsync === 'function'
             ? await activeUpdateManager.getPluginSourcesAsync()
             : activeUpdateManager.getPluginSources();
+        const rawRef = ownProp(opts, 'ref');
         const res = await installerFn({
           repoUrl,
-          ref: opts && typeof opts.ref === 'string' ? opts.ref : null,
+          ref: typeof rawRef === 'string' ? rawRef : null,
           addonsDir,
           pluginsRootDir,
           profile,

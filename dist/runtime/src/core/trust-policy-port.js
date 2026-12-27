@@ -172,19 +172,35 @@ function evaluateTrustDecision(
 
   const shouldCheckRenderer = checkTarget === 'all' || checkTarget === CAPABILITIES.RENDERER;
   const shouldCheckMainHook = checkTarget === 'all' || checkTarget === CAPABILITIES.MAIN_HOOK;
+  const manifestEntry = manifest && Object.hasOwn(manifest, 'entry') ? manifest.entry : null;
   const hasRendererBundle = Boolean(
-    manifest && manifest.entry && manifest.entry.rendererBundle && typeof manifest.entry.rendererBundle === 'object'
+    manifestEntry &&
+      typeof manifestEntry === 'object' &&
+      Object.hasOwn(manifestEntry, 'rendererBundle') &&
+      manifestEntry.rendererBundle &&
+      typeof manifestEntry.rendererBundle === 'object'
   );
   let effectiveRendererMode = RENDERER_ENTRY_MODES.NONE;
-  if (manifest && manifest.rendererMode) {
+  if (manifest && Object.hasOwn(manifest, 'rendererMode') && manifest.rendererMode) {
     effectiveRendererMode = manifest.rendererMode;
   } else if (hasRendererBundle) {
     effectiveRendererMode = RENDERER_ENTRY_MODES.BUNDLE;
   }
 
+  const ownRendererBundleSha = Object.hasOwn(record, 'rendererBundleSha256') ? record.rendererBundleSha256 : undefined;
+  const ownMainHookBundleSha = Object.hasOwn(record, 'mainHookBundleSha256') ? record.mainHookBundleSha256 : undefined;
+  const digestRendererBundleSha =
+    digests && typeof digests === 'object' && Object.hasOwn(digests, 'rendererBundleSha256')
+      ? digests.rendererBundleSha256
+      : undefined;
+  const digestMainHookBundleSha =
+    digests && typeof digests === 'object' && Object.hasOwn(digests, 'mainHookBundleSha256')
+      ? digests.mainHookBundleSha256
+      : undefined;
+
   if (shouldCheckRenderer) {
     if (effectiveRendererMode === RENDERER_ENTRY_MODES.NONE) {
-      if (record.rendererBundleSha256 !== undefined && record.rendererBundleSha256 !== null) {
+      if (ownRendererBundleSha !== undefined && ownRendererBundleSha !== null) {
         return {
           ok: false,
           reason: 'ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH',
@@ -200,37 +216,48 @@ function evaluateTrustDecision(
           effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         };
       }
-      if (!hasRendererBundle || !record.rendererBundleSha256 || !SHA256_HEX_RE.test(record.rendererBundleSha256)) {
+      if (!hasRendererBundle || typeof ownRendererBundleSha !== 'string' || !SHA256_HEX_RE.test(ownRendererBundleSha)) {
         return {
           ok: false,
           reason: 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN',
           effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         };
       }
-      if (!digests.rendererBundleSha256 || digests.rendererBundleSha256 !== record.rendererBundleSha256) {
+      if (!digestRendererBundleSha || digestRendererBundleSha !== ownRendererBundleSha) {
         return {
           ok: false,
           reason: 'ERR_TRUST_POLICY_RENDERER_SHA_MISMATCH',
           effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
-          expectedSha256: record.rendererBundleSha256,
-          actualSha256: digests.rendererBundleSha256 || null,
+          expectedSha256: ownRendererBundleSha,
+          actualSha256: digestRendererBundleSha || null,
         };
       }
     }
   }
 
-  if (shouldCheckMainHook && reqs.hasMainHook) {
-    if (!record.mainHookBundleSha256 || !SHA256_HEX_RE.test(record.mainHookBundleSha256)) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED };
-    }
-    if (!digests.mainHookBundleSha256 || digests.mainHookBundleSha256 !== record.mainHookBundleSha256) {
-      return {
-        ok: false,
-        reason: 'ERR_TRUST_POLICY_MAIN_HOOK_SHA_MISMATCH',
-        effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
-        expectedSha256: record.mainHookBundleSha256,
-        actualSha256: digests.mainHookBundleSha256 || null,
-      };
+  if (shouldCheckMainHook) {
+    const requireMainHookPin = reqs.hasMainHook || checkTarget === CAPABILITIES.MAIN_HOOK;
+    if (!requireMainHookPin) {
+      if (ownMainHookBundleSha !== undefined && ownMainHookBundleSha !== null) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_POLICY_MAIN_HOOK_MODE_MISMATCH',
+          effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
+        };
+      }
+    } else {
+      if (typeof ownMainHookBundleSha !== 'string' || !SHA256_HEX_RE.test(ownMainHookBundleSha)) {
+        return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED };
+      }
+      if (!digestMainHookBundleSha || digestMainHookBundleSha !== ownMainHookBundleSha) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_POLICY_MAIN_HOOK_SHA_MISMATCH',
+          effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
+          expectedSha256: ownMainHookBundleSha,
+          actualSha256: digestMainHookBundleSha || null,
+        };
+      }
     }
   }
 

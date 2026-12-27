@@ -18,6 +18,7 @@ const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
 const _ObjectProto = Object.prototype;
 const _ObjectGetPrototypeOf = Object.getPrototypeOf;
+const _ReflectApply = Reflect.apply;
 const _FunctionCall = Function.prototype.call;
 const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
 const _RegExp = RegExp;
@@ -158,7 +159,7 @@ function createScopedTrustedTypesGuard(win, opts) {
           throw new SecurityPolicyError('ERR_DYNAMIC_SCRIPT_SINK_FORBIDDEN', 'Remote web addon host forbids dynamic script strings');
         };
         policyRules.createScriptURL = assertSameOriginScriptUrl;
-        policy = _FunctionCall.call(rawCreatePolicy, tt, validName, policyRules);
+        policy = _ReflectApply(rawCreatePolicy, tt, [validName, policyRules]);
         _MapSet(perWin, cacheKey, policy);
       } catch (err) {
         createError = err && err.message ? err.message : _String(err);
@@ -176,7 +177,7 @@ function createScopedTrustedTypesGuard(win, opts) {
       const safeUrlStr = assertSameOriginScriptUrl(urlStr);
       const createFn = policy ? readPropExcludingObjectProto(policy, 'createScriptURL') : null;
       if (typeof createFn === 'function') {
-        return _FunctionCall.call(createFn, policy, safeUrlStr);
+        return _ReflectApply(createFn, policy, [safeUrlStr]);
       }
       return safeUrlStr;
     },

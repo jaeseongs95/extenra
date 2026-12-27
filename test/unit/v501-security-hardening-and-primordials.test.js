@@ -60,7 +60,7 @@ function makeTempDir(prefix) {
 function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
-  } catch (_err) { void _err; }
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function runIsolatedNodeCjs(scriptSource, payload = {}) {
@@ -1192,18 +1192,21 @@ test('dangling junctions fail closed across addon-collector, preload-registrar, 
     const missingTarget = path.join(tmpDir, 'nonexistent-target-dir');
     const danglingDir = path.join(tmpDir, 'dangling-link');
     let created = false;
-    let errCode = null;
+    let createErr = null;
     try {
       fs.symlinkSync(missingTarget, danglingDir, process.platform === 'win32' ? 'junction' : 'dir');
       created = true;
     } catch (err) {
-      errCode = err && err.code;
+      createErr = err;
     }
 
     await t.test('real dangling junction/symlink is rejected without existsSync fail-open', (sub) => {
       if (!created) {
-        sub.skip(`OS denied dangling junction/symlink creation (${errCode || 'unknown'})`);
-        return;
+        if (createErr && (createErr.code === 'EPERM' || createErr.code === 'EACCES')) {
+          sub.skip(`OS denied dangling junction/symlink creation (${createErr.code})`);
+          return;
+        }
+        throw createErr || new Error('Failed to create test dangling junction/symlink');
       }
 
       // 1. addon-collector: configPath inside dangling junction must fail closed (0 active addons)

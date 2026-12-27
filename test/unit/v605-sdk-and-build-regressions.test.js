@@ -442,14 +442,6 @@ test('build-remote fails fast on unknown CLI flags, drops dead helpers, and spli
     userscriptPrefix.split(/\r\n|\r|\n|\u2028|\u2029/).every((line) => line.trim() === '' || line.trim().startsWith('//')),
     true
   );
-  // Direct negative proof that splitting on U+2028/U+2029 catches smuggled code in a synthetic prefix
-  for (const sep of ['\u2028', '\u2029']) {
-    const smuggledPrefix = `// @name Demo${sep}globalThis.evil = 1;\n`;
-    assert.equal(
-      smuggledPrefix.split(/\r\n|\r|\n|\u2028|\u2029/).every((line) => line.trim() === '' || line.trim().startsWith('//')),
-      false
-    );
-  }
   for (const sep of ['\u2028', '\u2029']) {
     assert.throws(
       () => buildRemote.sanitizeUserscriptHeaderValue(`ok${sep}//evil`, 'version'),

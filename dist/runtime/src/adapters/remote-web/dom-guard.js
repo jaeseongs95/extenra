@@ -352,10 +352,7 @@ function createShadowContainer(doc, hostId, rawOptions = null) {
       }
       collidedUntrustedId = true;
     } else {
-      const existingRoot =
-        _WeakMapGet(openShadowRootsByHost, hostEl) ||
-        _WeakMapGet(closedShadowRootsByHost, hostEl) ||
-        null;
+      const existingRoot = _WeakMapGet(openShadowRootsByHost, hostEl) || null;
       if (existingRoot) {
         return { hostEl, shadowRoot: existingRoot, reused: true };
       }
@@ -419,8 +416,8 @@ function createShadowContainer(doc, hostId, rawOptions = null) {
     try {
       shadowRoot = _ReflectApply(attachShadowFn, hostEl, [shadowInit]);
     } catch (err) {
+      detachOrphanHostEl(hostEl);
       if (effectiveMode === SHADOW_MODES.CLOSED) {
-        detachOrphanHostEl(hostEl);
         throw new SecurityPolicyError(
           'ERR_CLOSED_SHADOW_REQUIRED',
           `Closed ShadowRoot creation failed: ${err && err.message ? err.message : _String(err)}`

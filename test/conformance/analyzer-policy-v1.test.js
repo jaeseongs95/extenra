@@ -14,8 +14,7 @@ const { runSdkCli } = require('../../packages/sdk/bin/ag-addon');
 const { verifyAddonRendererAst } = require('../../scripts/build-remote');
 const { scanPublicHygiene } = require('../../scripts/build-runtime');
 
-function veridgerKind() {}
-function veridgerCase(id, fn) { return typeof id === 'function' ? id : fn; }
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 veridgerKind('SEC');
 
 function analyzeCode(code) {

@@ -9,8 +9,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const { createHostRuntimeController } = require('../../src/runtime/main/init-main');
 
-function veridgerKind() {}
-function veridgerCase(id, fn) { return typeof id === 'function' ? id : fn; }
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 veridgerKind('CLI');
 
 const BIN_PATH = path.resolve(__dirname, '..', '..', 'bin', 'addon-host.js');

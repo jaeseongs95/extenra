@@ -64,7 +64,7 @@ function runIsolatedNodeCjs(scriptSource, payload = {}) {
       (err, stdout, stderr) => {
         try {
           fs.rmSync(tmpDir, { recursive: true, force: true });
-        } catch (_rmErr) { void _rmErr; }
+        } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
         if (err) {
           err.stdout = stdout;
           err.stderr = stderr;

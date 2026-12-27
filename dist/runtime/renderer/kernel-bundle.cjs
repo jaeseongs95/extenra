@@ -601,26 +601,32 @@ const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _ArrayPush = Function.prototype.call.bind(Array.prototype.push);
 
 const REGISTERED_DIAGNOSTIC_CODES_RAW = `
+ERR_ABORT_FAILED
 ERR_ACTION_EXEC_FAILED
 ERR_ACTION_NOT_FOUND
 ERR_ACTION_TRUST_FORBIDDEN
+ERR_ADDONS_DIR_SYMLINK_FORBIDDEN
 ERR_ADDON_STORE_PORT
 ERR_ADDON_TRUST_NOT_APPROVED
 ERR_ALREADY_UP_TO_DATE
 ERR_AMBIGUOUS_MANIFEST
 ERR_ANCHOR_ENV_OVERRIDE_FORBIDDEN
+ERR_APP_EXECUTABLE_HARDLINK_FORBIDDEN
 ERR_APP_EXECUTABLE_MISSING
 ERR_APP_EXECUTABLE_NOT_FILE
 ERR_APP_EXECUTABLE_NOT_FOUND
+ERR_APP_EXECUTABLE_SYMLINK_FORBIDDEN
 ERR_APP_EXECUTABLE_UNSAFE_PATH
 ERR_APP_NOT_READY
 ERR_APP_SPAWN_FAILED
 ERR_APP_SPAWN_NO_PID
+ERR_APP_WHEN_READY_FAILED
 ERR_ARCHIVE_EMPTY
 ERR_ARCHIVE_EXTRACT_FAILED
 ERR_ARCHIVE_FILE_LIMIT_EXCEEDED
 ERR_ARCHIVE_INTEGRITY_MISMATCH
 ERR_ARCHIVE_INVALID_ENTRY_SIZE
+ERR_ARCHIVE_INVALID_HEADER_CHECKSUM
 ERR_ARCHIVE_SIZE_DRIFT
 ERR_ARCHIVE_SIZE_LIMIT_EXCEEDED
 ERR_ARCHIVE_UNSAFE_PATH
@@ -628,6 +634,7 @@ ERR_ASAR_INVALID_ENTRY_BOUNDS
 ERR_ASAR_INVALID_HEADER
 ERR_ASAR_SYMLINK_FORBIDDEN
 ERR_ASAR_UNSAFE_BACKUP_DIR
+ERR_ASSET_CHECKSUM_INVALID
 ERR_ASSET_CHECKSUM_MISMATCH
 ERR_ASSET_CHECKSUM_MISSING
 ERR_ASSET_DIGEST_MISMATCH
@@ -643,6 +650,14 @@ ERR_ATOMIC_WRITE_SYMLINK_REJECTED
 ERR_ATOMIC_WRITE_UNSAFE_PATH
 ERR_AUTH_REQUIRED
 ERR_AUTO_UPDATE_DISABLED_BY_POLICY
+ERR_BACKUP_CLEANUP_FAILED
+ERR_BACKUP_INDEX_CORRUPTED
+ERR_BACKUP_INDEX_INVALID_JSON
+ERR_BACKUP_INDEX_NON_REGULAR
+ERR_BACKUP_INDEX_SCHEMA_INVALID
+ERR_BACKUP_INDEX_UNSAFE_PATH
+ERR_BACKUP_META_INVALID
+ERR_BASEURL_READ_FAILED
 ERR_BRIDGE_ALREADY_CLAIMED
 ERR_BRIDGE_CLAIM_FAILED
 ERR_BRIDGE_NOT_CLAIMED_FOR_GENERATION
@@ -651,7 +666,9 @@ ERR_BUILD_REMOTE_FAILED
 ERR_BUNDLE_DIR_LIMIT_EXCEEDED
 ERR_BUNDLE_DUPLICATE_MODULE
 ERR_BUNDLE_FILE_LIMIT_EXCEEDED
+ERR_BUNDLE_HASH_FAILED
 ERR_BUNDLE_MODULE_NOT_FOUND
+ERR_BUNDLE_READ_FAILED
 ERR_BUNDLE_REGISTRY_SEALED
 ERR_BUNDLE_ROOT_NOT_FOUND
 ERR_BUNDLE_SIZE_LIMIT_EXCEEDED
@@ -665,13 +682,19 @@ ERR_BUS_PAYLOAD_DOM_NODE_FORBIDDEN
 ERR_BUS_PAYLOAD_NON_SERIALIZABLE
 ERR_BUS_PAYLOAD_TOO_DEEP
 ERR_BUS_PAYLOAD_TOO_LARGE
+ERR_CACHE_WRAP_FAILED
+ERR_CHMOD_FAILED
 ERR_CLAIM_NONCE_INTERNAL
 ERR_CLAIM_NONCE_REJECTED
+ERR_CLEANUP_FAILED
+ERR_CLEAR_STAGED_FAILED
 ERR_CLIPBOARD_TEXT_TOO_LARGE
 ERR_CLIPBOARD_UNAVAILABLE
 ERR_CLIPBOARD_WRITE_FAILED
 ERR_CLI_ENTRY_MISSING
 ERR_CLI_ENTRY_NOT_FOUND
+ERR_CLOSED_SHADOW_REQUIRED
+ERR_CLOSE_FAILED
 ERR_CONFIG_ACTION_FAILED
 ERR_CONFIG_ACTION_NOT_SUPPORTED
 ERR_CONFIG_ACTION_UNAVAILABLE
@@ -684,6 +707,7 @@ ERR_CONFIG_BACKUP_NOT_DIRECTORY
 ERR_CONFIG_BACKUP_NOT_FOUND
 ERR_CONFIG_BACKUP_READ_FAILED
 ERR_CONFIG_BACKUP_RESTORE_FAILED
+ERR_CONFIG_BACKUP_SHORT_WRITE
 ERR_CONFIG_BACKUP_STAT_FAILED
 ERR_CONFIG_BACKUP_SYMLINK_FORBIDDEN
 ERR_CONFIG_BRIDGE_NOT_BOUND
@@ -698,6 +722,7 @@ ERR_CONFIG_INVALID_BACKUP_NAME
 ERR_CONFIG_INVALID_JSON
 ERR_CONFIG_LOCK_BUSY
 ERR_CONFIG_LOCK_FAILED
+ERR_CONFIG_LOCK_SHORT_WRITE
 ERR_CONFIG_MUST_BE_OBJECT
 ERR_CONFIG_NOT_DIRECTORY
 ERR_CONFIG_NOT_REGULAR_FILE
@@ -713,6 +738,7 @@ ERR_CONFIG_SCOPE_NOT_FOUND
 ERR_CONFIG_SCOPE_NOT_SUPPORTED
 ERR_CONFIG_SCOPE_PATH_MISSING
 ERR_CONFIG_SCOPE_READ_ONLY
+ERR_CONFIG_SHORT_WRITE
 ERR_CONFIG_STAT_FAILED
 ERR_CONFIG_SYMLINK_FORBIDDEN
 ERR_CONFIG_UNSAFE_PATH
@@ -720,9 +746,18 @@ ERR_CONFIG_UNSAFE_PROTO_KEY
 ERR_CONFIG_WRITE_FAILED
 ERR_CONFLICT
 ERR_CONTENTS_DESTROYED
+ERR_CSRF_READ_FAILED
 ERR_CSS_NOT_STRING
+ERR_DEACTIVATE_FAILED
+ERR_DESTROY_FAILED
+ERR_DETACH_FAILED
+ERR_DIAG_LOG_FAILED
+ERR_DIALOG_BUTTON_NOT_FOUND
+ERR_DIALOG_NOT_FOUND
+ERR_DIALOG_ROOT_MISSING
 ERR_DISALLOWED_FRAME_URL
 ERR_DISALLOWED_SESSION
+ERR_DISPOSE_FAILED
 ERR_DIST_RUNTIME_INTEGRITY
 ERR_DIST_RUNTIME_MISSING
 ERR_DOCUMENT_TRANSFORM_CANNOT_USE_SHADOW
@@ -736,6 +771,7 @@ ERR_DUPLICATE_PLUGIN_ID
 ERR_DUPLICATE_SETTINGS_FILE
 ERR_DUPLICATE_SLOT_ID_IN_MANIFEST
 ERR_DYNAMIC_SCRIPT_SINK_FORBIDDEN
+ERR_DYNAMIC_SOURCE_EXECUTION_FORBIDDEN
 ERR_ENTRY_ESCAPES_PLUGIN_DIR
 ERR_ENTRY_REALPATH_FAILED
 ERR_ENTRY_SCRIPT_NOT_FOUND
@@ -749,6 +785,7 @@ ERR_FILE_EXPORT_USER_GESTURE_REQUIRED
 ERR_FILE_IMPORT_CANCELLED
 ERR_FILE_IMPORT_FAILED
 ERR_FILE_IMPORT_UNAVAILABLE
+ERR_FILE_READ_ABORTED
 ERR_FILE_READ_FAILED
 ERR_FILE_READ_UNAVAILABLE
 ERR_FILE_TOO_LARGE
@@ -758,6 +795,7 @@ ERR_FORBIDDEN_CSS_AT_RULE
 ERR_FORBIDDEN_CSS_NESTING
 ERR_FORBIDDEN_CSS_SELECTOR
 ERR_FORBIDDEN_CSS_SYNTAX
+ERR_FORBIDDEN_DOM_ATTR
 ERR_FORBIDDEN_DOM_TAG
 ERR_FORBIDDEN_ESM_REQUIRE
 ERR_FORBIDDEN_EXTERNAL_REQUIRE
@@ -800,6 +838,7 @@ ERR_HARDLINK_NOT_ALLOWED
 ERR_HOST_ACTION_FAILED
 ERR_HOST_ACTION_INVALID_SPEC
 ERR_HOST_ADMIN_FAILED
+ERR_HOST_ADMIN_REFRESH_FAILED
 ERR_HOST_ADMIN_UNAVAILABLE
 ERR_HOST_BRIDGE_DIALOG_FAILED
 ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE
@@ -818,6 +857,8 @@ ERR_HOST_LIB_SHA256_MISMATCH
 ERR_HOST_LIB_URL_MUST_BE_HTTPS
 ERR_HOST_LIB_URL_UNSAFE
 ERR_HOST_LIFECYCLE_PORT
+ERR_HOST_LOCALE_PUSH_FAILED
+ERR_HOST_LOCALE_READ_FAILED
 ERR_HOST_NOT_INSTALLED
 ERR_HOST_PACKAGE_VERSION_MISMATCH
 ERR_HOST_PATHS_UNCONFIGURED
@@ -856,6 +897,7 @@ ERR_INVALID_ADDON_META
 ERR_INVALID_AUTHORIZATION_CODE
 ERR_INVALID_BOOTSTRAP_PATH_CHARS
 ERR_INVALID_BOUND_PORT
+ERR_INVALID_BUILD_SHA8
 ERR_INVALID_CLAIM_NONCE
 ERR_INVALID_CLIPBOARD_TEXT
 ERR_INVALID_CLI_OPTION
@@ -863,6 +905,7 @@ ERR_INVALID_CONFIG_ACTION_ID
 ERR_INVALID_CONFIG_ACTION_PAYLOAD
 ERR_INVALID_CONFIG_SCOPE_ID
 ERR_INVALID_CONNECT_HOST
+ERR_INVALID_DIALOG_ACTION
 ERR_INVALID_DOCUMENT
 ERR_INVALID_ED25519_PUBLIC_KEY
 ERR_INVALID_EVENT_HANDLER
@@ -882,6 +925,7 @@ ERR_INVALID_HOST_LIB_SHA256
 ERR_INVALID_HOST_LIB_URL
 ERR_INVALID_HOST_LOCALE
 ERR_INVALID_HOST_PROFILE
+ERR_INVALID_HOST_TOKEN
 ERR_INVALID_HOST_VERSION
 ERR_INVALID_I18N_LISTENER
 ERR_INVALID_JSON_SCHEMA
@@ -895,6 +939,7 @@ ERR_INVALID_PAIRING_CODE_TOKEN
 ERR_INVALID_PAIRING_CODE_URL
 ERR_INVALID_PAYLOAD
 ERR_INVALID_PLUGIN_ID
+ERR_INVALID_PLUGIN_META
 ERR_INVALID_PORTAL_CLAIM_ID
 ERR_INVALID_REMOTE_BRIDGE_LISTENER
 ERR_INVALID_REQUEST
@@ -905,6 +950,7 @@ ERR_INVALID_SECTION_ACTION_ID
 ERR_INVALID_SECTION_ACTION_LABEL
 ERR_INVALID_SECTION_ACTION_SPEC
 ERR_INVALID_SECTION_ACTION_TARGET
+ERR_INVALID_SENDER_ID
 ERR_INVALID_SERVER_NAME
 ERR_INVALID_SERVICE_IMPL
 ERR_INVALID_SERVICE_LISTENER
@@ -912,6 +958,7 @@ ERR_INVALID_SERVICE_NAME
 ERR_INVALID_SERVICE_PERMISSIONS
 ERR_INVALID_SETTINGS_CALLBACK
 ERR_INVALID_SETTINGS_PAGE_ID
+ERR_INVALID_SETTINGS_PAGE_PLUGIN_ID
 ERR_INVALID_STATUS_ITEM_ID
 ERR_INVALID_STORAGE_ENTRIES
 ERR_INVALID_STORAGE_KEY
@@ -934,35 +981,66 @@ ERR_JSON_OUTPUT_TOO_LARGE
 ERR_KERNEL_ALREADY_BOOTED
 ERR_KERNEL_BOOT_FAILED
 ERR_KERNEL_BUNDLE_MISSING_MOD
+ERR_KERNEL_BUNDLE_READ_FAILED
 ERR_KERNEL_NOT_BOOTED
 ERR_KERNEL_SOURCE_MISSING
+ERR_KEY_PARSE_FAILED
+ERR_KILL_FAILED
+ERR_LATE_DISPOSE
+ERR_LATE_REJECT
 ERR_LAUNCH_UNSUPPORTED
+ERR_LEASE_HEADER_RESOLVE_FAILED
 ERR_LEGACY_DIRECT_PATCH_DETECTED
 ERR_LIFECYCLE_ENABLE_CHECK_FAILED
 ERR_LOADER_SCRIPT_MISSING
 ERR_LOADER_SCRIPT_UNREADABLE
 ERR_LOADER_SHIM_MISSING
 ERR_LOADER_SHIM_PATCH_FAILED
+ERR_LOADER_SHIM_SIZE_EXCEEDED
 ERR_LOADER_STAGE_FAILED
 ERR_LOADER_SYMLINK_FORBIDDEN
 ERR_LOADER_WRITE_FAILED
+ERR_LOCK_CLOSE
 ERR_LOCK_FAILED
 ERR_LOCK_FS_ERROR
+ERR_LOCK_INSPECT
+ERR_LOCK_PARSE
 ERR_LOCK_PATH_MISSING
+ERR_LOCK_RECLAIM
+ERR_LOCK_RELEASE_FAILED
+ERR_LOCK_RESTORE
 ERR_LOCK_SYMLINK_REJECTED
 ERR_LOCK_TIMEOUT
+ERR_LOCK_UNLINK
 ERR_MAIN_HOOK_ACTIVATE_FAILED
 ERR_MAIN_HOOK_BROKER_DISPOSED
+ERR_MAIN_HOOK_CLEANUP_DIR
+ERR_MAIN_HOOK_CLEANUP_FILE
+ERR_MAIN_HOOK_CLEANUP_ROOT
 ERR_MAIN_HOOK_COMPILE_OR_EXEC_FAILED
+ERR_MAIN_HOOK_DISPOSE_FAILED
 ERR_MAIN_HOOK_ENTRY_MISSING
 ERR_MAIN_HOOK_ENTRY_MISSING_IN_SNAPSHOT
 ERR_MAIN_HOOK_ENTRY_STAT_FAILED
 ERR_MAIN_HOOK_ESCAPES_PLUGIN_ROOT
+ERR_MAIN_HOOK_INVALID_SNAPSHOT_BUFFER
+ERR_MAIN_HOOK_INVALID_SNAPSHOT_KEY
+ERR_MAIN_HOOK_MATERIALIZE_ESCAPE
+ERR_MAIN_HOOK_MATERIALIZE_NON_DIR
+ERR_MAIN_HOOK_MATERIALIZE_SHORT_WRITE
+ERR_MAIN_HOOK_MATERIALIZE_VERIFY_FAILED
+ERR_MAIN_HOOK_QUEUE_FAILED
+ERR_MAIN_HOOK_RECONCILE_FAILED
+ERR_MAIN_HOOK_REVOKED
 ERR_MAIN_HOOK_SNAPSHOT_FAILED
+ERR_MAIN_HOOK_SNAPSHOT_HASH_MISMATCH
 ERR_MAIN_HOOK_SYMLINK_FORBIDDEN
+ERR_MAIN_HOOK_TEMP_DIR_INVALID
 ERR_MAIN_HOOK_TIMEOUT
 ERR_MAIN_HOOK_UNSAFE_PATH
+ERR_MAIN_HOOK_VERIFY_FAILED
 ERR_MAIN_MISSING
+ERR_MAIN_READY_RECONCILE_FAILED
 ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH
 ERR_MANIFEST_FILE_NOT_FOUND
 ERR_MANIFEST_FILE_TOO_LARGE
@@ -973,10 +1051,14 @@ ERR_MANIFEST_NON_REGULAR_OR_SYMLINK
 ERR_MANIFEST_NOT_REGISTERED
 ERR_MANIFEST_PATH_REQUIRED
 ERR_MANIFEST_PLUGIN_ID_MISMATCH
+ERR_MANIFEST_PRUNE_FAILED
+ERR_MANIFEST_READDIR_FAILED
 ERR_MANIFEST_READ_FAILED
 ERR_MANIFEST_SCHEMA_INVALID
+ERR_MANIFEST_STAT_FAILED
 ERR_MANIFEST_SYMLINK_FORBIDDEN
 ERR_MANIFEST_UNSAFE_PATH
+ERR_MANIFEST_WRITE_FAILED
 ERR_MCP_AUTH_REQUIRED
 ERR_MCP_CONNECTION_FAILED
 ERR_MCP_PROCESS_UNAVAILABLE
@@ -985,6 +1067,7 @@ ERR_MCP_RATE_LIMITED
 ERR_MCP_RUNTIME_ERROR
 ERR_MCP_TIMEOUT
 ERR_MCP_UPSTREAM_UNAVAILABLE
+ERR_META_READ
 ERR_MISSING_GITHUB_URL
 ERR_MISSING_MAIN_HOOK_ENTRY
 ERR_MISSING_OUT_DIR
@@ -994,16 +1077,17 @@ ERR_MISSING_SENDER_OR_FRAME
 ERR_NAMESPACE_CONFLICT
 ERR_NAVIGATION_ROTATED_MID_KERNEL_BOOT
 ERR_NET_ABORTED
+ERR_NET_ABORT_CTRL_FAILED
 ERR_NET_BROKER_UNAVAILABLE
 ERR_NET_CONNECTION_REFUSED
 ERR_NET_CONNECTION_RESET
 ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN
 ERR_NET_DNS_NO_RECORDS
 ERR_NET_DNS_RESOLUTION_FAILED
+ERR_NET_FORBIDDEN_HEADER
 ERR_NET_HOST_FORBIDDEN
 ERR_NET_HOST_NOT_ALLOWED
 ERR_NET_HTTPS_REQUIRED
-ERR_NET_FORBIDDEN_HEADER
 ERR_NET_INVALID_METHOD
 ERR_NET_INVALID_REDIRECT_URL
 ERR_NET_INVALID_SECRET_HEADERS
@@ -1015,8 +1099,10 @@ ERR_NET_LOOPBACK_PORT_FORBIDDEN
 ERR_NET_LOOPBACK_PORT_NOT_ALLOWED
 ERR_NET_LOOPBACK_REDIRECT_FORBIDDEN
 ERR_NET_METHOD_FORBIDDEN
+ERR_NET_NAMED_LOOPBACK_RESOLVER_FAILED
 ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN
 ERR_NET_NOT_DECLARED
+ERR_NET_POLICY_RESOLVER_FAILED
 ERR_NET_PRIVATE_IP_BLOCKED
 ERR_NET_REDIRECT_CHANNEL_SWITCH_FORBIDDEN
 ERR_NET_REDIRECT_CROSS_ORIGIN_SENSITIVE
@@ -1068,11 +1154,14 @@ ERR_ORIG_MISSING
 ERR_ORIG_MISSING_FOR_PATCHED_ASAR
 ERR_ORIG_NOT_PURE
 ERR_ORIG_VERSION_MISMATCH
+ERR_OVERLAY_NODE_NOT_FOUND
+ERR_OVERLAY_NOT_FOUND
 ERR_OVERLAY_NOT_SCHEMA_DRIVEN
 ERR_PACKED_ADDON_BUNDLE_INVALID
 ERR_PACKED_ADDON_RUN_FN_REQUIRED
 ERR_PATCHED_ASAR_UNEXPECTED_MODIFICATION
 ERR_PATH_ESCAPES_BASE_DIR
+ERR_PATH_LOOKUP
 ERR_PERMISSION_DENIED
 ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK
 ERR_PLUGIN_ALREADY_INSTALLED
@@ -1088,6 +1177,9 @@ ERR_PLUGIN_HANDLE_DISPOSED
 ERR_PLUGIN_INSTALL_COPY_FAILED
 ERR_PLUGIN_PREBUILT_BUNDLE_MISSING
 ERR_PLUGIN_RELEASE_INVALID_VERSION
+ERR_PLUGIN_ROLLBACK_ALREADY_FINALIZED
+ERR_PLUGIN_ROLLBACK_FAILED
+ERR_PLUGIN_ROLLBACK_UNAVAILABLE
 ERR_PLUGIN_ROOT_UNSAFE_PATH
 ERR_PLUGIN_RUNNER_REQUIRED
 ERR_PLUGIN_SOURCES
@@ -1100,21 +1192,38 @@ ERR_PLUGIN_SOURCES_TOO_LARGE
 ERR_PLUGIN_SOURCES_WRITE_FAILED
 ERR_PLUGIN_SOURCE_CONFLICT
 ERR_PLUGIN_SYNC_LOCK_BUSY
+ERR_PLUGIN_SYNC_LOCK_SHORT_WRITE
 ERR_PLUGIN_UPDATES_NOT_BOUND
 ERR_PLUGIN_UPDATE_BUSY
 ERR_PLUGIN_UPDATE_FAILED
+ERR_PLUGIN_UPDATE_RECONCILE_FAILED
 ERR_PLUGIN_UPDATE_UNSUPPORTED
+ERR_POLICY_CHANGE_NOTIFY_FAILED
+ERR_POLICY_RECONCILE_MAIN_HOOK_FAILED
+ERR_POLICY_RECONCILE_RENDERER_FAILED
+ERR_PORTAL_ARBITER_DISPOSED
+ERR_PORTAL_HANDLE_REGISTER_FAILED
+ERR_PORTAL_NATIVE_ASYNC_FAILED
+ERR_PORTAL_NATIVE_FORWARD_FAILED
 ERR_PORT_ALLOC
 ERR_PORT_ALLOCATION_EXHAUSTED
 ERR_PORT_ALLOCATOR_DISPOSED
 ERR_PORT_ALLOCATOR_UNAVAILABLE
+ERR_PORT_ALLOC_DISPOSE_FAILED
+ERR_PORT_ALLOC_FAILED
 ERR_PORT_ALLOC_NON_REGULAR_OR_SYMLINK
 ERR_PORT_ALLOC_NOT_DECLARED
 ERR_PORT_ALLOC_PATH_MISSING
+ERR_PORT_ALLOC_PERSIST_FAILED
 ERR_PORT_ALLOC_READ_FAILED
+ERR_PORT_ALLOC_RECONCILE_FAILED
+ERR_PORT_ALLOC_REVOKED
+ERR_PORT_ALLOC_ROLLBACK_FAILED
 ERR_PORT_ALLOC_STAT_FAILED
+ERR_PORT_ALLOC_TASK_FAILED
 ERR_PORT_ALLOC_TOO_LARGE
 ERR_PORT_ALLOC_TRUSTED_REQUIRED
+ERR_PORT_ALLOC_UNLINK_FAILED
 ERR_PORT_ALLOC_WRITE_FAILED
 ERR_PORT_GLOBAL_QUOTA_EXCEEDED
 ERR_PORT_LEASE
@@ -1128,16 +1237,27 @@ ERR_PORT_LEASE_REMOVE_NON_REGULAR_OR_SYMLINK
 ERR_PORT_LEASE_TOO_LARGE
 ERR_PORT_LEASE_UNAVAILABLE
 ERR_PORT_LEASE_WRITE_FAILED
+ERR_PORT_LIST_FAILED
 ERR_PORT_MUTATION_DESKTOP_ONLY
 ERR_PORT_NOT_ALLOCATED
 ERR_PORT_PLUGIN_QUOTA_EXCEEDED
+ERR_PORT_PROBE_FAILED
+ERR_PORT_READ_FAILED
+ERR_PORT_RELEASE_FAILED
+ERR_PORT_RESOLVE_FAILED
 ERR_PORT_ROTATE_COOLDOWN
 ERR_PORT_ROTATE_RATE_LIMITED
 ERR_PORT_TARGET_INVALID
 ERR_PORT_TARGET_NOT_ALLOWED
 ERR_PORT_TARGET_NOT_DECLARED
+ERR_PRELOAD_DISPOSED
+ERR_PRELOAD_ID_CONFLICT
+ERR_PRELOAD_LISTENER_REMOVE_FAILED
 ERR_PRELOAD_REGISTER_FAILED
+ERR_PRELOAD_SCHEDULE_FAILED
 ERR_PRELOAD_SCRIPT_MISSING
+ERR_PRELOAD_STAT_FAILED
+ERR_PRELOAD_UNREGISTER_FAILED
 ERR_PROBE_CLOSE_FAILED
 ERR_PROFILE_NOT_FOUND
 ERR_PROFILE_SYMLINK_FORBIDDEN
@@ -1152,6 +1272,7 @@ ERR_QR_EMPTY_TEXT
 ERR_QR_INVALID_MATRIX
 ERR_QR_PAYLOAD_TOO_LONG
 ERR_RATE_LIMITED
+ERR_REALPATH_FAILED
 ERR_RECONCILE_ACK_TIMEOUT
 ERR_RECONCILE_CANCEL
 ERR_RECONCILE_CANCEL_NON_REGULAR_OR_SYMLINK
@@ -1162,17 +1283,24 @@ ERR_RECONCILE_FAILED
 ERR_RECONCILE_INSTALL_FAILED
 ERR_RECONCILE_SPAWN_FAILED
 ERR_RECONCILE_STATE
+ERR_RECONCILE_STATE_CORRUPTED
+ERR_RECONCILE_STATE_INVALID_JSON
 ERR_RECONCILE_STATE_NON_REGULAR_OR_SYMLINK
 ERR_RECONCILE_STATE_PATH_MISSING
+ERR_RECONCILE_STATE_READ_FAILED
+ERR_RECONCILE_STATE_SCHEMA_INVALID
 ERR_RECONCILE_STATE_TOO_LARGE
+ERR_RECONCILE_STATE_UNSAFE_PATH
 ERR_RECONCILE_STATE_WRITE_FAILED
 ERR_RECONCILE_UNSUPPORTED
 ERR_REGISTER_PRELOAD_API_UNAVAILABLE
 ERR_REJECTED
+ERR_REMOTE_ABORT_ATTACH_FAILED
 ERR_REMOTE_ABORT_DETACH_FAILED
 ERR_REMOTE_ABORT_FAILED
 ERR_REMOTE_AUTH_FAILED
 ERR_REMOTE_AUTH_REQUIRED
+ERR_REMOTE_BRIDGE_AUTOSTART_FAILED
 ERR_REMOTE_BRIDGE_BAD_URL
 ERR_REMOTE_BRIDGE_BODY_TOO_LARGE
 ERR_REMOTE_BRIDGE_CONFIG_HARDLINK_FORBIDDEN
@@ -1185,6 +1313,7 @@ ERR_REMOTE_BRIDGE_CONFIG_TOO_LARGE
 ERR_REMOTE_BRIDGE_CONFIG_WRITE_FAILED
 ERR_REMOTE_BRIDGE_DELEGATION_FORBIDDEN
 ERR_REMOTE_BRIDGE_DISPOSED
+ERR_REMOTE_BRIDGE_DISPOSE_FAILED
 ERR_REMOTE_BRIDGE_HOST_FORBIDDEN
 ERR_REMOTE_BRIDGE_HTTPS_REQUIRED
 ERR_REMOTE_BRIDGE_INTERNAL
@@ -1204,6 +1333,7 @@ ERR_REMOTE_BRIDGE_PUBLIC_URL_MUST_BE_HTTPS
 ERR_REMOTE_BRIDGE_RATE_LIMITED
 ERR_REMOTE_BRIDGE_READ_ABORTED
 ERR_REMOTE_BRIDGE_READ_FAILED
+ERR_REMOTE_BRIDGE_REDIRECT_BLOCKED
 ERR_REMOTE_BRIDGE_RENDERER_MISSING
 ERR_REMOTE_BRIDGE_SERVER_ERROR
 ERR_REMOTE_BRIDGE_STOPPED
@@ -1231,6 +1361,7 @@ ERR_REMOTE_CONFIG_REFRESH_FAILED
 ERR_REMOTE_CONFIG_WRITE_FAILED
 ERR_REMOTE_CONNECT_SUPERSEDED
 ERR_REMOTE_DIST_DIR_REQUIRED
+ERR_REMOTE_DIST_DIR_UNSAFE
 ERR_REMOTE_DIST_NOT_FOUND
 ERR_REMOTE_HOST_DISPOSED
 ERR_REMOTE_HOST_NOT_CONFIGURED
@@ -1271,6 +1402,7 @@ ERR_RENDERER_BUNDLE_CASE_COLLISION
 ERR_RENDERER_BUNDLE_ENTRY_ESCAPE
 ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN
 ERR_RENDERER_EXEC_TIMEOUT
+ERR_RENDERER_INJECT_QUEUE_FAILED
 ERR_RENDERER_KERNEL_UNAVAILABLE
 ERR_RENDERER_SCRIPT_NOT_FILE
 ERR_RENDERER_SCRIPT_NOT_FOUND
@@ -1283,6 +1415,10 @@ ERR_REQUIRE_ESCAPES_PLUGIN_ROOT
 ERR_RESERVED_HOST_EVENT_TOPIC
 ERR_RESERVED_PRELOAD_WORLD_999
 ERR_RESERVED_SETTINGS_BRIDGE_FILE
+ERR_RESERVED_STAT
+ERR_RESERVED_STAT_FAILED
+ERR_RESTORE_FAILED
+ERR_RESTRICTED_CANVAS_FORBIDDEN
 ERR_RESTRICTED_CONFIG_BRIDGE_FORBIDDEN
 ERR_RESTRICTED_DOCUMENT_TRANSFORM_FORBIDDEN
 ERR_RESTRICTED_GLOBAL_CSS_FORBIDDEN
@@ -1292,6 +1428,15 @@ ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN
 ERR_RESTRICTED_MAIN_HOOK_FORBIDDEN
 ERR_RESTRICTED_SECRETS_FORBIDDEN
 ERR_RESTRICTED_SETTINGS_BRIDGE_FORBIDDEN
+ERR_RESTRICTED_SHADOW_ISOLATION_FAILED
+ERR_RES_END_FAILED
+ERR_REVOKE_FAILED
+ERR_RMDIR_FAILED
+ERR_ROLLBACK_FAILED
+ERR_ROLLBACK_REMOVE_NEW_FAILED
+ERR_ROLLBACK_REMOVE_TARGET_FAILED
+ERR_ROLLBACK_RESTORE_BACKUP_FAILED
+ERR_ROTATE_FAILED
 ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK
 ERR_RUNTIME_BUILD_MANIFEST_INVALID
 ERR_RUNTIME_BUILD_MANIFEST_MISSING
@@ -1309,6 +1454,8 @@ ERR_SDK_ESM_UNSUPPORTED_SYNTAX
 ERR_SDK_INVALID_ADDON_DEFINITION
 ERR_SDK_INVALID_UI_NODE_TYPE
 ERR_SDK_MANIFEST_VALIDATOR_UNAVAILABLE
+ERR_SDK_UNSUPPORTED_POLICY_VERSION
+ERR_SECRETS_AVAILABILITY_FAILED
 ERR_SECRETS_DECRYPT_FAILED
 ERR_SECRETS_DELETE_FAILED
 ERR_SECRETS_EMPTY_VALUE
@@ -1327,6 +1474,9 @@ ERR_SECRETS_VALUE_TOO_LARGE
 ERR_SECRETS_VAULT_CORRUPTED
 ERR_SECRETS_VAULT_HARDLINK_FORBIDDEN
 ERR_SECRETS_VAULT_INVALID_PATH
+ERR_SECRETS_VAULT_INVALID_PLUGINS_ROOT
+ERR_SECRETS_VAULT_INVALID_PLUGIN_ENTRY
+ERR_SECRETS_VAULT_INVALID_SECRET_ENTRY
 ERR_SECRETS_VAULT_LOCK_BUSY
 ERR_SECRETS_VAULT_NOT_REGULAR_FILE
 ERR_SECRETS_VAULT_PATH_ESCAPE
@@ -1371,16 +1521,21 @@ ERR_SETTINGS_INVALID_JSON
 ERR_SETTINGS_MUST_BE_OBJECT
 ERR_SETTINGS_NOT_REGULAR_FILE
 ERR_SETTINGS_PAGE_NOT_FOUND
+ERR_SETTINGS_PAGE_OPEN_FAILED
+ERR_SETTINGS_PAGE_RENDER_FAILED
 ERR_SETTINGS_PAGE_REQUIRES_SCHEMA_OR_RENDER
 ERR_SETTINGS_PATH_ESCAPE
 ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN
+ERR_SETTINGS_PUSH_FAILED
 ERR_SETTINGS_READ_FAILED
 ERR_SETTINGS_REALPATH_ESCAPE
 ERR_SETTINGS_REALPATH_FAILED
 ERR_SETTINGS_RESERVED_OR_INVALID_FILE
 ERR_SETTINGS_RESERVED_PATH
+ERR_SETTINGS_RETRY_FAILED
 ERR_SETTINGS_SAVE_FAILED
 ERR_SETTINGS_SAVE_UNAVAILABLE
+ERR_SETTINGS_SNAPSHOT_FAILED
 ERR_SETTINGS_STAT_FAILED
 ERR_SETTINGS_STORAGE_WRITE_FAILED
 ERR_SETTINGS_SYMLINK_FORBIDDEN
@@ -1390,14 +1545,22 @@ ERR_SETTINGS_TAB_SELECT_FAILED
 ERR_SETTINGS_UNSAFE_PROTO_KEY
 ERR_SETTINGS_WATCH_FAILED
 ERR_SETTINGS_WRITE_FAILED
+ERR_SIGNAL_CLEANUP_FAILED
+ERR_SIG_VERIFY_FAILED
+ERR_SLEEP_UNSUPPORTED
 ERR_SLOT_CONFLICT
 ERR_STAGED_RUNTIME_FILE_MISSING
+ERR_STAGED_RUNTIME_INTEGRITY_MISMATCH
 ERR_STAGED_RUNTIME_MANIFEST_INVALID
 ERR_STAGED_RUNTIME_MISSING
 ERR_STAGED_RUNTIME_SHA_MISMATCH
+ERR_STAGE_CLEANUP_FAILED
 ERR_STAGE_HANDLE_FAILED
 ERR_STALE_DOCUMENT_GENERATION
+ERR_STALE_UNLINK
+ERR_STATUS_ITEM_CLICK_FAILED
 ERR_STATUS_ITEM_NOT_FOUND
+ERR_STAT_FAILED
 ERR_STORAGE_CONFLICT
 ERR_STORAGE_DIR_FAILED
 ERR_STORAGE_DIR_SYMLINK_FORBIDDEN
@@ -1417,12 +1580,24 @@ ERR_STORAGE_WRITE_FAILED
 ERR_STORE_CORRUPTED
 ERR_STORE_NON_REGULAR_OR_TOO_LARGE
 ERR_STORE_READ_FAILED
+ERR_STREAM_DESTROY_FAILED
 ERR_SUBFRAME_OR_DETACHED
 ERR_SYMLINK_NOT_ALLOWED
 ERR_TARGET_DIR_REQUIRED
 ERR_TARGET_LOCKED_APP_RUNNING
+ERR_TEMP_CLEANUP_FAILED
+ERR_TEMP_SWEEP_FAILED
+ERR_TEST_HARNESS_INVALID_KERNEL
+ERR_TEST_HARNESS_METHOD_UNAVAILABLE
+ERR_TEST_HOST_DISPOSED
+ERR_TEST_HOST_DISPOSE_FAILED
 ERR_TEST_HOST_NET_HANDLER_NOT_CONFIGURED
+ERR_THENABLE_SHADOW_DEPTH
 ERR_TIMEOUT
+ERR_TMP_CLEANUP_FAILED
+ERR_TOAST_ACTION_NOT_FOUND
+ERR_TOAST_NOT_FOUND
+ERR_TOKEN_PERSIST_FAILED
 ERR_TRUSTED_HOST_SOURCE_UNCONFIGURED
 ERR_TRUSTED_PLUGIN_REQUIRES_HOST_APPROVAL
 ERR_TRUSTED_PUBLIC_KEY_MISSING
@@ -1442,6 +1617,7 @@ ERR_TRUST_MAIN_HOOK_SHA_MISMATCH
 ERR_TRUST_MAIN_HOOK_SHA_REQUIRED
 ERR_TRUST_POLICY
 ERR_TRUST_POLICY_CORRUPTED
+ERR_TRUST_POLICY_MAIN_HOOK_MODE_MISMATCH
 ERR_TRUST_POLICY_MAIN_HOOK_SHA_MISMATCH
 ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN
 ERR_TRUST_POLICY_MISSING_RENDERER_PIN
@@ -1451,7 +1627,6 @@ ERR_TRUST_POLICY_PATH_MISSING
 ERR_TRUST_POLICY_PATH_UNCONFIGURED
 ERR_TRUST_POLICY_PORT
 ERR_TRUST_POLICY_PORT_NOT_CONFIGURED
-ERR_TRUST_POLICY_MAIN_HOOK_MODE_MISMATCH
 ERR_TRUST_POLICY_READ_FAILED
 ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH
 ERR_TRUST_POLICY_RENDERER_SHA_MISMATCH
@@ -1460,6 +1635,7 @@ ERR_TRUST_POLICY_TOO_LARGE
 ERR_TRUST_POLICY_WRITE_FAILED
 ERR_TRUST_RENDERER_SHA_REQUIRED
 ERR_TRUST_SHA_CHANGED
+ERR_TRUST_VERIFICATION_FAILED
 ERR_UI_CONDITION_FIELD_REQUIRED
 ERR_UI_CONDITION_INVALID
 ERR_UI_CONDITION_IN_MUST_BE_ARRAY
@@ -1476,13 +1652,19 @@ ERR_UNDECLARED_MAIN_HOOK_CAPABILITY
 ERR_UNDECLARED_RENDERER_CAPABILITY
 ERR_UNDECLARED_SLOT
 ERR_UNKNOWN
+ERR_UNLINK_FAILED
+ERR_UNSAFE_BOOTSTRAP_PATH
 ERR_UNSAFE_CSS_CONSTRUCT
 ERR_UNSAFE_ENTRY_PATH
+ERR_UNSAFE_EXEC_PATH
 ERR_UNSAFE_EXPORT_FILENAME
 ERR_UNSAFE_EXPORT_MIME
 ERR_UNSAFE_JSON_PROTO_KEY
+ERR_UNSAFE_LOADER_PATH
 ERR_UNSAFE_PLATFORM_PATH
+ERR_UNSAFE_PROTO_KEY
 ERR_UNSERIALIZABLE_ERROR
+ERR_UNSUPPORTED_ASSET_DIGEST_ALGORITHM
 ERR_UNSUPPORTED_HOST_CAPABILITY
 ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION
 ERR_UNSUPPORTED_NODE_VERSION
@@ -1496,6 +1678,8 @@ ERR_UNTRUSTED_NO_RELEASE
 ERR_UNTRUSTED_PRERELEASE
 ERR_UNTRUSTED_SCRIPT_URL
 ERR_UNTRUSTED_SHADOW_HOST
+ERR_UNTRUSTED_SHADOW_ROOT
+ERR_UPDATER_TARGET_READONLY
 ERR_UPDATE_BASE_URL_MUST_BE_HTTPS
 ERR_UPDATE_BASE_URL_UNSAFE
 ERR_UPDATE_BIND_UNSUPPORTED
@@ -1506,6 +1690,8 @@ ERR_UPDATE_CURRENT_VERSION_INVALID
 ERR_UPDATE_DESKTOP_ONLY
 ERR_UPDATE_DOWNGRADE_BLOCKED
 ERR_UPDATE_MANAGER_DISPOSED
+ERR_UPDATE_MANAGER_DISPOSE_FAILED
+ERR_UPDATE_NOTIFY_CALLBACK_FAILED
 ERR_UPDATE_PERMISSION_EXPANSION_REQUIRES_USER
 ERR_UPDATE_PLUGIN_ID_MISMATCH
 ERR_UPDATE_RATE_LIMITED
@@ -1514,17 +1700,23 @@ ERR_UPDATE_SOURCE_UNBOUND
 ERR_UPDATE_STATE
 ERR_UPDATE_STATE_NON_REGULAR_OR_SYMLINK
 ERR_UPDATE_STATE_PATH_MISSING
+ERR_UPDATE_STATE_PERSIST_FAILED
 ERR_UPDATE_STATE_TOO_LARGE
 ERR_UPDATE_STATE_WRITE_FAILED
 ERR_UPDATE_STATUS_FAILED
+ERR_UPDATE_STATUS_PUSH_FAILED
 ERR_UPDATE_SURVIVAL_CONFIG_INVALID
 ERR_UPDATE_SURVIVAL_INVALID_METHOD
 ERR_UPDATE_SURVIVAL_INVALID_PLATFORM
 ERR_UPDATE_SURVIVAL_INVALID_UPDATER_MODULE
+ERR_UPDATE_TICK_FAILED
 ERR_UPDATE_USER_GESTURE_REQUIRED
 ERR_UPGRADE_UNSUPPORTED
 ERR_VERIFY_FRAME_INTERNAL
+ERR_WATCHER_CLOSE_FAILED
 ERR_WEBCRYPTO_UNAVAILABLE
+ERR_WRAP_FAILED
+ERR_WRITE_FAILED
 `;
 
 const _rawLines = _StringSplit(REGISTERED_DIAGNOSTIC_CODES_RAW, '\n');
@@ -2009,6 +2201,18 @@ function evaluateUiCondition(cond, state, depth, budget) {
   return false;
 }
 
+function safeDiagString(val) {
+  if (typeof val === 'string') return val;
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '[object Object]';
+  }
+}
+
 /**
  * Validates an entire declarative `UiNode` tree against node count, depth, and schema rules.
  *
@@ -2039,13 +2243,13 @@ function validateUiTree(tree) {
     }
     const nodeType = ownProp(node, 'type');
     if (typeof nodeType !== 'string' || !_SetHas(ALLOWED_UI_NODE_TYPE_SET, nodeType)) {
-      pushErrorSafe(errors, `${pathLabel}: unsupported node type "${_String(nodeType)}"`);
+      pushErrorSafe(errors, `${pathLabel}: unsupported node type "${safeDiagString(nodeType)}"`);
       return;
     }
     const nodeId = ownProp(node, 'id');
     if (nodeId !== undefined) {
       if (typeof nodeId !== 'string' || !_RegExpExec(SAFE_NODE_ID_RE, nodeId)) {
-        pushErrorSafe(errors, `${pathLabel}: invalid node id "${_String(nodeId)}"`);
+        pushErrorSafe(errors, `${pathLabel}: invalid node id "${safeDiagString(nodeId)}"`);
       } else if (_SetHas(seenIds, nodeId)) {
         pushErrorSafe(errors, `${pathLabel}: duplicate node id "${nodeId}"`);
       } else {
@@ -2239,15 +2443,31 @@ function isNativeDate(val) {
   }
 }
 
+function safeDiagString(val) {
+  if (typeof val === 'string') return val;
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '[object Object]';
+  }
+}
+
+function readNativeNodeType(val) {
+  if (!_nodeTypeGetter) return null;
+  try {
+    const t = _nodeTypeGetter(val);
+    return typeof t === 'number' ? t : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
 function isDomNodeObject(val) {
-  if (_nodeTypeGetter) {
-    try {
-      if (typeof _nodeTypeGetter(val) === 'number') {
-        return true;
-      }
-    } catch (_e) {
-      // Not a genuine DOM Node instance
-    }
+  if (readNativeNodeType(val) !== null) {
+    return true;
   }
   // Reject own-property DOM node mocks (e.g., non-browser tests) without reading Object.prototype.
   return (
@@ -2429,7 +2649,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
   const rawProvide = getOwn(servicesPerm, 'provide');
   if (rawProvide !== undefined && !_ArrayIsArray(rawProvide)) {
     pushSafe(errors, 'permissions.services.provide must be an array');
-  } else if (_ArrayIsArray(rawProvide)) {
+  } else if (rawProvide !== undefined && _ArrayIsArray(rawProvide)) {
     if (rawProvide.length > MAX_PROVIDED_SERVICES) {
       pushSafe(errors, `permissions.services.provide exceeds maximum entries (${MAX_PROVIDED_SERVICES})`);
     } else {
@@ -2444,7 +2664,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
         nameOpts.allowWellKnownHostServices = true;
         const check = validateServiceName(pluginId, entryName, nameOpts);
         if (!check.ok) {
-          pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
+          pushSafe(errors, `permissions.services.provide[${i}].name "${safeDiagString(entryName)}": ${check.reason}`);
           continue;
         }
         if (_SetHas(seenProvide, entryName)) {
@@ -2459,7 +2679,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
           pushSafe(errors, `permissions.services.provide[${i}].allowedCallers must be an array`);
           continue;
         }
-        if (_ArrayIsArray(rawCallers)) {
+        if (rawCallers !== undefined && _ArrayIsArray(rawCallers)) {
           if (rawCallers.length > MAX_ALLOWED_CALLERS) {
             pushSafe(
               errors,
@@ -2470,7 +2690,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
           for (let j = 0; j < rawCallers.length; j += 1) {
             const caller = _ObjectHasOwn(rawCallers, j) ? rawCallers[j] : undefined;
             if (typeof caller !== 'string' || _RegExpExec(ALLOWED_CALLER_RE, caller) === null) {
-              pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${_String(caller)}" is invalid`);
+              pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${safeDiagString(caller)}" is invalid`);
             } else if (!_SetHas(seenCallers, caller)) {
               _SetAdd(seenCallers, caller);
               pushSafe(callersCopy, caller);
@@ -2490,14 +2710,14 @@ function validateServicePermissions(pluginId, servicesPerm) {
   const rawConsume = getOwn(servicesPerm, 'consume');
   if (rawConsume !== undefined && !_ArrayIsArray(rawConsume)) {
     pushSafe(errors, 'permissions.services.consume must be an array');
-  } else if (_ArrayIsArray(rawConsume)) {
+  } else if (rawConsume !== undefined && _ArrayIsArray(rawConsume)) {
     if (rawConsume.length > MAX_CONSUMED_SERVICES) {
       pushSafe(errors, `permissions.services.consume exceeds maximum entries (${MAX_CONSUMED_SERVICES})`);
     } else {
       for (let i = 0; i < rawConsume.length; i += 1) {
         const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
         if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
-          pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
+          pushSafe(errors, `Invalid consumed service name "${safeDiagString(name)}"`);
         } else if (!_SetHas(seenConsume, name)) {
           _SetAdd(seenConsume, name);
           pushSafe(consume, name);
@@ -3010,6 +3230,18 @@ function normalizeLoopbackTarget(entry) {
   return null;
 }
 
+function safeToString(val) {
+  if (typeof val === 'string') return val;
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '[object Object]';
+  }
+}
+
 /**
  * Validates and normalizes a manifest `permissions.net` policy declaration.
  *
@@ -3043,7 +3275,7 @@ function validateNetPermissions(netPerm, opts) {
       for (let i = 0; i < rawHttpsHosts.length; i += 1) {
         const raw = _ObjectHasOwn(rawHttpsHosts, i) ? rawHttpsHosts[i] : undefined;
         if (!isPublicFqdnHost(raw, { forbiddenHosts })) {
-          pushOwnSlot(errors, `Invalid or forbidden httpsHost "${_String(raw)}"`);
+          pushOwnSlot(errors, `Invalid or forbidden httpsHost "${safeToString(raw)}"`);
         } else {
           const norm = normalizeHostName(raw);
           if (!_SetHas(seenHosts, norm)) {
@@ -3086,7 +3318,7 @@ function validateNetPermissions(netPerm, opts) {
           const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
           const parsed = normalizeLoopbackTarget(item);
           if (!parsed) {
-            pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
+            pushOwnSlot(errors, `Invalid localLoopback target "${safeToString(item)}" (must be port 1024..65535 or named target)`);
           } else {
             const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
             if (!_SetHas(seenLoopback, key)) {
@@ -3118,7 +3350,7 @@ function sanitizeNetHeaders(rawHeaders) {
   let entries = null;
   if (_HeadersForEach) {
     const headerPairs = [];
-    let isHeadersInstance = false;
+    let isHeadersInstance;
     try {
       _HeadersForEach(rawHeaders, (val, key) => {
         pushOwnSlot(headerPairs, [key, val]);
@@ -3155,7 +3387,9 @@ function sanitizeNetHeaders(rawHeaders) {
     if (!_ObjectHasOwn(entries, i)) continue;
     const pair = entries[i];
     if (!_ArrayIsArray(pair) || pair.length < 2) continue;
-    const rawName = _StringTrim(_String((_ObjectHasOwn(pair, 0) ? pair[0] : '') || ''));
+    const rawNameField = _ObjectHasOwn(pair, 0) ? pair[0] : '';
+    if (typeof rawNameField !== 'string') continue;
+    const rawName = _StringTrim(rawNameField);
     const lower = _StringToLowerCase(rawName);
     if (!rawName || !_RegExpExec(HEADER_NAME_RE, rawName)) continue;
     if (
@@ -3167,7 +3401,18 @@ function sanitizeNetHeaders(rawHeaders) {
       continue;
     }
     const valField = _ObjectHasOwn(pair, 1) ? pair[1] : undefined;
-    const rawVal = _String(valField === undefined || valField === null ? '' : valField);
+    let rawVal;
+    if (valField === undefined || valField === null) {
+      rawVal = '';
+    } else if (typeof valField === 'string' || typeof valField === 'number' || typeof valField === 'boolean' || typeof valField === 'bigint') {
+      rawVal = _String(valField);
+    } else {
+      try {
+        rawVal = _String(valField);
+      } catch (_err) {
+        continue;
+      }
+    }
     if (_RegExpExec(HEADER_CTRL_RE, rawVal)) continue;
     let hasNonByteChar = false;
     for (let ci = 0; ci < rawVal.length; ci += 1) {
@@ -3219,7 +3464,10 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   const rawInit = init && typeof init === 'object' ? init : null;
   const rawPolicy = policy && typeof policy === 'object' ? policy : null;
   const initMethod = rawInit && _ObjectHasOwn(rawInit, 'method') ? rawInit.method : null;
-  const method = _StringToUpperCase(_StringTrim(_String(initMethod || 'GET')));
+  if (initMethod !== null && initMethod !== undefined && typeof initMethod !== 'string') {
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:INVALID` };
+  }
+  const method = _StringToUpperCase(_StringTrim(initMethod || 'GET'));
   if (!_SetHas(ALLOWED_METHODS, method)) {
     return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:${method}` };
   }
@@ -3540,8 +3788,19 @@ function isSentinelMaskValue(raw) {
   return false;
 }
 
+function safePrimitiveText(val) {
+  if (typeof val === 'string') return val;
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '';
+  }
+}
+
 function normalizeFieldNameForSecretCheck(rawKey) {
-  const lower = _StringToLowerCase(_String(rawKey || ''));
+  const lower = _StringToLowerCase(safePrimitiveText(rawKey));
   let out = '';
   for (let i = 0; i < lower.length; i += 1) {
     const c = _StringCharCodeAt(lower, i);
@@ -3684,7 +3943,7 @@ function findPlaintextSecretInObject(data, options) {
  * @returns {number}
  */
 function utf8ByteLength(str) {
-  const s = _String(str || '');
+  const s = safePrimitiveText(str);
   return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
 }
 
@@ -4477,6 +4736,16 @@ function readOwnPropSafe(obj, key) {
   }
 }
 
+function readCapturedDomExceptionString(input, capturedDomExGetter) {
+  if (!capturedDomExGetter) return null;
+  try {
+    const val = capturedDomExGetter(input);
+    return typeof val === 'string' ? val : null;
+  } catch (_domErr) {
+    return null;
+  }
+}
+
 function readSafeErrorStringProp(input, prop, capturedDomExGetter) {
   try {
     if (_ObjectHasOwn(input, prop)) {
@@ -4488,14 +4757,8 @@ function readSafeErrorStringProp(input, prop, capturedDomExGetter) {
   }
   // Use only the load-time captured native DOMException brand getter (never Symbol.toStringTag
   // or arbitrary prototype descriptors) so forged objects cannot invoke untrusted getters.
-  if (capturedDomExGetter) {
-    try {
-      const val = capturedDomExGetter(input);
-      if (typeof val === 'string') return val;
-    } catch (_domErr) {
-      // Not a genuine DOMException instance
-    }
-  }
+  const domExVal = readCapturedDomExceptionString(input, capturedDomExGetter);
+  if (domExVal !== null) return domExVal;
   let proto = null;
   try {
     proto = _ObjectGetPrototypeOf(input);
@@ -5082,7 +5345,18 @@ function redactQuotedKvLinear(text) {
  */
 function redactSensitiveText(input) {
   if (input === null || input === undefined) return '';
-  let text = _String(input);
+  let text;
+  if (typeof input === 'string') {
+    text = input;
+  } else if (typeof input === 'number' || typeof input === 'boolean' || typeof input === 'bigint') {
+    text = _String(input);
+  } else {
+    try {
+      text = _String(input);
+    } catch (_err) {
+      return '';
+    }
+  }
   if (!text) return '';
   if (text.length > MAX_REDACT_INPUT_CHARS) {
     text = _StringSlice(text, 0, MAX_REDACT_INPUT_CHARS);
@@ -5752,8 +6026,11 @@ function captureDomPrimordials(scope) {
     scrollLeftSet: uncurryProtoSetterSafe(elementProto, 'scrollLeft'),
     eventTypeGet: uncurryProtoGetterSafe(eventProto, 'type'),
     eventIsTrustedGet: uncurryProtoGetterSafe(eventProto, 'isTrusted'),
+    eventTargetGet: uncurryProtoGetterSafe(eventProto, 'target'),
     eventCurrentTargetGet: uncurryProtoGetterSafe(eventProto, 'currentTarget'),
     eventDefaultPreventedGet: uncurryProtoGetterSafe(eventProto, 'defaultPrevented'),
+    eventPreventDefault: uncurryProtoMethod(eventProto, 'preventDefault'),
+    eventStopPropagation: uncurryProtoMethod(eventProto, 'stopPropagation'),
     mouseShiftKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'shiftKey'),
     mouseCtrlKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'ctrlKey'),
     mouseMetaKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'metaKey'),
@@ -5791,6 +6068,84 @@ function readEventPropSafe(ev, prop, nativeGetter, fallback = undefined) {
   }
   const ownVal = getOwn(ev, prop);
   return ownVal === undefined ? fallback : ownVal;
+}
+
+function readAnyEventModifierSafe(ev, domPrims, prop) {
+  if (!ev || typeof ev !== 'object') return false;
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  let mouseGetter = null;
+  let keyGetter = null;
+  if (prop === 'shiftKey') {
+    mouseGetter = prims.mouseShiftKeyGet;
+    keyGetter = prims.keyShiftKeyGet;
+  } else if (prop === 'ctrlKey') {
+    mouseGetter = prims.mouseCtrlKeyGet;
+    keyGetter = prims.keyCtrlKeyGet;
+  } else if (prop === 'metaKey') {
+    mouseGetter = prims.mouseMetaKeyGet;
+    keyGetter = prims.keyMetaKeyGet;
+  } else if (prop === 'altKey') {
+    mouseGetter = prims.mouseAltKeyGet;
+    keyGetter = prims.keyAltKeyGet;
+  }
+  if (typeof mouseGetter === 'function') {
+    try {
+      return mouseGetter(ev) === true;
+    } catch (_err) {
+      // Not a MouseEvent instance; try KeyboardEvent getter next.
+    }
+  }
+  if (typeof keyGetter === 'function') {
+    try {
+      return keyGetter(ev) === true;
+    } catch (_err) {
+      // Not a KeyboardEvent instance; fall back to own property for mocks.
+    }
+  }
+  return getOwn(ev, prop) === true;
+}
+
+function safePreventDefault(ev, domPrims) {
+  if (!ev || typeof ev !== 'object') return false;
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  if (typeof prims.eventPreventDefault === 'function') {
+    try {
+      prims.eventPreventDefault(ev);
+      return true;
+    } catch (_err) {
+      // Fall back to own method only for non-native mock events.
+    }
+  }
+  const ownFn = getOwn(ev, 'preventDefault');
+  if (typeof ownFn === 'function') {
+    _ReflectApply(ownFn, ev, []);
+    return true;
+  }
+  return false;
+}
+
+function safeStopPropagation(ev, domPrims) {
+  if (!ev || typeof ev !== 'object') return false;
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  if (typeof prims.eventStopPropagation === 'function') {
+    try {
+      prims.eventStopPropagation(ev);
+      return true;
+    } catch (_err) {
+      // Fall back to own method only for non-native mock events.
+    }
+  }
+  const ownFn = getOwn(ev, 'stopPropagation');
+  if (typeof ownFn === 'function') {
+    _ReflectApply(ownFn, ev, []);
+    return true;
+  }
+  return false;
+}
+
+function safeEventTarget(ev, domPrims) {
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  return readEventPropSafe(ev, 'target', prims.eventTargetGet, null);
 }
 
 const MODULE_DOM_PRIMORDIALS = captureDomPrimordials(_rootGlobal);
@@ -5847,7 +6202,7 @@ function isTrustedUiEvent(ev, expectedTarget, domPrims) {
     return isNativeTrustedEvent(ev, expectedTarget, prims);
   }
   if (prims.eventTypeGet && prims.eventIsTrustedGet) {
-    let isNativeEv = false;
+    let isNativeEv;
     try {
       prims.eventTypeGet(ev);
       isNativeEv = true;
@@ -6024,7 +6379,11 @@ out.MODULE_DOM_PRIMORDIALS = MODULE_DOM_PRIMORDIALS;
 out.isNativeTrustedEvent = isNativeTrustedEvent;
 out.isTrustedUiEvent = isTrustedUiEvent;
 out.readEventModifierSafe = readEventModifierSafe;
+out.readAnyEventModifierSafe = readAnyEventModifierSafe;
 out.readEventPropSafe = readEventPropSafe;
+out.safePreventDefault = safePreventDefault;
+out.safeStopPropagation = safeStopPropagation;
+out.safeEventTarget = safeEventTarget;
 out.getNestedMap = getNestedMap;
 out.hasNestedMap = hasNestedMap;
 out.setNestedMap = setNestedMap;
@@ -6182,6 +6541,8 @@ const _OrigPromiseSpeciesGetterString =
   typeof _OrigPromiseSpeciesGetter === 'function' ? _FunctionToString(_OrigPromiseSpeciesGetter) : null;
 const _NOOP = () => undefined;
 const _HARDENED_PROMISES = new _WeakSet();
+const _SHADOWED_GETTERS = new _WeakSet();
+const _ObjectCtor = Object;
 
 const _AsyncFunctionProto = _ObjectGetPrototypeOf(async function () {});
 const _GeneratorFunctionProto = _ObjectGetPrototypeOf(function* () {});
@@ -7073,6 +7434,43 @@ function defineSafeThenShadowIfMissing(obj) {
   }
 }
 
+function wrapOwnGetterAccessorSafe(propDesc) {
+  const clonedAcc = cloneOwnDescriptorSafe(propDesc);
+  if (!clonedAcc) return null;
+  if (typeof clonedAcc.get === 'function' && !_WeakSetHas(_SHADOWED_GETTERS, clonedAcc.get)) {
+    const origGet = clonedAcc.get;
+    const wrappedGet = function shadowedGetter() {
+      return shadowThenableDeepInner(_ReflectApply(origGet, this, []), new _WeakMap(), 0);
+    };
+    _WeakSetAdd(_SHADOWED_GETTERS, wrappedGet);
+    clonedAcc.get = wrappedGet;
+  }
+  return clonedAcc;
+}
+
+function getExtensibleCollectionSlotKind(val) {
+  if (_MapSizeGet) {
+    try { _MapSizeGet(val); return 'map'; } catch { /* not a Map */ }
+  }
+  if (_SetSizeGet) {
+    try { _SetSizeGet(val); return 'set'; } catch { /* not a Set */ }
+  }
+  return null;
+}
+
+function isUnpoisonedPlainObjectCtor() {
+  const ctorDesc = _ObjectGetOwnPropertyDescriptor(_ObjectPrototype, 'constructor');
+  if (
+    !ctorDesc ||
+    _ObjectHasOwn(ctorDesc, 'get') ||
+    _ObjectHasOwn(ctorDesc, 'set') ||
+    ctorDesc.value !== _ObjectCtor
+  ) {
+    return false;
+  }
+  return hasNoStaticSpecies(_ObjectCtor);
+}
+
 function copyShadowedOwnProps(src, dst, seenMap, depth, skipLength) {
   let hasOwnThen = false;
   const keys = getAllOwnKeys(src);
@@ -7099,14 +7497,8 @@ function copyShadowedOwnProps(src, dst, seenMap, depth, skipLength) {
       continue;
     }
     if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
-      const clonedAcc = cloneOwnDescriptorSafe(propDesc);
+      const clonedAcc = wrapOwnGetterAccessorSafe(propDesc);
       if (clonedAcc) {
-        if (typeof clonedAcc.get === 'function') {
-          const origGet = clonedAcc.get;
-          clonedAcc.get = function shadowedGetter() {
-            return shadowThenableDeepInner(_ReflectApply(origGet, this, []), new _WeakMap(), 0);
-          };
-        }
         try { _ObjectDefineProperty(dst, k, clonedAcc); } catch { /* skip non-redefinable intrinsic */ }
       }
       continue;
@@ -7158,30 +7550,29 @@ function cloneAndShadowSlotObject(val, slotKind, seenMap, depth, freezeResult) {
     return freezeResult ? _ObjectFreeze(clone) : clone;
   } else {
     const mirror = _ObjectCreate(_ObjectGetPrototypeOf(val));
-    const handler = {
-      get(_t, prop, receiver) {
-        if (prop === 'then') {
-          if (_ObjectHasOwn(mirror, 'then')) return mirror.then;
-          return undefined;
-        }
-        if (_ObjectHasOwn(mirror, prop)) return mirror[prop];
-        const rawVal = _ReflectGet(val, prop, val);
-        if (typeof rawVal === 'function' && prop !== 'constructor') {
-          return function boundSlotMethod() {
-            const callThis = this === receiver || this === undefined ? val : this;
-            return _ReflectApply(rawVal, callThis, arguments);
-          };
-        }
-        return rawVal;
-      },
-      has(_t, prop) {
-        if (prop === 'then') return true;
-        return prop in mirror || prop in val;
-      },
-      getOwnPropertyDescriptor(_t, prop) {
-        if (_ObjectHasOwn(mirror, prop)) return _ObjectGetOwnPropertyDescriptor(mirror, prop);
+    const handler = _ObjectCreate(null);
+    handler.get = function getSlotProp(_t, prop, receiver) {
+      if (prop === 'then') {
+        if (_ObjectHasOwn(mirror, 'then')) return mirror.then;
         return undefined;
-      },
+      }
+      if (_ObjectHasOwn(mirror, prop)) return mirror[prop];
+      const rawVal = _ReflectGet(val, prop, val);
+      if (typeof rawVal === 'function' && prop !== 'constructor') {
+        return function boundSlotMethod() {
+          const callThis = this === receiver || this === undefined ? val : this;
+          return _ReflectApply(rawVal, callThis, arguments);
+        };
+      }
+      return rawVal;
+    };
+    handler.has = function hasSlotProp(_t, prop) {
+      if (prop === 'then') return true;
+      return prop in mirror || prop in val;
+    };
+    handler.getOwnPropertyDescriptor = function getSlotOwnPropDesc(_t, prop) {
+      if (_ObjectHasOwn(mirror, prop)) return _ObjectGetOwnPropertyDescriptor(mirror, prop);
+      return undefined;
     };
     if (freezeResult) {
       handler.set = () => false;
@@ -7210,7 +7601,7 @@ function cloneAndShadowPlainTree(val, seenMap, depth, freezeResult, preserveProt
   if (isArr) {
     clone = [];
   } else {
-    let proto = _ObjectPrototype;
+    let proto;
     try {
       proto = _ObjectGetPrototypeOf(val);
     } catch {
@@ -7239,7 +7630,7 @@ function cloneAndShadowFunction(val, seenMap, depth, freezeResult) {
       if (dstDesc && !dstDesc.configurable) continue;
     }
     if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
-      const clonedAcc = cloneOwnDescriptorSafe(propDesc);
+      const clonedAcc = wrapOwnGetterAccessorSafe(propDesc);
       if (clonedAcc) {
         try {
           _ObjectDefineProperty(wrapper, k, clonedAcc);
@@ -7279,7 +7670,8 @@ function shadowThenableDeepInner(val, seenMap, depth) {
   if (_WeakMapHas(seenMap, val)) {
     return _WeakMapGet(seenMap, val);
   }
-  if (isNativePromise(val)) {
+  const isArr = _ArrayIsArray(val);
+  if (!isArr && isNativePromise(val)) {
     const safeP = _WeakSetHas(_HARDENED_PROMISES, val) ? val : hardenReturnedPromise(val);
     _WeakMapSet(seenMap, val, safeP);
     return safeP;
@@ -7304,7 +7696,20 @@ function shadowThenableDeepInner(val, seenMap, depth) {
       const k = fnKeys[i];
       if (k === 'then' || k === 'prototype') continue;
       const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
-      if (!propDesc || _ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) continue;
+      if (!propDesc) continue;
+      if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
+        if (typeof propDesc.get === 'function' && !_WeakSetHas(_SHADOWED_GETTERS, propDesc.get)) {
+          if (propDesc.configurable) {
+            const wrappedAcc = wrapOwnGetterAccessorSafe(propDesc);
+            if (wrappedAcc) {
+              _ObjectDefineProperty(val, k, wrappedAcc);
+            }
+          } else {
+            needsFnClone = true;
+          }
+        }
+        continue;
+      }
       const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
       if (nextVal !== propDesc.value) {
         if (propDesc.configurable) {
@@ -7331,16 +7736,19 @@ function shadowThenableDeepInner(val, seenMap, depth) {
     _WeakMapSet(seenMap, val, masked);
     return masked;
   }
-  const slotKind = getBuiltinInternalSlotKind(val);
   if (!isExt) {
-    if (slotKind !== null) {
-      return cloneAndShadowSlotObject(val, slotKind, seenMap, depth, true);
+    if (!isArr) {
+      const slotKind = getBuiltinInternalSlotKind(val);
+      if (slotKind !== null) {
+        return cloneAndShadowSlotObject(val, slotKind, seenMap, depth, true);
+      }
     }
     return cloneAndShadowPlainTree(val, seenMap, depth, true, !isPlainObjectOrArrayForClone(val));
   }
   defineSafeThenShadowIfMissing(val);
   _WeakMapSet(seenMap, val, val);
-  if (slotKind === 'map') {
+  const collectionKind = isArr ? null : getExtensibleCollectionSlotKind(val);
+  if (collectionKind === 'map') {
     const entries = [];
     let changed = false;
     _MapForEach(val, (mv, mk) => {
@@ -7355,7 +7763,7 @@ function shadowThenableDeepInner(val, seenMap, depth) {
         _MapSet(val, entries[i][0], entries[i][1]);
       }
     }
-  } else if (slotKind === 'set') {
+  } else if (collectionKind === 'set') {
     const entries = [];
     let changed = false;
     _SetForEach(val, (sv) => {
@@ -7371,47 +7779,44 @@ function shadowThenableDeepInner(val, seenMap, depth) {
     }
   }
   let needsPlainClone = false;
-  if (_ArrayIsArray(val)) {
-    for (let i = 0; i < val.length; i += 1) {
-      const itemDesc = _ObjectGetOwnPropertyDescriptor(val, i);
-      if (!itemDesc || _ObjectHasOwn(itemDesc, 'get') || _ObjectHasOwn(itemDesc, 'set')) continue;
-      const nextItem = shadowThenableDeepInner(itemDesc.value, seenMap, depth + 1);
-      if (nextItem !== itemDesc.value) {
-        if (itemDesc.configurable) {
-          _ObjectDefineProperty(
-            val,
-            i,
-            makeDataDesc(nextItem, _Boolean(itemDesc.writable), _Boolean(itemDesc.enumerable), true)
-          );
+  const keys = getAllOwnKeys(val);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === 'then' || (isArr && k === 'length')) continue;
+    const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
+    if (!propDesc) continue;
+    if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
+      if (typeof propDesc.get === 'function' && !_WeakSetHas(_SHADOWED_GETTERS, propDesc.get)) {
+        if (propDesc.configurable) {
+          const wrappedAcc = wrapOwnGetterAccessorSafe(propDesc);
+          if (wrappedAcc) {
+            _ObjectDefineProperty(val, k, wrappedAcc);
+          }
         } else {
           needsPlainClone = true;
         }
       }
+      continue;
     }
-  } else {
-    const keys = getAllOwnKeys(val);
-    for (let i = 0; i < keys.length; i += 1) {
-      const k = keys[i];
-      if (k === 'then') continue;
-      const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
-      if (!propDesc || _ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) continue;
-      const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
-      if (nextVal !== propDesc.value) {
-        if (propDesc.configurable) {
-          _ObjectDefineProperty(
-            val,
-            k,
-            makeDataDesc(nextVal, _Boolean(propDesc.writable), _Boolean(propDesc.enumerable), true)
-          );
-        } else {
-          needsPlainClone = true;
-        }
+    const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
+    if (nextVal !== propDesc.value) {
+      if (propDesc.configurable) {
+        _ObjectDefineProperty(
+          val,
+          k,
+          makeDataDesc(nextVal, _Boolean(propDesc.writable), _Boolean(propDesc.enumerable), true)
+        );
+      } else {
+        needsPlainClone = true;
       }
     }
   }
   if (needsPlainClone) {
-    if (slotKind !== null) {
-      return cloneAndShadowSlotObject(val, slotKind, seenMap, depth, false);
+    if (!isArr) {
+      const slotKind = collectionKind !== null ? collectionKind : getBuiltinInternalSlotKind(val);
+      if (slotKind !== null) {
+        return cloneAndShadowSlotObject(val, slotKind, seenMap, depth, false);
+      }
     }
     if (isPlainObjectOrArrayForClone(val)) {
       return cloneAndShadowPlainTree(val, seenMap, depth, false, false);
@@ -7419,6 +7824,69 @@ function shadowThenableDeepInner(val, seenMap, depth) {
     return cloneAndShadowPlainTree(val, seenMap, depth, false, true);
   }
   return shadowThenableOnResolvedValue(val);
+}
+
+function shadowThenablePlainJsonInner(val, seenMap, depth) {
+  if (val === null || typeof val !== 'object') {
+    return val;
+  }
+  if (depth > MAX_SHADOW_DEPTH) {
+    throw new _Error('ERR_THENABLE_SHADOW_DEPTH');
+  }
+  if (_WeakMapHas(seenMap, val)) {
+    return _WeakMapGet(seenMap, val);
+  }
+  if (!isPlainObjectOrArrayForClone(val) || !_ObjectIsExtensible(val)) {
+    return shadowThenableDeepInner(val, seenMap, depth);
+  }
+  _WeakMapSet(seenMap, val, val);
+  if (_ArrayIsArray(val)) {
+    defineSafeThenShadowIfMissing(val);
+    for (let i = 0; i < val.length; i += 1) {
+      if (_ObjectHasOwn(val, i)) {
+        const nextItem = shadowThenablePlainJsonInner(val[i], seenMap, depth + 1);
+        if (nextItem !== val[i]) {
+          _ObjectDefineProperty(val, i, makeDataDesc(nextItem, true, true, true));
+        }
+      }
+    }
+    return val;
+  }
+  const ownThenDesc = _ObjectGetOwnPropertyDescriptor(val, 'then');
+  if (ownThenDesc) {
+    if (_ObjectHasOwn(ownThenDesc, 'get') || _ObjectHasOwn(ownThenDesc, 'set') || typeof ownThenDesc.value === 'function') {
+      return shadowThenableDeepInner(val, seenMap, depth);
+    }
+    const nextThen = shadowThenablePlainJsonInner(ownThenDesc.value, seenMap, depth + 1);
+    _ObjectDefineProperty(val, 'then', makeDataDesc(nextThen, false, _Boolean(ownThenDesc.enumerable), false));
+  } else {
+    _ObjectDefineProperty(val, 'then', makeDataDesc(undefined, false, false, false));
+  }
+  const keys = _ObjectKeys(val);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === 'then') continue;
+    const child = val[k];
+    const nextChild = shadowThenablePlainJsonInner(child, seenMap, depth + 1);
+    if (nextChild !== child) {
+      _ObjectDefineProperty(val, k, makeDataDesc(nextChild, true, true, true));
+    }
+  }
+  return val;
+}
+
+/**
+ * Fast-path recursive thenable shadowing for freshly created host JSON trees
+ * (e.g. `JSON.parse`, `sanitizeBusPayload`), avoiding per-node slot-probe exceptions.
+ *
+ * @param {unknown} val
+ * @returns {unknown}
+ */
+function shadowThenablePlainJson(val) {
+  if (val === null || typeof val !== 'object') {
+    return val;
+  }
+  return shadowThenablePlainJsonInner(val, new _WeakMap(), 0);
 }
 
 /**
@@ -7545,6 +8013,22 @@ function invokePromiseNoopThen(target) {
 function isNativePromise(val) {
   if (val === null || typeof val !== 'object') return false;
   if (_WeakSetHas(_HARDENED_PROMISES, val)) return true;
+  if (!_ObjectHasOwn(val, 'constructor')) {
+    let fastProto = null;
+    try {
+      fastProto = _ObjectGetPrototypeOf(val);
+    } catch {
+      fastProto = undefined;
+    }
+    if ((fastProto === _ObjectPrototype || fastProto === null) && (fastProto === null || isUnpoisonedPlainObjectCtor())) {
+      try {
+        invokePromiseNoopThen(val);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
   const directProbe = probePromiseBrandOnTarget(val, val);
   if (directProbe !== null) return directProbe;
   if (!_ObjectHasOwn(val, 'constructor')) {
@@ -7947,6 +8431,7 @@ module.exports = {
   pinSafePromiseConstructor,
   shadowThenableOnResolvedValue,
   shadowThenableDeep,
+  shadowThenablePlainJson,
   hardenReturnedPromise,
   isNativePromise,
   makeResolvedPromise,
@@ -8310,7 +8795,7 @@ const IMAGE_FN_NAME_MAP = createLookupMap([
   'image',
   'src',
 ]);
-const KEYFRAMES_NAME_RE = /^@-?(?:webkit-)?keyframes\s+([a-zA-Z0-9_-]+)/i;
+const KEYFRAMES_NAME_RE = /^@-?(?:webkit-)?keyframes\s+(?:"((?:\\.|[^"\\])+)"|'((?:\\.|[^'\\])+)'|((?:\\.|[^\s{;])+))/i;
 const ANIM_DECL_RE = /(^|[;{])(\s*animation(?:-name)?\s*:)([^;}]+)/gi;
 const IDENT_TOKEN_RE = /[a-zA-Z0-9_-]+/g;
 
@@ -9056,6 +9541,12 @@ function hasDisallowedOwnerUrl(str) {
       i += 1;
       continue;
     }
+    if (ch === '/' && i + 1 < str.length && str[i + 1] === '*') {
+      const endComment = _StringIndexOf(str, '*/', i + 2);
+      if (endComment === -1) return true;
+      i = endComment + 2;
+      continue;
+    }
     if (ch === '"' || ch === "'") {
       quote = ch;
       i += 1;
@@ -9162,9 +9653,35 @@ function hasForbiddenOwnerNesting(cleanCss, inKeyframes = false) {
 }
 
 function hasDisallowedOwnerAtRule(decoded) {
+  let quote = null;
   let i = 0;
   while (i < decoded.length) {
-    if (decoded[i] !== '@') {
+    const ch = decoded[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && i + 1 < decoded.length && decoded[i + 1] === '*') {
+      const endComment = _StringIndexOf(decoded, '*/', i + 2);
+      if (endComment === -1) return true;
+      i = endComment + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch !== '@') {
       i += 1;
       continue;
     }
@@ -9284,13 +9801,25 @@ function validateSafeCssText(cssText, opts) {
     }
     if (
       hasDisallowedOwnerUrl(strippedSpace) ||
+      (strippedCollapsed !== strippedSpace && hasDisallowedOwnerUrl(strippedCollapsed)) ||
       (decoded !== strippedSpace && hasDisallowedOwnerUrl(decoded)) ||
       (identDecoded !== strippedSpace && hasDisallowedOwnerUrl(identDecoded)) ||
+      (identDecodedSpace !== strippedSpace &&
+        identDecodedSpace !== identDecoded &&
+        hasDisallowedOwnerUrl(identDecodedSpace)) ||
+      (identDecodedCollapsed !== strippedSpace &&
+        identDecodedCollapsed !== identDecoded &&
+        identDecodedCollapsed !== identDecodedSpace &&
+        hasDisallowedOwnerUrl(identDecodedCollapsed)) ||
       hasDisallowedOwnerImageFunction(strippedSpace) ||
       (strippedCollapsed !== strippedSpace && hasDisallowedOwnerImageFunction(strippedCollapsed)) ||
       (identDecoded !== strippedSpace && hasDisallowedOwnerImageFunction(identDecoded)) ||
+      (identDecodedSpace !== strippedSpace &&
+        identDecodedSpace !== identDecoded &&
+        hasDisallowedOwnerImageFunction(identDecodedSpace)) ||
       (identDecodedCollapsed !== identDecoded &&
         identDecodedCollapsed !== strippedCollapsed &&
+        identDecodedCollapsed !== identDecodedSpace &&
         hasDisallowedOwnerImageFunction(identDecodedCollapsed))
     ) {
       return { ok: false, reason: 'ERR_UNSAFE_CSS_CONSTRUCT' };
@@ -9446,7 +9975,8 @@ function collectDeclaredKeyframes(cleanCss, nameSet) {
       collectDeclaredKeyframes(body, nameSet);
     } else {
       const km = _RegExpExec(KEYFRAMES_NAME_RE, prelude);
-      if (km && km[1]) _SetAdd(nameSet, km[1]);
+      const kfName = km ? km[1] || km[2] || km[3] : '';
+      if (kfName) _SetAdd(nameSet, kfName);
     }
     i = closeIdx + 1;
   }
@@ -9513,18 +10043,19 @@ function scopeCssToOwner(cssText, pluginId, sharedKeyframes) {
       const trimmed = _StringTrim(parts[idx]);
       if (!trimmed) continue;
       let scoped;
+      const lowerTrimmed = _StringToLowerCase(trimmed);
       const isExactHostSelector =
-        _StringStartsWith(trimmed, ':host') &&
-        (trimmed.length === 5 ||
-          trimmed[5] === '(' ||
-          trimmed[5] === ':' ||
-          trimmed[5] === '.' ||
-          trimmed[5] === '[' ||
-          trimmed[5] === ' ' ||
-          trimmed[5] === '>' ||
-          trimmed[5] === '+' ||
-          trimmed[5] === '~' ||
-          trimmed[5] === ',');
+        _StringStartsWith(lowerTrimmed, ':host') &&
+        (lowerTrimmed.length === 5 ||
+          lowerTrimmed[5] === '(' ||
+          lowerTrimmed[5] === ':' ||
+          lowerTrimmed[5] === '.' ||
+          lowerTrimmed[5] === '[' ||
+          isWhitespaceChar(lowerTrimmed[5]) ||
+          lowerTrimmed[5] === '>' ||
+          lowerTrimmed[5] === '+' ||
+          lowerTrimmed[5] === '~' ||
+          lowerTrimmed[5] === ',');
       if (isExactHostSelector) {
         scoped = trimmed;
       } else if (
@@ -9575,11 +10106,12 @@ function scopeCssToOwner(cssText, pluginId, sharedKeyframes) {
     } else if (_StringStartsWith(lowerPrelude, '@keyframes') || _StringStartsWith(lowerPrelude, '@-webkit-keyframes')) {
       const trimmedPrelude = _StringTrim(prelude);
       const km = _RegExpExec(KEYFRAMES_NAME_RE, trimmedPrelude);
-      if (km && km[1]) {
-        const nameIdx = _StringIndexOf(prelude, km[1]);
+      const kfName = km ? km[1] || km[2] || km[3] : '';
+      if (kfName) {
+        const nameIdx = _StringIndexOf(prelude, kfName);
         const scopedPrelude =
           nameIdx >= 0
-            ? `${_StringSlice(prelude, 0, nameIdx)}${km[1]}${kfSuffix}${_StringSlice(prelude, nameIdx + km[1].length)}`
+            ? `${_StringSlice(prelude, 0, nameIdx)}${kfName}${kfSuffix}${_StringSlice(prelude, nameIdx + kfName.length)}`
             : prelude;
         out += `${scopedPrelude}{${body}}`;
       } else {
@@ -12086,13 +12618,9 @@ const {
   getOwn,
   regexTestSafe,
   reportSafeWarn,
+  MODULE_DOM_PRIMORDIALS,
   _Number,
 } = require('./primordials');
-
-const _NativeMutationObserver =
-  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
-    ? globalThis.MutationObserver
-    : null;
 
 const _RGB_COLOR_RE = /^rgba?\(\s*([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*[,/]\s*([0-9.]+))?\s*\)$/i;
 const HOST_LOCALE_STORAGE_KEY = 'addon-host:settings-ui-lang';
@@ -12191,6 +12719,7 @@ const DARK_TOKENS = freezeNullDict({
   '--ag-border': 'rgba(255, 255, 255, 0.09)',
   '--ag-border-strong': '#64748b',
   '--ag-input-border': '#64748b',
+  '--ag-progress-track': '#090d14',
   '--ag-toggle-off-bg': '#64748b',
   '--ag-toggle-off-border': '#94a3b8',
   '--ag-text': '#f1f5f9',
@@ -12230,6 +12759,7 @@ const LIGHT_TOKENS = freezeNullDict({
   '--ag-border': 'rgba(15, 23, 42, 0.11)',
   '--ag-border-strong': '#64748b',
   '--ag-input-border': '#64748b',
+  '--ag-progress-track': '#e2e8f0',
   '--ag-toggle-off-bg': '#64748b',
   '--ag-toggle-off-border': '#475569',
   '--ag-text': '#0f172a',
@@ -12402,7 +12932,7 @@ function createThemeAndI18n(doc, win, opts) {
   try {
     const MutationObs =
       (win && win !== globalThis && typeof win.MutationObserver === 'function' ? win.MutationObserver : null) ||
-      _NativeMutationObserver ||
+      MODULE_DOM_PRIMORDIALS.MutationObserverCtor ||
       (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
     if (typeof MutationObs === 'function' && doc) {
       themeObserver = new MutationObs(scheduleMediaCheck);
@@ -12623,11 +13153,14 @@ function createThemeAndI18n(doc, win, opts) {
     return (key, params = null) => {
       const k = _String(key || '');
       if (!k) return '';
+      const rawLocale = _String(getLocale() || 'en');
+      const fullLoc = _StringToLowerCase(rawLocale);
       const lang = getLanguage();
-      const fullLoc = _StringToLowerCase(_String(getLocale() || 'en'));
+      const hitKey = resolveLocaleDictKey(safeBundles, rawLocale, fullLoc, lang);
       const langDict =
-        (_ObjectHasOwn(safeBundles, fullLoc) && safeBundles[fullLoc] && typeof safeBundles[fullLoc] === 'object' ? safeBundles[fullLoc] : null) ||
-        (_ObjectHasOwn(safeBundles, lang) && safeBundles[lang] && typeof safeBundles[lang] === 'object' ? safeBundles[lang] : null);
+        hitKey !== null && safeBundles[hitKey] && typeof safeBundles[hitKey] === 'object'
+          ? safeBundles[hitKey]
+          : null;
       const enDict = _ObjectHasOwn(safeBundles, 'en') && safeBundles.en && typeof safeBundles.en === 'object' ? safeBundles.en : null;
       const tpl =
         (langDict && _ObjectHasOwn(langDict, k) && typeof langDict[k] === 'string'
@@ -13453,6 +13986,10 @@ const SCHEMA_UI_CSS = `
   outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 2px;
 }
+.ag-tab-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .ag-field-error {
   font-size: 11.5px;
   color: var(--ag-danger, #f87171);
@@ -13461,24 +13998,32 @@ const SCHEMA_UI_CSS = `
 .ag-progress {
   appearance: none;
   -webkit-appearance: none;
+  box-sizing: border-box;
   width: 100%;
-  height: 6px;
-  border: none;
+  height: 8px;
+  border: 1px solid var(--ag-border-strong, #64748b);
   border-radius: 999px;
   overflow: hidden;
-  background: var(--ag-border-strong, rgba(255, 255, 255, 0.14));
+  background: var(--ag-progress-track, #090d14);
 }
 .ag-progress::-webkit-progress-bar {
-  background: var(--ag-border-strong, rgba(255, 255, 255, 0.14));
+  background: var(--ag-progress-track, #090d14);
   border-radius: 999px;
 }
 .ag-progress::-webkit-progress-value {
-  background: var(--ag-primary-hover, #3b82f6);
+  background: var(--ag-accent, #38bdf8);
   border-radius: 999px;
 }
-.ag-progress[data-variant="success"]::-webkit-progress-value { background: var(--ag-success, #4ade80); }
-.ag-progress[data-variant="warning"]::-webkit-progress-value { background: var(--ag-warning, #fbbf24); }
-.ag-progress[data-variant="danger"]::-webkit-progress-value { background: var(--ag-danger, #f87171); }
+.ag-progress::-moz-progress-bar {
+  background: var(--ag-accent, #38bdf8);
+  border-radius: 999px;
+}
+.ag-progress[data-variant="success"]::-webkit-progress-value,
+.ag-progress[data-variant="success"]::-moz-progress-bar { background: var(--ag-success, #4ade80); }
+.ag-progress[data-variant="warning"]::-webkit-progress-value,
+.ag-progress[data-variant="warning"]::-moz-progress-bar { background: var(--ag-warning, #fbbf24); }
+.ag-progress[data-variant="danger"]::-webkit-progress-value,
+.ag-progress[data-variant="danger"]::-moz-progress-bar { background: var(--ag-danger, #f87171); }
 .ag-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .ag-list-item {
   display: flex;
@@ -13651,7 +14196,6 @@ function createSchemaUiController(doc, containerEl, options) {
       }
       const kids = controlEl.childNodes || [];
       const isTabsControl = controlEl.getAttribute('data-ag-tabs') === '1';
-      let rovingTab = null;
       for (let i = 0; i < kids.length; i += 1) {
         const kid = kids[i];
         if (kid && 'disabled' in kid) {
@@ -13659,22 +14203,43 @@ function createSchemaUiController(doc, containerEl, options) {
             typeof kid.getAttribute === 'function' && kid.getAttribute('data-ag-opt-disabled') === '1';
           kid.disabled = disabled || optDisabled;
         }
-        if (isTabsControl && kid && typeof kid.setAttribute === 'function') {
-          if (disabled) {
-            kid.setAttribute('tabindex', '-1');
-          } else if (!rovingTab && typeof kid.getAttribute === 'function' && kid.getAttribute('aria-selected') === 'true') {
-            rovingTab = kid;
+      }
+      if (isTabsControl) {
+        syncTabsRovingTabindex(controlEl, disabled ? null : undefined, disabled);
+      }
+    }
+  }
+
+  function syncTabsRovingTabindex(tablistEl, preferredBtn, groupDisabled = false) {
+    if (!tablistEl) return;
+    const kids = tablistEl.childNodes || [];
+    let target = null;
+    if (!groupDisabled) {
+      if (preferredBtn && !preferredBtn.disabled && typeof preferredBtn.setAttribute === 'function') {
+        target = preferredBtn;
+      } else {
+        for (let i = 0; i < kids.length; i += 1) {
+          const kid = kids[i];
+          if (kid && !kid.disabled && typeof kid.getAttribute === 'function' && kid.getAttribute('aria-selected') === 'true') {
+            target = kid;
+            break;
+          }
+        }
+        if (!target) {
+          for (let i = 0; i < kids.length; i += 1) {
+            const kid = kids[i];
+            if (kid && !kid.disabled) {
+              target = kid;
+              break;
+            }
           }
         }
       }
-      if (isTabsControl && !disabled) {
-        if (!rovingTab && kids.length > 0) rovingTab = kids[0];
-        for (let i = 0; i < kids.length; i += 1) {
-          const kid = kids[i];
-          if (kid && typeof kid.setAttribute === 'function') {
-            kid.setAttribute('tabindex', kid === rovingTab ? '0' : '-1');
-          }
-        }
+    }
+    for (let i = 0; i < kids.length; i += 1) {
+      const kid = kids[i];
+      if (kid && typeof kid.setAttribute === 'function') {
+        kid.setAttribute('tabindex', !groupDisabled && kid === target && !kid.disabled ? '0' : '-1');
       }
     }
   }
@@ -13725,34 +14290,7 @@ function createSchemaUiController(doc, containerEl, options) {
     const resolveFieldName = () => (typeof fieldNameOrGetter === 'function' ? fieldNameOrGetter() : fieldNameOrGetter);
     const syncTabRovingTabindex = (selectedBtn) => {
       if (cfg.role !== 'tab') return;
-      const kids = targetEl.childNodes || [];
-      let matched = null;
-      if (selectedBtn && !selectedBtn.disabled && typeof selectedBtn.setAttribute === 'function') {
-        matched = selectedBtn;
-      } else {
-        for (let j = 0; j < kids.length; j += 1) {
-          const kid = kids[j];
-          if (kid && !kid.disabled && typeof kid.getAttribute === 'function' && kid.getAttribute(cfg.activeAttr) === 'true') {
-            matched = kid;
-            break;
-          }
-        }
-        if (!matched) {
-          for (let j = 0; j < kids.length; j += 1) {
-            const kid = kids[j];
-            if (kid && !kid.disabled) {
-              matched = kid;
-              break;
-            }
-          }
-        }
-      }
-      for (let j = 0; j < kids.length; j += 1) {
-        const kid = kids[j];
-        if (kid && typeof kid.setAttribute === 'function') {
-          kid.setAttribute('tabindex', kid === matched && !kid.disabled ? '0' : '-1');
-        }
-      }
+      syncTabsRovingTabindex(targetEl, selectedBtn || undefined, false);
     };
     const activateEntry = (entry) => {
       if (!entry || !entry.btn || entry.btn.disabled) return;
@@ -14213,6 +14751,9 @@ function createSchemaUiController(doc, containerEl, options) {
               const optEl = doc.createElement('option');
               optEl.value = _String(rawOptVal);
               optEl.textContent = _String(isObjOpt ? getOwn(o, 'label') || rawOptVal : o);
+              if (isObjOpt && getOwn(o, 'disabled') === true) {
+                optEl.disabled = true;
+              }
               ref.controlEl.appendChild(optEl);
             }
             ref.optSig = optSig;
@@ -14246,23 +14787,15 @@ function createSchemaUiController(doc, containerEl, options) {
           } else {
             const activeStr = val !== undefined && val !== null ? _String(val) : '';
             const kids = ref.controlEl.childNodes || [];
-            let activeKid = null;
             for (let i = 0; i < kids.length; i += 1) {
               const kid = kids[i];
               if (kid && typeof kid.getAttribute === 'function' && typeof kid.setAttribute === 'function') {
                 const isSelected = kid.getAttribute(btnCfg.valueAttr) === activeStr;
                 kid.setAttribute(btnCfg.activeAttr, isSelected ? 'true' : 'false');
-                if (isSelected && !activeKid) activeKid = kid;
               }
             }
             if (isTabs) {
-              const rovingTarget = activeKid || (kids.length > 0 ? kids[0] : null);
-              for (let i = 0; i < kids.length; i += 1) {
-                const kid = kids[i];
-                if (kid && typeof kid.setAttribute === 'function') {
-                  kid.setAttribute('tabindex', kid === rovingTarget ? '0' : '-1');
-                }
-              }
+              syncTabsRovingTabindex(ref.controlEl, undefined, false);
             }
           }
           applyCommonFlags(ref.wrapperEl, ref.controlEl, node);
@@ -14568,6 +15101,9 @@ function createSchemaUiController(doc, containerEl, options) {
           const optEl = doc.createElement('option');
           optEl.value = _String(rawOptVal);
           optEl.textContent = _String(isObjOpt ? getOwn(o, 'label') || rawOptVal : o);
+          if (isObjOpt && getOwn(o, 'disabled') === true) {
+            optEl.disabled = true;
+          }
           controlEl.appendChild(optEl);
         }
         if (stateVal !== undefined && stateVal !== null) controlEl.value = _String(stateVal);
@@ -15499,6 +16035,9 @@ const {
   pushSafeOwn,
   getOwn,
   isTrustedUiEvent,
+  readEventModifierSafe,
+  readEventPropSafe,
+  safePreventDefault,
   captureDomPrimordials,
   MODULE_DOM_PRIMORDIALS,
   captureSafeTimers,
@@ -16272,11 +16811,14 @@ function createToastAndDialogManager(doc, win, options) {
           promptCompositionEndAt = _DateNow();
         });
         inputEl.addEventListener('keydown', (ev) => {
-          if (!ev || ev.key !== 'Enter') return;
+          const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+          if (evKey !== 'Enter') return;
+          const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
+          const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
           if (
             isPromptComposing ||
-            ev.isComposing ||
-            ev.keyCode === 229 ||
+            evComposing ||
+            evKeyCode === 229 ||
             _DateNow() - promptCompositionEndAt < 50 ||
             !isTrustedUiEvent(ev, inputEl, domPrims)
           ) {
@@ -16325,11 +16867,8 @@ function createToastAndDialogManager(doc, win, options) {
 
       if (typeof dlg.addEventListener === 'function') {
         dlg.addEventListener('cancel', (ev) => {
-          if (!isTrustedUiEvent(ev, dlg, domPrims)) {
-            if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-            return;
-          }
-          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          safePreventDefault(ev, domPrims);
+          if (!isTrustedUiEvent(ev, dlg, domPrims)) return;
           finish(mode === DIALOG_MODES.PROMPT ? null : false);
         });
         dlg.addEventListener('close', () => {
@@ -16337,17 +16876,19 @@ function createToastAndDialogManager(doc, win, options) {
           finish(mode === DIALOG_MODES.PROMPT ? null : false);
         });
         dlg.addEventListener('keydown', (ev) => {
-          if (!ev || ev.key !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
+          const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+          if (evKey !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
           const focusables = sr.querySelectorAll(FOCUSABLE_SELECTOR);
           if (!focusables || focusables.length === 0) return;
           const first = focusables[0];
           const last = focusables[focusables.length - 1];
           const active = sr.activeElement || doc.activeElement;
-          if (ev.shiftKey && active === first) {
-            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          const shiftKey = readEventModifierSafe(ev, 'shiftKey', domPrims.keyShiftKeyGet);
+          if (shiftKey && active === first) {
+            safePreventDefault(ev, domPrims);
             if (typeof last.focus === 'function') last.focus();
-          } else if (!ev.shiftKey && active === last) {
-            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          } else if (!shiftKey && active === last) {
+            safePreventDefault(ev, domPrims);
             if (typeof first.focus === 'function') first.focus();
           }
         });
@@ -16664,7 +17205,7 @@ const {
   observeAsyncValue,
   pinSafePromiseConstructor,
   shadowThenableOnResolvedValue,
-  shadowThenableDeep,
+  shadowThenablePlainJson,
   hardenReturnedPromise,
 } = require('./promise-safe');
 
@@ -16884,7 +17425,7 @@ function createServiceBus(options) {
     // Populate cleanArgs via defineSafeDataProp & deep-shadow own `then: undefined`.
     const cleanArgs = [];
     for (let i = 3; i < arguments.length; i += 1) {
-      pushSafe(cleanArgs, shadowThenableDeep(sanitizeBusPayload(arguments[i])));
+      pushSafe(cleanArgs, shadowThenablePlainJson(sanitizeBusPayload(arguments[i])));
     }
     const ret = _ReflectApply(fn, undefined, cleanArgs);
     // Only treat genuine native Promises as async, pin own constructor=undefined
@@ -16897,7 +17438,7 @@ function createServiceBus(options) {
           ret,
           (resolved) => {
             try {
-              resolve(shadowThenableDeep(sanitizeBusPayload(resolved)));
+              resolve(shadowThenablePlainJson(sanitizeBusPayload(resolved)));
             } catch (err) {
               reject(err);
             }
@@ -16907,7 +17448,7 @@ function createServiceBus(options) {
       });
       return hardenReturnedPromise(safePromise);
     }
-    return shadowThenableDeep(sanitizeBusPayload(ret));
+    return shadowThenablePlainJson(sanitizeBusPayload(ret));
   }
 
   function onDidChange(callerPluginId, serviceName, cb) {
@@ -17060,7 +17601,7 @@ module.exports = {
  */
 
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
-const { observeAsyncValue, shadowThenableOnResolvedValue, shadowThenableDeep } = require('./promise-safe');
+const { observeAsyncValue, shadowThenableOnResolvedValue, shadowThenablePlainJson } = require('./promise-safe');
 const {
   _Error,
   _Boolean,
@@ -17183,7 +17724,7 @@ function createEventBus(options) {
         defineOwnDataProp(metaObj, 'sourcePluginId', pluginId);
         const safeMeta = _ObjectFreeze(shadowThenableOnResolvedValue(metaObj));
         const safePayload =
-          cleanPayload === undefined ? undefined : shadowThenableDeep(sanitizeBusPayload(cleanPayload));
+          cleanPayload === undefined ? undefined : shadowThenablePlainJson(sanitizeBusPayload(cleanPayload));
         const ret = entry.handler(
           safePayload,
           safeMeta
@@ -17245,7 +17786,7 @@ module.exports = {
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
 const { STORAGE_PERSISTENCE_MODES } = require('../../core/domain-enums');
 const { safeJsonStringify } = require('../../core/primordial-json');
-const { makeResolvedPromise, makeRejectedPromise, observeAsyncValue, safeResolveAndThen, shadowThenableOnResolvedValue, shadowThenableDeep } = require('./promise-safe');
+const { makeResolvedPromise, makeRejectedPromise, observeAsyncValue, safeResolveAndThen, shadowThenableOnResolvedValue, shadowThenableDeep, shadowThenablePlainJson } = require('./promise-safe');
 const {
   _ObjectFreeze,
   _ObjectCreate,
@@ -17687,7 +18228,7 @@ function createStorageV3(win, options) {
             _MapDelete(bucket.map, key);
             return persistExpiryCleanup(undefined);
           }
-          return shadowThenableDeep(sanitizeBusPayload(rec.v));
+          return shadowThenablePlainJson(sanitizeBusPayload(rec.v));
         });
       },
 
@@ -17700,7 +18241,7 @@ function createStorageV3(win, options) {
             if (rec.exp !== null && rec.exp <= now) {
               pushSafe(expired, k);
             } else {
-              defineSafeDataProp(out, k, shadowThenableDeep(sanitizeBusPayload(rec.v)));
+              defineSafeDataProp(out, k, shadowThenablePlainJson(sanitizeBusPayload(rec.v)));
             }
           });
           const guardedOut = shadowThenableOnResolvedValue(out);
@@ -18898,7 +19439,7 @@ const {
   setNestedMap,
   deleteNestedMap,
   isTrustedUiEvent,
-  readEventModifierSafe,
+  readAnyEventModifierSafe,
   captureDomPrimordials,
   MODULE_DOM_PRIMORDIALS,
   reportSafeWarn,
@@ -19139,10 +19680,10 @@ function createStatusItemRegistry(doc, _win, options) {
     return _ObjectFreeze({
       pluginId: record.pluginId,
       itemId: record.id,
-      shiftKey: readEventModifierSafe(ev, 'shiftKey', domPrims.mouseShiftKeyGet),
-      ctrlKey: readEventModifierSafe(ev, 'ctrlKey', domPrims.mouseCtrlKeyGet),
-      metaKey: readEventModifierSafe(ev, 'metaKey', domPrims.mouseMetaKeyGet),
-      altKey: readEventModifierSafe(ev, 'altKey', domPrims.mouseAltKeyGet),
+      shiftKey: readAnyEventModifierSafe(ev, domPrims, 'shiftKey'),
+      ctrlKey: readAnyEventModifierSafe(ev, domPrims, 'ctrlKey'),
+      metaKey: readAnyEventModifierSafe(ev, domPrims, 'metaKey'),
+      altKey: readAnyEventModifierSafe(ev, domPrims, 'altKey'),
       anchorEl: anchorEl || null,
     });
   }
@@ -19661,6 +20202,9 @@ const {
   _Number,
   _NumberIsInteger,
   isTrustedUiEvent,
+  readAnyEventModifierSafe,
+  captureDomPrimordials,
+  MODULE_DOM_PRIMORDIALS,
 } = require('./primordials');
 
 const SECTION_INSERT_POSITIONS = freezeNullDict({
@@ -19672,10 +20216,6 @@ const SECTION_INSERT_POSITIONS = freezeNullDict({
 
 const _WHITESPACE_RE = /\s+/g;
 const _SINGLE_WS_RE = /\s/;
-const _NativeMutationObserver =
-  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
-    ? globalThis.MutationObserver
-    : null;
 function snapshotArrayLike(list) {
   const out = [];
   if (!list || typeof list.length !== 'number') return out;
@@ -19684,7 +20224,7 @@ function snapshotArrayLike(list) {
 }
 function resolveMutationObserver(win) {
   if (win && win !== globalThis && typeof win.MutationObserver === 'function') return win.MutationObserver;
-  return _NativeMutationObserver || (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
+  return MODULE_DOM_PRIMORDIALS.MutationObserverCtor || (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
 }
 
 const SAFE_ACTION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
@@ -20116,6 +20656,7 @@ function reconcileGroupChildren(grp, desiredButtons) {
  * @returns {Record<string, unknown>}
  */
 function createSectionActionRegistry(doc, win, options) {
+  const domPrims = captureDomPrimordials(win);
   const rawUiSectionTargets = getOwn(options, 'uiSectionTargets');
   const uiSectionTargets = rawUiSectionTargets && typeof rawUiSectionTargets === 'object' ? rawUiSectionTargets : {};
   const rawDefaultExcludes = getOwn(options, 'defaultExcludeAncestorSelectors');
@@ -20343,12 +20884,12 @@ function createSectionActionRegistry(doc, win, options) {
     btn.appendChild(labelSpan);
 
     btn.addEventListener('click', (ev) => {
-      if (!isTrustedUiEvent(ev, btn)) return;
+      if (!isTrustedUiEvent(ev, btn, domPrims)) return;
       invokeRecord(rec, {
-        shiftKey: _Boolean(ev && ev.shiftKey),
-        ctrlKey: _Boolean(ev && ev.ctrlKey),
-        metaKey: _Boolean(ev && ev.metaKey),
-        altKey: _Boolean(ev && ev.altKey),
+        shiftKey: readAnyEventModifierSafe(ev, domPrims, 'shiftKey'),
+        ctrlKey: readAnyEventModifierSafe(ev, domPrims, 'ctrlKey'),
+        metaKey: readAnyEventModifierSafe(ev, domPrims, 'metaKey'),
+        altKey: readAnyEventModifierSafe(ev, domPrims, 'altKey'),
         anchorEl: btn,
       });
     });
@@ -20590,11 +21131,7 @@ function createSectionActionRegistry(doc, win, options) {
       tooltip: typeof rawTooltip === 'string' ? rawTooltip : '',
       badge: rawBadge !== undefined && rawBadge !== null ? _String(rawBadge) : null,
       order:
-        rawOrder !== undefined &&
-        rawOrder !== null &&
-        rawOrder !== '' &&
-        !(typeof rawOrder === 'string' && _StringTrim(rawOrder) === '') &&
-        typeof rawOrder !== 'boolean' &&
+        (typeof rawOrder === 'number' || (typeof rawOrder === 'string' && _StringTrim(rawOrder) !== '')) &&
         _NumberIsFinite(_Number(rawOrder))
           ? _Number(rawOrder)
           : 100,
@@ -20627,11 +21164,7 @@ function createSectionActionRegistry(doc, win, options) {
         if (pTooltip !== undefined) record.tooltip = typeof pTooltip === 'string' ? pTooltip : '';
         if (pBadge !== undefined) record.badge = pBadge === null ? null : _String(pBadge);
         if (
-          pOrder !== undefined &&
-          pOrder !== null &&
-          pOrder !== '' &&
-          !(typeof pOrder === 'string' && _StringTrim(pOrder) === '') &&
-          typeof pOrder !== 'boolean' &&
+          (typeof pOrder === 'number' || (typeof pOrder === 'string' && _StringTrim(pOrder) !== '')) &&
           _NumberIsFinite(_Number(pOrder))
         ) {
           record.order = _Number(pOrder);
@@ -21142,6 +21675,7 @@ function createSettingsPageCoordinator(options) {
       const overlayId = handle && typeof handle.overlayId === 'string' ? handle.overlayId : null;
       return { ok: true, reason: null, handle, overlayId };
     } catch (_err) {
+      reportSafeWarn(`settings-page-coordinator:openSettingsPage(${pluginId}:${pageId})`, _err);
       return { ok: false, reason: 'ERR_SETTINGS_PAGE_RENDER_FAILED' };
     }
   }
@@ -21273,10 +21807,15 @@ const {
   reportSafeWarn,
   safeFormatErrorMessage,
   isTrustedUiEvent,
+  readEventModifierSafe,
+  readEventPropSafe,
+  safePreventDefault,
   captureDomPrimordials,
   MODULE_DOM_PRIMORDIALS,
   _Number,
   _Boolean,
+  regexTestSafe,
+  freezeNullDict,
 } = require('./primordials');
 const {
   _Promise,
@@ -21287,7 +21826,19 @@ const {
   safeResolveAndThen,
   shadowThenableOnResolvedValue,
   shadowThenableDeep,
+  shadowThenablePlainJson,
 } = require('./promise-safe');
+
+const FORM_CONTROL_TAGS = freezeNullDict({
+  BUTTON: true,
+  INPUT: true,
+  SELECT: true,
+  TEXTAREA: true,
+  OPTION: true,
+  OPTGROUP: true,
+  FIELDSET: true,
+});
+const INTEGER_TABINDEX_RE = /^\s*[+-]?\d+\s*$/;
 
 // Null-prototype descriptor isolates property definition from inherited Object.prototype accessors.
 function defineSafeReadOnlyProp(target, key, value) {
@@ -21421,7 +21972,7 @@ function decorateNetResponse(res) {
   attachNonEnumerableMethod(out, 'json', () => {
     try {
       const parsed = _JSONParse(_String(out.bodyText !== undefined && out.bodyText !== null ? out.bodyText : ''));
-      return makeResolvedPromise(shadowThenableDeep(parsed));
+      return makeResolvedPromise(shadowThenablePlainJson(parsed));
     } catch (err) {
       return makeRejectedPromise(err);
     }
@@ -22026,9 +22577,32 @@ function createAddonContextV3(rawOptions) {
     let canvasThemeUnsub = null;
     const isOverlayFocusableVisible = (candidate, rootBoundary) => {
       if (!candidate) return false;
-      if (candidate.disabled === true) return false;
-      if (typeof candidate.hasAttribute === 'function' && candidate.hasAttribute('disabled')) return false;
-      if (typeof candidate.getAttribute === 'function' && candidate.getAttribute('tabindex') === '-1') return false;
+      const candTag = typeof candidate.tagName === 'string' ? _StringToUpperCase(_String(candidate.tagName)) : '';
+      if (_ObjectHasOwn(FORM_CONTROL_TAGS, candTag) && candidate.disabled === true) return false;
+      if (typeof candidate.hasAttribute === 'function' && candidate.hasAttribute('disabled') && _ObjectHasOwn(FORM_CONTROL_TAGS, candTag)) {
+        return false;
+      }
+      if (typeof candidate.hasAttribute === 'function' && candidate.hasAttribute('tabindex')) {
+        const rawTi = candidate.getAttribute('tabindex');
+        if (typeof rawTi !== 'string' || !regexTestSafe(INTEGER_TABINDEX_RE, rawTi) || _Number(rawTi) < 0) {
+          return false;
+        }
+      }
+      if (candTag === 'SUMMARY') {
+        const p = candidate.parentElement || candidate.parentNode;
+        const pTag = p && typeof p.tagName === 'string' ? _StringToUpperCase(_String(p.tagName)) : '';
+        if (pTag !== 'DETAILS') return false;
+        const kids = p.children || p.childNodes || [];
+        let firstSummary = null;
+        for (let k = 0; k < kids.length; k += 1) {
+          const ch = kids[k];
+          if (ch && typeof ch.tagName === 'string' && _StringToUpperCase(_String(ch.tagName)) === 'SUMMARY') {
+            firstSummary = ch;
+            break;
+          }
+        }
+        if (candidate !== firstSummary) return false;
+      }
       if (typeof candidate.matches === 'function') {
         try {
           if (candidate.matches(':disabled')) return false;
@@ -22050,7 +22624,10 @@ function createAddonContextV3(rawOptions) {
             return false;
           }
         }
-        if (cur.style && (cur.style.display === 'none' || cur.style.visibility === 'hidden')) {
+        if (
+          cur.style &&
+          (cur.style.display === 'none' || cur.style.visibility === 'hidden' || cur.style.visibility === 'collapse')
+        ) {
           return false;
         }
         if (cur !== prev && typeof cur.tagName === 'string') {
@@ -22079,7 +22656,7 @@ function createAddonContextV3(rawOptions) {
       if (win && typeof win.getComputedStyle === 'function') {
         try {
           const cs = win.getComputedStyle(candidate);
-          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse')) return false;
         } catch (_csErr) {
           // Ignore getComputedStyle error on detached mock elements.
         }
@@ -22169,9 +22746,42 @@ function createAddonContextV3(rawOptions) {
           if (prevChromeCleanup) prevChromeCleanup();
         };
       }
+      let isOverlayComposing = false;
+      let overlayCompositionEndAt = 0;
+      if (typeof el.addEventListener === 'function') {
+        el.addEventListener(
+          'compositionstart',
+          () => {
+            isOverlayComposing = true;
+          },
+          true
+        );
+        el.addEventListener(
+          'compositionend',
+          () => {
+            isOverlayComposing = false;
+            overlayCompositionEndAt = _DateNow();
+          },
+          true
+        );
+      }
+      const focusModalCandidate = (list, fromEnd) => {
+        const start = fromEnd ? list.length - 1 : 0;
+        const step = fromEnd ? -1 : 1;
+        for (let idx = start; idx >= 0 && idx < list.length; idx += step) {
+          const cand = list[idx];
+          if (!cand || typeof cand.focus !== 'function') continue;
+          cand.focus();
+          if (!domPrims.hasNativeDom) return true;
+          const nowActive = (canvasSr && canvasSr.activeElement) || sr.activeElement || doc.activeElement;
+          if (nowActive === cand) return true;
+        }
+        return false;
+      };
       if (isModal && typeof el.addEventListener === 'function') {
         el.addEventListener('keydown', (ev) => {
-          if (!ev || ev.key !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
+          const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+          if (evKey !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
           const focusableSel =
             'button:not(:disabled):not([disabled]):not([hidden]), input:not(:disabled):not([disabled]):not([hidden]), select:not(:disabled):not([disabled]):not([hidden]), textarea:not(:disabled):not([disabled]):not([hidden]), a[href]:not([hidden]), summary:not([hidden]), [tabindex]:not([tabindex="-1"]):not([hidden])';
           const headerFocusables = sr.querySelectorAll(focusableSel);
@@ -22199,12 +22809,13 @@ function createAddonContextV3(rawOptions) {
           const first = focusables[0];
           const last = focusables[focusables.length - 1];
           const active = (canvasSr && canvasSr.activeElement) || sr.activeElement || doc.activeElement;
-          if (ev.shiftKey && active === first) {
-            if (typeof ev.preventDefault === 'function') ev.preventDefault();
-            if (typeof last.focus === 'function') last.focus();
-          } else if (!ev.shiftKey && active === last) {
-            if (typeof ev.preventDefault === 'function') ev.preventDefault();
-            if (typeof first.focus === 'function') first.focus();
+          const shiftKey = readEventModifierSafe(ev, 'shiftKey', domPrims.keyShiftKeyGet);
+          if (shiftKey && active === first) {
+            safePreventDefault(ev, domPrims);
+            focusModalCandidate(focusables, true);
+          } else if (!shiftKey && active === last) {
+            safePreventDefault(ev, domPrims);
+            focusModalCandidate(focusables, false);
           }
         });
       }
@@ -22299,11 +22910,9 @@ function createAddonContextV3(rawOptions) {
 
       if (isModal && typeof el.addEventListener === 'function') {
         el.addEventListener('cancel', (ev) => {
-          if (!isTrustedUiEvent(ev, el, domPrims)) {
-            if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-            return;
-          }
-          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          safePreventDefault(ev, domPrims);
+          if (!isTrustedUiEvent(ev, el, domPrims)) return;
+          if (isOverlayComposing || _DateNow() - overlayCompositionEndAt < 50) return;
           close();
         });
       }
@@ -22325,14 +22934,28 @@ function createAddonContextV3(rawOptions) {
 
       if (win && typeof win.addEventListener === 'function') {
         const onKeyDown = (ev) => {
-          if (closed || !ev || ev.key !== 'Escape') return;
+          if (closed || !ev) return;
+          const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+          if (evKey !== 'Escape') return;
           if (v3EscapeStack.length > 0 && v3EscapeStack[v3EscapeStack.length - 1] !== close) return;
-          if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
+          const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
+          const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
+          const evDefaultPrevented =
+            readEventPropSafe(ev, 'defaultPrevented', domPrims.eventDefaultPreventedGet, false) === true;
+          if (
+            isOverlayComposing ||
+            evComposing ||
+            evKeyCode === 229 ||
+            _DateNow() - overlayCompositionEndAt < 50 ||
+            evDefaultPrevented
+          ) {
+            return;
+          }
           if (!isTrustedUiEvent(ev, win, domPrims)) return;
           if (escapeHandlers.length > 0) {
             const topHandler = escapeHandlers[escapeHandlers.length - 1];
             escapeHandlers.length -= 1;
-            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            safePreventDefault(ev, domPrims);
             if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
             try {
               if (topHandler() !== false) return;
@@ -22341,7 +22964,7 @@ function createAddonContextV3(rawOptions) {
               return;
             }
           }
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          safePreventDefault(ev, domPrims);
           if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
           close();
         };
@@ -22388,9 +23011,9 @@ function createAddonContextV3(rawOptions) {
           isOpen: () => !closed,
           getState: () => (schemaController ? schemaController.getMaskedState() : null),
           getNodeSnapshot: (target) => {
-            const searchRoot = canvasSr || sr;
-            const found = resolveOverlayTargetElement(searchRoot, searchRoot, target) || (canvasSr ? resolveOverlayTargetElement(sr, sr, target) : null);
-            return buildOverlayNodeSnapshot(found, found && canvasSr && resolveOverlayTargetElement(canvasSr, canvasSr, target) ? canvasSr : sr, doc);
+            const inCanvas = canvasSr ? resolveOverlayTargetElement(canvasSr, canvasSr, target) : null;
+            const found = inCanvas || resolveOverlayTargetElement(sr, sr, target);
+            return buildOverlayNodeSnapshot(found, inCanvas ? canvasSr : sr, doc);
           },
           getTargetViewportBox: (target) => {
             const searchRoot = canvasSr || sr;
@@ -22526,19 +23149,19 @@ function createAddonContextV3(rawOptions) {
 
   const getRemoteBridgeStateFn = () => {
     if (!supportsRemoteHostBridge) {
-      return _ObjectFreeze({ available: false, connected: false, baseUrl: null });
+      return _ObjectFreeze(shadowThenableOnResolvedValue({ available: false, connected: false, baseUrl: null }));
     }
     try {
       const st = hostBridge.getRemoteBridgeStatus();
       const rawBaseUrl = getOwn(st, 'baseUrl');
-      return _ObjectFreeze({
+      return _ObjectFreeze(shadowThenableOnResolvedValue({
         available: true,
         connected: !!(st && getOwn(st, 'connected') === true),
         baseUrl: typeof rawBaseUrl === 'string' ? rawBaseUrl : null,
-      });
+      }));
     } catch (_err) {
       reportSafeWarn(`context-v3:getRemoteBridgeSnapshot(${pluginId})`, _err);
-      return _ObjectFreeze({ available: true, connected: false, baseUrl: null });
+      return _ObjectFreeze(shadowThenableOnResolvedValue({ available: true, connected: false, baseUrl: null }));
     }
   };
 
@@ -22677,11 +23300,11 @@ function createAddonContextV3(rawOptions) {
       if (typeof openHostBridgeDialog === 'function') {
         return openHostBridgeDialog();
       }
-      return _ObjectFreeze({
+      return _ObjectFreeze(shadowThenableOnResolvedValue({
         ok: false,
         reason: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE',
         diagnostic: deepFreezeDiagnostic(normalizeHostDiagnostic({ code: 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE' })),
-      });
+      }));
     },
     registerSettingsPage(spec) {
       assertActive();
@@ -23982,6 +24605,10 @@ const {
   captureDomPrimordials,
   MODULE_DOM_PRIMORDIALS,
   isTrustedUiEvent,
+  readEventPropSafe,
+  safePreventDefault,
+  safeStopPropagation,
+  safeEventTarget,
   ONCE_LISTENER_OPTIONS,
   reportSafeWarn,
   _Boolean,
@@ -23997,7 +24624,6 @@ const INLINE_SURFACE_MODES = freezeNullDict({
 // EventTarget.prototype.addEventListener, Element.prototype.attachShadow, Node.prototype.appendChild,
 // Element.prototype.setAttribute, Document.prototype.createElement, or Event.prototype.isTrusted
 // cannot intercept or forge Admin UI actions.
-const _uncurry = Function.prototype.bind.bind(Function.prototype.call);
 const _WS_COLLAPSE_RE = /\s+/g;
 const _DASH_ALPHA_RE = /-([a-z])/g;
 const _HEADING_TAG_RE = /^H[1-6]$/;
@@ -24011,7 +24637,7 @@ const NON_TAB_TAGS = freezeNullDict({
 });
 const _ClipboardWriteTextNative =
   typeof Clipboard === 'function' && Clipboard.prototype && typeof Clipboard.prototype.writeText === 'function'
-    ? _uncurry(Clipboard.prototype.writeText)
+    ? Clipboard.prototype.writeText
     : null;
 
 function readOwnErrorMessage(err) {
@@ -24446,6 +25072,7 @@ const COPY = freezeNullDict({
 
 const PANEL_CSS = `
 :host {
+  color-scheme: dark;
   display: block;
   width: 100%;
   height: 100%;
@@ -24493,6 +25120,7 @@ const PANEL_CSS = `
 }
 
 :host([data-theme="light"]) {
+  color-scheme: light;
   color: #0f172a;
   --card-bg: rgba(15, 23, 42, 0.03);
   --card-bg-hover: rgba(15, 23, 42, 0.055);
@@ -25206,6 +25834,31 @@ const PANEL_CSS = `
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+.ah-input::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.ah-select option {
+  background: #161b24;
+  color: #f1f5f9;
+}
+
+:host([data-theme="light"]) .ah-select option {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.ah-input[aria-invalid="true"] {
+  border-color: var(--err-border);
+}
+
+.ah-inline-field-err {
+  font-size: 11.5px;
+  color: var(--err-fg);
+  margin: 0;
+}
+
 .ah-input:focus-visible,
 .ah-select:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -25422,6 +26075,13 @@ const INLINE_PLUGIN_PANE_CSS = `
   gap: 12px;
   flex: 1 1 auto;
   min-height: 0;
+  overflow-y: auto;
+}
+`;
+
+const INLINE_HEADER_HOST_CSS = `
+:host {
+  height: auto;
 }
 `;
 
@@ -26640,9 +27300,9 @@ function createHostSettingsUi(doc, win, opts) {
     if (pluginStyleEl && themeAndI18n && typeof themeAndI18n.buildTokenCss === 'function') {
       try {
         const tokenCss = themeAndI18n.buildTokenCss(mode);
-        const combined = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
+        const combined = `${INLINE_PLUGIN_PANE_CSS}\n${tokenCss}\n${SCHEMA_UI_CSS}`;
         pluginStyleEl.textContent = combined;
-        if (inlineHeaderStyleEl) inlineHeaderStyleEl.textContent = combined;
+        if (inlineHeaderStyleEl) inlineHeaderStyleEl.textContent = `${combined}\n${INLINE_HEADER_HOST_CSS}`;
         if (canvasStyleEl) canvasStyleEl.textContent = combined;
       } catch (err) {
         reportSafeWarn('host-settings-ui:syncThemeTokenCss', err);
@@ -26656,7 +27316,7 @@ function createHostSettingsUi(doc, win, opts) {
         return invokePromiseSafe(
           () => {
             if (domPrims.hasNativeDom && _ClipboardWriteTextNative) {
-              return _ClipboardWriteTextNative(capturedClipboard, text);
+              return _ReflectApply(_ClipboardWriteTextNative, capturedClipboard, [text]);
             }
             return _ReflectApply(capturedClipboardWriteText, capturedClipboard, [text]);
           },
@@ -27552,11 +28212,23 @@ function createHostSettingsUi(doc, win, opts) {
     onTrusted(urlInput, 'input', () => {
       githubInputClearPending = false;
       githubRepoInput = urlInput.value;
+      if (lastError === t.githubInstallEmpty) {
+        lastError = null;
+        safeRemoveAttribute(urlInput, 'aria-invalid');
+        safeRemoveAttribute(urlInput, 'aria-describedby');
+      }
     });
+    if (lastError === t.githubInstallEmpty) {
+      safeSetAttribute(urlInput, 'aria-invalid', 'true');
+      safeSetAttribute(urlInput, 'aria-describedby', 'ah-github-url-err');
+    }
     onTrusted(urlInput, 'keydown', (ev) => {
-      if (urlComposing || ev.isComposing || ev.keyCode === 229 || _DateNow() - urlCompositionEndAt < 50) return;
-      if (ev.key === 'Enter') {
-        if (typeof ev.preventDefault === 'function') ev.preventDefault();
+      const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
+      const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
+      const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+      if (urlComposing || evComposing || evKeyCode === 229 || _DateNow() - urlCompositionEndAt < 50) return;
+      if (evKey === 'Enter') {
+        safePreventDefault(ev, domPrims);
         githubRepoInput = urlInput.value;
         void handleInstallFromGitHub(t);
       }
@@ -27577,6 +28249,12 @@ function createHostSettingsUi(doc, win, opts) {
     });
     safeAppendChild(row, installBtn);
     safeAppendChild(card, row);
+    if (lastError === t.githubInstallEmpty) {
+      const urlErrEl = createEl('p', 'ah-inline-field-err', t.githubInstallEmpty);
+      safeSetAttribute(urlErrEl, 'id', 'ah-github-url-err');
+      safeSetAttribute(urlErrEl, 'role', 'alert');
+      safeAppendChild(card, urlErrEl);
+    }
     appendTrustedSourcesSection(card, t);
     safeAppendChild(root, card);
   }
@@ -28556,6 +29234,12 @@ function createHostSettingsUi(doc, win, opts) {
     return cmdRow;
   }
 
+  /**
+   * @param {any} bundle
+   * @param {boolean} needsAttention
+   * @param {{ canCopyUserscript?: boolean, canCopyServeCommand?: boolean, canCopyExtension?: boolean }} flags
+   * @param {any} t
+   */
   function buildBundleDeliveryRow(bundle, needsAttention, flags, t) {
     const deliveryRow = createEl('div', 'ah-delivery-row');
     const userscriptPath = getOwn(bundle, 'userscriptPath');
@@ -28916,7 +29600,7 @@ function createHostSettingsUi(doc, win, opts) {
           pluginPaneHostElement = null;
           pluginShadowRoot = null;
           closePluginPane({ restoreNative: true });
-          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED', { cause: shErr });
         }
         if (!pluginShadowRoot) {
           pluginPaneHostElement = null;
@@ -28949,7 +29633,7 @@ function createHostSettingsUi(doc, win, opts) {
     }
 
     const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(getOwn(themeAndI18n.getSnapshot(), 'mode') || THEME_MODES.DARK) : '';
-    const combinedInlineCss = `${tokenCss}\n${SCHEMA_UI_CSS}\n${INLINE_PLUGIN_PANE_CSS}`;
+    const combinedInlineCss = `${INLINE_PLUGIN_PANE_CSS}\n${tokenCss}\n${SCHEMA_UI_CSS}`;
     const styleEl = safeCreateElement('style');
     styleEl.textContent = combinedInlineCss;
     pluginStyleEl = styleEl;
@@ -28998,7 +29682,7 @@ function createHostSettingsUi(doc, win, opts) {
           if (!headerShadow) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
           headerShadowRef = headerShadow;
           const hStyle = safeCreateElement('style');
-          hStyle.textContent = combinedInlineCss;
+          hStyle.textContent = `${combinedInlineCss}\n${INLINE_HEADER_HOST_CSS}`;
           inlineHeaderStyleEl = hStyle;
           safeAppendChild(headerShadow, hStyle);
           safeAppendChild(headerShadow, header);
@@ -29006,7 +29690,7 @@ function createHostSettingsUi(doc, win, opts) {
         } catch (shErr) {
           reportSafeWarn('host-settings-ui:inlineHeaderShadow', shErr);
           closePluginPane({ restoreNative: true });
-          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED', { cause: shErr });
         }
       } else if (getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED) {
         closePluginPane({ restoreNative: true });
@@ -29054,7 +29738,7 @@ function createHostSettingsUi(doc, win, opts) {
         } catch (cErr) {
           reportSafeWarn('host-settings-ui:inlineCanvasShadow', cErr);
           closePluginPane({ restoreNative: true });
-          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED', { cause: cErr });
         }
         canvasShadowRef = canvasShadow;
         canvasHostElement = canvasHost;
@@ -29293,7 +29977,7 @@ function createHostSettingsUi(doc, win, opts) {
         restoreNativeActiveSiblings();
         lastActiveTheme = null;
         restoreNativeContentChildren();
-        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED', { cause: shErr });
       }
     }
     syncHostThemeAttribute();
@@ -29356,8 +30040,8 @@ function createHostSettingsUi(doc, win, opts) {
     navClickTarget = el;
     navClickHandler = (ev) => {
       if (!isTrustedEvent(ev, el)) return;
-      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      safePreventDefault(ev, domPrims);
+      safeStopPropagation(ev, domPrims);
       openPanel();
     };
     safeAddEventListener(el, 'click', navClickHandler);
@@ -29403,10 +30087,13 @@ function createHostSettingsUi(doc, win, opts) {
         safeSetAttribute(el, 'tabindex', '0');
       }
       onTrusted(el, 'keydown', (ev) => {
-        if (!ev || ev.isComposing || ev.keyCode === 229) return;
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
-          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
+        const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
+        const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+        if (!ev || evComposing || evKeyCode === 229) return;
+        if (evKey === 'Enter' || evKey === ' ') {
+          safePreventDefault(ev, domPrims);
+          safeStopPropagation(ev, domPrims);
           onActivate();
         }
       });
@@ -29421,10 +30108,13 @@ function createHostSettingsUi(doc, win, opts) {
       safeSetAttribute(el, 'tabindex', '0');
     }
     onTrusted(el, 'keydown', (ev) => {
-      if (!ev || ev.isComposing || ev.keyCode === 229) return;
-      if (ev.key === 'Enter' || ev.key === ' ') {
-        if (typeof ev.preventDefault === 'function') ev.preventDefault();
-        if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
+      const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
+      const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+      if (!ev || evComposing || evKeyCode === 229) return;
+      if (evKey === 'Enter' || evKey === ' ') {
+        safePreventDefault(ev, domPrims);
+        safeStopPropagation(ev, domPrims);
         onActivate();
       }
     });
@@ -29551,8 +30241,8 @@ function createHostSettingsUi(doc, win, opts) {
       }
     };
     onTrusted(btn, 'click', (ev) => {
-      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      safePreventDefault(ev, domPrims);
+      safeStopPropagation(ev, domPrims);
       openThisPage();
     });
     ensureKeyboardActivatable(btn, openThisPage);
@@ -29599,7 +30289,7 @@ function createHostSettingsUi(doc, win, opts) {
     clickHostElement = clickHost;
     listClickHandler = (ev) => {
       if (!isTrustedEvent(ev, clickHost)) return;
-      const target = ev && ev.target;
+      const target = safeEventTarget(ev, domPrims);
       if (!target || !navElement) return;
       if (target === navElement || (navElement.contains && navElement.contains(target))) {
         return;
@@ -30175,9 +30865,9 @@ const {
   _ReflectApply,
   _ObjectKeys,
   _ObjectCreate,
+  _ObjectDefineProperty,
   _ObjectFreeze,
   _ObjectHasOwn,
-  _ObjectGetOwnPropertyDescriptor,
   _ArrayIsArray,
   _ArraySlice,
   _ArrayJoin,
@@ -32565,7 +33255,7 @@ if (typeof globalThis !== 'undefined' && typeof globalThis.document !== 'undefin
     kernelDesc.writable = false;
     kernelDesc.configurable = false;
     kernelDesc.enumerable = false;
-    Object.defineProperty(globalThis, '__addonHostKernel', kernelDesc);
+    _ObjectDefineProperty(globalThis, '__addonHostKernel', kernelDesc);
   }
 }
 

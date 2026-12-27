@@ -17669,8 +17669,7 @@ function getProtoMetaContainerMutation(callee, props, safeArgs, state) {
     }
     if (detected.kind === CONTAINER_KIND.MAP || detected.kind === CONTAINER_KIND.SET) {
       if (detected.method === 'clear' || detected.method === 'delete' || argListUntrusted || argVariants === null) {
-        const mut = applyMapOrSetClearOrDeleteMutation(targetNode, detected.kind, state);
-        if (mut) out.push(mut);
+        pushMutOrList(out, applyMapOrSetClearOrDeleteMutation(targetNode, detected.kind, state));
         continue;
       }
     }
@@ -17853,8 +17852,7 @@ function getInPlaceBoundContainerMutation(callNode, safeArgs, state) {
     if (!detected) continue;
     const targetNodes = Array.isArray(bc.thisNodes) && bc.thisNodes.length > 0 ? bc.thisNodes : bc.thisNode ? [bc.thisNode] : [];
     for (const targetNode of targetNodes) {
-      const mut = applyDetectedBoundMutation(targetNode, detected, combinedArgRecs, state, false);
-      if (mut) out.push(mut);
+      pushMutOrList(out, applyDetectedBoundMutation(targetNode, detected, combinedArgRecs, state, false));
     }
   }
   return out.length > 0 ? out : null;

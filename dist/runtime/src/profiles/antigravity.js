@@ -45,12 +45,25 @@ const MAIN_ANCHOR_REPLACEMENT =
   MAIN_ANCHOR_TARGET;
 
 /**
+ * Rejects UNC, mixed-slash UNC, Win32 device, or control-character paths before any filesystem probe.
+ *
+ * @param {unknown} candidatePath
+ * @returns {boolean}
+ */
+function isUnsafeProfileProbePath(candidatePath) {
+  if (typeof candidatePath !== 'string' || !candidatePath) return true;
+  if (/[\x00-\x1f\x7f]/.test(candidatePath)) return true;
+  return /^(?:[\\/]{2}|\\\\[?.][\\/])/.test(candidatePath);
+}
+
+/**
  * Checks whether `candidatePath` is an existing non-symlink directory.
  *
  * @param {string} candidatePath
  * @returns {boolean}
  */
 function isExistingDirectoryNoFollow(candidatePath) {
+  if (isUnsafeProfileProbePath(candidatePath)) return false;
   try {
     const st = fs.lstatSync(candidatePath);
     return Boolean(st && st.isDirectory() && !st.isSymbolicLink());
@@ -90,29 +103,30 @@ function resolveAntigravityPaths(env = process.env) {
   const runtimeDir = path.join(agyDir, 'runtime');
 
   const rawLocalAppData = typeof env.LOCALAPPDATA === 'string' ? env.LOCALAPPDATA.trim() : '';
+  const safeLocalAppData = rawLocalAppData && !isUnsafeProfileProbePath(rawLocalAppData) ? rawLocalAppData : '';
   const hasWinLocalInstall = Boolean(
-    rawLocalAppData &&
-      !rawLocalAppData.includes('\0') &&
-      isExistingDirectoryNoFollow(path.join(rawLocalAppData, 'Programs', 'antigravity'))
+    safeLocalAppData &&
+      isExistingDirectoryNoFollow(path.join(safeLocalAppData, 'Programs', 'antigravity'))
   );
   const hasMacAppInstall = !hasWinLocalInstall && isExistingDirectoryNoFollow('/Applications/Antigravity.app');
   const hasLinuxLocalInstall =
     !hasWinLocalInstall &&
     !hasMacAppInstall &&
+    !isUnsafeProfileProbePath(home) &&
     isExistingDirectoryNoFollow(path.join(home, '.local', 'share', 'antigravity'));
   const hasDriveLetterLocalAppData = Boolean(
     !hasWinLocalInstall &&
       !hasMacAppInstall &&
       !hasLinuxLocalInstall &&
-      rawLocalAppData &&
-      /^[A-Za-z]:[\\/]/.test(rawLocalAppData)
+      safeLocalAppData &&
+      /^[A-Za-z]:[\\/]/.test(safeLocalAppData)
   );
   const useWindowsPaths = hasWinLocalInstall || hasDriveLetterLocalAppData;
 
   let asarPath = env.AGY_ASAR_PATH || '';
   if (!asarPath) {
     if (useWindowsPaths) {
-      asarPath = path.join(rawLocalAppData, 'Programs', 'antigravity', 'resources', 'app.asar');
+      asarPath = path.join(safeLocalAppData, 'Programs', 'antigravity', 'resources', 'app.asar');
     } else if (hasMacAppInstall) {
       asarPath = '/Applications/Antigravity.app/Contents/Resources/app.asar';
     } else {
@@ -123,7 +137,7 @@ function resolveAntigravityPaths(env = process.env) {
   let appExecutablePath = env.AGY_EXECUTABLE_PATH || '';
   if (!appExecutablePath) {
     if (useWindowsPaths) {
-      appExecutablePath = path.join(rawLocalAppData, 'Programs', 'antigravity', 'Antigravity.exe');
+      appExecutablePath = path.join(safeLocalAppData, 'Programs', 'antigravity', 'Antigravity.exe');
     } else if (hasMacAppInstall) {
       appExecutablePath = '/Applications/Antigravity.app/Contents/MacOS/Antigravity';
     } else {

@@ -10,8 +10,7 @@ const { bootRemoteWebHost } = require('../../src/adapters/remote-web/remote-boot
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
 
-function veridgerKind() {}
-function veridgerCase(id, fn) { return typeof id === 'function' ? id : fn; }
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 veridgerKind('UI');
 
 function hexToRgb(hex) {

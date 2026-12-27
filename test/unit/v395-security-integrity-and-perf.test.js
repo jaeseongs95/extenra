@@ -63,7 +63,7 @@ function makeTmp(prefix) {
 function rmDirSafe(dirPath) {
   try {
     fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch (_err) { void _err; }
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function sha256(bufOrStr) {

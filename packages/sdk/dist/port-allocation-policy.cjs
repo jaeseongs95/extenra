@@ -972,6 +972,18 @@ function normalizeLoopbackTarget(entry) {
   return null;
 }
 
+function safeToString(val) {
+  if (typeof val === 'string') return val;
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '[object Object]';
+  }
+}
+
 /**
  * Validates and normalizes a manifest `permissions.net` policy declaration.
  *
@@ -1005,7 +1017,7 @@ function validateNetPermissions(netPerm, opts) {
       for (let i = 0; i < rawHttpsHosts.length; i += 1) {
         const raw = _ObjectHasOwn(rawHttpsHosts, i) ? rawHttpsHosts[i] : undefined;
         if (!isPublicFqdnHost(raw, { forbiddenHosts })) {
-          pushOwnSlot(errors, `Invalid or forbidden httpsHost "${_String(raw)}"`);
+          pushOwnSlot(errors, `Invalid or forbidden httpsHost "${safeToString(raw)}"`);
         } else {
           const norm = normalizeHostName(raw);
           if (!_SetHas(seenHosts, norm)) {
@@ -1048,7 +1060,7 @@ function validateNetPermissions(netPerm, opts) {
           const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
           const parsed = normalizeLoopbackTarget(item);
           if (!parsed) {
-            pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
+            pushOwnSlot(errors, `Invalid localLoopback target "${safeToString(item)}" (must be port 1024..65535 or named target)`);
           } else {
             const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
             if (!_SetHas(seenLoopback, key)) {
@@ -1080,7 +1092,7 @@ function sanitizeNetHeaders(rawHeaders) {
   let entries = null;
   if (_HeadersForEach) {
     const headerPairs = [];
-    let isHeadersInstance = false;
+    let isHeadersInstance;
     try {
       _HeadersForEach(rawHeaders, (val, key) => {
         pushOwnSlot(headerPairs, [key, val]);
@@ -1117,7 +1129,9 @@ function sanitizeNetHeaders(rawHeaders) {
     if (!_ObjectHasOwn(entries, i)) continue;
     const pair = entries[i];
     if (!_ArrayIsArray(pair) || pair.length < 2) continue;
-    const rawName = _StringTrim(_String((_ObjectHasOwn(pair, 0) ? pair[0] : '') || ''));
+    const rawNameField = _ObjectHasOwn(pair, 0) ? pair[0] : '';
+    if (typeof rawNameField !== 'string') continue;
+    const rawName = _StringTrim(rawNameField);
     const lower = _StringToLowerCase(rawName);
     if (!rawName || !_RegExpExec(HEADER_NAME_RE, rawName)) continue;
     if (
@@ -1129,7 +1143,18 @@ function sanitizeNetHeaders(rawHeaders) {
       continue;
     }
     const valField = _ObjectHasOwn(pair, 1) ? pair[1] : undefined;
-    const rawVal = _String(valField === undefined || valField === null ? '' : valField);
+    let rawVal;
+    if (valField === undefined || valField === null) {
+      rawVal = '';
+    } else if (typeof valField === 'string' || typeof valField === 'number' || typeof valField === 'boolean' || typeof valField === 'bigint') {
+      rawVal = _String(valField);
+    } else {
+      try {
+        rawVal = _String(valField);
+      } catch (_err) {
+        continue;
+      }
+    }
     if (_RegExpExec(HEADER_CTRL_RE, rawVal)) continue;
     let hasNonByteChar = false;
     for (let ci = 0; ci < rawVal.length; ci += 1) {
@@ -1181,7 +1206,10 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   const rawInit = init && typeof init === 'object' ? init : null;
   const rawPolicy = policy && typeof policy === 'object' ? policy : null;
   const initMethod = rawInit && _ObjectHasOwn(rawInit, 'method') ? rawInit.method : null;
-  const method = _StringToUpperCase(_StringTrim(_String(initMethod || 'GET')));
+  if (initMethod !== null && initMethod !== undefined && typeof initMethod !== 'string') {
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:INVALID` };
+  }
+  const method = _StringToUpperCase(_StringTrim(initMethod || 'GET'));
   if (!_SetHas(ALLOWED_METHODS, method)) {
     return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:${method}` };
   }

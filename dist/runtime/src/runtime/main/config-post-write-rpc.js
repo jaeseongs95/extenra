@@ -49,7 +49,13 @@ function clampTimeoutMs(raw) {
 }
 
 function isNonEmptyStringArray(arr) {
-  return Array.isArray(arr) && arr.length > 0 && arr.every((s) => typeof s === 'string' && s.length > 0);
+  if (!Array.isArray(arr) || arr.length === 0) return false;
+  for (let i = 0; i < arr.length; i += 1) {
+    if (!Object.hasOwn(arr, i) || typeof arr[i] !== 'string' || arr[i].length === 0) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function deriveBaseUrlGettersFromPortFns(portFns) {
@@ -244,7 +250,7 @@ function resolveCachedHostModule(validSpec, requireCache, mainFilename) {
   for (const dirFilter of dirFilters) {
     for (const siblingName of validSpec.moduleSiblingNames) {
       for (const [modPath, mod] of entries) {
-        if (!mod || !pathMatchesSibling(modPath, siblingName, dirFilter)) continue;
+        if (!mod || !Object.hasOwn(mod, 'exports') || !pathMatchesSibling(modPath, siblingName, dirFilter)) continue;
         const matched = matchHostModuleExports(mod.exports, validSpec);
         if (matched) return matched;
       }
@@ -373,8 +379,9 @@ function attachResponseHandlers(res, settle, destroyStreams, collectJson, record
 }
 
 function sendLoopbackConnectRpc(validSpec, creds, deps = {}) {
-  const collectJson = Boolean(deps.collectJson);
-  const recordDiag = typeof deps.recordDiag === 'function' ? deps.recordDiag : () => {};
+  const collectJson = Boolean(ownProp(deps, 'collectJson'));
+  const rawRecordDiag = ownProp(deps, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : () => {};
   return new Promise((resolve) => {
     let settled = false;
     let hasResponse = false;
@@ -491,7 +498,8 @@ function deriveSiblingRpcSpec(baseSpec, methodName, body = {}) {
  * @returns {Promise<Record<string, unknown>>}
  */
 async function invokePostWriteRpc(spec, deps = {}) {
-  const recordDiag = typeof deps.recordDiag === 'function' ? deps.recordDiag : () => {};
+  const rawRecordDiag = ownProp(deps, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : () => {};
   const validSpec = validatePostWriteRpcSpec(spec);
   if (!validSpec) {
     return { ok: false, hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_INVALID_SPEC' };

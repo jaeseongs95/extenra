@@ -680,8 +680,8 @@ test('settings-bridge handles async retry rejection and dispose races during syn
     const retryBridge = createSettingsBridge({
       settingsDataDir: settingsDir,
       fsImpl: asyncRetryFs,
-      transientRetryDelaysMs: [10],
-      postErrorRetryDelaysMs: [10],
+      transientRetryDelaysMs: [60],
+      postErrorRetryDelaysMs: [60],
       recordDiag: (level, code, detail) => diagsRetry.push({ level, code, detail }),
     });
     await retryBridge.syncPluginsAsync([

@@ -616,8 +616,11 @@ function captureDomPrimordials(scope) {
     scrollLeftSet: uncurryProtoSetterSafe(elementProto, 'scrollLeft'),
     eventTypeGet: uncurryProtoGetterSafe(eventProto, 'type'),
     eventIsTrustedGet: uncurryProtoGetterSafe(eventProto, 'isTrusted'),
+    eventTargetGet: uncurryProtoGetterSafe(eventProto, 'target'),
     eventCurrentTargetGet: uncurryProtoGetterSafe(eventProto, 'currentTarget'),
     eventDefaultPreventedGet: uncurryProtoGetterSafe(eventProto, 'defaultPrevented'),
+    eventPreventDefault: uncurryProtoMethod(eventProto, 'preventDefault'),
+    eventStopPropagation: uncurryProtoMethod(eventProto, 'stopPropagation'),
     mouseShiftKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'shiftKey'),
     mouseCtrlKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'ctrlKey'),
     mouseMetaKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'metaKey'),
@@ -655,6 +658,84 @@ function readEventPropSafe(ev, prop, nativeGetter, fallback = undefined) {
   }
   const ownVal = getOwn(ev, prop);
   return ownVal === undefined ? fallback : ownVal;
+}
+
+function readAnyEventModifierSafe(ev, domPrims, prop) {
+  if (!ev || typeof ev !== 'object') return false;
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  let mouseGetter = null;
+  let keyGetter = null;
+  if (prop === 'shiftKey') {
+    mouseGetter = prims.mouseShiftKeyGet;
+    keyGetter = prims.keyShiftKeyGet;
+  } else if (prop === 'ctrlKey') {
+    mouseGetter = prims.mouseCtrlKeyGet;
+    keyGetter = prims.keyCtrlKeyGet;
+  } else if (prop === 'metaKey') {
+    mouseGetter = prims.mouseMetaKeyGet;
+    keyGetter = prims.keyMetaKeyGet;
+  } else if (prop === 'altKey') {
+    mouseGetter = prims.mouseAltKeyGet;
+    keyGetter = prims.keyAltKeyGet;
+  }
+  if (typeof mouseGetter === 'function') {
+    try {
+      return mouseGetter(ev) === true;
+    } catch (_err) {
+      // Not a MouseEvent instance; try KeyboardEvent getter next.
+    }
+  }
+  if (typeof keyGetter === 'function') {
+    try {
+      return keyGetter(ev) === true;
+    } catch (_err) {
+      // Not a KeyboardEvent instance; fall back to own property for mocks.
+    }
+  }
+  return getOwn(ev, prop) === true;
+}
+
+function safePreventDefault(ev, domPrims) {
+  if (!ev || typeof ev !== 'object') return false;
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  if (typeof prims.eventPreventDefault === 'function') {
+    try {
+      prims.eventPreventDefault(ev);
+      return true;
+    } catch (_err) {
+      // Fall back to own method only for non-native mock events.
+    }
+  }
+  const ownFn = getOwn(ev, 'preventDefault');
+  if (typeof ownFn === 'function') {
+    _ReflectApply(ownFn, ev, []);
+    return true;
+  }
+  return false;
+}
+
+function safeStopPropagation(ev, domPrims) {
+  if (!ev || typeof ev !== 'object') return false;
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  if (typeof prims.eventStopPropagation === 'function') {
+    try {
+      prims.eventStopPropagation(ev);
+      return true;
+    } catch (_err) {
+      // Fall back to own method only for non-native mock events.
+    }
+  }
+  const ownFn = getOwn(ev, 'stopPropagation');
+  if (typeof ownFn === 'function') {
+    _ReflectApply(ownFn, ev, []);
+    return true;
+  }
+  return false;
+}
+
+function safeEventTarget(ev, domPrims) {
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  return readEventPropSafe(ev, 'target', prims.eventTargetGet, null);
 }
 
 const MODULE_DOM_PRIMORDIALS = captureDomPrimordials(_rootGlobal);
@@ -711,7 +792,7 @@ function isTrustedUiEvent(ev, expectedTarget, domPrims) {
     return isNativeTrustedEvent(ev, expectedTarget, prims);
   }
   if (prims.eventTypeGet && prims.eventIsTrustedGet) {
-    let isNativeEv = false;
+    let isNativeEv;
     try {
       prims.eventTypeGet(ev);
       isNativeEv = true;
@@ -888,7 +969,11 @@ out.MODULE_DOM_PRIMORDIALS = MODULE_DOM_PRIMORDIALS;
 out.isNativeTrustedEvent = isNativeTrustedEvent;
 out.isTrustedUiEvent = isTrustedUiEvent;
 out.readEventModifierSafe = readEventModifierSafe;
+out.readAnyEventModifierSafe = readAnyEventModifierSafe;
 out.readEventPropSafe = readEventPropSafe;
+out.safePreventDefault = safePreventDefault;
+out.safeStopPropagation = safeStopPropagation;
+out.safeEventTarget = safeEventTarget;
 out.getNestedMap = getNestedMap;
 out.hasNestedMap = hasNestedMap;
 out.setNestedMap = setNestedMap;

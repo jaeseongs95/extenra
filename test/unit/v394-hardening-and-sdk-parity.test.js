@@ -53,7 +53,7 @@ function sha256(bufOrStr) {
 function rmDirSafe(dirPath) {
   try {
     fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch (_err) { void _err; }
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function makeRestrictedManifest(pluginId, version = '1.0.0', extra = {}) {

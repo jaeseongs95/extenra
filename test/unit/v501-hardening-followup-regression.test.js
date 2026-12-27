@@ -623,11 +623,11 @@ test('readRemoteBridgeConfigFile maps unreadable file errors to ERR_REMOTE_BRIDG
         assert.equal(res.ok, false);
         assert.equal(res.error, 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED');
       } finally {
-        try { fs.chmodSync(cfgPath, 0o600); } catch (_e) { void _e; }
+        try { fs.chmodSync(cfgPath, 0o600); } catch (chmodErr) { if (chmodErr && !['ENOENT', 'EPERM', 'EACCES'].includes(chmodErr.code)) throw chmodErr; }
       }
     });
   } finally {
-    try { fs.chmodSync(cfgPath, 0o600); } catch (_e) { void _e; }
+    try { fs.chmodSync(cfgPath, 0o600); } catch (chmodErr) { if (chmodErr && !['ENOENT', 'EPERM', 'EACCES'].includes(chmodErr.code)) throw chmodErr; }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

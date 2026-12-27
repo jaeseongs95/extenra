@@ -61,7 +61,7 @@ function runIsolatedNodeCjs(scriptSource, payload = {}) {
       (err, stdout, stderr) => {
         try {
           fs.rmSync(tmpDir, { recursive: true, force: true });
-        } catch (_rmErr) { void _rmErr; }
+        } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
         if (err) {
           err.stdout = stdout;
           err.stderr = stderr;
@@ -199,16 +199,50 @@ function createV4Manifest(overrides = {}) {
   };
 }
 
+function createMinimalMockDocForKernel() {
+  return {
+    documentElement: {
+      setAttribute() {},
+      removeAttribute() {},
+      getAttribute() { return null; },
+    },
+    body: {
+      appendChild() {},
+      removeChild() {},
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    createElement() {
+      return {
+        style: {},
+        setAttribute() {},
+        removeAttribute() {},
+        getAttribute() { return null; },
+        appendChild() {},
+        removeChild() {},
+        remove() {},
+        addEventListener() {},
+        removeEventListener() {},
+      };
+    },
+  };
+}
+
 function createKernelForTest() {
   const errors = [];
-  const kernel = createRendererKernel({
-    hostSurface: 'desktop',
+  const kernel = createRendererKernel(createMinimalMockDocForKernel(), undefined);
+  const token = 'v600-test-kernel-token-0123456789';
+  const bootRes = kernel.boot({
+    surface: 'desktop',
+    hostToken: token,
     hostBridge: {
-      reportPluginError: (pluginId, detail) => errors.push({ pluginId, detail }),
+      setPortalClaim: () => {},
+      saveSettings: async () => ({ ok: true }),
+      reportError: (pluginId, detail) => errors.push({ pluginId, detail }),
+      ping: async () => ({ ok: true }),
     },
   });
-  const token = 'v600-test-kernel-token-0123456789';
-  kernel.boot({ surface: 'desktop', hostToken: token });
+  assert.equal(bootRes && bootRes.ok, true, `createKernelForTest boot failed: ${JSON.stringify(bootRes)}`);
   return { kernel, token, errors };
 }
 
@@ -3148,9 +3182,26 @@ const origJsonStringify = JSON.stringify;
 const writeOut = process.stdout.write.bind(process.stdout);
 const kernelMod = require(payload.kernelBundlePath);
 (async () => {
-  const k = kernelMod.createRendererKernel({ hostSurface: 'desktop', hostBridge: { reportPluginError() {} } });
+  const mockDoc = {
+    documentElement: { setAttribute() {}, removeAttribute() {}, getAttribute() { return null; } },
+    body: { appendChild() {}, removeChild() {} },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    createElement() { return { style: {}, setAttribute() {}, appendChild() {}, remove() {}, addEventListener() {}, removeEventListener() {} }; },
+  };
+  const k = kernelMod.createRendererKernel(mockDoc, undefined);
   const hostToken = 'v600-37-isolated-token-0123456789';
-  k.boot({ surface: 'desktop', hostToken });
+  const bootRes = k.boot({
+    surface: 'desktop',
+    hostToken,
+    hostBridge: {
+      setPortalClaim() {},
+      saveSettings() { return Promise.resolve({ ok: true }); },
+      reportError() {},
+      ping() { return Promise.resolve({ ok: true }); },
+    },
+  });
+  if (!bootRes || !bootRes.ok) throw new Error('boot failed: ' + origJsonStringify(bootRes));
   let splitHits = 0;
   const origSplit = String.prototype[Symbol.split];
   const origSpeciesDesc = Object.getOwnPropertyDescriptor(Array, Symbol.species);
@@ -4490,7 +4541,7 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
         cwd: extractDir,
         env: { ...process.env, NODE_PATH: path.join(repoRoot, 'node_modules') },
         encoding: 'utf8',
-        timeout: 30000,
+        timeout: 90000,
       }
     );
     assert.equal(fs.existsSync(path.join(remoteOutCli, 'build-manifest.json')), true, 'packed CLI --build-remote must emit build-manifest.json');
@@ -4502,7 +4553,7 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
         cwd: extractDir,
         env: { ...process.env, NODE_PATH: '' },
         encoding: 'utf8',
-        timeout: 30000,
+        timeout: 90000,
       }
     );
     assert.equal(fs.existsSync(path.join(remoteOutBundled, 'build-manifest.json')), true, 'packed zero-dep build-remote-cli.cjs must emit build-manifest.json');

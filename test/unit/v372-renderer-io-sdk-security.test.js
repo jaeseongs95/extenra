@@ -90,7 +90,7 @@ function buildDirectContextV3(overrides = {}) {
       const fn = disposers.pop();
       try {
         fn();
-      } catch (_e) { void _e; }
+      } catch (disposeErr) { console.warn('[test-disposer]', disposeErr && disposeErr.message ? disposeErr.message : disposeErr); }
     }
   };
   const runSafe = (fn) => fn();

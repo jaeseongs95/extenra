@@ -1294,7 +1294,7 @@ ${bundleSrc}
 (async () => {
   const gmDescCfg = Object.getOwnPropertyDescriptor(ctx, 'GM_getValue').configurable;
   const rtDescCfg = Object.getOwnPropertyDescriptor(ctx, '__addonHostRemoteRuntime').configurable;
-  try { delete ctx.GM_getValue; } catch (_e) { void _e; }
+  let gmDeleteErr = null; try { delete ctx.GM_getValue; } catch (delErr) { gmDeleteErr = delErr && delErr.name ? delErr.name : String(delErr); } void gmDeleteErr;
   const deleteRecovered = typeof ctx.GM_getValue;
   const firstBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost();
   let evilExecuted = false;

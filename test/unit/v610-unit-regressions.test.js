@@ -12,8 +12,7 @@ const { analyzeEstreeProgram, analyzeModuleGraph } = require('../../packages/sdk
 const { createTestHost } = require('../../packages/sdk/src/test-host');
 const { TEST_HARNESS_VERSION, createKernelTestHarness } = require('../../packages/sdk/src/test-harness-browser');
 
-function veridgerKind() {}
-function veridgerCase(id, fn) { return typeof id === 'function' ? id : fn; }
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 veridgerKind('UNIT');
 
 test('createTestHost mounts plugin directories via static factory map without writing temporary .cjs files and disposes cleanly', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0750', async (t) => {

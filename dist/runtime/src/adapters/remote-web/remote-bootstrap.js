@@ -80,6 +80,7 @@ const {
   _MathRound,
   _MathCeil,
   _MathAbs,
+  _DateNow,
   _Map,
   _MapGet,
   _MapSet,
@@ -105,12 +106,39 @@ const {
   getOwn,
   pushSafeOwn,
   freezeNullDict,
+  regexTestSafe,
   captureSafeTimers,
   captureDomPrimordials,
+  MODULE_DOM_PRIMORDIALS,
   isTrustedUiEvent,
+  readEventModifierSafe,
+  readEventPropSafe,
+  safePreventDefault,
+  safeEventTarget,
   reportSafeWarn,
   safeFormatErrorMessage,
 } = require('../../runtime/renderer/primordials');
+
+const FORM_CONTROL_TAGS = freezeNullDict({
+  BUTTON: true,
+  INPUT: true,
+  SELECT: true,
+  TEXTAREA: true,
+  OPTION: true,
+  OPTGROUP: true,
+  FIELDSET: true,
+});
+const INTEGER_TABINDEX_RE = /^\s*[+-]?\d+\s*$/;
+
+function getOwnFn(obj, key) {
+  const fn = getOwn(obj, key);
+  return typeof fn === 'function' ? fn : null;
+}
+
+function readOwnErrorCode(err) {
+  const code = getOwn(err, 'code');
+  return typeof code === 'string' && code ? code : null;
+}
 
 const DRAWER_TABS = freezeNullDict({
   ADDONS: 'addons',
@@ -156,10 +184,6 @@ const _CapturedCryptoGetRandomValues =
   _CapturedGlobalCrypto && typeof _CapturedGlobalCrypto.getRandomValues === 'function'
     ? _CapturedGlobalCrypto.getRandomValues
     : null;
-const _NativeMutationObserver =
-  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
-    ? globalThis.MutationObserver
-    : null;
 
 function readOwnOpt(obj, key, defaultVal) {
   if (!obj || typeof obj !== 'object') return defaultVal;
@@ -191,7 +215,7 @@ function resolveMutationObserver(win) {
     const winMo = getOwn(win, 'MutationObserver');
     if (typeof winMo === 'function') return winMo;
   }
-  if (_NativeMutationObserver) return _NativeMutationObserver;
+  if (MODULE_DOM_PRIMORDIALS.MutationObserverCtor) return MODULE_DOM_PRIMORDIALS.MutationObserverCtor;
   const fallbackMo = win ? getOwn(win, 'MutationObserver') : null;
   return typeof fallbackMo === 'function' ? fallbackMo : null;
 }
@@ -208,7 +232,7 @@ function countAddonsByStatus(addons, status) {
   let count = 0;
   if (!_ArrayIsArray(addons)) return 0;
   for (let i = 0; i < addons.length; i += 1) {
-    if (_ObjectHasOwn(addons, i) && addons[i] && addons[i].status === status) {
+    if (_ObjectHasOwn(addons, i) && addons[i] && getOwn(addons[i], 'status') === status) {
       count += 1;
     }
   }
@@ -247,7 +271,18 @@ function makeDisposedError(extra = null) {
 
 function makePortUnavailableError(extra = null) {
   const diagnostic = normalizeHostDiagnostic({ code: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' });
-  return extra ? { ok: false, ...extra, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE', diagnostic } : { ok: false, reason: 'ERR_PORT_ALLOCATOR_UNAVAILABLE', diagnostic };
+  const base = _ObjectCreate(null);
+  defineSafeDataProp(base, 'ok', false);
+  if (extra && typeof extra === 'object') {
+    const keys = _ObjectKeys(extra);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (_ObjectHasOwn(extra, k)) defineSafeDataProp(base, k, extra[k]);
+    }
+  }
+  defineSafeDataProp(base, 'reason', 'ERR_PORT_ALLOCATOR_UNAVAILABLE');
+  defineSafeDataProp(base, 'diagnostic', diagnostic);
+  return base;
 }
 
 const KERNEL_BOOT_STATE = new _WeakMap();
@@ -2009,26 +2044,32 @@ function buildApprovedHostChips(doc, pluginId, approvedHosts, netConsent, netCop
   return chips;
 }
 
-function isImeComposingKeyEvent(ev) {
-  return _Boolean(ev && (ev.isComposing === true || ev.keyCode === 229));
+function isImeComposingKeyEvent(ev, domPrims = null) {
+  if (!ev || typeof ev !== 'object') return false;
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  const composing = readEventPropSafe(ev, 'isComposing', prims.keyIsComposingGet, false) === true;
+  const keyCode = readEventPropSafe(ev, 'keyCode', prims.keyKeyCodeGet, 0);
+  return _Boolean(composing || keyCode === 229);
 }
 
 function bindFormSubmitAndButton(formEl, btnEl, onSubmit, domPrims = null) {
   const handleFormSubmit = (ev) => {
     if (!isTrustedUiEvent(ev, formEl, domPrims)) return;
-    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    safePreventDefault(ev, domPrims);
     onSubmit();
   };
   const handleBtnClick = (ev) => {
     if (!isTrustedUiEvent(ev, btnEl, domPrims)) return;
-    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    safePreventDefault(ev, domPrims);
     onSubmit();
   };
   if (formEl && typeof formEl.addEventListener === 'function') {
     formEl.addEventListener('submit', handleFormSubmit);
     formEl.addEventListener('keydown', (ev) => {
-      if (ev && ev.key === 'Enter' && isImeComposingKeyEvent(ev) && typeof ev.preventDefault === 'function') {
-        ev.preventDefault();
+      const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+      const evKey = readEventPropSafe(ev, 'key', prims.keyKeyGet);
+      if (evKey === 'Enter' && isImeComposingKeyEvent(ev, prims)) {
+        safePreventDefault(ev, prims);
       }
     });
   }
@@ -2366,7 +2407,10 @@ function runBridgeConnectCall(rawOptions = null) {
     if (typeof onUpdated === 'function') onUpdated();
   };
   void invokePromiseSafe(
-    () => controls.connect(arg),
+    () => {
+      const fn = getOwnFn(controls, 'connect');
+      return fn ? _ReflectApply(fn, controls, [arg]) : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' });
+    },
     (res) => {
       releaseOwnInFlight();
       if (!isCurrent()) {
@@ -2401,7 +2445,14 @@ function runBridgePingCall(testBtn, controls, onUpdated, uiState = null) {
     testBtn.disabled = false;
     if (typeof onUpdated === 'function') onUpdated();
   };
-  void invokePromiseSafe(() => controls.ping(), finishPing, finishPing);
+  void invokePromiseSafe(
+    () => {
+      const fn = getOwnFn(controls, 'ping');
+      return fn ? _ReflectApply(fn, controls, []) : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' });
+    },
+    finishPing,
+    finishPing
+  );
 }
 
 function createHostBridgePaneController(doc, container, shadowRoot, controls, onUpdated, domPrims = null) {
@@ -2451,7 +2502,11 @@ function createHostBridgePaneController(doc, container, shadowRoot, controls, on
   let testBtn = null;
   let discBtn = null;
 
-  if (controls && typeof controls.connect === 'function') {
+  const controlsConnectFn = getOwnFn(controls, 'connect');
+  const controlsPingFn = getOwnFn(controls, 'ping');
+  const controlsDisconnectFn = getOwnFn(controls, 'disconnect');
+
+  if (controlsConnectFn) {
     pairLabelEl = createElementSafe(doc, 'div', { class: 'rah-net-title' }, '');
     card.appendChild(pairLabelEl);
 
@@ -2479,8 +2534,17 @@ function createHostBridgePaneController(doc, container, shadowRoot, controls, on
       const code = typeof pairInput.value === 'string' ? _StringTrim(pairInput.value) : '';
       if (!code) {
         uiState.localErrorCode = 'ERR_INVALID_PAIRING_CODE';
+        uiState.lastErrorTarget = 'pairing';
         pairInput.setAttribute('aria-invalid', 'true');
         pairInput.setAttribute('aria-describedby', errId);
+        if (urlInput && typeof urlInput.removeAttribute === 'function') {
+          urlInput.removeAttribute('aria-invalid');
+          urlInput.removeAttribute('aria-describedby');
+        }
+        if (tokInput && typeof tokInput.removeAttribute === 'function') {
+          tokInput.removeAttribute('aria-invalid');
+          tokInput.removeAttribute('aria-describedby');
+        }
         errEl.removeAttribute('hidden');
         setTextSafe(errEl, formatRemoteUiError('ERR_INVALID_PAIRING_CODE', currentCopy));
         return;
@@ -2490,6 +2554,7 @@ function createHostBridgePaneController(doc, container, shadowRoot, controls, on
         pairInput.removeAttribute('aria-describedby');
       }
       uiState.localErrorCode = null;
+      uiState.lastErrorTarget = 'pairing';
       runBridgeConnectCall({ btn: connectBtn, inputToClear: pairInput, arg: code, controls, onUpdated, uiState, flagKey: 'connectInFlight' });
     };
     bindFormSubmitAndButton(pairRow, connectBtn, submitPairing, domPrims);
@@ -2552,7 +2617,7 @@ function createHostBridgePaneController(doc, container, shadowRoot, controls, on
     card.appendChild(manualBox);
 
     actionRow = createElementSafe(doc, 'div', { class: 'rah-action-list' });
-    if (typeof controls.ping === 'function') {
+    if (controlsPingFn) {
       testBtn = createElementSafe(
         doc,
         'button',
@@ -2565,7 +2630,7 @@ function createHostBridgePaneController(doc, container, shadowRoot, controls, on
       });
       actionRow.appendChild(testBtn);
     }
-    if (typeof controls.disconnect === 'function') {
+    if (controlsDisconnectFn) {
       discBtn = createElementSafe(
         doc,
         'button',
@@ -2581,7 +2646,8 @@ function createHostBridgePaneController(doc, container, shadowRoot, controls, on
         if (manualBtn) manualBtn.disabled = false;
         uiState.localErrorCode = null;
         uiState.urlDirty = false;
-        controls.disconnect();
+        const discFn = getOwnFn(controls, 'disconnect');
+        if (discFn) _ReflectApply(discFn, controls, []);
         if (typeof onUpdated === 'function') onUpdated();
       });
       actionRow.appendChild(discBtn);
@@ -3033,15 +3099,16 @@ function createHostDrawerUi(rawOptions = null) {
   }
 
   tabsRow.addEventListener('keydown', (ev) => {
-    if (drawerDisposed || !isTrustedUiEvent(ev, tabsRow, domPrims) || isImeComposingKeyEvent(ev)) return;
-    const key = ev.key;
+    if (drawerDisposed || !isTrustedUiEvent(ev, tabsRow, domPrims) || isImeComposingKeyEvent(ev, domPrims)) return;
+    const key = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
     if (key !== 'ArrowRight' && key !== 'ArrowLeft' && key !== 'Home' && key !== 'End') return;
+    const evTarget = safeEventTarget(ev, domPrims);
     let curIdx = -1;
     for (let i = 0; i < orderedTabIds.length; i += 1) {
       const tid = orderedTabIds[i];
-      if (_MapGet(tabButtons, tid) === ev.target || tid === activeTab) {
+      if (_MapGet(tabButtons, tid) === evTarget || tid === activeTab) {
         curIdx = i;
-        if (_MapGet(tabButtons, tid) === ev.target) break;
+        if (_MapGet(tabButtons, tid) === evTarget) break;
       }
     }
     if (curIdx === -1) curIdx = 0;
@@ -3050,7 +3117,7 @@ function createHostDrawerUi(rawOptions = null) {
     else if (key === 'ArrowLeft') nextIdx = (curIdx - 1 + orderedTabIds.length) % orderedTabIds.length;
     else if (key === 'Home') nextIdx = 0;
     else if (key === 'End') nextIdx = orderedTabIds.length - 1;
-    if (typeof ev.preventDefault === 'function') ev.preventDefault();
+    safePreventDefault(ev, domPrims);
     const nextId = orderedTabIds[nextIdx];
     activeTab = nextId;
     render();
@@ -3382,7 +3449,10 @@ function createHostDrawerUi(rawOptions = null) {
         }
       } else {
         const listContainer =
-          templateParent && templateParent.parentElement && typeof templateParent.parentElement.appendChild === 'function'
+          templateParent &&
+          templateParent !== sidebar &&
+          templateParent.parentElement &&
+          typeof templateParent.parentElement.appendChild === 'function'
             ? templateParent.parentElement
             : sidebar;
         let nodeToAppend = navBtn;
@@ -3701,8 +3771,35 @@ function createHostDrawerUi(rawOptions = null) {
     return false;
   }
 
+  function isValidNonNegativeTabIndexAttr(el) {
+    if (!el || typeof el.hasAttribute !== 'function' || !el.hasAttribute('tabindex')) return true;
+    const raw = typeof el.getAttribute === 'function' ? el.getAttribute('tabindex') : null;
+    if (typeof raw !== 'string' || !regexTestSafe(INTEGER_TABINDEX_RE, raw)) return false;
+    return _Number(raw) >= 0;
+  }
+
+  function isFirstSummaryDirectChildOfDetails(el) {
+    if (!el) return false;
+    const parent = el.parentElement || el.parentNode;
+    const pTag = parent && parent.tagName ? _StringToUpperCase(_String(parent.tagName)) : '';
+    if (pTag !== 'DETAILS') return false;
+    const children = parent.children || parent.childNodes;
+    if (!children || typeof children.length !== 'number') return false;
+    for (let i = 0; i < children.length; i += 1) {
+      const c = children[i];
+      if (!c) continue;
+      const cTag = c.tagName ? _StringToUpperCase(_String(c.tagName)) : '';
+      if (cTag === 'SUMMARY') return c === el;
+    }
+    return false;
+  }
+
   function matchesFocusableCandidate(el) {
-    if (!el || el.nodeType !== undefined && el.nodeType !== 1) return false;
+    if (!el || (el.nodeType !== undefined && el.nodeType !== 1)) return false;
+    const tag = el.tagName ? _StringToUpperCase(_String(el.tagName)) : '';
+    const hasTabIndexAttr = typeof el.hasAttribute === 'function' && el.hasAttribute('tabindex');
+    if (hasTabIndexAttr && !isValidNonNegativeTabIndexAttr(el)) return false;
+    if (tag === 'SUMMARY' && !hasTabIndexAttr && !isFirstSummaryDirectChildOfDetails(el)) return false;
     if (typeof el.matches === 'function') {
       try {
         return _Boolean(el.matches(DRAWER_FOCUSABLE_SELECTOR));
@@ -3710,15 +3807,13 @@ function createHostDrawerUi(rawOptions = null) {
         recordUiDiag('focus_matches', matchErr);
       }
     }
-    const tag = el.tagName ? _StringToUpperCase(_String(el.tagName)) : '';
-    const hasDisabled = el.disabled === true || (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled'));
+    const isFormCtrl = _ObjectHasOwn(FORM_CONTROL_TAGS, tag);
+    const hasDisabled = isFormCtrl && (el.disabled === true || (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled')));
     const hasHidden = el.hidden === true || (typeof el.hasAttribute === 'function' && el.hasAttribute('hidden'));
     if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return !hasDisabled && !hasHidden;
-    if (tag === 'SUMMARY') return true;
+    if (tag === 'SUMMARY') return isFirstSummaryDirectChildOfDetails(el);
     if (tag === 'A' && typeof el.hasAttribute === 'function' && el.hasAttribute('href')) return true;
-    if (typeof el.hasAttribute === 'function' && el.hasAttribute('tabindex')) {
-      return el.getAttribute('tabindex') !== '-1';
-    }
+    if (hasTabIndexAttr) return isValidNonNegativeTabIndexAttr(el);
     return false;
   }
 
@@ -3736,7 +3831,12 @@ function createHostDrawerUi(rawOptions = null) {
         const prevTag = prev.tagName ? _StringToUpperCase(_String(prev.tagName)) : '';
         if (!isOpenDetails && prevTag !== 'SUMMARY') return false;
       }
-      if (cur.style && (cur.style.display === 'none' || cur.style.visibility === 'hidden')) return false;
+      if (
+        cur.style &&
+        (cur.style.display === 'none' || cur.style.visibility === 'hidden' || cur.style.visibility === 'collapse')
+      ) {
+        return false;
+      }
       prev = cur;
       cur = cur.parentElement || cur.parentNode;
       hops += 1;
@@ -3745,8 +3845,12 @@ function createHostDrawerUi(rawOptions = null) {
   }
 
   function isDrawerFocusableVisible(el, boundary) {
-    if (!el || el.disabled === true) return false;
-    if (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled')) return false;
+    if (!el) return false;
+    const tag = el.tagName ? _StringToUpperCase(_String(el.tagName)) : '';
+    const isFormCtrl = _ObjectHasOwn(FORM_CONTROL_TAGS, tag);
+    if (isFormCtrl && (el.disabled === true || (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled')))) {
+      return false;
+    }
     if (typeof el.matches === 'function') {
       try {
         if (el.matches(':disabled')) return false;
@@ -3755,7 +3859,9 @@ function createHostDrawerUi(rawOptions = null) {
       }
     }
     if (isInsideDisabledFieldset(el, boundary)) return false;
-    if (typeof el.getAttribute === 'function' && el.getAttribute('tabindex') === '-1') return false;
+    const hasTabIndexAttr = typeof el.hasAttribute === 'function' && el.hasAttribute('tabindex');
+    if (hasTabIndexAttr && !isValidNonNegativeTabIndexAttr(el)) return false;
+    if (tag === 'SUMMARY' && !hasTabIndexAttr && !isFirstSummaryDirectChildOfDetails(el)) return false;
     if (typeof el.closest === 'function') {
       try {
         if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
@@ -3767,7 +3873,7 @@ function createHostDrawerUi(rawOptions = null) {
     if (win && typeof win.getComputedStyle === 'function') {
       try {
         const cs = win.getComputedStyle(el);
-        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse')) return false;
       } catch (styleErr) {
         recordUiDiag('focus_computed_style', styleErr);
       }
@@ -3810,11 +3916,11 @@ function createHostDrawerUi(rawOptions = null) {
     if (el.hidden === true || el.inert === true) return false;
     if (typeof el.hasAttribute === 'function' && (el.hasAttribute('hidden') || el.hasAttribute('inert'))) return false;
     if (typeof el.getAttribute === 'function' && el.getAttribute('aria-hidden') === 'true') return false;
-    if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) return false;
+    if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden' || el.style.visibility === 'collapse')) return false;
     if (win && typeof win.getComputedStyle === 'function') {
       try {
         const cs = win.getComputedStyle(el);
-        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse')) return false;
       } catch (styleErr) {
         recordUiDiag('focus_computed_style', styleErr);
       }
@@ -3882,14 +3988,41 @@ function createHostDrawerUi(rawOptions = null) {
     }
   }
 
+  let isDrawerComposing = false;
+  let drawerCompositionEndAt = 0;
+  if (drawer && typeof drawer.addEventListener === 'function') {
+    drawer.addEventListener(
+      'compositionstart',
+      () => {
+        isDrawerComposing = true;
+      },
+      true
+    );
+    drawer.addEventListener(
+      'compositionend',
+      () => {
+        isDrawerComposing = false;
+        drawerCompositionEndAt = _DateNow();
+      },
+      true
+    );
+  }
+
   const onKeyDown = (ev) => {
     if (drawerDisposed || !isOpen || !isTrustedUiEvent(ev, win, domPrims)) return;
-    if (ev.key === 'Escape' && !isImeComposingKeyEvent(ev)) {
-      if (typeof ev.preventDefault === 'function') ev.preventDefault();
+    const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+    if (evKey === 'Escape') {
+      if (isDrawerComposing || isImeComposingKeyEvent(ev, domPrims) || _DateNow() - drawerCompositionEndAt < 50) {
+        return;
+      }
+      safePreventDefault(ev, domPrims);
       closeWithFocusRestore();
       return;
     }
-    if (ev.key === 'Tab' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+    const ctrlKey = readEventModifierSafe(ev, 'ctrlKey', domPrims.keyCtrlKeyGet);
+    const altKey = readEventModifierSafe(ev, 'altKey', domPrims.keyAltKeyGet);
+    const metaKey = readEventModifierSafe(ev, 'metaKey', domPrims.keyMetaKeyGet);
+    if (evKey === 'Tab' && !ctrlKey && !altKey && !metaKey) {
       const focusables = [];
       const seenFocusables = new _Set();
       if (drawer.children) {
@@ -3905,8 +4038,6 @@ function createHostDrawerUi(rawOptions = null) {
         }
       }
       if (focusables.length === 0) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
       const active = resolveDeepActiveElement(doc, shadowRoot);
       let activeIdx = -1;
       for (let i = 0; i < focusables.length; i += 1) {
@@ -3915,13 +4046,24 @@ function createHostDrawerUi(rawOptions = null) {
           break;
         }
       }
-      if (typeof ev.preventDefault === 'function') ev.preventDefault();
-      if (ev.shiftKey) {
-        const prevTarget = activeIdx <= 0 ? last : focusables[activeIdx - 1];
-        if (prevTarget && typeof prevTarget.focus === 'function') prevTarget.focus();
-      } else {
-        const nextTarget = activeIdx === -1 || activeIdx >= focusables.length - 1 ? first : focusables[activeIdx + 1];
-        if (nextTarget && typeof nextTarget.focus === 'function') nextTarget.focus();
+      safePreventDefault(ev, domPrims);
+      const shiftKey = readEventModifierSafe(ev, 'shiftKey', domPrims.keyShiftKeyGet);
+      const len = focusables.length;
+      const step = shiftKey ? -1 : 1;
+      const startIdx =
+        activeIdx === -1
+          ? shiftKey
+            ? len - 1
+            : 0
+          : (activeIdx + step + len) % len;
+      for (let attempt = 0; attempt < len; attempt += 1) {
+        const idx = (startIdx + attempt * step + len) % len;
+        const cand = focusables[idx];
+        if (!cand || typeof cand.focus !== 'function') continue;
+        cand.focus();
+        if (!domPrims.hasNativeDom) break;
+        const afterActive = resolveDeepActiveElement(doc, shadowRoot);
+        if (afterActive === cand) break;
       }
     }
   };
@@ -4046,31 +4188,36 @@ function createHostDrawerUi(rawOptions = null) {
     }
   }
 
-  const bridgeControlsProxy =
-    activeRemoteBridgeControls && typeof activeRemoteBridgeControls.connect === 'function'
-      ? {
-          connect: (input) =>
-            activeRemoteBridgeControls && typeof activeRemoteBridgeControls.connect === 'function'
-              ? activeRemoteBridgeControls.connect(input)
-              : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' }),
-          ...(typeof activeRemoteBridgeControls.disconnect === 'function'
-            ? {
-                disconnect: () =>
-                  activeRemoteBridgeControls && typeof activeRemoteBridgeControls.disconnect === 'function'
-                    ? activeRemoteBridgeControls.disconnect()
-                    : { ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' },
-              }
-            : {}),
-          ...(typeof activeRemoteBridgeControls.ping === 'function'
-            ? {
-                ping: () =>
-                  activeRemoteBridgeControls && typeof activeRemoteBridgeControls.ping === 'function'
-                    ? activeRemoteBridgeControls.ping()
-                    : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' }),
-              }
-            : {}),
-        }
-      : activeRemoteBridgeControls;
+  const bridgeControlsProxy = getOwnFn(activeRemoteBridgeControls, 'connect')
+    ? {
+        connect: (input) => {
+          const fn = getOwnFn(activeRemoteBridgeControls, 'connect');
+          return fn
+            ? _ReflectApply(fn, activeRemoteBridgeControls, [input])
+            : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' });
+        },
+        ...(getOwnFn(activeRemoteBridgeControls, 'disconnect')
+          ? {
+              disconnect: () => {
+                const fn = getOwnFn(activeRemoteBridgeControls, 'disconnect');
+                return fn
+                  ? _ReflectApply(fn, activeRemoteBridgeControls, [])
+                  : { ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' };
+              },
+            }
+          : {}),
+        ...(getOwnFn(activeRemoteBridgeControls, 'ping')
+          ? {
+              ping: () => {
+                const fn = getOwnFn(activeRemoteBridgeControls, 'ping');
+                return fn
+                  ? _ReflectApply(fn, activeRemoteBridgeControls, [])
+                  : makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' });
+              },
+            }
+          : {}),
+      }
+    : activeRemoteBridgeControls;
 
   const addonsPaneInit = _MapGet(paneRefs, DRAWER_TABS.ADDONS);
   const bridgePaneInit = _MapGet(paneRefs, DRAWER_TABS.BRIDGE);
@@ -4172,9 +4319,12 @@ function createHostDrawerUi(rawOptions = null) {
       if (bridgePane.emptyEl) bridgePane.emptyEl.setAttribute('hidden', 'true');
     }
     restoreDrawerInputSnapshot(inputSnap);
-    syncDrawerShellSummary(shadowRoot);
-    const combinedTotals = computeCombinedAddonTotals(activeCount, primaryAddons.length);
-    syncSettingsNavEntry(activeLoc, combinedTotals.activeCount, combinedTotals.totalCount);
+    const summaryTotals = syncDrawerShellSummary(shadowRoot);
+    const combinedActive =
+      summaryTotals && typeof summaryTotals.active === 'number' ? summaryTotals.active : activeCount;
+    const combinedTotal =
+      summaryTotals && typeof summaryTotals.total === 'number' ? summaryTotals.total : primaryAddons.length;
+    syncSettingsNavEntry(activeLoc, combinedActive, combinedTotal);
     syncPillVisibility();
     syncDelegatedVisibility();
     if (!isOpen) refreshAutoClearance();
@@ -4309,11 +4459,15 @@ function createHostDrawerUi(rawOptions = null) {
     promotePeer(peerCallbacks) {
       if (drawerDisposed || !peerCallbacks || typeof peerCallbacks !== 'object') return;
       promotedToPeer = true;
-      if (typeof peerCallbacks.getState === 'function') activeGetState = peerCallbacks.getState;
-      if (typeof peerCallbacks.getHostLocale === 'function') activeGetHostLocale = peerCallbacks.getHostLocale;
-      if (typeof peerCallbacks.onSetHostLocale === 'function') activeOnSetHostLocale = peerCallbacks.onSetHostLocale;
-      if (peerCallbacks.remoteBridgeControls && typeof peerCallbacks.remoteBridgeControls === 'object') {
-        activeRemoteBridgeControls = peerCallbacks.remoteBridgeControls;
+      const peerGetState = getOwnFn(peerCallbacks, 'getState');
+      const peerGetLocale = getOwnFn(peerCallbacks, 'getHostLocale');
+      const peerSetLocale = getOwnFn(peerCallbacks, 'onSetHostLocale');
+      const peerControls = getOwn(peerCallbacks, 'remoteBridgeControls');
+      if (peerGetState) activeGetState = peerGetState;
+      if (peerGetLocale) activeGetHostLocale = peerGetLocale;
+      if (peerSetLocale) activeOnSetHostLocale = peerSetLocale;
+      if (peerControls && typeof peerControls === 'object') {
+        activeRemoteBridgeControls = peerControls;
       }
       if (bridgePaneCtrl && typeof bridgePaneCtrl.resetErrorState === 'function') {
         bridgePaneCtrl.resetErrorState();
@@ -4428,9 +4582,10 @@ function attachPeerDrawerContributor(rawOptions = null) {
       domPrims
     );
     renderErrorCardList(doc, errorsGroup, _ArrayIsArray(state.errors) ? state.errors : []);
-    syncDrawerShellSummary(shadowRoot);
     if (primaryDrawerUi && typeof primaryDrawerUi.syncExternalChrome === 'function') {
       primaryDrawerUi.syncExternalChrome();
+    } else {
+      syncDrawerShellSummary(shadowRoot);
     }
   }
 
@@ -4484,18 +4639,26 @@ function attachPeerDrawerContributor(rawOptions = null) {
           g.parentNode.removeChild(g);
         }
       }
-      syncDrawerShellSummary(shadowRoot);
+      if (primaryDrawerUi && typeof primaryDrawerUi.syncExternalChrome === 'function') {
+        primaryDrawerUi.syncExternalChrome();
+      } else {
+        syncDrawerShellSummary(shadowRoot);
+      }
     },
   });
 }
 
 function hydrateInitialRemoteTransport(transport) {
+  const hydrateFn = getOwnFn(transport, 'hydrate');
+  const getStatusFn = getOwnFn(transport, 'getStatus');
+  const pingFn = getOwnFn(transport, 'ping');
+  if (!hydrateFn) return makeResolvedPromise(transport);
   return invokePromiseSafe(
-    () => transport.hydrate(),
+    () => _ReflectApply(hydrateFn, transport, []),
     () => {
-      const initialBridgeStatus = transport.getStatus();
-      if (initialBridgeStatus && initialBridgeStatus.configured) {
-        return invokePromiseSafe(() => transport.ping(), () => transport, () => transport);
+      const initialBridgeStatus = getStatusFn ? _ReflectApply(getStatusFn, transport, []) : null;
+      if (initialBridgeStatus && getOwn(initialBridgeStatus, 'configured') === true && pingFn) {
+        return invokePromiseSafe(() => _ReflectApply(pingFn, transport, []), () => transport, () => transport);
       }
       return transport;
     },
@@ -4565,13 +4728,14 @@ function bootRemoteWebHost(rawOptions = null) {
   } catch (err) {
     return makeResolvedPromise({
       ok: false,
-      reason: (err && err.code) || 'ERR_ORIGIN_NOT_ALLOWED',
-      error: err && err.message ? err.message : _String(err),
+      reason: readOwnErrorCode(err) || 'ERR_ORIGIN_NOT_ALLOWED',
+      error: safeFormatErrorMessage(err),
     });
   }
 
   const activeKernel = kernel || (typeof globalThis !== 'undefined' ? getOwn(globalThis, '__addonHostKernel') : null);
-  if (!activeKernel || typeof activeKernel.boot !== 'function') {
+  const kernelBootFn = getOwnFn(activeKernel, 'boot');
+  if (!activeKernel || !kernelBootFn) {
     return makeResolvedPromise({ ok: false, reason: 'ERR_RENDERER_KERNEL_UNAVAILABLE' });
   }
 
@@ -4689,7 +4853,8 @@ function bootRemoteWebHost(rawOptions = null) {
       configScopeSnapshots,
       onSettingsSaved(pluginId, snapshot) {
         if (disposed) return;
-        activeKernel.pushPluginSettings(pluginId, snapshot, hostToken);
+        const pushFn = getOwnFn(activeKernel, 'pushPluginSettings');
+        if (pushFn) _ReflectApply(pushFn, activeKernel, [pluginId, snapshot, hostToken]);
         if (drawerUi) drawerUi.render();
       },
       onError() {
@@ -4731,7 +4896,7 @@ function bootRemoteWebHost(rawOptions = null) {
     const profileUiSectionTargets = readOwnOpt(profile, 'uiSectionTargets', null);
     let bootRes;
     try {
-      bootRes = activeKernel.boot({
+      bootRes = _ReflectApply(kernelBootFn, activeKernel, [{
         docGenId,
         hostToken,
         hostProfileId: profile.id,
@@ -4742,7 +4907,7 @@ function bootRemoteWebHost(rawOptions = null) {
         uiGridMerges: _ArrayIsArray(profileUiGridMerges) ? profileUiGridMerges : [],
         uiSectionTargets: profileUiSectionTargets || {},
         extraNoTranslateAttributes: safeExtraNoTranslateAttributes,
-      });
+      }]);
     } catch (bootErr) {
       _SetDelete(kernelState.bridges, bridge);
       if (kernelState.currentBridge === bridge) {
@@ -4753,7 +4918,7 @@ function bootRemoteWebHost(rawOptions = null) {
       bridge.dispose();
       throw bootErr;
     }
-    if (!bootRes || bootRes.ok !== true) {
+    if (!bootRes || getOwn(bootRes, 'ok') !== true) {
       _SetDelete(kernelState.bridges, bridge);
       if (kernelState.currentBridge === bridge) {
         kernelState.currentBridge = prevBridge;
@@ -4761,7 +4926,7 @@ function bootRemoteWebHost(rawOptions = null) {
         kernelState.profileId = prevProfileId;
       }
       bridge.dispose();
-      return { ok: false, reason: (bootRes && bootRes.reason) || 'ERR_KERNEL_BOOT_FAILED' };
+      return { ok: false, reason: getOwn(bootRes, 'reason') || 'ERR_KERNEL_BOOT_FAILED' };
     }
     if (!existingKernelState) {
       _WeakMapSet(KERNEL_BOOT_STATE, activeKernel, kernelState);
@@ -4792,7 +4957,8 @@ function bootRemoteWebHost(rawOptions = null) {
     if (pendingPeerToken) _SetAdd(activeDocReg.pendingPeers, pendingPeerToken);
     if (!kernelState.bridgeDialogOpeners) kernelState.bridgeDialogOpeners = [];
     const registerBridgeDialogOpener = (ownerToken, openFn) => {
-      if (typeof activeKernel.setHostBridgeDialogOpener !== 'function') return;
+      const setOpenerFn = getOwnFn(activeKernel, 'setHostBridgeDialogOpener');
+      if (!setOpenerFn) return;
       const list = kernelState.bridgeDialogOpeners;
       let found = false;
       for (let i = 0; i < list.length; i += 1) {
@@ -4807,21 +4973,25 @@ function bootRemoteWebHost(rawOptions = null) {
       }
       if (!kernelState.bridgeDialogDispatcherInstalled) {
         kernelState.bridgeDialogDispatcherInstalled = true;
-        activeKernel.setHostBridgeDialogOpener(() => {
-          const promoted = activeDocReg.promotedPeer;
-          if (promoted && promoted.controller && !promoted.controller.disposed && promoted.drawerUi && typeof promoted.drawerUi.openTab === 'function') {
-            promoted.drawerUi.openTab(DRAWER_TABS.BRIDGE);
-            return true;
-          }
-          const entries = kernelState.bridgeDialogOpeners;
-          for (let i = 0; i < entries.length; i += 1) {
-            const item = entries[i];
-            if (item && typeof item.openFn === 'function' && item.openFn() === true) {
+        _ReflectApply(setOpenerFn, activeKernel, [
+          () => {
+            const liveDocReg = getDocumentHostRecord(doc, profile.id);
+            const promoted = liveDocReg ? liveDocReg.promotedPeer : null;
+            if (promoted && promoted.controller && !promoted.controller.disposed && promoted.drawerUi && typeof promoted.drawerUi.openTab === 'function') {
+              promoted.drawerUi.openTab(DRAWER_TABS.BRIDGE);
               return true;
             }
-          }
-          return false;
-        }, hostToken);
+            const entries = kernelState.bridgeDialogOpeners;
+            for (let i = 0; i < entries.length; i += 1) {
+              const item = entries[i];
+              if (item && typeof item.openFn === 'function' && item.openFn() === true) {
+                return true;
+              }
+            }
+            return false;
+          },
+          hostToken,
+        ]);
       }
     };
     const removeBridgeDialogOpener = (ownerToken) => {
@@ -4860,8 +5030,8 @@ function bootRemoteWebHost(rawOptions = null) {
         if (entry && entry.drawerUi && typeof entry.drawerUi.render === 'function') {
           try {
             entry.drawerUi.render();
-          } catch (_peerRenderErr) {
-            // Keep remaining peer views synchronized if one peer callback throws.
+          } catch (peerRenderErr) {
+            reportSafeWarn('remote-bootstrap:peer_render', peerRenderErr);
           }
         }
       }
@@ -4890,16 +5060,23 @@ function bootRemoteWebHost(rawOptions = null) {
       if (rollbackDone) return;
       rollbackDone = true;
       disposed = true;
+      if (pendingPeerToken && activeDocReg.pendingPeers) {
+        _SetDelete(activeDocReg.pendingPeers, pendingPeerToken);
+      }
+      removeBridgeDialogOpener(openerOwnerToken);
       if (selfController) {
         deleteActiveControllerForProfile(registryHost, profile.id, selfController);
         _SetDelete(activeDocReg.owners, selfController);
       }
+      const wasPromotedPeer = _Boolean(selfPeerEntry && activeDocReg.promotedPeer === selfPeerEntry);
       removeSelfPeerEntry();
+      const disposePluginFn = getOwnFn(activeKernel, 'disposePlugin');
       for (let i = 0; i < addonStates.length; i += 1) {
+        if (!disposePluginFn) break;
         try {
-          activeKernel.disposePlugin(addonStates[i].pluginId, hostToken);
-        } catch (_dispErr) {
-          // Continue rolling back remaining boot resources.
+          _ReflectApply(disposePluginFn, activeKernel, [addonStates[i].pluginId, hostToken]);
+        } catch (dispErr) {
+          reportSafeWarn('remote-bootstrap:rollback_dispose_plugin', dispErr);
         }
       }
       _SetForEach(mountedPluginIds, (pid) => {
@@ -4912,8 +5089,8 @@ function bootRemoteWebHost(rawOptions = null) {
       if (drawerUi) {
         try {
           drawerUi.dispose();
-        } catch (_uiDispErr) {
-          // Continue rolling back remaining boot resources.
+        } catch (uiDispErr) {
+          reportSafeWarn('remote-bootstrap:rollback_dispose_drawer', uiDispErr);
         }
         if (!isPeerCoexist && activeDocReg.drawerUi === drawerUi) {
           activeDocReg.drawerHostEl = null;
@@ -4929,23 +5106,34 @@ function bootRemoteWebHost(rawOptions = null) {
       ) {
         try {
           fallbackDockEl.parentNode.removeChild(fallbackDockEl);
-        } catch (_dockRemErr) {
-          // Continue rolling back remaining boot resources.
+        } catch (dockRemErr) {
+          reportSafeWarn('remote-bootstrap:rollback_remove_dock', dockRemErr);
         }
       }
-      if (
-        (!isPeerCoexist && _SetSize(activeDocReg.owners) === 0 && _SetSize(activeDocReg.pendingPeers) === 0) ||
-        (isPeerCoexist && activeDocReg.primaryDisposed && _SetSize(activeDocReg.owners) === 0 && _SetSize(activeDocReg.pendingPeers) === 0)
-      ) {
+      const noRemainingOwnersOrPending = _SetSize(activeDocReg.owners) === 0 && _SetSize(activeDocReg.pendingPeers) === 0;
+      if ((!isPeerCoexist && noRemainingOwnersOrPending) || (isPeerCoexist && activeDocReg.primaryDisposed && noRemainingOwnersOrPending)) {
         if (isPeerCoexist && activeDocReg.drawerUi && activeDocReg.drawerUi !== drawerUi) {
           try {
             activeDocReg.drawerUi.dispose();
-          } catch (_primDispErr) {
-            reportSafeWarn('remote-bootstrap:peer_rollback_dispose', _primDispErr);
+          } catch (primDispErr) {
+            reportSafeWarn('remote-bootstrap:peer_rollback_dispose', primDispErr);
           }
           activeDocReg.drawerHostEl = null;
           activeDocReg.drawerShadowRoot = null;
           activeDocReg.drawerUi = null;
+        }
+        if (
+          isPeerCoexist &&
+          activeDocReg.ownsFallbackDock &&
+          activeDocReg.fallbackDockEl &&
+          activeDocReg.fallbackDockEl.parentNode &&
+          typeof activeDocReg.fallbackDockEl.parentNode.removeChild === 'function'
+        ) {
+          try {
+            activeDocReg.fallbackDockEl.parentNode.removeChild(activeDocReg.fallbackDockEl);
+          } catch (peerDockErr) {
+            reportSafeWarn('remote-bootstrap:peer_rollback_remove_dock', peerDockErr);
+          }
         }
         activeDocReg.active = false;
         activeDocReg.fallbackDockEl = null;
@@ -4961,6 +5149,8 @@ function bootRemoteWebHost(rawOptions = null) {
         ) {
           docEl.removeAttribute(ACTIVE_HOST_ATTR);
         }
+      } else if (wasPromotedPeer) {
+        promoteNextLivePeer();
       }
       _SetDelete(kernelState.bridges, bridge);
       if (kernelState.currentBridge === bridge) {
@@ -4978,8 +5168,8 @@ function bootRemoteWebHost(rawOptions = null) {
       }
       try {
         bridge.dispose();
-      } catch (_brDispErr) {
-        // Ignore bridge cleanup error during failed boot rollback.
+      } catch (brDispErr) {
+        reportSafeWarn('remote-bootstrap:rollback_dispose_bridge', brDispErr);
       }
     };
 
@@ -5013,15 +5203,13 @@ function bootRemoteWebHost(rawOptions = null) {
       const status = bridge.getRemoteBridgeStatus();
       const finishSync = () => {
         if (disposed) return;
-        if (typeof activeKernel.emitHostEvent === 'function') {
+        const emitHostEventFn = getOwnFn(activeKernel, 'emitHostEvent');
+        if (emitHostEventFn) {
           try {
-            activeKernel.emitHostEvent('host:remote-bridge-changed', status, hostToken);
+            _ReflectApply(emitHostEventFn, activeKernel, ['host:remote-bridge-changed', status, hostToken]);
           } catch (evErr) {
             if (bridge && bridge.port && typeof bridge.port.reportError === 'function') {
-              bridge.port.reportError(
-                'remote-bootstrap',
-                `emit_host_event_failed: ${evErr && evErr.message ? evErr.message : _String(evErr)}`
-              );
+              bridge.port.reportError('remote-bootstrap', `emit_host_event_failed: ${safeFormatErrorMessage(evErr)}`);
             }
           }
         }
@@ -5030,7 +5218,7 @@ function bootRemoteWebHost(rawOptions = null) {
           activeDocReg.drawerUi.render();
         }
       };
-      if (!(status && status.connected)) {
+      if (!(status && getOwn(status, 'connected') === true)) {
         finishSync();
         return makeResolvedPromise(undefined);
       }
@@ -5052,12 +5240,15 @@ function bootRemoteWebHost(rawOptions = null) {
           (snap) => {
             if (disposed) return makeResolvedPromise(undefined);
             if (snap) {
-              try {
-                activeKernel.pushPluginSettings(pid, snap, hostToken);
-              } catch (pushErr) {
-                const detail = `settings.sync: ${pushErr && pushErr.message ? pushErr.message : _String(pushErr)}`;
-                if (bridge && bridge.port && typeof bridge.port.reportError === 'function') {
-                  bridge.port.reportError(pid, detail);
+              const pushSettingsFn = getOwnFn(activeKernel, 'pushPluginSettings');
+              if (pushSettingsFn) {
+                try {
+                  _ReflectApply(pushSettingsFn, activeKernel, [pid, snap, hostToken]);
+                } catch (pushErr) {
+                  const detail = `settings.sync: ${safeFormatErrorMessage(pushErr)}`;
+                  if (bridge && bridge.port && typeof bridge.port.reportError === 'function') {
+                    bridge.port.reportError(pid, detail);
+                  }
                 }
               }
             }
@@ -5077,10 +5268,12 @@ function bootRemoteWebHost(rawOptions = null) {
         return makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' });
       }
       let callPromise;
-      if (typeof input === 'string' && typeof activeRemoteTransport.connectWithPairingCode === 'function') {
-        callPromise = invokePromiseSafe(() => activeRemoteTransport.connectWithPairingCode(input));
-      } else if (input && typeof input === 'object' && typeof activeRemoteTransport.connect === 'function') {
-        callPromise = invokePromiseSafe(() => activeRemoteTransport.connect(input));
+      const pairFn = getOwnFn(activeRemoteTransport, 'connectWithPairingCode');
+      const connFn = getOwnFn(activeRemoteTransport, 'connect');
+      if (typeof input === 'string' && pairFn) {
+        callPromise = invokePromiseSafe(() => _ReflectApply(pairFn, activeRemoteTransport, [input]));
+      } else if (input && typeof input === 'object' && connFn) {
+        callPromise = invokePromiseSafe(() => _ReflectApply(connFn, activeRemoteTransport, [input]));
       } else {
         return makeResolvedPromise({ ok: false, reason: 'ERR_INVALID_PAIRING_CODE' });
       }
@@ -5094,40 +5287,49 @@ function bootRemoteWebHost(rawOptions = null) {
       if (disposed) {
         return makeDisposedError();
       }
-      if (!activeRemoteTransport || typeof activeRemoteTransport.disconnect !== 'function') {
+      const discFn = getOwnFn(activeRemoteTransport, 'disconnect');
+      if (!activeRemoteTransport || !discFn) {
         return { ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' };
       }
-      const res = activeRemoteTransport.disconnect();
+      const res = _ReflectApply(discFn, activeRemoteTransport, []);
       observeAsyncValue(syncRemoteBridgeChange(), undefined, () => undefined);
       return res;
     }
 
     const drawerCallbacks = {
-      getState: () => ({
-        addons: addonStates,
-        settingsTabs: typeof activeKernel.listSettingsTabs === 'function' ? activeKernel.listSettingsTabs(hostToken) : [],
-        hostActions: typeof activeKernel.listHostActions === 'function' ? activeKernel.listHostActions(hostToken) : [],
-        errors: bridge.getErrors(),
-        remoteBridge: bridge.getRemoteBridgeStatus(),
-      }),
+      getState: () => {
+        const listTabsFn = getOwnFn(activeKernel, 'listSettingsTabs');
+        const listActionsFn = getOwnFn(activeKernel, 'listHostActions');
+        return {
+          addons: addonStates,
+          settingsTabs: listTabsFn ? _ReflectApply(listTabsFn, activeKernel, [hostToken]) : [],
+          hostActions: listActionsFn ? _ReflectApply(listActionsFn, activeKernel, [hostToken]) : [],
+          errors: bridge.getErrors(),
+          remoteBridge: bridge.getRemoteBridgeStatus(),
+        };
+      },
       onSelectSettingsTab(pluginId, tabId) {
-        if (disposed || typeof activeKernel.selectSettingsTab !== 'function') {
+        const selTabFn = getOwnFn(activeKernel, 'selectSettingsTab');
+        if (disposed || !selTabFn) {
           return { ok: false, reason: disposed ? 'ERR_REMOTE_HOST_DISPOSED' : 'ERR_SELECT_SETTINGS_TAB_UNAVAILABLE' };
         }
-        return activeKernel.selectSettingsTab(pluginId, tabId, hostToken);
+        return _ReflectApply(selTabFn, activeKernel, [pluginId, tabId, hostToken]);
       },
       onInvokeHostAction(pluginId, actionId) {
-        if (disposed || typeof activeKernel.invokeHostAction !== 'function') {
+        const invActFn = getOwnFn(activeKernel, 'invokeHostAction');
+        if (disposed || !invActFn) {
           return { ok: false, reason: disposed ? 'ERR_REMOTE_HOST_DISPOSED' : 'ERR_INVOKE_HOST_ACTION_UNAVAILABLE' };
         }
-        return activeKernel.invokeHostAction(pluginId, actionId, [], hostToken);
+        return _ReflectApply(invActFn, activeKernel, [pluginId, actionId, [], hostToken]);
       },
       getHostLocale() {
-        return typeof activeKernel.getHostLocale === 'function' ? activeKernel.getHostLocale(hostToken) : HOST_LOCALES.EN;
+        const getLocFn = getOwnFn(activeKernel, 'getHostLocale');
+        return getLocFn ? _ReflectApply(getLocFn, activeKernel, [hostToken]) : HOST_LOCALES.EN;
       },
       onSetHostLocale(locale) {
-        if (disposed || typeof activeKernel.setHostLocale !== 'function') return HOST_LOCALES.EN;
-        return activeKernel.setHostLocale(locale, hostToken);
+        const setLocFn = getOwnFn(activeKernel, 'setHostLocale');
+        if (disposed || !setLocFn) return HOST_LOCALES.EN;
+        return _ReflectApply(setLocFn, activeKernel, [locale, hostToken]);
       },
       onLocaleChanged: notifyAllLivePeersRender,
       netConsent: {
@@ -5137,7 +5339,7 @@ function bootRemoteWebHost(rawOptions = null) {
         removeHost: (pluginId, rawHost) =>
           disposed ? { ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED', hosts: [] } : bridge.removeUserAllowedHttpsHost(pluginId, rawHost),
         getStorageKind: () =>
-          disposed || typeof bridge.getPolicyStorageKind !== 'function' ? null : bridge.getPolicyStorageKind(),
+          disposed || !getOwnFn(bridge, 'getPolicyStorageKind') ? null : bridge.getPolicyStorageKind(),
       },
       remoteBridgeControls: {
         connect: connectRemoteHost,
@@ -5146,11 +5348,12 @@ function bootRemoteWebHost(rawOptions = null) {
           if (disposed) {
             return makeResolvedPromise(makeDisposedError());
           }
-          if (!activeRemoteTransport || typeof activeRemoteTransport.ping !== 'function') {
+          const pingFn = getOwnFn(activeRemoteTransport, 'ping');
+          if (!activeRemoteTransport || !pingFn) {
             return makeResolvedPromise({ ok: false, reason: 'ERR_REMOTE_TRANSPORT_UNAVAILABLE' });
           }
           return safeResolveAndThen(
-            invokePromiseSafe(() => activeRemoteTransport.ping()),
+            invokePromiseSafe(() => _ReflectApply(pingFn, activeRemoteTransport, [])),
             (res) => {
               if (disposed) return makeDisposedError();
               return safeResolveAndThen(syncRemoteBridgeChange(), () => res);
@@ -5356,7 +5559,10 @@ function bootRemoteWebHost(rawOptions = null) {
             if (disposed) return abortDisposedMount();
             let stageRes;
             try {
-              stageRes = activeKernel.stagePluginHandle(meta, hostToken, initialSettings, initialStorage);
+              const stageFn = getOwnFn(activeKernel, 'stagePluginHandle');
+              stageRes = stageFn
+                ? _ReflectApply(stageFn, activeKernel, [meta, hostToken, initialSettings, initialStorage])
+                : { ok: false, reason: 'ERR_STAGE_HANDLE_UNAVAILABLE' };
             } catch (err) {
               if (disposed) return abortDisposedMount();
               _SetDelete(mountedSettingsPluginIds, pluginId);
@@ -5364,7 +5570,7 @@ function bootRemoteWebHost(rawOptions = null) {
                 _MapDelete(kernelState.bridgeByPluginId, pluginId);
               }
               record.status = REMOTE_ADDON_STATUSES.FAILED;
-              record.error = err && err.message ? err.message : _String(err);
+              record.error = safeFormatErrorMessage(err);
               bridge.port.reportError(pluginId, record.error);
               if (drawerUi) drawerUi.render();
               return shadowThenableOnResolvedValue({
@@ -5375,14 +5581,16 @@ function bootRemoteWebHost(rawOptions = null) {
               });
             }
 
-            if (!stageRes || stageRes.ok !== true || typeof stageRes.runNonce !== 'string') {
+            const stageOk = getOwn(stageRes, 'ok') === true;
+            const stageRunNonce = getOwn(stageRes, 'runNonce');
+            if (!stageRes || !stageOk || typeof stageRunNonce !== 'string') {
               if (disposed) return abortDisposedMount();
               _SetDelete(mountedSettingsPluginIds, pluginId);
               if (_MapGet(kernelState.bridgeByPluginId, pluginId) === bridge) {
                 _MapDelete(kernelState.bridgeByPluginId, pluginId);
               }
               record.status = REMOTE_ADDON_STATUSES.FAILED;
-              record.error = (stageRes && stageRes.reason) || 'ERR_STAGE_HANDLE_FAILED';
+              record.error = getOwn(stageRes, 'reason') || 'ERR_STAGE_HANDLE_FAILED';
               bridge.port.reportError(pluginId, record.error);
               if (drawerUi) drawerUi.render();
               return shadowThenableOnResolvedValue({
@@ -5393,15 +5601,17 @@ function bootRemoteWebHost(rawOptions = null) {
               });
             }
 
-            const runNonce = stageRes.runNonce;
+            const runNonce = stageRunNonce;
             const registerModulesFn =
               addon && typeof addon === 'object' && _ObjectHasOwn(addon, 'registerModules') ? addon.registerModules : null;
             const entryKey =
               addon && typeof addon === 'object' && _ObjectHasOwn(addon, 'entryKey') ? addon.entryKey : null;
             const finalizeMountFailure = (errMsg, reportedByKernel) => {
+              const clearStagedFn = getOwnFn(activeKernel, 'clearStagedHandle');
+              const disposePluginFn = getOwnFn(activeKernel, 'disposePlugin');
               if (disposed) {
-                activeKernel.clearStagedHandle(runNonce, hostToken);
-                activeKernel.disposePlugin(pluginId, hostToken);
+                if (clearStagedFn) _ReflectApply(clearStagedFn, activeKernel, [runNonce, hostToken]);
+                if (disposePluginFn) _ReflectApply(disposePluginFn, activeKernel, [pluginId, hostToken]);
                 return abortDisposedMount();
               }
               _SetDelete(mountedSettingsPluginIds, pluginId);
@@ -5410,11 +5620,12 @@ function bootRemoteWebHost(rawOptions = null) {
               }
               record.status = REMOTE_ADDON_STATUSES.FAILED;
               record.error = errMsg;
-              activeKernel.clearStagedHandle(runNonce, hostToken);
-              activeKernel.disposePlugin(pluginId, hostToken);
+              if (clearStagedFn) _ReflectApply(clearStagedFn, activeKernel, [runNonce, hostToken]);
+              if (disposePluginFn) _ReflectApply(disposePluginFn, activeKernel, [pluginId, hostToken]);
               if (!reportedByKernel) {
-                if (typeof activeKernel.reportPluginError === 'function') {
-                  activeKernel.reportPluginError(pluginId, record.error, hostToken);
+                const reportErrFn = getOwnFn(activeKernel, 'reportPluginError');
+                if (reportErrFn) {
+                  _ReflectApply(reportErrFn, activeKernel, [pluginId, record.error, hostToken]);
                 } else {
                   bridge.port.reportError(pluginId, record.error);
                 }
@@ -5432,14 +5643,20 @@ function bootRemoteWebHost(rawOptions = null) {
               return finalizeMountFailure('ERR_PACKED_ADDON_BUNDLE_INVALID', false);
             }
 
+            const runStagedFn = getOwnFn(activeKernel, 'runStagedModuleBundle');
+            if (!runStagedFn) {
+              return finalizeMountFailure('ERR_RUN_STAGED_BUNDLE_UNAVAILABLE', false);
+            }
+
             return invokePromiseSafe(
-              () => activeKernel.runStagedModuleBundle(runNonce, registerModulesFn, entryKey),
+              () => _ReflectApply(runStagedFn, activeKernel, [runNonce, registerModulesFn, entryKey]),
               (execRes) => {
-                if (!execRes || execRes.ok !== true) {
-                  return finalizeMountFailure((execRes && execRes.error) || 'ERR_PLUGIN_EXEC', true);
+                if (!execRes || getOwn(execRes, 'ok') !== true) {
+                  return finalizeMountFailure(getOwn(execRes, 'error') || 'ERR_PLUGIN_EXEC', true);
                 }
                 if (disposed) {
-                  activeKernel.disposePlugin(pluginId, hostToken);
+                  const disposePluginFn = getOwnFn(activeKernel, 'disposePlugin');
+                  if (disposePluginFn) _ReflectApply(disposePluginFn, activeKernel, [pluginId, hostToken]);
                   return abortDisposedMount();
                 }
                 record.status = REMOTE_ADDON_STATUSES.ACTIVE;
@@ -5451,7 +5668,7 @@ function bootRemoteWebHost(rawOptions = null) {
                   error: record.error,
                 });
               },
-              (err) => finalizeMountFailure(err && err.message ? err.message : _String(err), false)
+              (err) => finalizeMountFailure(safeFormatErrorMessage(err), false)
             );
           });
         });
@@ -5473,20 +5690,23 @@ function bootRemoteWebHost(rawOptions = null) {
           drawerUi,
           mountAddon,
           selectSettingsTab(pluginId, tabId) {
-            if (disposed || typeof activeKernel.selectSettingsTab !== 'function') {
+            const fn = getOwnFn(activeKernel, 'selectSettingsTab');
+            if (disposed || !fn) {
               return { ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' };
             }
-            return activeKernel.selectSettingsTab(pluginId, tabId, hostToken);
+            return _ReflectApply(fn, activeKernel, [pluginId, tabId, hostToken]);
           },
           listHostActions() {
-            if (disposed || typeof activeKernel.listHostActions !== 'function') return [];
-            return activeKernel.listHostActions(hostToken);
+            const fn = getOwnFn(activeKernel, 'listHostActions');
+            if (disposed || !fn) return [];
+            return _ReflectApply(fn, activeKernel, [hostToken]);
           },
           invokeHostAction(pluginId, actionId, args = []) {
-            if (disposed || typeof activeKernel.invokeHostAction !== 'function') {
+            const fn = getOwnFn(activeKernel, 'invokeHostAction');
+            if (disposed || !fn) {
               return { ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED' };
             }
-            return activeKernel.invokeHostAction(pluginId, actionId, args, hostToken);
+            return _ReflectApply(fn, activeKernel, [pluginId, actionId, args, hostToken]);
           },
           listUserAllowedHttpsHosts(pluginId) {
             if (disposed) return [];
@@ -5495,22 +5715,26 @@ function bootRemoteWebHost(rawOptions = null) {
           addUserAllowedHttpsHost(pluginId, rawHostOrUrl) {
             if (disposed) return { ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED', hosts: [] };
             const res = bridge.addUserAllowedHttpsHost(pluginId, rawHostOrUrl);
-            if (res && res.ok && drawerUi) drawerUi.render();
+            if (res && getOwn(res, 'ok') === true && drawerUi) drawerUi.render();
             return res;
           },
           removeUserAllowedHttpsHost(pluginId, rawHost) {
             if (disposed) return { ok: false, reason: 'ERR_REMOTE_HOST_DISPOSED', hosts: [] };
             const res = bridge.removeUserAllowedHttpsHost(pluginId, rawHost);
-            if (res && res.ok && drawerUi) drawerUi.render();
+            if (res && getOwn(res, 'ok') === true && drawerUi) drawerUi.render();
             return res;
           },
           connectRemoteHost,
           disconnectRemoteHost,
           getRemoteBridgeStatus: () => bridge.getRemoteBridgeStatus(),
-          getHostLocale: () => (typeof activeKernel.getHostLocale === 'function' ? activeKernel.getHostLocale(hostToken) : HOST_LOCALES.EN),
+          getHostLocale: () => {
+            const fn = getOwnFn(activeKernel, 'getHostLocale');
+            return fn ? _ReflectApply(fn, activeKernel, [hostToken]) : HOST_LOCALES.EN;
+          },
           setHostLocale(locale) {
-            if (disposed || typeof activeKernel.setHostLocale !== 'function') return HOST_LOCALES.EN;
-            const next = activeKernel.setHostLocale(locale, hostToken);
+            const fn = getOwnFn(activeKernel, 'setHostLocale');
+            if (disposed || !fn) return HOST_LOCALES.EN;
+            const next = _ReflectApply(fn, activeKernel, [locale, hostToken]);
             if (drawerUi) drawerUi.render();
             if (isPeerCoexist && activeDocReg.drawerUi && activeDocReg.drawerUi !== drawerUi && typeof activeDocReg.drawerUi.render === 'function') {
               activeDocReg.drawerUi.render();
@@ -5523,17 +5747,22 @@ function bootRemoteWebHost(rawOptions = null) {
           },
           getAddonStates: () => _ArrayMap(addonStates, (a) => ({ ...a })),
           getErrors: () => bridge.getErrors(),
-          getBridgeStatus: () => ({
-            ...activeKernel.getBridgeStatus(hostToken),
-            ...bridge.getStatus(),
-          }),
+          getBridgeStatus: () => {
+            const getBridgeFn = getOwnFn(activeKernel, 'getBridgeStatus');
+            const kernelStatus = getBridgeFn ? _ReflectApply(getBridgeFn, activeKernel, [hostToken]) : null;
+            return {
+              ...(kernelStatus && typeof kernelStatus === 'object' ? kernelStatus : {}),
+              ...bridge.getStatus(),
+            };
+          },
           dispose() {
             if (disposed) return;
             disposed = true;
             const host = resolveRegistryHost(win);
             deleteActiveControllerForProfile(host, profile.id, controller);
+            const disposePluginFn = getOwnFn(activeKernel, 'disposePlugin');
             for (let i = 0; i < addonStates.length; i += 1) {
-              activeKernel.disposePlugin(addonStates[i].pluginId, hostToken);
+              if (disposePluginFn) _ReflectApply(disposePluginFn, activeKernel, [addonStates[i].pluginId, hostToken]);
             }
             _SetForEach(mountedPluginIds, (pid) => {
               if (_MapGet(kernelState.bridgeByPluginId, pid) === bridge) {

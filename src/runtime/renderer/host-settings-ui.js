@@ -4725,6 +4725,12 @@ function createHostSettingsUi(doc, win, opts) {
     return cmdRow;
   }
 
+  /**
+   * @param {any} bundle
+   * @param {boolean} needsAttention
+   * @param {{ canCopyUserscript?: boolean, canCopyServeCommand?: boolean, canCopyExtension?: boolean }} flags
+   * @param {any} t
+   */
   function buildBundleDeliveryRow(bundle, needsAttention, flags, t) {
     const deliveryRow = createEl('div', 'ah-delivery-row');
     const userscriptPath = getOwn(bundle, 'userscriptPath');

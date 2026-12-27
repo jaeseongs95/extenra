@@ -37,8 +37,7 @@ const { createMainHookRunner } = require('../../src/runtime/main/main-hook-runne
 const { createRendererInjector } = require('../../src/runtime/main/renderer-injector');
 const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
 
-function veridgerKind() {}
-function veridgerCase(id, fn) { return typeof id === 'function' ? id : fn; }
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 veridgerKind('SEC');
 
 function makeTempDir(t, prefix) {
@@ -123,6 +122,9 @@ test('AnalyzerPolicyV1 enforces DOM rule classification, ASCII-only Blob MIME va
     'Forbidden DOM command: execCommand',
     'Forbidden call: serviceWorker.register',
     'Forbidden attribute node sink: setAttributeNode',
+    'Forbidden Object.assign sink: innerHTML',
+    'Forbidden descriptor sink: outerHTML',
+    'Forbidden Reflect.defineProperty descriptor sink: innerHTML',
   ];
   for (const msg of domMessages) {
     const diag = policy.classifyViolationMessage(msg, 'index.js');
@@ -767,6 +769,25 @@ test('TestHarnessV1 masks uppercase PASSWORD prompt defaults and overlay passwor
     assert.equal(st2.apiKey, null);
     assert.equal(st2.label, 'staging');
     assert.equal(JSON.stringify(st2).includes('sk-live-SECRET-STEP2'), false);
+
+    // Step 3: >16 depth nested state object in getOverlayState() must not mutate original plugin state
+    const deepRoot = { label: 'deep-keep' };
+    let cur = deepRoot;
+    for (let d = 0; d < 20; d += 1) {
+      cur.next = { depth: d };
+      cur = cur.next;
+    }
+    ov.update({ type: 'text', id: 'wiz-step3', text: 'Deep state' }, deepRoot);
+    const stDeep = host.getOverlayState(ov.overlayId);
+    assert.equal(stDeep.label, 'deep-keep');
+    // Original deepRoot must remain untouched at full depth 20
+    let walk = deepRoot;
+    let measuredDepth = 0;
+    while (walk && walk.next) {
+      walk = walk.next;
+      measuredDepth += 1;
+    }
+    assert.equal(measuredDepth, 20);
   } finally {
     await host.dispose();
   }

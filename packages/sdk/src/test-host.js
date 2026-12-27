@@ -571,25 +571,27 @@ function createTestHost({
     for (const [pid, targets] of Object.entries(initialPortAllocations)) {
       if (!targets || typeof targets !== 'object') continue;
       for (const [target, rawVal] of Object.entries(targets)) {
-        const isObj = Boolean(rawVal && typeof rawVal === 'object');
-        const objPort = isObj ? Number(rawVal.port) : Number.NaN;
+        /** @type {Record<string, any>} */
+        const rawObj = rawVal && typeof rawVal === 'object' ? rawVal : null;
+        const isObj = Boolean(rawObj);
+        const objPort = isObj ? Number(rawObj.port) : Number.NaN;
         const port = typeof rawVal === 'number' ? rawVal : objPort;
         if (!isValidPortNumber(port)) continue;
         let preferredPort = port;
-        if (isObj && Object.hasOwn(rawVal, 'preferredPort')) {
-          if (rawVal.preferredPort === null) {
+        if (isObj && Object.hasOwn(rawObj, 'preferredPort')) {
+          if (rawObj.preferredPort === null) {
             preferredPort = null;
-          } else if (isValidPortNumber(Number(rawVal.preferredPort))) {
-            preferredPort = Number(rawVal.preferredPort);
+          } else if (isValidPortNumber(Number(rawObj.preferredPort))) {
+            preferredPort = Number(rawObj.preferredPort);
           }
         }
         const fallbackUsed =
-          isObj && Object.hasOwn(rawVal, 'fallbackUsed') && typeof rawVal.fallbackUsed === 'boolean'
-            ? rawVal.fallbackUsed
+          isObj && Object.hasOwn(rawObj, 'fallbackUsed') && typeof rawObj.fallbackUsed === 'boolean'
+            ? rawObj.fallbackUsed
             : preferredPort !== null && preferredPort !== port;
         const rawLeaseId =
-          isObj && typeof rawVal.leaseId === 'string' && rawVal.leaseId.trim()
-            ? rawVal.leaseId.trim().slice(0, 128)
+          isObj && typeof rawObj.leaseId === 'string' && rawObj.leaseId.trim()
+            ? rawObj.leaseId.trim().slice(0, 128)
             : '';
         const leaseId = rawLeaseId || `test-lease-${pid}-${target}`;
         portLeaseStore.set(`${pid}\0${target}`, {
@@ -755,9 +757,12 @@ function createTestHost({
         backupStore.set(scopeId, list.slice(0, 10));
       }
       const nextSha256 = crypto.hash('sha256', Buffer.from(JSON.stringify(data), 'utf8'), 'hex');
-      scopeStore.set(scopeId, { ...(prev && typeof prev === 'object' ? prev : {}), data, sha256: nextSha256 });
+      /** @type {any} */
+      const nextScopeEntry = { ...(prev && typeof prev === 'object' ? prev : {}), data, sha256: nextSha256 };
+      scopeStore.set(scopeId, nextScopeEntry);
       const baseRes = { ok: true, backupFileName, currentSha256: nextSha256, snapshot: { data } };
       if (typeof onConfigScopeRefresh === 'function') {
+        /** @type {any} */
         const rr = await onConfigScopeRefresh(scopeId, { pluginId: pid, kind: 'write' });
         if (rr && typeof rr === 'object' && typeof rr.hostRefreshed === 'boolean') {
           return withTestDiagnostic({
@@ -770,13 +775,15 @@ function createTestHost({
         }
         return baseRes;
       }
-      if (prev && typeof prev.hostRefreshed === 'boolean') {
+      /** @type {Record<string, any> | undefined} */
+      const prevRec = prev && typeof prev === 'object' ? prev : undefined;
+      if (prevRec && typeof prevRec.hostRefreshed === 'boolean') {
         return withTestDiagnostic({
           ...baseRes,
-          hostRefreshed: prev.hostRefreshed,
-          hostRefreshReason: prev.hostRefreshed
+          hostRefreshed: prevRec.hostRefreshed,
+          hostRefreshReason: prevRec.hostRefreshed
             ? null
-            : prev.hostRefreshReason || TEST_HOST_ERROR.HOST_REFRESH_REQUEST_FAILED,
+            : prevRec.hostRefreshReason || TEST_HOST_ERROR.HOST_REFRESH_REQUEST_FAILED,
         });
       }
       return baseRes;
@@ -860,11 +867,13 @@ function createTestHost({
         });
       }
       if (typeof onConfigScopeRefresh === 'function') {
+        /** @type {any} */
         const rr = await onConfigScopeRefresh(scopeId, { pluginId: pid, kind: 'refresh' });
         const ok = Boolean(rr && rr.hostRefreshed === true);
         const reason = ok ? null : ((rr && rr.hostRefreshReason) || TEST_HOST_ERROR.HOST_REFRESH_REQUEST_FAILED);
         return withTestDiagnostic({ ok, scopeId, hostRefreshed: ok, hostRefreshReason: reason, reason });
       }
+      /** @type {Record<string, any> | undefined} */
       const rec = scopeStore.get(scopeId);
       if (rec && rec.hostRefreshed === false) {
         const reason = rec.hostRefreshReason || TEST_HOST_ERROR.HOST_REFRESH_REQUEST_FAILED;
@@ -1661,7 +1670,7 @@ function createTestHost({
       return true;
     },
     getOverlayCanvas(overlayId) {
-      const overlays = harness.getOverlays();
+      const overlays = harness.getOverlays(undefined);
       const match = overlays.find((o) => o && o.id === overlayId);
       if (!match || !match.hasCanvasBody) return null;
       const hostEl = findOverlayHostElement(overlayId);
@@ -1675,6 +1684,7 @@ function createTestHost({
         obj && typeof obj === 'object'
           ? Object.entries(obj).filter(([k]) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype')
           : [];
+      /** @type {any} */
       const merged = Object.fromEntries([
         ...safeEntries(pluginUpdatesStore.get(pluginId)),
         ...safeEntries(status),

@@ -12,8 +12,7 @@ const { createToastAndDialogManager } = require('../../src/runtime/renderer/toas
 const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
 const { createSettingsPageCoordinator } = require('../../src/runtime/renderer/settings-page-coordinator');
 
-function veridgerKind() {}
-function veridgerCase(id, fn) { return typeof id === 'function' ? id : fn; }
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 veridgerKind('UNIT');
 
 function makeMiniDom() {

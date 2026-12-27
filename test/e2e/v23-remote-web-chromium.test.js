@@ -42,7 +42,7 @@ function sha256(str) {
 
 const CLICK_SHADOW_TRUSTED_HELPER = `
 async function ensureInputReady(win) {
-  try { win.setOpacity(0); } catch (_e) { /* headless platforms may not support setOpacity */ }
+  try { win.setOpacity(0); } catch (opErr) { console.warn('[e2e-setOpacity]', opErr && opErr.message ? opErr.message : opErr); }
   win.showInactive();
   win.webContents.focus();
   await new Promise((r) => setTimeout(r, 120));
@@ -453,7 +453,7 @@ app.whenReady().then(async () => {
       '})()'
     );
 
-    try { win.setOpacity(0); } catch (_e) { /* headless platforms may not support setOpacity */ }
+    try { win.setOpacity(0); } catch (opErr) { console.warn('[e2e-setOpacity]', opErr && opErr.message ? opErr.message : opErr); }
     win.showInactive();
     win.webContents.focus();
     await win.webContents.executeJavaScript(
@@ -2098,7 +2098,7 @@ app.whenReady().then(async () => {
         };
 
         // Tamper shared World 998 globals & prototypes AFTER boot
-        try { delete Navigator.prototype.userActivation; } catch (_e) { void _e; }
+        try { delete Navigator.prototype.userActivation; } catch (_delErr) { globalThis.__w14Stats.tamperErrors = (globalThis.__w14Stats.tamperErrors || 0) + 1; }
         try {
           Object.defineProperty(window, 'navigator', {
             configurable: true,
@@ -2114,7 +2114,7 @@ app.whenReady().then(async () => {
               };
             },
           });
-        } catch (_e) { void _e; }
+        } catch (_defErr) { globalThis.__w14Stats.tamperErrors = (globalThis.__w14Stats.tamperErrors || 0) + 1; }
         Object.defineProperty(Object.prototype, 'get', {
           configurable: true,
           writable: true,
@@ -2163,7 +2163,7 @@ app.whenReady().then(async () => {
               return { writeText() { globalThis.__w14Stats.navClipGetSpy += 100; return Promise.resolve(); } };
             },
           });
-        } catch (_e) { void _e; }
+        } catch (_defErr) { globalThis.__w14Stats.tamperErrors = (globalThis.__w14Stats.tamperErrors || 0) + 1; }
         const origCreateEl = Document.prototype.createElement;
         Document.prototype.createElement = function(tag) {
           if (String(tag).toLowerCase() === 'input') {

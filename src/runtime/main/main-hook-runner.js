@@ -483,7 +483,10 @@ function createMainHookRunner(options = null) {
     reconcile,
     revokePluginImmediately,
     disposeAll,
-    getActivePluginIds: () => Array.from(activeHooks.keys()),
+    getActivePluginIds: () =>
+      Array.from(activeHooks.entries())
+        .filter(([, rec]) => rec && !rec.disposing)
+        .map(([id]) => id),
   });
 }
 

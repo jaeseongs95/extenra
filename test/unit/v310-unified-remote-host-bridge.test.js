@@ -642,10 +642,10 @@ test('TC-V310-03: End-to-End Unified Remote Host Bridge routes settings, config,
   } finally {
     try {
       if (remoteController && typeof remoteController.dispose === 'function') remoteController.dispose();
-    } catch (_e) { void _e; }
+    } catch (disposeErr) { console.warn('[test-dispose]', disposeErr && disposeErr.message ? disposeErr.message : disposeErr); }
     try {
       settingsBridge.dispose();
-    } catch (_e) { void _e; }
+    } catch (disposeErr) { console.warn('[test-dispose]', disposeErr && disposeErr.message ? disposeErr.message : disposeErr); }
     await bridgeServer.dispose();
     await new Promise((resolve) => {
       sidecarServer.close(() => resolve());

@@ -344,7 +344,7 @@ test(
             initial.popClicked = popAction ? popAction.popClicked : null;
 
             // Real Escape #1 closes top-most popover while <dialog> stays open; Escape #2 closes <dialog>
-            try { win.setOpacity(0); } catch (_e) { void _e; }
+            try { win.setOpacity(0); } catch (opErr) { console.warn('[e2e-setOpacity]', opErr && opErr.message ? opErr.message : opErr); }
             win.showInactive();
             win.webContents.focus();
             await waitFor(() =>

@@ -268,6 +268,18 @@ function evaluateUiCondition(cond, state, depth, budget) {
   return false;
 }
 
+function safeDiagString(val) {
+  if (typeof val === 'string') return val;
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '[object Object]';
+  }
+}
+
 /**
  * Validates an entire declarative `UiNode` tree against node count, depth, and schema rules.
  *
@@ -298,13 +310,13 @@ function validateUiTree(tree) {
     }
     const nodeType = ownProp(node, 'type');
     if (typeof nodeType !== 'string' || !_SetHas(ALLOWED_UI_NODE_TYPE_SET, nodeType)) {
-      pushErrorSafe(errors, `${pathLabel}: unsupported node type "${_String(nodeType)}"`);
+      pushErrorSafe(errors, `${pathLabel}: unsupported node type "${safeDiagString(nodeType)}"`);
       return;
     }
     const nodeId = ownProp(node, 'id');
     if (nodeId !== undefined) {
       if (typeof nodeId !== 'string' || !_RegExpExec(SAFE_NODE_ID_RE, nodeId)) {
-        pushErrorSafe(errors, `${pathLabel}: invalid node id "${_String(nodeId)}"`);
+        pushErrorSafe(errors, `${pathLabel}: invalid node id "${safeDiagString(nodeId)}"`);
       } else if (_SetHas(seenIds, nodeId)) {
         pushErrorSafe(errors, `${pathLabel}: duplicate node id "${nodeId}"`);
       } else {

@@ -3345,7 +3345,7 @@ test('Remote bridge server HTTP routes, bundle descriptor validation, remote-hos
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
           let json = null;
-          try { json = JSON.parse(text); } catch (_e) { void _e; }
+          try { json = JSON.parse(text); } catch (_parseErr) { json = null; }
           resolve({ status: res.statusCode, text, json });
         });
       });
@@ -5956,7 +5956,7 @@ test('js-sink-analyzer composedPath/JSON/Set/Map prototype-call vectors, remote-
     for (const s of servers) {
       try {
         await s.stop();
-      } catch (_err) { void _err; }
+      } catch (stopErr) { if (stopErr && stopErr.code !== 'ERR_SERVER_NOT_RUNNING') throw stopErr; }
     }
     rmSafe(tmpDir);
   }

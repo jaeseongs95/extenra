@@ -286,8 +286,9 @@ function createUpdateSurvivalHook({
       return { ok: false, reason: 'ERR_HOST_CLI_META_MISSING' };
     }
     const meta = readHostCliMeta(hostDataDir, recordDiag);
-    if (!meta) return { ok: false, reason: 'ERR_HOST_CLI_META_MISSING' };
-    const cliEntryPath = typeof meta.cliEntryPath === 'string' ? meta.cliEntryPath.trim() : '';
+    if (!meta || typeof meta !== 'object') return { ok: false, reason: 'ERR_HOST_CLI_META_MISSING' };
+    const ownCliEntry = Object.hasOwn(meta, 'cliEntryPath') ? meta.cliEntryPath : '';
+    const cliEntryPath = typeof ownCliEntry === 'string' ? ownCliEntry.trim() : '';
     if (!cliEntryPath || isUnsafePlatformPath(cliEntryPath) || !path.isAbsolute(cliEntryPath)) {
       return { ok: false, reason: 'ERR_CLI_ENTRY_MISSING' };
     }
@@ -304,16 +305,19 @@ function createUpdateSurvivalHook({
       return { ok: false, reason: 'ERR_CLI_ENTRY_NOT_FOUND' };
     }
 
-    const appExecutablePath = typeof meta.appExecutablePath === 'string' ? meta.appExecutablePath : null;
-    const asarPath = typeof meta.asarPath === 'string' ? meta.asarPath : null;
+    const ownAppExec = Object.hasOwn(meta, 'appExecutablePath') ? meta.appExecutablePath : null;
+    const ownAsar = Object.hasOwn(meta, 'asarPath') ? meta.asarPath : null;
+    const appExecutablePath = typeof ownAppExec === 'string' ? ownAppExec : null;
+    const asarPath = typeof ownAsar === 'string' ? ownAsar : null;
     const candidates = [];
     if (hostDataDir) {
       for (const binName of resolveCandidateNodeBinaryNames()) {
         candidates.push(path.join(hostDataDir, 'bin', binName));
       }
     }
-    if (typeof meta.nodeExecPath === 'string' && meta.nodeExecPath.trim()) {
-      candidates.push(meta.nodeExecPath.trim());
+    const ownNodeExec = Object.hasOwn(meta, 'nodeExecPath') ? meta.nodeExecPath : null;
+    if (typeof ownNodeExec === 'string' && ownNodeExec.trim()) {
+      candidates.push(ownNodeExec.trim());
     }
 
     let externalNode = null;
@@ -330,7 +334,8 @@ function createUpdateSurvivalHook({
       return { ok: false, reason: 'ERR_NO_EXTERNAL_NODE_OUTSIDE_INSTDIR' };
     }
 
-    const rawSha = typeof meta.lastPatchedAsarSha256 === 'string' ? meta.lastPatchedAsarSha256.trim().toLowerCase() : '';
+    const ownSha = Object.hasOwn(meta, 'lastPatchedAsarSha256') ? meta.lastPatchedAsarSha256 : '';
+    const rawSha = typeof ownSha === 'string' ? ownSha.trim().toLowerCase() : '';
     const prevAsarSha = rawSha && SHA256_HEX_RE.test(rawSha) ? rawSha : null;
     return {
       ok: true,
