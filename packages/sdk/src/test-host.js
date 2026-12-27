@@ -107,11 +107,11 @@ function hasDangerousProtoKeyInValue(value) {
       }
       continue;
     }
-    const keys = Object.keys(cur);
-    for (let i = 0; i < keys.length; i += 1) {
-      const k = keys[i];
-      if (DANGEROUS_PROTO_KEYS.has(k)) return true;
-      stack.push(cur[k]);
+    const entries = Object.entries(cur);
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (DANGEROUS_PROTO_KEYS.has(entry[0])) return true;
+      stack.push(entry[1]);
     }
   }
   return false;

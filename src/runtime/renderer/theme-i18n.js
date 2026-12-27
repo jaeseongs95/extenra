@@ -462,7 +462,7 @@ function createThemeAndI18n(doc, win, opts) {
   function resolveLocaleDictKey(dict, rawLocale, lowerLocale, shortLocale, valueType = 'string') {
     const matchesType = (val) =>
       valueType === 'object'
-        ? Boolean(val && typeof val === 'object' && !_ArrayIsArray(val))
+        ? val !== null && typeof val === 'object' && !_ArrayIsArray(val)
         : typeof val === 'string';
     if (_ObjectHasOwn(dict, rawLocale) && matchesType(dict[rawLocale])) return rawLocale;
     if (_ObjectHasOwn(dict, lowerLocale) && matchesType(dict[lowerLocale])) return lowerLocale;

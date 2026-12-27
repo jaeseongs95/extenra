@@ -11252,10 +11252,12 @@ function evalMapGetStringCall(cc, safeArgs, argRecs, state, depth, out) {
   if (
     recvRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW) ||
     recvRec.flags.has(OBJ_FLAG.HAS_DYNAMIC_KEY) ||
-    recvRec.flags.has(OBJ_FLAG.MAP_ORDER_MUTATED) ||
     (recvRec.objOverflow && !isRecEmpty(recvRec.objOverflow))
   ) {
     markFoldOverflow(state);
+  }
+  if (recvRec.flags.has(OBJ_FLAG.MAP_ORDER_MUTATED)) {
+    out.push('undefined');
   }
   if (resolved[0] && resolved[0].flags.has(OBJ_FLAG.FOLD_OVERFLOW)) markFoldOverflow(state);
   const keyUnresolved = Boolean(
@@ -12699,8 +12701,7 @@ function applyMapGetToRec(rec, recvRec, keyArg, state, depth) {
   }
   if (recvRec.flags.has(OBJ_FLAG.MAP_ORDER_MUTATED)) {
     rec.coercedVals.add('undefined');
-    rec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
-    markFoldOverflow(state);
+    rec.flags.add(OBJ_FLAG.UNDEFINED_PRIM);
   }
   const keyRec = extractAstRhsRec(keyArg, state, depth + 1);
   if (keyRec && keyRec.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) {
@@ -23515,72 +23516,6 @@ class AstSinkAnalyzer {
     return true;
   }
 
-  isSafePureDataObjectComputedRead(node, parent, parentKey) {
-    if (!node || !node.computed || !node.object || node.object.type !== 'Identifier') return false;
-    if (
-      parent &&
-      ((parent.type === 'AssignmentExpression' && parentKey === 'left') ||
-        (parent.type === 'UpdateExpression' && parentKey === 'argument') ||
-        (parent.type === 'UnaryExpression' && parent.operator === 'delete' && parentKey === 'argument') ||
-        ((parent.type === 'CallExpression' || parent.type === 'NewExpression') && parentKey === 'callee') ||
-        (parent.type === 'TaggedTemplateExpression' && parentKey === 'tag') ||
-        ((parent.type === 'ForInStatement' || parent.type === 'ForOfStatement') && parentKey === 'left'))
-    ) {
-      return false;
-    }
-    const objFlags = collectObjectFlags(node.object, this.state);
-    if (
-      isPrivilegedComputedReceiverFlags(objFlags) ||
-      objFlags.has(OBJ_FLAG.DOM_EL) ||
-      objFlags.has(OBJ_FLAG.DOCUMENT) ||
-      objFlags.has(OBJ_FLAG.PROXY) ||
-      objFlags.has(OBJ_FLAG.GLOBAL) ||
-      objFlags.has(OBJ_FLAG.PROTO_OBJ) ||
-      objFlags.has(OBJ_FLAG.OBJECT_PROTO) ||
-      objFlags.has(OBJ_FLAG.FUNCTION_PROTO)
-    ) {
-      return false;
-    }
-    const objRec = getBindingRec(this.state, node.object.name);
-    if (objRec) {
-      if (
-        objRec.flags.has(OBJ_FLAG.CALLABLE_OVERFLOW) ||
-        objRec.flags.has(OBJ_FLAG.PROXY) ||
-        objRec.specialTags.size > 0 ||
-        objRec.boundCalls.length > 0 ||
-        objRec.fnNodes.length > 0 ||
-        objRec.boundFnNodes.length > 0 ||
-        objRec.objProps.size > 0 ||
-        objRec.protoRefs.size > 0
-      ) {
-        return false;
-      }
-      if (objRec.metaProps) {
-        for (const k of objRec.metaProps.keys()) {
-          if (
-            typeof k === 'string' &&
-            (k.startsWith(INTERNAL_SENTINEL_KEYS.GETTER_PREFIX) ||
-              k.startsWith(INTERNAL_SENTINEL_KEYS.SETTER_PREFIX) ||
-              k === INTERNAL_SENTINEL_KEYS.PROXY_GET_TRAP ||
-              k === INTERNAL_SENTINEL_KEYS.PROXY_SET_TRAP)
-          ) {
-            return false;
-          }
-        }
-      }
-    }
-    const propRec = extractAstRhsRec(node.property, this.state, 1);
-    if (
-      propRec &&
-      (propRec.flags.has(OBJ_FLAG.CALLABLE_OVERFLOW) ||
-        propRec.flags.has(OBJ_FLAG.DANGEROUS_BLOB_URL) ||
-        propRec.flags.has(OBJ_FLAG.EXECUTABLE_BLOB))
-    ) {
-      return false;
-    }
-    return true;
-  }
-
   checkMemberSink(node, parent = null, parentKey = null) {
     if (
       this.hostBundleMode &&
@@ -23602,8 +23537,7 @@ class AstSinkAnalyzer {
       node.computed &&
       this.state.foldOverflow &&
       !isPureNumericOverflowProperty(node, this.state) &&
-      !this.isSafeNullProtoComputedWrite(node, parent, parentKey) &&
-      !this.isSafePureDataObjectComputedRead(node, parent, parentKey)
+      !this.isSafeNullProtoComputedWrite(node, parent, parentKey)
     ) {
       this.violations.push('Forbidden truncated computed property sink');
     }
