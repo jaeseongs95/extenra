@@ -1842,9 +1842,9 @@ function collectPeerSummaryFromContainer(container, acc) {
 }
 
 function syncDrawerShellSummary(shadowRoot) {
-  if (!shadowRoot) return;
+  if (!shadowRoot) return { active: 0, total: 0, errors: 0 };
   const shell = findFirstInSubtree(shadowRoot, (n) => hasClassSafe(n, 'rah-shell'));
-  if (!shell) return;
+  if (!shell) return { active: 0, total: 0, errors: 0 };
   const acc = {
     activeCount: _Number(shell.getAttribute('data-rah-primary-active') || 0) || 0,
     totalCount: _Number(shell.getAttribute('data-rah-primary-total') || 0) || 0,
@@ -1898,6 +1898,7 @@ function syncDrawerShellSummary(shadowRoot) {
       emptyEl.removeAttribute('hidden');
     }
   }
+  return { active: acc.activeCount, total: acc.totalCount, errors: acc.errorCount };
 }
 
 function groupHostActionsByPlugin(hostActions) {

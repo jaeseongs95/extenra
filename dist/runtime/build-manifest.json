@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "buildSha8": "df003067",
-  "buildSha256": "df003067eb17246e1dd1b6da0f4b14e7aca97940ade0fe5ad39ab787998e3736",
+  "buildSha8": "93ed493d",
+  "buildSha256": "93ed493db4fddaa631cd773931e6bc6abebedd1d03ec62d136636514574048d3",
   "fileCount": 78,
   "files": {
     "main/init-main.js": "5df0835d365b8a916259fac0b09c7f665cc1ee42c29ad5a0c9ea56ed3da3511f",
@@ -25,7 +25,7 @@
     "src/adapters/remote-web/dom-guard.js": "30da3045fe8e6fca1f7c768b01751374035f963ab0e5444d4f05c9bea3bc98bc",
     "src/adapters/remote-web/extension-manifest.js": "6366f989be04c51b028fd2d9e606cda434e81faef3c8f7232e60ede859029211",
     "src/adapters/remote-web/origin-guard.js": "2f5487e29f76e583c5590e4538527f30e4a229e7dc772f40a91fdf4129e6e409",
-    "src/adapters/remote-web/remote-bootstrap.js": "6a91d7343cb101f4e07faaa5066f5fa57b5ac381c2c57ec365edb9a5a32c4464",
+    "src/adapters/remote-web/remote-bootstrap.js": "e807881fdbcf54c1e59ddb8eb172e9694ce48da02abd3718c1f0b3c868c244b5",
     "src/adapters/remote-web/remote-host-bridge.js": "ebd6d05a087b08c908729e9b57602147a1baa76c71bcce59913d083828f89086",
     "src/adapters/remote-web/remote-host-transport.js": "0514d497e141d11bbd6b21c9f34036196b5439551bccf63111c6c9889530d26b",
     "src/adapters/remote-web/trusted-types-guard.js": "4bffcf9d3e92d2075aa83c79bb609d0026f407c5fd5508b4a7d10a180b973c42",
