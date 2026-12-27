@@ -70,6 +70,15 @@ const _ResponseStatusDesc = _ResponseProto ? _ObjectGetOwnPropertyDescriptor(_Re
 const _getResponseStatusGetter =
   _ResponseStatusDesc && typeof _ResponseStatusDesc.get === 'function' ? _ResponseStatusDesc.get : null;
 
+function readSignalPropSafe(sig, key) {
+  if (!sig || typeof sig !== 'object') return null;
+  try {
+    return readPropExcludingObjectProto(sig, key);
+  } catch (_sigErr) {
+    return null;
+  }
+}
+
 function isNativeResponse(resp) {
   if (!resp || typeof resp !== 'object' || !_getResponseStatusGetter) return false;
   try {
@@ -429,7 +438,11 @@ function decodeBase64UrlToUtf8(input) {
   for (let i = 0; i < bytes.length; i += 1) {
     u8[i] = bytes[i];
   }
-  return _textDecoderDecode(new _TextDecoder('utf-8'), u8);
+  try {
+    return _textDecoderDecode(new _TextDecoder('utf-8', { fatal: true }), u8);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -605,7 +618,7 @@ function createAsyncCachedStorageAdapter(rawOptions = null) {
       };
       try {
         const r = writeKey(key, val);
-        if (r && typeof r.then === 'function') {
+        if (r && (typeof r === 'object' || typeof r === 'function') && typeof readPropExcludingObjectProto(r, 'then') === 'function') {
           void safeResolveAndThen(r, undefined, (err) => {
             rollbackIfCurrent(true);
             reportErr('set_reject', err);
@@ -633,7 +646,7 @@ function createAsyncCachedStorageAdapter(rawOptions = null) {
       };
       try {
         const r = removeKey(key);
-        if (r && typeof r.then === 'function') {
+        if (r && (typeof r === 'object' || typeof r === 'function') && typeof readPropExcludingObjectProto(r, 'then') === 'function') {
           void safeResolveAndThen(r, undefined, (err) => {
             rollbackIfCurrent(true);
             reportErr('remove_reject', err);
@@ -657,16 +670,26 @@ function createAsyncCachedStorageAdapter(rawOptions = null) {
  * @returns {Record<string, unknown>}
  */
 function createChromeLocalStorageAdapter(storageArea, onStorageError = null) {
+  const getFn = readPropExcludingObjectProto(storageArea, 'get');
+  const setFn = readPropExcludingObjectProto(storageArea, 'set');
+  const removeFn = readPropExcludingObjectProto(storageArea, 'remove');
   return createAsyncCachedStorageAdapter({
     onStorageError,
     readKey(key) {
       const readPromise = hardenReturnedPromise(
         new _Promise((resolve) => {
           try {
+            if (typeof getFn !== 'function') {
+              resolve(shadowThenableOnResolvedValue({}));
+              return;
+            }
             const keyArr = [];
             defineOwnDataProp(keyArr, 0, key);
-            const ret = storageArea.get(keyArr, (items) => resolve(shadowThenableOnResolvedValue(items || {})));
-            if (ret && typeof ret.then === 'function') {
+            const ret = _ReflectApply(getFn, storageArea, [
+        keyArr,
+        (items) => resolve(shadowThenableOnResolvedValue(items || {})),
+      ]);
+            if (ret && typeof readPropExcludingObjectProto(ret, 'then') === 'function') {
               void safeResolveAndThen(
                 ret,
                 (items) => resolve(shadowThenableOnResolvedValue(items || {})),
@@ -687,12 +710,12 @@ function createChromeLocalStorageAdapter(storageArea, onStorageError = null) {
     writeKey(key, val) {
       const payload = _ObjectCreate(null);
       defineOwnDataProp(payload, key, val);
-      return storageArea.set(payload);
+      return typeof setFn === 'function' ? _ReflectApply(setFn, storageArea, [payload]) : null;
     },
     removeKey(key) {
       const keyArr = [];
       defineOwnDataProp(keyArr, 0, key);
-      return storageArea.remove(keyArr);
+      return typeof removeFn === 'function' ? _ReflectApply(removeFn, storageArea, [keyArr]) : null;
     },
   });
 }
@@ -714,7 +737,12 @@ function detectChromeLocalStorage(win) {
   ];
   for (let i = 0; i < candidates.length; i += 1) {
     const area = candidates[i];
-    if (area && getOwnFn(area, 'get') && getOwnFn(area, 'set') && getOwnFn(area, 'remove')) {
+    if (
+      area &&
+      typeof readPropExcludingObjectProto(area, 'get') === 'function' &&
+      typeof readPropExcludingObjectProto(area, 'set') === 'function' &&
+      typeof readPropExcludingObjectProto(area, 'remove') === 'function'
+    ) {
       return area;
     }
   }
@@ -813,18 +841,22 @@ function createGmSyncStorageAdapter(rawOptions = null) {
  * @returns {Record<string, unknown>}
  */
 function createGmAsyncStorageAdapter(gmObj, onStorageError = null) {
+  const getValFn = readPropExcludingObjectProto(gmObj, 'getValue');
+  const setValFn = readPropExcludingObjectProto(gmObj, 'setValue');
+  const delValFn = readPropExcludingObjectProto(gmObj, 'deleteValue');
   return createAsyncCachedStorageAdapter({
     onStorageError,
     failClosedWrite: true,
     rollbackOnAsyncReject: true,
     readKey(key) {
-      return gmObj.getValue(key, null);
+      return typeof getValFn === 'function' ? _ReflectApply(getValFn, gmObj, [key, null]) : null;
     },
     writeKey(key, val) {
-      return gmObj.setValue(key, val);
+      return typeof setValFn === 'function' ? _ReflectApply(setValFn, gmObj, [key, val]) : null;
     },
     removeKey(key) {
-      return typeof gmObj.deleteValue === 'function' ? gmObj.deleteValue(key) : gmObj.setValue(key, null);
+      if (typeof delValFn === 'function') return _ReflectApply(delValFn, gmObj, [key]);
+      return typeof setValFn === 'function' ? _ReflectApply(setValFn, gmObj, [key, null]) : null;
     },
   });
 }
@@ -849,7 +881,7 @@ function tryProbeStorage(label, probeFn, probeErrors) {
 function resolveBrowserStorage(storage, win, rawOptions = null) {
   const allowLocalStorage = readOwnOpt(rawOptions, 'allowLocalStorage', true);
   const capturedGm = readOwnOpt(rawOptions, 'capturedGm', null);
-  if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
+  if (storage && typeof readPropExcludingObjectProto(storage, 'getItem') === 'function' && typeof readPropExcludingObjectProto(storage, 'setItem') === 'function') {
     return { store: storage, kind: TRANSPORT_STORAGE_KINDS.INJECTED };
   }
   const probeErrors = [];
@@ -978,8 +1010,9 @@ function createRemoteHostTransport(rawOpts) {
 
   function clearStoredConfig() {
     try {
+      const rmFn = readPropExcludingObjectProto(store, 'removeItem');
       const cleared =
-        typeof store.removeItem === 'function' ? store.removeItem(storageKey) : store.setItem(storageKey, '');
+        typeof rmFn === 'function' ? _ReflectApply(rmFn, store, [storageKey]) : store.setItem(storageKey, '');
       if (cleared === false) {
         lastError = 'ERR_REMOTE_STORAGE_CLEAR_FAILED';
         return false;
@@ -1045,7 +1078,7 @@ function createRemoteHostTransport(rawOpts) {
     } catch (_acErr) {
       controller = null;
     }
-    let extAborted = !!(extSignal && extSignal.aborted);
+    let extAborted = !!readSignalPropSafe(extSignal, 'aborted');
     const abortSafely = () => {
       if (!controller) return;
       try {
@@ -1058,8 +1091,13 @@ function createRemoteHostTransport(rawOpts) {
       extAborted = true;
       abortSafely();
     };
-    if (extSignal && typeof extSignal.addEventListener === 'function') {
-      extSignal.addEventListener('abort', onExtAbort, ONCE_LISTENER_OPTIONS);
+    const extAddFn = readSignalPropSafe(extSignal, 'addEventListener');
+    if (typeof extAddFn === 'function') {
+      try {
+        _ReflectApply(extAddFn, extSignal, ['abort', onExtAbort, ONCE_LISTENER_OPTIONS]);
+      } catch (_addErr) {
+        lastError = 'ERR_REMOTE_ABORT_ATTACH_FAILED';
+      }
     }
     const timer =
       controller && controller.signal && typeof safeTimers.setTimeout === 'function'
@@ -1068,19 +1106,19 @@ function createRemoteHostTransport(rawOpts) {
 
     const cleanupFetch = () => {
       if (timer && typeof safeTimers.clearTimeout === 'function') safeTimers.clearTimeout(timer);
-      if (extSignal && typeof extSignal.removeEventListener === 'function') {
+      const extRmFn = readSignalPropSafe(extSignal, 'removeEventListener');
+      if (typeof extRmFn === 'function') {
         try {
-          extSignal.removeEventListener('abort', onExtAbort);
+          _ReflectApply(extRmFn, extSignal, ['abort', onExtAbort]);
         } catch (_rmErr) {
-          // Listener may already be detached by a closed signal.
-          extAborted = true;
+          lastError = 'ERR_REMOTE_ABORT_DETACH_FAILED';
         }
       }
     };
 
     const handleFetchError = (err) => {
       cleanupFetch();
-      if (extAborted || (extSignal && extSignal.aborted)) {
+      if (extAborted || readSignalPropSafe(extSignal, 'aborted')) {
         return attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null });
       }
       const errName = err && typeof err === 'object' ? readPropExcludingObjectProto(err, 'name') : null;
@@ -1174,29 +1212,43 @@ function createRemoteHostTransport(rawOpts) {
         const finish = (out) => {
           if (settled) return;
           settled = true;
-          if (extSignal && onExtAbort && typeof extSignal.removeEventListener === 'function') {
+          const extRmFn = readSignalPropSafe(extSignal, 'removeEventListener');
+          if (onExtAbort && typeof extRmFn === 'function') {
             try {
-              extSignal.removeEventListener('abort', onExtAbort);
+              _ReflectApply(extRmFn, extSignal, ['abort', onExtAbort]);
             } catch (rmErr) {
               lastError = `ERR_REMOTE_ABORT_DETACH_FAILED:${rmErr && rmErr.message ? rmErr.message : _String(rmErr)}`;
             }
           }
           resolve(shadowThenableOnResolvedValue(out));
         };
-        if (extSignal && typeof extSignal.addEventListener === 'function') {
+        const extAddFn = readSignalPropSafe(extSignal, 'addEventListener');
+        if (typeof extAddFn === 'function') {
           onExtAbort = () => {
-            if (xhrHandle && typeof xhrHandle.abort === 'function') {
+            if (xhrHandle && typeof xhrHandle === 'object') {
+              let abortFn = null;
               try {
-                xhrHandle.abort();
-              } catch (abortErr) {
-                lastError = `ERR_REMOTE_ABORT_FAILED:${abortErr && abortErr.message ? abortErr.message : _String(abortErr)}`;
+                abortFn = readPropExcludingObjectProto(xhrHandle, 'abort');
+              } catch (_readAbortErr) {
+                abortFn = null;
+              }
+              if (typeof abortFn === 'function') {
+                try {
+                  _ReflectApply(abortFn, xhrHandle, []);
+                } catch (abortErr) {
+                  lastError = `ERR_REMOTE_ABORT_FAILED:${abortErr && abortErr.message ? abortErr.message : _String(abortErr)}`;
+                }
               }
             }
             finish(
               attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null })
             );
           };
-          extSignal.addEventListener('abort', onExtAbort, ONCE_LISTENER_OPTIONS);
+          try {
+            _ReflectApply(extAddFn, extSignal, ['abort', onExtAbort, ONCE_LISTENER_OPTIONS]);
+          } catch (_addErr) {
+            lastError = 'ERR_REMOTE_ABORT_ATTACH_FAILED';
+          }
         }
         try {
           const gmOpts = _ObjectCreate(null);
@@ -1283,7 +1335,7 @@ function createRemoteHostTransport(rawOpts) {
       extraOpts && _ObjectHasOwn(extraOpts, 'signal') && extraOpts.signal && typeof extraOpts.signal === 'object'
         ? extraOpts.signal
         : null;
-    if (extSignal && extSignal.aborted) {
+    if (readSignalPropSafe(extSignal, 'aborted')) {
       return makeResolvedPromise(
         attachTransportDiagnostic({ ok: false, status: 0, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true, data: null })
       );
@@ -1369,8 +1421,9 @@ function createRemoteHostTransport(rawOpts) {
       }
       return getStatus();
     };
-    if (store && typeof store.hydrateKey === 'function') {
-      return invokePromiseSafe(() => store.hydrateKey(storageKey), finishHydrate, finishHydrate);
+    const hydrateFn = store ? readPropExcludingObjectProto(store, 'hydrateKey') : null;
+    if (typeof hydrateFn === 'function') {
+      return invokePromiseSafe(() => _ReflectApply(hydrateFn, store, [storageKey]), finishHydrate, finishHydrate);
     }
     return makeResolvedPromise(finishHydrate());
   }
@@ -1474,20 +1527,24 @@ function createRemoteHostTransport(rawOpts) {
     if (!connected) {
       return makeResolvedPromise(attachTransportDiagnostic(makeFailure('ERR_REMOTE_HOST_NOT_CONNECTED', undefined, true)));
     }
-    return safeResolveAndThen(requestJson('POST', routePath, bodyObj, null, extraOpts), (res) => {
-      const resOk = res && typeof res === 'object' && _ObjectHasOwn(res, 'ok') && res.ok === true;
-      const resData = resOk ? readOwnOpt(res, 'data', null) : null;
-      if (!resOk || !resData || typeof resData !== 'object') {
-        const resReason =
-          (res && typeof res === 'object' && _ObjectHasOwn(res, 'reason') && res.reason) || fallbackReason;
-        const resDiag =
-          res && typeof res === 'object' && _ObjectHasOwn(res, 'diagnostic') ? res.diagnostic : undefined;
-        return attachTransportDiagnostic(
-          makeFailure(resReason, resDiag, false, res)
-        );
-      }
-      return attachTransportDiagnostic(resData);
-    });
+    return safeResolveAndThen(
+      requestJson('POST', routePath, bodyObj, null, extraOpts),
+      (res) => {
+        const resOk = res && typeof res === 'object' && _ObjectHasOwn(res, 'ok') && res.ok === true;
+        const resData = resOk ? readOwnOpt(res, 'data', null) : null;
+        if (!resOk || !resData || typeof resData !== 'object') {
+          const resReason =
+            (res && typeof res === 'object' && _ObjectHasOwn(res, 'reason') && res.reason) || fallbackReason;
+          const resDiag =
+            res && typeof res === 'object' && _ObjectHasOwn(res, 'diagnostic') ? res.diagnostic : undefined;
+          return attachTransportDiagnostic(
+            makeFailure(resReason, resDiag, false, res)
+          );
+        }
+        return attachTransportDiagnostic(resData);
+      },
+      () => attachTransportDiagnostic(makeFailure(fallbackReason, undefined, false))
+    );
   }
 
   function readSettings(pluginId) {
@@ -1636,7 +1693,15 @@ function createRemoteHostTransport(rawOpts) {
     }
     const safeInit = init && typeof init === 'object' ? init : null;
     const initSignal = safeInit && _ObjectHasOwn(safeInit, 'signal') ? safeInit.signal : null;
-    if (initSignal && initSignal.aborted) {
+    let initSignalAborted = false;
+    if (initSignal && typeof initSignal === 'object') {
+      try {
+        initSignalAborted = _Boolean(readPropExcludingObjectProto(initSignal, 'aborted'));
+      } catch (_sigErr) {
+        initSignalAborted = false;
+      }
+    }
+    if (initSignalAborted) {
       return makeResolvedPromise(attachTransportDiagnostic({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
     }
     const reqBody = _ObjectCreate(null);

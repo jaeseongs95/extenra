@@ -10,36 +10,52 @@
  */
 
 const { makeResolvedPromise, makeRejectedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
-const { _Error, reportSafeWarn, getOwn, ONCE_LISTENER_OPTIONS, _bootSetTimeout } = require('./primordials');
+const {
+  _Error,
+  _Number,
+  _NumberIsFinite,
+  _MathMin,
+  _MathMax,
+  _ObjectCreate,
+  _ObjectGetPrototypeOf: _ObjectGetProtoOf,
+  _ObjectFreeze,
+  _ObjectKeys,
+  _ObjectHasOwn,
+  _ObjectIsPrototypeOf,
+  _ObjectDefineProperty,
+  _ObjectGetOwnPropertyDescriptor: _GetOwnPropDesc,
+  _ReflectApply,
+  _ArrayIsArray,
+  _StringTrim,
+  _StringSlice,
+  _StringIndexOf,
+  _StringLastIndexOf,
+  _StringCharCodeAt,
+  reportSafeWarn,
+  getOwn,
+  ONCE_LISTENER_OPTIONS,
+  _bootSetTimeout,
+} = require('./primordials');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
-const { CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { CORE_ERROR_CODES, SAFE_EXPORT_MIME_TYPES } = require('../../core/domain-enums');
 
-const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _MathMin = Math.min;
-const _MathMax = Math.max;
-const _ObjectCreate = Object.create;
-const _ObjectGetProtoOf = Object.getPrototypeOf;
-const _ObjectFreeze = Object.freeze;
-const _ObjectKeys = Object.keys;
-const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
-const _StringLastIndexOf = Function.prototype.call.bind(String.prototype.lastIndexOf);
-const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringFromCharCode = String.fromCharCode;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectIsPrototypeOf = Function.prototype.call.bind(Object.prototype.isPrototypeOf);
-const _URL = typeof URL === 'function' ? URL : null;
 
 const MAX_CLIPBOARD_BYTES = 262144;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 function makeFrozenLookupMap(keys) {
   const map = _ObjectCreate(null);
-  for (let i = 0; i < keys.length; i += 1) {
-    map[keys[i]] = true;
+  if (_ArrayIsArray(keys)) {
+    for (let i = 0; i < keys.length; i += 1) {
+      map[keys[i]] = true;
+    }
+  } else if (keys && typeof keys === 'object') {
+    const enumKeys = _ObjectKeys(keys);
+    for (let i = 0; i < enumKeys.length; i += 1) {
+      map[keys[enumKeys[i]]] = true;
+    }
   }
   return _ObjectFreeze(map);
 }
@@ -52,14 +68,8 @@ const WINDOWS_RESERVED_EXPORT_MAP = makeFrozenLookupMap([
 const ALLOWED_EXPORT_EXTENSIONS_MAP = makeFrozenLookupMap([
   '.json', '.txt', '.md', '.csv', '.log', '.yaml', '.yml', '.toml', '.ini', '.conf',
 ]);
-const ALLOWED_EXPORT_MIME_MAP = makeFrozenLookupMap([
-  'application/json', 'text/plain', 'text/markdown', 'text/csv',
-  'application/yaml', 'application/x-yaml', 'text/yaml', 'application/toml',
-]);
+const ALLOWED_EXPORT_MIME_MAP = makeFrozenLookupMap(SAFE_EXPORT_MIME_TYPES);
 
-const _ReflectApply = typeof Reflect === 'function' && Reflect.apply ? Reflect.apply : (fn, self, args) => fn.apply(self, args);
-const _GetOwnPropDesc = Object.getOwnPropertyDescriptor;
-const _ObjectDefineProperty = Object.defineProperty;
 const _SymbolIterator = typeof Symbol === 'function' ? Symbol.iterator : null;
 
 function findProtoDesc(proto, prop) {
@@ -98,6 +108,7 @@ const _EventTargetProto = typeof EventTarget === 'function' ? EventTarget.protot
 const _NavigatorProto = typeof Navigator === 'function' ? Navigator.prototype : null;
 const _ClipboardProto = typeof Clipboard === 'function' ? Clipboard.prototype : null;
 const _UserActivationProto = typeof UserActivation === 'function' ? UserActivation.prototype : null;
+const _URL = typeof URL === 'function' ? URL : null;
 const _URLProto = _URL && _URL.prototype ? _URL.prototype : null;
 const _Blob = typeof Blob === 'function' ? Blob : null;
 const _BlobProto = _Blob && _Blob.prototype ? _Blob.prototype : null;
@@ -847,7 +858,8 @@ function createBrowserIo(doc, win, options) {
             isNativeWin && _FileProto && _ObjectIsPrototypeOf(_FileProto, file) && _FileNameGet
               ? _ReflectApply(_FileNameGet, file, [])
               : file.name;
-          const size = _NumberIsFinite(_Number(rawSize)) ? _Number(rawSize) : 0;
+          const coercedSize = _Number(rawSize);
+          const size = _NumberIsFinite(coercedSize) ? coercedSize : 0;
           if (size > limit) {
             finish({ ok: false, cancelled: false, reason: 'ERR_FILE_TOO_LARGE' });
             return;

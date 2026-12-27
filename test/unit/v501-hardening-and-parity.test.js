@@ -68,7 +68,7 @@ function makeTmpDir(prefix) {
 function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 25 });
-  } catch (_e) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function makeFakeDomDocument() {
@@ -281,7 +281,7 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
         pluginId,
         displayName: pluginId,
         version: '1.0.0',
-        trustLevel: 'restricted',
+        trustLevel: 'trusted',
         capabilities: ['renderer'],
         permissions: { ui: { overlays: true } },
       },
@@ -313,7 +313,7 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
         for (const fn of disposers) {
           try {
             fn();
-          } catch (_e) {}
+          } catch (disposeErr) { console.warn('[test-disposer]', disposeErr && disposeErr.message ? disposeErr.message : disposeErr); }
         }
       },
     };
@@ -332,36 +332,49 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
   let crossPluginPopup = null;
   let detachedHostPopup = null;
   try {
+    const findOverlays = (root, kind, owner) =>
+      root.childNodes.filter(
+        (c) =>
+          c &&
+          c.getAttribute &&
+          c.getAttribute('data-addon-host-v3-overlay') === kind &&
+          (!owner || c.getAttribute('data-addon-host-owner') === owner)
+      );
+
     // 1. Open modal for plugin-a in doc1 with dynamic getTitle
     modalA = ctxADoc1.ui.openModal({
       title: 'Initial Title',
       getTitle: () => (currentLocale === 'ko' ? '동적 제목' : 'Dynamic Title'),
     });
-    assert.ok(modalA && modalA.element);
-    const modalEl = modalA.element;
-    assert.equal(modalEl.parentNode, doc1.body);
+    assert.ok(modalA);
+    assert.ok(modalA.bodyEl, 'Trusted canvas modal exposes bodyEl');
+    const modalEl = findOverlays(doc1.body, 'modal', 'plugin-a')[0];
+    assert.ok(modalEl);
+    assert.equal(modalEl.parentNode === doc1.body, true);
 
     // Dynamic getTitle updates aria-label when locale changes
     currentLocale = 'ko';
     for (const fn of localeListeners) fn('ko');
     assert.equal(modalEl.getAttribute('aria-label'), '동적 제목');
 
-    // Modal Tab / Shift+Tab focus trap wraps focus between first and last focusable
+    // Modal Tab / Shift+Tab focus trap wraps focus between header sr and nested canvasSr
     const btn1 = doc1.createElement('button');
     const btn2 = doc1.createElement('button');
     modalA.bodyEl.appendChild(btn1);
     modalA.bodyEl.appendChild(btn2);
-    let modalSr = modalEl.shadowRoot;
-    if (!modalSr) {
-      let cur = modalA.bodyEl;
-      while (cur && cur.parentNode) cur = cur.parentNode;
-      modalSr = cur;
-    }
-    const focusables = modalSr.querySelectorAll('button');
+    const modalSr = modalEl.shadowRoot || (modalEl.childNodes[0] && modalEl.childNodes[0].shadowRoot) || null;
+    let curRoot = modalA.bodyEl;
+    while (curRoot && curRoot.parentNode) curRoot = curRoot.parentNode;
+    const canvasSr = curRoot && curRoot !== modalSr ? curRoot : null;
+    const headerFocusables = modalSr ? modalSr.querySelectorAll('button') : [];
+    const canvasFocusables = canvasSr ? canvasSr.querySelectorAll('button') : [];
+    const focusables = headerFocusables.concat(canvasFocusables);
     assert.ok(focusables.length >= 2);
     const firstFocusable = focusables[0];
     const lastFocusable = focusables[focusables.length - 1];
-    modalSr.activeElement = lastFocusable;
+    const lastOwnerRoot = canvasSr && canvasFocusables.length > 0 ? canvasSr : modalSr;
+    const firstOwnerRoot = headerFocusables.length > 0 ? modalSr : canvasSr;
+    if (lastOwnerRoot) lastOwnerRoot.activeElement = lastFocusable;
     let preventedForward = false;
     modalEl.dispatchEvent({
       type: 'keydown',
@@ -372,8 +385,10 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
       },
     });
     assert.equal(preventedForward, true);
-    assert.equal(modalSr.activeElement, firstFocusable);
+    assert.equal(firstOwnerRoot.activeElement === firstFocusable, true);
 
+    if (canvasSr && canvasSr !== firstOwnerRoot) canvasSr.activeElement = null;
+    firstOwnerRoot.activeElement = firstFocusable;
     let preventedBackward = false;
     modalEl.dispatchEvent({
       type: 'keydown',
@@ -384,37 +399,45 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
       },
     });
     assert.equal(preventedBackward, true);
-    assert.equal(modalSr.activeElement, lastFocusable);
+    assert.equal(lastOwnerRoot.activeElement === lastFocusable, true);
 
     // 2. Same plugin + same doc + connected modal -> popup mounts INSIDE modalEl
-    sameDocPopup = ctxADoc1.ui.openPopup({ title: 'Same Doc Popup' });
-    assert.equal(sameDocPopup.element.parentNode, modalEl);
+    sameDocPopup = ctxADoc1.ui.openPopup({ title: 'Same Doc Popup', tree: { type: 'text', text: 'Same Doc' } });
+    assert.equal(sameDocPopup.element, null);
+    const sameDocPopupEl = findOverlays(modalEl, 'popup', 'plugin-a')[0];
+    assert.equal(Boolean(sameDocPopupEl && sameDocPopupEl.parentNode === modalEl), true);
     sameDocPopup.close();
 
     // 3. Same plugin + DIFFERENT doc2 -> popup MUST mount in doc2.body, NEVER in doc1's modalEl
-    crossDocPopup = ctxADoc2.ui.openPopup({ title: 'Cross Doc Popup' });
-    assert.equal(crossDocPopup.element.parentNode, doc2.body, 'Cross-document popup must mount in targetDoc.body');
-    assert.notEqual(crossDocPopup.element.parentNode, modalEl);
+    crossDocPopup = ctxADoc2.ui.openPopup({ title: 'Cross Doc Popup', tree: { type: 'text', text: 'Cross Doc' } });
+    assert.equal(crossDocPopup.element, null);
+    const crossDocPopupEl = findOverlays(doc2.body, 'popup', 'plugin-a')[0];
+    assert.equal(Boolean(crossDocPopupEl && crossDocPopupEl.parentNode === doc2.body), true, 'Cross-document popup must mount in targetDoc.body');
+    assert.equal(crossDocPopupEl.parentNode !== modalEl, true);
     crossDocPopup.close();
 
     // 4. DIFFERENT plugin-b + same doc1 -> popup MUST mount in doc1.body, NEVER in plugin-a's modalEl
-    crossPluginPopup = ctxBDoc1.ui.openPopup({ title: 'Cross Plugin Popup' });
-    assert.equal(crossPluginPopup.element.parentNode, doc1.body, 'Cross-plugin popup must mount in doc.body');
-    assert.notEqual(crossPluginPopup.element.parentNode, modalEl);
+    crossPluginPopup = ctxBDoc1.ui.openPopup({ title: 'Cross Plugin Popup', tree: { type: 'text', text: 'Cross Plugin' } });
+    assert.equal(crossPluginPopup.element, null);
+    const crossPluginPopupEl = findOverlays(doc1.body, 'popup', 'plugin-b')[0];
+    assert.equal(Boolean(crossPluginPopupEl && crossPluginPopupEl.parentNode === doc1.body), true, 'Cross-plugin popup must mount in doc.body');
+    assert.equal(crossPluginPopupEl.parentNode !== modalEl, true);
     crossPluginPopup.close();
 
     // 5. Same plugin + same doc + DETACHED modal (isConnected === false) -> popup MUST mount in doc1.body
     modalEl.isConnected = false;
-    detachedHostPopup = ctxADoc1.ui.openPopup({ title: 'Detached Host Popup' });
-    assert.equal(detachedHostPopup.element.parentNode, doc1.body, 'Detached modal must not host new popups');
-    assert.notEqual(detachedHostPopup.element.parentNode, modalEl);
+    detachedHostPopup = ctxADoc1.ui.openPopup({ title: 'Detached Host Popup', tree: { type: 'text', text: 'Detached' } });
+    assert.equal(detachedHostPopup.element, null);
+    const detachedHostPopupEl = findOverlays(doc1.body, 'popup', 'plugin-a')[0];
+    assert.equal(Boolean(detachedHostPopupEl && detachedHostPopupEl.parentNode === doc1.body), true, 'Detached modal must not host new popups');
+    assert.equal(detachedHostPopupEl.parentNode !== modalEl, true);
     detachedHostPopup.close();
   } finally {
     for (const h of [detachedHostPopup, crossPluginPopup, crossDocPopup, sameDocPopup, modalA]) {
       if (h && typeof h.close === 'function') {
         try {
           h.close();
-        } catch (_e) {}
+        } catch (closeErr) { console.warn('[test-close]', closeErr && closeErr.message ? closeErr.message : closeErr); }
       }
     }
     hADoc1.disposeAll();
@@ -473,7 +496,7 @@ test('TC-V501-02: diagnostic-normalizer enforces closed allowlist, unbounded sec
 //             service-bus/manifest/ui-schema hardening
 // ============================================================================
 test('TC-V501-03: Core policies enforce primordials, sparse-array bounds, reserved namespaces, net/port & manifest invariants', () => {
-  assert.equal(HOST_VERSION, '6.0.4');
+  assert.equal(HOST_VERSION, '6.1.0');
   assert.equal(Object.isFrozen(TRUST_LEVELS), true);
   assert.equal(Object.isFrozen(LOCK_ERROR_CODES), true);
   assert.equal(ASSET_VERIFICATION_TIERS.BRANCH_TARBALL, 'branch-tarball');
@@ -752,7 +775,7 @@ test('TC-V501-05: SDK sink analyzer, ag-addon CLI, test-host, and TypeScript dec
     },
     () => {}
   );
-  assert.equal(ctx.env.hostVersion, '6.0.4');
+  assert.equal(ctx.env.hostVersion, '6.1.0');
   const quotaFail = await ctx.secrets.set('k1', 'x'.repeat(32));
   assert.equal(quotaFail.ok, false);
   assert.equal(quotaFail.reason, 'ERR_SECRETS_QUOTA_EXCEEDED');
@@ -830,7 +853,7 @@ test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadat
   }
 
   // 3. build-hub SRI default, [hidden] CSS rule, light-mode --accent contrast, no 404 npx extenra
-  const hubFiles = buildHub.buildHubFiles({ version: '6.0.4' });
+  const hubFiles = buildHub.buildHubFiles({ version: '6.1.0' });
   assert.match(hubFiles['index.html'], /#sha256=[a-f0-9]{64}/);
   assert.ok(hubFiles['index.html'].includes('display: none !important'));
   assert.ok(hubFiles['index.html'].includes('#0369a1'));
@@ -857,7 +880,7 @@ test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadat
 
   // 6. Supply-chain metadata: zero proper-lockfile, ajv in devDependencies only, @electron/asar >= 4.3.4, no broken sonar script, no private host URL
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '6.0.4');
+  assert.equal(pkg.version, '6.1.0');
   assert.equal(pkg.dependencies['proper-lockfile'], undefined);
   assert.equal(pkg.dependencies.ajv, undefined);
   assert.ok(pkg.devDependencies.ajv);
@@ -1047,9 +1070,9 @@ test('TC-V501-08: packRuntimeRelease emits all 6 Hub-aligned assets with verifie
   try {
     const packed = packRuntimeRelease.packRuntimeRelease({ outDir: tmpOut });
     assert.equal(packed.ok, true);
-    assert.equal(packed.version, '6.0.4');
+    assert.equal(packed.version, '6.1.0');
     const expectedFiles = [
-      'extenra-runtime-v6.0.4.tar.gz',
+      'extenra-runtime-v6.1.0.tar.gz',
       'antigravity-remote-host.lib.js',
       'antigravity-remote-host.user.js',
       'antigravity-remote-host.meta.js',
@@ -1154,16 +1177,19 @@ test('TC-V501-09: fs-lock-atomic, fs-safety, build-remote, host-admin-service, a
   try {
     // 1. fs-lock-atomic heartbeat refresh + external removal cleanup (mocked timers) + sentinel/owner edges
     t.mock.timers.enable({ apis: ['setInterval'] });
-    const hbLock = path.join(tmpDir, 'hb.lock');
-    const acquired = acquireExclusiveLockDetailed(hbLock, 6000);
-    assert.equal(acquired.ok, true);
-    t.mock.timers.tick(2500);
-    assert.equal(fs.existsSync(hbLock), true);
-    // Remove lock externally -> next heartbeat stops cleanly without throwing
-    fs.rmSync(hbLock, { recursive: true, force: true });
-    t.mock.timers.tick(2500);
-    releaseExclusiveLock(hbLock, acquired.token);
-    t.mock.timers.reset();
+    try {
+      const hbLock = path.join(tmpDir, 'hb.lock');
+      const acquired = acquireExclusiveLockDetailed(hbLock, 6000);
+      assert.equal(acquired.ok, true);
+      t.mock.timers.tick(2500);
+      assert.equal(fs.existsSync(hbLock), true);
+      // Remove lock externally -> next heartbeat stops cleanly without throwing
+      fs.rmSync(hbLock, { recursive: true, force: true });
+      t.mock.timers.tick(2500);
+      releaseExclusiveLock(hbLock, acquired.token);
+    } finally {
+      t.mock.timers.reset();
+    }
 
     // Legacy non-file sentinel directory at <lockPath>.target rejected
     const sentinelLock = path.join(tmpDir, 'sent.lock');
@@ -1457,7 +1483,7 @@ test('TC-V501-11: toast-manager dialog theme/focus-trap, secrets-vault async EBU
   assert.equal(sr.activeElement, lastBtn);
 
   // Cancel resolves false cleanly
-  dlg.dispatchEvent({ type: 'cancel', preventDefault() {} });
+  dlg.dispatchEvent({ type: 'cancel', isTrusted: true, preventDefault() {} });
   assert.equal(await confirmPromise, false);
   tm.disposePlugin('tm-plug');
 

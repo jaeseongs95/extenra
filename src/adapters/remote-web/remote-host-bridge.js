@@ -362,17 +362,53 @@ function createRemoteHostBridge(rawOptions = null) {
     getOwnFn(getOwnObj(win, 'GM'), 'xmlHttpRequest') ||
     null;
 
+  function getSafeMethod(obj, key) {
+    if (!obj || typeof obj !== 'object') return null;
+    let cur = obj;
+    for (let d = 0; d < 8 && cur && cur !== _ObjectProto; d += 1) {
+      if (_ObjectHasOwn(cur, key)) {
+        const desc = _ObjectGetOwnPropertyDescriptor(cur, key);
+        if (!desc) return null;
+        if (_ObjectHasOwn(desc, 'value')) {
+          return typeof desc.value === 'function' ? desc.value : null;
+        }
+        if (_ObjectHasOwn(desc, 'get') && typeof desc.get === 'function') {
+          try {
+            const val = _ReflectApply(desc.get, obj, []);
+            return typeof val === 'function' ? val : null;
+          } catch (_getterErr) {
+            return null;
+          }
+        }
+        return null;
+      }
+      cur = _ObjectGetPrototypeOf(cur);
+    }
+    return null;
+  }
+
+  function isSignalAbortedSafe(sig) {
+    if (!sig || typeof sig !== 'object') return false;
+    try {
+      return _Boolean(readPropExcludingObjectProto(sig, 'aborted'));
+    } catch (_sigErr) {
+      return false;
+    }
+  }
+
   function isRemoteTransportConnected() {
     if (!remoteTransport) return false;
-    if (typeof remoteTransport.isConnected === 'function') {
-      return !!remoteTransport.isConnected();
+    const fn = getSafeMethod(remoteTransport, 'isConnected');
+    if (fn) {
+      return !!_ReflectApply(fn, remoteTransport, []);
     }
     return true;
   }
 
   function getRemoteBridgeStatus() {
-    if (remoteTransport && typeof remoteTransport.getStatus === 'function') {
-      return remoteTransport.getStatus();
+    const fn = getSafeMethod(remoteTransport, 'getStatus');
+    if (fn) {
+      return _ReflectApply(fn, remoteTransport, []);
     }
     return _ObjectFreeze({
       configured: !!remoteTransport,
@@ -570,10 +606,8 @@ function createRemoteHostBridge(rawOptions = null) {
       }
       const written = policyStore.setItem(userHttpsHostsStorageKey(), _JsonStringify(safeMap));
       if (written === false) {
-        const detail =
-          typeof policyStore.getLastError === 'function' && policyStore.getLastError()
-            ? policyStore.getLastError()
-            : 'ERR_SETTINGS_STORAGE_WRITE_FAILED';
+        const errFn = getSafeMethod(policyStore, 'getLastError');
+        const detail = errFn ? _ReflectApply(errFn, policyStore, []) || 'ERR_SETTINGS_STORAGE_WRITE_FAILED' : 'ERR_SETTINGS_STORAGE_WRITE_FAILED';
         recordErrorInternal('remote-host-bridge', `user_https_hosts_save_failed: ${detail}`);
         return false;
       }
@@ -585,9 +619,10 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function hydrateUserAllowedHttpsHosts() {
-    if (policyStore && typeof policyStore.hydrateKey === 'function') {
+    const hydrateFn = getSafeMethod(policyStore, 'hydrateKey');
+    if (hydrateFn) {
       return safeResolveAndThen(
-        invokePromiseSafe(() => policyStore.hydrateKey(userHttpsHostsStorageKey())),
+        invokePromiseSafe(() => _ReflectApply(hydrateFn, policyStore, [userHttpsHostsStorageKey()])),
         () => loadAllUserAllowedHttpsHostsMap(),
         () => loadAllUserAllowedHttpsHostsMap()
       );
@@ -669,9 +704,10 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function hydrateLocalSettingsFallback(pluginId) {
-    if (store && typeof store.hydrateKey === 'function') {
+    const hydrateFn = getSafeMethod(store, 'hydrateKey');
+    if (hydrateFn) {
       return safeResolveAndThen(
-        invokePromiseSafe(() => store.hydrateKey(storageKeyFor(pluginId))),
+        invokePromiseSafe(() => _ReflectApply(hydrateFn, store, [storageKeyFor(pluginId)])),
         () => loadPersistedSettings(pluginId),
         () => loadPersistedSettings(pluginId)
       );
@@ -684,9 +720,10 @@ function createRemoteHostBridge(rawOptions = null) {
       return makeResolvedPromise(null);
     }
     const binding = _MapGet(allowedSettings, pluginId);
-    if (remoteTransport && typeof remoteTransport.readSettings === 'function' && isRemoteTransportConnected()) {
+    const readSettingsFn = getSafeMethod(remoteTransport, 'readSettings');
+    if (readSettingsFn && isRemoteTransportConnected()) {
       return safeResolveAndThen(
-        invokePromiseSafe(() => remoteTransport.readSettings(pluginId)),
+        invokePromiseSafe(() => _ReflectApply(readSettingsFn, remoteTransport, [pluginId])),
         (remoteRes) => {
           const remoteOk = remoteRes && typeof remoteRes === 'object' && _ObjectHasOwn(remoteRes, 'ok') && remoteRes.ok === true;
           const remoteSnap = remoteOk ? readOwnOpt(remoteRes, 'snapshot', null) : null;
@@ -844,9 +881,10 @@ function createRemoteHostBridge(rawOptions = null) {
       }
     }
 
-    if (remoteTransport && typeof remoteTransport.saveSettings === 'function' && isRemoteTransportConnected()) {
+    const saveSettingsFn = getSafeMethod(remoteTransport, 'saveSettings');
+    if (saveSettingsFn && isRemoteTransportConnected()) {
       return invokePromiseSafe(
-        () => remoteTransport.saveSettings(pluginId, rawJson),
+        () => _ReflectApply(saveSettingsFn, remoteTransport, [pluginId, rawJson]),
         (res) => {
           const resOk = res && typeof res === 'object' && _ObjectHasOwn(res, 'ok') && res.ok === true;
           const resSnap = resOk ? readOwnOpt(res, 'snapshot', null) : null;
@@ -860,7 +898,14 @@ function createRemoteHostBridge(rawOptions = null) {
               binding.revision = remoteRev;
             }
             try {
-              const cached = store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(resSnap)));
+              const cacheSnap = _ObjectCreate(null);
+              const snapKeys = _ObjectKeys(resSnap);
+              for (let kIdx = 0; kIdx < snapKeys.length; kIdx += 1) {
+                const sk = snapKeys[kIdx];
+                if (sk === '__proto__' || sk === 'constructor' || sk === 'prototype') continue;
+                cacheSnap[sk] = toNullProtoJsonSafe(resSnap[sk]);
+              }
+              const cached = store.setItem(storageKeyFor(pluginId), _JsonStringify(cacheSnap));
               if (cached === false) {
                 recordErrorInternal(pluginId, 'settings_cache_sync_failed: ERR_SETTINGS_STORAGE_WRITE_FAILED');
               }
@@ -895,30 +940,46 @@ function createRemoteHostBridge(rawOptions = null) {
       );
     }
 
-    const safeData = toNullProtoJsonSafe(parsed.data);
-    const canonical = _JsonStringify(safeData);
+    let canonical;
+    let safeData;
+    try {
+      safeData = toNullProtoJsonSafe(parsed.data);
+      canonical = _JsonStringify(safeData);
+    } catch (serErr) {
+      const errMsg = serErr && typeof serErr.message === 'string' ? serErr.message : '';
+      const reason = errMsg === 'ERR_JSON_MAX_DEPTH_EXCEEDED' ? 'ERR_JSON_MAX_DEPTH_EXCEEDED' : 'ERR_SETTINGS_INVALID_JSON';
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, reason, snapshot: null }));
+    }
     if (utf8ByteLength(canonical) > binding.maxBytes) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SETTINGS_FILE_TOO_LARGE', snapshot: null }));
     }
 
     const nextRevision = binding.revision + 1;
+    const updatedAt = _DateToIso(new _Date());
+    const sha256 = deterministicHexDigest(canonical);
     const snapshot = {
       status: CONFIG_SNAPSHOT_STATUSES.OK,
       data: parsed.data,
-      sha256: deterministicHexDigest(canonical),
+      sha256,
       reason: null,
       revision: nextRevision,
-      updatedAt: _DateToIso(new _Date()),
+      updatedAt,
       persistence: storageKind,
     };
+    const snapshotForStorage = _ObjectCreate(null);
+    snapshotForStorage.status = CONFIG_SNAPSHOT_STATUSES.OK;
+    snapshotForStorage.data = safeData;
+    snapshotForStorage.sha256 = sha256;
+    snapshotForStorage.reason = null;
+    snapshotForStorage.revision = nextRevision;
+    snapshotForStorage.updatedAt = updatedAt;
+    snapshotForStorage.persistence = storageKind;
 
     try {
-      const written = store.setItem(storageKeyFor(pluginId), _JsonStringify(toNullProtoJsonSafe(snapshot)));
+      const written = store.setItem(storageKeyFor(pluginId), _JsonStringify(snapshotForStorage));
       if (written === false) {
-        const detail =
-          typeof store.getLastError === 'function' && store.getLastError()
-            ? store.getLastError()
-            : 'ERR_SETTINGS_STORAGE_WRITE_FAILED';
+        const errFn = getSafeMethod(store, 'getLastError');
+        const detail = errFn ? _ReflectApply(errFn, store, []) || 'ERR_SETTINGS_STORAGE_WRITE_FAILED' : 'ERR_SETTINGS_STORAGE_WRITE_FAILED';
         recordErrorInternal(pluginId, `local_storage_write_failed: ${detail}`);
         return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_SETTINGS_STORAGE_WRITE_FAILED', snapshot: null }));
       }
@@ -955,9 +1016,10 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function readConfigScope(pluginId, scopeId) {
-    if (remoteTransport && typeof remoteTransport.readConfigScope === 'function' && isRemoteTransportConnected()) {
+    const readScopeFn = getSafeMethod(remoteTransport, 'readConfigScope');
+    if (readScopeFn && isRemoteTransportConnected()) {
       return invokePromiseSafe(
-        () => remoteTransport.readConfigScope(pluginId, scopeId),
+        () => _ReflectApply(readScopeFn, remoteTransport, [pluginId, scopeId]),
         (res) => makeBridgeFailure(res),
         (err) => {
           recordErrorInternal(pluginId, `read_config_scope_failed:${scopeId}: ${err && err.message ? err.message : _String(err)}`);
@@ -1006,9 +1068,10 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function writeConfigScope(pluginId, scopeId, rawJson, opts = {}) {
-    if (remoteTransport && typeof remoteTransport.writeConfigScope === 'function' && isRemoteTransportConnected()) {
+    const writeScopeFn = getSafeMethod(remoteTransport, 'writeConfigScope');
+    if (writeScopeFn && isRemoteTransportConnected()) {
       return invokePromiseSafe(
-        () => remoteTransport.writeConfigScope(pluginId, scopeId, rawJson, opts),
+        () => _ReflectApply(writeScopeFn, remoteTransport, [pluginId, scopeId, rawJson, opts]),
         (res) => makeBridgeFailure(res),
         (err) => {
           recordErrorInternal(pluginId, `write_config_scope_failed:${scopeId}: ${err && err.message ? err.message : _String(err)}`);
@@ -1033,9 +1096,10 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function refreshConfigScope(pluginId, scopeId) {
-    if (remoteTransport && typeof remoteTransport.refreshConfigScope === 'function' && isRemoteTransportConnected()) {
+    const refreshScopeFn = getSafeMethod(remoteTransport, 'refreshConfigScope');
+    if (refreshScopeFn && isRemoteTransportConnected()) {
       return invokePromiseSafe(
-        () => remoteTransport.refreshConfigScope(pluginId, scopeId),
+        () => _ReflectApply(refreshScopeFn, remoteTransport, [pluginId, scopeId]),
         (res) => makeBridgeFailure(res),
         (err) => {
           recordErrorInternal(pluginId, `refresh_config_scope_failed:${scopeId}: ${err && err.message ? err.message : _String(err)}`);
@@ -1061,9 +1125,10 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function invokeConfigAction(pluginId, scopeId, actionId, actionPayload = {}) {
-    if (remoteTransport && typeof remoteTransport.invokeConfigAction === 'function' && isRemoteTransportConnected()) {
+    const invokeActionFn = getSafeMethod(remoteTransport, 'invokeConfigAction');
+    if (invokeActionFn && isRemoteTransportConnected()) {
       return invokePromiseSafe(
-        () => remoteTransport.invokeConfigAction(pluginId, scopeId, actionId, actionPayload),
+        () => _ReflectApply(invokeActionFn, remoteTransport, [pluginId, scopeId, actionId, actionPayload]),
         (res) => makeBridgeFailure(res),
         (err) => {
           recordErrorInternal(
@@ -1090,9 +1155,10 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function listConfigBackups(pluginId, scopeId) {
-    if (remoteTransport && typeof remoteTransport.listConfigBackups === 'function' && isRemoteTransportConnected()) {
+    const listBackupsFn = getSafeMethod(remoteTransport, 'listConfigBackups');
+    if (listBackupsFn && isRemoteTransportConnected()) {
       return invokePromiseSafe(
-        () => remoteTransport.listConfigBackups(pluginId, scopeId),
+        () => _ReflectApply(listBackupsFn, remoteTransport, [pluginId, scopeId]),
         (res) => makeBridgeFailure(res),
         () => makeBridgeFailure({ ok: false, scopeId: _String(scopeId || ''), backups: [], reason: 'ERR_REMOTE_CONFIG_BACKUP_LIST_FAILED' })
       );
@@ -1108,9 +1174,10 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function restoreConfigBackup(pluginId, scopeId, opts = {}) {
-    if (remoteTransport && typeof remoteTransport.restoreConfigBackup === 'function' && isRemoteTransportConnected()) {
+    const restoreBackupFn = getSafeMethod(remoteTransport, 'restoreConfigBackup');
+    if (restoreBackupFn && isRemoteTransportConnected()) {
       return invokePromiseSafe(
-        () => remoteTransport.restoreConfigBackup(pluginId, scopeId, opts),
+        () => _ReflectApply(restoreBackupFn, remoteTransport, [pluginId, scopeId, opts]),
         (res) => makeBridgeFailure(res),
         () => makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_CONFIG_BACKUP_RESTORE_FAILED', currentSha256: null, snapshot: null })
       );
@@ -1223,9 +1290,12 @@ function createRemoteHostBridge(rawOptions = null) {
     const vc = validateSecretValue(rawValue);
     if (!vc.ok) return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: vc.reason }));
 
-    if (remoteTransport && typeof remoteTransport.secretsSet === 'function' && isRemoteTransportConnected()) {
-      return safeResolveAndThen(remoteTransport.secretsSet(pluginId, kc.key, vc.value), (res) =>
-        finalizeSecretsRemoteResult(res, 'ERR_REMOTE_SECRETS_SET_FAILED')
+    const secretsSetFn = getSafeMethod(remoteTransport, 'secretsSet');
+    if (secretsSetFn && isRemoteTransportConnected()) {
+      return invokePromiseSafe(
+        () => _ReflectApply(secretsSetFn, remoteTransport, [pluginId, kc.key, vc.value]),
+        (res) => finalizeSecretsRemoteResult(res, 'ERR_REMOTE_SECRETS_SET_FAILED'),
+        () => makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_SECRETS_SET_FAILED' })
       );
     }
 
@@ -1264,9 +1334,12 @@ function createRemoteHostBridge(rawOptions = null) {
     const kc = validateSecretKey(rawKey);
     if (!kc.ok) return makeResolvedPromise(makeBridgeFailure({ ok: false, exists: false, reason: kc.reason }));
 
-    if (remoteTransport && typeof remoteTransport.secretsHas === 'function' && isRemoteTransportConnected()) {
-      return safeResolveAndThen(remoteTransport.secretsHas(pluginId, kc.key), (res) =>
-        finalizeSecretsRemoteResult(res, 'ERR_REMOTE_SECRETS_HAS_FAILED', { exists: false })
+    const secretsHasFn = getSafeMethod(remoteTransport, 'secretsHas');
+    if (secretsHasFn && isRemoteTransportConnected()) {
+      return invokePromiseSafe(
+        () => _ReflectApply(secretsHasFn, remoteTransport, [pluginId, kc.key]),
+        (res) => finalizeSecretsRemoteResult(res, 'ERR_REMOTE_SECRETS_HAS_FAILED', { exists: false }),
+        () => makeBridgeFailure({ ok: false, exists: false, reason: 'ERR_REMOTE_SECRETS_HAS_FAILED' })
       );
     }
 
@@ -1293,9 +1366,12 @@ function createRemoteHostBridge(rawOptions = null) {
     const kc = validateSecretKey(rawKey);
     if (!kc.ok) return makeResolvedPromise(makeBridgeFailure({ ok: false, exists: false, value: undefined, reason: kc.reason }));
 
-    if (remoteTransport && typeof remoteTransport.secretsGet === 'function' && isRemoteTransportConnected()) {
-      return safeResolveAndThen(remoteTransport.secretsGet(pluginId, kc.key), (res) =>
-        finalizeSecretsRemoteResult(res, 'ERR_REMOTE_SECRETS_GET_FAILED', { exists: false, value: undefined })
+    const secretsGetFn = getSafeMethod(remoteTransport, 'secretsGet');
+    if (secretsGetFn && isRemoteTransportConnected()) {
+      return invokePromiseSafe(
+        () => _ReflectApply(secretsGetFn, remoteTransport, [pluginId, kc.key]),
+        (res) => finalizeSecretsRemoteResult(res, 'ERR_REMOTE_SECRETS_GET_FAILED', { exists: false, value: undefined }),
+        () => makeBridgeFailure({ ok: false, exists: false, value: undefined, reason: 'ERR_REMOTE_SECRETS_GET_FAILED' })
       );
     }
 
@@ -1330,11 +1406,16 @@ function createRemoteHostBridge(rawOptions = null) {
     const kc = validateSecretKey(rawKey);
     if (!kc.ok) return makeResolvedPromise(makeBridgeFailure({ ok: false, deleted: false, reason: kc.reason }));
 
-    if (remoteTransport && typeof remoteTransport.secretsDelete === 'function' && isRemoteTransportConnected()) {
-      return safeResolveAndThen(remoteTransport.secretsDelete(pluginId, kc.key), (res) => {
-        if (res && typeof res === 'object' && _ObjectHasOwn(res, 'ok')) return makeBridgeFailure(res);
-        return makeBridgeFailure({ ok: false, deleted: false, reason: 'ERR_REMOTE_SECRETS_DELETE_FAILED' });
-      });
+    const secretsDeleteFn = getSafeMethod(remoteTransport, 'secretsDelete');
+    if (secretsDeleteFn && isRemoteTransportConnected()) {
+      return invokePromiseSafe(
+        () => _ReflectApply(secretsDeleteFn, remoteTransport, [pluginId, kc.key]),
+        (res) => {
+          if (res && typeof res === 'object' && _ObjectHasOwn(res, 'ok')) return makeBridgeFailure(res);
+          return makeBridgeFailure({ ok: false, deleted: false, reason: 'ERR_REMOTE_SECRETS_DELETE_FAILED' });
+        },
+        () => makeBridgeFailure({ ok: false, deleted: false, reason: 'ERR_REMOTE_SECRETS_DELETE_FAILED' })
+      );
     }
 
     const bucket = getSessionSecretsBucket(pluginId, false);
@@ -1351,9 +1432,12 @@ function createRemoteHostBridge(rawOptions = null) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, keys: [], reason: 'ERR_SECRETS_NOT_DECLARED' }));
     }
 
-    if (remoteTransport && typeof remoteTransport.secretsList === 'function' && isRemoteTransportConnected()) {
-      return safeResolveAndThen(remoteTransport.secretsList(pluginId), (res) =>
-        finalizeSecretsRemoteResult(res, 'ERR_REMOTE_SECRETS_LIST_FAILED', { keys: [] })
+    const secretsListFn = getSafeMethod(remoteTransport, 'secretsList');
+    if (secretsListFn && isRemoteTransportConnected()) {
+      return invokePromiseSafe(
+        () => _ReflectApply(secretsListFn, remoteTransport, [pluginId]),
+        (res) => finalizeSecretsRemoteResult(res, 'ERR_REMOTE_SECRETS_LIST_FAILED', { keys: [] }),
+        () => makeBridgeFailure({ ok: false, keys: [], reason: 'ERR_REMOTE_SECRETS_LIST_FAILED' })
       );
     }
 
@@ -1529,16 +1613,20 @@ function createRemoteHostBridge(rawOptions = null) {
   function resolveLoopbackNetFetch(pluginId, rawUrl, init, binding) {
     const declaredLoopback = _ArrayIsArray(binding.localLoopback) ? binding.localLoopback : [];
     const isExternalDynamic = binding.externalDynamic === true;
+    const loopbackNetFetchFn = getSafeMethod(remoteTransport, 'netFetch');
     if (
       !isExternalDynamic &&
-      remoteTransport &&
-      typeof remoteTransport.netFetch === 'function' &&
+      loopbackNetFetchFn &&
       declaredLoopback.length > 0
     ) {
       if (!isRemoteTransportConnected()) {
         return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' }));
       }
-      return safeResolveAndThen(remoteTransport.netFetch(pluginId, rawUrl, init), (res) => makeBridgeFailure(res));
+      return invokePromiseSafe(
+        () => _ReflectApply(loopbackNetFetchFn, remoteTransport, [pluginId, rawUrl, init]),
+        (res) => makeBridgeFailure(res),
+        () => makeBridgeFailure({ ok: false, reason: 'ERR_NET_REQUEST_FAILED' })
+      );
     }
     return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_LOOPBACK_NOT_SUPPORTED }));
   }
@@ -1625,20 +1713,40 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function attachXhrAbortListener(extSignal, getActiveXhr, finish) {
-    if (!extSignal || typeof extSignal.addEventListener !== 'function') return null;
+    if (!extSignal || typeof extSignal !== 'object') return null;
+    let addFn = null;
+    try {
+      addFn = readPropExcludingObjectProto(extSignal, 'addEventListener');
+    } catch (_err) {
+      return null;
+    }
+    if (typeof addFn !== 'function') return null;
     const onExtAbort = () => {
       const activeXhr = getActiveXhr();
-      if (activeXhr && typeof activeXhr.abort === 'function') {
+      if (activeXhr && typeof activeXhr === 'object') {
+        let abortFn = null;
         try {
-          activeXhr.abort();
-        } catch (abortErr) {
-          recordErrorInternal('remote-host-bridge', `xhr_abort_failed: ${abortErr && abortErr.message ? abortErr.message : _String(abortErr)}`);
+          abortFn = readPropExcludingObjectProto(activeXhr, 'abort');
+        } catch (_readErr) {
+          abortFn = null;
+        }
+        if (typeof abortFn === 'function') {
+          try {
+            _ReflectApply(abortFn, activeXhr, []);
+          } catch (abortErr) {
+            recordErrorInternal('remote-host-bridge', `xhr_abort_failed: ${abortErr && abortErr.message ? abortErr.message : _String(abortErr)}`);
+          }
         }
       }
       finish(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
     };
-    extSignal.addEventListener('abort', onExtAbort, ONCE_LISTENER_OPTIONS);
-    return onExtAbort;
+    try {
+      _ReflectApply(addFn, extSignal, ['abort', onExtAbort, ONCE_LISTENER_OPTIONS]);
+      return onExtAbort;
+    } catch (addErr) {
+      recordErrorInternal('remote-host-bridge', `xhr_abort_attach_failed: ${addErr && addErr.message ? addErr.message : _String(addErr)}`);
+      return null;
+    }
   }
 
   function buildGmXhrHopOptions(hopCtx, hop, curUrl, curMethod, curHeaders, curBody, timeoutVal, init, sendHop) {
@@ -1665,9 +1773,16 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function detachXhrAbortListener(extSignal, onExtAbort) {
-    if (!extSignal || !onExtAbort || typeof extSignal.removeEventListener !== 'function') return;
+    if (!extSignal || !onExtAbort || typeof extSignal !== 'object') return;
+    let rmFn = null;
     try {
-      extSignal.removeEventListener('abort', onExtAbort);
+      rmFn = readPropExcludingObjectProto(extSignal, 'removeEventListener');
+    } catch (_readErr) {
+      return;
+    }
+    if (typeof rmFn !== 'function') return;
+    try {
+      _ReflectApply(rmFn, extSignal, ['abort', onExtAbort]);
     } catch (rmErr) {
       recordErrorInternal('remote-host-bridge', `xhr_abort_detach_failed: ${rmErr && rmErr.message ? rmErr.message : _String(rmErr)}`);
     }
@@ -1685,7 +1800,7 @@ function createRemoteHostBridge(rawOptions = null) {
       state.onExtAbort = attachXhrAbortListener(extSignal, () => state.activeXhr, finish);
       const hopCtx = { finish, effectiveHttpsHosts, injectedNamesSet };
       const sendHop = (hop, curUrl, curMethod, curHeaders, curBody) => {
-        if (state.settled || extSignal?.aborted) {
+        if (state.settled || isSignalAbortedSafe(extSignal)) {
           finish(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
           return;
         }
@@ -1712,16 +1827,20 @@ function createRemoteHostBridge(rawOptions = null) {
         return { immediate: makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_BRIDGE_DELEGATION_FORBIDDEN' })) };
       }
     }
+    const secretNetFetchFn = getSafeMethod(remoteTransport, 'netFetch');
     if (
       hasSecretHeaders &&
       secretsBinding &&
       !isExternalDynamic &&
-      remoteTransport &&
-      typeof remoteTransport.netFetch === 'function' &&
+      secretNetFetchFn &&
       isRemoteTransportConnected()
     ) {
       return {
-        immediate: safeResolveAndThen(remoteTransport.netFetch(pluginId, rawUrl, init), (res) => makeBridgeFailure(res)),
+        immediate: invokePromiseSafe(
+          () => _ReflectApply(secretNetFetchFn, remoteTransport, [pluginId, rawUrl, init]),
+          (res) => makeBridgeFailure(res),
+          () => makeBridgeFailure({ ok: false, reason: 'ERR_NET_REQUEST_FAILED' })
+        ),
       };
     }
     if (!hasSecretHeaders) return { immediate: null, headers: baseHeaders, injectedNamesSet: null };
@@ -1744,10 +1863,15 @@ function createRemoteHostBridge(rawOptions = null) {
   }
 
   function tryRemoteTransportFallback(pluginId, rawUrl, initObj, isExternalDynamic) {
-    if (!isExternalDynamic && remoteTransport && typeof remoteTransport.netFetch === 'function' && isRemoteTransportConnected()) {
+    const netFetchFn = getSafeMethod(remoteTransport, 'netFetch');
+    if (!isExternalDynamic && netFetchFn && isRemoteTransportConnected()) {
       const cleanForwardInit = { ...(initObj || {}) };
       delete cleanForwardInit.secretHeaders;
-      return safeResolveAndThen(remoteTransport.netFetch(pluginId, rawUrl, cleanForwardInit), (res) => makeBridgeFailure(res));
+      return invokePromiseSafe(
+        () => _ReflectApply(netFetchFn, remoteTransport, [pluginId, rawUrl, cleanForwardInit]),
+        (res) => makeBridgeFailure(res),
+        () => makeBridgeFailure({ ok: false, reason: 'ERR_NET_REQUEST_FAILED' })
+      );
     }
     return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: 'ERR_REMOTE_NET_TRANSPORT_UNAVAILABLE' }));
   }
@@ -1790,7 +1914,7 @@ function createRemoteHostBridge(rawOptions = null) {
     if (!xhrFn) return tryRemoteTransportFallback(pluginId, rawUrl, initObj, isExternalDynamic);
 
     const { timeoutVal, initialBody, extSignal } = parseGmXhrFetchInit(initObj);
-    if (extSignal?.aborted) {
+    if (isSignalAbortedSafe(extSignal)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, reason: CORE_ERROR_CODES.NET_ABORTED, aborted: true }));
     }
     return executeGmXhrFetch(
@@ -1824,10 +1948,15 @@ function createRemoteHostBridge(rawOptions = null) {
     if (!arrayIncludesOwn(binding.localLoopback, cleanTarget)) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, target: cleanTarget, reason: 'ERR_PORT_TARGET_NOT_DECLARED' }));
     }
-    if (!remoteTransport || typeof remoteTransport.resolveNetPort !== 'function' || !isRemoteTransportConnected()) {
+    const resolvePortFn = getSafeMethod(remoteTransport, 'resolveNetPort');
+    if (!resolvePortFn || !isRemoteTransportConnected()) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, target: cleanTarget, reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' }));
     }
-    return safeResolveAndThen(remoteTransport.resolveNetPort(pluginId, cleanTarget), (res) => makeBridgeFailure(res));
+    return invokePromiseSafe(
+      () => _ReflectApply(resolvePortFn, remoteTransport, [pluginId, cleanTarget]),
+      (res) => makeBridgeFailure(res),
+      () => makeBridgeFailure({ ok: false, target: cleanTarget, reason: 'ERR_PORT_RESOLVE_FAILED' })
+    );
   }
 
   function listNetPorts(pluginId) {
@@ -1841,10 +1970,15 @@ function createRemoteHostBridge(rawOptions = null) {
     if (binding.externalDynamic === true) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, ports: [], reason: 'ERR_REMOTE_BRIDGE_DELEGATION_FORBIDDEN' }));
     }
-    if (!remoteTransport || typeof remoteTransport.listNetPorts !== 'function' || !isRemoteTransportConnected()) {
+    const listPortsFn = getSafeMethod(remoteTransport, 'listNetPorts');
+    if (!listPortsFn || !isRemoteTransportConnected()) {
       return makeResolvedPromise(makeBridgeFailure({ ok: false, ports: [], reason: 'ERR_REMOTE_HOST_NOT_CONNECTED' }));
     }
-    return safeResolveAndThen(remoteTransport.listNetPorts(pluginId), (res) => makeBridgeFailure(res));
+    return invokePromiseSafe(
+      () => _ReflectApply(listPortsFn, remoteTransport, [pluginId]),
+      (res) => makeBridgeFailure(res),
+      () => makeBridgeFailure({ ok: false, ports: [], reason: 'ERR_PORT_LIST_FAILED' })
+    );
   }
 
   function pluginStorageKey(pluginId) {
@@ -1891,22 +2025,24 @@ function createRemoteHostBridge(rawOptions = null) {
       const parsed = parseSafeJsonObject(raw);
       if (!parsed.ok || !parsed.data) return null;
       return shadowThenableOnResolvedValue(parsed.data);
-    } catch (_err) {
+    } catch (err) {
+      recordErrorInternal(pluginId, `plugin_storage_load_failed: ${err && typeof err === 'object' ? (readPropExcludingObjectProto(err, 'message') || 'ERR_STORAGE_READ_FAILED') : _String(err)}`);
       return null;
     }
   }
 
   function needsAsyncStorageHydration() {
-    return _Boolean(store && typeof store.hydrateKey === 'function');
+    return _Boolean(getSafeMethod(store, 'hydrateKey'));
   }
 
   function hydratePluginStorage(pluginId) {
     if (typeof pluginId !== 'string' || !_RegExpTest(PLUGIN_ID_RE, pluginId)) {
       return makeResolvedPromise(null);
     }
-    if (store && typeof store.hydrateKey === 'function') {
+    const hydrateFn = getSafeMethod(store, 'hydrateKey');
+    if (hydrateFn) {
       return safeResolveAndThen(
-        invokePromiseSafe(() => store.hydrateKey(pluginStorageKey(pluginId))),
+        invokePromiseSafe(() => _ReflectApply(hydrateFn, store, [pluginStorageKey(pluginId)])),
         () => loadPersistedPluginStorage(pluginId),
         () => loadPersistedPluginStorage(pluginId)
       );
@@ -1927,13 +2063,19 @@ function createRemoteHostBridge(rawOptions = null) {
         parsed.reason === CORE_ERROR_CODES.SETTINGS_UNSAFE_PROTO_KEY ? 'ERR_STORAGE_UNSAFE_PROTO_KEY' : 'ERR_STORAGE_INVALID_JSON';
       return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason }));
     }
+    let serialized;
     try {
-      const written = store.setItem(pluginStorageKey(pluginId), _JsonStringify(toNullProtoJsonSafe(parsed.data)));
+      serialized = _JsonStringify(toNullProtoJsonSafe(parsed.data));
+    } catch (serErr) {
+      const errMsg = serErr && typeof serErr.message === 'string' ? serErr.message : '';
+      const reason = errMsg === 'ERR_JSON_MAX_DEPTH_EXCEEDED' ? 'ERR_JSON_MAX_DEPTH_EXCEEDED' : 'ERR_STORAGE_INVALID_JSON';
+      return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason }));
+    }
+    try {
+      const written = store.setItem(pluginStorageKey(pluginId), serialized);
       if (written === false) {
-        const detail =
-          typeof store.getLastError === 'function' && store.getLastError()
-            ? store.getLastError()
-            : 'ERR_STORAGE_WRITE_FAILED';
+        const errFn = getSafeMethod(store, 'getLastError');
+        const detail = errFn ? _ReflectApply(errFn, store, []) || 'ERR_STORAGE_WRITE_FAILED' : 'ERR_STORAGE_WRITE_FAILED';
         recordErrorInternal(pluginId, `plugin_storage_write_failed: ${detail}`);
         return makeResolvedPromise(makeBridgeFailure({ ok: false, data: null, reason: 'ERR_STORAGE_WRITE_FAILED' }));
       }

@@ -57,10 +57,10 @@ const {
   validateSecretKey,
   validateSecretValue,
 } = require('../../core/secrets-policy');
+const { validatePluginId } = require('../../core/manifest-validator');
 
 const DEFAULT_SECRETS_VAULT_FILENAME = 'secrets-vault.json';
 const MAX_VAULT_FILE_BYTES = 2 * 1024 * 1024;
-const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const WRITE_RETRY_DELAYS_MS = Object.freeze([30, 60, 120, 240]);
 
 function clampMaxKeys(raw) {
@@ -90,14 +90,15 @@ function cloneEncryptedVaultData(data) {
   const plugins = Object.create(null);
   if (data && data.plugins && typeof data.plugins === 'object') {
     for (const [pid, entries] of Object.entries(data.plugins)) {
-      if (!PLUGIN_ID_RE.test(pid) || !entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
+      if (!validatePluginId(pid).ok || !entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
       const cleanEntries = Object.create(null);
       for (const [k, rec] of Object.entries(entries)) {
-        if (!rec || typeof rec !== 'object' || Array.isArray(rec) || typeof rec.enc !== 'string' || !rec.enc) continue;
+        if (!rec || typeof rec !== 'object' || Array.isArray(rec) || !Object.hasOwn(rec, 'enc') || typeof rec.enc !== 'string' || !rec.enc) continue;
+        const rawByteLen = Object.hasOwn(rec, 'byteLen') ? rec.byteLen : undefined;
         cleanEntries[k] = {
           enc: rec.enc,
-          byteLen: Number.isInteger(rec.byteLen) && rec.byteLen >= 0 ? rec.byteLen : 0,
-          updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : null,
+          byteLen: Number.isInteger(rawByteLen) && rawByteLen >= 0 ? rawByteLen : 0,
+          updatedAt: Object.hasOwn(rec, 'updatedAt') && typeof rec.updatedAt === 'string' ? rec.updatedAt : null,
         };
       }
       plugins[pid] = cleanEntries;
@@ -245,7 +246,7 @@ function createSecretsVault({
         : 'ERR_SECRETS_VAULT_CORRUPTED';
       return { ok: false, reason: code, data: null };
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.schemaVersion !== 1) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Object.hasOwn(parsed, 'schemaVersion') || parsed.schemaVersion !== 1) {
       cachedVault = null;
       return { ok: false, reason: 'ERR_SECRETS_VAULT_CORRUPTED', data: null };
     }
@@ -257,7 +258,7 @@ function createSecretsVault({
       return { ok: false, reason: 'ERR_SECRETS_VAULT_CORRUPTED', data: null };
     }
     for (const [pid, entries] of Object.entries(parsed.plugins)) {
-      if (!PLUGIN_ID_RE.test(pid) || !entries || typeof entries !== 'object' || Array.isArray(entries)) {
+      if (!validatePluginId(pid).ok || !entries || typeof entries !== 'object' || Array.isArray(entries)) {
         cachedVault = null;
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CORRUPTED', 'ERR_SECRETS_VAULT_INVALID_PLUGIN_ENTRY');
         return { ok: false, reason: 'ERR_SECRETS_VAULT_CORRUPTED', data: null };
@@ -265,15 +266,16 @@ function createSecretsVault({
       const cleanEntries = Object.create(null);
       for (const [k, rec] of Object.entries(entries)) {
         const kc = validateSecretKey(k);
-        if (!kc.ok || kc.key !== k || !rec || typeof rec !== 'object' || Array.isArray(rec) || typeof rec.enc !== 'string' || !rec.enc) {
+        if (!kc.ok || kc.key !== k || !rec || typeof rec !== 'object' || Array.isArray(rec) || !Object.hasOwn(rec, 'enc') || typeof rec.enc !== 'string' || !rec.enc) {
           cachedVault = null;
           recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SECRETS_VAULT_CORRUPTED', 'ERR_SECRETS_VAULT_INVALID_SECRET_ENTRY');
           return { ok: false, reason: 'ERR_SECRETS_VAULT_CORRUPTED', data: null };
         }
+        const rawByteLen = Object.hasOwn(rec, 'byteLen') ? rec.byteLen : undefined;
         cleanEntries[kc.key] = {
           enc: rec.enc,
-          byteLen: Number.isInteger(rec.byteLen) && rec.byteLen >= 0 ? rec.byteLen : 0,
-          updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : null,
+          byteLen: Number.isInteger(rawByteLen) && rawByteLen >= 0 ? rawByteLen : 0,
+          updatedAt: Object.hasOwn(rec, 'updatedAt') && typeof rec.updatedAt === 'string' ? rec.updatedAt : null,
         };
       }
       plugins[pid] = cleanEntries;
@@ -693,7 +695,7 @@ function createSecretsVault({
   }
 
   function validateBinding(pluginId, binding) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) {
+    if (typeof pluginId !== 'string' || !validatePluginId(pluginId).ok) {
       return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
     }
     if (!binding || typeof binding !== 'object') {
@@ -702,9 +704,9 @@ function createSecretsVault({
     return {
       ok: true,
       pluginId,
-      maxKeys: clampMaxKeys(binding.maxKeys),
-      maxBytes: clampMaxBytes(binding.maxBytes),
-      allowRead: binding.allowRead === true,
+      maxKeys: clampMaxKeys(Object.hasOwn(binding, 'maxKeys') ? binding.maxKeys : undefined),
+      maxBytes: clampMaxBytes(Object.hasOwn(binding, 'maxBytes') ? binding.maxBytes : undefined),
+      allowRead: Object.hasOwn(binding, 'allowRead') && binding.allowRead === true,
     };
   }
 
@@ -980,7 +982,7 @@ function createSecretsVault({
     if (!loaded.ok) return { ok: false, exists: false, value: undefined, reason: loaded.reason };
     const bucket = loaded.data.plugins[pluginId];
     if (!bucket || !Object.hasOwn(bucket, key)) {
-      return { ok: true, exists: false, value: undefined, persistence: SECRETS_PERSISTENCE_MODES.OS_ENCRYPTED, reason: null };
+      return { ok: true, exists: false, value: undefined, persistence: currentPersistenceMode(), reason: null };
     }
     const dec = decryptRecord(bucket[key]);
     if (!dec.ok) return { ok: false, exists: true, value: undefined, reason: dec.reason };

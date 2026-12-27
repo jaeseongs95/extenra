@@ -63,7 +63,7 @@ function makeTmp(prefix) {
 function rmDirSafe(dirPath) {
   try {
     fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function sha256(bufOrStr) {
@@ -454,8 +454,8 @@ test('TC-V395-03: context-v3.js ctx.secrets.* & overlay resist Array.prototype.s
   const thenProbeScript = [
     `const { createRendererKernel } = require(${JSON.stringify(path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'kernel'))});`,
     'const k = createRendererKernel();',
-    "k.boot({ docGenId: 1, hostToken: 't', hostVersion: '3.9.5', hostProfileId: 'test', surface: 'desktop', hostBridge: { docGenId: 1, setPortalClaim: () => ({ ok: true }), saveSettings: async () => ({ ok: true }), reportError() {}, ping: async () => ({ ok: true }), secretsSet: (_p, key) => Object.freeze({ ok: true, key }), secretsList: () => ({ ok: true, keys: ['a', 'b'] }), secretsHas: () => ({ ok: true, exists: true }), secretsDelete: () => ({ ok: true, deleted: true }), secretsGet: () => ({ ok: true, exists: true, value: 'v' }) } });",
-    "const ctx = k.createPluginHandle({ pluginId: 'p', displayName: 'P', version: '1.0.0', apiVersion: 3, sourceSchemaVersion: 3, trustLevel: 'trusted', permissions: { secrets: { maxKeys: 10, maxBytes: 4096, allowRead: true } } }, 't', null);",
+    "k.boot({ docGenId: 1, hostToken: 'then-probe-token-0123456789', hostVersion: '3.9.5', hostProfileId: 'test', surface: 'desktop', hostBridge: { docGenId: 1, setPortalClaim: () => ({ ok: true }), saveSettings: async () => ({ ok: true }), reportError() {}, ping: async () => ({ ok: true }), secretsSet: (_p, key) => Object.freeze({ ok: true, key }), secretsList: () => ({ ok: true, keys: ['a', 'b'] }), secretsHas: () => ({ ok: true, exists: true }), secretsDelete: () => ({ ok: true, deleted: true }), secretsGet: () => ({ ok: true, exists: true, value: 'v' }) } });",
+    "const ctx = k.createPluginHandle({ pluginId: 'p', displayName: 'P', version: '1.0.0', apiVersion: 3, sourceSchemaVersion: 3, trustLevel: 'trusted', permissions: { secrets: { maxKeys: 10, maxBytes: 4096, allowRead: true } } }, 'then-probe-token-0123456789', null);",
     'let thenGets = 0;',
     "Object.defineProperty(Object.prototype, 'then', { configurable: true, get() { thenGets += 1; return undefined; } });",
     "(async () => {",
@@ -1693,7 +1693,7 @@ test('TC-V395-11: @extenra/sdk blocks multi-candidate reassignment, code-point c
 
   // Reusable GitHub Actions template checks
   const wf = fs.readFileSync(path.join(__dirname, '..', '..', 'packages', 'sdk', 'templates', 'addon-release.yml'), 'utf8');
-  assert.ok(wf.includes('-*|*..*|/*'));
+  assert.ok(wf.includes('""|-*|/*|..|../*|*/..|*/../*'));
   assert.ok(wf.includes('persist-credentials: false'));
   assert.ok(wf.includes('contents: read'));
   const usesLines = wf.match(/uses:\s+[^\s]+/g) || [];

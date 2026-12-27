@@ -56,6 +56,7 @@ const _StringPadStart = _uncurry(String.prototype.padStart);
 
 const _Number = Number;
 const _NumberNaN = Number.NaN;
+const _NumberIsNaN = Number.isNaN;
 const _NumberParseInt = Number.parseInt;
 const _NumberToString = _uncurry(Number.prototype.toString);
 const _Boolean = Boolean;
@@ -117,14 +118,13 @@ const _rootGlobal = globalThis;
 const _URL = typeof _rootGlobal.URL === 'function' ? _rootGlobal.URL : null;
 const _CustomEvent = typeof _rootGlobal.CustomEvent === 'function' ? _rootGlobal.CustomEvent : null;
 const _Event = typeof _rootGlobal.Event === 'function' ? _rootGlobal.Event : null;
-function bindGlobalFn(name) {
-  const fn = _rootGlobal[name];
+function bindGlobalFn(fn) {
   return typeof fn === 'function' ? fn.bind(_rootGlobal) : null;
 }
-const _bootSetTimeout = bindGlobalFn('setTimeout');
-const _bootClearTimeout = bindGlobalFn('clearTimeout');
-const _bootSetInterval = bindGlobalFn('setInterval');
-const _bootClearInterval = bindGlobalFn('clearInterval');
+const _bootSetTimeout = bindGlobalFn(_rootGlobal.setTimeout);
+const _bootClearTimeout = bindGlobalFn(_rootGlobal.clearTimeout);
+const _bootSetInterval = bindGlobalFn(_rootGlobal.setInterval);
+const _bootClearInterval = bindGlobalFn(_rootGlobal.clearInterval);
 
 const _AbortController = typeof _rootGlobal.AbortController === 'function' ? _rootGlobal.AbortController : null;
 const _AbortControllerAbort = _AbortController ? _uncurry(_AbortController.prototype.abort) : null;
@@ -590,6 +590,10 @@ function captureDomPrimordials(scope) {
   const elementProto = ElementCtor ? ElementCtor.prototype : null;
   const nodeProto = NodeCtor ? NodeCtor.prototype : null;
   const documentProto = DocumentCtor ? DocumentCtor.prototype : null;
+  const MouseEventCtor = g && typeof g.MouseEvent === 'function' ? g.MouseEvent : null;
+  const KeyboardEventCtor = g && typeof g.KeyboardEvent === 'function' ? g.KeyboardEvent : null;
+  const mouseEventProto = MouseEventCtor ? MouseEventCtor.prototype : null;
+  const keyboardEventProto = KeyboardEventCtor ? KeyboardEventCtor.prototype : null;
 
   return _ObjectFreeze({
     hasNativeDom: _Boolean(ElementCtor && EventTargetCtor && EventCtor),
@@ -612,8 +616,126 @@ function captureDomPrimordials(scope) {
     scrollLeftSet: uncurryProtoSetterSafe(elementProto, 'scrollLeft'),
     eventTypeGet: uncurryProtoGetterSafe(eventProto, 'type'),
     eventIsTrustedGet: uncurryProtoGetterSafe(eventProto, 'isTrusted'),
+    eventTargetGet: uncurryProtoGetterSafe(eventProto, 'target'),
     eventCurrentTargetGet: uncurryProtoGetterSafe(eventProto, 'currentTarget'),
+    eventDefaultPreventedGet: uncurryProtoGetterSafe(eventProto, 'defaultPrevented'),
+    eventPreventDefault: uncurryProtoMethod(eventProto, 'preventDefault'),
+    eventStopPropagation: uncurryProtoMethod(eventProto, 'stopPropagation'),
+    mouseShiftKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'shiftKey'),
+    mouseCtrlKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'ctrlKey'),
+    mouseMetaKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'metaKey'),
+    mouseAltKeyGet: uncurryProtoGetterSafe(mouseEventProto, 'altKey'),
+    keyShiftKeyGet: uncurryProtoGetterSafe(keyboardEventProto, 'shiftKey'),
+    keyCtrlKeyGet: uncurryProtoGetterSafe(keyboardEventProto, 'ctrlKey'),
+    keyMetaKeyGet: uncurryProtoGetterSafe(keyboardEventProto, 'metaKey'),
+    keyAltKeyGet: uncurryProtoGetterSafe(keyboardEventProto, 'altKey'),
+    keyKeyGet: uncurryProtoGetterSafe(keyboardEventProto, 'key'),
+    keyIsComposingGet: uncurryProtoGetterSafe(keyboardEventProto, 'isComposing'),
+    keyKeyCodeGet: uncurryProtoGetterSafe(keyboardEventProto, 'keyCode'),
   });
+}
+
+function readEventModifierSafe(ev, prop, nativeGetter) {
+  if (!ev || typeof ev !== 'object') return false;
+  if (typeof nativeGetter === 'function') {
+    try {
+      return nativeGetter(ev) === true;
+    } catch (_err) {
+      // Fall back to own property only for non-native mock events.
+    }
+  }
+  return getOwn(ev, prop) === true;
+}
+
+function readEventPropSafe(ev, prop, nativeGetter, fallback = undefined) {
+  if (!ev || typeof ev !== 'object') return fallback;
+  if (typeof nativeGetter === 'function') {
+    try {
+      return nativeGetter(ev);
+    } catch (_err) {
+      // Fall back to own property only for non-native mock events.
+    }
+  }
+  const ownVal = getOwn(ev, prop);
+  return ownVal === undefined ? fallback : ownVal;
+}
+
+function readAnyEventModifierSafe(ev, domPrims, prop) {
+  if (!ev || typeof ev !== 'object') return false;
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  let mouseGetter = null;
+  let keyGetter = null;
+  if (prop === 'shiftKey') {
+    mouseGetter = prims.mouseShiftKeyGet;
+    keyGetter = prims.keyShiftKeyGet;
+  } else if (prop === 'ctrlKey') {
+    mouseGetter = prims.mouseCtrlKeyGet;
+    keyGetter = prims.keyCtrlKeyGet;
+  } else if (prop === 'metaKey') {
+    mouseGetter = prims.mouseMetaKeyGet;
+    keyGetter = prims.keyMetaKeyGet;
+  } else if (prop === 'altKey') {
+    mouseGetter = prims.mouseAltKeyGet;
+    keyGetter = prims.keyAltKeyGet;
+  }
+  if (typeof mouseGetter === 'function') {
+    try {
+      return mouseGetter(ev) === true;
+    } catch (_err) {
+      // Not a MouseEvent instance; try KeyboardEvent getter next.
+    }
+  }
+  if (typeof keyGetter === 'function') {
+    try {
+      return keyGetter(ev) === true;
+    } catch (_err) {
+      // Not a KeyboardEvent instance; fall back to own property for mocks.
+    }
+  }
+  return getOwn(ev, prop) === true;
+}
+
+function safePreventDefault(ev, domPrims) {
+  if (!ev || typeof ev !== 'object') return false;
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  if (typeof prims.eventPreventDefault === 'function') {
+    try {
+      prims.eventPreventDefault(ev);
+      return true;
+    } catch (_err) {
+      // Fall back to own method only for non-native mock events.
+    }
+  }
+  const ownFn = getOwn(ev, 'preventDefault');
+  if (typeof ownFn === 'function') {
+    _ReflectApply(ownFn, ev, []);
+    return true;
+  }
+  return false;
+}
+
+function safeStopPropagation(ev, domPrims) {
+  if (!ev || typeof ev !== 'object') return false;
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  if (typeof prims.eventStopPropagation === 'function') {
+    try {
+      prims.eventStopPropagation(ev);
+      return true;
+    } catch (_err) {
+      // Fall back to own method only for non-native mock events.
+    }
+  }
+  const ownFn = getOwn(ev, 'stopPropagation');
+  if (typeof ownFn === 'function') {
+    _ReflectApply(ownFn, ev, []);
+    return true;
+  }
+  return false;
+}
+
+function safeEventTarget(ev, domPrims) {
+  const prims = domPrims || MODULE_DOM_PRIMORDIALS;
+  return readEventPropSafe(ev, 'target', prims.eventTargetGet, null);
 }
 
 const MODULE_DOM_PRIMORDIALS = captureDomPrimordials(_rootGlobal);
@@ -670,7 +792,7 @@ function isTrustedUiEvent(ev, expectedTarget, domPrims) {
     return isNativeTrustedEvent(ev, expectedTarget, prims);
   }
   if (prims.eventTypeGet && prims.eventIsTrustedGet) {
-    let isNativeEv = false;
+    let isNativeEv;
     try {
       prims.eventTypeGet(ev);
       isNativeEv = true;
@@ -782,6 +904,7 @@ out._StringPadStart = _StringPadStart;
 out._StringReplace = _StringReplace;
 out._Number = _Number;
 out._NumberNaN = _NumberNaN;
+out._NumberIsNaN = _NumberIsNaN;
 out._NumberParseInt = _NumberParseInt;
 out._NumberToString = _NumberToString;
 out._Boolean = _Boolean;
@@ -845,6 +968,12 @@ out.captureDomPrimordials = captureDomPrimordials;
 out.MODULE_DOM_PRIMORDIALS = MODULE_DOM_PRIMORDIALS;
 out.isNativeTrustedEvent = isNativeTrustedEvent;
 out.isTrustedUiEvent = isTrustedUiEvent;
+out.readEventModifierSafe = readEventModifierSafe;
+out.readAnyEventModifierSafe = readAnyEventModifierSafe;
+out.readEventPropSafe = readEventPropSafe;
+out.safePreventDefault = safePreventDefault;
+out.safeStopPropagation = safeStopPropagation;
+out.safeEventTarget = safeEventTarget;
 out.getNestedMap = getNestedMap;
 out.hasNestedMap = hasNestedMap;
 out.setNestedMap = setNestedMap;

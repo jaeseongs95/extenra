@@ -436,6 +436,17 @@ const RECONCILE_STATUSES = freezeEnum({
   ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
 });
 
+const SAFE_EXPORT_MIME_TYPES = freezeEnum({
+  JSON: 'application/json',
+  PLAIN: 'text/plain',
+  MARKDOWN: 'text/markdown',
+  CSV: 'text/csv',
+  YAML: 'application/yaml',
+  X_YAML: 'application/x-yaml',
+  TEXT_YAML: 'text/yaml',
+  TOML: 'application/toml',
+});
+
 module.exports = _ObjectFreeze({
   freezeEnum,
   TRUST_LEVELS,
@@ -485,6 +496,7 @@ module.exports = _ObjectFreeze({
   SHADOW_MODES,
   BUILD_MODES,
   RECONCILE_STATUSES,
+  SAFE_EXPORT_MIME_TYPES,
 });
 
   }

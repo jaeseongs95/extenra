@@ -739,23 +739,31 @@ setTimeout(() => {
   assert.ok(hubFiles['index.html'].includes('#sha256=' + 'a'.repeat(64)));
   assert.equal(/<script>/.test(hubFiles['index.html']), false, 'Hub HTML must have zero inline scripts');
 
-  // Verify hub.js Safari routing guard
+  // Verify hub.js Safari routing guard in an isolated child process
   const tmpHubDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-hub-')));
   const hubFile = path.join(tmpHubDir, 'hub.cjs');
-  let detectBrowserEnv;
+  const runnerFile = path.join(tmpHubDir, 'runner.cjs');
+  let envCheck;
   try {
     fs.writeFileSync(hubFile, hubFiles['hub.js'], { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    ({ detectBrowserEnv } = require(hubFile));
+    fs.writeFileSync(
+      runnerFile,
+      [
+        "'use strict';",
+        "const { detectBrowserEnv } = require('./hub.cjs');",
+        "process.stdout.write(JSON.stringify({",
+        "  safari: detectBrowserEnv('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15').isSafari,",
+        "  chrome: detectBrowserEnv('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36').isSafari,",
+        "}));",
+      ].join('\n'),
+      { encoding: 'utf8', flag: 'wx', mode: 0o600 }
+    );
+    const child = spawnSync(process.execPath, [runnerFile], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(child.status, 0, child.stderr || child.stdout);
+    envCheck = JSON.parse(child.stdout);
   } finally {
-    delete require.cache[hubFile];
     fs.rmSync(tmpHubDir, { recursive: true, force: true });
   }
-  assert.equal(
-    detectBrowserEnv('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15').isSafari,
-    true
-  );
-  assert.equal(
-    detectBrowserEnv('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36').isSafari,
-    false
-  );
+  assert.equal(envCheck.safari, true);
+  assert.equal(envCheck.chrome, false);
 });

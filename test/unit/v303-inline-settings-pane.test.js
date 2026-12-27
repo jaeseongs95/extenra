@@ -17,11 +17,6 @@ function createSettingsDomFixture() {
     constructor(tagName, ownerDoc) {
       this.tagName = String(tagName || 'div').toUpperCase();
       this.nodeType = 1;
-      this.ownerDocument = ownerDoc;
-      this.parentElement = null;
-      this.parentNode = null;
-      this.children = [];
-      this.childNodes = [];
       this.attributes = new Map();
       this.style = {
         setProperty(k, v) {
@@ -33,14 +28,22 @@ function createSettingsDomFixture() {
           delete this[camel];
         },
       };
-      this.listeners = new Map();
-      this.shadowRoot = null;
       this.disabled = false;
       this.hidden = false;
       this._text = '';
       this.className = '';
       this.value = '';
       this.checked = false;
+      Object.defineProperties(this, {
+        ownerDocument: { value: ownerDoc, writable: true, configurable: true, enumerable: false },
+        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        children: { value: [], writable: true, configurable: true, enumerable: false },
+        childNodes: { value: [], writable: true, configurable: true, enumerable: false },
+        listeners: { value: new Map(), writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get isConnected() {
       let cur = this;
@@ -365,7 +368,7 @@ test('v3.0.3: Desktop Settings renders Tier-2 schema and Tier-3 canvas plugin pa
 
   let mcpClosedCount = 0;
   const mcpPage = coordinator.registerSettingsPage(
-    { pluginId: 'antigravity-mcp-manager', displayName: 'Antigravity MCP Manager' },
+    { pluginId: 'antigravity-mcp-manager', displayName: 'Antigravity MCP Manager', trustLevel: 'trusted' },
     {
       id: 'mcp-settings',
       title: 'MCP Manager',

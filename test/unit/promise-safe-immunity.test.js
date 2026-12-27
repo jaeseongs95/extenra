@@ -27,7 +27,7 @@ function runIsolatedNodeCjs(scriptSource, payload = {}) {
       (err, stdout, stderr) => {
         try {
           fs.rmSync(tmpDir, { recursive: true, force: true });
-        } catch (_rmErr) {}
+        } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
         if (err) {
           err.stdout = stdout;
           err.stderr = stderr;
@@ -430,7 +430,7 @@ origThenCall(
               saveRes = v3;
               origThenCall(
                 waitFor(() => {
-                  const errs = kernel.getErrors();
+                  const errs = kernel.getErrors(hostToken);
                   return ebErrors.some((e) => e.pid === 'p-evt' && e.detail.includes('EVT_POISON_BOOM')) &&
                     errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('SETTINGS_CB_POISON')) &&
                     errs.some((e) => e.pluginId === 'p-b' && e.detail.includes('ACTION_POISON')) &&
@@ -444,7 +444,7 @@ origThenCall(
         }, rej);
       })) : new origPromise((r) => r()),
       () => {
-        const errs = kernel.getErrors();
+        const errs = kernel.getErrors(hostToken);
         restore();
         process.removeListener('unhandledRejection', onUnhandled);
         writeOut(origJsonStringify({
@@ -717,7 +717,7 @@ const { snapshotRendererBundleInMemory } = require(payload.snapshotPath);
 const kernelBundleSrc = fs.readFileSync(payload.kernelBundlePath, 'utf8');
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-promise-safe-'));
 const cleanup = () => {
-  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_e) {}
+  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 };
 const mountedNodes = [];
 const makeNode = (tag) => {
@@ -863,7 +863,7 @@ wc.executeJavaScriptInIsolatedWorld = (_worldId, scripts) => {
     rendererRealmState = snapRealm();
     applyRealm(mainRealmState);
     delete require.cache[stepFile];
-    try { fs.unlinkSync(stepFile); } catch (_e) {}
+    try { fs.unlinkSync(stepFile); } catch (rmErr) { if (rmErr && rmErr.code !== 'ENOENT') throw rmErr; }
   }
   return origPromiseResolve(res);
 };

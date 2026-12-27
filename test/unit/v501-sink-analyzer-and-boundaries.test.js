@@ -36,7 +36,7 @@ function makeTempDir(prefix) {
 function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function assertBlocked(label, code) {
@@ -494,7 +494,7 @@ test('src/index.js public CLI facade wrappers delegate cleanly to default CLI co
     assert.equal(ctx.hostProfileId || (ctx.profile && ctx.profile.id), loadedProfile.id);
 
     const status = extenraIndex.buildStatusReport(overrides, loadedProfile);
-    assert.equal(typeof status.hostInstalled, 'boolean');
+    assert.equal(status.hostInstalled, false);
 
     const doctor = extenraIndex.buildDoctorReport(overrides, loadedProfile);
     assert.equal(doctor.hostProfileId, loadedProfile.id);

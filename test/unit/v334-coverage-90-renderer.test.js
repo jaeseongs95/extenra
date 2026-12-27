@@ -529,9 +529,10 @@ test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-
   const { doc, win } = createRichMockDom();
   win.crypto = globalThis.crypto;
   const kernel = createRendererKernel(doc, win);
+  const tokK = 'ht-k-unit-test-token-0123456789';
   const bootRes = kernel.boot({
     docGenId: 1,
-    hostToken: 'ht-k',
+    hostToken: tokK,
     surface: 'desktop',
     hostBridge: {
       docGenId: 1,
@@ -557,7 +558,7 @@ test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-
         { scopeId: 'ro', access: 'ro', maxBytes: 4096 },
       ],
     },
-    'ht-k'
+    tokK
   );
   // configBridge read / write error branches
   assert.equal((await handle.configBridge.read('rw')).reason, 'ERR_CONFIG_READ_FAILED');
@@ -582,7 +583,7 @@ test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-
   assert.equal(handle.lifecycle.runSafe(123), undefined);
   assert.equal(handle.lifecycle.runSafe(() => { throw new Error('SYNC_RUNSAFE'); }), undefined);
   await handle.lifecycle.runSafe(async () => { throw new Error('ASYNC_RUNSAFE'); });
-  assert.equal(typeof handle.dom.isElementInsideIgnored(btn), 'boolean');
+  assert.equal(handle.dom.isElementInsideIgnored(btn), false);
   handle.lifecycle.dispose();
 
   // 2. section-action-registry rootSelectors, containerSelectors, headingTexts, excludeAncestorSelectors
@@ -664,8 +665,8 @@ test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-
   });
   assert.equal(ctx.env.surface, 'desktop');
   assert.ok(typeof ctx.env.layoutMode === 'string');
-  assert.equal(typeof ctx.env.capabilities.hasLocalLoopback, 'boolean');
-  assert.equal(typeof ctx.env.capabilities.hasRemoteHostBridge, 'boolean');
+  assert.equal(ctx.env.capabilities.hasLocalLoopback, false);
+  assert.equal(ctx.env.capabilities.hasRemoteHostBridge, false);
   assert.equal(typeof ctx.env.capabilities.secretsPersistence, 'string');
   ctx.ui.registerCommand('ping', { label: 'Ping', run: (x) => `pong:${x}` });
   assert.ok(ctx.ui.listCommands().length >= 1);
@@ -727,7 +728,7 @@ test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-
   assert.equal(popClosed, false);
   assert.equal(host.doc.body.contains(pop.element), true);
   const outsideEl = host.doc.createElement('div');
-  dispatchDocEvent({ type: 'pointerdown', target: outsideEl, composedPath: () => [outsideEl] });
+  dispatchDocEvent({ type: 'pointerdown', target: outsideEl, composedPath: () => [outsideEl], isTrusted: true });
   assert.equal(popClosed, true);
   assert.equal(host.doc.body.contains(pop.element), false);
   assert.equal(pop.close(), false);
@@ -1012,7 +1013,7 @@ test('TC-COV90-R05: surface-geometry anchor fallback and host-settings-ui observ
   assert.equal(refreshRes.ok, true);
   assert.equal(ui.isOpen(), true);
 
-  const srUi = ui.getElements().shadowRoot;
+  const srUi = ui.getClosedShadowRoots()[0];
   assert.ok(srUi);
   const copyPairBtn = srUi.querySelector('[data-ah-bridge-copy-pairing="1"]');
   assert.ok(copyPairBtn, 'Copy Pairing Code button must be rendered');
@@ -1190,9 +1191,10 @@ test('TC-COV90-R07: kernel host APIs, style-manager shadow/error paths, ignore-g
   const k = createRendererKernel(doc, win);
   // Pre-boot guards
   assert.throws(() => k.consumeStagedHandle('bad-nonce'), /ERR_INVALID_OR_CONSUMED_RUN_NONCE/);
+  const tokR07 = 'ht-r07-unit-test-token-01234567';
   const boot = k.boot({
     docGenId: 1,
-    hostToken: 'ht-r07',
+    hostToken: tokR07,
     surface: 'desktop',
     hostBridge: {
       docGenId: 1,
@@ -1203,10 +1205,10 @@ test('TC-COV90-R07: kernel host APIs, style-manager shadow/error paths, ignore-g
     },
   });
   assert.equal(boot.ok, true);
-  assert.equal(k.clearStagedHandle(123, 'ht-r07'), false);
+  assert.equal(k.clearStagedHandle(123, tokR07), false);
   const h = k.createPluginHandle(
     { pluginId: 'p-r07', apiVersion: 3, trustLevel: 'trusted', hasSettingsBridge: true },
-    'ht-r07',
+    tokR07,
     { status: 'ok', data: { v: 1 } }
   );
   h.ui.registerCommand('act-throw', { label: 'Throw', run: () => { throw new Error('ACT_BOOM'); } });
@@ -1215,25 +1217,25 @@ test('TC-COV90-R07: kernel host APIs, style-manager shadow/error paths, ignore-g
   h.settingsBridge.onSettingsChange(() => { throw new Error('SYNC_SET_ERR'); });
   h.settingsBridge.onSettingsChange(async () => { throw new Error('ASYNC_SET_ERR'); });
 
-  assert.ok(k.listHostActions('ht-r07').length >= 3);
-  assert.equal(k.invokeHostAction('', '', [], 'ht-r07').reason, 'ERR_ACTION_NOT_FOUND');
-  assert.equal(k.invokeHostAction('p-r07', 'nope', [], 'ht-r07').ok, false);
-  assert.equal(k.invokeHostAction('p-r07', 'act-throw', [], 'ht-r07').reason, 'ERR_ACTION_EXEC_FAILED');
-  assert.equal(k.invokeHostAction('p-r07', 'act-async', [], 'ht-r07').ok, true);
-  assert.equal(k.invokeHostAction('p-r07', 'act-ok', ['hi'], 'ht-r07').result, 'ok:hi');
-  assert.equal(k.pushPluginSettings('p-r07', { status: 'ok', data: { v: 2 } }, 'ht-r07').delivered, 2);
-  assert.equal(typeof k.emitHostEvent('host:test', { a: 1 }, 'ht-r07'), 'number');
-  assert.equal(k.syncSectionActions('ht-r07'), true);
-  assert.equal(k.openSettingsPage('p-r07', 'nope', 'ht-r07').ok, false);
-  assert.equal(k.invokeStatusItem('p-r07', 'nope', {}, 'ht-r07').ok, false);
-  assert.equal(k.invokeSectionAction('p-r07', 'nope', {}, 'ht-r07').ok, false);
-  k.setHostLocale('ko', 'ht-r07');
-  assert.equal(k.getHostLocale(), 'ko');
-  assert.ok(k.getSurfaceBounds());
-  assert.ok(k.getActiveSurface());
-  assert.ok(Array.isArray(k.listSurfaces()));
-  assert.ok(k.getErrors().length >= 2);
-  k.disposePlugin('p-r07', 'ht-r07');
+  assert.ok(k.listHostActions(tokR07).length >= 3);
+  assert.equal(k.invokeHostAction('', '', [], tokR07).reason, 'ERR_ACTION_NOT_FOUND');
+  assert.equal(k.invokeHostAction('p-r07', 'nope', [], tokR07).ok, false);
+  assert.equal(k.invokeHostAction('p-r07', 'act-throw', [], tokR07).reason, 'ERR_ACTION_EXEC_FAILED');
+  assert.equal(k.invokeHostAction('p-r07', 'act-async', [], tokR07).ok, true);
+  assert.equal(k.invokeHostAction('p-r07', 'act-ok', ['hi'], tokR07).result, 'ok:hi');
+  assert.equal(k.pushPluginSettings('p-r07', { status: 'ok', data: { v: 2 } }, tokR07).delivered, 2);
+  assert.equal(typeof k.emitHostEvent('host:test', { a: 1 }, tokR07), 'number');
+  assert.equal(k.syncSectionActions(tokR07), true);
+  assert.equal(k.openSettingsPage('p-r07', 'nope', tokR07).ok, false);
+  assert.equal(k.invokeStatusItem('p-r07', 'nope', {}, tokR07).ok, false);
+  assert.equal(k.invokeSectionAction('p-r07', 'nope', {}, tokR07).ok, false);
+  k.setHostLocale('ko', tokR07);
+  assert.equal(k.getHostLocale(tokR07), 'ko');
+  assert.ok(k.getSurfaceBounds(undefined, tokR07));
+  assert.ok(k.getActiveSurface(tokR07));
+  assert.ok(Array.isArray(k.listSurfaces(tokR07)));
+  assert.ok(k.getErrors(tokR07).length >= 2);
+  k.disposePlugin('p-r07', tokR07);
 
   // 2. style-manager shadow injection, update, remove, error paths
   const sm = createStyleManager(doc);
@@ -1336,7 +1338,7 @@ test('TC-COV90-R08: settings-page-coordinator and theme-i18n edge & error isolat
   );
   spc.openSettingsPage('p1', 'pg-schema');
   const pg3 = spc.registerSettingsPage(
-    { pluginId: 'p1' },
+    { pluginId: 'p1', trustLevel: 'trusted' },
     { id: 'pg-canvas', title: 'Canvas Page', render: () => {} }
   );
   spc.openSettingsPage('p1', 'pg-canvas');

@@ -21,6 +21,18 @@ const MAX_ESM_FILES = 256;
 const MAX_ESM_DIRS = 256;
 const MAX_ESM_FILE_BYTES = 512 * 1024;
 const MAX_ESM_TOTAL_BYTES = 8 * 1024 * 1024;
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const BUNDLE_SYNTAX_INVALID_CODE = 'ERR_BUNDLE_SYNTAX_INVALID';
+
+function decodeStrictUtf8(buf, relPosix) {
+  try {
+    return STRICT_UTF8_DECODER.decode(buf);
+  } catch (causeErr) {
+    const err = new Error(`${BUNDLE_SYNTAX_INVALID_CODE}:${relPosix}:invalid-utf8`, { cause: causeErr });
+    err.code = BUNDLE_SYNTAX_INVALID_CODE;
+    throw err;
+  }
+}
 
 function createEsmError(detail, cause) {
   const err = cause === undefined
@@ -157,6 +169,33 @@ function analyzeTopLevelDeclsAndMutations(ast) {
     topScope.add(name);
   }
 
+  function collectHoistedVarDecls(root, targetSet) {
+    if (!root || typeof root !== 'object') return;
+    if (Array.isArray(root)) {
+      for (const it of root) collectHoistedVarDecls(it, targetSet);
+      return;
+    }
+    if (
+      root.type === 'FunctionDeclaration' ||
+      root.type === 'FunctionExpression' ||
+      root.type === 'ArrowFunctionExpression' ||
+      root.type === 'StaticBlock'
+    ) {
+      return;
+    }
+    if (root.type === 'VariableDeclaration' && root.kind === 'var') {
+      for (const d of root.declarations || []) {
+        for (const n of collectPatternNames(d.id)) targetSet.add(n);
+      }
+      return;
+    }
+    for (const k of Object.keys(root)) {
+      if (k !== 'start' && k !== 'end' && k !== 'loc' && k !== 'type') {
+        collectHoistedVarDecls(root[k], targetSet);
+      }
+    }
+  }
+
   for (const stmt of ast.body || []) {
     if (stmt.type === 'ImportDeclaration') {
       for (const sp of stmt.specifiers || []) {
@@ -184,6 +223,12 @@ function analyzeTopLevelDeclsAndMutations(ast) {
       if ((decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') && decl.id?.type === 'Identifier') {
         registerTopDecl(decl.id.name, decl.type === 'FunctionDeclaration' ? 'function' : 'class', true);
       }
+    } else {
+      const hoistedTopVars = new Set();
+      collectHoistedVarDecls(stmt, hoistedTopVars);
+      for (const n of hoistedTopVars) {
+        if (!topDecls.has(n)) registerTopDecl(n, 'var');
+      }
     }
   }
 
@@ -210,7 +255,7 @@ function analyzeTopLevelDeclsAndMutations(ast) {
   function collectBlockLocalDecls(body, targetSet) {
     for (const s of body || []) {
       if (!s) continue;
-      if (s.type === 'VariableDeclaration') {
+      if (s.type === 'VariableDeclaration' && s.kind !== 'var') {
         for (const d of s.declarations || []) {
           for (const n of collectPatternNames(d.id)) targetSet.add(n);
         }
@@ -296,24 +341,52 @@ function analyzeTopLevelDeclsAndMutations(ast) {
       return;
     }
 
-    if (isFn) fnOrStaticDepth += 1;
+    if (node.type === 'ClassExpression') {
+      if (node.superClass) walk(node.superClass);
+      const classScope = new Set();
+      if (node.id?.type === 'Identifier') classScope.add(node.id.name);
+      scopeStack.push(classScope);
+      if (node.body) walk(node.body);
+      scopeStack.pop();
+      return;
+    }
+
+    if (isFn) {
+      fnOrStaticDepth += 1;
+      if (isNonArrowThisOwner) thisOwnerDepth += 1;
+      const paramScope = new Set();
+      if (node.id?.type === 'Identifier' && node.type !== 'FunctionDeclaration') paramScope.add(node.id.name);
+      scopeStack.push(paramScope);
+      for (const p of node.params || []) {
+        walk(p);
+        for (const n of collectPatternNames(p)) paramScope.add(n);
+      }
+      const bodyScope = new Set();
+      collectHoistedVarDecls(node.body, bodyScope);
+      scopeStack.push(bodyScope);
+      if (node.body) walk(node.body);
+      scopeStack.pop();
+      scopeStack.pop();
+      if (isNonArrowThisOwner) thisOwnerDepth -= 1;
+      fnOrStaticDepth -= 1;
+      return;
+    }
+
     if (isNonArrowThisOwner) thisOwnerDepth += 1;
 
     let pushedScope = false;
     if (isScopeNode) {
       const localSet = new Set();
-      if (isFn) {
-        if (node.id?.type === 'Identifier' && node.type !== 'FunctionDeclaration') localSet.add(node.id.name);
-        for (const p of node.params || []) {
-          for (const n of collectPatternNames(p)) localSet.add(n);
-        }
-      } else if (node.type === 'CatchClause' && node.param) {
+      if (node.type === 'CatchClause' && node.param) {
         for (const n of collectPatternNames(node.param)) localSet.add(n);
-      } else if (node.type === 'BlockStatement' || node.type === 'StaticBlock') {
+      } else if (node.type === 'StaticBlock') {
+        collectBlockLocalDecls(node.body, localSet);
+        collectHoistedVarDecls(node.body, localSet);
+      } else if (node.type === 'BlockStatement') {
         collectBlockLocalDecls(node.body, localSet);
       } else if (
-        (node.type === 'ForStatement' && node.init?.type === 'VariableDeclaration') ||
-        ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') && node.left?.type === 'VariableDeclaration')
+        (node.type === 'ForStatement' && node.init?.type === 'VariableDeclaration' && node.init.kind !== 'var') ||
+        ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') && node.left?.type === 'VariableDeclaration' && node.left.kind !== 'var')
       ) {
         const vd = node.type === 'ForStatement' ? node.init : node.left;
         for (const d of vd.declarations || []) {
@@ -592,6 +665,8 @@ function validateSafeEsmJson(rawText, relPosix) {
   }
 }
 
+const FORBIDDEN_ENTRY_CHAR_RE = /[\x00-\x1f\x7f\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/;
+
 function collectEsmInputFiles(esmRootDir, options = {}) {
   const excludeLowerSet = normalizeExcludeDirSet(options && options.excludeDirs);
   const realRoot = fs.realpathSync(esmRootDir);
@@ -606,7 +681,13 @@ function collectEsmInputFiles(esmRootDir, options = {}) {
     const sibLower = new Set();
     for (let i = 0; i < entries.length; i += 1) {
       const ent = entries[i];
-      if (!ent.name || ent.name.includes('\0') || /[. ]$/.test(ent.name) || isReservedSegment(ent.name)) {
+      if (
+        !ent.name ||
+        FORBIDDEN_ENTRY_CHAR_RE.test(ent.name) ||
+        ent.name.normalize('NFC') !== ent.name ||
+        /[. ]$/.test(ent.name) ||
+        isReservedSegment(ent.name)
+      ) {
         throw createEsmError(`unsafe-entry-name:${ent.name}`);
       }
       const low = ent.name.toLowerCase();
@@ -658,9 +739,16 @@ function lstatOrNull(filePath) {
 
 function hasSameStatIdentity(preStat, openStat) {
   if (!preStat || !openStat) return false;
-  if (preStat.dev !== openStat.dev) return false;
-  if ((preStat.ino !== 0n || openStat.ino !== 0n) && preStat.ino !== openStat.ino) return false;
-  return true;
+  if (
+    typeof preStat.dev !== 'bigint' ||
+    typeof openStat.dev !== 'bigint' ||
+    typeof preStat.ino !== 'bigint' ||
+    typeof openStat.ino !== 'bigint'
+  ) {
+    return false;
+  }
+  if (preStat.ino === 0n || openStat.ino === 0n) return false;
+  return preStat.dev === openStat.dev && preStat.ino === openStat.ino;
 }
 
 function readEsmInputBoundedNoFollow(filePath, relPosix) {
@@ -796,11 +884,12 @@ function transpileEsmTreeToCjsDir(esmRootDir, outCjsDir, { acorn: acornInst, exc
       throw createEsmError('total-size-limit-exceeded');
     }
     if (meta.ext === '.json') {
-      validateSafeEsmJson(rawBuf.toString('utf8'), relPosix);
-      outFiles.set(meta.outRel, rawBuf);
+      const decodedJson = decodeStrictUtf8(rawBuf, relPosix);
+      validateSafeEsmJson(decodedJson, relPosix);
+      outFiles.set(meta.outRel, Buffer.from(decodedJson, 'utf8'));
       continue;
     }
-    const { cjsSource, deps } = transpileSingleEsmModule(rawBuf.toString('utf8'), relPosix, inputFiles, acornInst);
+    const { cjsSource, deps } = transpileSingleEsmModule(decodeStrictUtf8(rawBuf, relPosix), relPosix, inputFiles, acornInst);
     depsByFile.set(relPosix, deps);
     outFiles.set(meta.outRel, Buffer.from(cjsSource, 'utf8'));
   }
@@ -815,6 +904,7 @@ function transpileEsmTreeToCjsDir(esmRootDir, outCjsDir, { acorn: acornInst, exc
 }
 
 module.exports = {
+  BUNDLE_SYNTAX_INVALID_CODE,
   transpileSingleEsmModule,
   transpileEsmTreeToCjsDir,
 };

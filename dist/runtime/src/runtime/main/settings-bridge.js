@@ -222,9 +222,14 @@ const BOUNDED_KIND_TO_SETTINGS_ERR = Object.freeze({
   [BOUNDED_READ_FAILURE_KINDS.TOO_LARGE]: 'ERR_SETTINGS_FILE_TOO_LARGE',
 });
 
+function ownProp(obj, key) {
+  return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function validateSettingsReadPath(settingsDataDir, spec, updatedAt) {
-  const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
-  const maxBytes = clampMaxBytes(spec && spec.maxBytes);
+  const rawFileName = ownProp(spec, 'fileName');
+  const fileName = typeof rawFileName === 'string' ? rawFileName.trim() : '';
+  const maxBytes = clampMaxBytes(ownProp(spec, 'maxBytes'));
   if (!settingsDataDir || typeof settingsDataDir !== 'string' || isUnsafePlatformPath(settingsDataDir)) {
     return { ok: false, error: makeSettingsReadError('ERR_SETTINGS_DATA_DIR_UNAVAILABLE', updatedAt) };
   }
@@ -273,10 +278,17 @@ function mapSettingsBoundedReadFailure(readRes, updatedAt) {
  *
  * @param {string} settingsDataDir
  * @param {Record<string, unknown>} spec
- * @param {{ reservedFilePaths?: unknown[], fsImpl?: unknown }} [options]
+ * @param {{ reservedFilePaths?: unknown[], fsImpl?: unknown, recordDiag?: ((level: string, event: string, message: string) => void) | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [], fsImpl = fs } = {}) {
+function readSettingsFileSnapshot(settingsDataDir, spec, options = null) {
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const rawReserved = ownProp(opts, 'reservedFilePaths');
+  const reservedFilePaths = Array.isArray(rawReserved) ? rawReserved : [];
+  const rawFs = ownProp(opts, 'fsImpl');
+  const fsImpl = rawFs !== undefined ? rawFs : fs;
+  const rawRecordDiag = ownProp(opts, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
   const updatedAt = new Date().toISOString();
   const checked = validateSettingsReadPath(settingsDataDir, spec, updatedAt);
   if (!checked.ok) return checked.error;
@@ -290,8 +302,15 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
     return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt, { transient: isTransientLockError(err) });
   }
 
-  const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl);
-  if (reservedKeys.has(normalizePathKey(resolvedTarget))) {
+  let reservedKeys;
+  let targetKey;
+  try {
+    reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl);
+    targetKey = normalizePathKey(resolvedTarget, fsImpl);
+  } catch (err) {
+    return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt, { transient: isTransientLockError(err) });
+  }
+  if (reservedKeys.has(targetKey)) {
     return makeSettingsReadError('ERR_SETTINGS_RESERVED_PATH', updatedAt);
   }
 
@@ -320,7 +339,13 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
   if (!isRealTargetInBaseDir(realBase, realTarget)) {
     return makeSettingsReadError('ERR_SETTINGS_REALPATH_ESCAPE', updatedAt);
   }
-  if (reservedKeys.has(normalizePathKey(realTarget))) {
+  let realTargetKey;
+  try {
+    realTargetKey = normalizePathKey(realTarget, fsImpl);
+  } catch (_err) {
+    return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt);
+  }
+  if (reservedKeys.has(realTargetKey)) {
     return makeSettingsReadError('ERR_SETTINGS_RESERVED_PATH', updatedAt);
   }
 
@@ -357,9 +382,12 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
       try {
         fsImpl.closeSync(fd);
       } catch (closeErr) {
-        if (closeErr && closeErr.code !== 'EBADF') {
-          // Diagnostic-only note cannot alter completed read snapshot contract.
-          process.stderr.write(`[settings-bridge] fd close warning: ${toSafeSettingsErrCode(closeErr, 'ERR_CLOSE_FAILED')}\n`);
+        if (closeErr && closeErr.code !== 'EBADF' && recordDiag) {
+          recordDiag(
+            DIAGNOSTIC_LOG_LEVELS.WARN,
+            'SETTINGS_SNAPSHOT_CLOSE_ERR',
+            toSafeSettingsErrCode(closeErr, 'ERR_CLOSE_FAILED')
+          );
         }
       }
     }
@@ -379,7 +407,7 @@ function parseSettingsSnapshotBuffer(buf, spec, updatedAt) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return makeSettingsReadError(CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT, updatedAt);
   }
-  if (!spec || spec.rejectSecrets !== false) {
+  if (!spec || !(Object.hasOwn(spec, 'rejectSecrets') && spec.rejectSecrets === false)) {
     const secretHit = findPlaintextSecretInObject(parsed);
     if (secretHit.found) {
       return makeSettingsReadError(CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN, updatedAt);
@@ -399,12 +427,19 @@ function parseSettingsSnapshotBuffer(buf, spec, updatedAt) {
  *
  * @param {string} settingsDataDir
  * @param {Record<string, unknown>} spec
- * @param {{ reservedFilePaths?: unknown[], fsImpl?: typeof fs }} [options]
+ * @param {{ reservedFilePaths?: unknown[], fsImpl?: typeof fs, recordDiag?: ((level: string, event: string, message: string) => void) | null }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function readSettingsFileSnapshotAsync(settingsDataDir, spec, { reservedFilePaths = [], fsImpl = fs } = {}) {
+async function readSettingsFileSnapshotAsync(settingsDataDir, spec, options = null) {
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const rawReserved = ownProp(opts, 'reservedFilePaths');
+  const reservedFilePaths = Array.isArray(rawReserved) ? rawReserved : [];
+  const rawFs = ownProp(opts, 'fsImpl');
+  const fsImpl = rawFs !== undefined ? rawFs : fs;
+  const rawRecordDiag = ownProp(opts, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
   const fsp = resolveAsyncFsPromises(fsImpl);
-  if (!fsp) return readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths, fsImpl });
+  if (!fsp) return readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths, fsImpl, recordDiag });
   const updatedAt = new Date().toISOString();
   const checked = validateSettingsReadPath(settingsDataDir, spec, updatedAt);
   if (!checked.ok) return checked.error;
@@ -417,8 +452,15 @@ async function readSettingsFileSnapshotAsync(settingsDataDir, spec, { reservedFi
   } catch (err) {
     return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt, { transient: isTransientLockError(err) });
   }
-  const reservedKeys = await buildReservedSetAsync(resolvedBase, reservedFilePaths, fsImpl);
-  if (reservedKeys.has(await normalizePathKeyAsync(resolvedTarget, fsImpl))) {
+  let reservedKeys;
+  let targetKey;
+  try {
+    reservedKeys = await buildReservedSetAsync(resolvedBase, reservedFilePaths, fsImpl);
+    targetKey = await normalizePathKeyAsync(resolvedTarget, fsImpl);
+  } catch (_err) {
+    return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt);
+  }
+  if (reservedKeys.has(targetKey)) {
     return makeSettingsReadError('ERR_SETTINGS_RESERVED_PATH', updatedAt);
   }
   let lstat;
@@ -444,7 +486,13 @@ async function readSettingsFileSnapshotAsync(settingsDataDir, spec, { reservedFi
   if (!isRealTargetInBaseDir(realBase, realTarget)) {
     return makeSettingsReadError('ERR_SETTINGS_REALPATH_ESCAPE', updatedAt);
   }
-  if (reservedKeys.has(await normalizePathKeyAsync(realTarget, fsImpl))) {
+  let realTargetKey;
+  try {
+    realTargetKey = await normalizePathKeyAsync(realTarget, fsImpl);
+  } catch (_err) {
+    return makeSettingsReadError('ERR_SETTINGS_STAT_FAILED', updatedAt);
+  }
+  if (reservedKeys.has(realTargetKey)) {
     return makeSettingsReadError('ERR_SETTINGS_RESERVED_PATH', updatedAt);
   }
   const readRes = await readFileBoundedNoFollowAsync(realTarget, { maxBytes, fsPromises: fsp });
@@ -453,8 +501,9 @@ async function readSettingsFileSnapshotAsync(settingsDataDir, spec, { reservedFi
 }
 
 function validateAndSerializeSettingsWriteInput(settingsDataDir, spec, rawJson) {
-  const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
-  const maxBytes = clampMaxBytes(spec && spec.maxBytes);
+  const rawFileName = ownProp(spec, 'fileName');
+  const fileName = typeof rawFileName === 'string' ? rawFileName.trim() : '';
+  const maxBytes = clampMaxBytes(ownProp(spec, 'maxBytes'));
   if (!settingsDataDir || typeof settingsDataDir !== 'string' || isUnsafePlatformPath(settingsDataDir)) {
     return makeSettingsWriteFailure('ERR_SETTINGS_DATA_DIR_UNAVAILABLE');
   }
@@ -477,7 +526,7 @@ function validateAndSerializeSettingsWriteInput(settingsDataDir, spec, rawJson) 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return makeSettingsWriteFailure(CORE_ERROR_CODES.SETTINGS_MUST_BE_OBJECT);
   }
-  if (!spec || spec.rejectSecrets !== false) {
+  if (!spec || !(Object.hasOwn(spec, 'rejectSecrets') && spec.rejectSecrets === false)) {
     const secretHit = findPlaintextSecretInObject(parsed);
     if (secretHit.found) {
       return makeSettingsWriteFailure(CORE_ERROR_CODES.SETTINGS_PLAINTEXT_SECRET_FORBIDDEN);
@@ -502,8 +551,15 @@ async function prepareSettingsSnapshotWriteAsync(settingsDataDir, spec, rawJson,
   if (!checked.ok) return checked;
   const { fileName, formattedBuf, resolvedBase, resolvedTarget } = checked;
 
-  const reservedKeys = await buildReservedSetAsync(resolvedBase, reservedFilePaths, fsImpl, recordDiag);
-  if (reservedKeys.has(await normalizePathKeyAsync(resolvedTarget, fsImpl))) {
+  let reservedKeys;
+  let targetKey;
+  try {
+    reservedKeys = await buildReservedSetAsync(resolvedBase, reservedFilePaths, fsImpl, recordDiag);
+    targetKey = await normalizePathKeyAsync(resolvedTarget, fsImpl);
+  } catch (_err) {
+    return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
+  }
+  if (reservedKeys.has(targetKey)) {
     return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
   }
   try {
@@ -564,7 +620,13 @@ async function prepareSettingsSnapshotWriteAsync(settingsDataDir, spec, rawJson,
     if (!isRealTargetInBaseDir(realBase, realTarget)) {
       return makeSettingsWriteFailure('ERR_SETTINGS_REALPATH_ESCAPE');
     }
-    if (reservedKeys.has(await normalizePathKeyAsync(realTarget, fsImpl))) {
+    let realTargetKey;
+    try {
+      realTargetKey = await normalizePathKeyAsync(realTarget, fsImpl);
+    } catch (_err) {
+      return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
+    }
+    if (reservedKeys.has(realTargetKey)) {
       return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
     }
   }
@@ -579,8 +641,15 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
   if (!checked.ok) return checked;
   const { fileName, formattedBuf, resolvedBase, resolvedTarget } = checked;
 
-  const reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl, recordDiag);
-  if (reservedKeys.has(normalizePathKey(resolvedTarget))) {
+  let reservedKeys;
+  let targetKey;
+  try {
+    reservedKeys = buildReservedSet(resolvedBase, reservedFilePaths, fsImpl, recordDiag);
+    targetKey = normalizePathKey(resolvedTarget, fsImpl);
+  } catch (_err) {
+    return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
+  }
+  if (reservedKeys.has(targetKey)) {
     return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
   }
 
@@ -644,7 +713,13 @@ function prepareSettingsSnapshotWrite(settingsDataDir, spec, rawJson, { reserved
     if (!isRealTargetInBaseDir(realBase, realTarget)) {
       return makeSettingsWriteFailure('ERR_SETTINGS_REALPATH_ESCAPE');
     }
-    if (reservedKeys.has(normalizePathKey(realTarget))) {
+    let realTargetKey;
+    try {
+      realTargetKey = normalizePathKey(realTarget, fsImpl);
+    } catch (_err) {
+      return makeSettingsWriteFailure('ERR_SETTINGS_STAT_FAILED');
+    }
+    if (reservedKeys.has(realTargetKey)) {
       return makeSettingsWriteFailure('ERR_SETTINGS_RESERVED_PATH');
     }
   }
@@ -835,7 +910,7 @@ function createSettingsBridge({
   }
 
   function evaluateBinding(pluginId, entry, opts = {}) {
-    const raw = readSettingsFileSnapshot(settingsDataDir, entry, { reservedFilePaths, fsImpl });
+    const raw = readSettingsFileSnapshot(settingsDataDir, entry, { reservedFilePaths, fsImpl, recordDiag });
     return evaluateBindingWithRaw(pluginId, entry, raw, opts);
   }
 
@@ -843,7 +918,7 @@ function createSettingsBridge({
     const raw = await readSettingsFileSnapshotAsync(
       settingsDataDir,
       { fileName: entry.fileName, maxBytes: entry.maxBytes, rejectSecrets: entry.rejectSecrets },
-      { reservedFilePaths, fsImpl }
+      { reservedFilePaths, fsImpl, recordDiag }
     );
     if (disposed || bindings.get(pluginId) !== entry) {
       return { changed: false, snapshot: entry.lastSnapshot };
@@ -1071,9 +1146,10 @@ function createSettingsBridge({
       };
     }
     const existing = bindings.get(pluginId);
-    const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
-    const maxBytes = clampMaxBytes(spec && spec.maxBytes);
-    const rejectSecrets = !spec || spec.rejectSecrets !== false;
+    const rawFileName = ownProp(spec, 'fileName');
+    const fileName = typeof rawFileName === 'string' ? rawFileName.trim() : '';
+    const maxBytes = clampMaxBytes(ownProp(spec, 'maxBytes'));
+    const rejectSecrets = !spec || !(Object.hasOwn(spec, 'rejectSecrets') && spec.rejectSecrets === false);
     if (existing && existing.fileName === fileName && existing.maxBytes === maxBytes && existing.rejectSecrets === rejectSecrets) {
       // Propagate detected file changes to already-bound windows instead of silently advancing lastKey
       const shouldEmit = existing.lastKey !== null;
@@ -1120,9 +1196,10 @@ function createSettingsBridge({
     if (!pluginId || typeof pluginId !== 'string') {
       return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'), snapshot: null };
     }
-    const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
-    const maxBytes = clampMaxBytes(spec && spec.maxBytes);
-    const rejectSecrets = !spec || spec.rejectSecrets !== false;
+    const rawFileName = ownProp(spec, 'fileName');
+    const fileName = typeof rawFileName === 'string' ? rawFileName.trim() : '';
+    const maxBytes = clampMaxBytes(ownProp(spec, 'maxBytes'));
+    const rejectSecrets = !spec || !(Object.hasOwn(spec, 'rejectSecrets') && spec.rejectSecrets === false);
     const writeRes = writeSettingsFileSnapshot(settingsDataDir, { fileName, maxBytes, rejectSecrets }, rawJson, {
       reservedFilePaths,
       fsImpl,
@@ -1193,6 +1270,14 @@ function createSettingsBridge({
   }
 
   async function finalizePluginWriteAsync(pluginId, fileName, maxBytes, rejectSecrets, writeRes) {
+    if (disposed) {
+      return {
+        ok: false,
+        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
+        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
+        snapshot: null,
+      };
+    }
     if (!writeRes.ok) {
       return {
         ok: false,
@@ -1208,7 +1293,41 @@ function createSettingsBridge({
       bindings.set(pluginId, entry);
     }
     const evalRes = await evaluateBindingAsync(pluginId, entry, { emitIfChanged: true });
+    if (disposed) {
+      bindings.delete(pluginId);
+      return {
+        ok: false,
+        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
+        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
+        snapshot: null,
+      };
+    }
+    if (bindings.get(pluginId) !== entry) {
+      return {
+        ok: false,
+        reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND',
+        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'),
+        snapshot: null,
+      };
+    }
     await ensureWatcherAsync();
+    if (disposed) {
+      bindings.delete(pluginId);
+      return {
+        ok: false,
+        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
+        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
+        snapshot: null,
+      };
+    }
+    if (bindings.get(pluginId) !== entry) {
+      return {
+        ok: false,
+        reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND',
+        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'),
+        snapshot: null,
+      };
+    }
     return { ok: true, reason: null, snapshot: evalRes.snapshot };
   }
 
@@ -1219,9 +1338,10 @@ function createSettingsBridge({
     if (!pluginId || typeof pluginId !== 'string') {
       return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'), snapshot: null };
     }
-    const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
-    const maxBytes = clampMaxBytes(spec && spec.maxBytes);
-    const rejectSecrets = !spec || spec.rejectSecrets !== false;
+    const rawFileName = ownProp(spec, 'fileName');
+    const fileName = typeof rawFileName === 'string' ? rawFileName.trim() : '';
+    const maxBytes = clampMaxBytes(ownProp(spec, 'maxBytes'));
+    const rejectSecrets = !spec || !(Object.hasOwn(spec, 'rejectSecrets') && spec.rejectSecrets === false);
     const writeRes = await writeSettingsFileSnapshotAsync(settingsDataDir, { fileName, maxBytes, rejectSecrets }, rawJson, {
       reservedFilePaths,
       fsImpl,
@@ -1234,11 +1354,13 @@ function createSettingsBridge({
     const nextIds = new Set();
     const toEvaluate = [];
     for (const item of activeTrustedBindings || []) {
-      if (!item || typeof item.pluginId !== 'string' || !item.fileName) continue;
-      const pluginId = item.pluginId;
-      const fileName = item.fileName.trim();
-      const maxBytes = clampMaxBytes(item.maxBytes);
-      const rejectSecrets = item.rejectSecrets !== false;
+      const itemPluginId = ownProp(item, 'pluginId');
+      const itemFileName = ownProp(item, 'fileName');
+      if (typeof itemPluginId !== 'string' || typeof itemFileName !== 'string' || !itemFileName) continue;
+      const pluginId = itemPluginId;
+      const fileName = itemFileName.trim();
+      const maxBytes = clampMaxBytes(ownProp(item, 'maxBytes'));
+      const rejectSecrets = !(Object.hasOwn(item, 'rejectSecrets') && item.rejectSecrets === false);
       nextIds.add(pluginId);
       const existing = bindings.get(pluginId);
       if (!existing || existing.fileName !== fileName || existing.maxBytes !== maxBytes || existing.rejectSecrets !== rejectSecrets) {
@@ -1322,9 +1444,10 @@ function createSettingsBridge({
       };
     }
     const existing = bindings.get(pluginId);
-    const fileName = spec && typeof spec.fileName === 'string' ? spec.fileName.trim() : '';
-    const maxBytes = clampMaxBytes(spec && spec.maxBytes);
-    const rejectSecrets = !spec || spec.rejectSecrets !== false;
+    const rawFileName = ownProp(spec, 'fileName');
+    const fileName = typeof rawFileName === 'string' ? rawFileName.trim() : '';
+    const maxBytes = clampMaxBytes(ownProp(spec, 'maxBytes'));
+    const rejectSecrets = !spec || !(Object.hasOwn(spec, 'rejectSecrets') && spec.rejectSecrets === false);
     let entry = existing;
     let shouldEmit = false;
     if (existing && existing.fileName === fileName && existing.maxBytes === maxBytes && existing.rejectSecrets === rejectSecrets) {
@@ -1335,7 +1458,53 @@ function createSettingsBridge({
       bindings.set(pluginId, entry);
     }
     const res = await evaluateBindingAsync(pluginId, entry, { emitIfChanged: shouldEmit });
+    if (disposed) {
+      bindings.delete(pluginId);
+      return {
+        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
+        data: null,
+        sha256: null,
+        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
+        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
+        revision: 0,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    if (bindings.get(pluginId) !== entry) {
+      return {
+        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
+        data: null,
+        sha256: null,
+        reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND',
+        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'),
+        revision: 0,
+        updatedAt: new Date().toISOString(),
+      };
+    }
     await ensureWatcherAsync();
+    if (disposed) {
+      bindings.delete(pluginId);
+      return {
+        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
+        data: null,
+        sha256: null,
+        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
+        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
+        revision: 0,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    if (bindings.get(pluginId) !== entry) {
+      return {
+        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
+        data: null,
+        sha256: null,
+        reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND',
+        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'),
+        revision: 0,
+        updatedAt: new Date().toISOString(),
+      };
+    }
     return res.snapshot;
   }
 

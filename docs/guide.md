@@ -17,6 +17,7 @@ This index organizes Extenra documentation by task intent using the Diátaxis fr
 
 - [CLI and Configuration Reference](cli-reference.md) — Authoritative command flags, update & trusted-source commands, configuration files, environment directories, and error codes for `extenra` (`addon-host`) and `@extenra/sdk` (`extenra-addon`).
 - [AddonManifest.v4 & `AddonContextV3` API Reference](API_V3.md) — Modular bundle contract, 3-Tier UI APIs, `ctx.updates`, capability-gated namespaces (`net.fetch`, `configBridge`, `dom`), and `@extenra/sdk` harness reference.
+- [Static Analyzer Policy v1](analyzer-policy.md) — Versioned `AnalyzerPolicyV1` rule catalog, MIME allowlist, CLI flags, and structured `diagnostics[]` format.
 - [Test Cases](TEST_CASES.md) — Core verification matrix covering contracts, runtime isolation, and browser/Electron end-to-end flows.
 - [Release Notes Archive](releases/README.md) — Versioned bilingual release history, upgrade notes, and compatibility summaries.
 
@@ -25,5 +26,6 @@ This index organizes Extenra documentation by task intent using the Diátaxis fr
 - [Architecture Overview](ARCHITECTURE.md) — Hexagonal ports-and-adapters layout, staged runtime lifecycle, Electron and Remote Web adapters, and design trade-offs.
 - [ADR-0002: Multi-File Modular Renderer Addons](architecture/decisions/0002-multi-file-modular-renderer-addons.md) — Architecture decision record for `v6.0.0` `AddonManifest.v4` multi-file renderer bundles.
 - [ADR-0003: Runtime Boundary and Governance Exceptions](architecture/decisions/0003-runtime-boundary-and-governance-exceptions.md) — Policy record for zero `node:vm` execution, bounded `createRequire` loading, OS profile isolation, Git history preservation, and independent release gating.
+- [ADR-0004: Full Interface Contract Architecture](architecture/decisions/0004-full-interface-contract-v610.md) — Three-layer runtime, `TestHarnessV1`, and `AnalyzerPolicyV1` contracts, static test host loading, and closed Tier-2 overlay encapsulation.
 - [Security Model & Trust Boundaries](security-model.md) — Process isolation, closed Shadow DOM boundaries, default-deny SHA-256 trust pinning, network egress controls, and safe deployment guidelines.
 - [Security Policy](../SECURITY.md) — Supported versions and private vulnerability reporting procedures.

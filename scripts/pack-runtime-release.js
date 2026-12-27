@@ -275,6 +275,9 @@ function packRuntimeRelease({
   if (!integrity.ok) {
     throw new Error(`ERR_DIST_RUNTIME_INTEGRITY:${integrity.reason}`);
   }
+  if (resolvedRepoRoot !== REPO_ROOT) {
+    throw new Error('ERR_PACK_REPO_ROOT_MISMATCH');
+  }
 
   const outStat = lstatSafeNoFollow(resolvedOutDir);
   if (outStat && (outStat.isSymbolicLink() || !outStat.isDirectory())) {

@@ -93,10 +93,15 @@ Manifest auto-discovery checks `addon-manifest.v4.json` and `addon-manifest.json
 | Command | Arguments | Description |
 | --- | --- | --- |
 | `init` | `[dir] [pluginId]` | Scaffold a starter modular `AddonManifest.v4` plugin (`addon-manifest.json`, `src/index.js`, `src/ui.js`) after validating `pluginId` |
-| `check` | `[--manifest <path>] [dir]` | Validate manifest schema (fail-closed), bundle path/symlink/hardlink confinement, and cross-module static script safety |
-| `dev` | `[--manifest <path>] [dir]` | Run validation checks in development mode |
-| `build` | `[--manifest <path>] [--from-esm <esmDir>] [dir]` | Validate (optionally transpiling strict acyclic ESM sources to CommonJS) and emit `dist/` (`addon-manifest.json`, `rendererBundle` files, optional `mainHookScript`, and `SHA256SUMS.txt`) |
-| `pack` | `[--manifest <path>] [--from-esm <esmDir>] [dir]` | Validate and emit a release-ready `dist/` bundle with `rendererBundleSha256`, optional `mainHookBundleSha256`, and per-file `SHA256SUMS.txt` |
+| `check` | `[--manifest <path>] [--policy <1>] [--format <json|text>] [dir]` | Validate manifest schema (fail-closed), bundle path/symlink/hardlink confinement, and cross-module static script safety |
+| `dev` | `[--manifest <path>] [--policy <1>] [--format <json|text>] [dir]` | Run validation checks in development mode |
+| `build` | `[--manifest <path>] [--from-esm <esmDir>] [--policy <1>] [--format <json|text>] [dir]` | Validate (optionally transpiling strict acyclic ESM sources to CommonJS) and emit `dist/` (`addon-manifest.json`, `rendererBundle` files, optional `mainHookScript`, and `SHA256SUMS.txt`) |
+| `pack` | `[--manifest <path>] [--from-esm <esmDir>] [--policy <1>] [--format <json|text>] [dir]` | Validate and emit a release-ready `dist/` bundle with `rendererBundleSha256`, optional `mainHookBundleSha256`, and per-file `SHA256SUMS.txt` |
+
+SDK `check`/`dev`/`build`/`pack` flags:
+
+- `--policy <1>`: Select the versioned analyzer policy contract (`1`, default `1`; unsupported versions fail closed with `ERR_SDK_UNSUPPORTED_POLICY_VERSION`).
+- `--format <json|text>`: Choose structured JSON (default) or human-readable text diagnostics output (`init` supports JSON output only).
 
 ## Host Data Files
 

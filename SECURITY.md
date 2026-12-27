@@ -4,11 +4,12 @@
 
 ## Supported Versions
 
-Security fixes and general updates are provided for the current major release line (`6.0.x`). The `5.x` release line (`v5.0.1`) has reached **End of Life (EOL)**; no general bug fixes or feature updates are planned for `5.x`, and only critical security fixes may be backported on an exceptional basis.
+Security fixes and general updates are provided for the current major release line (`6.x`, currently `6.1.x`). The `5.x` release line (`v5.0.1`) has reached **End of Life (EOL)**; no general bug fixes or feature updates are planned for `5.x`, and only critical security fixes may be backported on an exceptional basis.
 
 | Version | Supported |
 | --- | :---: |
-| `6.0.x` | Yes |
+| `6.1.x` | Yes |
+| `6.0.x` | Security fixes via upgrade to `6.1.x` |
 | `5.x` (`v5.0.1`) | End of Life (critical security fixes only) |
 | `< 5.0.0` | No |
 

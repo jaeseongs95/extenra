@@ -189,8 +189,15 @@ test('TC-V321-04: openModal injects idempotent blurred ::backdrop style once and
   );
   assert.equal(backdropStyles.length, 1, 'Backdrop <style> must be injected lazily and idempotently once');
   assert.equal(backdropStyles[0].textContent.includes('backdrop-filter: blur(4px)'), true);
-  assert.equal(m1.element.style.borderRadius, 'var(--ag-radius, 12px)');
-  assert.equal(m2.element.style.borderRadius, 'var(--ag-radius, 12px)');
+  assert.equal(m1.element, null);
+  assert.equal(m2.element, null);
+  const dialogs = allNodes.filter(
+    (n) => typeof n.getAttribute === 'function' && n.getAttribute('data-addon-host-v3-overlay') === 'modal'
+  );
+  assert.equal(dialogs.length, 2);
+  for (const dlg of dialogs) {
+    assert.equal(dlg.style.borderRadius, 'var(--ag-radius, 12px)');
+  }
 
   m2.close();
   m1.close();

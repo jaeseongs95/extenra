@@ -48,7 +48,7 @@ function makeTmp(prefix) {
 function rmDirSafe(dirPath) {
   try {
     fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function sha256(bufOrStr) {
@@ -709,12 +709,12 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
           } else {
             fs.rmSync(tmpArtifact, { recursive: true, force: true });
           }
-        } catch (_e) {}
+        } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
       }
       for (const pCheck of [capturedAckPath, capturedCancelPath, symAckPath, symCancelPath]) {
         if (!pCheck) continue;
         let stillExists = false;
-        try { fs.lstatSync(pCheck); stillExists = true; } catch (_e) {}
+        try { fs.lstatSync(pCheck); stillExists = true; } catch (stErr) { if (stErr && stErr.code !== 'ENOENT') throw stErr; }
         assert.equal(stillExists, false, `${pCheck} must be cleaned from shared os.tmpdir()`);
       }
     }
@@ -728,7 +728,7 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
 // ============================================================================
 test('TC-V396-08: addon-release.yml rejects empty string addon-dir, pins Node 24 upload-artifact, and uses lockfile-installed SDK CLI', () => {
   const wf = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'templates', 'addon-release.yml'), 'utf8');
-  assert.ok(wf.includes('""|-*|*..*|/*'));
+  assert.ok(wf.includes('""|-*|/*|..|../*|*/..|*/../*'));
   assert.ok(wf.includes('timeout-minutes:'));
   assert.ok(wf.includes('npm ci'));
   assert.ok(wf.includes('npm exec --no -- extenra-addon check -- "$ADDON_DIR"'));

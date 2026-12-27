@@ -332,13 +332,18 @@ const server2 = http.createServer((req, res) => {
 
 function waitFor(fn, timeoutMs = 8000) {
   const start = Date.now();
+  let lastErr = null;
   return new Promise((resolve, reject) => {
     const tick = async () => {
       try {
         const val = await fn();
         if (val) return resolve(val);
-      } catch (_e) {}
-      if (Date.now() - start > timeoutMs) return reject(new Error('WAIT_TIMEOUT'));
+      } catch (pollErr) {
+        lastErr = pollErr;
+      }
+      if (Date.now() - start > timeoutMs) {
+        return reject(new Error('WAIT_TIMEOUT' + (lastErr ? ': ' + lastErr.message : '')));
+      }
       setTimeout(tick, 50);
     };
     tick();
@@ -389,7 +394,14 @@ app.whenReady().then(async () => {
           modalMeta: window.__E2E_MODAL_META,
           dlgOpen: dlg.open,
           popOpen: pop.matches(':popover-open'),
-          bridgeStatus: globalThis.__addonHostKernel.getBridgeStatus(),
+          bridgeStatusBlocked: (() => {
+            try {
+              globalThis.__addonHostKernel.getBridgeStatus();
+              return false;
+            } catch (e) {
+              return Boolean(e && e.message === 'ERR_FORBIDDEN_HOST_TOKEN');
+            }
+          })(),
         };
       })()\`,
     }])
@@ -403,7 +415,7 @@ app.whenReady().then(async () => {
 
   // Real Escape #1 closes top-most popover while <dialog> stays open; Escape #2 closes <dialog>
   hubView.setBounds({ x: 0, y: 0, width: 900, height: 650 });
-  try { win.setOpacity(0); } catch (_e) {}
+  try { win.setOpacity(0); } catch (opErr) { console.warn('[e2e-setOpacity]', opErr && opErr.message ? opErr.message : opErr); }
   win.showInactive();
   hubView.webContents.focus();
   await waitFor(() =>
@@ -571,7 +583,7 @@ app.whenReady().then(async () => {
     assert.equal(out.mounted.v2Meta.anchorMissIsNull, true);
     assert.equal(out.mounted.modalMeta.bodyIsHTMLElement, true);
     assert.equal(out.mounted.modalMeta.bodyInShadow, true);
-    assert.equal(out.mounted.bridgeStatus.hasBridge, true);
+    assert.equal(out.mounted.bridgeStatusBlocked, true);
     assert.equal(out.afterEsc1.dlgOpen, true, `First Escape must close popover while keeping dialog open: ${JSON.stringify(out)}`);
     assert.equal(out.afterEsc1.popPresent, false, `popPresent still true: ${JSON.stringify(out)}`);
     assert.equal(out.afterEsc2.dlgPresent, false, 'Second Escape must close dialog');
@@ -606,8 +618,8 @@ app.whenReady().then(async () => {
   } finally {
     try {
       fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 15, retryDelay: 150 });
-    } catch (_e) {
-      // Ignore best-effort temp directory cleanup errors.
+    } catch (rmErr) {
+      if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr;
     }
   }
 }

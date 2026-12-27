@@ -30,6 +30,7 @@ const {
 const { NET_CHANNELS, DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
 const {
   SENSITIVE_REDIRECT_STRIP_HEADERS,
+  normalizeSecretHeadersSpec,
   resolveSecretHeaders,
 } = require('../../core/secrets-policy');
 const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
@@ -157,7 +158,7 @@ function normalizeRequestId(raw) {
  * redirect channel enforcement, secret/lease header injection, and `AbortSignal.any()` cancellation.
  *
  * @param {Record<string, unknown>} [options]
- * @returns {{ fetchForPlugin: (pluginBinding: Record<string, unknown>, rawUrl: string, init?: Record<string, unknown>) => Promise<Record<string, unknown>>, abortRequest: (requestId: string) => boolean }}
+ * @returns {{ fetchForPlugin: (pluginBinding: Record<string, unknown>, rawUrl: string, init?: Record<string, unknown>) => Promise<Record<string, unknown>>, abortRequest: (requestId: string) => boolean, abortAllForPlugin: (pluginId: string) => number }}
  */
 function createNetFetchBroker({
   forbiddenHosts = [],
@@ -179,6 +180,7 @@ function createNetFetchBroker({
       : (hostname) => dns.promises.lookup(hostname, { all: true, verbatim: true });
 
   const activeControllers = new Map(); // requestId -> AbortController
+  const activeControllersByPlugin = new Map(); // pluginId -> Set<AbortController>
 
   async function lookupDnsWithAbort(hostname, abortSignal) {
     if (!abortSignal || typeof abortSignal.addEventListener !== 'function') {
@@ -443,10 +445,11 @@ function createNetFetchBroker({
       const resolved = await Promise.resolve(resolver(pluginBinding));
       return Array.isArray(resolved) ? resolved : [];
     } catch (err) {
+      const errCode = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_NET_POLICY_RESOLVER_FAILED';
       recordDiag(
         DIAGNOSTIC_LOG_LEVELS.WARN,
         'NET_POLICY_RESOLVER_FAILED',
-        `${pluginBinding && pluginBinding.pluginId ? pluginBinding.pluginId : 'unknown'}: ${err && err.message ? err.message : String(err)}`
+        `${pluginBinding && pluginBinding.pluginId ? pluginBinding.pluginId : 'unknown'}: ${errCode}`
       );
       return [];
     }
@@ -462,10 +465,14 @@ function createNetFetchBroker({
         return { ...namedLoopbackTargets, ...resolvedMap };
       }
     } catch (dynMapErr) {
+      const errCode =
+        dynMapErr && typeof dynMapErr.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(dynMapErr.code)
+          ? dynMapErr.code
+          : 'ERR_NET_NAMED_LOOPBACK_RESOLVER_FAILED';
       recordDiag(
         DIAGNOSTIC_LOG_LEVELS.WARN,
         'NET_NAMED_LOOPBACK_RESOLVER_FAILED',
-        `${pluginBinding && pluginBinding.pluginId ? pluginBinding.pluginId : 'unknown'}: ${dynMapErr && dynMapErr.message ? dynMapErr.message : String(dynMapErr)}`
+        `${pluginBinding && pluginBinding.pluginId ? pluginBinding.pluginId : 'unknown'}: ${errCode}`
       );
     }
     return namedLoopbackTargets;
@@ -499,32 +506,57 @@ function createNetFetchBroker({
     ) {
       return { ok: false, failure: makeNetFailure('ERR_NET_FORBIDDEN_HEADER'), headers: currentHeaders, changed: false };
     }
+    const prevalidated = normalizeSecretHeadersSpec(rawSecretHeaders);
+    if (!prevalidated.ok) {
+      return { ok: false, failure: makeNetFailure(prevalidated.reason), headers: currentHeaders, changed: false };
+    }
     let lookupFnForPlugin = null;
-    if (typeof resolvePluginSecret === 'function' && typeof pluginBinding.pluginId === 'string' && pluginBinding.pluginId) {
+    if (
+      prevalidated.entries.length > 0 &&
+      typeof resolvePluginSecret === 'function' &&
+      typeof pluginBinding.pluginId === 'string' &&
+      pluginBinding.pluginId
+    ) {
       const prefetched = new Map();
-      const rawMap =
-        rawSecretHeaders && typeof rawSecretHeaders === 'object' && !Array.isArray(rawSecretHeaders)
-          ? rawSecretHeaders
-          : null;
-      if (rawMap) {
-        const keys = new Set();
-        for (const spec of Object.values(rawMap)) {
-          if (typeof spec === 'string' && spec.trim()) keys.add(spec.trim());
-          else if (spec && typeof spec === 'object') {
-            if (typeof spec.secretKey === 'string' && spec.secretKey.trim()) keys.add(spec.secretKey.trim());
-            if (typeof spec.key === 'string' && spec.key.trim()) keys.add(spec.key.trim());
-          }
+      const keys = new Set();
+      for (let i = 0; i < prevalidated.entries.length; i += 1) {
+        const entry = prevalidated.entries[i];
+        if (entry && typeof entry.secretKey === 'string' && entry.secretKey) {
+          keys.add(entry.secretKey);
         }
+      }
+      try {
         await Promise.all(
           Array.from(keys).map(async (secretKey) => {
             const val = await Promise.resolve(resolvePluginSecret(pluginBinding.pluginId, secretKey, pluginBinding));
             prefetched.set(secretKey, val);
           })
         );
+      } catch (err) {
+        const errCode =
+          err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code)
+            ? err.code
+            : 'ERR_SECRETS_RESOLVE_FAILED';
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_SECRET_RESOLVE_FAILED', errCode);
+        return {
+          ok: false,
+          failure: makeNetFailure('ERR_SECRETS_RESOLVE_FAILED'),
+          headers: currentHeaders,
+          changed: false,
+        };
       }
       lookupFnForPlugin = (secretKey) => {
         if (prefetched.has(secretKey)) return prefetched.get(secretKey);
-        return resolvePluginSecret(pluginBinding.pluginId, secretKey, pluginBinding);
+        try {
+          return resolvePluginSecret(pluginBinding.pluginId, secretKey, pluginBinding);
+        } catch (err) {
+          const errCode =
+            err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code)
+              ? err.code
+              : 'ERR_SECRETS_RESOLVE_FAILED';
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_SECRET_RESOLVE_FAILED', errCode);
+          return null;
+        }
       };
     }
     const secretRes = resolveSecretHeaders(rawSecretHeaders, lookupFnForPlugin);
@@ -582,19 +614,40 @@ function createNetFetchBroker({
     return { ok: true, url: nextParsed.href, method: nextMethod, body: nextBody, headers: nextHeaders };
   }
 
-  function registerActiveController(requestId, controller) {
-    if (!requestId) return () => {};
-    let ctrlSet = activeControllers.get(requestId);
-    if (!ctrlSet) {
-      ctrlSet = new Set();
-      activeControllers.set(requestId, ctrlSet);
+  function registerActiveController(requestId, pluginId, controller) {
+    let detachReq = () => {};
+    if (requestId) {
+      let ctrlSet = activeControllers.get(requestId);
+      if (!ctrlSet) {
+        ctrlSet = new Set();
+        activeControllers.set(requestId, ctrlSet);
+      }
+      ctrlSet.add(controller);
+      detachReq = () => {
+        const cur = activeControllers.get(requestId);
+        if (!cur) return;
+        cur.delete(controller);
+        if (cur.size === 0) activeControllers.delete(requestId);
+      };
     }
-    ctrlSet.add(controller);
+    let detachPlugin = () => {};
+    if (typeof pluginId === 'string' && pluginId) {
+      let pSet = activeControllersByPlugin.get(pluginId);
+      if (!pSet) {
+        pSet = new Set();
+        activeControllersByPlugin.set(pluginId, pSet);
+      }
+      pSet.add(controller);
+      detachPlugin = () => {
+        const cur = activeControllersByPlugin.get(pluginId);
+        if (!cur) return;
+        cur.delete(controller);
+        if (cur.size === 0) activeControllersByPlugin.delete(pluginId);
+      };
+    }
     return () => {
-      const cur = activeControllers.get(requestId);
-      if (!cur) return;
-      cur.delete(controller);
-      if (cur.size === 0) activeControllers.delete(requestId);
+      detachReq();
+      detachPlugin();
     };
   }
 
@@ -617,7 +670,7 @@ function createNetFetchBroker({
     };
   }
 
-  function createRequestSignalContext(init, timeoutMs, requestId) {
+  function createRequestSignalContext(init, timeoutMs, requestId, pluginId) {
     const reqAbortController = new AbortController();
     const rawSignal = readOwnProp(init, 'signal');
     const externalSignal = rawSignal && typeof rawSignal === 'object' ? rawSignal : null;
@@ -630,7 +683,7 @@ function createNetFetchBroker({
     const combinedSignals = [reqAbortController.signal, timeoutSignal];
     const detachExternal = linkExternalAbortSignal(externalSignal, reqAbortController, combinedSignals);
     const activeSignal = AbortSignal.any(combinedSignals);
-    const detachController = registerActiveController(requestId, reqAbortController);
+    const detachController = registerActiveController(requestId, pluginId, reqAbortController);
     return {
       ok: true,
       deadlineAt,
@@ -780,7 +833,7 @@ function createNetFetchBroker({
       return makeNetFailure('ERR_INVALID_PAYLOAD');
     }
     const rawSecretHeaders = readOwnProp(safeInit, 'secretHeaders');
-    const sigCtx = createRequestSignalContext(safeInit, timeoutMs, normalizeRequestId(rawRequestId));
+    const sigCtx = createRequestSignalContext(safeInit, timeoutMs, normalizeRequestId(rawRequestId), safeBinding.pluginId);
     if (!sigCtx.ok) return sigCtx.failure;
 
     const state = {
@@ -826,9 +879,30 @@ function createNetFetchBroker({
     return abortedAny;
   }
 
+  function abortAllForPlugin(pluginId) {
+    if (typeof pluginId !== 'string' || !pluginId) return 0;
+    const ctrlSet = activeControllersByPlugin.get(pluginId);
+    if (!ctrlSet || ctrlSet.size === 0) return 0;
+    activeControllersByPlugin.delete(pluginId);
+    let count = 0;
+    for (const ctrl of ctrlSet) {
+      try {
+        ctrl.abort();
+        count += 1;
+      } catch (err) {
+        const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code)
+          ? err.code
+          : 'ERR_NET_ABORT_CTRL_FAILED';
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'NET_ABORT_CTRL_ERR', code);
+      }
+    }
+    return count;
+  }
+
   return Object.freeze({
     fetchForPlugin,
     abortRequest,
+    abortAllForPlugin,
   });
 }
 

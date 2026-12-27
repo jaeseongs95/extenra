@@ -70,7 +70,52 @@ jobs:
           fi
           echo "version=${ROOT_VER}" >> "$GITHUB_OUTPUT"
 
+      - name: Configure npm Nexus mirror
+        shell: bash
+        env:
+          NEXUS_MIRROR_URL: ${{ secrets.NEXUS_MIRROR_URL }}
+          NEXUS_NPM_TOKEN: ${{ secrets.NEXUS_NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NEXUS_MIRROR_URL:-}" ] || [ -z "${NEXUS_NPM_TOKEN:-}" ]; then
+            echo "Nexus npm mirror secrets not configured; using default npm registry."
+            exit 0
+          fi
+          base="${NEXUS_MIRROR_URL%/}"
+          if [[ "$NEXUS_MIRROR_URL" == *[[:space:][:cntrl:]]* ]] || [[ "$NEXUS_MIRROR_URL" == *'\'* ]] || [[ "$NEXUS_MIRROR_URL" == *'${'* ]] || ! LC_ALL=C bash -c '[[ "$1" =~ ^https://[^[:space:][:cntrl:]/?#@\\]+(/[^[:space:][:cntrl:]?#\\]*)?$ ]]' _ "$base"; then
+            echo "NEXUS_MIRROR_URL must be a valid https origin URL without whitespace, control characters, userinfo, query, or fragment." >&2
+            exit 1
+          fi
+          node -e '
+            const raw = process.env.NEXUS_MIRROR_URL || "";
+            if (!raw || /[\s\x00-\x1f\x7f\x5c]/.test(raw) || raw.includes("${")) {
+              console.error("NEXUS_MIRROR_URL must not contain whitespace, control characters, backslashes, or variable expansion.");
+              process.exit(1);
+            }
+            let u;
+            try { u = new URL(raw); } catch {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL.");
+              process.exit(1);
+            }
+            if (u.protocol !== "https:" || !u.hostname || u.username || u.password || u.search || u.hash) {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL without userinfo, query, or fragment.");
+              process.exit(1);
+            }
+          '
+          scheme="${base%%://*}"
+          without_scheme="${base#*://}"
+          without_query="${without_scheme%%[?#]*}"
+          host="${without_query%%/*}"
+          base_path="${without_query#"$host"}"
+          base_path="${base_path%/}"
+          clean_base="${scheme}://${host}${base_path}"
+          registry_path="${base_path}/repository/npm-group/"
+          umask 077
+          printf 'registry=%s/repository/npm-group/\n//%s%s:_authToken=${NEXUS_NPM_TOKEN}\n' "$clean_base" "$host" "$registry_path" > "$HOME/.npmrc"
+
       - name: Install dependencies
+        env:
+          NEXUS_NPM_TOKEN: ${{ secrets.NEXUS_NPM_TOKEN }}
         run: npm ci
 
       - name: Audit production dependencies
@@ -82,6 +127,8 @@ jobs:
       - name: Pack and smoke-test both tarballs in isolation
         id: pack
         shell: bash
+        env:
+          NEXUS_NPM_TOKEN: ${{ secrets.NEXUS_NPM_TOKEN }}
         run: |
           set -euo pipefail
           OUT_DIR="$RUNNER_TEMP/npm-pack-out"

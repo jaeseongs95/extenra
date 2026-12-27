@@ -14,6 +14,7 @@
 const { isInsideSelectorList } = require('./ignore-guard');
 const { THEME_MODES, HOST_SURFACES } = require('../../core/domain-enums');
 const {
+  _ObjectCreate,
   _ObjectFreeze,
   _ObjectKeys,
   _ObjectHasOwn,
@@ -47,11 +48,22 @@ const {
   _Error,
   pushSafeOwn: pushSafe,
   getOwn,
+  getNestedMap,
+  hasNestedMap,
+  setNestedMap,
+  deleteNestedMap,
   freezeNullDict,
   regexTestSafe,
   captureSafeTimers,
+  safeFormatErrorMessage,
   reportSafeWarn,
   _Boolean,
+  _Number,
+  _NumberIsInteger,
+  isTrustedUiEvent,
+  readAnyEventModifierSafe,
+  captureDomPrimordials,
+  MODULE_DOM_PRIMORDIALS,
 } = require('./primordials');
 
 const SECTION_INSERT_POSITIONS = freezeNullDict({
@@ -61,14 +73,8 @@ const SECTION_INSERT_POSITIONS = freezeNullDict({
   APPEND: 'append',
 });
 
-const _Number = Number;
-const _NumberIsInteger = Number.isInteger;
 const _WHITESPACE_RE = /\s+/g;
 const _SINGLE_WS_RE = /\s/;
-const _NativeMutationObserver =
-  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
-    ? globalThis.MutationObserver
-    : null;
 function snapshotArrayLike(list) {
   const out = [];
   if (!list || typeof list.length !== 'number') return out;
@@ -77,7 +83,7 @@ function snapshotArrayLike(list) {
 }
 function resolveMutationObserver(win) {
   if (win && win !== globalThis && typeof win.MutationObserver === 'function') return win.MutationObserver;
-  return _NativeMutationObserver || (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
+  return MODULE_DOM_PRIMORDIALS.MutationObserverCtor || (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
 }
 
 const SAFE_ACTION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
@@ -94,7 +100,7 @@ function buildSectionActionCss(mode) {
   const isLight = mode === THEME_MODES.LIGHT;
   const bg = isLight ? 'rgba(15, 23, 42, 0.05)' : 'rgba(255, 255, 255, 0.06)';
   const hoverBg = isLight ? 'rgba(15, 23, 42, 0.1)' : 'rgba(255, 255, 255, 0.12)';
-  const border = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(255, 255, 255, 0.14)';
+  const border = 'var(--ag-border-strong, #64748b)';
   const text = isLight ? '#0f172a' : '#f1f5f9';
   const badgeBg = isLight ? 'rgba(37, 99, 235, 0.12)' : 'rgba(56, 189, 248, 0.16)';
   const badgeFg = isLight ? '#1d4ed8' : '#7dd3fc';
@@ -129,7 +135,7 @@ function buildSectionActionCss(mode) {
   background: ${hoverBg};
 }
 [${SECTION_BTN_ATTR}]:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 2px;
 }
 [${SECTION_BTN_ATTR}]:disabled {
@@ -159,6 +165,7 @@ function applyShieldAttrs(el, extraNoTranslateAttributes) {
   el.setAttribute('data-addon-host-ignore', 'true');
   if (_ArrayIsArray(extraNoTranslateAttributes)) {
     for (let i = 0; i < extraNoTranslateAttributes.length; i += 1) {
+      if (!_ObjectHasOwn(extraNoTranslateAttributes, i)) continue;
       const attr = extraNoTranslateAttributes[i];
       if (typeof attr === 'string' && attr) {
         try {
@@ -212,6 +219,7 @@ function buildExcludeList(excludeSelectors, defaultExcludes = []) {
     const list = sources[s];
     if (!_ArrayIsArray(list)) continue;
     for (let i = 0; i < list.length; i += 1) {
+      if (!_ObjectHasOwn(list, i)) continue;
       if (typeof list[i] === 'string' && _StringTrim(list[i])) {
         _SetAdd(seen, _StringTrim(list[i]));
       }
@@ -507,6 +515,7 @@ function reconcileGroupChildren(grp, desiredButtons) {
  * @returns {Record<string, unknown>}
  */
 function createSectionActionRegistry(doc, win, options) {
+  const domPrims = captureDomPrimordials(win);
   const rawUiSectionTargets = getOwn(options, 'uiSectionTargets');
   const uiSectionTargets = rawUiSectionTargets && typeof rawUiSectionTargets === 'object' ? rawUiSectionTargets : {};
   const rawDefaultExcludes = getOwn(options, 'defaultExcludeAncestorSelectors');
@@ -532,7 +541,14 @@ function createSectionActionRegistry(doc, win, options) {
   const timers = captureSafeTimers(win);
   const targetsConfig = uiSectionTargets && typeof uiSectionTargets === 'object' ? uiSectionTargets : {};
   const baseExcludeSelectors = _ArrayIsArray(defaultExcludeAncestorSelectors) ? defaultExcludeAncestorSelectors : [];
-  const items = new _Map(); // key (`${pluginId}:${id}`) -> record
+  const itemsByPlugin = new _Map(); // pluginId -> Map<actionId, record>
+  const forEachItem = (cb) => {
+    _MapForEach(itemsByPlugin, (subMap) => {
+      _MapForEach(subMap, (rec) => { cb(rec); });
+    });
+  };
+  let itemCount = 0;
+  const _SAFE_ERR_CODE_RE = /^ERR_[A-Z0-9_]+$/;
   const mountedGroups = new _Map(); // target -> wrapperEl
   const excludeListCache = new _Map(); // target -> string[]
   let observer = null;
@@ -598,7 +614,7 @@ function createSectionActionRegistry(doc, win, options) {
   function buildUnmountedExcludeLists() {
     const seenTargets = new _Set();
     const excludeLists = [];
-    _MapForEach(items, (rec) => {
+    forEachItem((rec) => {
       const target = rec && rec.target;
       if (!target || _SetHas(seenTargets, target)) return;
       _SetAdd(seenTargets, target);
@@ -660,7 +676,7 @@ function createSectionActionRegistry(doc, win, options) {
   }
 
   function ensureObserver() {
-    if (disposed || observer || _MapSize(items) === 0) return;
+    if (disposed || observer || itemCount === 0) return;
     const MO = resolveMutationObserver(win);
     const observeTarget = doc && (doc.body || doc.documentElement);
     if (typeof MO !== 'function' || !observeTarget) return;
@@ -674,7 +690,10 @@ function createSectionActionRegistry(doc, win, options) {
         : null;
     });
     try {
-      observer.observe(observeTarget, { childList: true, subtree: true });
+      const obsOpts = _ObjectCreate(null);
+      obsOpts.childList = true;
+      obsOpts.subtree = true;
+      observer.observe(observeTarget, obsOpts);
     } catch (_e) {
       reportActionError('observerObserve', _e);
       observer = null;
@@ -724,12 +743,12 @@ function createSectionActionRegistry(doc, win, options) {
     btn.appendChild(labelSpan);
 
     btn.addEventListener('click', (ev) => {
-      if (ev && ev.isTrusted === false) return;
+      if (!isTrustedUiEvent(ev, btn, domPrims)) return;
       invokeRecord(rec, {
-        shiftKey: _Boolean(ev && ev.shiftKey),
-        ctrlKey: _Boolean(ev && ev.ctrlKey),
-        metaKey: _Boolean(ev && ev.metaKey),
-        altKey: _Boolean(ev && ev.altKey),
+        shiftKey: readAnyEventModifierSafe(ev, domPrims, 'shiftKey'),
+        ctrlKey: readAnyEventModifierSafe(ev, domPrims, 'ctrlKey'),
+        metaKey: readAnyEventModifierSafe(ev, domPrims, 'metaKey'),
+        altKey: readAnyEventModifierSafe(ev, domPrims, 'altKey'),
         anchorEl: btn,
       });
     });
@@ -759,7 +778,8 @@ function createSectionActionRegistry(doc, win, options) {
       rec.onClick(payload);
       return { ok: true, reason: null };
     } catch (err) {
-      return { ok: false, reason: err && err.message ? err.message : 'ERR_SECTION_ACTION_CLICK_FAILED' };
+      const msg = safeFormatErrorMessage(err);
+      return { ok: false, reason: regexTestSafe(_SAFE_ERR_CODE_RE, msg) ? msg : 'ERR_SECTION_ACTION_CLICK_FAILED' };
     }
   }
 
@@ -769,7 +789,7 @@ function createSectionActionRegistry(doc, win, options) {
     try {
       // Group active items by target
       const byTarget = new _Map();
-      _MapForEach(items, (rec) => {
+      forEachItem((rec) => {
         let arr = _MapGet(byTarget, rec.target);
         if (!arr) {
           arr = [];
@@ -882,7 +902,7 @@ function createSectionActionRegistry(doc, win, options) {
       unsubLocale = themeAndI18n.onLocaleDidChange(() => {
         if (disposed) return;
         let changed = false;
-        _MapForEach(items, (rec) => {
+        forEachItem((rec) => {
           if (typeof rec.getLabel !== 'function') return;
           try {
             const next = rec.getLabel();
@@ -969,7 +989,11 @@ function createSectionActionRegistry(doc, win, options) {
       icon: typeof rawIcon === 'string' ? rawIcon : '',
       tooltip: typeof rawTooltip === 'string' ? rawTooltip : '',
       badge: rawBadge !== undefined && rawBadge !== null ? _String(rawBadge) : null,
-      order: rawOrder !== undefined && _NumberIsFinite(_Number(rawOrder)) ? _Number(rawOrder) : 100,
+      order:
+        (typeof rawOrder === 'number' || (typeof rawOrder === 'string' && _StringTrim(rawOrder) !== '')) &&
+        _NumberIsFinite(_Number(rawOrder))
+          ? _Number(rawOrder)
+          : 100,
       onClick: typeof rawOnClick === 'function' ? rawOnClick : null,
       seq: seqCounter,
       buttonEl: null,
@@ -977,7 +1001,9 @@ function createSectionActionRegistry(doc, win, options) {
       iconEl: null,
       badgeEl: null,
     };
-    _MapSet(items, key, record);
+    const existed = hasNestedMap(itemsByPlugin, pluginId, id);
+    setNestedMap(itemsByPlugin, pluginId, id, record);
+    if (!existed) itemCount += 1;
     syncDomNow();
     ensureObserver();
 
@@ -986,7 +1012,7 @@ function createSectionActionRegistry(doc, win, options) {
       id,
       target,
       update(patch) {
-        if (handleDisposed || disposed || _MapGet(items, key) !== record || !patch || typeof patch !== 'object') return;
+        if (handleDisposed || disposed || getNestedMap(itemsByPlugin, pluginId, id) !== record || !patch || typeof patch !== 'object') return;
         const pLabel = getOwn(patch, 'label');
         const pIcon = getOwn(patch, 'icon');
         const pTooltip = getOwn(patch, 'tooltip');
@@ -996,14 +1022,19 @@ function createSectionActionRegistry(doc, win, options) {
         if (pIcon !== undefined) record.icon = typeof pIcon === 'string' ? pIcon : '';
         if (pTooltip !== undefined) record.tooltip = typeof pTooltip === 'string' ? pTooltip : '';
         if (pBadge !== undefined) record.badge = pBadge === null ? null : _String(pBadge);
-        if (pOrder !== undefined && _NumberIsFinite(_Number(pOrder))) record.order = _Number(pOrder);
+        if (
+          (typeof pOrder === 'number' || (typeof pOrder === 'string' && _StringTrim(pOrder) !== '')) &&
+          _NumberIsFinite(_Number(pOrder))
+        ) {
+          record.order = _Number(pOrder);
+        }
         syncDomNow();
       },
       dispose() {
         if (handleDisposed) return;
         handleDisposed = true;
-        if (_MapGet(items, key) === record) {
-          _MapDelete(items, key);
+        if (getNestedMap(itemsByPlugin, pluginId, id) === record) {
+          if (deleteNestedMap(itemsByPlugin, pluginId, id)) itemCount -= 1;
           syncDomNow();
         }
       },
@@ -1012,7 +1043,7 @@ function createSectionActionRegistry(doc, win, options) {
 
   function listSectionActions() {
     const out = [];
-    _MapForEach(items, (rec) => {
+    forEachItem((rec) => {
       pushSafe(
         out,
         _ObjectFreeze({
@@ -1032,7 +1063,7 @@ function createSectionActionRegistry(doc, win, options) {
   }
 
   function invokeSectionAction(pluginId, actionId, clickEv = {}) {
-    const rec = _MapGet(items, `${pluginId}:${actionId}`);
+    const rec = getNestedMap(itemsByPlugin, pluginId, actionId);
     if (!rec) {
       return { ok: false, reason: `ERR_SECTION_ACTION_NOT_FOUND:${pluginId}:${actionId}` };
     }
@@ -1040,16 +1071,18 @@ function createSectionActionRegistry(doc, win, options) {
   }
 
   function disposePlugin(pluginId) {
+    const subMap = _MapGet(itemsByPlugin, pluginId);
+    if (!subMap) return;
     let changed = false;
-    const keysToDelete = [];
-    _MapForEach(items, (rec) => {
-      if (rec.pluginId === pluginId) {
-        pushSafe(keysToDelete, rec.key);
-      }
+    const idsToDelete = [];
+    _MapForEach(subMap, (rec) => {
+      pushSafe(idsToDelete, rec.id);
     });
-    for (let i = 0; i < keysToDelete.length; i += 1) {
-      _MapDelete(items, keysToDelete[i]);
-      changed = true;
+    for (let i = 0; i < idsToDelete.length; i += 1) {
+      if (deleteNestedMap(itemsByPlugin, pluginId, idsToDelete[i])) {
+        itemCount -= 1;
+        changed = true;
+      }
     }
     if (changed) syncDomNow();
   }
@@ -1074,7 +1107,8 @@ function createSectionActionRegistry(doc, win, options) {
       }
       unsubLocale = null;
     }
-    _MapClear(items);
+    _MapClear(itemsByPlugin);
+    itemCount = 0;
     const targets = [];
     _MapForEach(mountedGroups, (_grp, target) => {
       pushSafe(targets, target);

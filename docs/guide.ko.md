@@ -17,6 +17,7 @@
 
 - [CLI 및 설정 레퍼런스](cli-reference.ko.md) — `extenra`(`addon-host`) 및 `@extenra/sdk`(`extenra-addon`)의 전체 명령·업데이트 및 신뢰 소스 관리 옵션, 설정 파일 경로 및 주요 오류 코드 정본.
 - [AddonManifest.v4 & `AddonContextV3` API 레퍼런스](API_V3.ko.md) — 모듈형 번들 계약, 3-Tier UI API, `ctx.updates`, 권한 게이팅 네임스페이스(`net.fetch`, `configBridge`, `dom`) 및 `@extenra/sdk` 테스트 하네스 명세.
+- [정적 분석기 정책 v1](analyzer-policy.ko.md) — 버전화 `AnalyzerPolicyV1` 규칙 카탈로그, MIME 허용 목록, CLI 옵션 및 구조화 `diagnostics[]` 명세.
 - [테스트 케이스 목록](TEST_CASES.ko.md) — 계약 검증, 런타임 격리, 브라우저/Electron 종단 간 검증 매트릭스.
 - [릴리즈 노트 아카이브](releases/README.ko.md) — 버전별 이중언어 릴리즈 변경 이력, 업그레이드 안내 및 호환성 요약.
 
@@ -25,5 +26,6 @@
 - [아키텍처 개요](ARCHITECTURE.ko.md) — 헥사고날(포트·어댑터) 구조, 스테이징 런타임 생명주기, Electron·원격 웹 어댑터 구성 및 설계 트레이드오프.
 - [ADR-0002: 다중 파일 모듈형 렌더러 애드온](architecture/decisions/0002-multi-file-modular-renderer-addons.ko.md) — `v6.0.0` `AddonManifest.v4` 다중 파일 렌더러 번들 아키텍처 결정 기록.
 - [ADR-0003: 런타임 경계 및 거버넌스 예외 정책](architecture/decisions/0003-runtime-boundary-and-governance-exceptions.ko.md) — `node:vm` 전면 제거, `createRequire` 단일 파일 허용, OS 프로필 격리, Git 이력 보존 및 독립 릴리즈 게이트 정책 기록.
+- [ADR-0004: 완전 인터페이스 계약 아키텍처](architecture/decisions/0004-full-interface-contract-v610.ko.md) — 런타임·`TestHarnessV1`·`AnalyzerPolicyV1` 3계층 계약, 정적 테스트 호스트 적재 및 Tier-2 오버레이 캡슐화 결정 기록.
 - [보안 모델 및 신뢰 경계](security-model.ko.md) — 프로세스·월드 격리, closed Shadow DOM 경계, 기본 거부 SHA-256 신뢰 핀닝, 네트워크·설정 브리지 통제 및 안전한 운영 지침.
 - [보안 정책](../SECURITY.ko.md) — 보안 지원 버전 범위 및 비공개 취약점 제보 절차.

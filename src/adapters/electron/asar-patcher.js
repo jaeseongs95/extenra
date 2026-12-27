@@ -322,8 +322,12 @@ function inspectBackupEntryForPrune(backupsDir, name, protectedShas, activeBacku
 function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) {
   if (!isRegularDirNoFollow(backupsDir)) return;
   if (indexObj && indexObj.corrupted) return;
-  const protectedShas = new Set(indexObj.pinnedShas || []);
-  if (indexObj.activeOrigSha256) protectedShas.add(indexObj.activeOrigSha256);
+  const protectedShas = new Set(
+    (indexObj.pinnedShas || []).filter((s) => typeof s === 'string').map((s) => s.toLowerCase())
+  );
+  if (typeof indexObj.activeOrigSha256 === 'string' && indexObj.activeOrigSha256) {
+    protectedShas.add(indexObj.activeOrigSha256.toLowerCase());
+  }
 
   const items = [];
   for (const name of fs.readdirSync(backupsDir)) {
@@ -859,7 +863,11 @@ function rebuildArchiveExactSize(archive, profile) {
       node.size = data.length;
       node.offset = currentOffset.toString();
       if (node.integrity) {
-        node.integrity = computeIntegrity(data);
+        const preservedBlockSize =
+          Number.isInteger(node.integrity.blockSize) && node.integrity.blockSize > 0
+            ? node.integrity.blockSize
+            : DEFAULT_INTEGRITY_BLOCK_SIZE;
+        node.integrity = computeIntegrity(data, preservedBlockSize);
       }
       chunks.push(data);
       currentOffset += BigInt(data.length);
@@ -1371,9 +1379,19 @@ function diagnoseAsarState(paths, profile) {
   };
 }
 
+/**
+ * Returns a snapshot copy of recent ASAR patcher diagnostics.
+ *
+ * @returns {Array<Record<string, unknown>>}
+ */
+function getAsarDiagnostics() {
+  return recentAsarDiagnostics.slice();
+}
+
 module.exports = {
   DEFAULT_BACKUP_RETENTION,
   ASAR_PATCH_STATUSES,
+  getAsarDiagnostics,
   sha256Hex,
   sanitizeVersionForFilename,
   resolveBackupsDir,

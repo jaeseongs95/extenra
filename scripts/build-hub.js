@@ -33,6 +33,7 @@ const {
   verifyRemoteBundleAst,
 } = require('./build-remote');
 const { scanPublicHygiene } = require('./build-runtime');
+const { isUnsafePlatformPath, hasUnsafeAncestorDirectory } = require('../src/adapters/fs-safety');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_HUB_DIR = path.join(REPO_ROOT, 'docs', 'hub');
@@ -182,7 +183,13 @@ function lstatOrNull(filePath) {
 }
 
 function writeFileAtomicLf(filePath, content) {
+  if (typeof filePath !== 'string' || !filePath || isUnsafePlatformPath(filePath)) {
+    throw new Error('ERR_UNSAFE_HUB_OUTPUT_PATH');
+  }
   const resolved = path.resolve(filePath);
+  if (hasUnsafeAncestorDirectory(resolved)) {
+    throw new Error('ERR_UNSAFE_HUB_OUTPUT_PATH');
+  }
   const existing = lstatOrNull(resolved);
   if (existing && (existing.isSymbolicLink() || !existing.isFile() || existing.nlink > 1)) {
     throw new Error('ERR_UNSAFE_HUB_OUTPUT_PATH');
@@ -239,10 +246,15 @@ function buildHubFiles({
   if (!safeReleaseBaseUrl) {
     throw new Error('ERR_INVALID_HUB_RELEASE_BASE_URL');
   }
-  const resolvedHostLibSha256 =
-    typeof hostLibSha256 === 'string' && hostLibSha256.trim()
-      ? hostLibSha256.trim()
-      : sha256Hex(buildHostLibrarySource());
+  let resolvedHostLibSha256;
+  if (hostLibSha256 !== null && hostLibSha256 !== undefined) {
+    if (typeof hostLibSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(hostLibSha256.trim())) {
+      throw new Error('ERR_INVALID_HUB_HOST_LIB_SHA256');
+    }
+    resolvedHostLibSha256 = hostLibSha256.trim().toLowerCase();
+  } else {
+    resolvedHostLibSha256 = sha256Hex(buildHostLibrarySource());
+  }
   const hostLibUrl = `${safeReleaseBaseUrl}/antigravity-remote-host.lib.js#sha256=${resolvedHostLibSha256}`;
   const curatedUrl = `${safeReleaseBaseUrl}/antigravity-curated-all-in-one.user.js`;
   const hostOnlyUrl = `${safeReleaseBaseUrl}/antigravity-remote-host.user.js`;
@@ -520,16 +532,32 @@ ${htmlDesktopReconcileCmd}</code></pre>
  * @returns {{ ok: boolean, targetDir: string, files: string[] }}
  */
 function buildHubToDir(targetDir = DEFAULT_HUB_DIR, opts = {}) {
+  if (typeof targetDir !== 'string' || !targetDir || isUnsafePlatformPath(targetDir)) {
+    throw new Error('ERR_UNSAFE_HUB_OUTPUT_PATH');
+  }
+  const resolvedDir = path.resolve(targetDir);
+  if (hasUnsafeAncestorDirectory(resolvedDir)) {
+    throw new Error('ERR_UNSAFE_HUB_OUTPUT_PATH');
+  }
+  const dirStat = lstatOrNull(resolvedDir);
+  if (dirStat && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+    throw new Error('ERR_UNSAFE_HUB_OUTPUT_PATH');
+  }
   const files = buildHubFiles(opts);
-  fs.mkdirSync(targetDir, { recursive: true });
+  fs.mkdirSync(resolvedDir, { recursive: true });
   for (const [rel, content] of Object.entries(files)) {
-    writeFileAtomicLf(path.join(targetDir, rel), content);
+    writeFileAtomicLf(path.join(resolvedDir, rel), content);
   }
   return { ok: true, targetDir, files: Object.keys(files).sort((a, b) => (a < b ? -1 : Number(a > b))) };
 }
 
 function main() {
-  const checkOnly = process.argv.includes('--check');
+  const cliArgs = process.argv.slice(2);
+  let checkOnly = false;
+  for (const arg of cliArgs) {
+    if (arg === '--check') checkOnly = true;
+    else throw new Error(`ERR_UNKNOWN_CLI_FLAG:${arg}`);
+  }
   const files = buildHubFiles();
   const hygieneViolations = [];
   for (const [rel, content] of Object.entries(files)) {
@@ -544,7 +572,8 @@ function main() {
     const diffs = [];
     for (const [rel, expected] of Object.entries(files)) {
       const full = path.join(DEFAULT_HUB_DIR, rel);
-      if (!fs.existsSync(full)) {
+      const st = lstatOrNull(full);
+      if (!st || st.isSymbolicLink() || !st.isFile()) {
         diffs.push(`MISSING docs/hub/${rel}`);
       } else {
         const actual = toLf(fs.readFileSync(full, 'utf8'));

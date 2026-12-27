@@ -14,6 +14,7 @@ const {
   pushSafeOwn,
   getOwn,
   safeFormatErrorMessage,
+  reportSafeWarn,
 } = require('./primordials');
 
 const SAFE_TAB_ERR_CODE_RE = /^ERR_[A-Z0-9_]+$/;
@@ -60,7 +61,8 @@ function createSettingsTabCoordinator() {
       try {
         const dynamic = tab.getLabel();
         if (typeof dynamic === 'string' && dynamic) return dynamic;
-      } catch (_err) {
+      } catch (err) {
+        reportSafeWarn('settings-tab-coordinator:resolveTabLabel', err);
         return tab.label;
       }
     }

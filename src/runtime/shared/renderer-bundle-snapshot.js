@@ -73,16 +73,26 @@ function isWindowsReservedSegment(seg) {
 function validateSegmentName(seg) {
   if (!seg || seg === '.' || seg === '..') return false;
   if (seg !== seg.normalize('NFC')) return false;
-  if (hasTrailingDotOrSpaceSegment(seg) || isWindowsReservedSegment(seg)) return false;
+  if (seg.startsWith(' ') || hasTrailingDotOrSpaceSegment(seg) || isWindowsReservedSegment(seg)) return false;
   for (let i = 0; i < seg.length; i += 1) {
     const c = seg.charCodeAt(i);
-    if (c <= 0x1f || c === 0x7f || c === 0x3a) return false;
+    if (
+      c <= 0x1f ||
+      (c >= 0x7f && c <= 0x9f) ||
+      c === 0x3a ||
+      (c >= 0x200b && c <= 0x200f) ||
+      (c >= 0x202a && c <= 0x202e) ||
+      (c >= 0x2066 && c <= 0x2069) ||
+      c === 0xfeff
+    ) {
+      return false;
+    }
   }
   return true;
 }
 
 function normalizePosixRelStrict(raw) {
-  if (typeof raw !== 'string' || !raw.trim() || raw.includes('\\') || raw.startsWith('/')) {
+  if (typeof raw !== 'string' || !raw || raw !== raw.trim() || raw.includes('\\') || raw.startsWith('/')) {
     return null;
   }
   const segs = raw.split('/').filter((s) => s && s !== '.');
@@ -183,9 +193,18 @@ function validateBundleRootSpecArgs(pluginRootDir, bundleSpec) {
   return { rootPosix, entryPosix };
 }
 
+function isEscapingRelativePath(rel) {
+  return (
+    rel === '..' ||
+    rel.startsWith('../') ||
+    rel.startsWith('..\\') ||
+    (path.sep !== '/' && path.sep !== '\\' && rel.startsWith(`..${path.sep}`))
+  );
+}
+
 function assertRealBundleRootConfined(realPluginRoot, realBundleRoot) {
   const relFromPlugin = toPosixPath(path.relative(realPluginRoot, realBundleRoot));
-  if (!relFromPlugin || relFromPlugin.startsWith('..') || path.isAbsolute(relFromPlugin)) {
+  if (!relFromPlugin || isEscapingRelativePath(relFromPlugin) || path.isAbsolute(relFromPlugin)) {
     throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
   }
   if (hasPathPrefixCaseInsensitive(relFromPlugin, 'data')) {
@@ -210,8 +229,11 @@ function validateMainHookScriptRelPath(realPluginRoot, mainHookScript) {
   if (typeof mainHookScript !== 'string') {
     throw new Error('ERR_BUNDLE_UNSAFE_PATH');
   }
-  const trimmed = mainHookScript.trim();
-  if (!trimmed) return null;
+  if (mainHookScript === '') return null;
+  if (mainHookScript !== mainHookScript.trim()) {
+    throw new Error('ERR_BUNDLE_UNSAFE_PATH');
+  }
+  const trimmed = mainHookScript;
   if (
     UNC_OR_MIXED_SLASH_PREFIX_RE.test(trimmed) ||
     WINDOWS_DRIVE_PREFIX_RE.test(trimmed) ||
@@ -232,7 +254,7 @@ function validateMainHookScriptRelPath(realPluginRoot, mainHookScript) {
     throw new Error('ERR_BUNDLE_UNSAFE_PATH');
   }
   const mhPosix = toPosixPath(path.relative(realPluginRoot, mhCand));
-  if (!mhPosix || mhPosix.startsWith('..') || path.isAbsolute(mhPosix)) {
+  if (!mhPosix || isEscapingRelativePath(mhPosix) || path.isAbsolute(mhPosix)) {
     throw new Error('ERR_BUNDLE_UNSAFE_PATH');
   }
   return { mhCand, mhPosix };
@@ -250,7 +272,7 @@ function checkMainHookStaticOverlap(realPluginRoot, relFromPlugin, mainHookScrip
 function assertRealMainHookNoOverlap(realBundleRoot, realMh) {
   if (!realMh) return;
   const mhRelBundle = toPosixPath(path.relative(realBundleRoot, realMh));
-  if (mhRelBundle === '' || (!mhRelBundle.startsWith('..') && !path.isAbsolute(mhRelBundle))) {
+  if (mhRelBundle === '' || (!isEscapingRelativePath(mhRelBundle) && !path.isAbsolute(mhRelBundle))) {
     throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
   }
 }
@@ -271,7 +293,7 @@ function validateMainHookSegmentStat(st, isTerminal) {
 function assertRealMainHookConfinedAndNoOverlap(realPluginRoot, realBundleRoot, realMh) {
   if (!realMh) return;
   const mhRelPlugin = toPosixPath(path.relative(realPluginRoot, realMh));
-  if (!mhRelPlugin || mhRelPlugin.startsWith('..') || path.isAbsolute(mhRelPlugin)) {
+  if (!mhRelPlugin || isEscapingRelativePath(mhRelPlugin) || path.isAbsolute(mhRelPlugin)) {
     throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
   }
   assertRealMainHookNoOverlap(realBundleRoot, realMh);
@@ -399,7 +421,7 @@ async function resolveValidatedBundleRootsAsync(pluginRootDir, bundleSpec, mainH
 
 function assertEntryRelConfined(realBundleRoot, entName, realFull) {
   const relFromRoot = path.relative(realBundleRoot, realFull);
-  if (!relFromRoot || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+  if (!relFromRoot || isEscapingRelativePath(relFromRoot) || path.isAbsolute(relFromRoot)) {
     throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${entName}`);
   }
   return toPosixPath(relFromRoot);

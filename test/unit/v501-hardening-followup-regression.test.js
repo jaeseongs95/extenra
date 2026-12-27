@@ -211,6 +211,7 @@ test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kern
   };
   let kernel = null;
   let bridge = null;
+  const protoTok = 'proto-pollution-token-0123456789';
   try {
     Object.prototype.trustLevel = 'trusted';
     Object.prototype.hasSettingsBridge = true;
@@ -228,9 +229,9 @@ test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kern
     );
 
     // 2. kernel createPluginHandle blocks trustLevel/settings/config + supportsBackups/actions pollution
-    kernel = createRendererKernel({ surface: 'desktop' });
-    kernel.boot();
-    const untrustedHandle = kernel.createPluginHandle({ pluginId: 'demo-proto-untrusted' });
+    kernel = createRendererKernel(null, null);
+    kernel.boot({ hostToken: protoTok });
+    const untrustedHandle = kernel.createPluginHandle({ pluginId: 'demo-proto-untrusted' }, protoTok);
     assert.equal(untrustedHandle.meta.pluginId, 'demo-proto-untrusted');
     assert.notEqual(untrustedHandle.meta.trustLevel, 'trusted');
     assert.equal(typeof untrustedHandle.settings, 'undefined');
@@ -241,7 +242,7 @@ test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kern
       trustLevel: 'trusted',
       hasConfigBridge: true,
       configScopes: [{ scopeId: 'cfg-main', access: 'ro' }],
-    });
+    }, protoTok);
     assert.equal(trustedHandle.configBridge.scopes.length, 1);
     assert.equal(Object.prototype.hasOwnProperty.call(trustedHandle.configBridge.scopes[0], 'supportsBackups'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(trustedHandle.configBridge.scopes[0], 'actions'), false);
@@ -259,7 +260,7 @@ test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kern
       if (v === undefined) delete Object.prototype[k];
       else Object.prototype[k] = v;
     }
-    if (kernel && typeof kernel.dispose === 'function') kernel.dispose();
+    if (kernel && typeof kernel.dispose === 'function') kernel.dispose(protoTok);
     if (bridge && typeof bridge.dispose === 'function') bridge.dispose();
   }
 });
@@ -298,14 +299,14 @@ test('shared-world renderer and remote-web modules resist prototype iterator tam
     listedTabs = tabs.listTabs();
 
     const pages = createSettingsPageCoordinator();
-    pages.registerSettingsPage('p1', { id: 'main', title: 'Main', schema: { type: 'stack', children: [] } });
+    pages.registerSettingsPage({ pluginId: 'p1', displayName: 'P1' }, { id: 'main', title: 'Main', schema: { type: 'stack', children: [] } });
     listedPages = pages.listSettingsPages();
     pages.disposePlugin('p1');
 
-    const geom = createSurfaceGeometry({ uiSurfaces: { main: { selectors: ['#main'] } } });
+    const geom = createSurfaceGeometry(null, null, { uiSurfaces: { main: { selectors: ['#main'] } } });
     surfaces = geom.listSurfaces();
 
-    const pe = createPlacementEngine({ window: { innerWidth: 1000, innerHeight: 800 } });
+    const pe = createPlacementEngine(null, { innerWidth: 1000, innerHeight: 800 });
     pos = pe.computePlacement({ zone: 'anchor', anchorRect: { top: 100, bottom: 120, left: 50, right: 150, width: 100, height: 20 }, width: 80, height: 40, prefer: 'bottom-start' });
     ignored = isNodeIgnored({ nodeType: 1, getAttribute: () => null }, [], [{}]);
     forbiddenTagsSize = remoteWebExports.FORBIDDEN_TAGS.size;
@@ -622,11 +623,11 @@ test('readRemoteBridgeConfigFile maps unreadable file errors to ERR_REMOTE_BRIDG
         assert.equal(res.ok, false);
         assert.equal(res.error, 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED');
       } finally {
-        try { fs.chmodSync(cfgPath, 0o600); } catch (_e) {}
+        try { fs.chmodSync(cfgPath, 0o600); } catch (chmodErr) { if (chmodErr && !['ENOENT', 'EPERM', 'EACCES'].includes(chmodErr.code)) throw chmodErr; }
       }
     });
   } finally {
-    try { fs.chmodSync(cfgPath, 0o600); } catch (_e) {}
+    try { fs.chmodSync(cfgPath, 0o600); } catch (chmodErr) { if (chmodErr && !['ENOENT', 'EPERM', 'EACCES'].includes(chmodErr.code)) throw chmodErr; }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

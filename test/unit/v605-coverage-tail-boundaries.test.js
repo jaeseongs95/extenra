@@ -464,21 +464,29 @@ function makeFakeValidDistRuntime(rootDir) {
   fs.mkdirSync(path.join(rootDir, 'main'), { recursive: true });
   fs.mkdirSync(path.join(rootDir, 'preload'), { recursive: true });
   fs.mkdirSync(path.join(rootDir, 'renderer'), { recursive: true });
+  fs.mkdirSync(path.join(rootDir, 'tools'), { recursive: true });
   const files = {
     'main/init-main.js': "'use strict';\nmodule.exports = {};\n",
     'preload/preload-bridge.cjs': "'use strict';\nmodule.exports = {};\n",
     'renderer/kernel-bundle.cjs': "'use strict';\n",
+    'tools/build-remote-cli.cjs': "'use strict';\n",
   };
   const hashes = {};
-  for (const [rel, body] of Object.entries(files)) {
+  const digestHasher = crypto.createHash('sha256');
+  for (const rel of Object.keys(files).sort()) {
+    const body = files[rel];
     const abs = path.join(rootDir, ...rel.split('/'));
     fs.writeFileSync(abs, body, 'utf8');
-    hashes[rel] = sha256Hex(body);
+    const h = sha256Hex(body);
+    hashes[rel] = h;
+    digestHasher.update(`${rel}\0${h}\n`, 'utf8');
   }
-  const buildSha8 = 'a1b2c3d4';
+  const buildSha256 = digestHasher.digest('hex');
+  const buildSha8 = buildSha256.slice(0, 8);
   const manifest = {
     schemaVersion: 4,
     buildSha8,
+    buildSha256,
     files: hashes,
   };
   fs.writeFileSync(path.join(rootDir, 'build-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
@@ -588,45 +596,98 @@ test('settings-bridge handles async retry rejection and dispose races during syn
     const settingsFile = path.join(settingsDir, 'cfg.json');
     fs.writeFileSync(settingsFile, '{"k":1}', 'utf8');
 
-    // Case 2a: async transient retry hits rejected evaluation and logs SETTINGS_RETRY_ERR
+    // Case 2a-i: EIO rejection from fs.promises.lstat inside readSettingsFileSnapshotAsync fails closed cleanly
+    const diagsStat = [];
+    let statOpenAttempts = 0;
+    const statRejectPromises = {
+      ...fs.promises,
+      async lstat(p, opts) {
+        if (statOpenAttempts >= 1 && path.resolve(String(p)) === path.resolve(settingsFile)) {
+          return Promise.reject(makeCodedError('EIO', 'retry stat reject'));
+        }
+        return fs.promises.lstat(p, opts);
+      },
+      async open(p, flags) {
+        if (path.resolve(String(p)) === path.resolve(settingsFile)) {
+          statOpenAttempts += 1;
+          if (statOpenAttempts === 1) throw makeCodedError('EBUSY', 'transient lock');
+          throw makeCodedError('EIO', 'unexpected async open failure');
+        }
+        return fs.promises.open(p, flags);
+      },
+    };
+    const statRejectFs = {
+      ...fs,
+      watch: () => ({ on() {}, close() {} }),
+      promises: statRejectPromises,
+    };
+    const statSnapshots = [];
+    const statBridge = createSettingsBridge({
+      settingsDataDir: settingsDir,
+      fsImpl: statRejectFs,
+      transientRetryDelaysMs: [10],
+      postErrorRetryDelaysMs: [10],
+      onSnapshotChange: (_pid, snap) => statSnapshots.push(snap),
+      recordDiag: (level, code, detail) => diagsStat.push({ level, code, detail }),
+    });
+    await statBridge.syncPluginsAsync([
+      { pluginId: 'com.example.statfail', fileName: 'cfg.json', maxBytes: 4096 },
+    ]);
+    for (let i = 0; i < 100; i += 1) {
+      if (statSnapshots.some((s) => s.status === 'error' && s.reason === 'ERR_SETTINGS_STAT_FAILED')) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    statBridge.dispose();
+    assert.ok(
+      statSnapshots.some((s) => s.status === 'error' && s.reason === 'ERR_SETTINGS_STAT_FAILED'),
+      `Expected fail-closed ERR_SETTINGS_STAT_FAILED snapshot, got ${JSON.stringify(statSnapshots)}`
+    );
+
+    // Case 2a-ii: async transient retry hits rejected evaluation and logs SETTINGS_RETRY_ERR
     const diagsRetry = [];
     let openAttempts = 0;
+    let syncDone = false;
+    let retryPromisesAccesses = 0;
+    const retryMockPromises = {
+      ...fs.promises,
+      async open(p, flags) {
+        if (path.resolve(String(p)) === path.resolve(settingsFile)) {
+          openAttempts += 1;
+          if (openAttempts === 1) throw makeCodedError('EBUSY', 'transient lock');
+        }
+        return fs.promises.open(p, flags);
+      },
+    };
     const asyncRetryFs = {
       ...fs,
       watch: () => ({ on() {}, close() {} }),
-      promises: {
-        ...fs.promises,
-        async lstat(p, opts) {
-          return fs.promises.lstat(p, opts);
-        },
-        async open(p, flags) {
-          if (path.resolve(String(p)) === path.resolve(settingsFile)) {
-            openAttempts += 1;
-            if (openAttempts === 1) throw makeCodedError('EBUSY', 'transient lock');
-            throw makeCodedError('EIO', 'unexpected async open failure');
+    };
+    Object.defineProperty(asyncRetryFs, 'promises', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        if (syncDone) {
+          retryPromisesAccesses += 1;
+          // resolveAsyncFsPromises() reads fsImpl.promises 3 times per call;
+          // let the timer guard (accesses 1-3) succeed so evaluateBindingAsync rejects on access 4.
+          if (retryPromisesAccesses >= 4) {
+            throw makeCodedError('EIO', 'retry promises reject');
           }
-          return fs.promises.open(p, flags);
-        },
+        }
+        return retryMockPromises;
       },
-    };
-    const origLstatAsync = asyncRetryFs.promises.lstat;
-    asyncRetryFs.promises.lstat = async (p, opts) => {
-      if (openAttempts >= 1 && path.resolve(String(p)) === path.resolve(settingsFile)) {
-        // Trigger unexpected rejection inside evaluateBindingAsync after retry starts
-        return Promise.reject(makeCodedError('EIO', 'retry stat reject'));
-      }
-      return origLstatAsync(p, opts);
-    };
+    });
     const retryBridge = createSettingsBridge({
       settingsDataDir: settingsDir,
       fsImpl: asyncRetryFs,
-      transientRetryDelaysMs: [10],
-      postErrorRetryDelaysMs: [10],
+      transientRetryDelaysMs: [60],
+      postErrorRetryDelaysMs: [60],
       recordDiag: (level, code, detail) => diagsRetry.push({ level, code, detail }),
     });
     await retryBridge.syncPluginsAsync([
       { pluginId: 'com.example.retry', fileName: 'cfg.json', maxBytes: 4096 },
     ]);
+    syncDone = true;
     for (let i = 0; i < 200; i += 1) {
       if (diagsRetry.some((d) => d.code === 'SETTINGS_RETRY_ERR' && d.detail.includes('com.example.retry'))) break;
       await new Promise((r) => setTimeout(r, 10));
@@ -1151,7 +1212,8 @@ test('main-hook-runner logs port release error, late timeout dispose/reject erro
       return origSet(k, v);
     };
     await runner2.disposeAll();
-    assert.ok(diags2.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('state write failed')));
+    assert.ok(diags2.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('E_STATE')));
+    assert.equal(diags2.some((d) => d.detail.includes('state write failed')), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -2513,27 +2575,31 @@ test('fs-lock-atomic records heartbeat/close/release warnings and re-checks stal
     const origLutimes = fs.lutimesSync;
     const origCloseSync = fs.closeSync;
     t.mock.timers.enable({ apis: ['setInterval'] });
-    const acq = acquireExclusiveLockDetailed(lockHb, 1500);
-    assert.equal(acq.ok, true);
-    withPatchedProps(
-      fs,
-      {
-        lutimesSync() {
-          throw makeCodedError('EPERM', 'lutimes denied');
+    let acq;
+    try {
+      acq = acquireExclusiveLockDetailed(lockHb, 1500);
+      assert.equal(acq.ok, true);
+      withPatchedProps(
+        fs,
+        {
+          lutimesSync() {
+            throw makeCodedError('EPERM', 'lutimes denied');
+          },
+          closeSync(fd) {
+            const stack = new Error().stack || '';
+            if (stack.includes('refreshOwnedLockActivitySafe')) {
+              throw makeCodedError('EIO', 'close failed');
+            }
+            return origCloseSync.call(fs, fd);
+          },
         },
-        closeSync(fd) {
-          const stack = new Error().stack || '';
-          if (stack.includes('refreshOwnedLockActivitySafe')) {
-            throw makeCodedError('EIO', 'close failed');
-          }
-          return origCloseSync.call(fs, fd);
-        },
-      },
-      () => {
-        t.mock.timers.tick(600);
-      }
-    );
-    t.mock.timers.reset();
+        () => {
+          t.mock.timers.tick(600);
+        }
+      );
+    } finally {
+      t.mock.timers.reset();
+    }
     // Release with rmdir throwing to cover sync LOCK_RELEASE_FAILED (535-536)
     const origRmdirSync = fs.rmdirSync;
     withPatchedProps(

@@ -268,13 +268,16 @@ function createRegionObserver(doc, win, options) {
     const rawDeferComp = getOwn(rawOpts, 'deferDuringComposition');
     const deferDuringComposition = rawDeferComp !== undefined ? _Boolean(rawDeferComp) : true;
     const MutationObs = resolveMutationObserver(win);
+    const parsedMaxPending = _Number(maxPendingRecords);
     const effectiveMaxPending =
-      _NumberIsFinite(_Number(maxPendingRecords)) && _Number(maxPendingRecords) >= 1
-        ? _MathFloor(_Number(maxPendingRecords))
+      _NumberIsFinite(parsedMaxPending) && parsedMaxPending >= 1
+        ? _MathFloor(parsedMaxPending)
         : 1000;
     let effectiveMaxWaitMs = 250;
-    if (maxWaitMs !== null && maxWaitMs !== undefined && _NumberIsFinite(_Number(maxWaitMs)) && _Number(maxWaitMs) > 0) {
-      effectiveMaxWaitMs = _MathMin(MAX_TIMER_DELAY_MS, _MathFloor(_Number(maxWaitMs)));
+    const parsedMaxWaitMs =
+      maxWaitMs !== null && maxWaitMs !== undefined ? _Number(maxWaitMs) : _Number('NaN');
+    if (_NumberIsFinite(parsedMaxWaitMs) && parsedMaxWaitMs > 0) {
+      effectiveMaxWaitMs = _MathMin(MAX_TIMER_DELAY_MS, _MathFloor(parsedMaxWaitMs));
     } else if (debounceMs > 0) {
       effectiveMaxWaitMs = _MathMin(MAX_TIMER_DELAY_MS, _MathMax(debounceMs * 4, 250));
     }
@@ -363,17 +366,16 @@ function createRegionObserver(doc, win, options) {
         flush(false);
       }
     };
-    let compositionListenersAttached = false;
-    if (deferDuringComposition && doc && typeof doc.addEventListener === 'function') {
-      doc.addEventListener('compositionstart', onCompositionStart, true);
-      doc.addEventListener('compositionend', onCompositionDone, true);
-      doc.addEventListener('compositioncancel', onCompositionDone, true);
-      doc.addEventListener('blur', onCompositionDone, true);
-      compositionListenersAttached = true;
-    }
-
     let mo = null;
+    let compositionListenersAttached = false;
     if (typeof MutationObs === 'function' && targetEl) {
+      if (deferDuringComposition && doc && typeof doc.addEventListener === 'function') {
+        doc.addEventListener('compositionstart', onCompositionStart, true);
+        doc.addEventListener('compositionend', onCompositionDone, true);
+        doc.addEventListener('compositioncancel', onCompositionDone, true);
+        doc.addEventListener('blur', onCompositionDone, true);
+        compositionListenersAttached = true;
+      }
       mo = new MutationObs((records) => {
         if (disconnected || paused) return;
         const filtered = filterBatch(records);
@@ -465,9 +467,15 @@ function createRegionObserver(doc, win, options) {
     _MapDelete(observersByPlugin, pluginId);
   }
 
+  function countPluginObservers(pluginId) {
+    const set = _MapGet(observersByPlugin, pluginId);
+    return set ? _SetSize(set) : 0;
+  }
+
   return _ObjectFreeze({
     observeRegion,
     observeMutations,
+    countPluginObservers,
     disposePluginObservers,
   });
 }

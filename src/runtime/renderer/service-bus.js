@@ -20,6 +20,8 @@ const {
   _String,
   _Number,
   _NumberIsFinite,
+  _MathMin,
+  _MathFloor,
   _ObjectCreate,
   _ObjectFreeze,
   _ObjectGetOwnPropertyDescriptor,
@@ -60,7 +62,7 @@ const {
   observeAsyncValue,
   pinSafePromiseConstructor,
   shadowThenableOnResolvedValue,
-  shadowThenableDeep,
+  shadowThenablePlainJson,
   hardenReturnedPromise,
 } = require('./promise-safe');
 
@@ -280,7 +282,7 @@ function createServiceBus(options) {
     // Populate cleanArgs via defineSafeDataProp & deep-shadow own `then: undefined`.
     const cleanArgs = [];
     for (let i = 3; i < arguments.length; i += 1) {
-      pushSafe(cleanArgs, shadowThenableDeep(sanitizeBusPayload(arguments[i])));
+      pushSafe(cleanArgs, shadowThenablePlainJson(sanitizeBusPayload(arguments[i])));
     }
     const ret = _ReflectApply(fn, undefined, cleanArgs);
     // Only treat genuine native Promises as async, pin own constructor=undefined
@@ -293,7 +295,7 @@ function createServiceBus(options) {
           ret,
           (resolved) => {
             try {
-              resolve(shadowThenableDeep(sanitizeBusPayload(resolved)));
+              resolve(shadowThenablePlainJson(sanitizeBusPayload(resolved)));
             } catch (err) {
               reject(err);
             }
@@ -303,7 +305,7 @@ function createServiceBus(options) {
       });
       return hardenReturnedPromise(safePromise);
     }
-    return shadowThenableDeep(sanitizeBusPayload(ret));
+    return shadowThenablePlainJson(sanitizeBusPayload(ret));
   }
 
   function onDidChange(callerPluginId, serviceName, cb) {
@@ -346,7 +348,7 @@ function createServiceBus(options) {
       return hardenReturnedPromise(p);
     }
     const rawTimeout = _Number(getOwn(opts, 'timeoutMs'));
-    const timeoutMs = _NumberIsFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 10000;
+    const timeoutMs = _NumberIsFinite(rawTimeout) && rawTimeout > 0 ? _MathMin(2147483647, _MathFloor(rawTimeout)) : 10000;
     const p = new _Promise((resolve) => {
       let settled = false;
       let timer = null;

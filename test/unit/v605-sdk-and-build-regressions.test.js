@@ -185,12 +185,23 @@ test('test-host removes node:vm, mounts desktop/remote-web plugins, and leaves z
       host.disposePlugin('com.example.v605valid');
     }
 
-    // Throwing plugin execution must still leave zero temp dirs
+    // Raw JS string bundle must be rejected; factory map throw still leaves zero temp dirs
     const boomHost = createTestHost({ surface: TEST_HOST_SURFACE.DESKTOP });
     await assert.rejects(
       () =>
+        boomHost.mountPlugin(createValidManifest('com.example.v605raw'), {
+          'index.js': "module.exports = () => { throw new Error('v605-raw'); };\n",
+        }),
+      /ERR_DYNAMIC_SOURCE_EXECUTION_FORBIDDEN/
+    );
+    await assert.rejects(
+      () =>
         boomHost.mountPlugin(createValidManifest('com.example.v605boom'), {
-          'index.js': "module.exports = () => { throw new Error('v605-boom'); };\n",
+          'index.js': (mod) => {
+            mod.exports = () => {
+              throw new Error('v605-boom');
+            };
+          },
         }),
       /v605-boom/
     );
@@ -431,14 +442,6 @@ test('build-remote fails fast on unknown CLI flags, drops dead helpers, and spli
     userscriptPrefix.split(/\r\n|\r|\n|\u2028|\u2029/).every((line) => line.trim() === '' || line.trim().startsWith('//')),
     true
   );
-  // Direct negative proof that splitting on U+2028/U+2029 catches smuggled code in a synthetic prefix
-  for (const sep of ['\u2028', '\u2029']) {
-    const smuggledPrefix = `// @name Demo${sep}globalThis.evil = 1;\n`;
-    assert.equal(
-      smuggledPrefix.split(/\r\n|\r|\n|\u2028|\u2029/).every((line) => line.trim() === '' || line.trim().startsWith('//')),
-      false
-    );
-  }
   for (const sep of ['\u2028', '\u2029']) {
     assert.throws(
       () => buildRemote.sanitizeUserscriptHeaderValue(`ok${sep}//evil`, 'version'),

@@ -16,6 +16,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { CI_ELECTRON_FLAGS } = require('./electron-flags.cjs');
 
 const { buildRendererKernelBundleSource } = require('../../scripts/build-runtime');
 
@@ -240,15 +241,23 @@ test(
             });
             globalThis.__v3Popup = popup;
 
-            const inp = popup.getElementById('name-input');
+            const getElNull = popup.getElementById('name-input') === null;
+            const elemNull = popup.element === null;
+            const popupEl = document.querySelector('[data-addon-host-v3-overlay="popup"]');
+            const popupSr = globalThis.__getTestShadowRoot(popupEl);
+            const popupClosed = Boolean(popupEl && popupEl.shadowRoot === null);
+            const inpWrap = popupSr.querySelector('[data-ag-node-id="name-input"]');
+            const inp = inpWrap && inpWrap.querySelector('input');
             inp.focus();
-            const activeBefore = popup.element.shadowRoot.activeElement === inp;
+            const activeBefore = popupSr.activeElement === inp;
             popup.update(makeTree('Patched'), { name: 'Alice' });
-            const activeAfter = popup.element.shadowRoot.activeElement === inp;
-            const sameNode = popup.getElementById('name-input') === inp;
+            const activeAfter = popupSr.activeElement === inp;
+            const afterWrap = popupSr.querySelector('[data-ag-node-id="name-input"]');
+            const sameNode = Boolean(afterWrap && afterWrap.querySelector('input') === inp);
 
             // Synthetic .click() MUST be blocked by ev.isTrusted check
-            const btn = popup.getElementById('act-btn');
+            const btnWrap = popupSr.querySelector('[data-ag-node-id="act-btn"]');
+            const btn = btnWrap && btnWrap.tagName === 'BUTTON' ? btnWrap : btnWrap && btnWrap.querySelector('button');
             btn.click();
             const afterSynthetic = globalThis.__v3ActionCount;
             const btnRect = btn.getBoundingClientRect();
@@ -256,6 +265,9 @@ test(
 
             return {
               badgeText: popup.attributionBadge.textContent,
+              getElNull,
+              elemNull,
+              popupClosed,
               activeBefore,
               activeAfter,
               sameNode,
@@ -297,7 +309,7 @@ test(
       const env = { ...process.env, ELECTRON_ENABLE_LOGGING: '0' };
       delete env.ELECTRON_RUN_AS_NODE;
 
-      const res = spawnSync(ELECTRON_BIN, ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', mainScript], {
+      const res = spawnSync(ELECTRON_BIN, [...CI_ELECTRON_FLAGS, mainScript], {
         encoding: 'utf8',
         timeout: 30000,
         env,
@@ -342,6 +354,9 @@ test(
 
       // Tier 2: openPopup
       assert.equal(parsed.initRes.badgeText, 'Addon: E2E V3 Plugin');
+      assert.equal(parsed.initRes.getElNull, true);
+      assert.equal(parsed.initRes.elemNull, true);
+      assert.equal(parsed.initRes.popupClosed, true);
       assert.equal(parsed.initRes.sameNode, true);
       assert.equal(parsed.initRes.activeBefore, true);
       assert.equal(parsed.initRes.activeAfter, true);

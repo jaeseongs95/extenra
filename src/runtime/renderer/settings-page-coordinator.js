@@ -1,6 +1,6 @@
 'use strict';
 
-const { PLACEMENT_ZONES, SETTINGS_PAGE_KINDS } = require('../../core/domain-enums');
+const { PLACEMENT_ZONES, SETTINGS_PAGE_KINDS, TRUST_LEVELS } = require('../../core/domain-enums');
 const {
   _Map,
   _MapGet,
@@ -14,8 +14,10 @@ const {
   _ReflectApply,
   _Error,
   _String,
+  _StringIndexOf,
   _StringTrim,
   _NumberIsFinite,
+  _NumberNaN,
   pushSafeOwn,
   getOwn,
   getNestedMap,
@@ -37,6 +39,22 @@ const {
  *   registered plugin pages directly inline inside the Settings content pane like a native tab;
  *   otherwise falls back cleanly to a host-managed modal/panel overlay (Command Palette / Remote Web).
  */
+
+/**
+ * Encodes a collision-free scoped key for a plugin settings page.
+ *
+ * @param {string} pluginId
+ * @param {string} pageId
+ * @returns {string}
+ */
+function encodeScopedPageKey(pluginId, pageId) {
+  const pid = _String(pluginId || '');
+  const pgid = _String(pageId || '');
+  if (_StringIndexOf(pid, ':') === -1 && _StringIndexOf(pgid, ':') === -1) {
+    return `${pid}:${pgid}`;
+  }
+  return `${pid.length}:${pid}:${pgid}`;
+}
 
 /**
  * Creates and returns a configured settings page coordinator instance.
@@ -102,8 +120,12 @@ function createSettingsPageCoordinator(options) {
       throw new _Error('ERR_INVALID_SETTINGS_PAGE_ID');
     }
     const pageId = _StringTrim(rawId);
-    const pluginId = getOwn(pluginMeta, 'pluginId');
-    const key = `${pluginId}:${pageId}`;
+    const rawPluginId = getOwn(pluginMeta, 'pluginId');
+    if (typeof rawPluginId !== 'string' || !_StringTrim(rawPluginId)) {
+      throw new _Error('ERR_INVALID_SETTINGS_PAGE_PLUGIN_ID');
+    }
+    const pluginId = _StringTrim(rawPluginId);
+    const key = encodeScopedPageKey(pluginId, pageId);
     const resolveTitle = () => {
       const getTitleFn = getOwn(spec, 'getTitle');
       if (typeof getTitleFn === 'function') {
@@ -124,6 +146,9 @@ function createSettingsPageCoordinator(options) {
     const hasRender = typeof getOwn(spec, 'render') === 'function';
     if (!hasSchema && !hasRender) {
       throw new _Error('ERR_SETTINGS_PAGE_REQUIRES_SCHEMA_OR_RENDER');
+    }
+    if (!hasSchema && hasRender && getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED) {
+      throw new _Error('ERR_RESTRICTED_CANVAS_FORBIDDEN');
     }
     let currentSchema = initialSchema && typeof initialSchema === 'object' ? initialSchema : undefined;
     let currentState = initialState && typeof initialState === 'object' ? initialState : undefined;
@@ -187,9 +212,9 @@ function createSettingsPageCoordinator(options) {
         const curSchema = currentSchema;
         const curGetState = getOwn(spec, 'getState');
         const curState = currentState;
-        const curOnChange = getOwn(spec, 'onChange');
-        const curOnAction = getOwn(spec, 'onAction');
         const curWidth = getOwn(spec, 'width');
+        const boundOnChange = bindSpecMethod('onChange');
+        const boundOnAction = bindSpecMethod('onAction');
         openedHandle = openTier2Modal(pluginMeta, {
           title: liveTitle,
           getTitle: typeof curGetTitle === 'function' ? resolveTitle : null,
@@ -197,8 +222,8 @@ function createSettingsPageCoordinator(options) {
           placement: { zone: PLACEMENT_ZONES.SURFACE_CENTER, width: curWidth || 560 },
           tree: typeof curGetSchema === 'function' ? _ReflectApply(curGetSchema, spec, []) : curSchema,
           state: typeof curGetState === 'function' ? _ReflectApply(curGetState, spec, []) : curState || {},
-          onChange: typeof curOnChange === 'function' ? curOnChange : null,
-          onAction: typeof curOnAction === 'function' ? curOnAction : null,
+          onChange: typeof boundOnChange === 'function' ? boundOnChange : null,
+          onAction: typeof boundOnAction === 'function' ? boundOnAction : null,
           onClose: () => {
             onClosed();
             const curOnClose = getOwn(spec, 'onClose');
@@ -277,13 +302,19 @@ function createSettingsPageCoordinator(options) {
     }
 
     const rawOrder = getOwn(spec, 'order');
+    const parsedOrder =
+      typeof rawOrder === 'number'
+        ? rawOrder
+        : typeof rawOrder === 'string' && _StringTrim(rawOrder) !== ''
+          ? _Number(rawOrder)
+          : _NumberNaN;
     const record = {
       key,
       pluginId,
       id: pageId,
       resolveTitle,
       showLocaleSwitch,
-      order: rawOrder !== undefined && rawOrder !== null && _NumberIsFinite(_Number(rawOrder)) ? _Number(rawOrder) : 100,
+      order: _NumberIsFinite(parsedOrder) ? parsedOrder : 100,
       kind: hasSchema ? SETTINGS_PAGE_KINDS.SCHEMA : SETTINGS_PAGE_KINDS.CANVAS,
       openPage,
       tabHandle,
@@ -349,8 +380,14 @@ function createSettingsPageCoordinator(options) {
   function openSettingsPage(pluginId, pageId) {
     const rec = getNestedMap(pagesByPlugin, pluginId, pageId);
     if (!rec) return { ok: false, reason: 'ERR_SETTINGS_PAGE_NOT_FOUND' };
-    const handle = rec.openPage();
-    return { ok: true, handle };
+    try {
+      const handle = rec.openPage();
+      const overlayId = handle && typeof handle.overlayId === 'string' ? handle.overlayId : null;
+      return { ok: true, reason: null, handle, overlayId };
+    } catch (_err) {
+      reportSafeWarn(`settings-page-coordinator:openSettingsPage(${pluginId}:${pageId})`, _err);
+      return { ok: false, reason: 'ERR_SETTINGS_PAGE_RENDER_FAILED' };
+    }
   }
 
   function disposePlugin(pluginId) {
@@ -390,7 +427,8 @@ function createSettingsPageCoordinator(options) {
     listSettingsPages,
     openSettingsPage,
     setInlineHost,
-    getActivePageKey: () => (activePluginId !== null && activePageId !== null ? `${activePluginId}:${activePageId}` : null),
+    getActivePageKey: () =>
+      activePluginId !== null && activePageId !== null ? encodeScopedPageKey(activePluginId, activePageId) : null,
     disposePlugin,
     onChange,
   });

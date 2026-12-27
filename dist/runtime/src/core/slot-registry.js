@@ -237,7 +237,9 @@ function createSlotRegistry() {
       typeof manifest.permissions.configBridge === 'object'
         ? manifest.permissions.configBridge
         : null;
-    if (topConfigBridge && Array.isArray(topConfigBridge.scopes) && permsConfigBridge && Array.isArray(permsConfigBridge.scopes)) {
+    const hasTopScopes = Boolean(topConfigBridge && Array.isArray(topConfigBridge.scopes));
+    const hasPermsScopes = Boolean(permsConfigBridge && Array.isArray(permsConfigBridge.scopes));
+    if (hasTopScopes && hasPermsScopes) {
       const topCanon = canonicalizeConfigBridgeScopes(topConfigBridge);
       const permsCanon = canonicalizeConfigBridgeScopes(permsConfigBridge);
       if (JSON.stringify(topCanon) !== JSON.stringify(permsCanon)) {
@@ -249,7 +251,7 @@ function createSlotRegistry() {
         });
       }
     }
-    const rawConfigBridge = topConfigBridge || permsConfigBridge;
+    const rawConfigBridge = hasTopScopes ? topConfigBridge : hasPermsScopes ? permsConfigBridge : topConfigBridge || permsConfigBridge;
     const configScopes =
       rawConfigBridge && Array.isArray(rawConfigBridge.scopes) ? rawConfigBridge.scopes : [];
     const rwScopeIds = [];

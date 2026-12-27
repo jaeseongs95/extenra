@@ -64,7 +64,7 @@ const AUTH_FAILURE_WINDOW_MS = 60 * 1000;
 const MAX_AUTH_FAILURES_PER_WINDOW = 20;
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const PAIRING_CODE_PREFIX = 'ag-bridge-v1:';
-const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const { validatePluginId } = require('../../core/manifest-validator');
 const SAFE_BUNDLE_FILENAME_RE = /^[a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js$/i;
 const BUNDLE_ROUTE_RE = /^\/bundle\/([^\s/]{32,256})\/([a-z0-9][a-z0-9._-]{0,120}\.(?:user|meta)\.js)$/i;
 const MAX_RATE_LIMIT_ENTRIES = 256;
@@ -681,6 +681,13 @@ async function writeRemoteBridgeConfigFileAtomicAsync(configPath, data) {
 }
 
 function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
+  const rawCl = req && req.headers ? req.headers['content-length'] : undefined;
+  if (typeof rawCl === 'string' && /^\d+$/.test(rawCl.trim())) {
+    const parsedCl = Number(rawCl.trim());
+    if (Number.isSafeInteger(parsedCl) && parsedCl > maxBytes) {
+      return Promise.resolve({ ok: false, status: 413, reason: 'ERR_REMOTE_BRIDGE_BODY_TOO_LARGE' });
+    }
+  }
   return new Promise((resolve) => {
     const chunks = [];
     let total = 0;
@@ -742,30 +749,33 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
  * @param {Record<string, unknown>} [options]
  * @returns {Record<string, Function>}
  */
-function createRemoteBridgeServer({
-  configPath = null,
-  hostVersion = HOST_VERSION,
-  buildSha8 = 'dev',
-  profileId = null,
-  remoteDistDir = null,
-  addonsDir = null,
-  trustPolicyPath = null,
-  configJsonPath = null,
-  allowedOrigins = [],
-  allowLoopbackOrigin = false,
-  strictTrustPolicy = true,
-  planCurrentAddons = () => ({ active: [], disabled: [], rejected: [] }),
-  planCurrentAddonsAsync = null,
-  readCurrentPolicy = () => ({ schemaVersion: 2, approved: {} }),
-  readCurrentPolicyAsync = null,
-  settingsBridge = null,
-  configBridge = null,
-  netFetchBroker = null,
-  portAllocator = null,
-  secretsVault = null,
-  httpModule = http,
-  recordDiag = () => {},
-} = {}) {
+function createRemoteBridgeServer(options = null) {
+  const safeOpts =
+    options && typeof options === 'object' ? Object.assign(Object.create(null), options) : Object.create(null);
+  const {
+    configPath = null,
+    hostVersion = HOST_VERSION,
+    buildSha8 = 'dev',
+    profileId = null,
+    remoteDistDir = null,
+    addonsDir = null,
+    trustPolicyPath = null,
+    configJsonPath = null,
+    allowedOrigins = [],
+    allowLoopbackOrigin = false,
+    strictTrustPolicy = true,
+    planCurrentAddons = () => ({ active: [], disabled: [], rejected: [] }),
+    planCurrentAddonsAsync = null,
+    readCurrentPolicy = () => ({ schemaVersion: 2, approved: {} }),
+    readCurrentPolicyAsync = null,
+    settingsBridge = null,
+    configBridge = null,
+    netFetchBroker = null,
+    portAllocator = null,
+    secretsVault = null,
+    httpModule = http,
+    recordDiag = () => {},
+  } = safeOpts;
   const baseAllowedOrigins = normalizeAllowedOrigins(allowedOrigins);
   const initialLoaded = readRemoteBridgeConfigFile(configPath, { recordDiag });
   if (!initialLoaded.ok) {
@@ -783,6 +793,7 @@ function createRemoteBridgeServer({
   let server = null;
   let startPromise = null;
   let pendingStartServer = null;
+  let pendingStartAbort = null;
   let startPersistDepth = 0;
   let lifecycleSeq = 0;
   let listeningPort = null;
@@ -868,7 +879,13 @@ function createRemoteBridgeServer({
     if (config.publicUrl) {
       const pubParsed = URL.parse(config.publicUrl);
       if (pubParsed && String(pubParsed.hostname || '').toLowerCase() === hostname) {
-        if (parsedHost.port !== pubParsed.port) return false;
+        const pubScheme = pubParsed.protocol === 'https:' ? 'https:' : 'http:';
+        const parsedForPub = URL.parse(`${pubScheme}//${rawHost}`);
+        if (!parsedForPub || String(parsedForPub.hostname || '').toLowerCase() !== hostname) return false;
+        const defaultPort = pubScheme === 'https:' ? '443' : '80';
+        const pubPort = pubParsed.port || defaultPort;
+        const reqPort = parsedForPub.port || defaultPort;
+        if (reqPort !== pubPort) return false;
         return true;
       }
     }
@@ -1024,15 +1041,25 @@ function createRemoteBridgeServer({
       if (alreadyDrained) {
         sendAndClose(false);
       } else {
+        let drainedBytes = 0;
+        const MAX_DRAIN_BYTES = 8 * 1024 * 1024;
         const onDrained = () => sendAndClose(false);
+        const onDrainData = (chunk) => {
+          drainedBytes += chunk ? chunk.length : 0;
+          if (drainedBytes > MAX_DRAIN_BYTES) {
+            sendAndClose(true);
+          }
+        };
         req.once('end', onDrained);
         req.once('close', onDrained);
         req.once('aborted', onDrained);
+        if (typeof req.on === 'function') req.on('data', onDrainData);
         detachReqListeners = () => {
           if (typeof req.removeListener !== 'function') return;
           req.removeListener('end', onDrained);
           req.removeListener('close', onDrained);
           req.removeListener('aborted', onDrained);
+          req.removeListener('data', onDrainData);
         };
       }
       return;
@@ -1042,10 +1069,10 @@ function createRemoteBridgeServer({
   }
 
   async function resolveVerifiedPluginAsync(pluginId) {
-    if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId.trim())) {
+    if (typeof pluginId !== 'string' || !validatePluginId(pluginId).ok) {
       return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
     }
-    const cleanId = pluginId.trim();
+    const cleanId = pluginId;
     const canUseCache = Boolean(addonsDir && trustPolicyPath);
     if (canUseCache) {
       const cached = verifiedPluginCache.get(cleanId);
@@ -1108,26 +1135,28 @@ function createRemoteBridgeServer({
       };
     }
     const isTrusted = verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED;
+    const rawSettingsBridge = Object.hasOwn(manifest, 'settingsBridge') ? manifest.settingsBridge : null;
     const settingsSpec =
       isTrusted &&
-      manifest.settingsBridge &&
-      typeof manifest.settingsBridge === 'object' &&
-      typeof manifest.settingsBridge.fileName === 'string' &&
-      manifest.settingsBridge.fileName.trim()
+      rawSettingsBridge &&
+      typeof rawSettingsBridge === 'object' &&
+      Object.hasOwn(rawSettingsBridge, 'fileName') &&
+      typeof rawSettingsBridge.fileName === 'string' &&
+      rawSettingsBridge.fileName.trim()
         ? {
             pluginId: cleanId,
-            fileName: manifest.settingsBridge.fileName.trim(),
-            maxBytes: manifest.settingsBridge.maxBytes,
-            rejectSecrets: manifest.settingsBridge.rejectSecrets !== false,
+            fileName: rawSettingsBridge.fileName.trim(),
+            maxBytes: Object.hasOwn(rawSettingsBridge, 'maxBytes') ? rawSettingsBridge.maxBytes : undefined,
+            rejectSecrets: !(Object.hasOwn(rawSettingsBridge, 'rejectSecrets') && rawSettingsBridge.rejectSecrets === false),
           }
         : null;
+    const rawConfigBridge = Object.hasOwn(manifest, 'configBridge') ? manifest.configBridge : null;
+    const rawConfigScopes = rawConfigBridge && typeof rawConfigBridge === 'object' && Object.hasOwn(rawConfigBridge, 'scopes') ? rawConfigBridge.scopes : null;
     const configScopes =
       isTrusted &&
-      manifest.configBridge &&
-      typeof manifest.configBridge === 'object' &&
-      Array.isArray(manifest.configBridge.scopes) &&
-      manifest.configBridge.scopes.length > 0
-        ? manifest.configBridge.scopes
+      Array.isArray(rawConfigScopes) &&
+      rawConfigScopes.length > 0
+        ? rawConfigScopes
         : null;
     const configBinding = configScopes
       ? {
@@ -1135,37 +1164,41 @@ function createRemoteBridgeServer({
           scopes: configScopes,
         }
       : null;
+    const rawPermissions = Object.hasOwn(manifest, 'permissions') && manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
     const secretsPerm =
       isTrusted &&
-      manifest.permissions &&
-      typeof manifest.permissions === 'object' &&
-      manifest.permissions.secrets &&
-      typeof manifest.permissions.secrets === 'object'
-        ? manifest.permissions.secrets
+      rawPermissions &&
+      Object.hasOwn(rawPermissions, 'secrets') &&
+      rawPermissions.secrets &&
+      typeof rawPermissions.secrets === 'object'
+        ? rawPermissions.secrets
         : null;
     const secretsBinding = secretsPerm
       ? {
           pluginId: cleanId,
-          maxKeys: secretsPerm.maxKeys,
-          maxBytes: secretsPerm.maxBytes,
-          allowRead: secretsPerm.allowRead === true,
+          maxKeys: Object.hasOwn(secretsPerm, 'maxKeys') ? secretsPerm.maxKeys : undefined,
+          maxBytes: Object.hasOwn(secretsPerm, 'maxBytes') ? secretsPerm.maxBytes : undefined,
+          allowRead: Object.hasOwn(secretsPerm, 'allowRead') && secretsPerm.allowRead === true,
         }
       : null;
     const netPerm =
-      manifest.permissions &&
-      typeof manifest.permissions === 'object' &&
+      rawPermissions &&
+      Object.hasOwn(rawPermissions, 'net') &&
+      Object.hasOwn(manifest.permissions, 'net') &&
       manifest.permissions.net &&
       typeof manifest.permissions.net === 'object'
         ? manifest.permissions.net
         : null;
     let netBinding = null;
     if (netPerm) {
+      const ownHttpsHosts = Object.hasOwn(netPerm, 'httpsHosts') && Array.isArray(netPerm.httpsHosts) ? netPerm.httpsHosts.slice() : [];
+      const ownLocalLoopback = isTrusted && Object.hasOwn(netPerm, 'localLoopback') && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [];
       netBinding = {
         pluginId: cleanId,
-        httpsHosts: Array.isArray(netPerm.httpsHosts) ? netPerm.httpsHosts.slice() : [],
-        userApprovedHttps: isTrusted && netPerm.userApprovedHttps === true,
-        localLoopback: isTrusted && Array.isArray(netPerm.localLoopback) ? netPerm.localLoopback.slice() : [],
-        allowLoopback: isTrusted && Array.isArray(netPerm.localLoopback) && netPerm.localLoopback.length > 0,
+        httpsHosts: ownHttpsHosts,
+        userApprovedHttps: isTrusted && Object.hasOwn(netPerm, 'userApprovedHttps') && netPerm.userApprovedHttps === true,
+        localLoopback: ownLocalLoopback,
+        allowLoopback: isTrusted && ownLocalLoopback.length > 0,
         secretsBinding,
       };
     }
@@ -1564,7 +1597,7 @@ function createRemoteBridgeServer({
         recordDiag(
           DIAGNOSTIC_LOG_LEVELS.WARN,
           'REMOTE_BRIDGE_SETTINGS_SNAPSHOT_ERR',
-          `${verified.pluginId}: ${snapErr && snapErr.message ? snapErr.message : String(snapErr)}`
+          `${verified.pluginId}: ${toSafeClosedErrCode(snapErr, 'ERR_SETTINGS_SNAPSHOT_FAILED')}`
         );
       }
     }
@@ -1744,8 +1777,10 @@ function createRemoteBridgeServer({
     lifecycleSeq += 1;
     const pendingStart = startPromise;
     const pendingSrv = pendingStartServer;
+    const pendingAbort = pendingStartAbort;
     startPromise = null;
     pendingStartServer = null;
+    pendingStartAbort = null;
     const current = server;
     server = null;
     listeningPort = null;
@@ -1790,6 +1825,9 @@ function createRemoteBridgeServer({
       } catch (err) {
         recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_CLOSE_ERR', toSafeClosedErrCode(err, 'ERR_CLOSE_FAILED'));
       }
+      if (typeof pendingAbort === 'function') {
+        pendingAbort();
+      }
       return closeCurrent();
     }
     return closeCurrent();
@@ -1808,10 +1846,18 @@ function createRemoteBridgeServer({
     const mySeq = (lifecycleSeq += 1);
     let createdPromise = null;
     createdPromise = new Promise((resolve) => {
+      let settled = false;
+      let onCloseBeforeListening = null;
       const finishStart = (result) => {
+        if (settled) return;
+        settled = true;
+        if (onCloseBeforeListening) {
+          nextServer.removeListener('close', onCloseBeforeListening);
+        }
         if (createdPromise && startPromise === createdPromise) {
           startPromise = null;
           pendingStartServer = null;
+          pendingStartAbort = null;
         }
         resolve(result);
       };
@@ -1859,10 +1905,34 @@ function createRemoteBridgeServer({
         });
       };
 
+      const onClosedServerError = (err) => {
+        const safeReason = normalizeSafeReasonCode(
+          err && typeof err.message === 'string' ? err.message : '',
+          'ERR_REMOTE_BRIDGE_SERVER_ERROR'
+        );
+        lastError = safeReason;
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_CLOSED_ERR', toSafeClosedErrCode(err, safeReason));
+      };
+
+      onCloseBeforeListening = () => {
+        nextServer.on('error', onClosedServerError);
+        nextServer.removeListener('error', onStartupError);
+        const abortReason = disposed ? 'ERR_REMOTE_BRIDGE_DISPOSED' : 'ERR_REMOTE_BRIDGE_STOPPED';
+        finishStart({
+          ok: false,
+          reason: abortReason,
+          diagnostic: normalizeHostDiagnostic({ code: abortReason }),
+        });
+      };
       pendingStartServer = nextServer;
+      pendingStartAbort = onCloseBeforeListening;
       nextServer.once('error', onStartupError);
+      nextServer.once('close', onCloseBeforeListening);
       nextServer.listen(config.port, config.bindHost, async () => {
         nextServer.removeListener('error', onStartupError);
+        if (onCloseBeforeListening) {
+          nextServer.removeListener('close', onCloseBeforeListening);
+        }
         if (disposed || mySeq !== lifecycleSeq) {
           closeNextServerSafely();
           const abortReason = disposed ? 'ERR_REMOTE_BRIDGE_DISPOSED' : 'ERR_REMOTE_BRIDGE_STOPPED';
@@ -2147,11 +2217,11 @@ function createRemoteBridgeServer({
   }
 
   async function rotateTokenAsync() {
+    const startEpoch = tokenEpoch;
     return enqueueConfigOp(async () => {
       if (disposed) {
         return { ok: false, reason: 'ERR_REMOTE_BRIDGE_DISPOSED', status: await getStatusAsync({ includeSecrets: true }) };
       }
-      const startEpoch = tokenEpoch;
       const nextToken = generateBridgeToken();
       const nextBundleToken = generateBridgeToken();
       const saveRes = await persistConfigLockedAsync((baseCfg, activeTokens) => {
@@ -2230,11 +2300,17 @@ function createRemoteBridgeServer({
     return base;
   }
 
-  function getStatus({ includeSecrets = false } = {}) {
+  function getStatus(options = null) {
+    const includeSecrets = Boolean(
+      options && typeof options === 'object' && Object.hasOwn(options, 'includeSecrets') && options.includeSecrets
+    );
     return assembleBridgeStatus(resolveRemoteBundleDescriptor(remoteDistDir, { recordDiag }), includeSecrets);
   }
 
-  async function getStatusAsync({ includeSecrets = false } = {}) {
+  async function getStatusAsync(options = null) {
+    const includeSecrets = Boolean(
+      options && typeof options === 'object' && Object.hasOwn(options, 'includeSecrets') && options.includeSecrets
+    );
     return assembleBridgeStatus(await resolveRemoteBundleDescriptorAsync(remoteDistDir, { recordDiag }), includeSecrets);
   }
 

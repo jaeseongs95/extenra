@@ -270,7 +270,7 @@ test('TC-COV90-RC03: bin/addon-host.js serve-remote (--once & --json/text) and u
         let errOut = '';
         let fetched = false;
         const timer = setTimeout(() => {
-          try { child.kill(); } catch (_e) {}
+          try { child.kill(); } catch (killErr) { if (killErr && killErr.code !== 'ESRCH') throw killErr; }
           reject(new Error(`serve-remote child timeout: out=${out} err=${errOut}`));
         }, 15000);
         child.stdout.on('data', (chunk) => {
@@ -286,7 +286,7 @@ test('TC-COV90-RC03: bin/addon-host.js serve-remote (--once & --json/text) and u
               })
               .catch((err) => {
                 clearTimeout(timer);
-                try { child.kill(); } catch (_e) {}
+                try { child.kill(); } catch (killErr) { if (killErr && killErr.code !== 'ESRCH') throw killErr; }
                 reject(err);
               });
           }
@@ -671,12 +671,12 @@ test('TC-COV90-RC05: remote-host-bridge error/catch paths, update-reconciler pos
     assert.equal((await bFail.port.ping()).ok, true);
     assert.equal((await bFail.port.readConfigScope('p1', 'mcp')).reason, 'ERR_REMOTE_CONFIG_READ_FAILED');
     assert.equal((await bFail.port.writeConfigScope('p1', 'mcp', '{}')).reason, 'ERR_REMOTE_CONFIG_WRITE_FAILED');
-    await assert.rejects(() => bFail.port.netFetch('p1', 'https://api.example.com/v1'), /NET_FAIL/);
-    await assert.rejects(() => bFail.port.secretsSet('p1', 'k', 'v'), /SEC_SET_FAIL/);
-    await assert.rejects(() => bFail.port.secretsGet('p1', 'k'), /SEC_GET_FAIL/);
-    await assert.rejects(() => bFail.port.secretsHas('p1', 'k'), /SEC_HAS_FAIL/);
-    await assert.rejects(() => bFail.port.secretsDelete('p1', 'k'), /SEC_DEL_FAIL/);
-    await assert.rejects(() => bFail.port.secretsList('p1'), /SEC_LIST_FAIL/);
+    assert.equal((await bFail.port.netFetch('p1', 'https://api.example.com/v1')).ok, false);
+    assert.equal((await bFail.port.secretsSet('p1', 'k', 'v')).ok, false);
+    assert.equal((await bFail.port.secretsGet('p1', 'k')).ok, false);
+    assert.equal((await bFail.port.secretsHas('p1', 'k')).ok, false);
+    assert.equal((await bFail.port.secretsDelete('p1', 'k')).ok, false);
+    assert.equal((await bFail.port.secretsList('p1')).ok, false);
     assert.equal(bFail.addUserAllowedHttpsHost('p1', 'ok.example.com').ok, false);
     assert.ok(bFail.getErrors().length >= 3);
     assert.deepEqual(bFail.getPortalClaims(), []);

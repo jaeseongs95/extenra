@@ -336,10 +336,10 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
         "Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value: bareWin.document });",
         "Object.defineProperty(globalThis, 'crypto', { configurable: true, writable: true, value: undefined });",
         `require(${JSON.stringify(KERNEL_BUNDLE_PATH)});`,
-        "const bootRes = globalThis.__addonHostKernel.boot({ hostToken: 'tok-test', docGenId: 1 });",
+        "const bootRes = globalThis.__addonHostKernel.boot({ hostToken: 'tok-test-unit-0123456789abcdef', docGenId: 1 });",
         'let stageErr = "";',
         'try {',
-        "  globalThis.__addonHostKernel.stagePluginHandle({ pluginId: 'demo', trustLevel: 'restricted', capabilities: ['renderer'] }, 'tok-test');",
+        "  globalThis.__addonHostKernel.stagePluginHandle({ pluginId: 'demo', trustLevel: 'restricted', capabilities: ['renderer'] }, 'tok-test-unit-0123456789abcdef');",
         '} catch (e) { stageErr = String(e && e.message || e); }',
         'process.stdout.write(JSON.stringify({ bootOk: bootRes.ok, stageErr }));',
       ].join('\n'),
@@ -466,6 +466,9 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
       handle(ch, fn) {
         ipcHandleHandlers.set(ch, fn);
       },
+      removeListener(ch, fn) {
+        if (ipcOnHandlers.get(ch) === fn) ipcOnHandlers.delete(ch);
+      },
       removeHandler(ch) {
         ipcHandleHandlers.delete(ch);
       },
@@ -484,6 +487,7 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
       { app, session: { defaultSession }, ipcMain }
     );
     controller.start();
+    assert.ok(ipcHandleHandlers.size > 0 && ipcOnHandlers.size > 0, 'start() must register IPC handlers before dispose()');
     await controller.reconcileMainHooks();
     assert.equal(
       controller.getAddonLifecycleStates()['sonar-reject-hook'],
@@ -504,14 +508,16 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
     assert.equal(controller.getAddonLifecycleStates()['sonar-reject-hook'], 'DISPOSED');
     const diags = controller.getDiagnostics();
     assert.ok(
-      diags.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('ASYNC_HOOK_DISPOSE_BOOM')),
-      'Broker onDispose async rejection must be caught and recorded in diagnostics'
+      diags.filter((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('ERR_MAIN_HOOK_DISPOSE_FAILED')).length >= 2,
+      'Broker onDispose and exported dispose() async rejections must be caught and recorded with closed diagnostic codes'
     );
-    assert.ok(
-      diags.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('EXPORTED_DISPOSE_BOOM')),
-      'Exported dispose() async rejection must be caught and recorded in diagnostics'
+    assert.equal(
+      diags.some((d) => d.detail.includes('ASYNC_HOOK_DISPOSE_BOOM') || d.detail.includes('EXPORTED_DISPOSE_BOOM')),
+      false,
+      'Raw exception messages must not leak into diagnostics'
     );
-    assert.ok(ipcHandleHandlers.size > 0 && ipcOnHandlers.size > 0);
+    assert.equal(ipcHandleHandlers.size, 0, 'dispose() must remove registered ipcMain.handle listeners');
+    assert.equal(ipcOnHandlers.size, 0, 'dispose() must remove registered ipcMain.on listeners');
   } finally {
     process.removeListener('unhandledRejection', onUnhandledRejection);
     fs.rmSync(dir, { recursive: true, force: true });

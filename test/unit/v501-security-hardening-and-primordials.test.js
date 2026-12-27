@@ -60,7 +60,7 @@ function makeTempDir(prefix) {
 function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function runIsolatedNodeCjs(scriptSource, payload = {}) {
@@ -453,7 +453,7 @@ const kMod = require(payload.kernelBundlePath);
       let thenHijacked = false;
       let abortForged = false;
 
-      const hostToken = 'host-tok-vm';
+      const hostToken = 'host-tok-vm-0123456789abcdef';
       // Pre-mount a Settings modal DOM so host-settings-ui activates during kernel.boot()
       const modalEl = doc.createElement('div');
       const asideEl = doc.createElement('aside');
@@ -663,9 +663,9 @@ const kMod = require(payload.kernelBundlePath);
       const fetchRes = await ctxV3.net.fetch('https://example.com/data', { timeoutMs: 25 });
       const updRes = await ctxV3.updates.getStatus();
       const resolvedHost = await Promise.resolve(updRes && updRes.host);
-      const pages = kernel.listSettingsPages();
-      const items = kernel.listStatusItems();
-      const actions = kernel.listSectionActions();
+      const pages = kernel.listSettingsPages(hostToken);
+      const items = kernel.listStatusItems(hostToken);
+      const actions = kernel.listSectionActions(hostToken);
       toastHandle.dismiss();
       kernel.disposePlugin('victim.addon', hostToken);
       if (typeof kernel.dispose === 'function') kernel.dispose(hostToken);
@@ -1009,12 +1009,21 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
   const th = createTestHost({ surface: 'desktop', hostVersion: '5.0.1', locale: 'ko' });
   const { doc, win } = th;
   let focusedEl = null;
+  const shadowMap = new WeakMap();
   const origCreate = doc.createElement.bind(doc);
   doc.createElement = (tag) => {
     const el = origCreate(tag);
     el.focus = () => {
       focusedEl = el;
     };
+    if (typeof el.attachShadow === 'function') {
+      const origAttachShadow = el.attachShadow.bind(el);
+      el.attachShadow = (init) => {
+        const sr = origAttachShadow(init);
+        if (sr) shadowMap.set(el, sr);
+        return sr;
+      };
+    }
     return el;
   };
   win.navigator = { ...(win.navigator || {}), language: 'ko-KR' };
@@ -1023,7 +1032,8 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
     if (!n) return out;
     if (typeof n.getAttribute === 'function' && n.getAttribute('aria-label')) out.push(n.getAttribute('aria-label'));
     for (const c of n.childNodes || n.children || []) collectAria(c, out);
-    if (n.shadowRoot) collectAria(n.shadowRoot, out);
+    const sr = n.shadowRoot || n._shadow || shadowMap.get(n);
+    if (sr) collectAria(sr, out);
     return out;
   };
 
@@ -1182,18 +1192,21 @@ test('dangling junctions fail closed across addon-collector, preload-registrar, 
     const missingTarget = path.join(tmpDir, 'nonexistent-target-dir');
     const danglingDir = path.join(tmpDir, 'dangling-link');
     let created = false;
-    let errCode = null;
+    let createErr = null;
     try {
       fs.symlinkSync(missingTarget, danglingDir, process.platform === 'win32' ? 'junction' : 'dir');
       created = true;
     } catch (err) {
-      errCode = err && err.code;
+      createErr = err;
     }
 
     await t.test('real dangling junction/symlink is rejected without existsSync fail-open', (sub) => {
       if (!created) {
-        sub.skip(`OS denied dangling junction/symlink creation (${errCode || 'unknown'})`);
-        return;
+        if (createErr && (createErr.code === 'EPERM' || createErr.code === 'EACCES')) {
+          sub.skip(`OS denied dangling junction/symlink creation (${createErr.code})`);
+          return;
+        }
+        throw createErr || new Error('Failed to create test dangling junction/symlink');
       }
 
       // 1. addon-collector: configPath inside dangling junction must fail closed (0 active addons)
@@ -1477,7 +1490,7 @@ test('asar-patcher, electron-host-lifecycle-port, and manifest-loader enforce TO
       },
     });
     assert.equal(resHlDist.ok, false);
-    assert.equal(resHlDist.phase, 'RUNTIME_STAGE_FAILED');
+    assert.equal(resHlDist.phase, 'DIST_RUNTIME_MISSING');
     fs.unlinkSync(hlDistPeer);
     fs.unlinkSync(hlExtraFile);
 

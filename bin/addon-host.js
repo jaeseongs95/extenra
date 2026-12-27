@@ -162,7 +162,6 @@ const VALUE_TAKING_CLI_FLAGS = new Set([
   '--profile',
   '--out-dir',
   '--bind',
-  '--host',
   '--port',
   '--ttl',
   '--validate',
@@ -180,6 +179,11 @@ const VALUE_TAKING_CLI_FLAGS = new Set([
   '--manifest',
 ]);
 
+const SERVE_REMOTE_VALUE_FLAGS = new Set([
+  ...VALUE_TAKING_CLI_FLAGS,
+  '--host',
+]);
+
 const BUILTIN_PROFILE_ALIASES = new Set([
   HOST_SURFACES.REMOTE_WEB,
   'antigravity-remote-web',
@@ -193,13 +197,14 @@ function makeInvalidCliOptionError(message) {
   return err;
 }
 
-function findFlagIndexBeforeDoubleDash(args, targetFlags) {
+function findFlagIndexBeforeDoubleDash(args, targetFlags, options = {}) {
   const targets = new Set(targetFlags);
+  const valueFlags = options && options.includeServeRemoteHostFlag ? SERVE_REMOTE_VALUE_FLAGS : VALUE_TAKING_CLI_FLAGS;
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
     if (a === '--') return -1;
     if (targets.has(a)) return i;
-    if (VALUE_TAKING_CLI_FLAGS.has(a)) {
+    if (valueFlags.has(a)) {
       i += 1;
     }
   }
@@ -230,10 +235,10 @@ function runBuildRemoteCommand(rawArgs) {
   if (res.error) {
     throw res.error;
   }
-  if (typeof res.status === 'number' && res.status !== 0) {
-    process.exitCode = res.status;
+  if (res.status !== 0) {
+    process.exitCode = typeof res.status === 'number' && res.status !== 0 ? res.status : 1;
   }
-  return { ok: res.status === 0, exitCode: res.status };
+  return { ok: res.status === 0, exitCode: res.status, signal: res.signal || null };
 }
 
 function requireServeRemoteFlagValue(args, idx, flag) {
@@ -269,7 +274,13 @@ function parseServeRemoteArgs(rawArgs) {
     once: false,
     json: false,
   };
-  let seenServeRemote = false;
+  const seenFlags = new Set();
+  const markFlag = (flag) => {
+    if (seenFlags.has(flag)) {
+      throw makeInvalidCliOptionError(`Duplicate option for --serve-remote: ${flag}`);
+    }
+    seenFlags.add(flag);
+  };
   for (let i = 0; i < rawArgs.length; i += 1) {
     const a = rawArgs[i];
     if (a === '--') {
@@ -278,26 +289,33 @@ function parseServeRemoteArgs(rawArgs) {
       }
       break;
     }
-    if (a === '--serve-remote' && !seenServeRemote) {
-      seenServeRemote = true;
+    if (a === '--serve-remote') {
+      markFlag(a);
     } else if (a === '--out-dir') {
+      markFlag(a);
       opts.distDir = path.resolve(requireServeRemoteFlagValue(rawArgs, i, a));
       i += 1;
     } else if (a === '--bind') {
+      markFlag(a);
       opts.bindHost = requireServeRemoteFlagValue(rawArgs, i, a);
       i += 1;
     } else if (a === '--host') {
+      markFlag(a);
       opts.advertiseHost = requireServeRemoteFlagValue(rawArgs, i, a);
       i += 1;
     } else if (a === '--port') {
+      markFlag(a);
       opts.port = parseStrictServeRemoteInt(requireServeRemoteFlagValue(rawArgs, i, a), a, 0, 65535);
       i += 1;
     } else if (a === '--ttl') {
+      markFlag(a);
       opts.ttlSec = parseStrictServeRemoteInt(requireServeRemoteFlagValue(rawArgs, i, a), a, 5, 3600);
       i += 1;
     } else if (a === '--once') {
+      markFlag(a);
       opts.once = true;
     } else if (a === '--json') {
+      markFlag(a);
       opts.json = true;
     } else {
       throw makeInvalidCliOptionError(`Unknown or invalid option for --serve-remote: ${String(a)}`);
@@ -385,6 +403,13 @@ async function runServeRemoteCommand(rawArgs) {
   });
 }
 
+const HOST_EXTRA_HELP_LINES = Object.freeze([
+  '  --build-remote [options]               Build/verify universal Remote Web Userscript, host library & extension bundle',
+  '  --build-addon-userscript --manifest <f> Build standalone public HTTPS @require <pluginId>.user.js + .meta.js for an addon',
+  '  --serve-remote [--once] [--ttl 300]    Optional same-Wi-Fi LAN QR helper for local one-time .user.js copy',
+  '  --profile remote-web|desktop|<path>    Built-in profile alias or custom HostProfile module',
+]);
+
 /**
  * Main entry point for the Extenra host CLI (`addon-host` / `extenra`).
  *
@@ -396,10 +421,11 @@ async function main(argv = process.argv.slice(2), options = {}) {
   assertSupportedNodeVersion(options.nodeVersion);
   const args = Array.isArray(argv) ? argv.slice() : [];
 
+  const hasServeRemote = findFlagIndexBeforeDoubleDash(args, ['--serve-remote'], { includeServeRemoteHostFlag: true }) !== -1;
   if (findFlagIndexBeforeDoubleDash(args, ['--build-remote', '--build-addon-userscript']) !== -1) {
     return runBuildRemoteCommand(args);
   }
-  if (findFlagIndexBeforeDoubleDash(args, ['--serve-remote']) !== -1) {
+  if (hasServeRemote) {
     return runServeRemoteCommand(args);
   }
 
@@ -410,28 +436,69 @@ async function main(argv = process.argv.slice(2), options = {}) {
     if (BUILTIN_PROFILE_ALIASES.has(candidate)) {
       selectedProfileAlias = candidate;
       args.splice(profIdx, 2);
+      if (findFlagIndexBeforeDoubleDash(args, ['--profile']) !== -1) {
+        throw makeInvalidCliOptionError('Duplicate --profile option');
+      }
+    } else if (findFlagIndexBeforeDoubleDash(args.slice(profIdx + 2), ['--profile']) !== -1) {
+      throw makeInvalidCliOptionError('Duplicate --profile option');
     }
   }
 
+  const redactCliText = (text) => require('../src/core/text-redactor').redactSensitiveText(String(text || ''));
   const hasVersion = findFlagIndexBeforeDoubleDash(args, ['--version', '-v']) !== -1;
   const hasHelp = findFlagIndexBeforeDoubleDash(args, ['--help', '-h']) !== -1;
   const hasCustomProfile = findFlagIndexBeforeDoubleDash(args, ['--profile']) !== -1;
   if (hasVersion && !hasHelp && !hasCustomProfile) {
+    if (args.length !== 1 || (args[0] !== '--version' && args[0] !== '-v')) {
+      throw makeInvalidCliOptionError(`Unknown, duplicate, or invalid option: ${redactCliText(args.join(' '))}`);
+    }
     const hostVersion = require('../package.json').version;
     process.stdout.write(hostVersion + '\n');
     return { ok: true, version: hostVersion };
+  }
+  if (hasHelp && !hasVersion && !hasCustomProfile) {
+    if (args.length !== 1 || (args[0] !== '--help' && args[0] !== '-h')) {
+      throw makeInvalidCliOptionError(`Unknown, duplicate, or invalid option: ${redactCliText(args.join(' '))}`);
+    }
+    const { getCliHelpText } = require('../src/cli/main');
+    const hostVersion = require('../package.json').version;
+    const text = `${getCliHelpText(hostVersion)}\n${HOST_EXTRA_HELP_LINES.join('\n')}`;
+    process.stdout.write(text + '\n');
+    return { ok: true, help: text };
   }
 
   const isRemoteWeb =
     selectedProfileAlias === HOST_SURFACES.REMOTE_WEB || selectedProfileAlias === 'antigravity-remote-web';
 
   const { createCliApp } = require('../src/cli/main');
-  const { createElectronHostLifecyclePort } = require('../src/adapters/electron/electron-host-lifecycle-port');
   const { createElectronAddonStorePort } = require('../src/adapters/electron/electron-addon-store-port');
   const { createElectronTrustPolicyPort } = require('../src/adapters/electron/trust-policy-store');
 
+  let cachedDesktopLifecyclePort = null;
+  const getDesktopLifecyclePort = () => {
+    if (!cachedDesktopLifecyclePort) {
+      cachedDesktopLifecyclePort = require('../src/adapters/electron/electron-host-lifecycle-port').createElectronHostLifecyclePort();
+    }
+    return cachedDesktopLifecyclePort;
+  };
+  const lazyDesktopLifecyclePort = isRemoteWeb
+    ? null
+    : Object.freeze({
+        validateProfile: (profile) =>
+          require('../src/adapters/electron/electron-host-profile-port').assertValidElectronHostProfile(profile),
+        resolveContext: (profile, env, overrides) => getDesktopLifecyclePort().resolveContext(profile, env, overrides),
+        getHostStatus: (ctx) => getDesktopLifecyclePort().getHostStatus(ctx),
+        diagnoseHost: (ctx) => getDesktopLifecyclePort().diagnoseHost(ctx),
+        installHost: (ctx, opts) => getDesktopLifecyclePort().installHost(ctx, opts),
+        upgradeHost: (ctx, opts) => getDesktopLifecyclePort().upgradeHost(ctx, opts),
+        rollbackHost: (ctx, opts) => getDesktopLifecyclePort().rollbackHost(ctx, opts),
+        reconcileHost: (ctx, opts) => getDesktopLifecyclePort().reconcileHost(ctx, opts),
+        updateHost: (ctx, opts) => getDesktopLifecyclePort().updateHost(ctx, opts),
+        launchHost: (ctx, opts) => getDesktopLifecyclePort().launchHost(ctx, opts),
+      });
+
   const cliApp = createCliApp({
-    hostLifecycle: isRemoteWeb ? createRemoteWebHostLifecyclePort() : createElectronHostLifecyclePort(),
+    hostLifecycle: isRemoteWeb ? createRemoteWebHostLifecyclePort() : lazyDesktopLifecyclePort,
     addonStore: createElectronAddonStorePort(),
     trustPolicy: createElectronTrustPolicyPort(),
     defaultProfile: isRemoteWeb ? loadRemoteWebProfile() : loadDesktopProfile(),
@@ -439,14 +506,11 @@ async function main(argv = process.argv.slice(2), options = {}) {
 
   const result = await cliApp.runCli(args);
   if (hasHelp) {
-    process.stdout.write(
-      [
-        '  --build-remote [options]               Build/verify universal Remote Web Userscript, host library & extension bundle',
-        '  --build-addon-userscript --manifest <f> Build standalone public HTTPS @require <pluginId>.user.js + .meta.js for an addon',
-        '  --serve-remote [--once] [--ttl 300]    Optional same-Wi-Fi LAN QR helper for local one-time .user.js copy',
-        '  --profile remote-web|desktop|<path>    Built-in profile alias or custom HostProfile module',
-      ].join('\n') + '\n'
-    );
+    const extraHelp = HOST_EXTRA_HELP_LINES.join('\n');
+    process.stdout.write(extraHelp + '\n');
+    if (result && typeof result === 'object' && typeof result.help === 'string') {
+      return { ...result, help: `${result.help}\n${extraHelp}` };
+    }
   }
   return result;
 }
@@ -454,8 +518,10 @@ async function main(argv = process.argv.slice(2), options = {}) {
 if (require.main === module) {
   main().catch((err) => {
     const codePrefix = err && typeof err.code === 'string' && err.code ? `${err.code}: ` : '';
-    const msg = err && err.message ? err.message : String(err);
-    process.stderr.write(`${codePrefix}${msg}\n`);
+    const rawMsg = err && err.message ? err.message : String(err);
+    const { redactSensitiveText } = require('../src/core/text-redactor');
+    const safeMsg = redactSensitiveText(`${codePrefix}${rawMsg}`);
+    process.stderr.write(`${safeMsg}\n`);
     process.exitCode = 1;
   });
 }

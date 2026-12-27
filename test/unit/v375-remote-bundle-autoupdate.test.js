@@ -527,7 +527,7 @@ test('TC-V375-AUTOUPD-04: host-settings-ui renders auto-update URL copy button w
     assert.ok(navBtn, 'Addon Manager nav button must be mounted');
     navBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 25));
-    const shadow = ui.getElements().shadowRoot;
+    const shadow = ui.getClosedShadowRoots()[0];
     assert.ok(shadow);
     const copyBundleBtn = findByAttr(shadow, 'data-ah-bridge-copy-bundle-url', '1');
     assert.ok(copyBundleBtn, 'Expected Copy Auto-Update Install URL button when hasBundleUpdateUrl === true');
@@ -541,7 +541,7 @@ test('TC-V375-AUTOUPD-04: host-settings-ui renders auto-update URL copy button w
     await new Promise((r) => setTimeout(r, 10));
     navBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 25));
-    const hiddenBtn = findByAttr(ui.getElements().shadowRoot, 'data-ah-bridge-copy-bundle-url', '1');
+    const hiddenBtn = findByAttr(ui.getClosedShadowRoots()[0], 'data-ah-bridge-copy-bundle-url', '1');
     assert.equal(hiddenBtn, null, 'Copy Auto-Update URL button must hide when hasBundleUpdateUrl === false');
   } finally {
     ui.dispose();

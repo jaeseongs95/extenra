@@ -20,10 +20,14 @@ test('v3.0.4: openModal propagates max-height through shadowHost into .ag-ui-she
 
   const modal = ctx.ui.openModal({
     title: '한국어 번역 설정',
+    tree: { type: 'text', text: '설정 내용' },
     placement: { zone: 'surface-center', width: 520 },
   });
 
-  const dialogEl = modal.element;
+  // Restricted canvas overlays keep modal.element null (A3); inspect the mounted dialog in doc.body
+  assert.equal(modal.element, null);
+  const dialogEl = host.doc.body.querySelector('dialog[data-addon-host-modal-dialog="1"]');
+  assert.ok(dialogEl);
   const shadowHost = dialogEl.childNodes[0];
   assert.equal(dialogEl.style.overflow, 'hidden');
   assert.equal(dialogEl.style.maxHeight, '684px');

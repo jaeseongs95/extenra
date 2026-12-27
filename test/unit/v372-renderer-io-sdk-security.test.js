@@ -90,7 +90,7 @@ function buildDirectContextV3(overrides = {}) {
       const fn = disposers.pop();
       try {
         fn();
-      } catch (_e) {}
+      } catch (disposeErr) { console.warn('[test-disposer]', disposeErr && disposeErr.message ? disposeErr.message : disposeErr); }
     }
   };
   const runSafe = (fn) => fn();
@@ -450,7 +450,10 @@ test('TC-V372-BIO-03: exportText enforces user gesture, filename/MIME allowlists
     assert.equal(clickedDownloads[0].download, 'my-log.txt');
     assert.equal(clickedDownloads[0].ignored, 'true');
     assert.deepEqual(revokedUrls, []);
-    await new Promise((r) => setTimeout(r, 1050));
+    const revokeDeadline = Date.now() + 2500;
+    while (revokedUrls.length === 0 && Date.now() < revokeDeadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     assert.deepEqual(revokedUrls, ['blob:v372-1']);
 
     // Default arguments exportText()
@@ -797,12 +800,12 @@ test('TC-V372-CTX-02: context-v3 overlays (modal/panel/popup), escape stack, out
     assert.equal(focusRestored, 1);
 
     // Pointerdown inside panel or on anchorEl does NOT close panel; pointerdown outside DOES close it
-    doc.dispatchEvent({ type: 'pointerdown', target: panel.element, composedPath: () => [panel.element] });
+    doc.dispatchEvent({ type: 'pointerdown', target: panel.element, isTrusted: true, composedPath: () => [panel.element] });
     assert.equal(panelClosed, 0);
-    doc.dispatchEvent({ type: 'pointerdown', target: anchorBtn, composedPath: () => [anchorBtn] });
+    doc.dispatchEvent({ type: 'pointerdown', target: anchorBtn, isTrusted: true, composedPath: () => [anchorBtn] });
     assert.equal(panelClosed, 0);
     const outsideEl = doc.createElement('div');
-    doc.dispatchEvent({ type: 'pointerdown', target: outsideEl, composedPath: () => [outsideEl] });
+    doc.dispatchEvent({ type: 'pointerdown', target: outsideEl, isTrusted: true, composedPath: () => [outsideEl] });
     assert.equal(panelClosed, 1);
 
     // 4. Open a second modal and trigger native dialog `cancel` event
@@ -816,6 +819,7 @@ test('TC-V372-CTX-02: context-v3 overlays (modal/panel/popup), escape stack, out
     });
     modal2.element.dispatchEvent({
       type: 'cancel',
+      isTrusted: true,
       preventDefault() {
         cancelPrevented = true;
       },
@@ -1226,7 +1230,11 @@ test('TC-V372-SDK-01: Unified Acorn AST scanner detects destructured sinks, pare
     'const el = document.createElement("div"); el.setAttribute("data-safe", "1");',
   ];
   for (const code of benignCases) {
-    assert.deepEqual(scanUnsafeSinksAst(code), { ok: true, violations: [] }, `AST false positive on: ${code}`);
+    const res = scanUnsafeSinksAst(code);
+    assert.equal(res.ok, true, `AST false positive on: ${code}`);
+    assert.deepEqual(res.violations, [], `AST violations on: ${code}`);
+    assert.deepEqual(res.diagnostics, [], `AST diagnostics on: ${code}`);
+    assert.equal(res.policyVersion, 1);
   }
 });
 
@@ -1418,7 +1426,9 @@ test('TC-V372-CI-01: ci.yml, sonarqube.yml, and addon-release.yml enforce persis
     'utf8'
   );
   assert.match(templateContent, /ADDON_DIR:\s*\$\{\{\s*inputs\.addon-dir\s*\}\}/);
-  assert.match(templateContent, /case\s+"\$ADDON_DIR"\s+in[\s\S]*-\*\|\*\.\.\*[\s\S]*exit\s+1/);
+  assert.match(templateContent, /case\s+"\$ADDON_DIR"\s+in[\s\S]*-\*\|\/\*\|[\s\S]*exit\s+1/);
+  assert.match(templateContent, /case\s+"\$ADDON_DIR"\s+in[\s\S]*\.\.\|\.\.\/\*[\s\S]*exit\s+1/);
+  assert.match(templateContent, /case\s+"\$ADDON_DIR"\s+in[\s\S]*\*\\\*\*\|[\s\S]*exit\s+1/);
   assert.match(templateContent, /npm\s+exec\s+--no\s+--\s+extenra-addon\s+check\s+--\s+"\$ADDON_DIR"/);
   assert.match(templateContent, /npm\s+exec\s+--no\s+--\s+extenra-addon\s+pack\s+--\s+"\$ADDON_DIR"/);
   // Ensure run: block does not directly interpolate ${{ inputs.addon-dir }}

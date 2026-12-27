@@ -1,6 +1,6 @@
 {
   "name": "@extenra/sdk",
-  "version": "6.0.4",
+  "version": "6.1.0",
   "description": "Extenra Developer SDK, TypeScript types, declarative UI builder h(), Desktop/Remote test host harness, and extenra-addon / ag-addon CLI for AddonManifest.v4 modular plugins.",
   "license": "MIT",
   "keywords": [
@@ -33,6 +33,14 @@
       "types": "./test-host.d.ts",
       "default": "./src/test-host.js"
     },
+    "./test-harness": {
+      "browser": {
+        "types": "./test-harness.d.ts",
+        "default": "./dist/test-harness-browser.js"
+      },
+      "types": "./test-harness.d.ts",
+      "default": "./src/test-harness-browser.js"
+    },
     "./cli": "./bin/ag-addon.js",
     "./package.json": "./package.json"
   },
@@ -49,6 +57,7 @@
     "index.d.ts",
     "browser.d.ts",
     "test-host.d.ts",
+    "test-harness.d.ts",
     "src/",
     "bin/",
     "dist/",

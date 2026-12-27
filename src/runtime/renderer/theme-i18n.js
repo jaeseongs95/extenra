@@ -37,13 +37,9 @@ const {
   getOwn,
   regexTestSafe,
   reportSafeWarn,
+  MODULE_DOM_PRIMORDIALS,
+  _Number,
 } = require('./primordials');
-
-const _Number = Number;
-const _NativeMutationObserver =
-  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
-    ? globalThis.MutationObserver
-    : null;
 
 const _RGB_COLOR_RE = /^rgba?\(\s*([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*[,/]\s*([0-9.]+))?\s*\)$/i;
 const HOST_LOCALE_STORAGE_KEY = 'addon-host:settings-ui-lang';
@@ -142,6 +138,7 @@ const DARK_TOKENS = freezeNullDict({
   '--ag-border': 'rgba(255, 255, 255, 0.09)',
   '--ag-border-strong': '#64748b',
   '--ag-input-border': '#64748b',
+  '--ag-progress-track': '#090d14',
   '--ag-toggle-off-bg': '#64748b',
   '--ag-toggle-off-border': '#94a3b8',
   '--ag-text': '#f1f5f9',
@@ -181,6 +178,7 @@ const LIGHT_TOKENS = freezeNullDict({
   '--ag-border': 'rgba(15, 23, 42, 0.11)',
   '--ag-border-strong': '#64748b',
   '--ag-input-border': '#64748b',
+  '--ag-progress-track': '#e2e8f0',
   '--ag-toggle-off-bg': '#64748b',
   '--ag-toggle-off-border': '#475569',
   '--ag-text': '#0f172a',
@@ -353,7 +351,7 @@ function createThemeAndI18n(doc, win, opts) {
   try {
     const MutationObs =
       (win && win !== globalThis && typeof win.MutationObserver === 'function' ? win.MutationObserver : null) ||
-      _NativeMutationObserver ||
+      MODULE_DOM_PRIMORDIALS.MutationObserverCtor ||
       (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
     if (typeof MutationObs === 'function' && doc) {
       themeObserver = new MutationObs(scheduleMediaCheck);
@@ -381,7 +379,6 @@ function createThemeAndI18n(doc, win, opts) {
 
   function getSnapshot() {
     const mode = detectMode();
-    currentMode = mode;
     return mode === THEME_MODES.LIGHT ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
   }
 
@@ -462,38 +459,84 @@ function createThemeAndI18n(doc, win, opts) {
     reportSafeWarn('theme-i18n:storageListen', err);
   }
 
+  function resolveLocaleDictKey(dict, rawLocale, lowerLocale, shortLocale, valueType = 'string') {
+    const matchesType = (val) =>
+      valueType === 'object'
+        ? val !== null && typeof val === 'object' && !_ArrayIsArray(val)
+        : typeof val === 'string';
+    if (_ObjectHasOwn(dict, rawLocale) && matchesType(dict[rawLocale])) return rawLocale;
+    if (_ObjectHasOwn(dict, lowerLocale) && matchesType(dict[lowerLocale])) return lowerLocale;
+    const keys = _ObjectKeys(dict);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (matchesType(dict[k]) && _StringToLowerCase(k) === lowerLocale) {
+        return k;
+      }
+    }
+    if (_ObjectHasOwn(dict, shortLocale) && matchesType(dict[shortLocale])) return shortLocale;
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (matchesType(dict[k]) && _StringToLowerCase(k) === shortLocale) {
+        return k;
+      }
+    }
+    if (_ObjectHasOwn(dict, 'en') && matchesType(dict.en)) return 'en';
+    return null;
+  }
+
   function translate(key, dictOrParams = null, params = null) {
-    const locale = _StringToLowerCase(_String(getLocale()));
+    const rawLocale = _StringTrim(_String(getLocale()));
+    const locale = _StringToLowerCase(rawLocale);
     const shortLocale = _StringSplit(locale, '-')[0];
     let template = _String(key || '');
     let vars = params;
     if (dictOrParams && typeof dictOrParams === 'object' && !_ArrayIsArray(dictOrParams)) {
-      const matchesKeyValue =
-        (_ObjectHasOwn(dictOrParams, locale) && dictOrParams[locale] === template) ||
-        (_ObjectHasOwn(dictOrParams, shortLocale) && dictOrParams[shortLocale] === template) ||
-        (_ObjectHasOwn(dictOrParams, 'en') && dictOrParams.en === template);
-      let matchesTemplateVar = false;
-      if (params === null && !matchesKeyValue && _TEMPLATE_VAR_RE) {
-        _TEMPLATE_VAR_RE.lastIndex = 0;
-        let vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
-        while (vm !== null) {
-          if (_ObjectHasOwn(dictOrParams, vm[1])) {
-            matchesTemplateVar = true;
+      if (params !== null) {
+        const hitKey = resolveLocaleDictKey(dictOrParams, rawLocale, locale, shortLocale);
+        if (hitKey !== null) {
+          template = dictOrParams[hitKey];
+        }
+      } else {
+        const ownKeys = _ObjectKeys(dictOrParams);
+        let allLocaleTagStringEntries = ownKeys.length > 0;
+        let hasKnownLocaleKey = false;
+        for (let i = 0; i < ownKeys.length; i += 1) {
+          const dk = ownKeys[i];
+          if (typeof dictOrParams[dk] !== 'string' || !regexTestSafe(_SAFE_LOCALE_RE, dk)) {
+            allLocaleTagStringEntries = false;
             break;
           }
-          vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
+          const dkLower = _StringToLowerCase(dk);
+          if (dkLower === locale || dkLower === shortLocale || dkLower === 'en' || dkLower === 'ko') {
+            hasKnownLocaleKey = true;
+          }
         }
-      }
-      if (matchesTemplateVar) {
-        vars = dictOrParams;
-      } else if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
-        template = dictOrParams[locale];
-      } else if (_ObjectHasOwn(dictOrParams, shortLocale) && typeof dictOrParams[shortLocale] === 'string') {
-        template = dictOrParams[shortLocale];
-      } else if (_ObjectHasOwn(dictOrParams, 'en') && typeof dictOrParams.en === 'string') {
-        template = dictOrParams.en;
-      } else {
-        vars = dictOrParams;
+        let allKeysAreTemplateVars = false;
+        if (allLocaleTagStringEntries && hasKnownLocaleKey && _TEMPLATE_VAR_RE) {
+          const varNames = _ObjectCreate(null);
+          _TEMPLATE_VAR_RE.lastIndex = 0;
+          let vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
+          while (vm !== null) {
+            varNames[vm[1]] = true;
+            vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
+          }
+          allKeysAreTemplateVars = true;
+          for (let i = 0; i < ownKeys.length; i += 1) {
+            if (!_ObjectHasOwn(varNames, ownKeys[i])) {
+              allKeysAreTemplateVars = false;
+              break;
+            }
+          }
+        }
+        const enEchoesTemplate = _ObjectHasOwn(dictOrParams, 'en') && dictOrParams.en === template;
+        if (allLocaleTagStringEntries && hasKnownLocaleKey && (!allKeysAreTemplateVars || enEchoesTemplate)) {
+          const hitKey = resolveLocaleDictKey(dictOrParams, rawLocale, locale, shortLocale);
+          if (hitKey !== null) {
+            template = dictOrParams[hitKey];
+          }
+        } else {
+          vars = dictOrParams;
+        }
       }
     }
     if (vars && typeof vars === 'object') {
@@ -533,11 +576,14 @@ function createThemeAndI18n(doc, win, opts) {
     return (key, params = null) => {
       const k = _String(key || '');
       if (!k) return '';
+      const rawLocale = _String(getLocale() || 'en');
+      const fullLoc = _StringToLowerCase(rawLocale);
       const lang = getLanguage();
-      const fullLoc = _StringToLowerCase(_String(getLocale() || 'en'));
+      const hitKey = resolveLocaleDictKey(safeBundles, rawLocale, fullLoc, lang, 'object');
       const langDict =
-        (_ObjectHasOwn(safeBundles, fullLoc) && safeBundles[fullLoc] && typeof safeBundles[fullLoc] === 'object' ? safeBundles[fullLoc] : null) ||
-        (_ObjectHasOwn(safeBundles, lang) && safeBundles[lang] && typeof safeBundles[lang] === 'object' ? safeBundles[lang] : null);
+        hitKey !== null && safeBundles[hitKey] && typeof safeBundles[hitKey] === 'object'
+          ? safeBundles[hitKey]
+          : null;
       const enDict = _ObjectHasOwn(safeBundles, 'en') && safeBundles.en && typeof safeBundles.en === 'object' ? safeBundles.en : null;
       const tpl =
         (langDict && _ObjectHasOwn(langDict, k) && typeof langDict[k] === 'string'
@@ -546,7 +592,7 @@ function createThemeAndI18n(doc, win, opts) {
         (enDict && _ObjectHasOwn(enDict, k) && typeof enDict[k] === 'string'
           ? enDict[k]
           : k);
-      return translate(tpl, params);
+      return translate(tpl, null, params);
     };
   }
 

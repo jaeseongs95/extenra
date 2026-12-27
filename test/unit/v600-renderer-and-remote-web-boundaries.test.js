@@ -64,7 +64,7 @@ function runIsolatedNodeCjs(scriptSource, payload = {}) {
       (err, stdout, stderr) => {
         try {
           fs.rmSync(tmpDir, { recursive: true, force: true });
-        } catch (_rmErr) {}
+        } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
         if (err) {
           err.stdout = stdout;
           err.stderr = stderr;
@@ -2708,7 +2708,10 @@ test('renderer privileged UI, coordinators, and kernel reject Object.prototype p
     });
     assert.ok(mountedInlineHandle);
     assert.equal(mountedInlineHandle.attributionBadge.textContent, 'Addon: p-trusted');
-    const inlineBtn = mountedInlineHandle.getElementById('legit-btn');
+    assert.equal(mountedInlineHandle.getElementById('legit-btn'), null);
+    const closedRoots = adminUi.getClosedShadowRoots();
+    const inlineRoot = closedRoots[0];
+    const inlineBtn = inlineRoot.querySelector('[data-ag-node-id="legit-btn"]');
     assert.ok(inlineBtn);
     inlineBtn.dispatchEvent({ type: 'click', isTrusted: true });
     mountedInlineHandle.close();

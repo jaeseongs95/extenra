@@ -209,8 +209,6 @@ function createFakeDomDocument() {
     constructor(nodeType, nodeName) {
       this.nodeType = nodeType;
       this.nodeName = nodeName;
-      this.childNodes = [];
-      this.parentNode = null;
       this.attributes = new Map();
       this._text = '';
       this.className = '';
@@ -219,12 +217,19 @@ function createFakeDomDocument() {
         removeProperty(k) { delete this[k]; },
       };
       this.dataset = {};
-      this.listeners = new Map();
       this.disabled = false;
       this.value = '';
       this.checked = false;
       this.open = false;
       this.isConnected = false;
+      Object.defineProperties(this, {
+        childNodes: { value: [], writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        listeners: { value: new Map(), writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+        _closedRoot: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get firstChild() { return this.childNodes[0] || null; }
     get parentElement() { return this.parentNode; }
@@ -1132,6 +1137,10 @@ test('remote-bridge-server enforces Host checks, framing headers, bundle origin 
   assert.equal(asyncRes.ok, true);
   assert.equal(typeof latestCfg.token, 'string');
   assert.equal(latestCfg.token.length >= 32, true);
+  assert.equal(latestCfg.token, syncRotate.status.token);
+  assert.equal(latestCfg.bundleToken, syncRotate.status.bundleToken);
+  assert.equal(asyncRes.status.token, syncRotate.status.token);
+  assert.equal(asyncRes.status.bundleToken, syncRotate.status.bundleToken);
 });
 
 test('remote-bridge-server validates Host when configured for wildcard bind host', async (t) => {
@@ -1602,18 +1611,34 @@ test('host-loader-builder keeps long Korean and ASCII home paths under 4096 byte
 
 test('electron-host-lifecycle-port parses relative custom-rt/buildSha RUNTIME_DIR loader shims', (t) => {
   const dir = makeTempDir(t, 'extenra-ehl-');
-  const runtimeDir = path.join(dir, 'custom-rt', 'abcd1234');
+  const stubContent = "'use strict';\n";
+  const stubSha = crypto.createHash('sha256').update(stubContent, 'utf8').digest('hex');
+  const fileHashes = {
+    'main/init-main.js': stubSha,
+    'preload/preload-bridge.cjs': stubSha,
+    'renderer/kernel-bundle.cjs': stubSha,
+    'tools/build-remote-cli.cjs': stubSha,
+  };
+  const canonical = Object.keys(fileHashes)
+    .sort()
+    .map((k) => `${k}\0${fileHashes[k]}\n`)
+    .join('');
+  const buildSha256 = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+  const buildSha8 = buildSha256.slice(0, 8);
+  const runtimeDir = path.join(dir, 'custom-rt', buildSha8);
   fs.mkdirSync(path.join(runtimeDir, 'main'), { recursive: true });
   fs.mkdirSync(path.join(runtimeDir, 'preload'), { recursive: true });
   fs.mkdirSync(path.join(runtimeDir, 'renderer'), { recursive: true });
-  fs.writeFileSync(path.join(runtimeDir, 'build-manifest.json'), JSON.stringify({ buildSha8: 'abcd1234', files: {} }));
-  fs.writeFileSync(path.join(runtimeDir, 'main', 'init-main.js'), "'use strict';\n");
-  fs.writeFileSync(path.join(runtimeDir, 'preload', 'preload-bridge.cjs'), "'use strict';\n");
-  fs.writeFileSync(path.join(runtimeDir, 'renderer', 'kernel-bundle.cjs'), "'use strict';\n");
+  fs.mkdirSync(path.join(runtimeDir, 'tools'), { recursive: true });
+  fs.writeFileSync(path.join(runtimeDir, 'build-manifest.json'), JSON.stringify({ schemaVersion: 1, buildSha8, buildSha256, files: fileHashes }));
+  fs.writeFileSync(path.join(runtimeDir, 'main', 'init-main.js'), stubContent);
+  fs.writeFileSync(path.join(runtimeDir, 'preload', 'preload-bridge.cjs'), stubContent);
+  fs.writeFileSync(path.join(runtimeDir, 'renderer', 'kernel-bundle.cjs'), stubContent);
+  fs.writeFileSync(path.join(runtimeDir, 'tools', 'build-remote-cli.cjs'), stubContent);
   const loaderPath = path.join(dir, 'loader.cjs');
   fs.writeFileSync(
     loaderPath,
-    `'use strict';const H={hostVersion:"6.0.4",buildSha8:"abcd1234"};const RUNTIME_DIR=require('node:path').resolve(__dirname,"custom-rt/abcd1234");module.exports={H,RUNTIME_DIR};\n`
+    `'use strict';const H={hostVersion:"6.0.4",buildSha8:${JSON.stringify(buildSha8)}};const RUNTIME_DIR=require('node:path').resolve(__dirname,${JSON.stringify(`custom-rt/${buildSha8}`)});module.exports={H,RUNTIME_DIR};\n`
   );
   const port = createElectronHostLifecyclePort({ distRuntimeDir: runtimeDir });
   const diag = port.diagnoseHost({
@@ -1625,7 +1650,7 @@ test('electron-host-lifecycle-port parses relative custom-rt/buildSha RUNTIME_DI
       HOST_DATA_DIR: dir,
     },
   });
-  assert.equal(diag.installedBuildSha8, 'abcd1234');
+  assert.equal(diag.installedBuildSha8, buildSha8);
   assert.equal(diag.loaderScriptPresent, true);
   assert.equal(diag.stagedRuntimePresent, true);
 });
@@ -2071,8 +2096,7 @@ test('host-settings-ui exposes read-only attributionBadge facade and rejects out
   await ui.refresh();
   ui.openPanel();
   await new Promise((r) => setImmediate(r));
-  const els = ui.getElements();
-  const root = els.shadowRoot || capturedClosedRoot;
+  const root = ui.getClosedShadowRoots()[0] || capturedClosedRoot;
   const portInput = root ? root.querySelector('[data-ah-bridge-port="1"]') : null;
   const saveBtn = root ? root.querySelector('[data-ah-bridge-save="1"]') : null;
   assert.ok(portInput, 'expected remote bridge port input');
@@ -2110,7 +2134,7 @@ test('addon-collector ignores Object.prototype.strictTrustPolicy pollution', (t)
       2
     )
   );
-  fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 1, approvedPlugins: {} }), 'utf8');
+  fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 2, approved: {} }), 'utf8');
   const res = withPatchedObjectProto('strictTrustPolicy', { value: false }, () =>
     collectRemoteWebAddons({
       profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
@@ -2135,25 +2159,34 @@ test('dom-guard blocks unsafe URLs on media/link attrs and rejects foreign shado
     data: 'data:text/html,boom',
   };
   for (const [k, v] of Object.entries(badAttrs)) {
-    const el = createElementSafe(doc, 'div', { attrs: { [k]: v } });
-    assert.equal(el.getAttribute(k), null, `expected ${k} blocked`);
+    assert.throws(
+      () => createElementSafe(doc, 'div', { [k]: v }),
+      /Forbidden URL scheme|ERR_FORBIDDEN/i,
+      `expected ${k} blocked`
+    );
   }
 
   function ShadowRoot() {}
   const foreignShadow = Object.create(ShadowRoot.prototype);
   const prevShadow = globalThis.ShadowRoot;
+  const domGuardPath = require.resolve('../../src/adapters/remote-web/dom-guard');
+  const prevCached = require.cache[domGuardPath];
   globalThis.ShadowRoot = ShadowRoot;
   try {
-    // Re-load dom-guard with ShadowRoot available? Also verify trusted helper path directly
-    assert.equal(typeof clearChildrenSafe, 'function');
+    delete require.cache[domGuardPath];
+    const freshDomGuard = require(domGuardPath);
+    assert.throws(
+      () => freshDomGuard.clearChildrenSafe(foreignShadow),
+      (err) => Boolean(err && err.code === 'ERR_UNTRUSTED_SHADOW_ROOT')
+    );
     const host = doc.createElement('div');
     const child = doc.createElement('span');
     host.appendChild(child);
-    clearChildrenSafe(host);
+    freshDomGuard.clearChildrenSafe(host);
     assert.equal(host.childNodes.length, 0);
-    // Keep foreignShadow reference checked so no dead var
-    assert.ok(foreignShadow instanceof ShadowRoot);
   } finally {
+    if (prevCached) require.cache[domGuardPath] = prevCached;
+    else delete require.cache[domGuardPath];
     if (prevShadow === undefined) delete globalThis.ShadowRoot;
     else globalThis.ShadowRoot = prevShadow;
   }

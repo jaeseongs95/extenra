@@ -1929,8 +1929,8 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
       if (failTabSelect) return { ok: false, reason: 'ERR_TAB_FAIL' };
       return baseKernel.selectSettingsTab(pid, tabId, token);
     },
-    listSettingsTabs() {
-      const base = baseKernel.listSettingsTabs();
+    listSettingsTabs(token) {
+      const base = baseKernel.listSettingsTabs(token);
       if (!includeDisabledTab) return base;
       return [
         ...base,
@@ -2427,10 +2427,11 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
     }
     await t.test('directory junction escape outside pluginDir is rejected', (sub) => {
       if (!junctionCreated) {
-        sub.skip(
-          `OS denied symlink/junction creation (${junctionErr && junctionErr.code ? junctionErr.code : 'unknown'})`
-        );
-        return;
+        if (junctionErr && (junctionErr.code === 'EPERM' || junctionErr.code === 'EACCES')) {
+          sub.skip(`OS denied symlink/junction creation (${junctionErr.code})`);
+          return;
+        }
+        throw junctionErr || new Error('Failed to create test junction');
       }
       const escManifest = path.join(pluginDir, 'escape.json');
       fs.writeFileSync(

@@ -1,6 +1,6 @@
 {
   "name": "@extenra/host",
-  "version": "6.0.4",
+  "version": "6.1.0",
   "description": "Extenra — Vendor-independent API-First native desktop & remote web addon host framework (AddonManifest.v4, modular multi-file renderer bundles, 3-Tier AddonContextV3, dual-key net.fetch, zero-dependency staged runtime, Shadow DOM isolation, SHA-256 trust pinning).",
   "license": "MIT",
   "keywords": [
@@ -28,6 +28,7 @@
     "scripts/build-remote.js",
     "scripts/build-runtime.js",
     "packages/sdk/dist/acorn.cjs",
+    "packages/sdk/src/analyzer-policy.js",
     "packages/sdk/src/js-sink-analyzer.js"
   ],
   "main": "src/index.js",
@@ -46,9 +47,9 @@
     "check:hub": "node scripts/build-hub.js --check",
     "pack:runtime": "node scripts/pack-runtime-release.js",
     "check:solid": "node scripts/check-solid-zero.js",
-    "test": "node --test \"test/unit/**/*.test.js\" \"test/e2e/electron-real-runtime.test.js\"",
-    "test:coverage": "node -e \"require('fs').mkdirSync('coverage',{recursive:true})\" && node --test --test-concurrency=2 --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"bin/**\" --test-coverage-include=\"packages/sdk/src/**\" --test-coverage-include=\"packages/sdk/bin/**\" --test-coverage-include=\"scripts/**\" --test-coverage-exclude=\"node_modules/**\" --test-coverage-exclude=\"test/**\" --test-coverage-exclude=\"dist/**\" --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \"test/unit/**/*.test.js\" \"test/e2e/electron-real-runtime.test.js\" \"test/e2e/v23-remote-web-chromium.test.js\" \"test/e2e/v30-api-first-chromium.test.js\" \"test/e2e/v605-security-and-a11y.test.js\"",
-    "test:e2e:remote": "node --test --test-concurrency=1 \"test/e2e/v23-remote-web-chromium.test.js\" \"test/e2e/v30-api-first-chromium.test.js\" \"test/e2e/v605-security-and-a11y.test.js\"",
+    "test": "node --test \"test/unit/**/*.test.js\" \"test/conformance/**/*.test.js\" \"test/e2e/electron-real-runtime.test.js\"",
+    "test:coverage": "node -e \"require('fs').mkdirSync('coverage',{recursive:true})\" && node --test --test-concurrency=2 --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"bin/**\" --test-coverage-include=\"packages/sdk/src/**\" --test-coverage-include=\"packages/sdk/bin/**\" --test-coverage-include=\"scripts/**\" --test-coverage-exclude=\"node_modules/**\" --test-coverage-exclude=\"test/**\" --test-coverage-exclude=\"dist/**\" --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \"test/unit/**/*.test.js\" \"test/conformance/**/*.test.js\" \"test/e2e/electron-real-runtime.test.js\" \"test/e2e/v23-remote-web-chromium.test.js\" \"test/e2e/v30-api-first-chromium.test.js\" \"test/e2e/v605-security-and-a11y.test.js\" \"test/e2e/v610-test-harness-chromium.test.js\" \"test/e2e/v610-renderer-and-a11y-chromium.test.js\"",
+    "test:e2e:remote": "node --test --test-concurrency=1 \"test/e2e/v23-remote-web-chromium.test.js\" \"test/e2e/v30-api-first-chromium.test.js\" \"test/e2e/v605-security-and-a11y.test.js\" \"test/e2e/v610-test-harness-chromium.test.js\" \"test/e2e/v610-renderer-and-a11y-chromium.test.js\"",
     "test:e2e:isolated": "node test/e2e/e2e-isolated-runtime.cjs",
     "test:all": "npm run check:solid && npm run check:sdk && npm run check:runtime && npm run check:remote && npm run check:hub && npm test && npm run test:e2e:remote && npm run test:e2e:isolated",
     "status": "node ./bin/addon-host.js --status",
@@ -70,6 +71,7 @@
     "acorn": "^8.19.2"
   },
   "devDependencies": {
+    "@jaeseongs95/veridger-test-adapter": "^18.1.1",
     "ajv": "^8.17.1",
     "electron": "^45.7.0"
   }

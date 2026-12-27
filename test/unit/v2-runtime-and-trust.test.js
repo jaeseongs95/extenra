@@ -668,7 +668,7 @@ test('TC-V2-007 (Phase 3 Audit Hardening): CSS quote/escape/at-rule bypasses, mu
   // Clicking a sibling element carrying translate="no" MUST still dismiss overlay (D-07)
   const sibling = makeEl('div');
   sibling.setAttribute('translate', 'no');
-  docListeners.pointerdown({ target: sibling, composedPath: () => [sibling, body] });
+  docListeners.pointerdown({ target: sibling, isTrusted: true, composedPath: () => [sibling, body] });
   assert.equal(popClosed, 1);
 
   // kernel.disposePlugin(id, token) must immediately invalidate handle (D-04)

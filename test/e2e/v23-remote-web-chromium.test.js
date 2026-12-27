@@ -42,7 +42,7 @@ function sha256(str) {
 
 const CLICK_SHADOW_TRUSTED_HELPER = `
 async function ensureInputReady(win) {
-  try { win.setOpacity(0); } catch (_e) { /* headless platforms may not support setOpacity */ }
+  try { win.setOpacity(0); } catch (opErr) { console.warn('[e2e-setOpacity]', opErr && opErr.message ? opErr.message : opErr); }
   win.showInactive();
   win.webContents.focus();
   await new Promise((r) => setTimeout(r, 120));
@@ -162,7 +162,7 @@ test(
         addonHost.ui.registerSettingsPage({
           id: 'rw-tab',
           title: 'RW Status Settings',
-          render() {},
+          getSchema: () => ({ type: 'text', text: 'RW Status Settings' }),
         });
         };
         `,
@@ -453,7 +453,7 @@ app.whenReady().then(async () => {
       '})()'
     );
 
-    try { win.setOpacity(0); } catch (_e) { /* headless platforms may not support setOpacity */ }
+    try { win.setOpacity(0); } catch (opErr) { console.warn('[e2e-setOpacity]', opErr && opErr.message ? opErr.message : opErr); }
     win.showInactive();
     win.webContents.focus();
     await win.webContents.executeJavaScript(
@@ -693,11 +693,8 @@ app.whenReady().then(async () => {
                   addonHost.ui.registerSettingsPage({
                     id: 'mobile-settings',
                     title: 'Mobile Settings Modal',
-                    render(bodyEl, modal) {
-                      const p = document.createElement('p');
-                      p.textContent = 'U6_MODAL_OPENED';
-                      bodyEl.appendChild(p);
-                      document.documentElement.setAttribute('data-u6-modal-open', String(Boolean(modal && modal.element && modal.element.open)));
+                    getSchema() {
+                      return { type: 'text', text: 'U6_MODAL_OPENED' };
                     },
                   });
                 };
@@ -793,7 +790,7 @@ app.whenReady().then(async () => {
             const lateMount = reg2.promise ? await reg2.promise : null;
             return {
               actionCount: document.documentElement.getAttribute('data-u6-action-count'),
-              modalOpen: document.documentElement.getAttribute('data-u6-modal-open'),
+              modalOpen: String(Boolean(document.querySelector('dialog[data-addon-host-v3-overlay="modal"][open]'))),
               lateMounted: document.documentElement.getAttribute('data-u6-late-mounted'),
               lateStatus: lateMount ? lateMount.status : null,
             };
@@ -907,12 +904,9 @@ addonHost.ui.registerCommand('act', {
 addonHost.ui.registerSettingsPage({
   id: 'prefs',
   title: '${displayName} Settings',
-  render(bodyEl, m) {
-    const p = document.createElement('p');
-    p.textContent = '${attrPrefix}_MODAL';
-    bodyEl.appendChild(p);
-    document.documentElement.setAttribute('data-${attrPrefix}-modal', String(Boolean(m && m.element && m.element.open)));
-    if (m && typeof m.close === 'function') m.close();
+  getSchema() {
+    document.documentElement.setAttribute('data-${attrPrefix}-modal', 'true');
+    return { type: 'text', text: '${attrPrefix}_MODAL' };
   },
 });
 document.documentElement.setAttribute('data-${attrPrefix}-mounted', 'yes');
@@ -1852,6 +1846,9 @@ app.whenReady().then(async () => {
       profile: { ...ANTIGRAVITY_REMOTE_WEB_PROFILE, allowedOrigins: [target.origin] },
       allowLoopbackHttp: true,
     });
+    await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: '(() => { const orig = Element.prototype.attachShadow; const map = new WeakMap(); Element.prototype.attachShadow = function(init) { const sr = orig.call(this, init); map.set(this, sr); return sr; }; globalThis.__e2eClosedShadows = map; })();',
+    }]);
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: hostLibCode }]);
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
       code: \`(async () => {
@@ -1872,32 +1869,34 @@ app.whenReady().then(async () => {
           registerModules(defineJs) {
             defineJs('index.js', function(module) {
               module.exports = function(ctx) {
+                const sectionChildren = [];
+                for (let i = 1; i <= 8; i += 1) {
+                  sectionChildren.push({
+                    type: 'section',
+                    id: 'e2e-sec-' + i,
+                    title: '설정 섹션 ' + i,
+                    children: [
+                      { type: 'text', id: 'e2e-sec-txt-' + i, text: '모바일 번역 옵션 상세 항목 ' + i },
+                    ],
+                  });
+                }
+                sectionChildren.push({
+                  type: 'row',
+                  id: 'e2e-foot-row',
+                  children: [
+                    { type: 'button', id: 'e2e-cancel-btn', label: '취소', actionId: 'cancel' },
+                    { type: 'button', id: 'e2e-save-btn', label: '저장 및 적용', variant: 'primary', actionId: 'save' },
+                  ],
+                });
                 const modal = ctx.ui.openModal({
                   title: '한국어 번역 설정',
                   placement: { zone: 'surface-center', width: 516 },
+                  tree: {
+                    type: 'stack',
+                    id: 'e2e-mob-root',
+                    children: sectionChildren,
+                  },
                 });
-                const card = document.createElement('div');
-                card.style.cssText = 'display:flex;flex-direction:column;gap:12px;color:#e5e7eb;font-size:13px';
-                for (let i = 1; i <= 8; i += 1) {
-                  const box = document.createElement('div');
-                  box.style.cssText = 'padding:28px 14px;border-radius:10px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.04)';
-                  box.textContent = '설정 섹션 ' + i;
-                  card.appendChild(box);
-                }
-                const foot = document.createElement('div');
-                foot.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;padding-top:4px';
-                const cancelBtn = document.createElement('button');
-                cancelBtn.type = 'button';
-                cancelBtn.textContent = '취소';
-                const saveBtn = document.createElement('button');
-                saveBtn.id = 'e2e-save-btn';
-                saveBtn.type = 'button';
-                saveBtn.textContent = '저장 및 적용';
-                saveBtn.style.cssText = 'padding:8px 14px;border-radius:8px;background:#2563eb;color:#fff;border:none';
-                foot.appendChild(cancelBtn);
-                foot.appendChild(saveBtn);
-                card.appendChild(foot);
-                modal.bodyEl.appendChild(card);
                 modal.reposition();
                 globalThis.__e2eCloseModal = () => modal.close();
               };
@@ -1910,27 +1909,31 @@ app.whenReady().then(async () => {
     }]);
     await new Promise((r) => setTimeout(r, 180));
 
-    const modalCheck = await win.webContents.executeJavaScript(\`(() => {
-      const dlg = document.querySelector('dialog[data-addon-host-modal-dialog="1"]');
-      const dRect = dlg ? dlg.getBoundingClientRect() : null;
-      const sh = dlg ? dlg.firstElementChild : null;
-      const sr = sh ? sh.shadowRoot : null;
-      const titleEl = sr ? sr.querySelector('.ag-ui-title') : null;
-      const tRect = titleEl ? titleEl.getBoundingClientRect() : null;
-      const bodyEl = sr ? sr.querySelector('.ag-ui-body') : null;
-      if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
-      const saveBtn = sr ? sr.getElementById('e2e-save-btn') : null;
-      const sRect = saveBtn ? saveBtn.getBoundingClientRect() : null;
-      return {
-        dialogBottom: dRect ? dRect.bottom : -1,
-        dialogTop: dRect ? dRect.top : -1,
-        titleText: titleEl ? titleEl.textContent : '',
-        titleWidth: tRect ? tRect.width : 0,
-        titleScrollWidth: titleEl ? titleEl.scrollWidth : 0,
-        titleClientWidth: titleEl ? titleEl.clientWidth : 0,
-        saveBottom: sRect ? sRect.bottom : -1,
-      };
-    })()\`);
+    const modalCheck = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: \`(() => {
+        const dlg = document.querySelector('dialog[data-addon-host-modal-dialog="1"]');
+        const dRect = dlg ? dlg.getBoundingClientRect() : null;
+        const sh = dlg ? dlg.firstElementChild : null;
+        const sr = sh ? (sh.shadowRoot || (globalThis.__e2eClosedShadows && globalThis.__e2eClosedShadows.get(sh)) || null) : null;
+        const titleEl = sr ? sr.querySelector('.ag-ui-title') : null;
+        const tRect = titleEl ? titleEl.getBoundingClientRect() : null;
+        const bodyEl = sr ? sr.querySelector('.ag-ui-body') : null;
+        if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
+        const canvasHost = (sh ? sh.querySelector('.ag-overlay-canvas-host') : null) || (sr ? sr.querySelector('.ag-overlay-canvas-host') : null);
+        const canvasSr = canvasHost ? (canvasHost.shadowRoot || (globalThis.__e2eClosedShadows && globalThis.__e2eClosedShadows.get(canvasHost)) || null) : null;
+        const saveBtn = (canvasSr ? canvasSr.getElementById('e2e-save-btn') : null) || (sr ? (sr.getElementById('e2e-save-btn') || sr.querySelector('[data-ag-node-id="e2e-save-btn"]')) : null);
+        const sRect = saveBtn ? saveBtn.getBoundingClientRect() : null;
+        return {
+          dialogBottom: dRect ? dRect.bottom : -1,
+          dialogTop: dRect ? dRect.top : -1,
+          titleText: titleEl ? titleEl.textContent : '',
+          titleWidth: tRect ? tRect.width : 0,
+          titleScrollWidth: titleEl ? titleEl.scrollWidth : 0,
+          titleClientWidth: titleEl ? titleEl.clientWidth : 0,
+          saveBottom: sRect ? sRect.bottom : -1,
+        };
+      })()\`,
+    }]);
     await saveShot(win, shotDir, 'modal-mobile-fit.png');
 
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
@@ -2068,9 +2071,10 @@ app.whenReady().then(async () => {
         const k = globalThis.__addonHostKernel;
         const tok = '0123456789abcdef0123456789abcdef';
         const boot = k.boot({
+          hostToken: tok,
           bridge: { docGenId: 1, profileId: 'antigravity-desktop', surface: 'desktop' },
           uiAnchors: {},
-        }, tok);
+        });
         const ctx = k.createPluginHandle({
           schemaVersion: 4,
           apiVersion: 3,
@@ -2094,7 +2098,7 @@ app.whenReady().then(async () => {
         };
 
         // Tamper shared World 998 globals & prototypes AFTER boot
-        try { delete Navigator.prototype.userActivation; } catch (_e) {}
+        try { delete Navigator.prototype.userActivation; } catch (_delErr) { globalThis.__w14Stats.tamperErrors = (globalThis.__w14Stats.tamperErrors || 0) + 1; }
         try {
           Object.defineProperty(window, 'navigator', {
             configurable: true,
@@ -2110,7 +2114,7 @@ app.whenReady().then(async () => {
               };
             },
           });
-        } catch (_e) {}
+        } catch (_defErr) { globalThis.__w14Stats.tamperErrors = (globalThis.__w14Stats.tamperErrors || 0) + 1; }
         Object.defineProperty(Object.prototype, 'get', {
           configurable: true,
           writable: true,
@@ -2159,7 +2163,7 @@ app.whenReady().then(async () => {
               return { writeText() { globalThis.__w14Stats.navClipGetSpy += 100; return Promise.resolve(); } };
             },
           });
-        } catch (_e) {}
+        } catch (_defErr) { globalThis.__w14Stats.tamperErrors = (globalThis.__w14Stats.tamperErrors || 0) + 1; }
         const origCreateEl = Document.prototype.createElement;
         Document.prototype.createElement = function(tag) {
           if (String(tag).toLowerCase() === 'input') {

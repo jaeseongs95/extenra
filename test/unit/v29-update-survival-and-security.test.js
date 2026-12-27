@@ -373,7 +373,7 @@ test('TC-V29-03: Layer-1 Module._load hook fails open verbatim on ACK timeout / 
     assert.equal(hookTimeout.getStatus().lastHandoff.reason, 'ERR_RECONCILE_ACK_TIMEOUT');
     assert.equal(killedUnackedChild, true, 'Timed-out helper must be cancelled/killed');
     assert.equal(fs.existsSync(`${timedOutAckPath}.cancel`), true, 'Cancel sentinel must be written on ACK timeout');
-    try { fs.unlinkSync(`${timedOutAckPath}.cancel`); } catch (_e) {}
+    try { fs.unlinkSync(`${timedOutAckPath}.cancel`); } catch (rmErr) { if (rmErr && rmErr.code !== 'ENOENT') throw rmErr; }
     hookTimeout.dispose();
 
     // Case B: Helper emits READY:<pid> ACK -> suppresses isForceRunAfter = false
@@ -489,7 +489,7 @@ test('TC-V29-03: Layer-1 Module._load hook fails open verbatim on ACK timeout / 
     assert.deepEqual(errCalls[0], { isSilent: true, isForceRunAfter: true });
     assert.equal(hookSpawnErr.getStatus().lastHandoff.failOpen, true);
     if (caseDAckPath) {
-      try { fs.unlinkSync(`${caseDAckPath}.cancel`); } catch (_e) {}
+      try { fs.unlinkSync(`${caseDAckPath}.cancel`); } catch (rmErr) { if (rmErr && rmErr.code !== 'ENOENT') throw rmErr; }
     }
     hookSpawnErr.dispose();
 
@@ -925,7 +925,14 @@ test('TC-V29-06: Remote Web drawer click handlers ignore synthetic untrusted cli
         defineJs('index.js', (module) => {
           module.exports = (addonHost) => {
             addonHost.ui.registerCommand('do-it', { label: 'Do It', run() { actionCalls += 1; } });
-            addonHost.ui.registerSettingsPage({ id: 'cfg', title: 'Cfg', render() { tabCalls += 1; } });
+            addonHost.ui.registerSettingsPage({
+              id: 'cfg',
+              title: 'Cfg',
+              getSchema() {
+                tabCalls += 1;
+                return { type: 'text', text: 'Cfg' };
+              },
+            });
           };
         });
       },

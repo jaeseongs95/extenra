@@ -85,8 +85,8 @@ function makeV4Manifest(overrides = {}) {
 
 function createBootedTestKernel() {
   const hostToken = 'v600-test-host-token-0123456789abcdef';
-  const kernel = createRendererKernel({
-    doc: {
+  const kernel = createRendererKernel(
+    {
       documentElement: { setAttribute() {}, removeAttribute() {}, getAttribute: () => null },
       head: { appendChild() {} },
       body: { appendChild() {} },
@@ -96,7 +96,7 @@ function createBootedTestKernel() {
       addEventListener() {},
       removeEventListener() {},
     },
-    win: {
+    {
       innerWidth: 1280,
       innerHeight: 800,
       addEventListener() {},
@@ -105,8 +105,8 @@ function createBootedTestKernel() {
       clearTimeout,
       setInterval,
       clearInterval,
-    },
-  });
+    }
+  );
   kernel.boot({
     docGenId: 1,
     hostToken,

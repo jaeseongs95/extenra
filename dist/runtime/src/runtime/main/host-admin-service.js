@@ -18,7 +18,7 @@ const childProcess = require('node:child_process');
 const { parseSafeJson } = require('../shared/safe-json');
 const { validatePluginId } = require('../../core/manifest-validator');
 const { planAddonExecution, planAddonExecutionAsync } = require('../../core/lifecycle-coordinator');
-const { loadRawManifestsFromDirAsync } = require('../../adapters/manifest-loader');
+const { loadRawManifestsFromDir, loadRawManifestsFromDirAsync } = require('../../adapters/manifest-loader');
 const {
   acquireExclusiveLockDetailedAsync,
   releaseExclusiveLockAsync,
@@ -54,6 +54,7 @@ const {
   TRUST_POLICY_SCHEMA_VERSION,
   readVerifiedRendererBundle,
   readVerifiedRendererBundleAsync,
+  loadTrustPolicyFile,
   loadTrustPolicyFileAsync,
   snapshotPluginBundleInMemory,
   snapshotPluginBundleInMemoryAsync,
@@ -200,11 +201,15 @@ function resolveJsEntryFromWindowsCmdShim(cmdFilePath) {
   if (!relFromShim || relFromShim === '..' || relFromShim.startsWith(`..${path.sep}`) || path.isAbsolute(relFromShim)) {
     return null;
   }
+  const candStat = lstatSafeNoFollow(candidate);
   if (
     isUnsafePlatformPath(candidate) ||
     !isSafeShellQuotedPath(candidate) ||
     hasUnsafeAncestorDirectory(candidate) ||
-    !isRegularNonSymlinkFile(candidate)
+    !candStat ||
+    candStat.isSymbolicLink() ||
+    !candStat.isFile() ||
+    statNlinkExceedsOne(candStat)
   ) {
     return null;
   }
@@ -269,10 +274,15 @@ function classifyFoundCommandCandidate(commandName, candidate, pathExtEnv) {
   };
 }
 
-function resolveCommandOnPath(
-  commandName = DEFAULT_CLI_COMMAND_NAME,
-  { pathEnv = undefined, pathExtEnv = undefined } = {}
-) {
+function ownProp(obj, key) {
+  return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function resolveCommandOnPath(commandName = DEFAULT_CLI_COMMAND_NAME, options = null) {
+  const pathEnv = ownProp(options, 'pathEnv');
+  const pathExtEnv = ownProp(options, 'pathExtEnv');
+  const rawRecordDiag = ownProp(options, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
   const miss = { found: false, command: null, resolvedPath: null, directlyExecutable: false, jsEntryPath: null };
   if (typeof commandName !== 'string' || !commandName.trim() || UNSAFE_SHELL_PATH_RE.test(commandName)) {
     return miss;
@@ -297,7 +307,9 @@ function resolveCommandOnPath(
         if (matched) return matched;
       } catch (err) {
         if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) {
-          process.stderr.write(`[host-admin-service] path lookup warning: ${toSafeClosedCode(err && err.code, 'ERR_PATH_LOOKUP')}\n`);
+          if (recordDiag) {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PATH_LOOKUP_ERR', toSafeClosedCode(err && err.code, 'ERR_PATH_LOOKUP'));
+          }
         }
       }
     }
@@ -309,14 +321,14 @@ function resolveCommandOnPath(
  * Checks whether command on path.
  *
  * @param {string} [commandName]
- * @param {{ pathEnv?: unknown, pathExtEnv?: unknown }} [options]
+ * @param {{ pathEnv?: unknown, pathExtEnv?: unknown, recordDiag?: ((level: string, event: string, message: string) => void) | null }} [options]
  * @returns {boolean}
  */
-function isCommandOnPath(
-  commandName = DEFAULT_CLI_COMMAND_NAME,
-  { pathEnv = undefined, pathExtEnv = undefined } = {}
-) {
-  return resolveCommandOnPath(commandName, { pathEnv, pathExtEnv }).found;
+function isCommandOnPath(commandName = DEFAULT_CLI_COMMAND_NAME, options = null) {
+  const pathEnv = ownProp(options, 'pathEnv');
+  const pathExtEnv = ownProp(options, 'pathExtEnv');
+  const recordDiag = ownProp(options, 'recordDiag');
+  return resolveCommandOnPath(commandName, { pathEnv, pathExtEnv, recordDiag }).found;
 }
 
 async function resolveJsEntryFromWindowsCmdShimAsync(cmdFilePath) {
@@ -339,11 +351,15 @@ async function resolveJsEntryFromWindowsCmdShimAsync(cmdFilePath) {
   if (!relFromShim || relFromShim === '..' || relFromShim.startsWith(`..${path.sep}`) || path.isAbsolute(relFromShim)) {
     return null;
   }
+  const candStat = await lstatSafeNoFollowAsync(candidate);
   if (
     isUnsafePlatformPath(candidate) ||
     !isSafeShellQuotedPath(candidate) ||
     (await hasUnsafeAncestorDirectoryAsync(candidate)) ||
-    !(await isRegularNonSymlinkFileAsync(candidate))
+    !candStat ||
+    candStat.isSymbolicLink() ||
+    !candStat.isFile() ||
+    statNlinkExceedsOne(candStat)
   ) {
     return null;
   }
@@ -376,10 +392,11 @@ async function classifyFoundCommandCandidateAsync(commandName, candidate, pathEx
   return { found: true, command: commandName, resolvedPath: resolvedCand, directlyExecutable: true, jsEntryPath: null };
 }
 
-async function resolveCommandOnPathAsync(
-  commandName = DEFAULT_CLI_COMMAND_NAME,
-  { pathEnv = undefined, pathExtEnv = undefined } = {}
-) {
+async function resolveCommandOnPathAsync(commandName = DEFAULT_CLI_COMMAND_NAME, options = null) {
+  const pathEnv = ownProp(options, 'pathEnv');
+  const pathExtEnv = ownProp(options, 'pathExtEnv');
+  const rawRecordDiag = ownProp(options, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
   const miss = { found: false, command: null, resolvedPath: null, directlyExecutable: false, jsEntryPath: null };
   if (typeof commandName !== 'string' || !commandName.trim() || UNSAFE_SHELL_PATH_RE.test(commandName)) {
     return miss;
@@ -403,7 +420,9 @@ async function resolveCommandOnPathAsync(
         if (matched) return matched;
       } catch (err) {
         if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) {
-          process.stderr.write(`[host-admin-service] path lookup warning: ${toSafeClosedCode(err && err.code, 'ERR_PATH_LOOKUP')}\n`);
+          if (recordDiag) {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PATH_LOOKUP_ERR', toSafeClosedCode(err && err.code, 'ERR_PATH_LOOKUP'));
+          }
         }
       }
     }
@@ -672,16 +691,22 @@ function selectCliSubcommandResolution(safeCmd, argsSuffix, { explicitCli, bundl
   return finalizeCliSubcommandResult(safeCmd, argsSuffix, pathRes, null, metaRes.cliMetaError);
 }
 
-function resolveCliSubcommandTargetSync({
-  subcommandFlag = CLI_FLAG_BUILD_REMOTE,
-  remoteDistDir = null,
-  cliCommandName = DEFAULT_CLI_COMMAND_NAME,
-  cliEntryPath = null,
-  hostCliMetaPath = null,
-  bundledBuildRemoteCliPath = DEFAULT_BUNDLED_BUILD_REMOTE_CLI,
-  pathEnv = undefined,
-  pathExtEnv = undefined,
-} = {}) {
+function resolveCliSubcommandTargetSync(options = null) {
+  const rawSub = ownProp(options, 'subcommandFlag');
+  const subcommandFlag = rawSub !== undefined ? rawSub : CLI_FLAG_BUILD_REMOTE;
+  const rawDist = ownProp(options, 'remoteDistDir');
+  const remoteDistDir = rawDist !== undefined ? rawDist : null;
+  const rawCmd = ownProp(options, 'cliCommandName');
+  const cliCommandName = rawCmd !== undefined ? rawCmd : DEFAULT_CLI_COMMAND_NAME;
+  const rawCliEntry = ownProp(options, 'cliEntryPath');
+  const cliEntryPath = rawCliEntry !== undefined ? rawCliEntry : null;
+  const rawMeta = ownProp(options, 'hostCliMetaPath');
+  const hostCliMetaPath = rawMeta !== undefined ? rawMeta : null;
+  const rawBundled = ownProp(options, 'bundledBuildRemoteCliPath');
+  const bundledBuildRemoteCliPath = rawBundled !== undefined ? rawBundled : DEFAULT_BUNDLED_BUILD_REMOTE_CLI;
+  const pathEnv = ownProp(options, 'pathEnv');
+  const pathExtEnv = ownProp(options, 'pathExtEnv');
+  const recordDiag = ownProp(options, 'recordDiag') || null;
   const { safeCmd, argsSuffix } = parseCliSubcommandInputs(subcommandFlag, remoteDistDir, cliCommandName);
   const explicitCli = resolveSafeCliFileSync(cliEntryPath);
   const bundledCli =
@@ -692,7 +717,7 @@ function resolveCliSubcommandTargetSync({
   const hasMetaCli = Boolean(cliMeta && cliMeta.ok && cliMeta.cliEntryPath);
   const pathRes =
     !explicitCli && !bundledCli && !hasMetaCli
-      ? findCliCommandResolutionOnPath(safeCmd, { pathEnv, pathExtEnv })
+      ? findCliCommandResolutionOnPath(safeCmd, { pathEnv, pathExtEnv, recordDiag })
       : null;
   return {
     result: selectCliSubcommandResolution(safeCmd, argsSuffix, { explicitCli, bundledCli, cliMeta, pathRes }),
@@ -701,16 +726,22 @@ function resolveCliSubcommandTargetSync({
   };
 }
 
-async function resolveCliSubcommandTargetAsync({
-  subcommandFlag = CLI_FLAG_BUILD_REMOTE,
-  remoteDistDir = null,
-  cliCommandName = DEFAULT_CLI_COMMAND_NAME,
-  cliEntryPath = null,
-  hostCliMetaPath = null,
-  bundledBuildRemoteCliPath = DEFAULT_BUNDLED_BUILD_REMOTE_CLI,
-  pathEnv = undefined,
-  pathExtEnv = undefined,
-} = {}) {
+async function resolveCliSubcommandTargetAsync(options = null) {
+  const rawSub = ownProp(options, 'subcommandFlag');
+  const subcommandFlag = rawSub !== undefined ? rawSub : CLI_FLAG_BUILD_REMOTE;
+  const rawDist = ownProp(options, 'remoteDistDir');
+  const remoteDistDir = rawDist !== undefined ? rawDist : null;
+  const rawCmd = ownProp(options, 'cliCommandName');
+  const cliCommandName = rawCmd !== undefined ? rawCmd : DEFAULT_CLI_COMMAND_NAME;
+  const rawCliEntry = ownProp(options, 'cliEntryPath');
+  const cliEntryPath = rawCliEntry !== undefined ? rawCliEntry : null;
+  const rawMeta = ownProp(options, 'hostCliMetaPath');
+  const hostCliMetaPath = rawMeta !== undefined ? rawMeta : null;
+  const rawBundled = ownProp(options, 'bundledBuildRemoteCliPath');
+  const bundledBuildRemoteCliPath = rawBundled !== undefined ? rawBundled : DEFAULT_BUNDLED_BUILD_REMOTE_CLI;
+  const pathEnv = ownProp(options, 'pathEnv');
+  const pathExtEnv = ownProp(options, 'pathExtEnv');
+  const recordDiag = ownProp(options, 'recordDiag') || null;
   const { safeCmd, argsSuffix } = parseCliSubcommandInputs(subcommandFlag, remoteDistDir, cliCommandName);
   const explicitCli = await resolveSafeCliFileAsync(cliEntryPath);
   const bundledCli =
@@ -722,7 +753,7 @@ async function resolveCliSubcommandTargetAsync({
   const hasMetaCli = Boolean(cliMeta && cliMeta.ok && cliMeta.cliEntryPath);
   const pathRes =
     !explicitCli && !bundledCli && !hasMetaCli
-      ? await findCliCommandResolutionOnPathAsync(safeCmd, { pathEnv, pathExtEnv })
+      ? await findCliCommandResolutionOnPathAsync(safeCmd, { pathEnv, pathExtEnv, recordDiag })
       : null;
   return {
     result: selectCliSubcommandResolution(safeCmd, argsSuffix, { explicitCli, bundledCli, cliMeta, pathRes }),
@@ -837,10 +868,11 @@ function readRemotePreferencesFile(prefsPath) {
  * @returns {boolean}
  */
 function isAddonEnabledInRemotePreferences(prefs, pluginId) {
-  if (!prefs || !prefs.addons || typeof pluginId !== 'string') return true;
-  const rec = getOwnPlainObject(prefs.addons, pluginId);
+  const addons = ownProp(prefs, 'addons');
+  if (!addons || typeof addons !== 'object' || typeof pluginId !== 'string') return true;
+  const rec = getOwnPlainObject(addons, pluginId);
   if (!rec) return true;
-  return rec.enabled !== false;
+  return ownProp(rec, 'enabled') !== false;
 }
 
 function writeJsonFileAtomic(filePath, nextData, { maxBytes, tmpPrefix, errPrefix }) {
@@ -949,7 +981,8 @@ async function writeRemotePreferencesFileAtomicAsync(prefsPath, nextData) {
 function normalizePluginNetApprovalEntry(entry, forbiddenHosts = []) {
   const hosts = [];
   const seenHosts = new Set();
-  const rawHosts = Array.isArray(entry && entry.approvedHttpsHosts) ? entry.approvedHttpsHosts : [];
+  const rawHostsProp = ownProp(entry, 'approvedHttpsHosts');
+  const rawHosts = Array.isArray(rawHostsProp) ? rawHostsProp : [];
   for (let i = 0; i < rawHosts.length && hosts.length < 16; i += 1) {
     const raw = String(rawHosts[i] || '').trim();
     if (!raw) continue;
@@ -970,7 +1003,8 @@ function normalizePluginNetApprovalEntry(entry, forbiddenHosts = []) {
   }
   const ports = [];
   const seenPorts = new Set();
-  const rawPorts = Array.isArray(entry && entry.loopbackPorts) ? entry.loopbackPorts : [];
+  const rawPortsProp = ownProp(entry, 'loopbackPorts');
+  const rawPorts = Array.isArray(rawPortsProp) ? rawPortsProp : [];
   for (let i = 0; i < rawPorts.length && ports.length < 16; i += 1) {
     const n = Number(rawPorts[i]);
     if (Number.isInteger(n) && n >= 1024 && n <= 65535 && !seenPorts.has(n)) {
@@ -1339,48 +1373,50 @@ function isOfflineConfigBridgeManifest(manifest, remoteProfileId) {
  * Creates the main-process Host Administration Service powering Desktop & Remote Settings UI state,
  * addon trust approval/revocation, GitHub install/update orchestration, and Remote Web rebuilds.
  *
- * @param {Record<string, unknown>} options
+ * @param {Record<string, unknown>} [rawOpts]
  * @returns {Record<string, Function>}
  */
-function createHostAdminService({
-  hostVersion = HOST_VERSION,
-  buildSha8 = 'dev',
-  profile = {},
-  addonsDir = null,
-  pluginsRootDir = null,
-  trustPolicyPath = null,
-  addonsLockPath = null,
-  remotePrefsPath = null,
-  hostPrefsPath = null,
-  remoteDistDir = null,
-  hostCliMetaPath = null,
-  cliEntryPath = null,
-  bundledBuildRemoteCliPath = DEFAULT_BUNDLED_BUILD_REMOTE_CLI,
-  cliCommandName = DEFAULT_CLI_COMMAND_NAME,
-  pathEnv = undefined,
-  pathExtEnv = undefined,
-  strictTrustPolicy = true,
-  fsPort = null,
-  isEnabledInDesktopConfig = () => true,
-  isEnabledInDesktopConfigAsync = null,
-  loadRawManifests = null,
-  loadRawManifestsAsync = null,
-  planDesktopAddons = null,
-  planDesktopAddonsAsync = null,
-  readCurrentPolicy = null,
-  readCurrentPolicyAsync = null,
-  getLifecycleStates = () => ({}),
-  onPolicyOrAddonsChanged = null,
-  githubInstaller = null,
-  httpsModule = null,
-  lookupFn = null,
-  trustedSourcesPath = null,
-  updateManager = null,
-  remoteBridgeServer = null,
-  runBuildRemote = null,
-  writeClipboardText = null,
-  recordDiag = () => {},
-} = {}) {
+function createHostAdminService(rawOpts = {}) {
+  const opts = rawOpts && typeof rawOpts === 'object' ? Object.assign(Object.create(null), rawOpts) : Object.create(null);
+  const {
+    hostVersion = HOST_VERSION,
+    buildSha8 = 'dev',
+    profile = {},
+    addonsDir = null,
+    pluginsRootDir = null,
+    trustPolicyPath = null,
+    addonsLockPath = null,
+    remotePrefsPath = null,
+    hostPrefsPath = null,
+    remoteDistDir = null,
+    hostCliMetaPath = null,
+    cliEntryPath = null,
+    bundledBuildRemoteCliPath = DEFAULT_BUNDLED_BUILD_REMOTE_CLI,
+    cliCommandName = DEFAULT_CLI_COMMAND_NAME,
+    pathEnv = undefined,
+    pathExtEnv = undefined,
+    strictTrustPolicy = true,
+    fsPort = null,
+    isEnabledInDesktopConfig = () => true,
+    isEnabledInDesktopConfigAsync = null,
+    loadRawManifests = null,
+    loadRawManifestsAsync = null,
+    planDesktopAddons = null,
+    planDesktopAddonsAsync = null,
+    readCurrentPolicy = null,
+    readCurrentPolicyAsync = null,
+    getLifecycleStates = () => ({}),
+    onPolicyOrAddonsChanged = null,
+    githubInstaller = null,
+    httpsModule = null,
+    lookupFn = null,
+    trustedSourcesPath = null,
+    updateManager = null,
+    remoteBridgeServer = null,
+    runBuildRemote = null,
+    writeClipboardText = null,
+    recordDiag = () => {},
+  } = opts;
   const effectiveHostDataDir = addonsDir ? path.dirname(path.resolve(addonsDir)) : null;
   const effectiveTrustPolicyPath =
     trustPolicyPath ||
@@ -1388,13 +1424,22 @@ function createHostAdminService({
   const effectiveAddonsLockPath =
     addonsLockPath ||
     (effectiveHostDataDir ? path.join(effectiveHostDataDir, 'addon-host-addons.lock') : null);
-  const effectiveLoadRawManifestsSync = typeof loadRawManifests === 'function' ? loadRawManifests : () => [];
+  const effectiveLoadRawManifestsSync =
+    typeof loadRawManifests === 'function'
+      ? loadRawManifests
+      : (targetDir = addonsDir) => (targetDir ? loadRawManifestsFromDir(targetDir) : []);
   const effectivePlanDesktopAddonsSync =
     typeof planDesktopAddons === 'function' ? planDesktopAddons : () => ({ active: [], disabled: [], rejected: [] });
   const effectiveReadCurrentPolicySync =
     typeof readCurrentPolicy === 'function'
       ? readCurrentPolicy
-      : () => ({ schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} });
+      : () => {
+          if (effectiveTrustPolicyPath) {
+            const loaded = loadTrustPolicyFile(effectiveTrustPolicyPath);
+            if (loaded && loaded.ok && loaded.policy) return loaded.policy;
+          }
+          return { schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} };
+        };
   const effectiveLoadRawManifestsAsync = async (targetDir = addonsDir) => {
     if (typeof loadRawManifestsAsync === 'function') return await loadRawManifestsAsync(targetDir);
     if (typeof loadRawManifests === 'function') return await loadRawManifests(targetDir);
@@ -1466,12 +1511,14 @@ function createHostAdminService({
       recordDiag,
       disableScheduler: true,
     });
+  const rawProfileRemoteId = ownProp(profile, 'remoteProfileId');
   const effectiveRemoteProfileId =
-    typeof profile.remoteProfileId === 'string' && profile.remoteProfileId.trim()
-      ? profile.remoteProfileId.trim()
+    typeof rawProfileRemoteId === 'string' && rawProfileRemoteId.trim()
+      ? rawProfileRemoteId.trim()
       : null;
-  const effectiveRemoteCapabilities = Array.isArray(profile.remoteSupportedCapabilities)
-    ? profile.remoteSupportedCapabilities
+  const rawProfileRemoteCaps = ownProp(profile, 'remoteSupportedCapabilities');
+  const effectiveRemoteCapabilities = Array.isArray(rawProfileRemoteCaps)
+    ? rawProfileRemoteCaps
     : [CAPABILITIES.RENDERER];
 
   function finalizeTrustedAddonPinningResult({
@@ -1729,8 +1776,7 @@ function createHostAdminService({
     const desktopActive = stateCtx.desktopMaps.activeById.get(rawId) || null;
     const base = extractBasicAddonFields(entry, desktopActive);
     const privReqs = getPrivilegedRequirements(base.activeManifest);
-    const candidateAddon = desktopActive || stateCtx.remoteMaps.activeById.get(base.pluginId) || null;
-    return { desktopActive, base, privReqs, candidateAddon };
+    return { desktopActive, base, privReqs };
   }
 
   function assembleAddonStateItem(prefix, trustInfo, stateCtx) {
@@ -1845,6 +1891,7 @@ function createHostAdminService({
       bundledBuildRemoteCliPath: effectiveBundledBuildRemoteCliPath,
       pathEnv,
       pathExtEnv,
+      recordDiag,
     };
   }
 
@@ -2203,7 +2250,8 @@ function createHostAdminService({
       return { ok: false, reason: 'ERR_CLIPBOARD_UNAVAILABLE' };
     }
     const fullStatus = remoteBridgeServer.getStatus({ includeSecrets: true });
-    const value = fullStatus && typeof fullStatus[fieldName] === 'string' ? fullStatus[fieldName] : '';
+    const rawValue = ownProp(fullStatus, fieldName);
+    const value = typeof rawValue === 'string' ? rawValue : '';
     if (!value) {
       return { ok: false, reason: missingReason };
     }
@@ -2230,7 +2278,8 @@ function createHostAdminService({
       typeof remoteBridgeServer.getStatusAsync === 'function'
         ? await remoteBridgeServer.getStatusAsync({ includeSecrets: true })
         : remoteBridgeServer.getStatus({ includeSecrets: true });
-    const value = fullStatus && typeof fullStatus[fieldName] === 'string' ? fullStatus[fieldName] : '';
+    const rawValue = ownProp(fullStatus, fieldName);
+    const value = typeof rawValue === 'string' ? rawValue : '';
     if (!value) {
       return { ok: false, reason: missingReason };
     }
@@ -2343,7 +2392,11 @@ function createHostAdminService({
         }
     });
 
-    if (resolvedCli && !isUnsafePlatformPath(resolvedCli) && (await isRegularNonSymlinkFileAsync(resolvedCli))) {
+    if (resolvedCli && !isUnsafePlatformPath(resolvedCli)) {
+      const cliStat = await lstatSafeNoFollowAsync(resolvedCli);
+      if (!cliStat || cliStat.isSymbolicLink() || !cliStat.isFile() || statNlinkExceedsOne(cliStat)) {
+        return makeAdminFailure('ERR_HOST_CLI_ENTRY_MISSING', {}, 'ERR_HOST_CLI_ENTRY_MISSING');
+      }
       const allowCliMetaNodeExec = Boolean(
         cliMeta &&
         cliMeta.ok &&
@@ -2450,39 +2503,69 @@ function createHostAdminService({
     };
   }
 
+  function finishPrefsWrite(writeRes, diagCode, subject, failExtras) {
+    if (!writeRes.ok) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagCode, `${subject}: ${writeRes.reason}`);
+      return { ok: false, reason: writeRes.reason, ...failExtras };
+    }
+    return { ok: true };
+  }
+
+  function runPrefsLockedSync({ filePath, lockErrPrefix, diagCode, subject, failExtras, mutate }) {
+    const pathErr = validatePrefsPathForLock(filePath, lockErrPrefix);
+    if (pathErr) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagCode, `${subject}: ${pathErr}`);
+      return { ok: false, reason: pathErr, ...failExtras };
+    }
+    return withExclusiveFileLockSync(`${path.resolve(filePath)}.lock`, mutate, {
+      onLockError: (lockRes) => {
+        const reason = mapPrefsLockError(lockErrPrefix, lockRes);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagCode, `${subject}: ${reason}`);
+        return { ok: false, reason, ...failExtras };
+      },
+    });
+  }
+
+  async function runPrefsLockedAsync({ filePath, lockErrPrefix, diagCode, subject, failExtras, mutate }) {
+    const pathErr = validatePrefsPathForLock(filePath, lockErrPrefix);
+    if (pathErr) {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagCode, `${subject}: ${pathErr}`);
+      return { ok: false, reason: pathErr, ...failExtras };
+    }
+    return withExclusiveFileLockAsync(`${path.resolve(filePath)}.lock`, mutate, {
+      onLockError: (lockRes) => {
+        const reason = mapPrefsLockError(lockErrPrefix, lockRes);
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagCode, `${subject}: ${reason}`);
+        return { ok: false, reason, ...failExtras };
+      },
+    });
+  }
+
   function setRemoteAddonPreference(pluginId, enabled) {
     if (typeof pluginId !== 'string' || !isValidHostPluginId(pluginId.trim())) {
       return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, state: null };
     }
     const cleanId = pluginId.trim();
     const nextEnabled = Boolean(enabled);
-    const pathErr = validatePrefsPathForLock(effectiveRemotePrefsPath, 'ERR_REMOTE_PREFS');
-    if (pathErr) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${pathErr}`);
-      return { ok: false, reason: pathErr, state: null };
-    }
-    const mutateRes = withExclusiveFileLockSync(
-      `${path.resolve(effectiveRemotePrefsPath)}.lock`,
-      () => {
+    const mutateRes = runPrefsLockedSync({
+      filePath: effectiveRemotePrefsPath,
+      lockErrPrefix: 'ERR_REMOTE_PREFS',
+      diagCode: 'REMOTE_PREFS_WRITE_ERR',
+      subject: cleanId,
+      failExtras: { state: null },
+      mutate: () => {
         const built = buildNextRemotePrefsPayload(readRemotePreferencesFile(effectiveRemotePrefsPath), cleanId, nextEnabled);
-        if (!built.ok) return built;
-        const writeRes = writeRemotePreferencesFileAtomic(effectiveRemotePrefsPath, built.payload);
-        if (!writeRes.ok) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${writeRes.reason}`);
-          return { ok: false, reason: writeRes.reason };
-        }
-        return { ok: true };
+        if (!built.ok) return { ok: false, reason: built.reason, state: null };
+        return finishPrefsWrite(
+          writeRemotePreferencesFileAtomic(effectiveRemotePrefsPath, built.payload),
+          'REMOTE_PREFS_WRITE_ERR',
+          cleanId,
+          { state: null }
+        );
       },
-      {
-        onLockError: (lockRes) => {
-          const reason = mapPrefsLockError('ERR_REMOTE_PREFS', lockRes);
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${reason}`);
-          return { ok: false, reason };
-        },
-      }
-    );
+    });
     if (!mutateRes.ok) {
-      return { ok: false, reason: mutateRes.reason, state: null };
+      return mutateRes;
     }
     return {
       ok: true,
@@ -2499,37 +2582,29 @@ function createHostAdminService({
     }
     const cleanId = pluginId.trim();
     const nextEnabled = Boolean(enabled);
-    const pathErr = validatePrefsPathForLock(effectiveRemotePrefsPath, 'ERR_REMOTE_PREFS');
-    if (pathErr) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${pathErr}`);
-      return { ok: false, reason: pathErr, state: null };
-    }
-    const mutateRes = await withExclusiveFileLockAsync(
-      `${path.resolve(effectiveRemotePrefsPath)}.lock`,
-      async () => {
+    const mutateRes = await runPrefsLockedAsync({
+      filePath: effectiveRemotePrefsPath,
+      lockErrPrefix: 'ERR_REMOTE_PREFS',
+      diagCode: 'REMOTE_PREFS_WRITE_ERR',
+      subject: cleanId,
+      failExtras: { state: null },
+      mutate: async () => {
         const built = buildNextRemotePrefsPayload(
           await readRemotePreferencesFileAsync(effectiveRemotePrefsPath),
           cleanId,
           nextEnabled
         );
-        if (!built.ok) return built;
-        const writeRes = await writeRemotePreferencesFileAtomicAsync(effectiveRemotePrefsPath, built.payload);
-        if (!writeRes.ok) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${writeRes.reason}`);
-          return { ok: false, reason: writeRes.reason };
-        }
-        return { ok: true };
+        if (!built.ok) return { ok: false, reason: built.reason, state: null };
+        return finishPrefsWrite(
+          await writeRemotePreferencesFileAtomicAsync(effectiveRemotePrefsPath, built.payload),
+          'REMOTE_PREFS_WRITE_ERR',
+          cleanId,
+          { state: null }
+        );
       },
-      {
-        onLockError: (lockRes) => {
-          const reason = mapPrefsLockError('ERR_REMOTE_PREFS', lockRes);
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_PREFS_WRITE_ERR', `${cleanId}: ${reason}`);
-          return { ok: false, reason };
-        },
-      }
-    );
+    });
     if (!mutateRes.ok) {
-      return { ok: false, reason: mutateRes.reason, state: null };
+      return mutateRes;
     }
     return {
       ok: true,
@@ -2571,34 +2646,27 @@ function createHostAdminService({
     if (!normalized) {
       return { ok: false, reason: 'ERR_INVALID_HOST_LOCALE', hostLocale: null };
     }
-    const pathErr = validatePrefsPathForLock(effectiveHostPrefsPath, 'ERR_HOST_PREFS');
-    if (pathErr) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${normalized}: ${pathErr}`);
-      return { ok: false, reason: pathErr, hostLocale: null };
-    }
-    return withExclusiveFileLockSync(
-      `${path.resolve(effectiveHostPrefsPath)}.lock`,
-      () => {
+    return runPrefsLockedSync({
+      filePath: effectiveHostPrefsPath,
+      lockErrPrefix: 'ERR_HOST_PREFS',
+      diagCode: 'HOST_PREFS_WRITE_ERR',
+      subject: normalized,
+      failExtras: { hostLocale: null },
+      mutate: () => {
         const built = buildNextHostLocalePayload(
           readHostPreferencesFile(effectiveHostPrefsPath, { forbiddenHosts: forbiddenNetHostsList }),
           normalized
         );
         if (!built.ok) return { ok: false, reason: built.reason, hostLocale: null };
-        const writeRes = writeHostPreferencesFileAtomic(effectiveHostPrefsPath, built.payload);
-        if (!writeRes.ok) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${normalized}: ${writeRes.reason}`);
-          return { ok: false, reason: writeRes.reason, hostLocale: null };
-        }
-        return { ok: true, reason: null, hostLocale: normalized };
+        const res = finishPrefsWrite(
+          writeHostPreferencesFileAtomic(effectiveHostPrefsPath, built.payload),
+          'HOST_PREFS_WRITE_ERR',
+          normalized,
+          { hostLocale: null }
+        );
+        return res.ok ? { ok: true, reason: null, hostLocale: normalized } : res;
       },
-      {
-        onLockError: (lockRes) => {
-          const reason = mapPrefsLockError('ERR_HOST_PREFS', lockRes);
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${normalized}: ${reason}`);
-          return { ok: false, reason, hostLocale: null };
-        },
-      }
-    );
+    });
   }
 
   async function setHostLocaleAsync(locale) {
@@ -2606,34 +2674,27 @@ function createHostAdminService({
     if (!normalized) {
       return { ok: false, reason: 'ERR_INVALID_HOST_LOCALE', hostLocale: null };
     }
-    const pathErr = validatePrefsPathForLock(effectiveHostPrefsPath, 'ERR_HOST_PREFS');
-    if (pathErr) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${normalized}: ${pathErr}`);
-      return { ok: false, reason: pathErr, hostLocale: null };
-    }
-    return withExclusiveFileLockAsync(
-      `${path.resolve(effectiveHostPrefsPath)}.lock`,
-      async () => {
+    return runPrefsLockedAsync({
+      filePath: effectiveHostPrefsPath,
+      lockErrPrefix: 'ERR_HOST_PREFS',
+      diagCode: 'HOST_PREFS_WRITE_ERR',
+      subject: normalized,
+      failExtras: { hostLocale: null },
+      mutate: async () => {
         const built = buildNextHostLocalePayload(
           await readHostPreferencesFileAsync(effectiveHostPrefsPath, { forbiddenHosts: forbiddenNetHostsList }),
           normalized
         );
         if (!built.ok) return { ok: false, reason: built.reason, hostLocale: null };
-        const writeRes = await writeHostPreferencesFileAtomicAsync(effectiveHostPrefsPath, built.payload);
-        if (!writeRes.ok) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${normalized}: ${writeRes.reason}`);
-          return { ok: false, reason: writeRes.reason, hostLocale: null };
-        }
-        return { ok: true, reason: null, hostLocale: normalized };
+        const res = finishPrefsWrite(
+          await writeHostPreferencesFileAtomicAsync(effectiveHostPrefsPath, built.payload),
+          'HOST_PREFS_WRITE_ERR',
+          normalized,
+          { hostLocale: null }
+        );
+        return res.ok ? { ok: true, reason: null, hostLocale: normalized } : res;
       },
-      {
-        onLockError: (lockRes) => {
-          const reason = mapPrefsLockError('ERR_HOST_PREFS', lockRes);
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${normalized}: ${reason}`);
-          return { ok: false, reason, hostLocale: null };
-        },
-      }
-    );
+    });
   }
 
   function extractPluginNetApprovalsFromRead(res, cleanId) {
@@ -2698,35 +2759,28 @@ function createHostAdminService({
       return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, approvals: null };
     }
     const cleanId = pluginId.trim();
-    const pathErr = validatePrefsPathForLock(effectiveHostPrefsPath, 'ERR_HOST_PREFS');
-    if (pathErr) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${pathErr}`);
-      return { ok: false, reason: pathErr, approvals: null };
-    }
-    return withExclusiveFileLockSync(
-      `${path.resolve(effectiveHostPrefsPath)}.lock`,
-      () => {
+    return runPrefsLockedSync({
+      filePath: effectiveHostPrefsPath,
+      lockErrPrefix: 'ERR_HOST_PREFS',
+      diagCode: 'HOST_PREFS_WRITE_ERR',
+      subject: cleanId,
+      failExtras: { approvals: null },
+      mutate: () => {
         const built = buildNextPluginNetApprovalsPayload(
           readHostPreferencesFile(effectiveHostPrefsPath, { forbiddenHosts: forbiddenNetHostsList }),
           cleanId,
           approval
         );
         if (!built.ok) return { ok: false, reason: built.reason, approvals: null };
-        const writeRes = writeHostPreferencesFileAtomic(effectiveHostPrefsPath, built.payload);
-        if (!writeRes.ok) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${writeRes.reason}`);
-          return { ok: false, reason: writeRes.reason, approvals: null };
-        }
-        return { ok: true, reason: null, pluginId: cleanId, approvals: built.norm };
+        const res = finishPrefsWrite(
+          writeHostPreferencesFileAtomic(effectiveHostPrefsPath, built.payload),
+          'HOST_PREFS_WRITE_ERR',
+          cleanId,
+          { approvals: null }
+        );
+        return res.ok ? { ok: true, reason: null, pluginId: cleanId, approvals: built.norm } : res;
       },
-      {
-        onLockError: (lockRes) => {
-          const reason = mapPrefsLockError('ERR_HOST_PREFS', lockRes);
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${reason}`);
-          return { ok: false, reason, approvals: null };
-        },
-      }
-    );
+    });
   }
 
   async function setPluginNetApprovalsAsync(pluginId, approval = {}) {
@@ -2734,35 +2788,28 @@ function createHostAdminService({
       return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID, approvals: null };
     }
     const cleanId = pluginId.trim();
-    const pathErr = validatePrefsPathForLock(effectiveHostPrefsPath, 'ERR_HOST_PREFS');
-    if (pathErr) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${pathErr}`);
-      return { ok: false, reason: pathErr, approvals: null };
-    }
-    return withExclusiveFileLockAsync(
-      `${path.resolve(effectiveHostPrefsPath)}.lock`,
-      async () => {
+    return runPrefsLockedAsync({
+      filePath: effectiveHostPrefsPath,
+      lockErrPrefix: 'ERR_HOST_PREFS',
+      diagCode: 'HOST_PREFS_WRITE_ERR',
+      subject: cleanId,
+      failExtras: { approvals: null },
+      mutate: async () => {
         const built = buildNextPluginNetApprovalsPayload(
           await readHostPreferencesFileAsync(effectiveHostPrefsPath, { forbiddenHosts: forbiddenNetHostsList }),
           cleanId,
           approval
         );
         if (!built.ok) return { ok: false, reason: built.reason, approvals: null };
-        const writeRes = await writeHostPreferencesFileAtomicAsync(effectiveHostPrefsPath, built.payload);
-        if (!writeRes.ok) {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${writeRes.reason}`);
-          return { ok: false, reason: writeRes.reason, approvals: null };
-        }
-        return { ok: true, reason: null, pluginId: cleanId, approvals: built.norm };
+        const res = finishPrefsWrite(
+          await writeHostPreferencesFileAtomicAsync(effectiveHostPrefsPath, built.payload),
+          'HOST_PREFS_WRITE_ERR',
+          cleanId,
+          { approvals: null }
+        );
+        return res.ok ? { ok: true, reason: null, pluginId: cleanId, approvals: built.norm } : res;
       },
-      {
-        onLockError: (lockRes) => {
-          const reason = mapPrefsLockError('ERR_HOST_PREFS', lockRes);
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_PREFS_WRITE_ERR', `${cleanId}: ${reason}`);
-          return { ok: false, reason, approvals: null };
-        },
-      }
-    );
+    });
   }
 
   function findRegisteredManifestForPlugin(cleanId) {
@@ -2873,15 +2920,25 @@ function createHostAdminService({
     return !pinned.trustApproved;
   }
 
-  async function notifyPolicyOrAddonsChanged() {
-    if (typeof onPolicyOrAddonsChanged !== 'function') return false;
-    try {
-      await onPolicyOrAddonsChanged();
-      return true;
-    } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_CHANGE_NOTIFY_ERR', toSafeClosedCode(err && err.code, 'ERR_POLICY_CHANGE_NOTIFY_FAILED'));
-      return false;
-    }
+  let policyNotifyQueue = Promise.resolve();
+
+  function notifyPolicyOrAddonsChanged(info = null) {
+    if (typeof onPolicyOrAddonsChanged !== 'function') return Promise.resolve(false);
+    const run = async () => {
+      try {
+        await (info !== null ? onPolicyOrAddonsChanged(info) : onPolicyOrAddonsChanged());
+        return true;
+      } catch (err) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_CHANGE_NOTIFY_ERR', toSafeClosedCode(err && err.code, 'ERR_POLICY_CHANGE_NOTIFY_FAILED'));
+        return false;
+      }
+    };
+    const next = policyNotifyQueue.then(run, run);
+    policyNotifyQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
   }
 
   let trustPolicyWriteQueue = Promise.resolve();
@@ -2944,14 +3001,35 @@ function createHostAdminService({
           }
         }
         const rendererMode = entry.rendererBundle ? RENDERER_ENTRY_MODES.BUNDLE : RENDERER_ENTRY_MODES.NONE;
-        const requireExpectedHashes = Boolean(opts && opts.requireExpectedHashes);
+        const requireExpectedHashes = Boolean(
+          opts && typeof opts === 'object' && Object.hasOwn(opts, 'requireExpectedHashes') && opts.requireExpectedHashes
+        );
         const expectedBundleSha =
-          opts && typeof opts.expectedRendererBundleSha256 === 'string' ? opts.expectedRendererBundleSha256.trim() : '';
+          opts &&
+          typeof opts === 'object' &&
+          Object.hasOwn(opts, 'expectedRendererBundleSha256') &&
+          typeof opts.expectedRendererBundleSha256 === 'string'
+            ? opts.expectedRendererBundleSha256.trim()
+            : '';
+        const expectedMainHookSha =
+          opts &&
+          typeof opts === 'object' &&
+          Object.hasOwn(opts, 'expectedMainHookBundleSha256') &&
+          typeof opts.expectedMainHookBundleSha256 === 'string'
+            ? opts.expectedMainHookBundleSha256.trim()
+            : '';
 
         if (rendererMode === RENDERER_ENTRY_MODES.NONE && expectedBundleSha) {
           return {
             ok: false,
             reason: 'ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH',
+            extra: { pluginId: cleanId },
+          };
+        }
+        if (!entry.mainHookScript && expectedMainHookSha) {
+          return {
+            ok: false,
+            reason: 'ERR_TRUST_POLICY_MAIN_HOOK_MODE_MISMATCH',
             extra: { pluginId: cleanId },
           };
         }
@@ -3000,10 +3078,6 @@ function createHostAdminService({
               fallbackCode: 'ERR_MAIN_HOOK_SNAPSHOT_FAILED',
             };
           }
-          const expectedMainHookSha =
-            opts && typeof opts.expectedMainHookBundleSha256 === 'string'
-              ? opts.expectedMainHookBundleSha256.trim()
-              : '';
           if (requireExpectedHashes && !expectedMainHookSha) {
             return {
               ok: false,
@@ -3106,7 +3180,7 @@ function createHostAdminService({
       }
       return { ok: false, reason: mutateRes.reason, state: await getStateAsync() };
     }
-    await notifyPolicyOrAddonsChanged();
+    await notifyPolicyOrAddonsChanged({ revokedPluginId: cleanId });
     return { ok: true, reason: null, pluginId: cleanId, revoked: mutateRes.existed, state: await getStateAsync() };
   }
 
@@ -3122,9 +3196,10 @@ function createHostAdminService({
           typeof activeUpdateManager.getPluginSourcesAsync === 'function'
             ? await activeUpdateManager.getPluginSourcesAsync()
             : activeUpdateManager.getPluginSources();
+        const rawRef = ownProp(opts, 'ref');
         const res = await installerFn({
           repoUrl,
-          ref: opts && typeof opts.ref === 'string' ? opts.ref : null,
+          ref: typeof rawRef === 'string' ? rawRef : null,
           addonsDir,
           pluginsRootDir,
           profile,
@@ -3138,17 +3213,25 @@ function createHostAdminService({
           loadRawManifestsAsync,
           recordDiag,
         });
+        let sourceRecordExtra = null;
         if (res && res.ok) {
-          if (typeof activeUpdateManager.recordPluginSourceAsync === 'function') {
-            await activeUpdateManager.recordPluginSourceAsync(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED });
-          } else {
-            activeUpdateManager.recordPluginSource(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED });
+          const recRes = typeof activeUpdateManager.recordPluginSourceAsync === 'function'
+            ? await activeUpdateManager.recordPluginSourceAsync(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED })
+            : activeUpdateManager.recordPluginSource(res.pluginId, { ...res, boundBy: UPDATE_BIND_SOURCES.INSTALLED });
+          if (!recRes || recRes.ok === false) {
+            const recReason = (recRes && recRes.reason) || 'ERR_PLUGIN_SOURCES_WRITE_FAILED';
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PLUGIN_SOURCE_RECORD_ERR', `${res.pluginId}: ${recReason}`);
+            sourceRecordExtra = { sourceRecorded: false, sourceRecordReason: recReason };
           }
           if (res.trustLevel !== TRUST_LEVELS.TRUSTED) {
             await notifyPolicyOrAddonsChanged();
           }
         }
-        return { ...(res || { ok: false, reason: 'ERR_GITHUB_INSTALL_FAILED' }), state: await getStateAsync() };
+        return {
+          ...(res || { ok: false, reason: 'ERR_GITHUB_INSTALL_FAILED' }),
+          ...(sourceRecordExtra || {}),
+          state: await getStateAsync(),
+        };
       } catch (err) {
         const extractedCode = extractSnapshotErrorReason(err, '');
         const reason = extractedCode && isStrictDiagnosticCode(extractedCode) ? extractedCode : 'ERR_GITHUB_INSTALL_FAILED';

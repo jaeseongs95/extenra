@@ -31,6 +31,7 @@ const { HOST_VERSION } = require('../src/runtime/shared/constants');
 
 const { buildRendererKernelBundleSource, scanPublicHygiene } = require('./build-runtime');
 const { analyzeEstreeProgram, analyzeModuleGraph } = require('../packages/sdk/src/js-sink-analyzer');
+const { POLICY_VERSION, POLICY_REVISION, buildDiagnosticsFromEntries } = require('../packages/sdk/src/analyzer-policy');
 const {
   isUnsafePlatformPath,
   lstatSafeNoFollow,
@@ -143,17 +144,23 @@ function verifyAddonRendererAst(source, pluginId = 'addon') {
       ecmaVersion: 'latest',
       sourceType: 'script',
       allowReturnOutsideFunction: true,
+      locations: true,
     });
   } catch (scriptErr) {
     try {
       ast = acorn.parse(code, {
         ecmaVersion: 'latest',
         sourceType: 'module',
+        locations: true,
       });
     } catch (_modErr) {
+      const violations = [`ADDON_AST_PARSE_ERROR:${pluginId}:${scriptErr && scriptErr.message ? scriptErr.message : String(scriptErr)}`];
       return {
         ok: false,
-        violations: [`ADDON_AST_PARSE_ERROR:${pluginId}:${scriptErr && scriptErr.message ? scriptErr.message : String(scriptErr)}`],
+        violations,
+        diagnostics: buildDiagnosticsFromEntries(violations, null),
+        policyVersion: POLICY_VERSION,
+        policyRevision: POLICY_REVISION,
       };
     }
   }
@@ -1300,6 +1307,8 @@ const AST_TAG = Object.freeze({
   EVAL: 'EVAL',
   CONSTRUCTOR: 'CONSTRUCTOR',
   PROXY: 'PROXY',
+  WORKER: 'WORKER',
+  TIMER_FN: 'TIMER_FN',
   IMPORT_SCRIPTS: 'IMPORT_SCRIPTS',
   HTML_SINK_DESCRIPTOR: 'HTML_SINK_DESCRIPTOR',
   HTML_SINK_SETTER: 'HTML_SINK_SETTER',
@@ -1539,6 +1548,27 @@ function evalStaticString(node, ctx, depth = 0) {
     }
     return null;
   }
+  if (node.type === 'TaggedTemplateExpression') {
+    const tag = node.tag;
+    const isStringRaw =
+      tag &&
+      tag.type === 'MemberExpression' &&
+      tag.object?.type === 'Identifier' &&
+      tag.object.name === 'String' &&
+      getStaticMemberName(tag, ctx, depth + 1) === 'raw';
+    if (isStringRaw && node.quasi && Array.isArray(node.quasi.quasis)) {
+      let out = String(node.quasi.quasis[0]?.value?.raw || '');
+      const exprs = Array.isArray(node.quasi.expressions) ? node.quasi.expressions : [];
+      for (let i = 0; i < exprs.length; i += 1) {
+        const part = evalStaticString(exprs[i], ctx, depth + 1);
+        if (part === null) return null;
+        out += part + String(node.quasi.quasis[i + 1]?.value?.raw || '');
+        if (out.length > MAX_STATIC_STR_LEN) return null;
+      }
+      return out;
+    }
+    return null;
+  }
   if (node.type === 'CallExpression') {
     return evalStaticCallString(node, ctx, depth);
   }
@@ -1577,6 +1607,8 @@ function addGlobalMemberTag(prop, out) {
   else if (prop === 'Function') out.add(AST_TAG.FUNCTION);
   else if (prop === 'eval') out.add(AST_TAG.EVAL);
   else if (prop === 'Proxy') out.add(AST_TAG.PROXY);
+  else if (prop === 'Worker' || prop === 'SharedWorker') out.add(AST_TAG.WORKER);
+  else if (prop === 'setTimeout' || prop === 'setInterval') out.add(AST_TAG.TIMER_FN);
   else if (prop === 'importScripts') out.add(AST_TAG.IMPORT_SCRIPTS);
 }
 
@@ -1956,11 +1988,11 @@ function parseRemoteBundleAst(code) {
   try {
     return {
       ok: true,
-      ast: acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true }),
+      ast: acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true, locations: true }),
     };
   } catch (scriptErr) {
     try {
-      return { ok: true, ast: acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'module' }) };
+      return { ok: true, ast: acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'module', locations: true }) };
     } catch (_modErr) {
       return {
         ok: false,
@@ -2190,6 +2222,9 @@ function inspectRemoteNewExpr(node, ctx) {
       ctx.violations.push('FORBIDDEN_PROXY_CODE_EXEC');
     }
   }
+  if (calleeTags.has(AST_TAG.WORKER)) {
+    ctx.violations.push('FORBIDDEN_WORKER_CONSTRUCTOR:Worker');
+  }
   const workerName = getWorkerConstructorName(node.callee, ctx);
   if (workerName) ctx.violations.push(`FORBIDDEN_WORKER_CONSTRUCTOR:${workerName}`);
 }
@@ -2201,6 +2236,21 @@ function inspectRemoteTaggedTemplate(node, ctx) {
   }
 }
 
+function isFunctionOrProtoTargetNode(node, ctx) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression') return true;
+  if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression') {
+    const method = getStaticMemberName(node.callee, ctx);
+    if (method === 'getPrototypeOf') {
+      const objTags = inferExprTags(node.callee.object, ctx);
+      if (objTags.has(AST_TAG.OBJECT) || objTags.has(AST_TAG.REFLECT)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function inspectRemoteMemberExpr(node, ctx) {
   const prop = getStaticMemberName(node, ctx);
   if (!prop) return;
@@ -2210,6 +2260,9 @@ function inspectRemoteMemberExpr(node, ctx) {
   if (FORBIDDEN_HTML_SINK_PROPERTIES.has(prop)) ctx.violations.push(`FORBIDDEN_HTML_SINK:${prop}`);
   if (prop === 'createRequire' || prop === 'dlopen' || prop === 'getBuiltinModule') {
     ctx.violations.push(`FORBIDDEN_NODE_CAPABILITY:${prop}`);
+  }
+  if (prop === 'constructor' && isFunctionOrProtoTargetNode(node.object, ctx)) {
+    ctx.violations.push('FORBIDDEN_CONSTRUCTOR_ESCAPE');
   }
 }
 
@@ -2306,12 +2359,17 @@ function checkRemoteReflectCall(methodName, args, ctx) {
     if (arg0Tags.has(AST_TAG.FUNCTION) || arg0Tags.has(AST_TAG.CONSTRUCTOR)) {
       ctx.violations.push('FORBIDDEN_REFLECT_CONSTRUCT_FUNCTION');
     }
+    if (arg0Tags.has(AST_TAG.WORKER)) {
+      ctx.violations.push('FORBIDDEN_WORKER_CONSTRUCTOR:Worker');
+    }
     if (arg0Tags.has(AST_TAG.PROXY) && args[1]?.type === 'ArrayExpression' && isCodeExecTagSet(inferExprTags(args[1].elements[0], ctx))) {
       ctx.violations.push('FORBIDDEN_PROXY_CODE_EXEC');
     }
   }
-  if (methodName === 'apply' && isCodeExecTagSet(inferExprTags(args[0], ctx))) {
-    ctx.violations.push('FORBIDDEN_REFLECT_APPLY_EVAL');
+  if (methodName === 'apply') {
+    const arg0Tags = inferExprTags(args[0], ctx);
+    if (isCodeExecTagSet(arg0Tags)) ctx.violations.push('FORBIDDEN_REFLECT_APPLY_EVAL');
+    if (arg0Tags.has(AST_TAG.TIMER_FN)) ctx.violations.push('FORBIDDEN_TIMER_STRING_EVAL');
   }
   if (methodName === 'set' || methodName === 'defineProperty') {
     inspectPropertySinkCall(args[0], args[1], methodName === 'set' ? 'FORBIDDEN_REFLECT_SET_SINK' : 'FORBIDDEN_DEFINE_PROPERTY_SINK', ctx);
@@ -2371,6 +2429,9 @@ function inspectRemoteCalleeTagCall(calleeTags, args, ctx) {
   if (calleeTags.has(AST_TAG.CONSTRUCTOR)) ctx.violations.push('FORBIDDEN_CONSTRUCTOR_CALL');
   if (calleeTags.has(AST_TAG.IMPORT_SCRIPTS)) ctx.violations.push('FORBIDDEN_IMPORT_SCRIPTS');
   if (calleeTags.has(AST_TAG.HTML_SINK_SETTER)) ctx.violations.push('FORBIDDEN_HTML_SINK_DESCRIPTOR_CALL');
+  if (calleeTags.has(AST_TAG.TIMER_FN) && args[0] && args[0].type !== 'ArrowFunctionExpression' && args[0].type !== 'FunctionExpression') {
+    ctx.violations.push('FORBIDDEN_TIMER_STRING_EVAL');
+  }
   if (calleeTags.has(AST_TAG.OBJECT_ASSIGN)) {
     for (let i = 1; i < args.length; i += 1) {
       inspectObjectSinkKeys(args[i], args[0], 'FORBIDDEN_OBJECT_ASSIGN_SINK', ctx);
@@ -2424,6 +2485,7 @@ function inspectRemoteCallExpr(node, ctx) {
     else if (recvTags.has(AST_TAG.FUNCTION)) ctx.violations.push('FORBIDDEN_FUNCTION_CONSTRUCTOR');
     else if (recvTags.has(AST_TAG.CONSTRUCTOR)) ctx.violations.push('FORBIDDEN_CONSTRUCTOR_CALL');
     else if (recvTags.has(AST_TAG.IMPORT_SCRIPTS)) ctx.violations.push('FORBIDDEN_IMPORT_SCRIPTS');
+    else if (recvTags.has(AST_TAG.TIMER_FN)) ctx.violations.push('FORBIDDEN_TIMER_STRING_EVAL');
   }
   if (methodName === 'registerAddon' && !isHostFacadeRegisterAddonDelegation(node, ctx)) {
     if (ctx.isHostBundle && ctx.fnStack.length > 0) {
@@ -3038,6 +3100,85 @@ function checkModuleFreeOuterLexicalCapture(fnNode, outerDeclaredNames, violatio
   if (fnNode.body) walk(fnNode.body, fnNode, 'body');
 }
 
+const HOST_MODULE_AST_CACHE = new Map();
+const MAX_HOST_MODULE_AST_CACHE_ENTRIES = 128;
+
+function isHostCjsModuleFn(node) {
+  if (!node || node.type !== 'FunctionExpression' || !node.body || node.body.type !== 'BlockStatement') {
+    return false;
+  }
+  const params = Array.isArray(node.params) ? node.params : [];
+  if (params.length !== 3) return false;
+  return (
+    params[0]?.type === 'Identifier' &&
+    params[0].name === 'module' &&
+    params[1]?.type === 'Identifier' &&
+    params[1].name === 'exports' &&
+    params[2]?.type === 'Identifier' &&
+    params[2].name === 'require'
+  );
+}
+
+function collectHostCjsModuleFunctions(programAst) {
+  const out = [];
+  const walk = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 18) return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) walk(node[i], depth);
+      return;
+    }
+    if (
+      node.type === 'VariableDeclarator' &&
+      node.id?.type === 'Identifier' &&
+      (node.id.name === '__mods' || node.id.name === '__remoteMods' || node.id.name === '__modules') &&
+      node.init?.type === 'ObjectExpression' &&
+      Array.isArray(node.init.properties)
+    ) {
+      for (let i = 0; i < node.init.properties.length; i += 1) {
+        const prop = node.init.properties[i];
+        if (prop && prop.type === 'Property' && isHostCjsModuleFn(prop.value)) {
+          out.push(prop.value);
+        }
+      }
+      return;
+    }
+    for (const k of Object.keys(node)) {
+      if (k === 'loc' || k === 'start' || k === 'end' || k === 'range') continue;
+      const v = node[k];
+      if (v && typeof v === 'object') walk(v, depth + 1);
+    }
+  };
+  walk(programAst, 0);
+  return out;
+}
+
+function analyzeHostModuleFunctionCached(fullCode, modFn) {
+  const rawSrc =
+    typeof fullCode === 'string' && typeof modFn.start === 'number' && typeof modFn.end === 'number'
+      ? fullCode.slice(modFn.start, modFn.end)
+      : null;
+  const cacheKey = rawSrc ? sha256Hex(rawSrc) : null;
+  if (cacheKey && HOST_MODULE_AST_CACHE.has(cacheKey)) {
+    return HOST_MODULE_AST_CACHE.get(cacheKey);
+  }
+  const modProgAst = {
+    type: 'Program',
+    start: modFn.body.start,
+    end: modFn.body.end,
+    body: Array.isArray(modFn.body.body) ? modFn.body.body : [],
+    sourceType: 'script',
+  };
+  const res = analyzeEstreeProgram(modProgAst, { hostBundleMode: true });
+  const modViolations = res && Array.isArray(res.violations) ? res.violations.slice() : [];
+  if (cacheKey) {
+    if (HOST_MODULE_AST_CACHE.size >= MAX_HOST_MODULE_AST_CACHE_ENTRIES) {
+      HOST_MODULE_AST_CACHE.clear();
+    }
+    HOST_MODULE_AST_CACHE.set(cacheKey, modViolations);
+  }
+  return modViolations;
+}
+
 /**
  * Runs Acorn AST security verification over a generated Remote Web bundle, blocking HTML sinks,
  * indirect eval/constructor escapes, dynamic code execution, unmodeled DOM sinks, and cross-module smuggling.
@@ -3160,6 +3301,26 @@ function verifyRemoteBundleAst(
       } else {
         ctx.verifiedBundleSubtrees.add(ext.registerModulesNode);
       }
+    }
+    // Unified static sink analysis over host bundle code via js-sink-analyzer.js (hostBundleMode: true),
+    // eliminating split-brain drift between isHostBundle: true and isHostBundle: false.
+    const hostAnalyzerPruned = new WeakSet();
+    for (const ext of ctx.extractedDescriptors) {
+      hostAnalyzerPruned.add(ext.registerModulesNode);
+    }
+    const hostModuleFns = collectHostCjsModuleFunctions(parsed.ast);
+    for (let i = 0; i < hostModuleFns.length; i += 1) {
+      const modFn = hostModuleFns[i];
+      hostAnalyzerPruned.add(modFn);
+      const modViolations = analyzeHostModuleFunctionCached(code, modFn);
+      if (modViolations.length > 0) violations.push(...modViolations);
+    }
+    const hostOuterRes = analyzeEstreeProgram(parsed.ast, {
+      hostBundleMode: true,
+      prunedSubtrees: hostAnalyzerPruned,
+    });
+    if (hostOuterRes && Array.isArray(hostOuterRes.violations) && hostOuterRes.violations.length > 0) {
+      violations.push(...hostOuterRes.violations);
     }
   } else {
     if (requireCanonicalWrapper || ctx.sawAddonHostRuntimeRef) {

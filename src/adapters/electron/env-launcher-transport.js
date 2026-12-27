@@ -19,7 +19,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { sanitizeChildSpawnEnv, isUnsafePlatformPath } = require('../fs-safety');
+const {
+  sanitizeChildSpawnEnv,
+  isUnsafePlatformPath,
+  buildStandaloneFsSafetyBootstrapSnippet,
+} = require('../fs-safety');
 
 const SAFE_NODE_OPTION_FLAGS = new Set([
   '--no-deprecation',
@@ -113,9 +117,10 @@ function filterSafeNodeOptions(rawNodeOptions) {
  *
  * @param {Record<string, unknown>} rawNodeOptions
  * @param {string} targetPath
+ * @param {Function} [isUnsafePathFn]
  * @returns {string}
  */
-function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
+function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath, isUnsafePathFn = isUnsafePlatformPath) {
   const input = String(rawNodeOptions || '');
   const tokens = [];
   let cur = '';
@@ -143,8 +148,11 @@ function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
     s.length >= 2 && ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'"))
       ? s.slice(1, -1)
       : s;
+  const checkUnsafe = typeof isUnsafePathFn === 'function' ? isUnsafePathFn : isUnsafePlatformPath;
   const probeCaseInsensitive = (target) => {
+    if (checkUnsafe(target)) return false;
     let cur = path.resolve(target);
+    if (checkUnsafe(cur)) return false;
     for (let depth = 0; depth < 16; depth += 1) {
       try {
         const stOrig = fs.lstatSync(cur, { bigint: true });
@@ -152,7 +160,7 @@ function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
         const alt = lower === cur ? cur.toUpperCase() : lower;
         if (alt === cur) return false;
         const stAlt = fs.lstatSync(alt, { bigint: true });
-        return stOrig.dev === stAlt.dev && stOrig.ino === stAlt.ino;
+        return stOrig.ino !== 0n && stAlt.ino !== 0n && stOrig.dev === stAlt.dev && stOrig.ino === stAlt.ino;
       } catch (_probeErr) {
         const parent = path.dirname(cur);
         if (!parent || parent === cur) return false;
@@ -163,6 +171,9 @@ function scrubOwnRequireFromNodeOptions(rawNodeOptions, targetPath) {
   };
   const normalizeForCompare = (p) => {
     const raw = String(p || '');
+    if (checkUnsafe(raw)) {
+      return raw.replace(/\\/g, '/').toLowerCase();
+    }
     if (/^[A-Za-z]:[\\/]/.test(raw)) {
       return path.win32.normalize(raw).replace(/\\/g, '/').toLowerCase();
     }
@@ -218,37 +229,30 @@ function buildNodeOptionsWithRequire(existingNodeOptions, bootstrapFilePath) {
  * @returns {string}
  */
 function buildUnpackagedBootstrapSource(loaderScriptPath) {
-  const absLoader = path.resolve(loaderScriptPath);
+  if (typeof loaderScriptPath !== 'string' || !loaderScriptPath.trim() || isUnsafePlatformPath(loaderScriptPath)) {
+    throw new Error('ERR_UNSAFE_LOADER_PATH');
+  }
+  const absLoader = /^[A-Za-z]:[\\/]/.test(loaderScriptPath)
+    ? path.win32.normalize(loaderScriptPath)
+    : path.resolve(loaderScriptPath);
+  if (isUnsafePlatformPath(absLoader)) {
+    throw new Error('ERR_UNSAFE_LOADER_PATH');
+  }
   return `'use strict';
 if (process.type !== 'browser') return;
 const path = require('node:path');
 const fs = require('node:fs');
+${buildStandaloneFsSafetyBootstrapSnippet()}
 const scrub = ${scrubOwnRequireFromNodeOptions.toString()};
-const nextOpts = scrub(process.env.NODE_OPTIONS || '', __filename);
+const nextOpts = scrub(process.env.NODE_OPTIONS || '', __filename, isUnsafePlatformPath);
 if (nextOpts) process.env.NODE_OPTIONS = nextOpts;
 else delete process.env.NODE_OPTIONS;
-function hasUnsafeAncestor(target) {
-  let cur = path.dirname(path.resolve(target));
-  for (let i = 0; i < 256; i += 1) {
-    if (!cur) return true;
-    try {
-      const st = fs.lstatSync(cur);
-      if (st.isSymbolicLink() || !st.isDirectory()) return true;
-    } catch (stErr) {
-      if (!stErr || stErr.code !== 'ENOENT') return true;
-    }
-    const parent = path.dirname(cur);
-    if (parent === cur) return false;
-    cur = parent;
-  }
-  return true;
-}
 try {
   const electron = require('electron');
   const loaderPath = ${JSON.stringify(absLoader)};
   let loaderStat = null;
   try { loaderStat = fs.lstatSync(loaderPath, { bigint: true }); } catch (stErr) { if (stErr && stErr.code !== 'ENOENT') throw stErr; }
-  if (electron && electron.app && loaderStat && !loaderStat.isSymbolicLink() && loaderStat.isFile() && loaderStat.nlink <= 1n && !hasUnsafeAncestor(loaderPath)) {
+  if (electron && electron.app && loaderStat && !loaderStat.isSymbolicLink() && loaderStat.isFile() && loaderStat.nlink <= 1n && !hasUnsafeAncestorDirectory(loaderPath, { fsImpl: fs })) {
     require(loaderPath).initMain(electron.app);
   }
 } catch (_err) {
@@ -271,6 +275,12 @@ function createEnvLauncherTransport() {
     buildNodeOptionsWithRequire,
     buildUnpackagedBootstrapSource,
     launchUnpackaged({ electronExecPath, appArgs = [], bootstrapFilePath, env = process.env, cwd = undefined }) {
+      if (typeof electronExecPath !== 'string' || !electronExecPath.trim() || isUnsafePlatformPath(electronExecPath)) {
+        throw new Error('ERR_UNSAFE_EXEC_PATH');
+      }
+      if (cwd !== undefined && cwd !== null && (typeof cwd !== 'string' || isUnsafePlatformPath(cwd))) {
+        throw new Error('ERR_UNSAFE_EXEC_PATH');
+      }
       const nextEnv = sanitizeChildSpawnEnv(env);
       let existingNodeOptions = '';
       if (env && typeof env === 'object') {

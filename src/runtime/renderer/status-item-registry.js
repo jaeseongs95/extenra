@@ -45,6 +45,9 @@ const {
   setNestedMap,
   deleteNestedMap,
   isTrustedUiEvent,
+  readAnyEventModifierSafe,
+  captureDomPrimordials,
+  MODULE_DOM_PRIMORDIALS,
   reportSafeWarn,
 } = require('./primordials');
 
@@ -84,7 +87,7 @@ const FALLBACK_BAR_CSS = `
 }
 .ag-status-btn:hover { background: var(--ag-surface-hover, rgba(255, 255, 255, 0.08)); }
 .ag-status-btn:focus-visible {
-  outline: 2px solid var(--ag-primary, #2563eb);
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 2px;
 }
 .ag-status-badge {
@@ -118,6 +121,7 @@ function createStatusItemRegistry(doc, _win, options) {
   const delegatedByPlugin = new _Map(); // pluginId -> Map<itemId, { unregister }>
   let fallbackHostEl = null;
   let fallbackBarEl = null;
+  let fallbackShadowRoot = null;
   let fallbackStyleEl = null;
   let lastFallbackThemeMode = null;
   let unsubFallbackTheme = null;
@@ -171,6 +175,8 @@ function createStatusItemRegistry(doc, _win, options) {
     return null;
   }
 
+  const domPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(_win);
+
   function syncFallbackThemeCss(explicitMode = null) {
     if (!fallbackStyleEl) return;
     const mode = explicitMode || (themeAndI18n ? themeAndI18n.getSnapshot().mode : THEME_MODES.DARK);
@@ -186,7 +192,8 @@ function createStatusItemRegistry(doc, _win, options) {
       const th = themeAndI18n.createThemeHandle();
       if (th && typeof th.onDidChange === 'function') {
         unsubFallbackTheme = th.onDidChange((snap) => {
-          syncFallbackThemeCss(snap && snap.mode ? snap.mode : null);
+          const mode = getOwn(snap, 'mode');
+          syncFallbackThemeCss(mode ? mode : null);
         });
       }
     } catch (err) {
@@ -231,10 +238,18 @@ function createStatusItemRegistry(doc, _win, options) {
       if (!_ObjectHasOwn(extraNoTranslateAttributes, i)) continue;
       fallbackHostEl.setAttribute(extraNoTranslateAttributes[i], 'true');
     }
-    if (typeof fallbackHostEl.attachShadow === 'function') {
+    if (domPrims.hasNativeDom || typeof fallbackHostEl.attachShadow === 'function') {
       const srInit = _ObjectCreate(null);
-      defineSafeDataProp(srInit, 'mode', SHADOW_MODES.OPEN);
-      const sr = fallbackHostEl.attachShadow(srInit);
+      defineSafeDataProp(srInit, 'mode', SHADOW_MODES.CLOSED);
+      const sr = domPrims.hasNativeDom
+        ? domPrims.attachShadow
+          ? domPrims.attachShadow(fallbackHostEl, srInit)
+          : null
+        : fallbackHostEl.attachShadow(srInit);
+      if (!sr) {
+        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+      }
+      fallbackShadowRoot = sr;
       const styleEl = doc.createElement('style');
       fallbackStyleEl = styleEl;
       lastFallbackThemeMode = null;
@@ -271,10 +286,10 @@ function createStatusItemRegistry(doc, _win, options) {
     return _ObjectFreeze({
       pluginId: record.pluginId,
       itemId: record.id,
-      shiftKey: !!(ev && ev.shiftKey),
-      ctrlKey: !!(ev && ev.ctrlKey),
-      metaKey: !!(ev && ev.metaKey),
-      altKey: !!(ev && ev.altKey),
+      shiftKey: readAnyEventModifierSafe(ev, domPrims, 'shiftKey'),
+      ctrlKey: readAnyEventModifierSafe(ev, domPrims, 'ctrlKey'),
+      metaKey: readAnyEventModifierSafe(ev, domPrims, 'metaKey'),
+      altKey: readAnyEventModifierSafe(ev, domPrims, 'altKey'),
       anchorEl: anchorEl || null,
     });
   }
@@ -301,7 +316,9 @@ function createStatusItemRegistry(doc, _win, options) {
       let j = i - 1;
       while (j >= 0) {
         const prev = sorted[j];
-        const keyCmp = prev.key < cur.key ? -1 : 1;
+        let keyCmp = 0;
+        if (prev.key < cur.key) keyCmp = -1;
+        else if (prev.key > cur.key) keyCmp = 1;
         const cmp = prev.priority !== cur.priority ? prev.priority - cur.priority : keyCmp;
         if (cmp <= 0) break;
         defineSafeDataProp(sorted, j + 1, prev);
@@ -340,10 +357,10 @@ function createStatusItemRegistry(doc, _win, options) {
         btn.appendChild(badgeSpan);
       }
       btn.addEventListener('click', (ev) => {
-        if (!isTrustedUiEvent(ev, btn)) return;
+        if (!isTrustedUiEvent(ev, btn, domPrims)) return;
         if (typeof rec.onClick === 'function') {
           try {
-            rec.onClick(buildClickPayload(rec, ev, btn));
+            rec.onClick(buildClickPayload(rec, ev, fallbackHostEl || null));
           } catch (err) {
             reportStatusError(`status_item_click_failed:${rec.key}`, err);
           }
@@ -377,7 +394,8 @@ function createStatusItemRegistry(doc, _win, options) {
               priority: rec.priority,
               onClick: (ev) => {
                 if (typeof rec.onClick === 'function') {
-                  rec.onClick(buildClickPayload(rec, ev, ev && ev.anchorEl ? ev.anchorEl : null));
+                  const evAnchor = getOwn(ev, 'anchorEl') || null;
+                  rec.onClick(buildClickPayload(rec, ev, evAnchor));
                 }
               },
             });
@@ -555,8 +573,11 @@ function createStatusItemRegistry(doc, _win, options) {
         if (pIcon !== undefined) record.icon = _String(pIcon || '');
         if (pTooltip !== undefined) record.tooltip = _String(pTooltip || '');
         if (pBadge !== undefined) record.badge = pBadge === null ? '' : _String(pBadge);
-        if (pPriority !== undefined && pPriority !== null && _NumberIsFinite(_Number(pPriority))) {
-          record.priority = _Number(pPriority);
+        if (pPriority !== undefined && pPriority !== null) {
+          const coercedPriority = _Number(pPriority);
+          if (_NumberIsFinite(coercedPriority)) {
+            record.priority = coercedPriority;
+          }
         }
         pushItemPatch();
       },
@@ -608,7 +629,7 @@ function createStatusItemRegistry(doc, _win, options) {
     try {
       const anchorEl = getOwn(clickEvent, 'anchorEl') || null;
       rec.onClick(buildClickPayload(rec, clickEvent, anchorEl));
-      return { ok: true };
+      return { ok: true, reason: null };
     } catch (err) {
       reportStatusError(`status_item_click_failed:${pluginId}:${itemId}`, err);
       return { ok: false, reason: 'ERR_STATUS_ITEM_CLICK_FAILED' };
@@ -671,13 +692,46 @@ function createStatusItemRegistry(doc, _win, options) {
     }
     fallbackHostEl = null;
     fallbackBarEl = null;
+    fallbackShadowRoot = null;
     fallbackStyleEl = null;
+  }
+
+  function getFallbackItemViewportBox(pluginId, itemId) {
+    if (!fallbackBarEl || typeof fallbackBarEl.querySelectorAll !== 'function') return null;
+    const btns = fallbackBarEl.querySelectorAll('button');
+    for (let i = 0; i < btns.length; i += 1) {
+      const btn = btns[i];
+      if (
+        btn &&
+        typeof btn.getAttribute === 'function' &&
+        btn.getAttribute('data-addon-host-owner') === pluginId &&
+        btn.getAttribute('data-status-item-id') === itemId &&
+        typeof btn.getBoundingClientRect === 'function'
+      ) {
+        const r = btn.getBoundingClientRect();
+        if (r && typeof r.width === 'number' && typeof r.height === 'number') {
+          return _ObjectFreeze({
+            x: typeof r.x === 'number' ? r.x : r.left,
+            y: typeof r.y === 'number' ? r.y : r.top,
+            width: r.width,
+            height: r.height,
+          });
+        }
+      }
+    }
+    return null;
   }
 
   return _ObjectFreeze({
     registerStatusItem,
     listStatusItems,
     invokeStatusItem,
+    getFallbackItemViewportBox,
+    getClosedShadowRoots: () => {
+      const roots = [];
+      if (fallbackShadowRoot) pushSafe(roots, fallbackShadowRoot);
+      return _ObjectFreeze(roots);
+    },
     syncDelegation,
     isDelegated: () => !!getDelegatedService(),
     disposePlugin,

@@ -474,6 +474,16 @@ function readOwnPropSafe(obj, key) {
   }
 }
 
+function readCapturedDomExceptionString(input, capturedDomExGetter) {
+  if (!capturedDomExGetter) return null;
+  try {
+    const val = capturedDomExGetter(input);
+    return typeof val === 'string' ? val : null;
+  } catch (_domErr) {
+    return null;
+  }
+}
+
 function readSafeErrorStringProp(input, prop, capturedDomExGetter) {
   try {
     if (_ObjectHasOwn(input, prop)) {
@@ -485,14 +495,8 @@ function readSafeErrorStringProp(input, prop, capturedDomExGetter) {
   }
   // Use only the load-time captured native DOMException brand getter (never Symbol.toStringTag
   // or arbitrary prototype descriptors) so forged objects cannot invoke untrusted getters.
-  if (capturedDomExGetter) {
-    try {
-      const val = capturedDomExGetter(input);
-      if (typeof val === 'string') return val;
-    } catch (_domErr) {
-      // Not a genuine DOMException instance
-    }
-  }
+  const domExVal = readCapturedDomExceptionString(input, capturedDomExGetter);
+  if (domExVal !== null) return domExVal;
   let proto = null;
   try {
     proto = _ObjectGetPrototypeOf(input);

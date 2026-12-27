@@ -363,7 +363,7 @@ test('TC-SECURITY: Desktop Admin UI uses closed Shadow DOM, blocks synthetic cli
     const pane = content.querySelector('[data-addon-host-admin-pane="true"]');
     assert.equal(pane.shadowRoot, null, 'Admin UI paneHostElement.shadowRoot MUST be null (closed Shadow DOM)');
 
-    const sr = ui.getElements().shadowRoot;
+    const sr = ui.getClosedShadowRoots()[0];
     const toggleBtn = sr.querySelector('[data-ah-bridge-toggle="1"]');
     const copyPairBtn = sr.querySelector('[data-ah-bridge-copy-pairing="1"]');
     assert.ok(toggleBtn && copyPairBtn);
@@ -979,7 +979,12 @@ test('TC-REG: host-settings-ui captures DOM/Event primordials before addon execu
 
   class NativeEventTarget {
     constructor() {
-      this._listeners = new Map();
+      Object.defineProperty(this, '_listeners', {
+        value: new Map(),
+        writable: true,
+        configurable: true,
+        enumerable: false,
+      });
     }
     addEventListener(type, fn) {
       if (!this._listeners.has(type)) this._listeners.set(type, []);
@@ -1000,14 +1005,18 @@ test('TC-REG: host-settings-ui captures DOM/Event primordials before addon execu
       super();
       this.tagName = String(tag).toUpperCase();
       this.nodeType = 1;
-      this.children = [];
-      this.parentElement = null;
-      this.parentNode = null;
       this.isConnected = true;
       this._attrs = new Map();
       this.style = { setProperty() {}, removeProperty() {} };
       this.textContent = '';
       this.className = '';
+      Object.defineProperties(this, {
+        children: { value: [], writable: true, configurable: true, enumerable: false },
+        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get firstChild() {
       return this.children[0] || null;
@@ -1216,7 +1225,7 @@ test('TC-REG: host-settings-ui captures DOM/Event primordials before addon execu
   await ui.refresh();
 
   // Verify ALL admin mutation buttons inside closed Shadow DOM reject forged plain objects and untrusted events
-  const sr = ui.getElements().shadowRoot;
+  const sr = ui.getClosedShadowRoots()[0];
   for (const attr of ['[data-ah-bridge-copy-pairing="1"]', '[data-ah-bridge-rotate-token="1"]', '[data-ah-action="rebuild-bundle"]']) {
     const btn = sr.querySelector(attr);
     assert.ok(btn, `Expected admin button ${attr}`);
@@ -1285,7 +1294,7 @@ ${bundleSrc}
 (async () => {
   const gmDescCfg = Object.getOwnPropertyDescriptor(ctx, 'GM_getValue').configurable;
   const rtDescCfg = Object.getOwnPropertyDescriptor(ctx, '__addonHostRemoteRuntime').configurable;
-  try { delete ctx.GM_getValue; } catch (_e) {}
+  let gmDeleteErr = null; try { delete ctx.GM_getValue; } catch (delErr) { gmDeleteErr = delErr && delErr.name ? delErr.name : String(delErr); } void gmDeleteErr;
   const deleteRecovered = typeof ctx.GM_getValue;
   const firstBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost();
   let evilExecuted = false;
@@ -1503,7 +1512,12 @@ test('TC-REG: host-settings-ui defeats Function.prototype.call, Node/Element pro
 
   class NativeEventTarget {
     constructor() {
-      this._listeners = new Map();
+      Object.defineProperty(this, '_listeners', {
+        value: new Map(),
+        writable: true,
+        configurable: true,
+        enumerable: false,
+      });
     }
     addEventListener(type, fn) {
       if (!(this._listeners instanceof Map)) throw new TypeError('Illegal invocation');
@@ -1526,14 +1540,18 @@ test('TC-REG: host-settings-ui defeats Function.prototype.call, Node/Element pro
       super();
       this.tagName = String(tag).toUpperCase();
       this.nodeType = 1;
-      this.children = [];
-      this.parentElement = null;
-      this.parentNode = null;
       this.isConnected = true;
       this._attrs = new Map();
       this.style = { setProperty() {}, removeProperty() {} };
       this.textContent = '';
       this.className = '';
+      Object.defineProperties(this, {
+        children: { value: [], writable: true, configurable: true, enumerable: false },
+        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get firstChild() {
       return this.children[0] || null;
@@ -1727,7 +1745,7 @@ test('TC-REG: host-settings-ui defeats Function.prototype.call, Node/Element pro
     assert.equal(capturedMutatedSetAttr, 0, 'renderPanel MUST NOT call uncaptured Element.prototype.setAttribute');
 
     // Inside rendered closed shadow root, forged click on buttons MUST still fail while Function.prototype.call is poisoned
-    const closedSr = ui.getElements().shadowRoot;
+    const closedSr = ui.getClosedShadowRoots()[0];
     const buttons = closedSr.querySelectorAll('button');
     assert.ok(buttons.length > 0);
     for (const btn of buttons) {

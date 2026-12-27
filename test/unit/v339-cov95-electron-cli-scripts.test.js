@@ -51,7 +51,7 @@ function makeTmpDir(prefix = 'extenra-v339-cov-') {
 function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
-  } catch (_e) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function isNodeTestProtocolChunk(s) {
@@ -336,12 +336,16 @@ test('manifest-validator: covers SemVer prerelease edges, confined path fsPort e
   assert.equal(manifestValidator.compareSemver('1.0.0-alpha', '1.0.0-beta'), -1);
   assert.equal(manifestValidator.compareSemver('1.0.0-beta', '1.0.0-alpha'), 1);
 
-  // resolveConfinedScriptPath without fsPort (portable path normalization)
-  const portOk = manifestValidator.resolveConfinedScriptPath('./sub\\.\\nested/../index.js', 'plugins/demo///', {
+  // resolveConfinedScriptPath without fsPort rejects backslashes/traversal and normalizes valid relative paths
+  const portBad = manifestValidator.resolveConfinedScriptPath('./sub\\.\\nested/../index.js', 'plugins/demo///', {
+    checkExists: false,
+  });
+  assert.equal(portBad.ok, false);
+  const portOk = manifestValidator.resolveConfinedScriptPath('./sub/nested/index.js', 'plugins/demo///', {
     checkExists: false,
   });
   assert.equal(portOk.ok, true);
-  assert.equal(portOk.resolvedPath, 'plugins/demo/sub/index.js');
+  assert.equal(portOk.resolvedPath, 'plugins/demo/sub/nested/index.js');
 
   const portEmptyBase = manifestValidator.resolveConfinedScriptPath('a//index.js', '', { checkExists: false });
   assert.equal(portEmptyBase.ok, true);
@@ -784,18 +788,47 @@ test('cli/main: covers context profileId fallbacks, profile loaders, invalid JSO
     assert.equal(failList.ok, false);
     assert.equal(process.exitCode, 1);
 
-    // --reconcile where flag value is immediately followed by another '--flag', plus valid flag values
+    // --reconcile rejects missing flag value before another '--flag', and accepts valid flag values
     process.exitCode = 0;
-    await captureStdout(() => appWithTrust.runCli(['--reconcile', '--parent-pid', '--handoff']));
+    await assert.rejects(
+      () => appWithTrust.runCli(['--reconcile', '--parent-pid', '--handoff']),
+      /ERR_INVALID_CLI_OPTION/
+    );
+    await captureStdout(() => appWithTrust.runCli(['--reconcile', '--parent-pid', '1234', '--handoff']));
     assert.equal(lastReconcileOpts.handoff, true);
-    assert.equal(lastReconcileOpts.parentPid, null);
+    assert.equal(lastReconcileOpts.parentPid, 1234);
+    await assert.rejects(
+      () =>
+        appWithTrust.runCli([
+          '--reconcile',
+          '--parent-pid',
+          '1234',
+          '--wait-timeout',
+          '2000',
+          '--prev-bundle-sha',
+          'abc',
+          '--ack-file',
+        ]),
+      /ERR_INVALID_CLI_OPTION:missing value for --ack-file/
+    );
+    const ackPath = path.join(tmpDir, 'reconcile.ack');
     await captureStdout(() =>
-      appWithTrust.runCli(['--reconcile', '--parent-pid', '1234', '--wait-timeout', '2000', '--prev-bundle-sha', 'abc', '--ack-file'])
+      appWithTrust.runCli([
+        '--reconcile',
+        '--parent-pid',
+        '1234',
+        '--wait-timeout',
+        '2000',
+        '--prev-bundle-sha',
+        'abc',
+        '--ack-file',
+        ackPath,
+      ])
     );
     assert.equal(lastReconcileOpts.parentPid, 1234);
     assert.equal(lastReconcileOpts.waitTimeoutMs, 2000);
     assert.equal(lastReconcileOpts.prevBundleSha, 'abc');
-    assert.equal(lastReconcileOpts.ackFilePath, null);
+    assert.equal(lastReconcileOpts.ackFilePath, ackPath);
   } finally {
     process.exitCode = prevExitCode || 0;
     rmSafe(tmpDir);
@@ -1412,14 +1445,33 @@ test('electron-host-lifecycle-port: covers dist runtime errors, loader unreadabl
 
     // Create a valid minimal dist/runtime bundle in tmpDir
     const goodDist = path.join(tmpDir, 'good-dist');
-    const sha8 = 'a1b2c3d4';
+    const cryptoMod = require('node:crypto');
     fs.mkdirSync(path.join(goodDist, 'main'), { recursive: true });
     fs.mkdirSync(path.join(goodDist, 'preload'), { recursive: true });
     fs.mkdirSync(path.join(goodDist, 'renderer'), { recursive: true });
-    fs.writeFileSync(path.join(goodDist, 'build-manifest.json'), JSON.stringify({ buildSha8: sha8 }), 'utf8');
-    fs.writeFileSync(path.join(goodDist, 'main', 'init-main.js'), 'module.exports = {};\n', 'utf8');
-    fs.writeFileSync(path.join(goodDist, 'preload', 'preload-bridge.cjs'), 'module.exports = {};\n', 'utf8');
-    fs.writeFileSync(path.join(goodDist, 'renderer', 'kernel-bundle.cjs'), 'module.exports = {};\n', 'utf8');
+    fs.mkdirSync(path.join(goodDist, 'tools'), { recursive: true });
+    const goodFiles = {
+      'main/init-main.js': 'module.exports = {};\n',
+      'preload/preload-bridge.cjs': 'module.exports = {};\n',
+      'renderer/kernel-bundle.cjs': 'module.exports = {};\n',
+      'tools/build-remote-cli.cjs': "'use strict';\n",
+    };
+    const goodHashes = {};
+    const goodHasher = cryptoMod.createHash('sha256');
+    for (const rel of Object.keys(goodFiles).sort()) {
+      const abs = path.join(goodDist, ...rel.split('/'));
+      fs.writeFileSync(abs, goodFiles[rel], 'utf8');
+      const h = cryptoMod.createHash('sha256').update(goodFiles[rel], 'utf8').digest('hex');
+      goodHashes[rel] = h;
+      goodHasher.update(`${rel}\0${h}\n`, 'utf8');
+    }
+    const goodSha256 = goodHasher.digest('hex');
+    const sha8 = goodSha256.slice(0, 8);
+    fs.writeFileSync(
+      path.join(goodDist, 'build-manifest.json'),
+      JSON.stringify({ schemaVersion: 4, buildSha8: sha8, buildSha256: goodSha256, files: goodHashes }),
+      'utf8'
+    );
 
     const mockTransport = {
       id: 'mock-asar',
@@ -1468,11 +1520,11 @@ test('electron-host-lifecycle-port: covers dist runtime errors, loader unreadabl
     const diagShaMis = portNoDist.diagnoseHost({ activeProfile: ANTIGRAVITY_HOST_PROFILE, paths: shaMisPaths });
     assert.equal(diagShaMis.stagedRuntimeReason, 'ERR_STAGED_RUNTIME_SHA_MISMATCH');
 
-    // Now match sha8, make main/init-main.js a DIRECTORY
+    // Now match sha8, make main/init-main.js a DIRECTORY (manifest without valid files map fails closed as invalid)
     fs.writeFileSync(path.join(wrongRtDir, 'build-manifest.json'), JSON.stringify({ buildSha8: sha8 }), 'utf8');
     fs.mkdirSync(path.join(wrongRtDir, 'main', 'init-main.js'), { recursive: true });
     const diagDirReq = portNoDist.diagnoseHost({ activeProfile: ANTIGRAVITY_HOST_PROFILE, paths: shaMisPaths });
-    assert.equal(diagDirReq.stagedRuntimeReason, 'ERR_STAGED_RUNTIME_FILE_MISSING:main/init-main.js');
+    assert.equal(diagDirReq.stagedRuntimeReason, 'ERR_STAGED_RUNTIME_MANIFEST_INVALID');
 
     // installHost: RUNTIME_STAGE_FAILED when paths.RUNTIME_DIR is a regular file
     const rtFailPaths = makeIsolatedPaths(path.join(tmpDir, 'rt-fail'));
@@ -1977,7 +2029,7 @@ test('scripts/build-runtime: covers AST 0-dep violations, preloadStrict, kernel 
     assert.ok(viols.includes('FORBIDDEN_MEMBER:createRequire'));
     assert.ok(viols.includes('FORBIDDEN_MEMBER:dlopen'));
     assert.ok(viols.includes('FORBIDDEN_DYNAMIC_REQUIRE'));
-    assert.ok(viols.includes('FORBIDDEN_EXTERNAL_REQUIRE:lodash'));
+    assert.ok(viols.includes('FORBIDDEN_BUILTIN_MODULE:lodash'));
 
     // preloadStrict check
     const fPreload = path.join(badDir, 'preload', 'preload-bridge.cjs');
@@ -2068,9 +2120,11 @@ test('scripts/build-hub: covers curated userscript edges, AST violation guard, h
       /PACKED_ADDON_AST_VIOLATIONS|CURATED_BUNDLE_AST_VIOLATIONS/
     );
 
-    // buildHubFiles with & without hostLibSha256 + buildHubToDir
-    const filesWithSha = buildHub.buildHubFiles({ hostLibSha256: '0123456789abcdef', version: '3.9.9' });
-    assert.ok(filesWithSha['index.html'].includes('#sha256=0123456789abcdef'));
+    // buildHubFiles rejects non-64-hex hostLibSha256 and accepts valid 64-hex + buildHubToDir
+    assert.throws(() => buildHub.buildHubFiles({ hostLibSha256: '0123456789abcdef', version: '3.9.9' }), /ERR_INVALID_HUB_HOST_LIB_SHA256/);
+    const validSha64 = '0123456789abcdef'.repeat(4);
+    const filesWithSha = buildHub.buildHubFiles({ hostLibSha256: validSha64, version: '3.9.9' });
+    assert.ok(filesWithSha['index.html'].includes(`#sha256=${validSha64}`));
     const written = buildHub.buildHubToDir(tmpDir, { version: '3.9.9' });
     assert.equal(written.ok, true);
     assert.deepEqual(written.files, ['hub-manifest.json', 'hub.js', 'index.html']);
@@ -2153,7 +2207,7 @@ test('bin/addon-host: covers remote-web lifecycle port edges, build-remote error
     process.env.LOCALAPPDATA = tmpDir;
     try {
       const { value: nullArgvRes } = await captureStdout(() => addonHostBin.main(null));
-      assert.equal(typeof nullArgvRes.hostInstalled, 'boolean');
+      assert.equal(nullArgvRes.hostInstalled, false);
     } finally {
       if (prevHome === undefined) delete process.env.HOME;
       else process.env.HOME = prevHome;

@@ -1,7 +1,5 @@
 'use strict';
 
-const _Boolean = Boolean;
-
 /**
  * ShadowRoot-aware & Owner-Scoped CSS Style Manager.
  *
@@ -16,50 +14,43 @@ const _Boolean = Boolean;
  */
 
 const { TRUST_LEVELS, STYLE_SCOPES, CORE_ERROR_CODES } = require('../../core/domain-enums');
-const { reportSafeWarn, getOwn, _StringIndexOf } = require('./primordials');
-
-const _FunctionCall = Function.prototype.call;
-const _Error = Error;
-const _String = String;
-const _StringFromCodePoint = String.fromCodePoint;
-const _StringSlice = _FunctionCall.bind(String.prototype.slice);
-const _StringTrim = _FunctionCall.bind(String.prototype.trim);
-const _StringToLowerCase = _FunctionCall.bind(String.prototype.toLowerCase);
-const _StringStartsWith = _FunctionCall.bind(String.prototype.startsWith);
-const _StringIncludes = _FunctionCall.bind(String.prototype.includes);
-const _StringCharCodeAt = _FunctionCall.bind(String.prototype.charCodeAt);
-const _NumberParseInt = Number.parseInt;
-const _NumberIsFinite = Number.isFinite;
-const _ObjectCreate = Object.create;
-const _ObjectFreeze = Object.freeze;
-const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
-const _ObjectDefineProperty = Object.defineProperty;
-const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
-const _Map = Map;
-const _MapGet = _FunctionCall.bind(Map.prototype.get);
-const _MapSet = _FunctionCall.bind(Map.prototype.set);
-const _MapDelete = _FunctionCall.bind(Map.prototype.delete);
-const _MapForEach = _FunctionCall.bind(Map.prototype.forEach);
-const _MapSize = _FunctionCall.bind(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
-const _Set = Set;
-const _SetHas = _FunctionCall.bind(Set.prototype.has);
-const _SetAdd = _FunctionCall.bind(Set.prototype.add);
-const _SetDelete = _FunctionCall.bind(Set.prototype.delete);
-const _SetForEach = _FunctionCall.bind(Set.prototype.forEach);
-const _SetSize = _FunctionCall.bind(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
-
-function defineOwnDataProp(target, key, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.enumerable = true;
-  desc.writable = true;
-  desc.configurable = true;
-  _ObjectDefineProperty(target, key, desc);
-}
-
-function pushOwnSafe(arr, value) {
-  defineOwnDataProp(arr, arr.length, value);
-}
+const {
+  reportSafeWarn,
+  getOwn,
+  freezeNullDict,
+  defineSafeDataProp: defineOwnDataProp,
+  pushSafeOwn: pushOwnSafe,
+  regexTestSafe: testRegexSafe,
+  _Boolean,
+  _Error,
+  _String,
+  _StringFromCodePoint,
+  _StringSlice,
+  _StringTrim,
+  _StringToLowerCase,
+  _StringStartsWith,
+  _StringIncludes,
+  _StringIndexOf,
+  _StringCharCodeAt,
+  _NumberParseInt,
+  _NumberIsFinite,
+  _ObjectCreate,
+  _ObjectFreeze,
+  _ObjectHasOwn,
+  _RegExpExec,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapDelete,
+  _MapForEach,
+  _MapSize,
+  _Set,
+  _SetHas,
+  _SetAdd,
+  _SetDelete,
+  _SetForEach,
+  _SetSize,
+} = require('./primordials');
 
 function createLookupMap(keys) {
   const map = _ObjectCreate(null);
@@ -67,10 +58,6 @@ function createLookupMap(keys) {
     map[keys[i]] = true;
   }
   return _ObjectFreeze(map);
-}
-
-function testRegexSafe(re, str) {
-  return _RegExpExec(re, str) !== null;
 }
 
 function isWhitespaceChar(ch) {
@@ -148,7 +135,7 @@ const IMAGE_FN_NAME_MAP = createLookupMap([
   'image',
   'src',
 ]);
-const KEYFRAMES_NAME_RE = /^@-?(?:webkit-)?keyframes\s+([a-zA-Z0-9_-]+)/i;
+const KEYFRAMES_NAME_RE = /^@-?(?:webkit-)?keyframes\s+(?:"((?:\\.|[^"\\])+)"|'((?:\\.|[^'\\])+)'|((?:\\.|[^\s{;])+))/i;
 const ANIM_DECL_RE = /(^|[;{])(\s*animation(?:-name)?\s*:)([^;}]+)/gi;
 const IDENT_TOKEN_RE = /[a-zA-Z0-9_-]+/g;
 
@@ -776,6 +763,20 @@ function isDisallowedTypeCall(str, openParenIdx, closeParenIdx) {
   return !testRegexSafe(SAFE_IMAGE_TYPE_MIME_RE, decodedMime);
 }
 
+const ALLOWED_IMAGE_INNER_FN_MAP = freezeNullDict({
+  url: true,
+  'image-set': true,
+  '-webkit-image-set': true,
+  '-moz-image-set': true,
+  '-o-image-set': true,
+  'linear-gradient': true,
+  'repeating-linear-gradient': true,
+  'radial-gradient': true,
+  'repeating-radial-gradient': true,
+  'conic-gradient': true,
+  'repeating-conic-gradient': true,
+});
+
 function hasDisallowedImageFunctionArgs(str, openParenIdx, closeParenIdx, allowTypeCall) {
   let i = openParenIdx + 1;
   while (i < closeParenIdx) {
@@ -791,15 +792,26 @@ function hasDisallowedImageFunctionArgs(str, openParenIdx, closeParenIdx, allowT
     if (ch === ':' || (ch === '/' && i + 1 < closeParenIdx && str[i + 1] === '/')) {
       return true;
     }
-    if (allowTypeCall && (ch === 't' || ch === 'T') && (i === openParenIdx + 1 || !isAsciiIdentChar(str[i - 1]))) {
-      const maybeType = _StringToLowerCase(_StringSlice(str, i, i + 5));
-      if (maybeType === 'type(') {
-        const typeClose = findMatchingCloseParen(str, i + 4);
-        if (typeClose === -1 || typeClose >= closeParenIdx) return true;
-        if (isDisallowedTypeCall(str, i + 4, typeClose)) return true;
-        i = typeClose + 1;
-        continue;
+    if (isAsciiIdentChar(ch) && (i === openParenIdx + 1 || !isAsciiIdentChar(str[i - 1]))) {
+      let end = i + 1;
+      while (end < closeParenIdx && isAsciiIdentChar(str[end])) end += 1;
+      let wsEnd = end;
+      while (wsEnd < closeParenIdx && isWhitespaceChar(str[wsEnd])) wsEnd += 1;
+      if (wsEnd < closeParenIdx && str[wsEnd] === '(') {
+        const innerFn = _StringToLowerCase(_StringSlice(str, i, end));
+        if (allowTypeCall && innerFn === 'type') {
+          const typeClose = findMatchingCloseParen(str, wsEnd);
+          if (typeClose === -1 || typeClose >= closeParenIdx) return true;
+          if (isDisallowedTypeCall(str, wsEnd, typeClose)) return true;
+          i = typeClose + 1;
+          continue;
+        }
+        if (!_ObjectHasOwn(ALLOWED_IMAGE_INNER_FN_MAP, innerFn)) {
+          return true;
+        }
       }
+      i = end;
+      continue;
     }
     i += 1;
   }
@@ -867,6 +879,12 @@ function hasDisallowedOwnerUrl(str) {
       }
       if (ch === quote) quote = null;
       i += 1;
+      continue;
+    }
+    if (ch === '/' && i + 1 < str.length && str[i + 1] === '*') {
+      const endComment = _StringIndexOf(str, '*/', i + 2);
+      if (endComment === -1) return true;
+      i = endComment + 2;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -975,9 +993,35 @@ function hasForbiddenOwnerNesting(cleanCss, inKeyframes = false) {
 }
 
 function hasDisallowedOwnerAtRule(decoded) {
+  let quote = null;
   let i = 0;
   while (i < decoded.length) {
-    if (decoded[i] !== '@') {
+    const ch = decoded[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && i + 1 < decoded.length && decoded[i + 1] === '*') {
+      const endComment = _StringIndexOf(decoded, '*/', i + 2);
+      if (endComment === -1) return true;
+      i = endComment + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch !== '@') {
       i += 1;
       continue;
     }
@@ -1038,40 +1082,84 @@ function validateSafeCssText(cssText, opts) {
     return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SYNTAX' };
   }
   if (scope === STYLE_SCOPES.OWNER) {
+    const identDecodedSpace =
+      strippedSpace === normalized ? identDecoded : decodeIdentEscapesForUrlCheck(strippedSpace);
+    const identDecodedCollapsed =
+      strippedCollapsed === normalized ? identDecoded : decodeIdentEscapesForUrlCheck(strippedCollapsed);
     if (
       testRegexSafe(AT_RULE_ESCAPE_RE, strippedSpace) ||
       (strippedCollapsed !== strippedSpace && testRegexSafe(AT_RULE_ESCAPE_RE, strippedCollapsed))
     ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_AT_RULE' };
     }
-    if (hasDisallowedOwnerAtRule(decoded)) {
+    if (
+      hasDisallowedOwnerAtRule(decoded) ||
+      (identDecodedSpace !== decoded && hasDisallowedOwnerAtRule(identDecodedSpace)) ||
+      (identDecodedCollapsed !== decoded &&
+        identDecodedCollapsed !== identDecodedSpace &&
+        hasDisallowedOwnerAtRule(identDecodedCollapsed))
+    ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_AT_RULE' };
     }
     if (
       hasForbiddenOwnerSiblingSelector(strippedSpace) ||
-      (decoded !== strippedSpace && hasForbiddenOwnerSiblingSelector(decoded))
+      (decoded !== strippedSpace && hasForbiddenOwnerSiblingSelector(decoded)) ||
+      (identDecodedSpace !== strippedSpace &&
+        identDecodedSpace !== decoded &&
+        hasForbiddenOwnerSiblingSelector(identDecodedSpace)) ||
+      (identDecodedCollapsed !== strippedSpace &&
+        identDecodedCollapsed !== decoded &&
+        identDecodedCollapsed !== identDecodedSpace &&
+        hasForbiddenOwnerSiblingSelector(identDecodedCollapsed))
     ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_SELECTOR' };
     }
     const strippedQuotes = stripCssQuotedStrings(decoded);
+    const strippedIdentSpaceQuotes =
+      identDecodedSpace !== decoded ? stripCssQuotedStrings(identDecodedSpace) : strippedQuotes;
+    const strippedIdentCollapsedQuotes =
+      identDecodedCollapsed !== decoded && identDecodedCollapsed !== identDecodedSpace
+        ? stripCssQuotedStrings(identDecodedCollapsed)
+        : strippedQuotes;
     if (
       testRegexSafe(FORBIDDEN_NESTING_RE, strippedQuotes) ||
+      (strippedIdentSpaceQuotes !== strippedQuotes && testRegexSafe(FORBIDDEN_NESTING_RE, strippedIdentSpaceQuotes)) ||
+      (strippedIdentCollapsedQuotes !== strippedQuotes &&
+        strippedIdentCollapsedQuotes !== strippedIdentSpaceQuotes &&
+        testRegexSafe(FORBIDDEN_NESTING_RE, strippedIdentCollapsedQuotes)) ||
       hasForbiddenOwnerNesting(strippedSpace) ||
-      (decoded !== strippedSpace && hasForbiddenOwnerNesting(decoded))
+      (decoded !== strippedSpace && hasForbiddenOwnerNesting(decoded)) ||
+      (identDecodedSpace !== strippedSpace &&
+        identDecodedSpace !== decoded &&
+        hasForbiddenOwnerNesting(identDecodedSpace)) ||
+      (identDecodedCollapsed !== strippedSpace &&
+        identDecodedCollapsed !== decoded &&
+        identDecodedCollapsed !== identDecodedSpace &&
+        hasForbiddenOwnerNesting(identDecodedCollapsed))
     ) {
       return { ok: false, reason: 'ERR_FORBIDDEN_CSS_NESTING' };
     }
-    const identDecodedCollapsed =
-      strippedCollapsed === normalized ? identDecoded : decodeIdentEscapesForUrlCheck(strippedCollapsed);
     if (
       hasDisallowedOwnerUrl(strippedSpace) ||
+      (strippedCollapsed !== strippedSpace && hasDisallowedOwnerUrl(strippedCollapsed)) ||
       (decoded !== strippedSpace && hasDisallowedOwnerUrl(decoded)) ||
       (identDecoded !== strippedSpace && hasDisallowedOwnerUrl(identDecoded)) ||
+      (identDecodedSpace !== strippedSpace &&
+        identDecodedSpace !== identDecoded &&
+        hasDisallowedOwnerUrl(identDecodedSpace)) ||
+      (identDecodedCollapsed !== strippedSpace &&
+        identDecodedCollapsed !== identDecoded &&
+        identDecodedCollapsed !== identDecodedSpace &&
+        hasDisallowedOwnerUrl(identDecodedCollapsed)) ||
       hasDisallowedOwnerImageFunction(strippedSpace) ||
       (strippedCollapsed !== strippedSpace && hasDisallowedOwnerImageFunction(strippedCollapsed)) ||
       (identDecoded !== strippedSpace && hasDisallowedOwnerImageFunction(identDecoded)) ||
+      (identDecodedSpace !== strippedSpace &&
+        identDecodedSpace !== identDecoded &&
+        hasDisallowedOwnerImageFunction(identDecodedSpace)) ||
       (identDecodedCollapsed !== identDecoded &&
         identDecodedCollapsed !== strippedCollapsed &&
+        identDecodedCollapsed !== identDecodedSpace &&
         hasDisallowedOwnerImageFunction(identDecodedCollapsed))
     ) {
       return { ok: false, reason: 'ERR_UNSAFE_CSS_CONSTRUCT' };
@@ -1227,7 +1315,8 @@ function collectDeclaredKeyframes(cleanCss, nameSet) {
       collectDeclaredKeyframes(body, nameSet);
     } else {
       const km = _RegExpExec(KEYFRAMES_NAME_RE, prelude);
-      if (km && km[1]) _SetAdd(nameSet, km[1]);
+      const kfName = km ? km[1] || km[2] || km[3] : '';
+      if (kfName) _SetAdd(nameSet, kfName);
     }
     i = closeIdx + 1;
   }
@@ -1294,7 +1383,20 @@ function scopeCssToOwner(cssText, pluginId, sharedKeyframes) {
       const trimmed = _StringTrim(parts[idx]);
       if (!trimmed) continue;
       let scoped;
-      if (_StringStartsWith(trimmed, ':host')) {
+      const lowerTrimmed = _StringToLowerCase(trimmed);
+      const isExactHostSelector =
+        _StringStartsWith(lowerTrimmed, ':host') &&
+        (lowerTrimmed.length === 5 ||
+          lowerTrimmed[5] === '(' ||
+          lowerTrimmed[5] === ':' ||
+          lowerTrimmed[5] === '.' ||
+          lowerTrimmed[5] === '[' ||
+          isWhitespaceChar(lowerTrimmed[5]) ||
+          lowerTrimmed[5] === '>' ||
+          lowerTrimmed[5] === '+' ||
+          lowerTrimmed[5] === '~' ||
+          lowerTrimmed[5] === ',');
+      if (isExactHostSelector) {
         scoped = trimmed;
       } else if (
         trimmed === ownerPrefix ||
@@ -1344,11 +1446,12 @@ function scopeCssToOwner(cssText, pluginId, sharedKeyframes) {
     } else if (_StringStartsWith(lowerPrelude, '@keyframes') || _StringStartsWith(lowerPrelude, '@-webkit-keyframes')) {
       const trimmedPrelude = _StringTrim(prelude);
       const km = _RegExpExec(KEYFRAMES_NAME_RE, trimmedPrelude);
-      if (km && km[1]) {
-        const nameIdx = _StringIndexOf(prelude, km[1]);
+      const kfName = km ? km[1] || km[2] || km[3] : '';
+      if (kfName) {
+        const nameIdx = _StringIndexOf(prelude, kfName);
         const scopedPrelude =
           nameIdx >= 0
-            ? `${_StringSlice(prelude, 0, nameIdx)}${km[1]}${kfSuffix}${_StringSlice(prelude, nameIdx + km[1].length)}`
+            ? `${_StringSlice(prelude, 0, nameIdx)}${kfName}${kfSuffix}${_StringSlice(prelude, nameIdx + kfName.length)}`
             : prelude;
         out += `${scopedPrelude}{${body}}`;
       } else {

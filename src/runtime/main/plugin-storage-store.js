@@ -35,13 +35,16 @@ const { validatePluginId } = require('../../core/manifest-validator');
 const FORBIDDEN_KEYS = new Set(DANGEROUS_KEYS);
 const SYNC_SLEEP_BUFFER = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
 
-function sleepSyncMs(delayMs) {
+function sleepSyncMs(delayMs, recordDiag = null) {
   const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
   if (ms <= 0 || !SYNC_SLEEP_BUFFER || typeof Atomics === 'undefined' || typeof Atomics.wait !== 'function') return;
   try {
     Atomics.wait(SYNC_SLEEP_BUFFER, 0, 0, ms);
   } catch (err) {
-    process.stderr.write(`[plugin-storage-store] sync sleep fallback: ${safeStorageErrCode(err, 'ERR_SLEEP_UNSUPPORTED')}\n`);
+    const code = safeStorageErrCode(err, 'ERR_SLEEP_UNSUPPORTED');
+    if (typeof recordDiag === 'function') {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'STORAGE_SYNC_SLEEP_FALLBACK', code);
+    }
   }
 }
 const {
@@ -58,7 +61,6 @@ const {
   statNlinkExceedsOne,
 } = require('./fs-safety');
 
-const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const MIN_STORAGE_MAX_BYTES = 1024;
 const MAX_STORAGE_MAX_BYTES = 262144;
 const DEFAULT_STORAGE_MAX_BYTES = 65536;
@@ -199,6 +201,10 @@ function ensureSafeStorageDir(storageDir, fsImpl) {
     if (hasUnsafeAncestorDirectory(resolved, { fsImpl })) {
       return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
     }
+    const created = lstatOrNull(fsImpl, resolved);
+    if (!created || created.isSymbolicLink() || !created.isDirectory()) {
+      return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
+    }
   }
   const realDir = fsImpl.realpathSync(resolved);
   return { ok: true, reason: null, realDir };
@@ -220,6 +226,10 @@ async function ensureSafeStorageDirAsync(storageDir, fsp) {
   } else {
     await fsp.mkdir(resolved, { recursive: true, mode: 0o700 });
     if (await hasUnsafeAncestorDirectoryAsync(resolved, { fsPromises: fsp })) {
+      return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
+    }
+    const created = await lstatSafeNoFollowAsync(resolved, fsp, { bigint: true });
+    if (!created || created.isSymbolicLink() || !created.isDirectory()) {
       return { ok: false, reason: 'ERR_STORAGE_DIR_SYMLINK_FORBIDDEN', realDir: null };
     }
   }
@@ -328,35 +338,45 @@ function normalizeBucketObject(parsed) {
   return out;
 }
 
+function readOwnMaxBytes(opts) {
+  return opts && typeof opts === 'object' && Object.hasOwn(opts, 'maxBytes') ? opts.maxBytes : DEFAULT_STORAGE_MAX_BYTES;
+}
+
 /**
  * Creates the persistent per-plugin key-value storage store with byte-budget enforcement and atomic writes.
  *
  * @param {{ storageDir?: string | null, fsImpl?: typeof import('node:fs'), recordDiag?: Function }} [options]
  * @returns {Record<string, Function>}
  */
-function createPluginStorageStore({ storageDir = null, fsImpl = fs, recordDiag = () => {} } = {}) {
-  function readBucket(pluginId, { maxBytes = DEFAULT_STORAGE_MAX_BYTES } = {}) {
-    const limit = clampMaxBytes(maxBytes);
+function createPluginStorageStore(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const storageDir = Object.hasOwn(opts, 'storageDir') ? opts.storageDir : null;
+  const fsImpl = Object.hasOwn(opts, 'fsImpl') && opts.fsImpl ? opts.fsImpl : fs;
+  const recordDiag = Object.hasOwn(opts, 'recordDiag') && typeof opts.recordDiag === 'function' ? opts.recordDiag : () => {};
+
+  function readBucket(pluginId, readOpts = {}) {
+    const limit = clampMaxBytes(readOwnMaxBytes(readOpts));
     const resolved = resolvePluginFile(storageDir, pluginId, fsImpl, recordDiag);
     if (!resolved.ok) return { ok: false, data: null, reason: resolved.reason };
-    if (!resolved.exists) return { ok: true, data: {}, reason: null };
+    if (!resolved.exists) return { ok: true, data: Object.create(null), reason: null };
     const readRes = readFileBoundedNoFollowSync(resolved.filePath, { maxBytes: limit, fsImpl });
     return parseReadBucketResult(readRes);
   }
 
-  async function readBucketAsync(pluginId, { maxBytes = DEFAULT_STORAGE_MAX_BYTES } = {}) {
+  async function readBucketAsync(pluginId, readOpts = {}) {
     const fsp = resolveAsyncFsPromises(fsImpl);
+    const maxBytes = readOwnMaxBytes(readOpts);
     if (!fsp) return readBucket(pluginId, { maxBytes });
     const limit = clampMaxBytes(maxBytes);
     const resolved = await resolvePluginFileAsync(storageDir, pluginId, fsp, recordDiag);
     if (!resolved.ok) return { ok: false, data: null, reason: resolved.reason };
-    if (!resolved.exists) return { ok: true, data: {}, reason: null };
+    if (!resolved.exists) return { ok: true, data: Object.create(null), reason: null };
     const readRes = await readFileBoundedNoFollowAsync(resolved.filePath, { maxBytes: limit, fsPromises: fsp });
     return parseReadBucketResult(readRes);
   }
 
-  function writeBucket(pluginId, rawJson, { maxBytes = DEFAULT_STORAGE_MAX_BYTES } = {}) {
-    const prep = prepareWriteBucketPayload(rawJson, clampMaxBytes(maxBytes));
+  function writeBucket(pluginId, rawJson, writeOpts = {}) {
+    const prep = prepareWriteBucketPayload(rawJson, clampMaxBytes(readOwnMaxBytes(writeOpts)));
     if (!prep.ok) return prep.result;
     const { normalized, formattedBuf } = prep;
 
@@ -379,7 +399,7 @@ function createPluginStorageStore({ storageDir = null, fsImpl = fs, recordDiag =
           break;
         } catch (renErr) {
           if (attempt === 2 || !isTransientRenameError(renErr)) throw renErr;
-          sleepSyncMs(20 * (attempt + 1));
+          sleepSyncMs(20 * (attempt + 1), recordDiag);
         }
       }
       if (!renamed) {
@@ -400,8 +420,9 @@ function createPluginStorageStore({ storageDir = null, fsImpl = fs, recordDiag =
     }
   }
 
-  async function writeBucketAsync(pluginId, rawJson, { maxBytes = DEFAULT_STORAGE_MAX_BYTES } = {}) {
+  async function writeBucketAsync(pluginId, rawJson, writeOpts = {}) {
     const fsp = resolveAsyncFsPromises(fsImpl);
+    const maxBytes = readOwnMaxBytes(writeOpts);
     if (!fsp) return writeBucket(pluginId, rawJson, { maxBytes });
     const prep = prepareWriteBucketPayload(rawJson, clampMaxBytes(maxBytes));
     if (!prep.ok) return prep.result;
@@ -448,7 +469,6 @@ function createPluginStorageStore({ storageDir = null, fsImpl = fs, recordDiag =
 }
 
 module.exports = {
-  PLUGIN_ID_RE,
   DEFAULT_STORAGE_MAX_BYTES,
   clampMaxBytes,
   createPluginStorageStore,

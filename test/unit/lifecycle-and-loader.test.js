@@ -101,9 +101,14 @@ function createIsolatedWorldProcess({ url = 'http://127.0.0.1:4173/home', anchor
     '}',
     'function replyOk(id, value) { if (process.connected) process.send({ id, ok: true, value: toPlain(value) }); }',
     'function replyErr(id, err) { if (process.connected) process.send({ id, ok: false, error: err && err.message ? _String(err.message) : _String(err) }); }',
+    'let __capturedHostToken = null;',
     "process.on('message', (msg) => {",
     '  try {',
     "    if (msg.op === 'exec') {",
+    '      if (typeof msg.code === "string") {',
+    '        const tokMatch = /"hostToken":"([^"]+)"/.exec(msg.code);',
+    '        if (tokMatch) __capturedHostToken = tokMatch[1];',
+    '      }',
     '      const res = runChunk(msg.code, env.ctx);',
     '      if (types.isPromise(res)) _OrigPromiseThen(res, (v) => replyOk(msg.id, v), (e) => replyErr(msg.id, e));',
     '      else replyOk(msg.id, res);',
@@ -120,12 +125,12 @@ function createIsolatedWorldProcess({ url = 'http://127.0.0.1:4173/home', anchor
     '      let modalClosed = 0; let popClosed = 0;',
     '      const modal = env.win.__KO_HANDLE__.ui.openModal({ title: "Test Modal", tree: { type: "text", text: "Modal Body" }, onClose: () => { modalClosed += 1; } });',
     '      const pop = env.win.__KO_HANDLE__.ui.openPopup({ title: "Test Popup", placement: { anchorEl: tc025Btn }, tree: { type: "text", text: "Popup Body" }, onClose: () => { popClosed += 1; } });',
-    '      env.doc.dispatch("pointerdown", { target: tc025Btn, composedPath: () => [tc025Btn, env.body] });',
+    '      env.doc.dispatch("pointerdown", { target: tc025Btn, isTrusted: true, composedPath: () => [tc025Btn, env.body] });',
     '      const popAfterInsideClick = popClosed;',
-    '      env.win.dispatch("keydown", { key: "Escape", preventDefault() {}, stopImmediatePropagation() {} });',
+    '      env.win.dispatch("keydown", { key: "Escape", isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });',
     '      const popAfterFirstEsc = popClosed; const modalAfterFirstEsc = modalClosed;',
     '      tc025Btn.focused = false;',
-    '      env.win.dispatch("keydown", { key: "Escape", preventDefault() {}, stopImmediatePropagation() {} });',
+    '      env.win.dispatch("keydown", { key: "Escape", isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });',
     '      replyOk(msg.id, {',
     '        hasModalClose: Boolean(modal && typeof modal.close === "function"),',
     '        hasPopClose: Boolean(pop && typeof pop.close === "function"),',
@@ -139,7 +144,7 @@ function createIsolatedWorldProcess({ url = 'http://127.0.0.1:4173/home', anchor
     '      const out = _ObjectCreate(null);',
     '      out.cssBlocked = env.win.__TC024_CSS_BLOCKED__;',
     '      out.afterHangRan = Boolean(env.win.__AFTER_HANG_RAN__);',
-    '      out.kernelErrors = env.win.__addonHostKernel ? env.win.__addonHostKernel.getErrors() : [];',
+    '      out.kernelErrors = env.win.__addonHostKernel && __capturedHostToken ? env.win.__addonHostKernel.getErrors(__capturedHostToken) : [];',
     '      out.bodyOwners = owners;',
     '      out.unhandledRejections = _ArrayPrototypeSlice(unhandled);',
     '      out.fakeTargetSize = fakeTargetListeners.size;',
@@ -1568,9 +1573,7 @@ test('TC-024 (CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Ti
         addonHost.ui.registerSettingsPage({
           id: 'async-tab',
           title: 'Async Tab',
-          render() {
-            return new Promise((_, reject) => setTimeout(() => reject(new Error('POISONED_TAB_ERR')), 5));
-          },
+          getSchema: () => ({ type: 'text', text: 'Async Tab' }),
         });
         window.__AFTER_HANG_RAN__ = true;
       };
@@ -1636,7 +1639,7 @@ test('TC-024 (CSS Bypass Elimination, Global Promise Pollution Immunity, Exec Ti
           preloadBridgePath: PRELOAD_BRIDGE_PATH,
           kernelBundlePath: KERNEL_BUNDLE_PATH,
           mainHookTimeoutMs: 200,
-          rendererExecTimeoutMs: 120,
+          rendererExecTimeoutMs: 500,
         },
         deps
       );

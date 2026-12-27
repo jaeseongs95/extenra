@@ -35,25 +35,29 @@ function isAllowedRendererUrl(rawUrl, opts = {}) {
   const parsed = URL.parse(rawUrl);
   if (!parsed || parsed.username || parsed.password) return false;
 
+  const own = (o, k) => (o && typeof o === 'object' && Object.hasOwn(o, k) ? o[k] : undefined);
+  const rawExcluded = own(opts, 'excludedUrlProtocols');
   const excluded = new Set(
-    (Array.isArray(opts.excludedUrlProtocols) ? opts.excludedUrlProtocols : DEFAULT_EXCLUDED_PROTOCOLS).map((p) =>
+    (Array.isArray(rawExcluded) ? rawExcluded : DEFAULT_EXCLUDED_PROTOCOLS).map((p) =>
       String(p || '').toLowerCase()
     )
   );
   const proto = String(parsed.protocol || '').toLowerCase();
   if (excluded.has(proto)) return false;
 
+  const rawAllowedProtocols = own(opts, 'allowedUrlProtocols');
   const allowedProtocols = new Set(
-    (Array.isArray(opts.allowedUrlProtocols) && opts.allowedUrlProtocols.length > 0
-      ? opts.allowedUrlProtocols
+    (Array.isArray(rawAllowedProtocols) && rawAllowedProtocols.length > 0
+      ? rawAllowedProtocols
       : DEFAULT_ALLOWED_PROTOCOLS
     ).map((p) => String(p || '').toLowerCase())
   );
   if (!allowedProtocols.has(proto)) return false;
 
+  const rawAllowedHosts = own(opts, 'allowedUrlHosts');
   const allowedHosts = new Set(
-    (Array.isArray(opts.allowedUrlHosts) && opts.allowedUrlHosts.length > 0
-      ? opts.allowedUrlHosts
+    (Array.isArray(rawAllowedHosts) && rawAllowedHosts.length > 0
+      ? rawAllowedHosts
       : DEFAULT_ALLOWED_HOSTS
     ).map(normalizeHostEntry)
   );
@@ -61,12 +65,15 @@ function isAllowedRendererUrl(rawUrl, opts = {}) {
   if (!host || !allowedHosts.has(host)) return false;
 
   // Optional strict windowOrigin scheme+hostname check (allows dynamic loopback port when windowOrigin has no port)
-  if (opts.strictWindowOrigin && typeof opts.windowOrigin === 'string' && opts.windowOrigin) {
-    const expected = URL.parse(opts.windowOrigin);
+  const strictWindowOrigin = own(opts, 'strictWindowOrigin');
+  const windowOrigin = own(opts, 'windowOrigin');
+  const devUrlOrigin = own(opts, 'devUrlOrigin');
+  if (strictWindowOrigin && typeof windowOrigin === 'string' && windowOrigin) {
+    const expected = URL.parse(windowOrigin);
     if (!expected) return false;
     let allowDevOrigin = null;
-    if (opts.devUrlOrigin) {
-      const parsedDev = URL.parse(opts.devUrlOrigin);
+    if (devUrlOrigin) {
+      const parsedDev = URL.parse(devUrlOrigin);
       if (!parsedDev) return false;
       allowDevOrigin = parsedDev.origin;
     }
@@ -101,12 +108,13 @@ function createHostOriginResolver({
     devUrlOrigin = parsedDev ? parsedDev.origin : null;
   }
 
+  const ownProf = (k) => (profile && typeof profile === 'object' && Object.hasOwn(profile, k) ? profile[k] : undefined);
   const urlOpts = {
-    allowedUrlProtocols: profile.allowedUrlProtocols || DEFAULT_ALLOWED_PROTOCOLS,
-    allowedUrlHosts: profile.allowedUrlHosts || DEFAULT_ALLOWED_HOSTS,
-    excludedUrlProtocols: profile.excludedUrlProtocols || DEFAULT_EXCLUDED_PROTOCOLS,
-    windowOrigin: profile.windowOrigin || null,
-    strictWindowOrigin: Boolean(profile.strictWindowOrigin),
+    allowedUrlProtocols: ownProf('allowedUrlProtocols') || DEFAULT_ALLOWED_PROTOCOLS,
+    allowedUrlHosts: ownProf('allowedUrlHosts') || DEFAULT_ALLOWED_HOSTS,
+    excludedUrlProtocols: ownProf('excludedUrlProtocols') || DEFAULT_EXCLUDED_PROTOCOLS,
+    windowOrigin: ownProf('windowOrigin') || null,
+    strictWindowOrigin: Boolean(ownProf('strictWindowOrigin')),
     devUrlOrigin,
   };
 
@@ -127,7 +135,7 @@ function createHostOriginResolver({
 
   function isSessionAllowed(contents) {
     if (!contents) return false;
-    if (profile.defaultSessionOnly === false) return true;
+    if (ownProf('defaultSessionOnly') === false) return true;
     const defaultSes = getDefaultSession();
     if (!defaultSes) return false;
     return contents.session === defaultSes;

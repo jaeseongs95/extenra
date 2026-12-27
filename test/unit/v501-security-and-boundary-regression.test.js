@@ -123,7 +123,7 @@ function makeTmpDir(prefix) {
 function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 25 });
-  } catch (_e) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function createHardlinkFsStub(baseFs = fs, nlink = 2) {
@@ -452,7 +452,7 @@ test('Main/Electron security-boundary readers reject hardlinked files (nlink > 1
     // (a) trust-verifier: loadTrustPolicyFile & readVerifiedRendererScript
     const tpPath = path.join(tmp, 'trust-policy.json');
     const tpLink = path.join(tmp, 'trust-policy-link.json');
-    fs.writeFileSync(tpPath, JSON.stringify({ schemaVersion: 1, approved: {} }), 'utf8');
+    fs.writeFileSync(tpPath, JSON.stringify({ schemaVersion: 2, approved: {} }), 'utf8');
     fs.linkSync(tpPath, tpLink);
     const tpRes = loadTrustPolicyFile(tpLink);
     assert.equal(tpRes.ok, false);
@@ -581,7 +581,7 @@ test('Main/Electron security-boundary readers reject hardlinked files (nlink > 1
     fs.mkdirSync(storeDir, { recursive: true });
     const storePolicy = path.join(storeDir, 'trust-policy.json');
     const storePolicyOther = path.join(tmp, 'trust-policy-other.json');
-    fs.writeFileSync(storePolicyOther, JSON.stringify({ schemaVersion: 1, approved: {} }), 'utf8');
+    fs.writeFileSync(storePolicyOther, JSON.stringify({ schemaVersion: 2, approved: {} }), 'utf8');
     fs.linkSync(storePolicyOther, storePolicy);
     const tpPort = createElectronTrustPolicyPort();
     const readStoreRes = tpPort.loadPolicy({
@@ -783,6 +783,36 @@ test('js-sink-analyzer catches non-static string timers, deep object/class folds
   const testHostAst = acorn.parse(testHostSrc, { ecmaVersion: 'latest', sourceType: 'script' });
   const hostScan = analyzeEstreeProgram(testHostAst);
   assert.equal(hostScan.ok, true);
+
+  // Map.clear()/delete() keep iteration/order/spread/copy fail-closed while preserving map.get() precision
+  const mapAttackCases = [
+    `const m = new Map([['a', 'inn'], ['b', 'er'], ['c', 'HTML']]); m.delete('b'); el[[...m.values()].join('')] = 'x';`,
+    `const m = new Map([['a', 'scr'], ['b', 'ipt']]); m.clear(); const t = [...m].map((e) => e[1]).join(''); document.createElement(t);`,
+    `const m = new Map([['a', 'scr'], ['b', 'ipt']]); m.delete('a'); document.createElement(Array.from(m.values()).join(''));`,
+    `const m = new Map([['href', 'javascript:alert(1)']]); m.delete('x'); Object.assign(el, Object.fromEntries(m));`,
+    `const m = new Map([['a', 'inn'], ['b', 'er']]); m.delete('a'); let s = ''; for (const v of m.values()) s += v; el[s] = 'x';`,
+    `const m = new Map([['a', 'inn'], ['b', 'er']]); m.delete('a'); const box = { s: '' }; for (const v of m.values()) box.s += v; el[box.s] = 'x';`,
+  ];
+  for (const attack of mapAttackCases) {
+    assert.equal(parseAndScan(attack).ok, false, `Map mutation attack must stay blocked: ${attack}`);
+  }
+  const mapDisposeBenign = `
+    const store = new Map();
+    function save(id, val) { store.set(id, val); }
+    function read(id) {
+      const obj = store.get(id);
+      if (!obj) return null;
+      const ks = Object.keys(obj);
+      for (let i = 0; i < ks.length; i += 1) {
+        const key = ks[i];
+        void obj[key];
+      }
+      return obj;
+    }
+    function dispose() { store.clear(); }
+    dispose();
+  `;
+  assert.equal(parseAndScan(mapDisposeBenign).ok, true, 'Map.clear() in dispose must not poison dynamic map.get() lookups');
 
   const cyclicSrc = `
     function a(x) { return b(x); }
@@ -1490,8 +1520,8 @@ test('host-settings-ui openHostBridgeSection defers focus & scroll until async p
   });
   await new Promise((r) => setTimeout(r, 30));
 
-  const els = ui.getElements();
-  const bridgeSec = els.shadowRoot ? els.shadowRoot.querySelector('[data-ah-section="remote-bridge"]') : null;
+  const sr = ui.getClosedShadowRoots()[0];
+  const bridgeSec = sr ? sr.querySelector('[data-ah-section="remote-bridge"]') : null;
   assert.ok(bridgeSec, 'Remote bridge section must render after async getState resolves');
   assert.equal(bridgeSec.getAttribute('tabindex'), '-1');
   assert.ok(bridgeSec.focusedCount >= 1, 'Deferred focus must run once remote-bridge section renders');
@@ -1539,9 +1569,11 @@ test('primordial-json & kernel sanitizeJsonPayload enforce depth/array/output bu
 
   // kernel sanitizeJsonPayload via saveSettings rejects deep, DAG, and sparse payloads
   const { doc, win } = makeMinimalDom();
+  const jsonTok = 'json-budget-test-token-0123456789';
   const kernel = createRendererKernel(doc, win);
   kernel.boot({
     docGenId: 'test-gen-1',
+    hostToken: jsonTok,
     profileId: 'test',
     hostBridge: {
       setPortalClaim: async () => ({ ok: true }),
@@ -1558,9 +1590,7 @@ test('primordial-json & kernel sanitizeJsonPayload enforce depth/array/output bu
     trustLevel: 'trusted',
     hasSettingsBridge: true,
   };
-  const handle = kernel.createPluginHandle(pluginMeta, {
-    initialSettingsSnapshot: { status: 'ok', data: {}, sha256: 'a'.repeat(64) },
-  });
+  const handle = kernel.createPluginHandle(pluginMeta, jsonTok, { status: 'ok', data: {}, sha256: 'a'.repeat(64) });
   const settingsApi = handle && handle.settingsBridge;
   assert.ok(settingsApi && typeof settingsApi.saveSettings === 'function');
   await assert.rejects(() => settingsApi.saveSettings(deepObj), /ERR_SETTINGS_INVALID_JSON/);
@@ -1568,7 +1598,7 @@ test('primordial-json & kernel sanitizeJsonPayload enforce depth/array/output bu
   let dag = { leaf: 'x' };
   for (let i = 0; i < 18; i += 1) dag = { a: dag, b: dag };
   await assert.rejects(() => settingsApi.saveSettings(dag), /ERR_SETTINGS_INVALID_JSON/);
-  kernel.disposePlugin('json-budget-p');
+  kernel.disposePlugin('json-budget-p', jsonTok);
 
   // text-redactor single-quoted escaped secrets, empty quotes, and newline-interrupted quotes
   const singleQuoted = "api_key='sec\\'ret\\'tail' visible=ok";
@@ -1607,11 +1637,12 @@ test('js-sink-analyzer fails closed on FOLD_OVERFLOW across DOM/Reflect/destruct
   }
 });
 
-test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly when ownership is lost', async () => {
+test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly when ownership is lost', async (t) => {
   const tmp = makeTmpDir('extenra-hb-verify-');
+  t.mock.timers.enable({ apis: ['setInterval'] });
   try {
     const lockDir = path.join(tmp, 'hb.lock');
-    // Pass numeric staleMs (2000 -> clamped heartbeat interval 666ms; wait 900ms > 666ms so tick fires)
+    // Pass numeric staleMs (2000 -> clamped heartbeat interval 666ms; tick 700ms so heartbeat fires deterministically)
     const acq = acquireExclusiveLockDetailed(lockDir, 2000);
     assert.equal(acq.ok, true);
     const ownerFile = path.join(lockDir, 'owner.json');
@@ -1620,7 +1651,7 @@ test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly w
     const past = new Date(Date.now() - 3000);
     fs.utimesSync(ownerFile, past, past);
     const beforeMtime = fs.statSync(ownerFile).mtimeMs;
-    await new Promise((r) => setTimeout(r, 900));
+    t.mock.timers.tick(700);
     const afterMtime = fs.statSync(ownerFile).mtimeMs;
     assert.ok(
       afterMtime > beforeMtime + 1000,
@@ -1628,7 +1659,7 @@ test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly w
     );
     // Replace owner token to simulate ownership transfer; next heartbeat must stop without touching foreign lock
     fs.writeFileSync(ownerFile, JSON.stringify({ token: 'foreign-owner-token', pid: 999999 }), 'utf8');
-    await new Promise((r) => setTimeout(r, 900));
+    t.mock.timers.tick(700);
     releaseExclusiveLock(lockDir, acq.token);
     assert.equal(fs.existsSync(lockDir), true);
 
@@ -1641,11 +1672,12 @@ test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly w
     const past2 = new Date(Date.now() - 3000);
     fs.utimesSync(ownerFile2, past2, past2);
     const hlBefore = fs.statSync(ownerFile2).mtimeMs;
-    await new Promise((r) => setTimeout(r, 900));
+    t.mock.timers.tick(700);
     const hlAfter = fs.statSync(ownerFile2).mtimeMs;
     assert.equal(hlAfter, hlBefore, 'Heartbeat must refuse to refresh hardlinked owner.json');
     releaseExclusiveLock(lockDir2, acq2.token);
   } finally {
+    t.mock.timers.reset();
     rmSafe(tmp);
   }
 });

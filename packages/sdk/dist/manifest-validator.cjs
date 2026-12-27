@@ -439,6 +439,17 @@ const RECONCILE_STATUSES = freezeEnum({
   ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
 });
 
+const SAFE_EXPORT_MIME_TYPES = freezeEnum({
+  JSON: 'application/json',
+  PLAIN: 'text/plain',
+  MARKDOWN: 'text/markdown',
+  CSV: 'text/csv',
+  YAML: 'application/yaml',
+  X_YAML: 'application/x-yaml',
+  TEXT_YAML: 'text/yaml',
+  TOML: 'application/toml',
+});
+
 module.exports = _ObjectFreeze({
   freezeEnum,
   TRUST_LEVELS,
@@ -488,6 +499,7 @@ module.exports = _ObjectFreeze({
   SHADOW_MODES,
   BUILD_MODES,
   RECONCILE_STATUSES,
+  SAFE_EXPORT_MIME_TYPES,
 });
 
   },
@@ -782,7 +794,7 @@ function canonicalItemKey(val, seen, depth, budget, memo) {
 
 function registerComplexDuplicateCheck(item, seenComplexBuckets, budget, memo) {
   const bucketKey = canonicalItemKey(item, new Set(), 0, budget, memo);
-  if (budget.overflow) return false;
+  if (budget.overflow || budget.sawDepth) return 'overflow';
   const bucket = seenComplexBuckets.get(bucketKey);
   if (!bucket) {
     seenComplexBuckets.set(bucketKey, [item]);
@@ -815,10 +827,10 @@ function hasDuplicateItems(arr) {
       const primKey = item === null ? 'n:null' : `${typeof item}:${Object.is(item, -0) ? '0' : String(item)}`;
       if (seenPrimitives.has(primKey)) return true;
       seenPrimitives.add(primKey);
-    } else if (registerComplexDuplicateCheck(item, seenComplexBuckets, budget, memo)) {
-      return true;
-    } else if (budget.overflow) {
-      return 'overflow';
+    } else {
+      const complexRes = registerComplexDuplicateCheck(item, seenComplexBuckets, budget, memo);
+      if (complexRes) return complexRes;
+      if (budget.overflow) return 'overflow';
     }
   }
   return false;
@@ -999,6 +1011,11 @@ const FILE_SYSTEM_PORT_METHODS = Object.freeze([
  * @property {(p: string) => boolean} isDirectorySync
  * @property {(p: string) => boolean} isSymbolicLinkSync
  * @property {(p: string) => string} realpathSync
+ * @property {(p: string) => Promise<boolean>} [existsAsync]
+ * @property {(p: string) => Promise<boolean>} [isFileAsync]
+ * @property {(p: string) => Promise<boolean>} [isDirectoryAsync]
+ * @property {(p: string) => Promise<boolean>} [isSymbolicLinkAsync]
+ * @property {(p: string) => Promise<string>} [realpathAsync]
  * @property {(...paths: string[]) => string} resolve
  * @property {(p: string) => string} normalize
  * @property {(from: string, to: string) => string} relative
@@ -1120,7 +1137,6 @@ function normalizeSlot(slot) {
 
 function normalizePortablePosixRel(raw) {
   const parts = String(raw || '')
-    .trim()
     .replace(/\\/g, '/')
     .split('/')
     .filter((seg) => seg && seg !== '.');
@@ -1281,14 +1297,16 @@ function normalizeConfigBridgeBlock(manifest) {
     manifest.permissions && typeof manifest.permissions === 'object' && manifest.permissions.configBridge && typeof manifest.permissions.configBridge === 'object'
       ? manifest.permissions.configBridge
       : null;
-  if (topConfig && Array.isArray(topConfig.scopes) && permsConfig && Array.isArray(permsConfig.scopes)) {
+  const hasTopScopes = Boolean(topConfig && Array.isArray(topConfig.scopes));
+  const hasPermsScopes = Boolean(permsConfig && Array.isArray(permsConfig.scopes));
+  if (hasTopScopes && hasPermsScopes) {
     const topCanon = sortConfigScopes(normalizeConfigScopesArray(topConfig.scopes));
     const permsCanon = sortConfigScopes(normalizeConfigScopesArray(permsConfig.scopes));
     if (JSON.stringify(topCanon) !== JSON.stringify(permsCanon)) {
       throw new Error(CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID);
     }
   }
-  const rawConfigSource = topConfig || permsConfig;
+  const rawConfigSource = hasTopScopes ? topConfig : hasPermsScopes ? permsConfig : topConfig || permsConfig;
   if (
     !rawConfigSource ||
     typeof rawConfigSource !== 'object' ||
@@ -1326,8 +1344,8 @@ function normalizeManifest(manifest) {
   const rawEntry = manifest.entry && typeof manifest.entry === 'object' && !Array.isArray(manifest.entry) ? manifest.entry : {};
   const normalizedRendererBundle = normalizeRendererBundleSpec(rawEntry.rendererBundle);
   const mainHookScript =
-    typeof rawEntry.mainHookScript === 'string' && rawEntry.mainHookScript.trim().length > 0
-      ? rawEntry.mainHookScript.trim()
+    typeof rawEntry.mainHookScript === 'string' && rawEntry.mainHookScript.length > 0
+      ? rawEntry.mainHookScript
       : null;
   const rendererMode = normalizedRendererBundle ? RENDERER_ENTRY_MODES.BUNDLE : RENDERER_ENTRY_MODES.NONE;
 
@@ -1465,14 +1483,21 @@ function getPrivilegedRequirements(manifest) {
       typeof manifest.settingsBridge.fileName === 'string' &&
       manifest.settingsBridge.fileName.length > 0
   );
-  const effectiveConfigBridge =
-    (manifest && manifest.configBridge) || (perms && perms.configBridge) || null;
-  const hasConfigBridge = Boolean(
-    effectiveConfigBridge &&
-      typeof effectiveConfigBridge === 'object' &&
-      Array.isArray(effectiveConfigBridge.scopes) &&
-      effectiveConfigBridge.scopes.length > 0
+  const hasTopScopes = Boolean(
+    manifest &&
+      manifest.configBridge &&
+      typeof manifest.configBridge === 'object' &&
+      Array.isArray(manifest.configBridge.scopes) &&
+      manifest.configBridge.scopes.length > 0
   );
+  const hasPermsScopes = Boolean(
+    perms &&
+      perms.configBridge &&
+      typeof perms.configBridge === 'object' &&
+      Array.isArray(perms.configBridge.scopes) &&
+      perms.configBridge.scopes.length > 0
+  );
+  const hasConfigBridge = hasTopScopes || hasPermsScopes;
   const hasLocalLoopback = Boolean(
     perms &&
       perms.net &&
@@ -1563,19 +1588,35 @@ function evaluateTrustDecision(
 
   const shouldCheckRenderer = checkTarget === 'all' || checkTarget === CAPABILITIES.RENDERER;
   const shouldCheckMainHook = checkTarget === 'all' || checkTarget === CAPABILITIES.MAIN_HOOK;
+  const manifestEntry = manifest && Object.hasOwn(manifest, 'entry') ? manifest.entry : null;
   const hasRendererBundle = Boolean(
-    manifest && manifest.entry && manifest.entry.rendererBundle && typeof manifest.entry.rendererBundle === 'object'
+    manifestEntry &&
+      typeof manifestEntry === 'object' &&
+      Object.hasOwn(manifestEntry, 'rendererBundle') &&
+      manifestEntry.rendererBundle &&
+      typeof manifestEntry.rendererBundle === 'object'
   );
   let effectiveRendererMode = RENDERER_ENTRY_MODES.NONE;
-  if (manifest && manifest.rendererMode) {
+  if (manifest && Object.hasOwn(manifest, 'rendererMode') && manifest.rendererMode) {
     effectiveRendererMode = manifest.rendererMode;
   } else if (hasRendererBundle) {
     effectiveRendererMode = RENDERER_ENTRY_MODES.BUNDLE;
   }
 
+  const ownRendererBundleSha = Object.hasOwn(record, 'rendererBundleSha256') ? record.rendererBundleSha256 : undefined;
+  const ownMainHookBundleSha = Object.hasOwn(record, 'mainHookBundleSha256') ? record.mainHookBundleSha256 : undefined;
+  const digestRendererBundleSha =
+    digests && typeof digests === 'object' && Object.hasOwn(digests, 'rendererBundleSha256')
+      ? digests.rendererBundleSha256
+      : undefined;
+  const digestMainHookBundleSha =
+    digests && typeof digests === 'object' && Object.hasOwn(digests, 'mainHookBundleSha256')
+      ? digests.mainHookBundleSha256
+      : undefined;
+
   if (shouldCheckRenderer) {
     if (effectiveRendererMode === RENDERER_ENTRY_MODES.NONE) {
-      if (record.rendererBundleSha256 !== undefined && record.rendererBundleSha256 !== null) {
+      if (ownRendererBundleSha !== undefined && ownRendererBundleSha !== null) {
         return {
           ok: false,
           reason: 'ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH',
@@ -1591,37 +1632,48 @@ function evaluateTrustDecision(
           effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         };
       }
-      if (!hasRendererBundle || !record.rendererBundleSha256 || !SHA256_HEX_RE.test(record.rendererBundleSha256)) {
+      if (!hasRendererBundle || typeof ownRendererBundleSha !== 'string' || !SHA256_HEX_RE.test(ownRendererBundleSha)) {
         return {
           ok: false,
           reason: 'ERR_TRUST_POLICY_MISSING_RENDERER_PIN',
           effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
         };
       }
-      if (!digests.rendererBundleSha256 || digests.rendererBundleSha256 !== record.rendererBundleSha256) {
+      if (!digestRendererBundleSha || digestRendererBundleSha !== ownRendererBundleSha) {
         return {
           ok: false,
           reason: 'ERR_TRUST_POLICY_RENDERER_SHA_MISMATCH',
           effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
-          expectedSha256: record.rendererBundleSha256,
-          actualSha256: digests.rendererBundleSha256 || null,
+          expectedSha256: ownRendererBundleSha,
+          actualSha256: digestRendererBundleSha || null,
         };
       }
     }
   }
 
-  if (shouldCheckMainHook && reqs.hasMainHook) {
-    if (!record.mainHookBundleSha256 || !SHA256_HEX_RE.test(record.mainHookBundleSha256)) {
-      return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED };
-    }
-    if (!digests.mainHookBundleSha256 || digests.mainHookBundleSha256 !== record.mainHookBundleSha256) {
-      return {
-        ok: false,
-        reason: 'ERR_TRUST_POLICY_MAIN_HOOK_SHA_MISMATCH',
-        effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
-        expectedSha256: record.mainHookBundleSha256,
-        actualSha256: digests.mainHookBundleSha256 || null,
-      };
+  if (shouldCheckMainHook) {
+    const requireMainHookPin = reqs.hasMainHook || checkTarget === CAPABILITIES.MAIN_HOOK;
+    if (!requireMainHookPin) {
+      if (ownMainHookBundleSha !== undefined && ownMainHookBundleSha !== null) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_POLICY_MAIN_HOOK_MODE_MISMATCH',
+          effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
+        };
+      }
+    } else {
+      if (typeof ownMainHookBundleSha !== 'string' || !SHA256_HEX_RE.test(ownMainHookBundleSha)) {
+        return { ok: false, reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED };
+      }
+      if (!digestMainHookBundleSha || digestMainHookBundleSha !== ownMainHookBundleSha) {
+        return {
+          ok: false,
+          reason: 'ERR_TRUST_POLICY_MAIN_HOOK_SHA_MISMATCH',
+          effectiveTrustLevel: TRUST_LEVELS.RESTRICTED,
+          expectedSha256: ownMainHookBundleSha,
+          actualSha256: digestMainHookBundleSha || null,
+        };
+      }
     }
   }
 
@@ -2122,6 +2174,18 @@ function normalizeLoopbackTarget(entry) {
   return null;
 }
 
+function safeToString(val) {
+  if (typeof val === 'string') return val;
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '[object Object]';
+  }
+}
+
 /**
  * Validates and normalizes a manifest `permissions.net` policy declaration.
  *
@@ -2155,7 +2219,7 @@ function validateNetPermissions(netPerm, opts) {
       for (let i = 0; i < rawHttpsHosts.length; i += 1) {
         const raw = _ObjectHasOwn(rawHttpsHosts, i) ? rawHttpsHosts[i] : undefined;
         if (!isPublicFqdnHost(raw, { forbiddenHosts })) {
-          pushOwnSlot(errors, `Invalid or forbidden httpsHost "${_String(raw)}"`);
+          pushOwnSlot(errors, `Invalid or forbidden httpsHost "${safeToString(raw)}"`);
         } else {
           const norm = normalizeHostName(raw);
           if (!_SetHas(seenHosts, norm)) {
@@ -2198,7 +2262,7 @@ function validateNetPermissions(netPerm, opts) {
           const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
           const parsed = normalizeLoopbackTarget(item);
           if (!parsed) {
-            pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
+            pushOwnSlot(errors, `Invalid localLoopback target "${safeToString(item)}" (must be port 1024..65535 or named target)`);
           } else {
             const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
             if (!_SetHas(seenLoopback, key)) {
@@ -2230,7 +2294,7 @@ function sanitizeNetHeaders(rawHeaders) {
   let entries = null;
   if (_HeadersForEach) {
     const headerPairs = [];
-    let isHeadersInstance = false;
+    let isHeadersInstance;
     try {
       _HeadersForEach(rawHeaders, (val, key) => {
         pushOwnSlot(headerPairs, [key, val]);
@@ -2267,7 +2331,9 @@ function sanitizeNetHeaders(rawHeaders) {
     if (!_ObjectHasOwn(entries, i)) continue;
     const pair = entries[i];
     if (!_ArrayIsArray(pair) || pair.length < 2) continue;
-    const rawName = _StringTrim(_String((_ObjectHasOwn(pair, 0) ? pair[0] : '') || ''));
+    const rawNameField = _ObjectHasOwn(pair, 0) ? pair[0] : '';
+    if (typeof rawNameField !== 'string') continue;
+    const rawName = _StringTrim(rawNameField);
     const lower = _StringToLowerCase(rawName);
     if (!rawName || !_RegExpExec(HEADER_NAME_RE, rawName)) continue;
     if (
@@ -2279,8 +2345,27 @@ function sanitizeNetHeaders(rawHeaders) {
       continue;
     }
     const valField = _ObjectHasOwn(pair, 1) ? pair[1] : undefined;
-    const rawVal = _String(valField === undefined || valField === null ? '' : valField);
+    let rawVal;
+    if (valField === undefined || valField === null) {
+      rawVal = '';
+    } else if (typeof valField === 'string' || typeof valField === 'number' || typeof valField === 'boolean' || typeof valField === 'bigint') {
+      rawVal = _String(valField);
+    } else {
+      try {
+        rawVal = _String(valField);
+      } catch (_err) {
+        continue;
+      }
+    }
     if (_RegExpExec(HEADER_CTRL_RE, rawVal)) continue;
+    let hasNonByteChar = false;
+    for (let ci = 0; ci < rawVal.length; ci += 1) {
+      if (_StringCharCodeAt(rawVal, ci) > 0xff) {
+        hasNonByteChar = true;
+        break;
+      }
+    }
+    if (hasNonByteChar) continue;
     const desc = _ObjectCreate(null);
     desc.value = rawVal;
     desc.enumerable = true;
@@ -2323,7 +2408,10 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   const rawInit = init && typeof init === 'object' ? init : null;
   const rawPolicy = policy && typeof policy === 'object' ? policy : null;
   const initMethod = rawInit && _ObjectHasOwn(rawInit, 'method') ? rawInit.method : null;
-  const method = _StringToUpperCase(_StringTrim(_String(initMethod || 'GET')));
+  if (initMethod !== null && initMethod !== undefined && typeof initMethod !== 'string') {
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:INVALID` };
+  }
+  const method = _StringToUpperCase(_StringTrim(initMethod || 'GET'));
   if (!_SetHas(ALLOWED_METHODS, method)) {
     return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:${method}` };
   }
@@ -2576,15 +2664,31 @@ function isNativeDate(val) {
   }
 }
 
+function safeDiagString(val) {
+  if (typeof val === 'string') return val;
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '[object Object]';
+  }
+}
+
+function readNativeNodeType(val) {
+  if (!_nodeTypeGetter) return null;
+  try {
+    const t = _nodeTypeGetter(val);
+    return typeof t === 'number' ? t : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
 function isDomNodeObject(val) {
-  if (_nodeTypeGetter) {
-    try {
-      if (typeof _nodeTypeGetter(val) === 'number') {
-        return true;
-      }
-    } catch (_e) {
-      // Not a genuine DOM Node instance
-    }
+  if (readNativeNodeType(val) !== null) {
+    return true;
   }
   // Reject own-property DOM node mocks (e.g., non-browser tests) without reading Object.prototype.
   return (
@@ -2766,7 +2870,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
   const rawProvide = getOwn(servicesPerm, 'provide');
   if (rawProvide !== undefined && !_ArrayIsArray(rawProvide)) {
     pushSafe(errors, 'permissions.services.provide must be an array');
-  } else if (_ArrayIsArray(rawProvide)) {
+  } else if (rawProvide !== undefined && _ArrayIsArray(rawProvide)) {
     if (rawProvide.length > MAX_PROVIDED_SERVICES) {
       pushSafe(errors, `permissions.services.provide exceeds maximum entries (${MAX_PROVIDED_SERVICES})`);
     } else {
@@ -2781,7 +2885,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
         nameOpts.allowWellKnownHostServices = true;
         const check = validateServiceName(pluginId, entryName, nameOpts);
         if (!check.ok) {
-          pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
+          pushSafe(errors, `permissions.services.provide[${i}].name "${safeDiagString(entryName)}": ${check.reason}`);
           continue;
         }
         if (_SetHas(seenProvide, entryName)) {
@@ -2796,7 +2900,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
           pushSafe(errors, `permissions.services.provide[${i}].allowedCallers must be an array`);
           continue;
         }
-        if (_ArrayIsArray(rawCallers)) {
+        if (rawCallers !== undefined && _ArrayIsArray(rawCallers)) {
           if (rawCallers.length > MAX_ALLOWED_CALLERS) {
             pushSafe(
               errors,
@@ -2807,7 +2911,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
           for (let j = 0; j < rawCallers.length; j += 1) {
             const caller = _ObjectHasOwn(rawCallers, j) ? rawCallers[j] : undefined;
             if (typeof caller !== 'string' || _RegExpExec(ALLOWED_CALLER_RE, caller) === null) {
-              pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${_String(caller)}" is invalid`);
+              pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${safeDiagString(caller)}" is invalid`);
             } else if (!_SetHas(seenCallers, caller)) {
               _SetAdd(seenCallers, caller);
               pushSafe(callersCopy, caller);
@@ -2827,14 +2931,14 @@ function validateServicePermissions(pluginId, servicesPerm) {
   const rawConsume = getOwn(servicesPerm, 'consume');
   if (rawConsume !== undefined && !_ArrayIsArray(rawConsume)) {
     pushSafe(errors, 'permissions.services.consume must be an array');
-  } else if (_ArrayIsArray(rawConsume)) {
+  } else if (rawConsume !== undefined && _ArrayIsArray(rawConsume)) {
     if (rawConsume.length > MAX_CONSUMED_SERVICES) {
       pushSafe(errors, `permissions.services.consume exceeds maximum entries (${MAX_CONSUMED_SERVICES})`);
     } else {
       for (let i = 0; i < rawConsume.length; i += 1) {
         const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
         if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
-          pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
+          pushSafe(errors, `Invalid consumed service name "${safeDiagString(name)}"`);
         } else if (!_SetHas(seenConsume, name)) {
           _SetAdd(seenConsume, name);
           pushSafe(consume, name);
@@ -2914,7 +3018,15 @@ const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyD
 
 const SECRET_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
-const HEADER_CTRL_RE = /[\r\n\0]/;
+const HEADER_CTRL_RE = /[\x00-\x08\x0a-\x1f\x7f]/;
+
+function hasInvalidHeaderValueChars(str) {
+  if (_RegExpExec(HEADER_CTRL_RE, str) !== null) return true;
+  for (let i = 0; i < str.length; i += 1) {
+    if (_StringCharCodeAt(str, i) > 0xff) return true;
+  }
+  return false;
+}
 const FORBIDDEN_SECRET_KEY_LIST = _ObjectFreeze(['__proto__', 'constructor', 'prototype']);
 const FORBIDDEN_SECRET_KEYS = new _Set(FORBIDDEN_SECRET_KEY_LIST);
 const MAX_SECRET_SCAN_NODES = 131072;
@@ -3036,8 +3148,19 @@ function isSentinelMaskValue(raw) {
   return false;
 }
 
+function safePrimitiveText(val) {
+  if (typeof val === 'string') return val;
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '';
+  }
+}
+
 function normalizeFieldNameForSecretCheck(rawKey) {
-  const lower = _StringToLowerCase(_String(rawKey || ''));
+  const lower = _StringToLowerCase(safePrimitiveText(rawKey));
   let out = '';
   for (let i = 0; i < lower.length; i += 1) {
     const c = _StringCharCodeAt(lower, i);
@@ -3180,7 +3303,7 @@ function findPlaintextSecretInObject(data, options) {
  * @returns {number}
  */
 function utf8ByteLength(str) {
-  const s = _String(str || '');
+  const s = safePrimitiveText(str);
   return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
 }
 
@@ -3374,14 +3497,14 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
       secretKeyRaw = _ObjectHasOwn(spec, 'secretKey') ? spec.secretKey : undefined;
       const rawPrefix = _ObjectHasOwn(spec, 'prefix') ? spec.prefix : undefined;
       if (rawPrefix !== undefined) {
-        if (typeof rawPrefix !== 'string' || rawPrefix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpExec(HEADER_CTRL_RE, rawPrefix) !== null) {
+        if (typeof rawPrefix !== 'string' || rawPrefix.length > MAX_SECRET_HEADER_AFFIX_LEN || hasInvalidHeaderValueChars(rawPrefix)) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_PREFIX' };
         }
         prefix = rawPrefix;
       }
       const rawSuffix = _ObjectHasOwn(spec, 'suffix') ? spec.suffix : undefined;
       if (rawSuffix !== undefined) {
-        if (typeof rawSuffix !== 'string' || rawSuffix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpExec(HEADER_CTRL_RE, rawSuffix) !== null) {
+        if (typeof rawSuffix !== 'string' || rawSuffix.length > MAX_SECRET_HEADER_AFFIX_LEN || hasInvalidHeaderValueChars(rawSuffix)) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_SUFFIX' };
         }
         suffix = rawSuffix;
@@ -3445,7 +3568,7 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
         injectedHeaderNames: [],
       };
     }
-    if (_RegExpExec(HEADER_CTRL_RE, lookupVal) !== null) {
+    if (hasInvalidHeaderValueChars(lookupVal)) {
       return {
         ok: false,
         reason: 'ERR_SECRET_INVALID_HEADER_VALUE',
@@ -3656,7 +3779,26 @@ function compareSemver(a, b) {
 function hasControlChar(s) {
   for (let i = 0; i < s.length; i += 1) {
     const code = s.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069) ||
+      code === 0xfeff
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasLeadingOrTrailingSpaceSegment(rawPath) {
+  const segs = String(rawPath || '').split(/[\\/]+/);
+  for (let i = 0; i < segs.length; i += 1) {
+    const seg = segs[i];
+    if (!seg || seg === '.' || seg === '..') continue;
+    if (seg.startsWith(' ') || seg.endsWith('.') || seg.endsWith(' ')) return true;
   }
   return false;
 }
@@ -3668,13 +3810,7 @@ function trimRightDotsAndSpaces(s) {
 }
 
 function hasTrailingDotOrSpaceSegment(rawPath) {
-  const segs = String(rawPath || '').split(/[\\/]+/);
-  for (let i = 0; i < segs.length; i += 1) {
-    const seg = segs[i];
-    if (!seg || seg === '.' || seg === '..') continue;
-    if (seg.endsWith('.') || seg.endsWith(' ')) return true;
-  }
-  return false;
+  return hasLeadingOrTrailingSpaceSegment(rawPath);
 }
 
 function hasDisallowedEntrySegmentOrColon(relScript) {
@@ -3726,8 +3862,7 @@ function isEscapingRelativePath(rel, sep) {
 
 function isUnsafeCoreRelPath(raw) {
   if (typeof raw !== 'string') return true;
-  const trimmed = raw.trim();
-  if (!trimmed || hasControlChar(raw)) return true;
+  if (!raw || raw !== raw.trim() || hasControlChar(raw)) return true;
   if (raw.startsWith('/') || raw.startsWith('\\') || raw.includes('\\') || raw.includes(':')) return true;
   if (hasTrailingDotOrSpaceSegment(raw) || hasDisallowedEntrySegmentOrColon(raw)) return true;
   return false;
@@ -3844,12 +3979,14 @@ function resolveConfinedScriptPath(
     return { ok: false, reason: 'EMPTY_ENTRY_SCRIPT' };
   }
   if (
+    relScript !== relScript.trim() ||
+    relScript.includes('\\') ||
     hasControlChar(relScript) ||
     relScript !== relScript.normalize('NFC') ||
     hasTrailingDotOrSpaceSegment(relScript) ||
     hasDisallowedEntrySegmentOrColon(relScript) ||
     relScript.startsWith('/') ||
-    relScript.startsWith('\\')
+    relScript.split('/').includes('..')
   ) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
@@ -4402,51 +4539,56 @@ function resolveManifestEntryPaths(manifest, entry, skippedCapabilities, { plugi
   };
   const mustCheckDisk = Boolean(checkFilesExist && pluginsRootDir);
 
-  if (entry.mainHookScript && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
+  if (entry.mainHookScript) {
+    const checkMhExists = mustCheckDisk && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK);
     const mhRes = resolveConfinedScriptPath(entry.mainHookScript, pluginDir, {
       pluginsRootDir,
-      checkExists: mustCheckDisk,
+      checkExists: checkMhExists,
       fsPort: activeFsPort,
     });
     if (!mhRes.ok) return { ok: false, reason: mhRes.reason, errors: [`mainHookScript: ${mhRes.reason}`] };
-    resolvedEntries.mainHookScript = mhRes.resolvedPath;
+    if (checkMhExists || !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
+      resolvedEntries.mainHookScript = mhRes.resolvedPath;
+    }
   }
 
-  if (entry.rendererBundle && !skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
+  if (entry.rendererBundle) {
     const staticSpec = validateRendererBundleStaticSpec(entry.rendererBundle, entry.mainHookScript);
     if (!staticSpec.ok) {
       return { ok: false, reason: staticSpec.reason, errors: [`rendererBundle: ${staticSpec.reason}`] };
     }
-    if (!activeFsPort) {
-      if (mustCheckDisk) {
-        return { ok: false, reason: 'ERR_FS_PORT_REQUIRED', errors: ['rendererBundle: ERR_FS_PORT_REQUIRED'] };
+    if (!skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
+      if (!activeFsPort) {
+        if (mustCheckDisk) {
+          return { ok: false, reason: 'ERR_FS_PORT_REQUIRED', errors: ['rendererBundle: ERR_FS_PORT_REQUIRED'] };
+        }
+        const baseClean = stripTrailingPathSeparators(pluginDir);
+        const bundleRoot = baseClean ? `${baseClean}/${staticSpec.rootPosix}` : staticSpec.rootPosix;
+        resolvedEntries.rendererBundleRoot = bundleRoot;
+        resolvedEntries.rendererBundleEntry = `${bundleRoot}/${staticSpec.entryPosix}`;
+        resolvedEntries.rendererBundleEntryKey = staticSpec.entryPosix;
+        return { ok: true, resolvedEntries };
       }
-      const baseClean = stripTrailingPathSeparators(pluginDir);
-      const bundleRoot = baseClean ? `${baseClean}/${staticSpec.rootPosix}` : staticSpec.rootPosix;
-      resolvedEntries.rendererBundleRoot = bundleRoot;
-      resolvedEntries.rendererBundleEntry = `${bundleRoot}/${staticSpec.entryPosix}`;
-      resolvedEntries.rendererBundleEntryKey = staticSpec.entryPosix;
-      return { ok: true, resolvedEntries };
+      const io = assertFileSystemPort(activeFsPort);
+      if (!mustCheckDisk) {
+        const resolvedBase = io.resolve(pluginDir);
+        const bundleRoot = io.resolve(resolvedBase, ...staticSpec.rootSegments);
+        resolvedEntries.rendererBundleRoot = bundleRoot;
+        resolvedEntries.rendererBundleEntry = io.resolve(bundleRoot, ...staticSpec.entrySegments);
+        resolvedEntries.rendererBundleEntryKey = staticSpec.entryPosix;
+        return { ok: true, resolvedEntries };
+      }
+      const diskRes = resolveConfinedRendererBundleOnDisk(io, pluginDir, staticSpec, {
+        pluginsRootDir,
+        mainHookRealPath: resolvedEntries.mainHookScript,
+      });
+      if (!diskRes.ok) {
+        return { ok: false, reason: diskRes.reason, errors: [`rendererBundle: ${diskRes.reason}`] };
+      }
+      resolvedEntries.rendererBundleRoot = diskRes.rendererBundleRoot;
+      resolvedEntries.rendererBundleEntry = diskRes.rendererBundleEntry;
+      resolvedEntries.rendererBundleEntryKey = diskRes.rendererBundleEntryKey;
     }
-    const io = assertFileSystemPort(activeFsPort);
-    if (!mustCheckDisk) {
-      const resolvedBase = io.resolve(pluginDir);
-      const bundleRoot = io.resolve(resolvedBase, ...staticSpec.rootSegments);
-      resolvedEntries.rendererBundleRoot = bundleRoot;
-      resolvedEntries.rendererBundleEntry = io.resolve(bundleRoot, ...staticSpec.entrySegments);
-      resolvedEntries.rendererBundleEntryKey = staticSpec.entryPosix;
-      return { ok: true, resolvedEntries };
-    }
-    const diskRes = resolveConfinedRendererBundleOnDisk(io, pluginDir, staticSpec, {
-      pluginsRootDir,
-      mainHookRealPath: resolvedEntries.mainHookScript,
-    });
-    if (!diskRes.ok) {
-      return { ok: false, reason: diskRes.reason, errors: [`rendererBundle: ${diskRes.reason}`] };
-    }
-    resolvedEntries.rendererBundleRoot = diskRes.rendererBundleRoot;
-    resolvedEntries.rendererBundleEntry = diskRes.rendererBundleEntry;
-    resolvedEntries.rendererBundleEntryKey = diskRes.rendererBundleEntryKey;
   }
 
   return { ok: true, resolvedEntries };
@@ -4503,32 +4645,43 @@ async function resolveManifestEntryPathsAsync(manifest, entry, skippedCapabiliti
     mainHookScript: null,
   };
 
-  if (entry.mainHookScript && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
-    const mhRes = await resolveConfinedScriptPathAsync(entry.mainHookScript, pluginDir, {
-      pluginsRootDir,
-      checkExists: true,
-      fsPort: activeFsPort,
-    });
-    if (!mhRes.ok) return { ok: false, reason: mhRes.reason, errors: [`mainHookScript: ${mhRes.reason}`] };
-    resolvedEntries.mainHookScript = mhRes.resolvedPath;
+  if (entry.mainHookScript) {
+    if (!skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
+      const mhRes = await resolveConfinedScriptPathAsync(entry.mainHookScript, pluginDir, {
+        pluginsRootDir,
+        checkExists: true,
+        fsPort: activeFsPort,
+      });
+      if (!mhRes.ok) return { ok: false, reason: mhRes.reason, errors: [`mainHookScript: ${mhRes.reason}`] };
+      resolvedEntries.mainHookScript = mhRes.resolvedPath;
+    } else {
+      const mhStatic = resolveConfinedScriptPath(entry.mainHookScript, pluginDir, {
+        pluginsRootDir,
+        checkExists: false,
+        fsPort: activeFsPort,
+      });
+      if (!mhStatic.ok) return { ok: false, reason: mhStatic.reason, errors: [`mainHookScript: ${mhStatic.reason}`] };
+    }
   }
 
-  if (entry.rendererBundle && !skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
+  if (entry.rendererBundle) {
     const staticSpec = validateRendererBundleStaticSpec(entry.rendererBundle, entry.mainHookScript);
     if (!staticSpec.ok) {
       return { ok: false, reason: staticSpec.reason, errors: [`rendererBundle: ${staticSpec.reason}`] };
     }
-    const io = assertFileSystemPort(activeFsPort);
-    const diskRes = await resolveConfinedRendererBundleOnDiskAsync(io, pluginDir, staticSpec, {
-      pluginsRootDir,
-      mainHookRealPath: resolvedEntries.mainHookScript,
-    });
-    if (!diskRes.ok) {
-      return { ok: false, reason: diskRes.reason, errors: [`rendererBundle: ${diskRes.reason}`] };
+    if (!skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
+      const io = assertFileSystemPort(activeFsPort);
+      const diskRes = await resolveConfinedRendererBundleOnDiskAsync(io, pluginDir, staticSpec, {
+        pluginsRootDir,
+        mainHookRealPath: resolvedEntries.mainHookScript,
+      });
+      if (!diskRes.ok) {
+        return { ok: false, reason: diskRes.reason, errors: [`rendererBundle: ${diskRes.reason}`] };
+      }
+      resolvedEntries.rendererBundleRoot = diskRes.rendererBundleRoot;
+      resolvedEntries.rendererBundleEntry = diskRes.rendererBundleEntry;
+      resolvedEntries.rendererBundleEntryKey = diskRes.rendererBundleEntryKey;
     }
-    resolvedEntries.rendererBundleRoot = diskRes.rendererBundleRoot;
-    resolvedEntries.rendererBundleEntry = diskRes.rendererBundleEntry;
-    resolvedEntries.rendererBundleEntryKey = diskRes.rendererBundleEntryKey;
   }
 
   return { ok: true, resolvedEntries };

@@ -178,6 +178,23 @@ function buildSdkDistFileMap() {
     'Auto-generated @extenra/sdk standalone plugin-module-emitter bundle (Acorn parser via sibling ./acorn.cjs, zero Node builtins).'
   );
 
+  const testHarnessBrowserBundle = `'use strict';
+// Auto-generated @extenra/sdk browser TestHarnessV1 UMD/CJS+global bundle (zero Node dependencies).
+(function(globalObj) {
+  const __mod = { exports: {} };
+  (function(module, exports) {
+${readLf(path.join(REPO_ROOT, 'packages', 'sdk', 'src', 'test-harness-browser.js'))}
+  })(__mod, __mod.exports);
+  const __frozen = Object.freeze(__mod.exports);
+  if (typeof module !== 'undefined' && module && module.exports) {
+    module.exports = __frozen;
+  }
+  if (globalObj && typeof globalObj === 'object') {
+    globalObj.ExtenraTestHarness = __frozen;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+`;
+
   const acornDistPath = require.resolve('acorn');
   const acornPkgDir = path.resolve(path.dirname(acornDistPath), '..');
   const acornPkg = JSON.parse(readLf(path.join(acornPkgDir, 'package.json')));
@@ -212,19 +229,26 @@ function buildSdkDistFileMap() {
     'manifest-validator.cjs': manifestValidatorBundle,
     'renderer-bundle-snapshot.cjs': rendererBundleSnapshotBundle,
     'plugin-module-emitter.cjs': pluginModuleEmitterBundle,
+    'test-harness-browser.js': testHarnessBrowserBundle,
     'schemas/addon-manifest.v4.schema.json': readLf(path.join(schemasDir, 'addon-manifest.v4.schema.json')),
   };
 }
 
 function listFilesRecursive(dir, relPrefix = '') {
-  if (!fs.existsSync(dir)) return [];
+  const rootStat = lstatOrNull(dir);
+  if (!rootStat) return [];
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return [relPrefix || '<root-symlink>'];
+  }
   const out = [];
   const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
   for (let i = 0; i < entries.length; i += 1) {
     const ent = entries[i];
     const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
     const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) {
+    if (ent.isSymbolicLink()) {
+      out.push(`${rel} (symlink)`);
+    } else if (ent.isDirectory()) {
       out.push(...listFilesRecursive(full, rel));
     } else if (ent.isFile()) {
       out.push(rel);
@@ -273,7 +297,11 @@ function buildSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
     fs.renameSync(siblingStageDir, resolvedTargetDir);
   } catch (swapErr) {
     if (backedUp && !lstatOrNull(resolvedTargetDir) && lstatOrNull(backupDir)) {
-      fs.renameSync(backupDir, resolvedTargetDir);
+      try {
+        fs.renameSync(backupDir, resolvedTargetDir);
+      } catch (rbErr) {
+        process.stderr.write(`[build-sdk] rollback warning: ${rbErr.message || String(rbErr)}\n`);
+      }
     }
     try {
       fs.rmSync(siblingStageDir, { recursive: true, force: true });
@@ -316,7 +344,8 @@ function checkSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
     const rel = expectedFiles[i];
     hygieneViolations.push(...scanPublicHygiene(expectedMap[rel], rel));
     const abs = path.join(targetDir, ...rel.split('/'));
-    if (!fs.existsSync(abs)) {
+    const st = lstatOrNull(abs);
+    if (!st || st.isSymbolicLink() || !st.isFile()) {
       missing.push(rel);
       continue;
     }
@@ -335,7 +364,12 @@ function checkSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
 }
 
 if (require.main === module) {
-  const isCheck = process.argv.includes('--check');
+  const cliArgs = process.argv.slice(2);
+  let isCheck = false;
+  for (const arg of cliArgs) {
+    if (arg === '--check') isCheck = true;
+    else throw new Error(`ERR_UNKNOWN_CLI_FLAG:${arg}`);
+  }
   if (isCheck) {
     const res = checkSdkDist();
     process.stdout.write(JSON.stringify(res, null, 2) + '\n');

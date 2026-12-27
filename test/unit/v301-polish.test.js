@@ -89,18 +89,21 @@ function createMinimalSettingsDom() {
     constructor(tagName, ownerDoc) {
       this.tagName = String(tagName || 'div').toUpperCase();
       this.nodeType = 1;
-      this.ownerDocument = ownerDoc;
-      this.parentElement = null;
-      this.parentNode = null;
-      this.children = [];
-      this.childNodes = [];
       this.attributes = new Map();
       this.style = {};
-      this.listeners = new Map();
-      this.shadowRoot = null;
       this.disabled = false;
       this._text = '';
       this.className = '';
+      Object.defineProperties(this, {
+        ownerDocument: { value: ownerDoc, writable: true, configurable: true, enumerable: false },
+        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        children: { value: [], writable: true, configurable: true, enumerable: false },
+        childNodes: { value: [], writable: true, configurable: true, enumerable: false },
+        listeners: { value: new Map(), writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get isConnected() {
       let cur = this;
@@ -265,11 +268,9 @@ function createMinimalSettingsDom() {
       return new FakeNode(tag, doc);
     },
     createTextNode(text) {
-      return {
+      const node = {
         nodeType: 3,
         nodeName: '#text',
-        ownerDocument: doc,
-        parentNode: null,
         nodeValue: String(text == null ? '' : text),
         get textContent() {
           return this.nodeValue;
@@ -278,6 +279,11 @@ function createMinimalSettingsDom() {
           this.nodeValue = String(v == null ? '' : v);
         },
       };
+      Object.defineProperties(node, {
+        ownerDocument: { value: doc, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+      });
+      return node;
     },
     querySelectorAll(sel) {
       return doc.body.querySelectorAll(sel);
@@ -378,7 +384,7 @@ test('v3.0.1: Desktop HostSettingsUi mounts ui.registerSettingsPage in left side
 
   // Register a v3 plugin settings page AFTER mount -> appears live in left sidebar right below Addon Manager
   const pageHandle = coordinator.registerSettingsPage(
-    { pluginId: 'sample-mcp', displayName: 'Sample MCP' },
+    { pluginId: 'sample-mcp', displayName: 'Sample MCP', trustLevel: 'trusted' },
     {
       id: 'mcp-manager',
       title: 'MCP Manager',
@@ -399,15 +405,39 @@ test('v3.0.1: Desktop HostSettingsUi mounts ui.registerSettingsPage in left side
   assert.equal(opened.length, 0, 'Desktop Settings sidebar click must render inline, not open a floating modal');
   assert.equal(ui.getActivePluginPageKey(), 'sample-mcp:mcp-manager');
   assert.equal(nativePanel.style.display, 'none');
-  const { pluginShadowRoot } = ui.getElements();
+  const { pluginPaneHostElement } = ui.getElements();
+  const closedRoots = ui.getClosedShadowRoots();
+  const pluginShadowRoot = closedRoots[0];
+  const headerShadow = closedRoots[1];
   assert.ok(pluginShadowRoot);
-  const canvasHost = pluginShadowRoot.querySelector('[data-addon-host-canvas-host="1"]');
-  assert.ok(canvasHost && canvasHost.shadowRoot && canvasHost.shadowRoot.textContent.includes('MCP Settings Rendered'));
+  assert.equal(
+    pluginShadowRoot.querySelector('[data-addon-host-canvas-host="1"]') === null,
+    true,
+    'canvasHost must never sit inside closed pluginShadowRoot'
+  );
+  assert.equal(
+    !headerShadow || headerShadow.querySelector('[data-addon-host-canvas-host="1"]') === null,
+    true,
+    'canvasHost must not sit inside closed headerShadow'
+  );
+  const slotWrap = pluginShadowRoot.querySelector('.ag-inline-canvas-slot-wrap');
+  const hasCanvasSlot = Boolean(
+    slotWrap &&
+      Array.isArray(slotWrap.children) &&
+      slotWrap.children.some((c) => c && String(c.tagName || '').toUpperCase() === 'SLOT' && c.getAttribute('name') === 'canvas')
+  );
+  assert.equal(hasCanvasSlot, true, 'pluginShadowRoot must project canvasHost via named slot');
+  const innerCanvasHost = (pluginPaneHostElement.children || []).find(
+    (c) => c && c.getAttribute('data-addon-host-canvas-host') === '1' && c.getAttribute('slot') === 'canvas'
+  );
+  assert.ok(innerCanvasHost && innerCanvasHost.shadowRoot && innerCanvasHost.shadowRoot.textContent.includes('MCP Settings Rendered'));
+  assert.equal(innerCanvasHost.parentElement === pluginPaneHostElement, true);
+  assert.equal(pluginPaneHostElement.shadowRoot, null);
 
   // Opening Addon Manager panel also shows a Settings button on the addon card, which switches cleanly to the inline plugin pane
   ui.openPanel();
   await new Promise((r) => setTimeout(r, 20));
-  const { shadowRoot } = ui.getElements();
+  const shadowRoot = ui.getClosedShadowRoots()[0];
   const cardBtn = shadowRoot.querySelector('[data-ah-settings-page="sample-mcp:mcp-manager"]');
   assert.ok(cardBtn, 'Addon Manager card must expose a button to open registered settings page');
   cardBtn.click();
@@ -554,7 +584,7 @@ test('v3.0.1: Addon Manager KO/EN segmented switch works independently of sideba
 
   ui.openPanel();
   await new Promise((r) => setTimeout(r, 20));
-  const { shadowRoot } = ui.getElements();
+  const shadowRoot = ui.getClosedShadowRoots()[0];
   const koBtn = shadowRoot.querySelector('[data-ah-lang="ko"]');
   const enBtn = shadowRoot.querySelector('[data-ah-lang="en"]');
   assert.ok(koBtn && enBtn, 'Header must render KO/EN segmented buttons');

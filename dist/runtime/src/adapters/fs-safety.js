@@ -127,7 +127,7 @@ function hasWindowsReservedDeviceSegment(trimmed) {
  */
 function isUnsafePlatformPath(rawPath) {
   if (typeof rawPath !== 'string') return true;
-  if (rawPath.includes('\0')) return true;
+  if (/[\x00-\x1f\x7f]/.test(rawPath)) return true;
   const trimmed = rawPath.trim();
   if (!trimmed) return true;
   if (UNSAFE_PLATFORM_PATH_PREFIX_RE.test(rawPath) || UNSAFE_PLATFORM_PATH_PREFIX_RE.test(trimmed)) {
@@ -602,13 +602,13 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
     const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     tmpPath = path.join(dir, tmpName);
     fsImpl.writeFileSync(tmpPath, text, { encoding: 'utf8', mode, flag: 'wx' });
+    if (chmodAfterRename) {
+      chmodBestEffortSync(tmpPath, mode, fsImpl);
+    }
     renameWithTransientRetrySync(tmpPath, absPath, {
       fsImpl,
       retryCount: normalizeTransientRetryCount(retryCount),
     });
-    if (chmodAfterRename) {
-      chmodBestEffortSync(absPath, mode, fsImpl);
-    }
     return { ok: true, reason: null };
   } catch (err) {
     unlinkTempNoFollowSafe(tmpPath, fsImpl);
@@ -686,13 +686,13 @@ async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
     const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     tmpPath = path.join(dir, tmpName);
     await fsp.writeFile(tmpPath, text, { encoding: 'utf8', mode, flag: 'wx' });
+    if (chmodAfterRename) {
+      await chmodBestEffortAsync(tmpPath, mode, fsp);
+    }
     await renameWithTransientRetryAsync(tmpPath, absPath, {
       fsImpl: effectiveFsImpl,
       retryDelaysMs: buildTransientRetryDelaysMs(retryCount),
     });
-    if (chmodAfterRename) {
-      await chmodBestEffortAsync(absPath, mode, fsp);
-    }
     return { ok: true, reason: null };
   } catch (err) {
     await unlinkTempNoFollowSafeAsync(tmpPath, effectiveFsImpl);
@@ -738,6 +738,15 @@ function sleepSyncMs(delayMs) {
     // Bounded fallback sleep when Atomics.wait throws or is unavailable.
   }
   void lastSyncSleepFallbackCode;
+}
+
+/**
+ * Returns the error code recorded by the most recent synchronous sleep fallback.
+ *
+ * @returns {string | null}
+ */
+function getLastSyncSleepFallbackCode() {
+  return lastSyncSleepFallbackCode;
 }
 
 /**
@@ -907,6 +916,9 @@ const DANGEROUS_SPAWN_ENV_KEYS = new Set([
   'NODE_USE_ENV_PROXY',
   'NODE_COMPILE_CACHE',
   'NODE_V8_COVERAGE',
+  'NODE_ICU_DATA',
+  'ELECTRON_LOG_FILE',
+  'CHROME_DEVEL_SANDBOX',
   'HTTP_PROXY',
   'HTTPS_PROXY',
   'ALL_PROXY',
@@ -1144,6 +1156,34 @@ function unlinkTempNoFollowSafe(tmpPath, fsImpl = fs) {
   }
 }
 
+/**
+ * Returns a self-contained JS source snippet exposing the canonical `isUnsafePlatformPath` and
+ * `hasUnsafeAncestorDirectory` helpers for standalone bootstrap scripts that run before the host tree is loaded.
+ *
+ * @returns {string}
+ */
+function buildStandaloneFsSafetyBootstrapSnippet() {
+  return [
+    `const UNSAFE_PLATFORM_PATH_PREFIX_RE = ${UNSAFE_PLATFORM_PATH_PREFIX_RE.toString()};`,
+    `const WINDOWS_DRIVE_RELATIVE_RE = ${WINDOWS_DRIVE_RELATIVE_RE.toString()};`,
+    `const WINDOWS_RESERVED_BASE_RE = ${WINDOWS_RESERVED_BASE_RE.toString()};`,
+    `const SYSTEM_ALIAS_SYMLINK_DIRS = new Set(${JSON.stringify(Array.from(SYSTEM_ALIAS_SYMLINK_DIRS))});`,
+    `const MAX_ANCESTOR_HOPS = ${MAX_ANCESTOR_HOPS};`,
+    trimTrailingDotsAndSpaces.toString(),
+    isWindowsReservedDeviceSegment.toString(),
+    hasDisallowedColon.toString(),
+    hasWindowsReservedDeviceSegment.toString(),
+    hasTrailingDotOrSpaceSegment.toString(),
+    isUnsafePlatformPath.toString(),
+    lstatSafeNoFollow.toString(),
+    collectAncestorDirsToCheck.toString(),
+    isAllowedSystemAliasTarget.toString(),
+    isAllowedSystemAliasSymlinkSync.toString(),
+    isUnsafeAncestorStat.toString(),
+    hasUnsafeAncestorDirectory.toString(),
+  ].join('\n');
+}
+
 module.exports = {
   WINDOWS_RESERVED_BASE_RE,
   isUnsafePlatformPath,
@@ -1161,6 +1201,7 @@ module.exports = {
   writeAtomicUtf8FileSafe,
   writeAtomicUtf8FileSafeAsync,
   sleepSyncMs,
+  getLastSyncSleepFallbackCode,
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,
@@ -1170,4 +1211,5 @@ module.exports = {
   isFilesystemCaseInsensitiveAtPath,
   isFilesystemCaseInsensitiveAtPathAsync,
   arePathsEquivalentOnFs,
+  buildStandaloneFsSafetyBootstrapSnippet,
 };

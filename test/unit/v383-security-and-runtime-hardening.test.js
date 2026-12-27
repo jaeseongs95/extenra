@@ -163,7 +163,10 @@ test('TC-V383-03: unified Acorn AST detects string-key/array destructuring, .cal
   ];
   for (const code of benignSnippets) {
     const astRes = scanUnsafeSinksAst(code);
-    assert.deepEqual(astRes, { ok: true, violations: [] }, `AST false positive: ${code}`);
+    assert.equal(astRes.ok, true, `AST false positive: ${code}`);
+    assert.deepEqual(astRes.violations, [], `AST violations: ${code}`);
+    assert.deepEqual(astRes.diagnostics, [], `AST diagnostics: ${code}`);
+    assert.equal(astRes.policyVersion, 1);
   }
 });
 
@@ -173,8 +176,8 @@ test('TC-V383-04: loadTrustPolicyFile and remote-bridge config reject symlink / 
     const outsideDir = path.join(root, 'outside-real');
     const outsideSub = path.join(outsideDir, 'sub');
     fs.mkdirSync(outsideSub, { recursive: true });
-    fs.writeFileSync(path.join(outsideDir, 'trust-policy.json'), JSON.stringify({ schemaVersion: 1, approved: { p: 'a'.repeat(64) } }), 'utf8');
-    fs.writeFileSync(path.join(outsideSub, 'trust-policy.json'), JSON.stringify({ schemaVersion: 1, approved: { p: 'a'.repeat(64) } }), 'utf8');
+    fs.writeFileSync(path.join(outsideDir, 'trust-policy.json'), JSON.stringify({ schemaVersion: 2, approved: { p: 'a'.repeat(64) } }), 'utf8');
+    fs.writeFileSync(path.join(outsideSub, 'trust-policy.json'), JSON.stringify({ schemaVersion: 2, approved: { p: 'a'.repeat(64) } }), 'utf8');
     fs.writeFileSync(path.join(outsideDir, 'remote-bridge.json'), JSON.stringify({ schemaVersion: 1, enabled: true, port: 4444 }), 'utf8');
 
     const linkDir = path.join(root, 'junc-dir');
@@ -415,7 +418,10 @@ test('TC-V383-NATIVE-PRIMORDIALS: browser-io resists Navigator/Blob/Element/Node
     assert.equal(nativeClickCalls, 1);
     assert.equal(nativeRemoveCalls, 1);
     assert.deepEqual(revokedUrls, []);
-    await new Promise((r) => setTimeout(r, 1050));
+    const revokeDeadline = Date.now() + 2500;
+    while (revokedUrls.length === 0 && Date.now() < revokeDeadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     assert.deepEqual(revokedUrls, ['blob:native-1']);
     assert.equal(tamperedCalls, 0);
   } finally {

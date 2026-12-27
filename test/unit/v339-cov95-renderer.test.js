@@ -877,7 +877,7 @@ test('TC-COV95-R04: status-item-registry covers fallback clicks, shadow theme, e
   const hostDiv = body.querySelector('[data-addon-host-fallback-statusbar="1"]');
   assert.ok(hostDiv);
   assert.equal(hostDiv.getAttribute('data-custom-nt'), 'true');
-  const btns = hostDiv.shadowRoot.querySelectorAll('button');
+  const btns = doc._getShadowRoot(hostDiv).querySelectorAll('button');
   assert.equal(btns.length, 2);
   // First button is priority 10 ('b'), second is priority 50 ('a')
   btns[1].dispatchEvent({ type: 'click', isTrusted: false });
@@ -1041,11 +1041,15 @@ test('TC-COV95-R05: toast-manager covers shadow toast actions/close, confirm & p
   input3.dispatchEvent({ type: 'keydown', key: 'Enter', isTrusted: true });
   assert.equal(await promptP1, 'typed-secret');
 
-  // Prompt dialog: string shorthand + <dialog> cancel event
+  // Prompt dialog: string shorthand + <dialog> cancel event (untrusted ignored, trusted cancels)
   const promptP2 = tm.prompt({ pluginId: 'p-t' }, 'Your name?');
   const dlg4 = body.querySelector('dialog[data-addon-host-modal-dialog="1"]');
+  let preventedUntrusted = false;
+  dlg4.dispatchEvent({ type: 'cancel', preventDefault: () => { preventedUntrusted = true; } });
+  assert.equal(preventedUntrusted, true);
+  assert.equal(tm.listDialogSnapshots().length, 1);
   let prevented = false;
-  dlg4.dispatchEvent({ type: 'cancel', preventDefault: () => { prevented = true; } });
+  dlg4.dispatchEvent({ type: 'cancel', isTrusted: true, preventDefault: () => { prevented = true; } });
   assert.equal(prevented, true);
   assert.equal(await promptP2, null);
 
@@ -1692,7 +1696,7 @@ test('TC-COV95-REN-01: section-action-registry covers shield attrs, existing sty
   // Invoke handler error paths (isolated without breaking subsequent working actions)
   const inv1 = reg.invokeSectionAction('p1', 'a1', { altKey: true });
   assert.equal(inv1.ok, false);
-  assert.equal(inv1.reason, 'CLICK_FAIL');
+  assert.equal(inv1.reason, 'ERR_SECTION_ACTION_CLICK_FAILED');
   assert.equal(a1Clicks.length, 1);
   assert.equal(a1Clicks[0].ver, 'dedup');
   assert.equal(a1Clicks[0].payload.altKey, true);
@@ -1936,11 +1940,14 @@ test('TC-COV95-REN-02: context-v3 covers layoutModes, remote bridge secrets pers
     tree: { type: 'stack', id: 's', children: [{ type: 'text', id: 'tx', text: 'Hi' }] },
     state: { a: 1 },
   });
-  assert.equal(modalOv.element.getAttribute('data-v3-nt'), 'true');
+  assert.equal(modalOv.element, null);
+  const modalDomEl = body.querySelector('dialog[data-addon-host-modal-dialog="1"]');
+  assert.ok(modalDomEl);
+  assert.equal(modalDomEl.getAttribute('data-v3-nt'), 'true');
   assert.ok(modalOv.getPlacement());
   assert.equal(Object.getPrototypeOf(modalOv.getState()), null);
   assert.deepEqual({ ...modalOv.getState() }, { a: 1 });
-  assert.ok(modalOv.getElementById('tx'));
+  assert.equal(modalOv.getElementById('tx'), null);
   modalOv.update({ type: 'stack', id: 's', children: [{ type: 'text', id: 'tx', text: 'Updated' }] }, { a: 2 });
   themeAndI18n.setLocale('ko');
 
@@ -1948,7 +1955,7 @@ test('TC-COV95-REN-02: context-v3 covers layoutModes, remote bridge secrets pers
   assert.equal(panelOv.kind, 'panel');
 
   // Close modalOv FIRST (not top of v3EscapeStack -> tests removeFromEscapeStack shift lines 106-108!)
-  modalOv.element.dispatchEvent({ type: 'cancel', preventDefault() {} });
+  modalDomEl.dispatchEvent({ type: 'cancel', isTrusted: true, preventDefault() {} });
   assert.ok(prevFocused >= 1);
 
   // Open popup with outside click & anchorEl -> inside overlay / inside anchor stays open, outside closes
@@ -1959,10 +1966,10 @@ test('TC-COV95-REN-02: context-v3 covers layoutModes, remote bridge secrets pers
     placement: { zone: 'anchor', anchorEl: popAnchor },
     closeOnOutsideClick: true,
   });
-  doc.dispatchEvent({ type: 'pointerdown', target: popOv.element, composedPath: () => [popOv.element] });
-  doc.dispatchEvent({ type: 'pointerdown', target: popAnchor, composedPath: () => [popAnchor] });
+  doc.dispatchEvent({ type: 'pointerdown', target: popOv.element, isTrusted: true, composedPath: () => [popOv.element] });
+  doc.dispatchEvent({ type: 'pointerdown', target: popAnchor, isTrusted: true, composedPath: () => [popAnchor] });
   const outsideNode = doc.createElement('div');
-  doc.dispatchEvent({ type: 'pointerdown', target: outsideNode, composedPath: () => [outsideNode] });
+  doc.dispatchEvent({ type: 'pointerdown', target: outsideNode, isTrusted: true, composedPath: () => [outsideNode] });
   popOv.close();
 
   // Leave panelOv open and dispose context -> exercises activeOverlays disposer loop (lines 254-260)
@@ -2008,27 +2015,29 @@ test('TC-COV95-REN-03: kernel covers grid merge CSS, pre-boot guards, deepFreeze
   // Pre-boot kernel API guards (lines 545-547, 959-961, 1046-1048, 1103-1105, 1127-1165)
   const { doc, win, body } = createFullMockDom({ withShadow: true });
   const preKernel = createRendererKernel(doc, win);
-  assert.throws(() => preKernel.createPluginHandle({ pluginId: 'p1' }), /ERR_KERNEL_NOT_BOOTED/);
-  assert.equal(preKernel.pushPluginSettings('p1', {}).reason, 'ERR_KERNEL_NOT_BOOTED');
-  assert.equal(preKernel.selectSettingsTab('p1', 't1').reason, 'ERR_KERNEL_NOT_BOOTED');
-  assert.equal(preKernel.emitHostEvent('ev', {}), 0);
-  assert.deepEqual(preKernel.listSettingsTabs(), []);
-  assert.deepEqual(preKernel.listSettingsPages(), []);
-  assert.equal(preKernel.openSettingsPage('p1', 'pg').reason, 'ERR_KERNEL_NOT_BOOTED');
-  assert.deepEqual(preKernel.listStatusItems(), []);
-  assert.equal(preKernel.invokeStatusItem('p1', 'st').reason, 'ERR_KERNEL_NOT_BOOTED');
-  assert.deepEqual(preKernel.listSectionActions(), []);
-  assert.equal(preKernel.invokeSectionAction('p1', 'sa').reason, 'ERR_KERNEL_NOT_BOOTED');
-  assert.equal(preKernel.syncSectionActions(), false);
-  assert.equal(preKernel.getHostLocale(), 'en');
-  assert.equal(preKernel.setHostLocale('ko'), 'en');
-  assert.equal(preKernel.getSurfaceBounds(), null);
-  assert.equal(preKernel.getActiveSurface(), null);
-  assert.deepEqual(preKernel.listSurfaces(), ['viewport']);
+  assert.throws(() => preKernel.createPluginHandle({ pluginId: 'p1' }), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.pushPluginSettings('p1', {}), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.selectSettingsTab('p1', 't1'), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.emitHostEvent('ev', {}), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.listSettingsTabs(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.listSettingsPages(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.openSettingsPage('p1', 'pg'), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.listStatusItems(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.invokeStatusItem('p1', 'st'), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.listSectionActions(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.invokeSectionAction('p1', 'sa'), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.syncSectionActions(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.getHostLocale(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.setHostLocale('ko'), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.getSurfaceBounds(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.getActiveSurface(), /ERR_FORBIDDEN_HOST_TOKEN/);
+  assert.throws(() => preKernel.listSurfaces(), /ERR_FORBIDDEN_HOST_TOKEN/);
 
-  // Boot WITHOUT hostBridge (tests unavailable configBridge / saveSettings branches)
+  // Boot WITHOUT hostToken must fail closed; boot WITHOUT hostBridge (with valid token) tests unavailable configBridge / saveSettings branches
   const kNoBridge = createRendererKernel(doc, win);
-  assert.equal(kNoBridge.boot({ docGenId: 0 }).ok, true);
+  assert.equal(kNoBridge.boot({ docGenId: 0 }).reason, 'ERR_INVALID_HOST_TOKEN');
+  const nbTok = 'no-bridge-test-token-0123456789';
+  assert.equal(kNoBridge.boot({ docGenId: 0, hostToken: nbTok }).ok, true);
   const hNoBridge = kNoBridge.createPluginHandle({
     pluginId: 'p-nb',
     apiVersion: 3,
@@ -2037,16 +2046,16 @@ test('TC-COV95-REN-03: kernel covers grid merge CSS, pre-boot guards, deepFreeze
     hasConfigBridge: true,
     configScopes: [{ scopeId: 'rw', access: 'rw' }],
     uiSlots: [{ slotId: 's1', slot: 'overlay' }],
-  });
+  }, nbTok);
   await assert.rejects(() => hNoBridge.configBridge.read(''), /ERR_INVALID_CONFIG_SCOPE_ID/);
   await assert.rejects(() => hNoBridge.configBridge.read('rw'), /ERR_CONFIG_BRIDGE_UNAVAILABLE/);
   await assert.rejects(() => hNoBridge.configBridge.write('rw', { a: 1 }), /ERR_CONFIG_BRIDGE_UNAVAILABLE/);
   await assert.rejects(() => hNoBridge.settingsBridge.saveSettings({ a: 1 }), /ERR_SETTINGS_SAVE_UNAVAILABLE/);
   assert.throws(() => hNoBridge.settingsBridge.onSettingsChange('not-fn'), /ERR_INVALID_SETTINGS_CALLBACK/);
-  const hNoCfg = kNoBridge.createPluginHandle({ pluginId: 'p-nocfg', apiVersion: 3, trustLevel: 'trusted' });
+  const hNoCfg = kNoBridge.createPluginHandle({ pluginId: 'p-nocfg', apiVersion: 3, trustLevel: 'trusted' }, nbTok);
   assert.equal(hNoCfg.configBridge, undefined);
-  kNoBridge.disposePlugin('p-nb');
-  kNoBridge.disposePlugin('p-nocfg');
+  kNoBridge.disposePlugin('p-nb', nbTok);
+  kNoBridge.disposePlugin('p-nocfg', nbTok);
 
   // Boot WITH hostBridge: throwing setPortalClaim / setHostLocale / reportError, >200 error cap, deepFreezeClone array/cycle, sanitizeJsonPayload array/cycle
   let portalClaimAttempted = 0;
@@ -2077,9 +2086,9 @@ test('TC-COV95-REN-03: kernel covers grid merge CSS, pre-boot guards, deepFreeze
 
   // Trigger >200 recorded errors to hit ring-buffer shift (line 300)
   for (let i = 0; i < 205; i += 1) {
-    k.reportPluginError('p-err', `e${i}`);
+    k.reportPluginError('p-err', `e${i}`, tok);
   }
-  assert.equal(k.getErrors().length, 200);
+  assert.equal(k.getErrors(tok).length, 200);
 
   // deepFreezeClone with array, cycle, and forbidden key
   const cyclicSnap = { arr: [1, { nested: true }] };
@@ -2402,7 +2411,7 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
   );
   let canvasMountCount = 0;
   spc.registerSettingsPage(
-    { pluginId: 'orphan-plugin', displayName: 'Orphan' },
+    { pluginId: 'orphan-plugin', displayName: 'Orphan', trustLevel: 'trusted' },
     {
       id: 'extra-pg',
       title: 'Orphan Extra',
@@ -2449,7 +2458,7 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
     assert.equal(ui.openPanel(), true);
     await ui.refresh();
 
-    const sr = ui.getElements().shadowRoot;
+    const sr = ui.getClosedShadowRoots()[0];
     assert.ok(sr);
 
     // Extra orphan settings page rendered in ah-plugin-pages-bar (lines 2008-2023)
@@ -2647,7 +2656,7 @@ test('TC-COV95-REN-04: host-settings-ui covers sidebar discovery, all remote rea
     inlineSchemaHandle.setTitle('Renamed Inline');
     inlineSchemaHandle.update(null, { x: 2 });
     assert.equal(inlineSchemaHandle.getState().x, 2);
-    assert.ok(inlineSchemaHandle.getElementById('pg-tx'));
+    assert.equal(inlineSchemaHandle.getElementById('pg-tx'), null);
     themeAndI18n.setLocale('en'); // updates title via getTitle listener!
 
     // Clicking navElement / pluginNavElement inside sidebar while open -> ignored by listClickHandler (lines 2795-2803)
@@ -2755,7 +2764,7 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
   let extraClicked = 0;
   const spcH = createSettingsPageCoordinator();
   spcH.registerSettingsPage(
-    { pluginId: 'extra-only', displayName: 'ExtraOnly' },
+    { pluginId: 'extra-only', displayName: 'ExtraOnly', trustLevel: 'trusted' },
     {
       id: 'pg-e',
       title: 'Extra E',
@@ -2765,7 +2774,7 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
       },
       onClose() {
         // Leave a node in pluginShadowRoot during close to exercise pre-render cleanup (lines 2381-2383)
-        const psr = uiH.getElements().pluginShadowRoot;
+        const psr = uiH.getClosedShadowRoots()[1] || uiH.getClosedShadowRoots()[0];
         if (psr) psr.appendChild(domH.makeEl('div'));
       },
     }
@@ -2802,7 +2811,7 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
     uiH.start();
     uiH.openPanel();
     await uiH.refresh();
-    const srH = uiH.getElements().shadowRoot;
+    const srH = uiH.getClosedShadowRoots()[0];
     // Click extra orphan settings page button (line 2018)
     srH.querySelector('[data-ah-settings-page="extra-only:pg-e"]').dispatchEvent({ type: 'click', isTrusted: true });
     assert.equal(extraClicked, 1);
@@ -2985,18 +2994,19 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
 
   // E. kernel: restricted vs trusted command isolation, runStagedPlugin sync/async/throw, managed listener after dispose
   const domK = createFullMockDom();
+  const kernTok = 'ren05-kern-token-0123456789abcdef';
   const kern = createRendererKernel(domK.doc, domK.win);
-  kern.boot({ docGenId: 1 });
-  const hTrust = kern.createPluginHandle({ pluginId: 'p-trust', apiVersion: 3, trustLevel: 'trusted' });
-  const hRestr = kern.createPluginHandle({ pluginId: 'p-restr', apiVersion: 3, trustLevel: 'restricted' });
+  kern.boot({ docGenId: 1, hostToken: kernTok });
+  const hTrust = kern.createPluginHandle({ pluginId: 'p-trust', apiVersion: 3, trustLevel: 'trusted' }, kernTok);
+  const hRestr = kern.createPluginHandle({ pluginId: 'p-restr', apiVersion: 3, trustLevel: 'restricted' }, kernTok);
   hTrust.ui.registerCommand('secret-act', { run: () => 'secret' });
   assert.equal(hRestr.ui.listCommands().some((a) => a.pluginId === 'p-trust'), false);
   assert.throws(() => hRestr.ui.invokeCommand('p-trust', 'secret-act'), /ERR_ACTION_TRUST_FORBIDDEN/);
-  assert.equal(kern.invokeHostAction('p-trust', 'secret-act', null).result, 'secret');
+  assert.equal(kern.invokeHostAction('p-trust', 'secret-act', null, kernTok).result, 'secret');
   hTrust.ui.registerCommand('async-str-rej', { run: () => Promise.reject('str-err') });
-  kern.invokeHostAction('p-trust', 'async-str-rej', null);
+  kern.invokeHostAction('p-trust', 'async-str-rej', null, kernTok);
 
-  const st1 = kern.stagePluginHandle({ pluginId: 'p-st1', apiVersion: 3 });
+  const st1 = kern.stagePluginHandle({ pluginId: 'p-st1', apiVersion: 3 }, kernTok);
   assert.equal(
     kern.runStagedModuleBundle(
       st1.runNonce,
@@ -3005,7 +3015,7 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
     ).ok,
     true
   );
-  const st2 = kern.stagePluginHandle({ pluginId: 'p-st2', apiVersion: 3 });
+  const st2 = kern.stagePluginHandle({ pluginId: 'p-st2', apiVersion: 3 }, kernTok);
   assert.equal(
     (
       await kern.runStagedModuleBundle(
@@ -3016,7 +3026,7 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
     ).ok,
     true
   );
-  const st3 = kern.stagePluginHandle({ pluginId: 'p-st3', apiVersion: 3 });
+  const st3 = kern.stagePluginHandle({ pluginId: 'p-st3', apiVersion: 3 }, kernTok);
   assert.equal(
     kern.runStagedModuleBundle(
       st3.runNonce,
@@ -3025,7 +3035,7 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
     ).ok,
     false
   );
-  const st4 = kern.stagePluginHandle({ pluginId: 'p-st4', apiVersion: 3 });
+  const st4 = kern.stagePluginHandle({ pluginId: 'p-st4', apiVersion: 3 }, kernTok);
   assert.equal(
     (
       await kern.runStagedModuleBundle(
@@ -3041,12 +3051,12 @@ test('TC-COV95-REN-05: extra branch polish for host-settings-ui, context-v3, sec
   targetEl.removeEventListener = () => { throw new Error('RM_L_ERR'); };
   let firedAfterDispose = 0;
   hTrust.lifecycle.addManagedListener(targetEl, 'click', () => { firedAfterDispose += 1; });
-  kern.disposePlugin('p-trust');
+  kern.disposePlugin('p-trust', kernTok);
   targetEl.dispatchEvent({ type: 'click' }); // disposed -> ignored (line 754)
   assert.equal(firedAfterDispose, 0);
-  kern.disposePlugin('p-restr');
-  kern.disposePlugin('p-st1');
-  kern.disposePlugin('p-st2');
+  kern.disposePlugin('p-restr', kernTok);
+  kern.disposePlugin('p-st1', kernTok);
+  kern.disposePlugin('p-st2', kernTok);
   } finally {
     t.mock.timers.reset();
   }

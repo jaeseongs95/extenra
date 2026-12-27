@@ -285,7 +285,18 @@ function redactQuotedKvLinear(text) {
  */
 function redactSensitiveText(input) {
   if (input === null || input === undefined) return '';
-  let text = _String(input);
+  let text;
+  if (typeof input === 'string') {
+    text = input;
+  } else if (typeof input === 'number' || typeof input === 'boolean' || typeof input === 'bigint') {
+    text = _String(input);
+  } else {
+    try {
+      text = _String(input);
+    } catch (_err) {
+      return '';
+    }
+  }
   if (!text) return '';
   if (text.length > MAX_REDACT_INPUT_CHARS) {
     text = _StringSlice(text, 0, MAX_REDACT_INPUT_CHARS);

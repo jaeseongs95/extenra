@@ -1307,20 +1307,35 @@ app.whenReady().then(async () => {
         const { createToastAndDialogManager } = load('src/runtime/renderer/toast-manager.js');
         const { createThemeAndI18n } = load('src/runtime/renderer/theme-i18n.js');
 
-        // mountInlinePage (schema & canvas) isolation: handle.element.shadowRoot === null, canvas bodyEl.parentElement === null, no attribution badge inside bodyEl.getRootNode()
+        // mountInlinePage (schema & canvas) isolation: handle.element === null, CLOSED shadowRoot, restricted canvas rejected, no attribution badge inside bodyEl.getRootNode()
         const hSchema = inlineHost.mountInlinePage({
-          pluginMeta: { pluginId: 'p-schema', displayName: 'Schema Plugin' },
+          pluginMeta: { pluginId: 'p-schema', displayName: 'Schema Plugin', trustLevel: 'restricted' },
           key: 'p-schema:main',
           pageId: 'main',
           title: 'Schema Page',
           kind: 'schema',
           spec: { schema: { type: 'text', text: 'Hello' } },
         });
-        const schemaHandleShadowNull = hSchema && hSchema.element ? hSchema.element.shadowRoot === null : false;
+        const schemaPaneEl = document.querySelector('[data-addon-host-settings-page="p-schema:main"]');
+        const schemaHandleShadowNull = hSchema && hSchema.element === null && Boolean(schemaPaneEl) && schemaPaneEl.shadowRoot === null;
+
+        let restrictedCanvasRejected = false;
+        try {
+          inlineHost.mountInlinePage({
+            pluginMeta: { pluginId: 'p-rcanvas', displayName: 'Restricted Canvas', trustLevel: 'restricted' },
+            key: 'p-rcanvas:main',
+            pageId: 'main',
+            title: 'Restricted Canvas',
+            kind: 'canvas',
+            spec: { render() {} },
+          });
+        } catch (err) {
+          restrictedCanvasRejected = Boolean(err && String(err.message || err).includes('ERR_RESTRICTED_CANVAS_FORBIDDEN'));
+        }
 
         let canvasCheck = null;
         const hCanvas = inlineHost.mountInlinePage({
-          pluginMeta: { pluginId: 'p-canvas', displayName: 'Canvas Plugin' },
+          pluginMeta: { pluginId: 'p-canvas', displayName: 'Canvas Plugin', trustLevel: 'trusted' },
           key: 'p-canvas:main',
           pageId: 'main',
           title: 'Canvas Page',
@@ -1332,11 +1347,13 @@ app.whenReady().then(async () => {
                 parentNull: bodyEl.parentElement === null,
                 hasAttrBadge: Boolean(rootNode.querySelector && rootNode.querySelector('[data-addon-host-attribution]')),
                 hasAttrHost: Boolean(rootNode.querySelector && rootNode.querySelector('[data-addon-host-attribution-host]')),
+                restrictedCanvasRejected,
               };
             },
           },
         });
-        const canvasHandleShadowNull = hCanvas && hCanvas.element ? hCanvas.element.shadowRoot === null : false;
+        const canvasPaneEl = document.querySelector('[data-addon-host-settings-page="p-canvas:main"]');
+        const canvasHandleShadowNull = hCanvas && hCanvas.element === null && Boolean(canvasPaneEl) && canvasPaneEl.shadowRoot === null;
         ui.dispose();
 
         // 2. ui-schema-renderer: unchecked toggle track/border contrast >= 3:1, checkbox & range height >= 24px, list update() focus preservation
@@ -1421,9 +1438,9 @@ app.whenReady().then(async () => {
         const tmCalls = shadowCalls.slice(beforeToastCalls);
         const toastHostEl = document.body.querySelector('[data-addon-host-toast-root="1"]') || Array.from(document.body.children).find((el) => el.shadowRoot === null && createdShadows.has(el) && createdShadows.get(el).querySelector('.ag-toast-list'));
         const dlgEl = document.body.querySelector('dialog');
-        const dlgWrap = dlgEl && dlgEl.parentElement;
+        const dlgInnerShadowNull = Boolean(dlgEl && dlgEl.firstChild && dlgEl.firstChild.shadowRoot === null);
         const toastShadowNull = Boolean(toastHostEl && toastHostEl.shadowRoot === null);
-        const dlgShadowNull = Boolean(dlgEl && dlgEl.shadowRoot === null);
+        const dlgShadowNull = Boolean(dlgEl && dlgEl.shadowRoot === null && dlgInnerShadowNull);
         const allTmClosed = tmCalls.length >= 2 && tmCalls.every((c) => c.mode === 'closed');
         tm.dispose();
         await confirmPromise.catch(() => {});
@@ -1476,6 +1493,7 @@ app.whenReady().then(async () => {
       assert.equal(out.canvasHandleShadowNull, true);
       assert.ok(out.canvasCheck, 'Expected canvas render callback to execute');
       assert.equal(out.canvasCheck.parentNull, true);
+      assert.equal(out.canvasCheck.restrictedCanvasRejected, true);
       assert.equal(out.canvasCheck.hasAttrBadge, false);
       assert.equal(out.canvasCheck.hasAttrHost, false);
       assert.ok(out.activeNavContrast >= 4.5, `Light active nav contrast too low: ${out.activeNavContrast}`);

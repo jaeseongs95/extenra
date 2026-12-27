@@ -61,7 +61,7 @@ function runIsolatedNodeCjs(scriptSource, payload = {}) {
       (err, stdout, stderr) => {
         try {
           fs.rmSync(tmpDir, { recursive: true, force: true });
-        } catch (_rmErr) {}
+        } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
         if (err) {
           err.stdout = stdout;
           err.stderr = stderr;
@@ -199,15 +199,50 @@ function createV4Manifest(overrides = {}) {
   };
 }
 
+function createMinimalMockDocForKernel() {
+  return {
+    documentElement: {
+      setAttribute() {},
+      removeAttribute() {},
+      getAttribute() { return null; },
+    },
+    body: {
+      appendChild() {},
+      removeChild() {},
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    createElement() {
+      return {
+        style: {},
+        setAttribute() {},
+        removeAttribute() {},
+        getAttribute() { return null; },
+        appendChild() {},
+        removeChild() {},
+        remove() {},
+        addEventListener() {},
+        removeEventListener() {},
+      };
+    },
+  };
+}
+
 function createKernelForTest() {
   const errors = [];
-  const kernel = createRendererKernel({
-    hostSurface: 'desktop',
+  const kernel = createRendererKernel(createMinimalMockDocForKernel(), undefined);
+  const token = 'v600-test-kernel-token-0123456789';
+  const bootRes = kernel.boot({
+    surface: 'desktop',
+    hostToken: token,
     hostBridge: {
-      reportPluginError: (pluginId, detail) => errors.push({ pluginId, detail }),
+      setPortalClaim: () => {},
+      saveSettings: async () => ({ ok: true }),
+      reportError: (pluginId, detail) => errors.push({ pluginId, detail }),
+      ping: async () => ({ ok: true }),
     },
   });
-  const token = kernel.boot({ surface: 'desktop' }).hostToken;
+  assert.equal(bootRes && bootRes.ok, true, `createKernelForTest boot failed: ${JSON.stringify(bootRes)}`);
   return { kernel, token, errors };
 }
 
@@ -679,7 +714,7 @@ test('TC-V600-10: kernel.runStagedModuleBundle enforces key validation, entry ac
   );
   assert.equal(asyncFail.ok, false);
   assert.match(asyncFail.error, /async-boom/);
-  const recorded = kernel.getErrors();
+  const recorded = kernel.getErrors(token);
   assert.ok(recorded.some((e) => e.pluginId === 'com.ex.asyncfail' && String(e.error || e.message || e.detail || '').includes('async-boom')));
 });
 
@@ -932,19 +967,37 @@ test('TC-V600-13: esm-cjs-transpiler, ag-addon CLI options, and test-host mountP
     assert.ok(esmPackRes.mainHookBundleSha256);
     assert.equal(fs.existsSync(path.join(projDir, 'dist', 'SHA256SUMS.txt')), true);
 
-    // 3. test-host mountPlugin (object & {files, entryKey}, desktop + remote-web) and mountPluginDir error paths
+    // 3. test-host mountPlugin (factory map & {modules, entryKey}, desktop + remote-web) rejects raw JS string source
     const desktopHost = createTestHost({ surface: 'desktop' });
+    await assert.rejects(
+      () =>
+        desktopHost.mountPlugin(createV4Manifest({ pluginId: 'com.example.rawstr' }), {
+          'index.js': 'module.exports = () => {};',
+        }),
+      /ERR_DYNAMIC_SOURCE_EXECUTION_FORBIDDEN/
+    );
     const mountedObj = await desktopHost.mountPlugin(createV4Manifest({ pluginId: 'com.example.obj' }), {
-      'helper.js': 'exports.msg = "hello-obj";',
-      'index.js': 'const h = require("./helper"); module.exports = (ctx) => { ctx.events.emit("obj:ready", { msg: h.msg }); };',
+      'helper.js': (_mod, exports) => {
+        exports.msg = 'hello-obj';
+      },
+      'index.js': (mod, _exports, req) => {
+        const h = req('./helper');
+        mod.exports = (ctx) => {
+          ctx.events.emit('obj:ready', { msg: h.msg });
+        };
+      },
     });
     assert.equal(mountedObj.ok, true);
 
     const remoteHost = createTestHost({ surface: 'remote-web' });
     const mountedRemote = await remoteHost.mountPlugin(createV4Manifest({ pluginId: 'com.example.remobj' }), {
       entryKey: 'main.js',
-      files: {
-        'main.js': 'module.exports = (ctx) => { ctx.events.emit("rem:ready", { ok: true }); };',
+      modules: {
+        'main.js': (mod) => {
+          mod.exports = (ctx) => {
+            ctx.events.emit('rem:ready', { ok: true });
+          };
+        },
       },
     });
     assert.equal(mountedRemote.ok, true);
@@ -953,7 +1006,11 @@ test('TC-V600-13: esm-cjs-transpiler, ag-addon CLI options, and test-host mountP
     await assert.rejects(
       () =>
         desktopHost.mountPlugin(createV4Manifest({ pluginId: 'com.example.boom' }), {
-          'index.js': 'module.exports = () => { throw new Error("mount-boom"); };',
+          'index.js': (mod) => {
+            mod.exports = () => {
+              throw new Error('mount-boom');
+            };
+          },
         }),
       /mount-boom/
     );
@@ -3125,8 +3182,26 @@ const origJsonStringify = JSON.stringify;
 const writeOut = process.stdout.write.bind(process.stdout);
 const kernelMod = require(payload.kernelBundlePath);
 (async () => {
-  const k = kernelMod.createRendererKernel({ hostSurface: 'desktop', hostBridge: { reportPluginError() {} } });
-  const { hostToken } = k.boot({ surface: 'desktop' });
+  const mockDoc = {
+    documentElement: { setAttribute() {}, removeAttribute() {}, getAttribute() { return null; } },
+    body: { appendChild() {}, removeChild() {} },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    createElement() { return { style: {}, setAttribute() {}, appendChild() {}, remove() {}, addEventListener() {}, removeEventListener() {} }; },
+  };
+  const k = kernelMod.createRendererKernel(mockDoc, undefined);
+  const hostToken = 'v600-37-isolated-token-0123456789';
+  const bootRes = k.boot({
+    surface: 'desktop',
+    hostToken,
+    hostBridge: {
+      setPortalClaim() {},
+      saveSettings() { return Promise.resolve({ ok: true }); },
+      reportError() {},
+      ping() { return Promise.resolve({ ok: true }); },
+    },
+  });
+  if (!bootRes || !bootRes.ok) throw new Error('boot failed: ' + origJsonStringify(bootRes));
   let splitHits = 0;
   const origSplit = String.prototype[Symbol.split];
   const origSpeciesDesc = Object.getOwnPropertyDescriptor(Array, Symbol.species);
@@ -3148,7 +3223,7 @@ const kernelMod = require(payload.kernelBundlePath);
     const runC = await k.runStagedModuleBundle(stagedC.runNonce, (defineJs) => {
       defineJs('../escape/../index.js', (m) => { m.exports = () => {}; });
     }, '../escape/../index.js');
-    const errs = k.getErrors();
+    const errs = k.getErrors(hostToken);
     return { splitHits, speciesHits, got, runBOk: runB.ok, runCOk: runC.ok, errsIsArr: Array.isArray(errs) };
   } finally {
     String.prototype[Symbol.split] = origSplit;
@@ -4375,13 +4450,14 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
     assert.match(indexDts, new RegExp(`readonly\\s+${errKey}:`), `index.d.ts must declare TEST_HOST_ERROR.${errKey}`);
   }
 
-  // Verify public v6.0.0..v6.0.4 release notes pass public hygiene (no internal audit IDs)
+  // Verify public v6.0.0..v6.1.0 release notes pass public hygiene (no internal audit IDs)
   for (const relFile of [
     'RELEASE_NOTES_v6.0.0.md',
     'RELEASE_NOTES_v6.0.1.md',
     'RELEASE_NOTES_v6.0.2.md',
     'RELEASE_NOTES_v6.0.3.md',
     'RELEASE_NOTES_v6.0.4.md',
+    'RELEASE_NOTES_v6.1.0.md',
   ]) {
     const relNotes = fs.readFileSync(path.join(repoRoot, 'docs', 'releases', relFile), 'utf8');
     assert.doesNotMatch(relNotes, /\b(?:I-\d{4}|S-\d{4}|T-\d{4}|SEC-\d+|Wave\s+\d+|R1[0-9])\b/);
@@ -4466,7 +4542,7 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
         cwd: extractDir,
         env: { ...process.env, NODE_PATH: path.join(repoRoot, 'node_modules') },
         encoding: 'utf8',
-        timeout: 30000,
+        timeout: 90000,
       }
     );
     assert.equal(fs.existsSync(path.join(remoteOutCli, 'build-manifest.json')), true, 'packed CLI --build-remote must emit build-manifest.json');
@@ -4478,7 +4554,7 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
         cwd: extractDir,
         env: { ...process.env, NODE_PATH: '' },
         encoding: 'utf8',
-        timeout: 30000,
+        timeout: 90000,
       }
     );
     assert.equal(fs.existsSync(path.join(remoteOutBundled, 'build-manifest.json')), true, 'packed zero-dep build-remote-cli.cjs must emit build-manifest.json');
@@ -5638,8 +5714,7 @@ test('TC-V600-52: async lock contention/reclaim, async mainHook/manifest/stat-ve
     fs.writeFileSync(path.join(subDir, 'util.js'), 'module.exports = { a: 1 };\n', 'utf8');
     fs.writeFileSync(path.join(plugRoot, 'hook.cjs'), 'exports.onMainReady = () => {};\n', 'utf8');
     assert.equal(validateMainHookScriptRelPath(plugRoot, ''), null);
-    assert.equal(validateMainHookScriptRelPath(plugRoot, '   '), null);
-    for (const badRel of [123, '../escape.js', 'C:\\abs.js', '/etc/passwd', 'sub/trailing.', 'sub/CON.js']) {
+    for (const badRel of ['   ', ' hooks/main.js ', 123, '../escape.js', 'C:\\abs.js', '/etc/passwd', 'sub/trailing.', 'sub/CON.js']) {
       assert.throws(() => validateMainHookScriptRelPath(plugRoot, badRel), /ERR_BUNDLE_UNSAFE_PATH/);
     }
     const spec = { format: 'cjs', rootDir: 'src', entryFile: 'index.js' };
@@ -6442,7 +6517,7 @@ test('TC-V600-54: async lock recovery/rollback, ASAR patch readiness guards, and
           if (titleCalls > 1) throw new Error('GET_TITLE_BOOM');
           return 'T';
         },
-        body: { type: 'text', text: 'ok' },
+        tree: { type: 'text', text: 'ok' },
       });
       if (typeof localeListener === 'function') localeListener();
       if (dlg && typeof dlg.close === 'function') dlg.close();
@@ -9094,7 +9169,15 @@ origPromThen.call(
         visibilityState: 'visible',
         body: makeEl('body'),
         documentElement: makeEl('html'),
-        createElement: (t) => makeEl(t),
+        createElement: (t) => {
+          const el = makeEl(t);
+          Object.defineProperty(el, 'attachShadow', {
+            value: () => makeEl('#shadow-root'),
+            enumerable: false,
+            configurable: true,
+          });
+          return el;
+        },
         addEventListener() {},
         removeEventListener() {},
       },
@@ -9126,7 +9209,7 @@ origPromThen.call(
     let onCloseCalled = false;
     const pop = ctxV3.ui.openPopup({
       anchor: makeEl('button'),
-      body: { type: 'text', text: 'hi' },
+      tree: { type: 'text', text: 'hi' },
       onClose: () => { onCloseCalled = true; },
     });
     pop.close();

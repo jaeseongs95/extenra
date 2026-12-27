@@ -15,6 +15,7 @@
 const path = require('node:path');
 const { PRELOAD_SCRIPT_ID } = require('../shared/constants');
 const { DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
+const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
@@ -49,8 +50,25 @@ function isSafeRegularPreloadFile(preloadPath, recordDiag) {
 function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = PRELOAD_SCRIPT_ID, recordDiag = () => {} }) {
   let registeredId = null;
   let scheduled = false;
+  let disposed = false;
+  let pendingReadyHandler = null;
+
+  function clearPendingReadyHandler() {
+    if (pendingReadyHandler && app && typeof app.removeListener === 'function') {
+      try {
+        app.removeListener('ready', pendingReadyHandler);
+      } catch (err) {
+        const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_PRELOAD_LISTENER_REMOVE_FAILED';
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PRELOAD_LISTENER_REMOVE_ERR', code);
+      }
+    }
+    pendingReadyHandler = null;
+  }
 
   function registerNow() {
+    if (disposed) {
+      return { ok: false, reason: 'ERR_PRELOAD_DISPOSED' };
+    }
     if (!isSafeRegularPreloadFile(preloadPath, recordDiag)) {
       recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_SCRIPT_MISSING', preloadPath || '');
       return { ok: false, reason: 'ERR_PRELOAD_SCRIPT_MISSING' };
@@ -67,31 +85,42 @@ function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = P
     try {
       const existing = typeof defaultSes.getPreloadScripts === 'function' ? defaultSes.getPreloadScripts() : [];
       const found = Array.isArray(existing)
-        ? existing.find((p) => p && (p.id === preloadId || (p.filePath && path.resolve(p.filePath) === path.resolve(preloadPath))))
+        ? existing.find((p) => {
+            if (!p || typeof p !== 'object') return false;
+            const pId = Object.hasOwn(p, 'id') ? p.id : undefined;
+            const pPath = Object.hasOwn(p, 'filePath') && typeof p.filePath === 'string' ? p.filePath : '';
+            return pId === preloadId || (pPath && path.resolve(pPath) === path.resolve(preloadPath));
+          })
         : null;
       if (found) {
-        if (found.id === preloadId && found.filePath && path.resolve(found.filePath) !== path.resolve(preloadPath)) {
+        const foundId = Object.hasOwn(found, 'id') ? found.id : undefined;
+        const foundPath = Object.hasOwn(found, 'filePath') && typeof found.filePath === 'string' ? found.filePath : '';
+        if (foundId === preloadId && foundPath && path.resolve(foundPath) !== path.resolve(preloadPath)) {
           recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_ID_CONFLICT', String(preloadId));
           return { ok: false, reason: 'ERR_PRELOAD_ID_CONFLICT' };
         }
-        registeredId = found.id || preloadId;
+        registeredId = foundId || preloadId;
         return { ok: true, id: registeredId, alreadyRegistered: true };
       }
 
-      registeredId = defaultSes.registerPreloadScript({
-        type: 'frame',
-        filePath: preloadPath,
-        id: preloadId,
-      });
+      registeredId =
+        defaultSes.registerPreloadScript({
+          type: 'frame',
+          filePath: preloadPath,
+          id: preloadId,
+        }) || preloadId;
       recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'PRELOAD_REGISTERED_DEFAULT_SESSION', registeredId);
       return { ok: true, id: registeredId, alreadyRegistered: false };
     } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_REGISTER_FAILED', err && err.message ? err.message : String(err));
-      return { ok: false, reason: 'ERR_PRELOAD_REGISTER_FAILED', error: err && err.message ? err.message : String(err) };
+      const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_PRELOAD_REGISTER_FAILED';
+      const diag = normalizeHostDiagnostic(code);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_REGISTER_FAILED', diag.code);
+      return { ok: false, reason: 'ERR_PRELOAD_REGISTER_FAILED', error: diag.code };
     }
   }
 
   function ensureRegistered() {
+    if (disposed) return Promise.resolve({ ok: false, reason: 'ERR_PRELOAD_DISPOSED' });
     if (!app) return Promise.resolve({ ok: false, reason: 'ERR_NO_APP' });
     if (typeof app.isReady === 'function' && app.isReady()) {
       return Promise.resolve(registerNow());
@@ -99,21 +128,31 @@ function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = P
     if (scheduled) {
       return app
         .whenReady()
-        .then(() => (registeredId ? { ok: true, id: registeredId, alreadyRegistered: true } : registerNow()));
+        .then(() => {
+          if (disposed) return { ok: false, reason: 'ERR_PRELOAD_DISPOSED' };
+          return registeredId ? { ok: true, id: registeredId, alreadyRegistered: true } : registerNow();
+        });
     }
     scheduled = true;
     // Register synchronously BEFORE host app.on('ready') listeners create initial windows
     if (typeof app.prependOnceListener === 'function') {
-      app.prependOnceListener('ready', () => {
-        if (!registeredId) registerNow();
-      });
+      pendingReadyHandler = () => {
+        pendingReadyHandler = null;
+        if (!disposed && !registeredId) registerNow();
+      };
+      app.prependOnceListener('ready', pendingReadyHandler);
     }
     return app
       .whenReady()
-      .then(() => (registeredId ? { ok: true, id: registeredId, alreadyRegistered: true } : registerNow()));
+      .then(() => {
+        if (disposed) return { ok: false, reason: 'ERR_PRELOAD_DISPOSED' };
+        return registeredId ? { ok: true, id: registeredId, alreadyRegistered: true } : registerNow();
+      });
   }
 
   function unregister() {
+    disposed = true;
+    clearPendingReadyHandler();
     if (!registeredId || !app || typeof app.isReady !== 'function' || !app.isReady()) return false;
     const defaultSes = sessionModule && sessionModule.defaultSession;
     if (!defaultSes || typeof defaultSes.unregisterPreloadScript !== 'function') return false;

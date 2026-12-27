@@ -436,6 +436,17 @@ const RECONCILE_STATUSES = freezeEnum({
   ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
 });
 
+const SAFE_EXPORT_MIME_TYPES = freezeEnum({
+  JSON: 'application/json',
+  PLAIN: 'text/plain',
+  MARKDOWN: 'text/markdown',
+  CSV: 'text/csv',
+  YAML: 'application/yaml',
+  X_YAML: 'application/x-yaml',
+  TEXT_YAML: 'text/yaml',
+  TOML: 'application/toml',
+});
+
 module.exports = _ObjectFreeze({
   freezeEnum,
   TRUST_LEVELS,
@@ -485,6 +496,7 @@ module.exports = _ObjectFreeze({
   SHADOW_MODES,
   BUILD_MODES,
   RECONCILE_STATUSES,
+  SAFE_EXPORT_MIME_TYPES,
 });
 
   },
@@ -960,6 +972,18 @@ function normalizeLoopbackTarget(entry) {
   return null;
 }
 
+function safeToString(val) {
+  if (typeof val === 'string') return val;
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '[object Object]';
+  }
+}
+
 /**
  * Validates and normalizes a manifest `permissions.net` policy declaration.
  *
@@ -993,7 +1017,7 @@ function validateNetPermissions(netPerm, opts) {
       for (let i = 0; i < rawHttpsHosts.length; i += 1) {
         const raw = _ObjectHasOwn(rawHttpsHosts, i) ? rawHttpsHosts[i] : undefined;
         if (!isPublicFqdnHost(raw, { forbiddenHosts })) {
-          pushOwnSlot(errors, `Invalid or forbidden httpsHost "${_String(raw)}"`);
+          pushOwnSlot(errors, `Invalid or forbidden httpsHost "${safeToString(raw)}"`);
         } else {
           const norm = normalizeHostName(raw);
           if (!_SetHas(seenHosts, norm)) {
@@ -1036,7 +1060,7 @@ function validateNetPermissions(netPerm, opts) {
           const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
           const parsed = normalizeLoopbackTarget(item);
           if (!parsed) {
-            pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
+            pushOwnSlot(errors, `Invalid localLoopback target "${safeToString(item)}" (must be port 1024..65535 or named target)`);
           } else {
             const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
             if (!_SetHas(seenLoopback, key)) {
@@ -1068,7 +1092,7 @@ function sanitizeNetHeaders(rawHeaders) {
   let entries = null;
   if (_HeadersForEach) {
     const headerPairs = [];
-    let isHeadersInstance = false;
+    let isHeadersInstance;
     try {
       _HeadersForEach(rawHeaders, (val, key) => {
         pushOwnSlot(headerPairs, [key, val]);
@@ -1105,7 +1129,9 @@ function sanitizeNetHeaders(rawHeaders) {
     if (!_ObjectHasOwn(entries, i)) continue;
     const pair = entries[i];
     if (!_ArrayIsArray(pair) || pair.length < 2) continue;
-    const rawName = _StringTrim(_String((_ObjectHasOwn(pair, 0) ? pair[0] : '') || ''));
+    const rawNameField = _ObjectHasOwn(pair, 0) ? pair[0] : '';
+    if (typeof rawNameField !== 'string') continue;
+    const rawName = _StringTrim(rawNameField);
     const lower = _StringToLowerCase(rawName);
     if (!rawName || !_RegExpExec(HEADER_NAME_RE, rawName)) continue;
     if (
@@ -1117,8 +1143,27 @@ function sanitizeNetHeaders(rawHeaders) {
       continue;
     }
     const valField = _ObjectHasOwn(pair, 1) ? pair[1] : undefined;
-    const rawVal = _String(valField === undefined || valField === null ? '' : valField);
+    let rawVal;
+    if (valField === undefined || valField === null) {
+      rawVal = '';
+    } else if (typeof valField === 'string' || typeof valField === 'number' || typeof valField === 'boolean' || typeof valField === 'bigint') {
+      rawVal = _String(valField);
+    } else {
+      try {
+        rawVal = _String(valField);
+      } catch (_err) {
+        continue;
+      }
+    }
     if (_RegExpExec(HEADER_CTRL_RE, rawVal)) continue;
+    let hasNonByteChar = false;
+    for (let ci = 0; ci < rawVal.length; ci += 1) {
+      if (_StringCharCodeAt(rawVal, ci) > 0xff) {
+        hasNonByteChar = true;
+        break;
+      }
+    }
+    if (hasNonByteChar) continue;
     const desc = _ObjectCreate(null);
     desc.value = rawVal;
     desc.enumerable = true;
@@ -1161,7 +1206,10 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   const rawInit = init && typeof init === 'object' ? init : null;
   const rawPolicy = policy && typeof policy === 'object' ? policy : null;
   const initMethod = rawInit && _ObjectHasOwn(rawInit, 'method') ? rawInit.method : null;
-  const method = _StringToUpperCase(_StringTrim(_String(initMethod || 'GET')));
+  if (initMethod !== null && initMethod !== undefined && typeof initMethod !== 'string') {
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:INVALID` };
+  }
+  const method = _StringToUpperCase(_StringTrim(initMethod || 'GET'));
   if (!_SetHas(ALLOWED_METHODS, method)) {
     return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:${method}` };
   }
@@ -1385,19 +1433,17 @@ function isValidPortNumber(port) {
  * @returns {boolean}
  */
 function isValidPortPluginId(pluginId) {
-  if (typeof pluginId !== 'string') return false;
-  const trimmed = pluginId.trim();
+  if (typeof pluginId !== 'string' || !pluginId || pluginId !== pluginId.trim()) return false;
   if (
-    !trimmed ||
-    trimmed.includes('..') ||
-    trimmed.endsWith('.') ||
-    FORBIDDEN_PLUGIN_IDS.has(trimmed) ||
-    trimmed.startsWith('host.')
+    pluginId.includes('..') ||
+    pluginId.endsWith('.') ||
+    FORBIDDEN_PLUGIN_IDS.has(pluginId) ||
+    pluginId.startsWith('host.')
   ) {
     return false;
   }
-  if (WINDOWS_RESERVED_PLUGIN_ID_RE.test(trimmed)) return false;
-  return PORT_PLUGIN_ID_RE.test(trimmed);
+  if (WINDOWS_RESERVED_PLUGIN_ID_RE.test(pluginId)) return false;
+  return PORT_PLUGIN_ID_RE.test(pluginId);
 }
 
 /**
@@ -1407,10 +1453,9 @@ function isValidPortPluginId(pluginId) {
  * @returns {boolean}
  */
 function isValidPortTargetName(name) {
-  if (typeof name !== 'string') return false;
-  const trimmed = name.trim();
-  if (!trimmed || FORBIDDEN_TARGET_NAMES.has(trimmed)) return false;
-  return NAMED_LOOPBACK_TARGET_RE.test(trimmed);
+  if (typeof name !== 'string' || !name || name !== name.trim()) return false;
+  if (FORBIDDEN_TARGET_NAMES.has(name)) return false;
+  return NAMED_LOOPBACK_TARGET_RE.test(name);
 }
 
 /**
@@ -1448,17 +1493,25 @@ function isPortDenied(port, extraDeniedPorts = null) {
  * @returns {{ ok: boolean, pluginId?: string, target?: string, reason?: string }}
  */
 function authorizePluginPortTarget(pluginBinding, targetName) {
-  if (!pluginBinding || typeof pluginBinding !== 'object' || typeof pluginBinding.pluginId !== 'string') {
+  if (
+    !pluginBinding ||
+    typeof pluginBinding !== 'object' ||
+    !Object.hasOwn(pluginBinding, 'pluginId') ||
+    typeof pluginBinding.pluginId !== 'string'
+  ) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' };
   }
-  const pluginId = pluginBinding.pluginId.trim();
-  if (!pluginId) {
+  const pluginId = pluginBinding.pluginId;
+  if (!pluginId || !pluginId.trim()) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_NOT_DECLARED' };
+  }
+  if (pluginId !== pluginId.trim()) {
+    return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
   if (pluginId.includes('..') || pluginId.includes('/') || pluginId.includes('\\') || FORBIDDEN_TARGET_NAMES.has(pluginId)) {
     return { ok: false, reason: CORE_ERROR_CODES.INVALID_PLUGIN_ID };
   }
-  if (pluginBinding.allowLoopback !== true) {
+  if (!Object.hasOwn(pluginBinding, 'allowLoopback') || pluginBinding.allowLoopback !== true) {
     return { ok: false, reason: 'ERR_PORT_ALLOC_TRUSTED_REQUIRED' };
   }
   if (!isValidPortPluginId(pluginId)) {
@@ -1467,8 +1520,11 @@ function authorizePluginPortTarget(pluginBinding, targetName) {
   if (!isValidPortTargetName(targetName)) {
     return { ok: false, reason: 'ERR_PORT_TARGET_INVALID' };
   }
-  const target = targetName.trim();
-  const declared = Array.isArray(pluginBinding.localLoopback) ? pluginBinding.localLoopback : [];
+  const target = targetName;
+  const declared =
+    Object.hasOwn(pluginBinding, 'localLoopback') && Array.isArray(pluginBinding.localLoopback)
+      ? pluginBinding.localLoopback
+      : [];
   if (!declared.includes(target)) {
     return { ok: false, reason: 'ERR_PORT_TARGET_NOT_DECLARED' };
   }

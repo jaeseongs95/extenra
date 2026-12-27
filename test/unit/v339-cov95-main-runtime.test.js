@@ -81,7 +81,7 @@ function makeTmpDir(prefix) {
 function rmDirSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function createFakeHttpServerModule() {
@@ -821,7 +821,9 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
       fsImpl: pluginScanFs,
     });
     assert.equal(scanRes.ok, true);
-    assert.equal(scanRes.items.length, 0);
+    assert.equal(scanRes.items.length, 2);
+    assert.equal(scanRes.items.some((it) => it.pluginId === 'p-err-lstat' && it.reason === 'ERR_CONFIG_STAT_FAILED'), true);
+    assert.equal(scanRes.items.some((it) => it.pluginId === 'p-err-rp' && it.reason === 'ERR_CONFIG_REALPATH_FAILED'), true);
 
     // writeFileScopeSnapshot edge & error branches
     assert.equal(writeFileScopeSnapshot('s1', { path: dataFile }, 4096, 123).reason, 'ERR_CONFIG_INVALID_JSON');
@@ -2542,7 +2544,7 @@ test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, r
     });
     hooksToDispose.push(hSpawnNullErr);
     assert.equal(hSpawnNullErr.trySpawnHandoffHelper(), false);
-    assert.ok(hSpawnNullErr.getStatus().lastHandoff.reason.includes('SPAWN_ERROR'));
+    assert.equal(hSpawnNullErr.getStatus().lastHandoff.reason, 'ERR_RECONCILE_SPAWN_FAILED');
 
     const hTimeout = createUpdateSurvivalHook({
       updateSurvival: { ...validCfg, ackTimeoutMs: 10 },
@@ -2618,7 +2620,7 @@ test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, r
   } finally {
     for (const h of hooksToDispose) h.dispose();
     for (const f of trackedAckArtifacts) {
-      try { fs.rmSync(f, { force: true }); } catch (_e) {}
+      try { fs.rmSync(f, { force: true }); } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
     }
     rmDirSafe(tmpDir);
   }
@@ -2763,7 +2765,8 @@ test('TC-COV95-RI-01: renderer-injector timeout, kernel errors, settings/locale 
     await inj2.scheduleSync(wc2);
     allowUrlThrow = false;
     assert.equal(wc2ExecCalls - beforeAllowThrow, 0);
-    assert.ok(diags.some((d) => d.c === 'RENDERER_INJECT_QUEUE_ERR' && d.d.includes('ALLOW_URL_BOOM')));
+    assert.ok(diags.some((d) => d.c === 'RENDERER_INJECT_QUEUE_ERR' && d.d === 'ERR_RENDERER_INJECT_QUEUE_FAILED'));
+    assert.equal(diags.some((d) => d.d.includes('ALLOW_URL_BOOM')), false);
 
     // Boot & inject cleanly
     execBehavior = 'ok';
@@ -3304,10 +3307,10 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
     assert.equal(bakAncNonDir.ok, false);
     assert.equal(bakAncNonDir.reason, 'ERR_CONFIG_NOT_DIRECTORY');
 
-    // Trigger closeSync/unlinkSync throws during backup rotation & lock release (718, 721, 823, 843)
+    // Trigger closeSync throw during advisory lock acquire -> fail closed with ERR_CONFIG_LOCK_FAILED
     fs.writeFileSync(path.join(cbBakDir, 'cb-extra.json.2020-01-01.11111111.bak'), '{}', 'utf8');
     fs.writeFileSync(path.join(cbBakDir, 'cb-extra.json.2020-01-02.22222222.bak'), '{}', 'utf8');
-    const cbNoisyClose = writeFileScopeSnapshot(
+    const cbLockCloseFail = writeFileScopeSnapshot(
       's1',
       { path: cbFile, backupDir: cbBakDir, maxBackups: 1 },
       4096,
@@ -3320,6 +3323,28 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
             fs.closeSync(fd);
             throw new Error('CLOSE_NOISE');
           },
+        },
+      }
+    );
+    assert.equal(cbLockCloseFail.ok, false);
+    assert.equal(cbLockCloseFail.reason, 'ERR_CONFIG_LOCK_FAILED');
+
+    // Trigger closeSync/unlinkSync throws AFTER lock acquire during backup write/rotation -> ERR_CONFIG_BACKUP_FAILED
+    let closeCalls = 0;
+    const cbNoisyClose = writeFileScopeSnapshot(
+      's1',
+      { path: cbFile, backupDir: cbBakDir, maxBackups: 1 },
+      4096,
+      '{"v":3}',
+      {},
+      {
+        fsImpl: {
+          ...fs,
+          closeSync(fd) {
+            closeCalls += 1;
+            fs.closeSync(fd);
+            if (closeCalls > 1) throw new Error('CLOSE_NOISE');
+          },
           unlinkSync(p) {
             fs.unlinkSync(p);
             throw new Error('UNLINK_NOISE');
@@ -3327,7 +3352,8 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
         },
       }
     );
-    assert.equal(cbNoisyClose.ok, true);
+    assert.equal(cbNoisyClose.ok, false);
+    assert.equal(cbNoisyClose.reason, 'ERR_CONFIG_BACKUP_FAILED');
 
     // clampMaxBytes non-int ceiling & > maxAllowed via createConfigBridge
     const cbClamp = createConfigBridge({

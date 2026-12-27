@@ -54,7 +54,7 @@ async function waitForCondition(predicate, label = 'condition', timeoutMs = 5000
 function rmSafe(targetPath) {
   try {
     fs.rmSync(targetPath, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function createDirLink(targetDir, linkPath) {
@@ -2309,12 +2309,16 @@ test('TC-V372-UI-04: Native DOM primordial isNativeTrustedEvent rejects forged e
     constructor(nodeType, ownerDocument) {
       super();
       this.nodeType = nodeType;
-      this.ownerDocument = ownerDocument;
-      this.parentNode = null;
-      this.parentElement = null;
-      this.childNodes = [];
-      this.children = [];
       this.style = {};
+      Object.defineProperties(this, {
+        ownerDocument: { value: ownerDocument, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
+        childNodes: { value: [], writable: true, configurable: true, enumerable: false },
+        children: { value: [], writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get isConnected() {
       let cur = this;
@@ -2524,7 +2528,7 @@ test('TC-V372-UI-04: Native DOM primordial isNativeTrustedEvent rejects forged e
     assert.equal(hs.openPanel(), true);
     await new Promise((r) => setTimeout(r, 25));
 
-    const sr = hs.getElements().shadowRoot;
+    const sr = hs.getClosedShadowRoots()[0];
     const checkBtn = findByAttr(sr, 'data-ah-check-updates', '1');
     assert.ok(checkBtn);
 
@@ -2601,7 +2605,7 @@ test('TC-V372-UI-04: Native DOM primordial isNativeTrustedEvent rejects forged e
       hs2.start();
       hs2.openPanel();
       await new Promise((r) => setTimeout(r, 25));
-      const btn2 = findByAttr(hs2.getElements().shadowRoot, 'data-ah-check-updates', '1');
+      const btn2 = findByAttr(hs2.getClosedShadowRoots()[0], 'data-ah-check-updates', '1');
       assert.ok(btn2);
       btn2.dispatchRaw('click', new OwnPropEvent('click', 'configurable'));
       btn2.dispatchRaw('click', new OwnPropEvent('click', 'writable'));
@@ -2611,7 +2615,7 @@ test('TC-V372-UI-04: Native DOM primordial isNativeTrustedEvent rejects forged e
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(checkCalls2, 1);
 
-      const btn2Again = findByAttr(hs2.getElements().shadowRoot, 'data-ah-check-updates', '1');
+      const btn2Again = findByAttr(hs2.getClosedShadowRoots()[0], 'data-ah-check-updates', '1');
       btn2Again.dispatchRaw('click', new OwnPropEvent('click', 'getter-nonconfig'));
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(checkCalls2, 2);

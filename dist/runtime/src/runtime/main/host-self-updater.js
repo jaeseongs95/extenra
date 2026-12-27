@@ -36,6 +36,7 @@ const {
 } = require('./trusted-asset-verifier');
 const {
   isUnsafePlatformPath,
+  hasUnsafeAncestorDirectory,
   hasUnsafeAncestorDirectoryAsync,
   lstatSafeNoFollowAsync,
   statNlinkExceedsOne,
@@ -58,6 +59,7 @@ const REQUIRED_RUNTIME_FILES = Object.freeze([
   'main/init-main.js',
   'preload/preload-bridge.cjs',
   'renderer/kernel-bundle.cjs',
+  'tools/build-remote-cli.cjs',
 ]);
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -200,7 +202,16 @@ async function checkHostUpdate({
     };
   }
 
-  const cmp = currentHostVersion ? compareSemver(latestVersion, currentHostVersion) : 1;
+  if (typeof currentHostVersion !== 'string' || !currentHostVersion.trim() || !parseSemver(currentHostVersion)) {
+    return {
+      ok: false,
+      reason: 'ERR_INVALID_HOST_VERSION',
+      currentVersion: currentHostVersion || null,
+      latestVersion,
+      checkedAt,
+    };
+  }
+  const cmp = compareSemver(latestVersion, currentHostVersion);
   if (cmp === null) {
     return {
       ok: false,
@@ -249,10 +260,13 @@ function parseAndValidateRuntimeBuildManifest(manifestRead) {
     !buildManifest ||
     typeof buildManifest !== 'object' ||
     Array.isArray(buildManifest) ||
+    !Object.hasOwn(buildManifest, 'buildSha8') ||
     typeof buildManifest.buildSha8 !== 'string' ||
     !/^[a-f0-9]{8}$/.test(buildManifest.buildSha8) ||
+    !Object.hasOwn(buildManifest, 'buildSha256') ||
     typeof buildManifest.buildSha256 !== 'string' ||
     !SHA256_HEX_RE.test(buildManifest.buildSha256) ||
+    !Object.hasOwn(buildManifest, 'files') ||
     !buildManifest.files ||
     typeof buildManifest.files !== 'object' ||
     Array.isArray(buildManifest.files)
@@ -260,6 +274,42 @@ function parseAndValidateRuntimeBuildManifest(manifestRead) {
     return { ok: false, reason: 'ERR_RUNTIME_BUILD_MANIFEST_INVALID' };
   }
   return { ok: true, buildManifest };
+}
+
+async function validateRuntimeManifestEntryAsync(realRuntimeDir, rel, expectedHash, fsPromises = fs.promises) {
+  if (
+    typeof rel !== 'string' ||
+    !rel ||
+    rel.includes('\\') ||
+    rel.includes('..') ||
+    rel.startsWith('/') ||
+    typeof expectedHash !== 'string' ||
+    !SHA256_HEX_RE.test(expectedHash)
+  ) {
+    return { ok: false, reason: 'ERR_RUNTIME_BUILD_MANIFEST_INVALID' };
+  }
+  const full = path.join(realRuntimeDir, ...rel.split('/'));
+  if (isUnsafePlatformPath(full) || (await hasUnsafeAncestorDirectoryAsync(full, { fsPromises }))) {
+    return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+  }
+  const checkRel = path.relative(realRuntimeDir, path.resolve(full));
+  if (!checkRel || checkRel.startsWith('..') || path.isAbsolute(checkRel)) {
+    return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+  }
+  try {
+    const st = await lstatSafeNoFollowAsync(full, fsPromises, { bigint: true });
+    if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
+      return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+    }
+    const realFull = await fsPromises.realpath(full);
+    const realCheckRel = path.relative(realRuntimeDir, realFull);
+    if (!realCheckRel || realCheckRel === '..' || realCheckRel.startsWith(`..${path.sep}`) || path.isAbsolute(realCheckRel)) {
+      return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+    }
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+  }
+  return { ok: true, full };
 }
 
 function validateRuntimeManifestEntry(realRuntimeDir, rel, expectedHash) {
@@ -275,8 +325,24 @@ function validateRuntimeManifestEntry(realRuntimeDir, rel, expectedHash) {
     return { ok: false, reason: 'ERR_RUNTIME_BUILD_MANIFEST_INVALID' };
   }
   const full = path.join(realRuntimeDir, ...rel.split('/'));
+  if (isUnsafePlatformPath(full) || hasUnsafeAncestorDirectory(full)) {
+    return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+  }
   const checkRel = path.relative(realRuntimeDir, path.resolve(full));
   if (!checkRel || checkRel.startsWith('..') || path.isAbsolute(checkRel)) {
+    return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+  }
+  try {
+    const st = lstatSafeNoFollow(full, fs, { bigint: true });
+    if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
+      return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+    }
+    const realFull = fs.realpathSync(full);
+    const realCheckRel = path.relative(realRuntimeDir, realFull);
+    if (!realCheckRel || realCheckRel === '..' || realCheckRel.startsWith(`..${path.sep}`) || path.isAbsolute(realCheckRel)) {
+      return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+    }
+  } catch (_err) {
     return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
   }
   return { ok: true, full };
@@ -375,16 +441,27 @@ function verifyDistRuntimeTreeIntegrity(runtimeDir) {
   if (!runtimeDir || typeof runtimeDir !== 'string') {
     return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
   }
+  if (isUnsafePlatformPath(runtimeDir)) {
+    return { ok: false, reason: 'ERR_RUNTIME_DIR_UNSAFE_PATH' };
+  }
+  const resolvedRuntimeDir = path.resolve(runtimeDir);
+  try {
+    if (hasUnsafeAncestorDirectory(resolvedRuntimeDir)) {
+      return { ok: false, reason: 'ERR_RUNTIME_DIR_UNSAFE_PATH' };
+    }
+  } catch (err) {
+    return { ok: false, reason: toSafeUpdaterErrCode(err, 'ERR_RUNTIME_DIR_UNSAFE_PATH') };
+  }
   let dirStat;
   try {
-    dirStat = lstatSafeNoFollow(runtimeDir);
+    dirStat = lstatSafeNoFollow(resolvedRuntimeDir);
   } catch (err) {
     return { ok: false, reason: toSafeUpdaterErrCode(err, 'ERR_RUNTIME_DIR_UNSAFE_PATH') };
   }
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
   }
-  const realRuntimeDir = fs.realpathSync(runtimeDir);
+  const realRuntimeDir = fs.realpathSync(resolvedRuntimeDir);
   const manifestRead = readFileBoundedNoFollowSync(path.join(realRuntimeDir, 'build-manifest.json'), {
     maxBytes: 512 * 1024,
     encoding: 'utf8',
@@ -405,7 +482,7 @@ function verifyDistRuntimeTreeIntegrity(runtimeDir) {
   }
 
   const keys = Object.keys(buildManifest.files).sort((a, b) => (a < b ? -1 : Number(a > b)));
-  if (Number.isInteger(buildManifest.fileCount) && keys.length !== buildManifest.fileCount) {
+  if (Object.hasOwn(buildManifest, 'fileCount') && Number.isInteger(buildManifest.fileCount) && keys.length !== buildManifest.fileCount) {
     return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
   }
   const unlistedFile = findUnlistedRuntimeFileSync(realRuntimeDir, buildManifest);
@@ -437,16 +514,27 @@ async function verifyDistRuntimeTreeIntegrityAsync(runtimeDir, fsPromises = fs.p
   if (!runtimeDir || typeof runtimeDir !== 'string') {
     return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
   }
+  if (isUnsafePlatformPath(runtimeDir)) {
+    return { ok: false, reason: 'ERR_RUNTIME_DIR_UNSAFE_PATH' };
+  }
+  const resolvedRuntimeDir = path.resolve(runtimeDir);
+  try {
+    if (await hasUnsafeAncestorDirectoryAsync(resolvedRuntimeDir, { fsPromises })) {
+      return { ok: false, reason: 'ERR_RUNTIME_DIR_UNSAFE_PATH' };
+    }
+  } catch (err) {
+    return { ok: false, reason: toSafeUpdaterErrCode(err, 'ERR_RUNTIME_DIR_UNSAFE_PATH') };
+  }
   let dirStat;
   try {
-    dirStat = await lstatSafeNoFollowAsync(runtimeDir, fsPromises);
+    dirStat = await lstatSafeNoFollowAsync(resolvedRuntimeDir, fsPromises);
   } catch (err) {
     return { ok: false, reason: toSafeUpdaterErrCode(err, 'ERR_RUNTIME_DIR_UNSAFE_PATH') };
   }
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     return { ok: false, reason: 'ERR_RUNTIME_DIR_MISSING' };
   }
-  const realRuntimeDir = await fsPromises.realpath(runtimeDir);
+  const realRuntimeDir = await fsPromises.realpath(resolvedRuntimeDir);
   const manifestRead = await readFileBoundedNoFollowAsync(path.join(realRuntimeDir, 'build-manifest.json'), {
     maxBytes: 512 * 1024,
     encoding: 'utf8',
@@ -467,7 +555,7 @@ async function verifyDistRuntimeTreeIntegrityAsync(runtimeDir, fsPromises = fs.p
     }
   }
   const keys = Object.keys(buildManifest.files).sort((a, b) => (a < b ? -1 : Number(a > b)));
-  if (Number.isInteger(buildManifest.fileCount) && keys.length !== buildManifest.fileCount) {
+  if (Object.hasOwn(buildManifest, 'fileCount') && Number.isInteger(buildManifest.fileCount) && keys.length !== buildManifest.fileCount) {
     return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
   }
   const unlistedFile = await findUnlistedRuntimeFileAsync(realRuntimeDir, buildManifest, fsPromises);
@@ -478,7 +566,7 @@ async function verifyDistRuntimeTreeIntegrityAsync(runtimeDir, fsPromises = fs.p
   for (let i = 0; i < keys.length; i += 1) {
     const rel = keys[i];
     const expectedHash = buildManifest.files[rel];
-    const entryCheck = validateRuntimeManifestEntry(realRuntimeDir, rel, expectedHash);
+    const entryCheck = await validateRuntimeManifestEntryAsync(realRuntimeDir, rel, expectedHash, fsPromises);
     if (!entryCheck.ok) return entryCheck;
     const fileRead = await readFileBoundedNoFollowAsync(entryCheck.full, { maxBytes: 16 * 1024 * 1024, fsPromises });
     if (!fileRead.ok || !fileRead.buffer) {
@@ -730,6 +818,9 @@ function patchLoaderShimVersionAndRuntime(shimSource, { nextVersion, nextBuildSh
     return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
   }
 
+  if (Buffer.byteLength(updated, 'utf8') > 4096) {
+    return { ok: false, reason: 'ERR_LOADER_SHIM_PATCH_FAILED', source: null };
+  }
   return { ok: true, reason: null, source: updated };
 }
 
@@ -798,7 +889,7 @@ async function downloadNamedHostReleaseAsset(archiveAsset, sourceEval, releaseVe
   if (!dlRes || !dlRes.ok || !dlRes.buffer) {
     return { ok: false, reason: dlRes?.reason || 'ERR_GITHUB_DOWNLOAD_FAILED' };
   }
-  const hasPublishedChecksums = Boolean(releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0);
+  const hasPublishedChecksums = Boolean(releaseVerify.checksumAssetName || (releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0));
   const integrity = verifyDownloadedAssetIntegrity({
     assetName: archiveAsset.name,
     buffer: dlRes.buffer,
@@ -823,7 +914,7 @@ async function downloadHostReleaseArchive(hostSource, sourceEval, relMeta, relea
   if (archiveAsset) {
     return downloadNamedHostReleaseAsset(archiveAsset, sourceEval, releaseVerify, fetchBufferFn);
   }
-  if (sourceEval.requireSignature || (releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0)) {
+  if (sourceEval.requireSignature || releaseVerify.checksumAssetName || (releaseVerify.checksumsMap && releaseVerify.checksumsMap.size > 0)) {
     return { ok: false, reason: 'ERR_ASSET_CHECKSUM_MISSING' };
   }
   const tarballUrl = `https://codeload.github.com/${hostSource.owner}/${hostSource.repo}/tar.gz/${encodeURIComponent(relMeta.tagName)}`;
@@ -899,24 +990,23 @@ async function extractAndVerifyHostRuntimeAsync(archiveBuffer, extractDir, targe
     encoding: 'utf8',
     fsPromises,
   });
-  if (pkgRead.ok && typeof pkgRead.text === 'string') {
-    try {
-      const extractedPkg = parseSafeJson(pkgRead.text);
-      const foundVersion = extractedPkg && typeof extractedPkg === 'object' && typeof extractedPkg.version === 'string'
-        ? extractedPkg.version.trim()
-        : '';
-      if (!foundVersion || !parseSemver(foundVersion) || foundVersion !== targetVersion) {
-        return {
-          ok: false,
-          reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH',
-          expectedVersion: targetVersion,
-          foundVersion: foundVersion || null,
-        };
-      }
-    } catch (_pkgErr) {
-      return { ok: false, reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH' };
+  if (!pkgRead.ok || typeof pkgRead.text !== 'string') {
+    return { ok: false, reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH' };
+  }
+  try {
+    const extractedPkg = parseSafeJson(pkgRead.text);
+    const foundVersion = extractedPkg && typeof extractedPkg === 'object' && typeof extractedPkg.version === 'string'
+      ? extractedPkg.version.trim()
+      : '';
+    if (!foundVersion || !parseSemver(foundVersion) || foundVersion !== targetVersion) {
+      return {
+        ok: false,
+        reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH',
+        expectedVersion: targetVersion,
+        foundVersion: foundVersion || null,
+      };
     }
-  } else if (pkgRead.kind !== BOUNDED_READ_FAILURE_KINDS.ENOENT) {
+  } catch (_pkgErr) {
     return { ok: false, reason: 'ERR_HOST_PACKAGE_VERSION_MISMATCH' };
   }
   const extractedRuntimeDir = await locateExtractedRuntimeDirAsync(extractDir, fsPromises);
@@ -926,7 +1016,7 @@ async function extractAndVerifyHostRuntimeAsync(archiveBuffer, extractDir, targe
   return { ok: true, extractedRuntimeDir, treeCheck };
 }
 
-async function ensureSafeRuntimeBaseDirectoryAsync(effectiveRuntimeBase, fsPromises = fs.promises) {
+async function ensureSafeRuntimeBaseDirectoryAsync(effectiveRuntimeBase, fsPromises = fs.promises, recordDiag = null) {
   if (await hasUnsafeAncestorDirectoryAsync(effectiveRuntimeBase, { fsPromises })) return false;
   await fsPromises.mkdir(effectiveRuntimeBase, { recursive: true, mode: 0o700 });
   if (await hasUnsafeAncestorDirectoryAsync(effectiveRuntimeBase, { fsPromises })) return false;
@@ -936,8 +1026,8 @@ async function ensureSafeRuntimeBaseDirectoryAsync(effectiveRuntimeBase, fsPromi
     try {
       await fsPromises.chmod(effectiveRuntimeBase, 0o700);
     } catch (chmodErr) {
-      if (chmodErr && !UNSUPPORTED_CHMOD_CODES.has(chmodErr.code)) {
-        process.stderr.write(`[host-self-updater] chmod warning: ${toSafeUpdaterErrCode(chmodErr, 'ERR_CHMOD_FAILED')}\n`);
+      if (chmodErr && !UNSUPPORTED_CHMOD_CODES.has(chmodErr.code) && typeof recordDiag === 'function') {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RUNTIME_BASE_CHMOD_ERR', toSafeUpdaterErrCode(chmodErr, 'ERR_CHMOD_FAILED'));
       }
     }
   }
@@ -1001,8 +1091,11 @@ async function stageAndInstallHostRuntimeDir(extractedRuntimeDir, effectiveRunti
   if (existingRuntimeStat && existingRuntimeStat.isSymbolicLink()) {
     return { ok: false, reason: 'ERR_SYMLINK_NOT_ALLOWED' };
   }
-  if (existingRuntimeStat && (await verifyDistRuntimeTreeIntegrityAsync(txState.targetRuntimeDir, fsPromises)).ok) {
-    return { ok: true };
+  if (existingRuntimeStat) {
+    const existingCheck = await verifyDistRuntimeTreeIntegrityAsync(txState.targetRuntimeDir, fsPromises);
+    if (existingCheck.ok && existingCheck.buildSha256 === treeCheck.buildSha256) {
+      return { ok: true };
+    }
   }
   txState.stageTmp = path.join(
     effectiveRuntimeBase,
@@ -1128,7 +1221,7 @@ async function executeSelfUpdateSwap({ relInfo, effectiveLoaderPath, effectiveRu
     fsPromises
   );
   if (!extracted.ok) return extracted;
-  if (!(await ensureSafeRuntimeBaseDirectoryAsync(effectiveRuntimeBase, fsPromises))) {
+  if (!(await ensureSafeRuntimeBaseDirectoryAsync(effectiveRuntimeBase, fsPromises, recordDiag))) {
     return { ok: false, reason: 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK' };
   }
   const swapRes = await stageAndInstallHostRuntimeDir(
@@ -1157,7 +1250,8 @@ async function executeSelfUpdateSwap({ relInfo, effectiveLoaderPath, effectiveRu
       `${currentHostVersion || 'unknown'} -> ${relInfo.targetVersion} (buildSha8=${extracted.treeCheck.buildSha8}, ${relInfo.verifiedTier})`
     );
   } catch (diagErr) {
-    process.stderr.write(`[host-self-updater] post-commit diag warning: ${toSafeUpdaterErrCode(diagErr, 'ERR_DIAG_LOG_FAILED')}\n`);
+    // Diagnostic sink itself threw; retain closed code without re-throwing after committed self-update.
+    void toSafeUpdaterErrCode(diagErr, 'ERR_DIAG_LOG_FAILED');
   }
   return {
     ok: true,
@@ -1186,22 +1280,25 @@ async function executeSelfUpdateSwap({ relInfo, effectiveLoaderPath, effectiveRu
  * @param {{ currentHostVersion?: unknown, hostDataDir?: unknown | null, loaderScriptPath?: unknown | null, runtimeBaseDir?: unknown | null, ref?: unknown | null, allowDowngrade?: boolean, trustedSourcesPath?: unknown | null, trustedSourcesPolicy?: unknown | null, httpsModule?: unknown | null, lookupFn?: unknown | null, fetchJson?: unknown | null, fetchBuffer?: unknown | null, fsPromises?: unknown, recordDiag?: unknown }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function applyHostUpdate({
-  currentHostVersion,
-  hostDataDir = null,
-  loaderScriptPath = null,
-  runtimeBaseDir = null,
-  ref = null,
-  allowDowngrade = false,
-  trustedSourcesPath = null,
-  trustedSourcesPolicy = null,
-  httpsModule = null,
-  lookupFn = null,
-  fetchJson = null,
-  fetchBuffer = null,
-  fsPromises = fs.promises,
-  recordDiag = () => {},
-} = {}) {
+async function applyHostUpdate(options = null) {
+  const safeOpts =
+    options && typeof options === 'object' ? Object.assign(Object.create(null), options) : Object.create(null);
+  const {
+    currentHostVersion,
+    hostDataDir = null,
+    loaderScriptPath = null,
+    runtimeBaseDir = null,
+    ref = null,
+    allowDowngrade = false,
+    trustedSourcesPath = null,
+    trustedSourcesPolicy = null,
+    httpsModule = null,
+    lookupFn = null,
+    fetchJson = null,
+    fetchBuffer = null,
+    fsPromises = fs.promises,
+    recordDiag = () => {},
+  } = safeOpts;
   const pathCheck = await validateSelfUpdateHostPathsAsync(hostDataDir, loaderScriptPath, runtimeBaseDir, fsPromises);
   if (!pathCheck.ok) return pathCheck;
   const { effectiveLoaderPath, effectiveRuntimeBase } = pathCheck;

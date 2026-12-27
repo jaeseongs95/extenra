@@ -15,11 +15,14 @@
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
 const { STORAGE_PERSISTENCE_MODES } = require('../../core/domain-enums');
 const { safeJsonStringify } = require('../../core/primordial-json');
-const { makeResolvedPromise, makeRejectedPromise, observeAsyncValue, safeResolveAndThen, shadowThenableOnResolvedValue, shadowThenableDeep } = require('./promise-safe');
+const { makeResolvedPromise, makeRejectedPromise, observeAsyncValue, safeResolveAndThen, shadowThenableOnResolvedValue, shadowThenableDeep, shadowThenablePlainJson } = require('./promise-safe');
 const {
   _ObjectFreeze,
   _ObjectCreate,
   _ObjectKeys,
+  _ObjectEntries,
+  _ObjectGetPrototypeOf,
+  _ObjectGetOwnPropertyDescriptor,
   _ArrayIsArray,
   _DateNow,
   _Number,
@@ -28,29 +31,28 @@ const {
   _Error,
   _JSONParse,
   _String,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapDelete,
+  _MapClear,
+  _MapForEach,
+  _Set,
+  _SetHas,
+  _SetAdd,
+  _SetDelete,
+  _SetClear,
+  _SetForEach,
   defineSafeDataProp,
   pushSafeOwn: pushSafe,
   getOwn,
   safeFormatErrorMessage,
   reportSafeWarn,
 } = require('./primordials');
-const _ObjectEntries = Object.entries;
 const _TextEncoder = new TextEncoder();
 const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
-const _TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
-const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
-const _Map = Map;
-const _MapGet = Function.prototype.call.bind(Map.prototype.get);
-const _MapSet = Function.prototype.call.bind(Map.prototype.set);
-const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
-const _MapClear = Function.prototype.call.bind(Map.prototype.clear);
-const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
-const _Set = Set;
-const _SetHas = Function.prototype.call.bind(Set.prototype.has);
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
-const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const _TypedArrayProto = _ObjectGetPrototypeOf(Uint8Array.prototype);
+const _getTypedArrayLength = Function.prototype.call.bind(_ObjectGetOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
 
 const FORBIDDEN_KEYS = (() => {
   const s = new _Set();
@@ -192,16 +194,8 @@ function createStorageV3(win, options) {
   }
 
   function safeFormatErrorText(err) {
-    if (err && typeof err === 'object') {
-      const msg = getOwn(err, 'message');
-      if (typeof msg === 'string' && msg) return msg;
-    }
-    try {
-      return _String(err);
-    } catch (_fmtErr) {
-      reportSafeWarn('storage-v3:safeFormatErrorText', _fmtErr);
-      return '[unstringifiable_error]';
-    }
+    const formatted = safeFormatErrorMessage(err);
+    return formatted === 'ERR_UNSERIALIZABLE_ERROR' ? '[unstringifiable_error]' : formatted;
   }
 
   function resolvePersistenceMode() {
@@ -463,7 +457,7 @@ function createStorageV3(win, options) {
             _MapDelete(bucket.map, key);
             return persistExpiryCleanup(undefined);
           }
-          return shadowThenableDeep(sanitizeBusPayload(rec.v));
+          return shadowThenablePlainJson(sanitizeBusPayload(rec.v));
         });
       },
 
@@ -476,7 +470,7 @@ function createStorageV3(win, options) {
             if (rec.exp !== null && rec.exp <= now) {
               pushSafe(expired, k);
             } else {
-              defineSafeDataProp(out, k, shadowThenableDeep(sanitizeBusPayload(rec.v)));
+              defineSafeDataProp(out, k, shadowThenablePlainJson(sanitizeBusPayload(rec.v)));
             }
           });
           const guardedOut = shadowThenableOnResolvedValue(out);

@@ -87,10 +87,10 @@ function resolveCandidateNodeBinaryNames() {
  * Checks whether valid external node binary.
  *
  * @param {string} nodePath
- * @param {{ appExecutablePath?: unknown, asarPath?: unknown, electronExecPath?: unknown | null }} options
+ * @param {{ appExecutablePath?: unknown, asarPath?: unknown, electronExecPath?: unknown | null, recordDiag?: unknown }} options
  * @returns {boolean}
  */
-function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, electronExecPath = null } = {}) {
+function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, electronExecPath = null, recordDiag = null } = {}) {
   if (typeof nodePath !== 'string' || !nodePath.trim() || isUnsafePlatformPath(nodePath) || !path.isAbsolute(nodePath)) {
     return false;
   }
@@ -103,8 +103,8 @@ function isValidExternalNodeBinary(nodePath, { appExecutablePath, asarPath, elec
     const st = lstatSafeNoFollow(nodePath);
     if (!st || st.isSymbolicLink() || !st.isFile()) return false;
   } catch (err) {
-    if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR') {
-      process.stderr.write(`[update-survival] node stat warning: ${toClosedErrCode(err, 'ERR_STAT_FAILED')}\n`);
+    if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR' && typeof recordDiag === 'function') {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_NODE_STAT_ERR', toClosedErrCode(err, 'ERR_STAT_FAILED'));
     }
     return false;
   }
@@ -270,7 +270,7 @@ function createUpdateSurvivalHook({
   try {
     config = assertValidUpdateSurvivalConfig(updateSurvival);
   } catch (err) {
-    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_CONFIG_REJECTED', err && err.message ? err.message : String(err));
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_CONFIG_REJECTED', toClosedErrCode(err, 'ERR_UPDATE_SURVIVAL_CONFIG_INVALID'));
     config = null;
   }
 
@@ -286,8 +286,9 @@ function createUpdateSurvivalHook({
       return { ok: false, reason: 'ERR_HOST_CLI_META_MISSING' };
     }
     const meta = readHostCliMeta(hostDataDir, recordDiag);
-    if (!meta) return { ok: false, reason: 'ERR_HOST_CLI_META_MISSING' };
-    const cliEntryPath = typeof meta.cliEntryPath === 'string' ? meta.cliEntryPath.trim() : '';
+    if (!meta || typeof meta !== 'object') return { ok: false, reason: 'ERR_HOST_CLI_META_MISSING' };
+    const ownCliEntry = Object.hasOwn(meta, 'cliEntryPath') ? meta.cliEntryPath : '';
+    const cliEntryPath = typeof ownCliEntry === 'string' ? ownCliEntry.trim() : '';
     if (!cliEntryPath || isUnsafePlatformPath(cliEntryPath) || !path.isAbsolute(cliEntryPath)) {
       return { ok: false, reason: 'ERR_CLI_ENTRY_MISSING' };
     }
@@ -304,21 +305,24 @@ function createUpdateSurvivalHook({
       return { ok: false, reason: 'ERR_CLI_ENTRY_NOT_FOUND' };
     }
 
-    const appExecutablePath = typeof meta.appExecutablePath === 'string' ? meta.appExecutablePath : null;
-    const asarPath = typeof meta.asarPath === 'string' ? meta.asarPath : null;
+    const ownAppExec = Object.hasOwn(meta, 'appExecutablePath') ? meta.appExecutablePath : null;
+    const ownAsar = Object.hasOwn(meta, 'asarPath') ? meta.asarPath : null;
+    const appExecutablePath = typeof ownAppExec === 'string' ? ownAppExec : null;
+    const asarPath = typeof ownAsar === 'string' ? ownAsar : null;
     const candidates = [];
     if (hostDataDir) {
       for (const binName of resolveCandidateNodeBinaryNames()) {
         candidates.push(path.join(hostDataDir, 'bin', binName));
       }
     }
-    if (typeof meta.nodeExecPath === 'string' && meta.nodeExecPath.trim()) {
-      candidates.push(meta.nodeExecPath.trim());
+    const ownNodeExec = Object.hasOwn(meta, 'nodeExecPath') ? meta.nodeExecPath : null;
+    if (typeof ownNodeExec === 'string' && ownNodeExec.trim()) {
+      candidates.push(ownNodeExec.trim());
     }
 
     let externalNode = null;
     for (let i = 0; i < candidates.length; i += 1) {
-      if (isValidExternalNodeBinary(candidates[i], { appExecutablePath, asarPath })) {
+      if (isValidExternalNodeBinary(candidates[i], { appExecutablePath, asarPath, recordDiag })) {
         const resolved = safeRealpath(candidates[i], recordDiag);
         if (!isUnsafePlatformPath(resolved)) {
           externalNode = resolved;
@@ -330,7 +334,8 @@ function createUpdateSurvivalHook({
       return { ok: false, reason: 'ERR_NO_EXTERNAL_NODE_OUTSIDE_INSTDIR' };
     }
 
-    const rawSha = typeof meta.lastPatchedAsarSha256 === 'string' ? meta.lastPatchedAsarSha256.trim().toLowerCase() : '';
+    const ownSha = Object.hasOwn(meta, 'lastPatchedAsarSha256') ? meta.lastPatchedAsarSha256 : '';
+    const rawSha = typeof ownSha === 'string' ? ownSha.trim().toLowerCase() : '';
     const prevAsarSha = rawSha && SHA256_HEX_RE.test(rawSha) ? rawSha : null;
     return {
       ok: true,
@@ -393,9 +398,13 @@ function createUpdateSurvivalHook({
       if (spawnErr) {
         unlinkRegularFileSafe(cancelFilePath, recordDiag);
         unlinkRegularFileSafe(ackFilePath, recordDiag);
-        const reason = spawnErr && spawnErr.message ? spawnErr.message : String(spawnErr);
-        lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${reason}` };
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);
+        const closedCode = toClosedErrCode(spawnErr, 'ERR_RECONCILE_SPAWN_FAILED');
+        lastHandoff = {
+          ok: false,
+          failOpen: true,
+          reason: closedCode === 'ERR_RECONCILE_SPAWN_FAILED' ? closedCode : `ERR_RECONCILE_SPAWN_FAILED:${closedCode}`,
+        };
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', closedCode);
         return false;
       }
 
@@ -426,7 +435,12 @@ function createUpdateSurvivalHook({
             );
           }
         }
-        if (childExitedImmediately || (child && (child.killed || (child.exitCode !== null && child.exitCode !== undefined)))) {
+        if (
+          childExitedImmediately ||
+          (child &&
+            ((child.exitCode !== null && child.exitCode !== undefined) ||
+              (child.signalCode !== null && child.signalCode !== undefined)))
+        ) {
           unlinkRegularFileSafe(cancelFilePath, recordDiag);
         }
         unlinkRegularFileSafe(ackFilePath, recordDiag);
@@ -448,9 +462,13 @@ function createUpdateSurvivalHook({
     } catch (err) {
       unlinkRegularFileSafe(cancelFilePath, recordDiag);
       unlinkRegularFileSafe(ackFilePath, recordDiag);
-      const reason = err && err.message ? err.message : String(err);
-      lastHandoff = { ok: false, failOpen: true, reason: `ERR_RECONCILE_SPAWN_FAILED:${reason}` };
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', reason);
+      const closedCode = toClosedErrCode(err, 'ERR_RECONCILE_SPAWN_FAILED');
+      lastHandoff = {
+        ok: false,
+        failOpen: true,
+        reason: closedCode === 'ERR_RECONCILE_SPAWN_FAILED' ? closedCode : `ERR_RECONCILE_SPAWN_FAILED:${closedCode}`,
+      };
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_SURVIVAL_SPAWN_FAIL_OPEN', closedCode);
       return false;
     }
   }

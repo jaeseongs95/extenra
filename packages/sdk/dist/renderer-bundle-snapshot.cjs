@@ -438,6 +438,17 @@ const RECONCILE_STATUSES = freezeEnum({
   ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
 });
 
+const SAFE_EXPORT_MIME_TYPES = freezeEnum({
+  JSON: 'application/json',
+  PLAIN: 'text/plain',
+  MARKDOWN: 'text/markdown',
+  CSV: 'text/csv',
+  YAML: 'application/yaml',
+  X_YAML: 'application/x-yaml',
+  TEXT_YAML: 'text/yaml',
+  TOML: 'application/toml',
+});
+
 module.exports = _ObjectFreeze({
   freezeEnum,
   TRUST_LEVELS,
@@ -487,6 +498,7 @@ module.exports = _ObjectFreeze({
   SHADOW_MODES,
   BUILD_MODES,
   RECONCILE_STATUSES,
+  SAFE_EXPORT_MIME_TYPES,
 });
 
   },
@@ -623,7 +635,7 @@ function hasWindowsReservedDeviceSegment(trimmed) {
  */
 function isUnsafePlatformPath(rawPath) {
   if (typeof rawPath !== 'string') return true;
-  if (rawPath.includes('\0')) return true;
+  if (/[\x00-\x1f\x7f]/.test(rawPath)) return true;
   const trimmed = rawPath.trim();
   if (!trimmed) return true;
   if (UNSAFE_PLATFORM_PATH_PREFIX_RE.test(rawPath) || UNSAFE_PLATFORM_PATH_PREFIX_RE.test(trimmed)) {
@@ -1098,13 +1110,13 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
     const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     tmpPath = path.join(dir, tmpName);
     fsImpl.writeFileSync(tmpPath, text, { encoding: 'utf8', mode, flag: 'wx' });
+    if (chmodAfterRename) {
+      chmodBestEffortSync(tmpPath, mode, fsImpl);
+    }
     renameWithTransientRetrySync(tmpPath, absPath, {
       fsImpl,
       retryCount: normalizeTransientRetryCount(retryCount),
     });
-    if (chmodAfterRename) {
-      chmodBestEffortSync(absPath, mode, fsImpl);
-    }
     return { ok: true, reason: null };
   } catch (err) {
     unlinkTempNoFollowSafe(tmpPath, fsImpl);
@@ -1182,13 +1194,13 @@ async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
     const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     tmpPath = path.join(dir, tmpName);
     await fsp.writeFile(tmpPath, text, { encoding: 'utf8', mode, flag: 'wx' });
+    if (chmodAfterRename) {
+      await chmodBestEffortAsync(tmpPath, mode, fsp);
+    }
     await renameWithTransientRetryAsync(tmpPath, absPath, {
       fsImpl: effectiveFsImpl,
       retryDelaysMs: buildTransientRetryDelaysMs(retryCount),
     });
-    if (chmodAfterRename) {
-      await chmodBestEffortAsync(absPath, mode, fsp);
-    }
     return { ok: true, reason: null };
   } catch (err) {
     await unlinkTempNoFollowSafeAsync(tmpPath, effectiveFsImpl);
@@ -1234,6 +1246,15 @@ function sleepSyncMs(delayMs) {
     // Bounded fallback sleep when Atomics.wait throws or is unavailable.
   }
   void lastSyncSleepFallbackCode;
+}
+
+/**
+ * Returns the error code recorded by the most recent synchronous sleep fallback.
+ *
+ * @returns {string | null}
+ */
+function getLastSyncSleepFallbackCode() {
+  return lastSyncSleepFallbackCode;
 }
 
 /**
@@ -1403,6 +1424,9 @@ const DANGEROUS_SPAWN_ENV_KEYS = new Set([
   'NODE_USE_ENV_PROXY',
   'NODE_COMPILE_CACHE',
   'NODE_V8_COVERAGE',
+  'NODE_ICU_DATA',
+  'ELECTRON_LOG_FILE',
+  'CHROME_DEVEL_SANDBOX',
   'HTTP_PROXY',
   'HTTPS_PROXY',
   'ALL_PROXY',
@@ -1640,6 +1664,34 @@ function unlinkTempNoFollowSafe(tmpPath, fsImpl = fs) {
   }
 }
 
+/**
+ * Returns a self-contained JS source snippet exposing the canonical `isUnsafePlatformPath` and
+ * `hasUnsafeAncestorDirectory` helpers for standalone bootstrap scripts that run before the host tree is loaded.
+ *
+ * @returns {string}
+ */
+function buildStandaloneFsSafetyBootstrapSnippet() {
+  return [
+    `const UNSAFE_PLATFORM_PATH_PREFIX_RE = ${UNSAFE_PLATFORM_PATH_PREFIX_RE.toString()};`,
+    `const WINDOWS_DRIVE_RELATIVE_RE = ${WINDOWS_DRIVE_RELATIVE_RE.toString()};`,
+    `const WINDOWS_RESERVED_BASE_RE = ${WINDOWS_RESERVED_BASE_RE.toString()};`,
+    `const SYSTEM_ALIAS_SYMLINK_DIRS = new Set(${JSON.stringify(Array.from(SYSTEM_ALIAS_SYMLINK_DIRS))});`,
+    `const MAX_ANCESTOR_HOPS = ${MAX_ANCESTOR_HOPS};`,
+    trimTrailingDotsAndSpaces.toString(),
+    isWindowsReservedDeviceSegment.toString(),
+    hasDisallowedColon.toString(),
+    hasWindowsReservedDeviceSegment.toString(),
+    hasTrailingDotOrSpaceSegment.toString(),
+    isUnsafePlatformPath.toString(),
+    lstatSafeNoFollow.toString(),
+    collectAncestorDirsToCheck.toString(),
+    isAllowedSystemAliasTarget.toString(),
+    isAllowedSystemAliasSymlinkSync.toString(),
+    isUnsafeAncestorStat.toString(),
+    hasUnsafeAncestorDirectory.toString(),
+  ].join('\n');
+}
+
 module.exports = {
   WINDOWS_RESERVED_BASE_RE,
   isUnsafePlatformPath,
@@ -1657,6 +1709,7 @@ module.exports = {
   writeAtomicUtf8FileSafe,
   writeAtomicUtf8FileSafeAsync,
   sleepSyncMs,
+  getLastSyncSleepFallbackCode,
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,
@@ -1666,6 +1719,7 @@ module.exports = {
   isFilesystemCaseInsensitiveAtPath,
   isFilesystemCaseInsensitiveAtPathAsync,
   arePathsEquivalentOnFs,
+  buildStandaloneFsSafetyBootstrapSnippet,
 };
 
   },
@@ -1853,16 +1907,26 @@ function isWindowsReservedSegment(seg) {
 function validateSegmentName(seg) {
   if (!seg || seg === '.' || seg === '..') return false;
   if (seg !== seg.normalize('NFC')) return false;
-  if (hasTrailingDotOrSpaceSegment(seg) || isWindowsReservedSegment(seg)) return false;
+  if (seg.startsWith(' ') || hasTrailingDotOrSpaceSegment(seg) || isWindowsReservedSegment(seg)) return false;
   for (let i = 0; i < seg.length; i += 1) {
     const c = seg.charCodeAt(i);
-    if (c <= 0x1f || c === 0x7f || c === 0x3a) return false;
+    if (
+      c <= 0x1f ||
+      (c >= 0x7f && c <= 0x9f) ||
+      c === 0x3a ||
+      (c >= 0x200b && c <= 0x200f) ||
+      (c >= 0x202a && c <= 0x202e) ||
+      (c >= 0x2066 && c <= 0x2069) ||
+      c === 0xfeff
+    ) {
+      return false;
+    }
   }
   return true;
 }
 
 function normalizePosixRelStrict(raw) {
-  if (typeof raw !== 'string' || !raw.trim() || raw.includes('\\') || raw.startsWith('/')) {
+  if (typeof raw !== 'string' || !raw || raw !== raw.trim() || raw.includes('\\') || raw.startsWith('/')) {
     return null;
   }
   const segs = raw.split('/').filter((s) => s && s !== '.');
@@ -1963,9 +2027,18 @@ function validateBundleRootSpecArgs(pluginRootDir, bundleSpec) {
   return { rootPosix, entryPosix };
 }
 
+function isEscapingRelativePath(rel) {
+  return (
+    rel === '..' ||
+    rel.startsWith('../') ||
+    rel.startsWith('..\\') ||
+    (path.sep !== '/' && path.sep !== '\\' && rel.startsWith(`..${path.sep}`))
+  );
+}
+
 function assertRealBundleRootConfined(realPluginRoot, realBundleRoot) {
   const relFromPlugin = toPosixPath(path.relative(realPluginRoot, realBundleRoot));
-  if (!relFromPlugin || relFromPlugin.startsWith('..') || path.isAbsolute(relFromPlugin)) {
+  if (!relFromPlugin || isEscapingRelativePath(relFromPlugin) || path.isAbsolute(relFromPlugin)) {
     throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
   }
   if (hasPathPrefixCaseInsensitive(relFromPlugin, 'data')) {
@@ -1990,8 +2063,11 @@ function validateMainHookScriptRelPath(realPluginRoot, mainHookScript) {
   if (typeof mainHookScript !== 'string') {
     throw new Error('ERR_BUNDLE_UNSAFE_PATH');
   }
-  const trimmed = mainHookScript.trim();
-  if (!trimmed) return null;
+  if (mainHookScript === '') return null;
+  if (mainHookScript !== mainHookScript.trim()) {
+    throw new Error('ERR_BUNDLE_UNSAFE_PATH');
+  }
+  const trimmed = mainHookScript;
   if (
     UNC_OR_MIXED_SLASH_PREFIX_RE.test(trimmed) ||
     WINDOWS_DRIVE_PREFIX_RE.test(trimmed) ||
@@ -2012,7 +2088,7 @@ function validateMainHookScriptRelPath(realPluginRoot, mainHookScript) {
     throw new Error('ERR_BUNDLE_UNSAFE_PATH');
   }
   const mhPosix = toPosixPath(path.relative(realPluginRoot, mhCand));
-  if (!mhPosix || mhPosix.startsWith('..') || path.isAbsolute(mhPosix)) {
+  if (!mhPosix || isEscapingRelativePath(mhPosix) || path.isAbsolute(mhPosix)) {
     throw new Error('ERR_BUNDLE_UNSAFE_PATH');
   }
   return { mhCand, mhPosix };
@@ -2030,7 +2106,7 @@ function checkMainHookStaticOverlap(realPluginRoot, relFromPlugin, mainHookScrip
 function assertRealMainHookNoOverlap(realBundleRoot, realMh) {
   if (!realMh) return;
   const mhRelBundle = toPosixPath(path.relative(realBundleRoot, realMh));
-  if (mhRelBundle === '' || (!mhRelBundle.startsWith('..') && !path.isAbsolute(mhRelBundle))) {
+  if (mhRelBundle === '' || (!isEscapingRelativePath(mhRelBundle) && !path.isAbsolute(mhRelBundle))) {
     throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
   }
 }
@@ -2051,7 +2127,7 @@ function validateMainHookSegmentStat(st, isTerminal) {
 function assertRealMainHookConfinedAndNoOverlap(realPluginRoot, realBundleRoot, realMh) {
   if (!realMh) return;
   const mhRelPlugin = toPosixPath(path.relative(realPluginRoot, realMh));
-  if (!mhRelPlugin || mhRelPlugin.startsWith('..') || path.isAbsolute(mhRelPlugin)) {
+  if (!mhRelPlugin || isEscapingRelativePath(mhRelPlugin) || path.isAbsolute(mhRelPlugin)) {
     throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
   }
   assertRealMainHookNoOverlap(realBundleRoot, realMh);
@@ -2179,7 +2255,7 @@ async function resolveValidatedBundleRootsAsync(pluginRootDir, bundleSpec, mainH
 
 function assertEntryRelConfined(realBundleRoot, entName, realFull) {
   const relFromRoot = path.relative(realBundleRoot, realFull);
-  if (!relFromRoot || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+  if (!relFromRoot || isEscapingRelativePath(relFromRoot) || path.isAbsolute(relFromRoot)) {
     throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${entName}`);
   }
   return toPosixPath(relFromRoot);

@@ -24,7 +24,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const moduleBuiltin = require('node:module');
 const { evaluateTrustDecision, SHA256_HEX_RE } = require('../../core/trust-policy-port');
-const { TRUST_LEVELS, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS, CORE_ERROR_CODES, freezeEnum } = require('../../core/domain-enums');
+const { TRUST_LEVELS, CAPABILITIES, BOUNDED_READ_FAILURE_KINDS, CORE_ERROR_CODES } = require('../../core/domain-enums');
 const { isStrictDiagnosticCode, normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const { parseSafeJson } = require('../shared/safe-json');
 const {
@@ -47,19 +47,6 @@ const {
   readFileBoundedNoFollowSync,
   readFileBoundedNoFollowAsync,
 } = require('./fs-safety');
-
-const SAFE_MAIN_HOOK_BUILTINS = freezeEnum({
-  path: require('node:path'),
-  'node:path': require('node:path'),
-  crypto: require('node:crypto'),
-  'node:crypto': require('node:crypto'),
-  events: require('node:events'),
-  'node:events': require('node:events'),
-  util: require('node:util'),
-  'node:util': require('node:util'),
-  url: require('node:url'),
-  'node:url': require('node:url'),
-});
 
 const ALLOWED_BUNDLE_EXTS = new Set(['.js', '.cjs', '.json']);
 const MAX_BUNDLE_FILES = 256;
@@ -126,7 +113,15 @@ function parseTrustPolicyReadRes(readRes) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { ok: false, reason: 'ERR_TRUST_POLICY_CORRUPTED', policy: { schemaVersion: 2, approved: {} } };
   }
-  const approved = parsed.approved && typeof parsed.approved === 'object' && !Array.isArray(parsed.approved) ? parsed.approved : {};
+  if (!Object.hasOwn(parsed, 'schemaVersion') || parsed.schemaVersion !== 2) {
+    return { ok: false, reason: 'ERR_TRUST_POLICY_CORRUPTED', policy: { schemaVersion: 2, approved: {} } };
+  }
+  const approved = Object.create(null);
+  if (Object.hasOwn(parsed, 'approved') && parsed.approved && typeof parsed.approved === 'object' && !Array.isArray(parsed.approved)) {
+    for (const [k, v] of Object.entries(parsed.approved)) {
+      approved[k] = v;
+    }
+  }
   return { ok: true, policy: { schemaVersion: 2, approved }, missing: false };
 }
 
@@ -478,7 +473,7 @@ function createMaterializedCleanupFn(tempDirReal, writtenFiles, createdDirs, onC
         if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
         fs.rmdirSync(dp);
       } catch (err) {
-        if (err && err.code !== 'ENOENT' && typeof onCleanupError === 'function') {
+        if (err && err.code !== 'ENOENT' && err.code !== 'ENOTEMPTY' && typeof onCleanupError === 'function') {
           onCleanupError(toSafeErrorCode(err, 'ERR_MAIN_HOOK_CLEANUP_DIR'));
         }
       }
@@ -603,15 +598,29 @@ function executeVerifiedMainHookBundle(snapshot, entryRelPosix, { onCleanupError
 }
 
 /**
- * Compatibility wrapper returning the loaded module exports directly while registering
- * process-exit cleanup for the private materialized temp directory.
+ * Compatibility wrapper returning the loaded module exports directly and cleaning up the
+ * private materialized temp directory in `finally` before returning.
  *
  * @param {Record<string, unknown>} snapshot
  * @param {unknown} entryRelPosix
+ * @param {{ onCleanupError?: (err: unknown) => void }} [opts]
  * @returns {unknown}
  */
-function executeInMemoryMainHookBundle(snapshot, entryRelPosix) {
-  return executeVerifiedMainHookBundle(snapshot, entryRelPosix).exports;
+function executeInMemoryMainHookBundle(snapshot, entryRelPosix, opts = {}) {
+  const loaded = executeVerifiedMainHookBundle(snapshot, entryRelPosix, opts);
+  try {
+    return loaded.exports;
+  } finally {
+    if (typeof loaded.cleanup === 'function') {
+      try {
+        loaded.cleanup();
+      } catch (cleanupErr) {
+        if (opts && typeof opts.onCleanupError === 'function') {
+          opts.onCleanupError(cleanupErr);
+        }
+      }
+    }
+  }
 }
 
 function extractSnapshotErrorReason(err) {
@@ -660,6 +669,22 @@ function finalizeVerifiedRendererBundle(snapshot, manifest, policy, strictTrustP
   };
 }
 
+function readOwnStrictTrustPolicy(options) {
+  if (!options || typeof options !== 'object') return true;
+  return Object.hasOwn(options, 'strictTrustPolicy') ? options.strictTrustPolicy !== false : true;
+}
+
+function readOwnOnCleanupError(options) {
+  if (!options || typeof options !== 'object') return null;
+  if (Object.hasOwn(options, 'onCleanupError') && typeof options.onCleanupError === 'function') {
+    return options.onCleanupError;
+  }
+  if (Object.hasOwn(options, 'recordDiag') && typeof options.recordDiag === 'function') {
+    return (code) => options.recordDiag('warn', 'MAIN_HOOK_TEMP_CLEANUP_ERR', code);
+  }
+  return null;
+}
+
 /**
  * Reads a modular CJS renderer bundle ONCE into memory, verifies manifest integrity and host
  * trust-policy SHA-256 pinning, and returns the verified snapshot for zero-TOCTOU execution.
@@ -670,9 +695,13 @@ function finalizeVerifiedRendererBundle(snapshot, manifest, policy, strictTrustP
  * @param {{ strictTrustPolicy?: boolean }} [options]
  * @returns {Record<string, unknown>}
  */
-function readVerifiedRendererBundle(pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
-  const entry = manifest && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : null;
-  const bundleSpec = entry && entry.rendererBundle && typeof entry.rendererBundle === 'object' ? entry.rendererBundle : null;
+function readVerifiedRendererBundle(pluginRootDir, manifest, policy, options = {}) {
+  const strictTrustPolicy = readOwnStrictTrustPolicy(options);
+  const entry = manifest && Object.hasOwn(manifest, 'entry') && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : null;
+  const bundleSpec =
+    entry && Object.hasOwn(entry, 'rendererBundle') && entry.rendererBundle && typeof entry.rendererBundle === 'object'
+      ? entry.rendererBundle
+      : null;
   if (!bundleSpec) {
     return { ok: false, reason: 'ERR_MISSING_RENDERER_ENTRY' };
   }
@@ -680,7 +709,7 @@ function readVerifiedRendererBundle(pluginRootDir, manifest, policy, { strictTru
   let snapshot;
   try {
     snapshot = snapshotRendererBundleInMemory(pluginRootDir, bundleSpec, {
-      mainHookScript: entry.mainHookScript || null,
+      mainHookScript: Object.hasOwn(entry, 'mainHookScript') && entry.mainHookScript ? entry.mainHookScript : null,
     });
   } catch (err) {
     const reason = extractSnapshotErrorReason(err);
@@ -700,9 +729,13 @@ function readVerifiedRendererBundle(pluginRootDir, manifest, policy, { strictTru
  * @param {{ strictTrustPolicy?: boolean }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function readVerifiedRendererBundleAsync(pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
-  const entry = manifest && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : null;
-  const bundleSpec = entry && entry.rendererBundle && typeof entry.rendererBundle === 'object' ? entry.rendererBundle : null;
+async function readVerifiedRendererBundleAsync(pluginRootDir, manifest, policy, options = {}) {
+  const strictTrustPolicy = readOwnStrictTrustPolicy(options);
+  const entry = manifest && Object.hasOwn(manifest, 'entry') && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : null;
+  const bundleSpec =
+    entry && Object.hasOwn(entry, 'rendererBundle') && entry.rendererBundle && typeof entry.rendererBundle === 'object'
+      ? entry.rendererBundle
+      : null;
   if (!bundleSpec) {
     return { ok: false, reason: 'ERR_MISSING_RENDERER_ENTRY' };
   }
@@ -710,7 +743,7 @@ async function readVerifiedRendererBundleAsync(pluginRootDir, manifest, policy, 
   let snapshot;
   try {
     snapshot = await snapshotRendererBundleInMemoryAsync(pluginRootDir, bundleSpec, {
-      mainHookScript: entry.mainHookScript || null,
+      mainHookScript: Object.hasOwn(entry, 'mainHookScript') && entry.mainHookScript ? entry.mainHookScript : null,
     });
   } catch (err) {
     const reason = extractSnapshotErrorReason(err);
@@ -723,10 +756,10 @@ async function readVerifiedRendererBundleAsync(pluginRootDir, manifest, policy, 
 function precheckMainHookStrictPolicy(manifest, policy, strictTrustPolicy) {
   if (!strictTrustPolicy) return null;
   const approvedMap =
-    policy && policy.approved && typeof policy.approved === 'object' && !Array.isArray(policy.approved)
+    policy && Object.hasOwn(policy, 'approved') && policy.approved && typeof policy.approved === 'object' && !Array.isArray(policy.approved)
       ? policy.approved
       : null;
-  const pluginId = manifest && manifest.pluginId;
+  const pluginId = manifest && Object.hasOwn(manifest, 'pluginId') ? manifest.pluginId : null;
   const record =
     approvedMap && typeof pluginId === 'string' && Object.hasOwn(approvedMap, pluginId) ? approvedMap[pluginId] : null;
   if (!record || typeof record !== 'object') {
@@ -736,7 +769,8 @@ function precheckMainHookStrictPolicy(manifest, policy, strictTrustPolicy) {
       decision: { ok: false, reason: 'ERR_TRUST_POLICY_NOT_APPROVED', effectiveTrustLevel: TRUST_LEVELS.RESTRICTED },
     };
   }
-  if (typeof record.mainHookBundleSha256 !== 'string' || !SHA256_HEX_RE.test(record.mainHookBundleSha256)) {
+  const ownMainHookSha = Object.hasOwn(record, 'mainHookBundleSha256') ? record.mainHookBundleSha256 : null;
+  if (typeof ownMainHookSha !== 'string' || !SHA256_HEX_RE.test(ownMainHookSha)) {
     return {
       ok: false,
       reason: 'ERR_TRUST_POLICY_MISSING_MAIN_HOOK_PIN',
@@ -758,22 +792,26 @@ function validateMainHookEntryStat(entryStat) {
   return null;
 }
 
-function finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, strictTrustPolicy) {
+function toClosedMainHookErrCode(err, fallback) {
+  const code = err && typeof err.code === 'string' && isStrictDiagnosticCode(err.code) ? err.code : fallback;
+  return normalizeHostDiagnostic({ code }).code;
+}
+
+function finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, strictTrustPolicy, onCleanupError = null) {
   const relEntry = path.relative(snapshot.realRoot, realEntry);
   if (!relEntry || relEntry.startsWith('..') || path.isAbsolute(relEntry)) {
     return { ok: false, reason: 'ERR_MAIN_HOOK_ESCAPES_PLUGIN_ROOT' };
   }
   const entryPosix = toPosixPath(relEntry);
 
-  if (
-    manifest.integrity &&
-    manifest.integrity.mainHookBundleSha256 &&
-    manifest.integrity.mainHookBundleSha256 !== snapshot.bundleSha256
-  ) {
+  const manifestIntegrity = manifest && Object.hasOwn(manifest, 'integrity') ? manifest.integrity : null;
+  const expectedMainSha =
+    manifestIntegrity && Object.hasOwn(manifestIntegrity, 'mainHookBundleSha256') ? manifestIntegrity.mainHookBundleSha256 : null;
+  if (expectedMainSha && expectedMainSha !== snapshot.bundleSha256) {
     return {
       ok: false,
       reason: 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH',
-      expectedSha256: manifest.integrity.mainHookBundleSha256,
+      expectedSha256: expectedMainSha,
       actualSha256: snapshot.bundleSha256,
     };
   }
@@ -795,9 +833,7 @@ function finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, stric
 
   try {
     const loaded = executeVerifiedMainHookBundle(snapshot, entryPosix, {
-      onCleanupError: (code) => {
-        process.stderr.write(`[trust-verifier] mainHook cleanup warning: ${code}\n`);
-      },
+      onCleanupError: typeof onCleanupError === 'function' ? onCleanupError : undefined,
     });
     return {
       ok: true,
@@ -810,7 +846,7 @@ function finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, stric
     return {
       ok: false,
       reason: 'ERR_MAIN_HOOK_COMPILE_OR_EXEC_FAILED',
-      error: err && err.message ? err.message : String(err),
+      error: toClosedMainHookErrCode(err, 'ERR_MAIN_HOOK_COMPILE_OR_EXEC_FAILED'),
       bundleSha256: snapshot.bundleSha256,
     };
   }
@@ -823,10 +859,12 @@ function finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, stric
  * @param {string} pluginRootDir
  * @param {Record<string, unknown>} manifest
  * @param {Record<string, unknown> | null} policy
- * @param {{ strictTrustPolicy?: boolean }} [options]
+ * @param {{ strictTrustPolicy?: boolean, onCleanupError?: Function, recordDiag?: Function }} [options]
  * @returns {{ ok: boolean, exports?: unknown, bundleSha256?: string, effectiveTrustLevel?: string, reason?: string, error?: string, expectedSha256?: string, actualSha256?: string, decision?: Record<string, unknown>, diagnostic?: Record<string, unknown> }}
  */
-function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
+function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, options = {}) {
+  const strictTrustPolicy = readOwnStrictTrustPolicy(options);
+  const onCleanupError = readOwnOnCleanupError(options);
   const preErr = precheckMainHookStrictPolicy(manifest, policy, strictTrustPolicy);
   if (preErr) return preErr;
 
@@ -846,16 +884,16 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
     const statErr = validateMainHookEntryStat(lstatSafeNoFollow(entryPath));
     if (statErr) return statErr;
   } catch (err) {
-    return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_STAT_FAILED', error: err && err.message ? err.message : String(err) };
+    return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_STAT_FAILED', error: toClosedMainHookErrCode(err, 'ERR_MAIN_HOOK_ENTRY_STAT_FAILED') };
   }
 
   let realEntry;
   try {
     realEntry = fs.realpathSync(entryPath);
   } catch (err) {
-    return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_MISSING', error: err && err.message ? err.message : String(err) };
+    return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_MISSING', error: toClosedMainHookErrCode(err, 'ERR_MAIN_HOOK_ENTRY_MISSING') };
   }
-  return finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, strictTrustPolicy);
+  return finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, strictTrustPolicy, onCleanupError);
 }
 
 /**
@@ -866,10 +904,12 @@ function loadVerifiedMainHookModule(entryPath, pluginRootDir, manifest, policy, 
  * @param {string} pluginRootDir
  * @param {Record<string, unknown>} manifest
  * @param {Record<string, unknown> | null} policy
- * @param {{ strictTrustPolicy?: boolean }} [options]
+ * @param {{ strictTrustPolicy?: boolean, onCleanupError?: Function, recordDiag?: Function }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function loadVerifiedMainHookModuleAsync(entryPath, pluginRootDir, manifest, policy, { strictTrustPolicy = true } = {}) {
+async function loadVerifiedMainHookModuleAsync(entryPath, pluginRootDir, manifest, policy, options = {}) {
+  const strictTrustPolicy = readOwnStrictTrustPolicy(options);
+  const onCleanupError = readOwnOnCleanupError(options);
   const preErr = precheckMainHookStrictPolicy(manifest, policy, strictTrustPolicy);
   if (preErr) return preErr;
 
@@ -889,21 +929,20 @@ async function loadVerifiedMainHookModuleAsync(entryPath, pluginRootDir, manifes
     const statErr = validateMainHookEntryStat(await lstatSafeNoFollowAsync(entryPath));
     if (statErr) return statErr;
   } catch (err) {
-    return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_STAT_FAILED', error: err && err.message ? err.message : String(err) };
+    return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_STAT_FAILED', error: toClosedMainHookErrCode(err, 'ERR_MAIN_HOOK_ENTRY_STAT_FAILED') };
   }
 
   let realEntry;
   try {
     realEntry = await fs.promises.realpath(entryPath);
   } catch (err) {
-    return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_MISSING', error: err && err.message ? err.message : String(err) };
+    return { ok: false, reason: 'ERR_MAIN_HOOK_ENTRY_MISSING', error: toClosedMainHookErrCode(err, 'ERR_MAIN_HOOK_ENTRY_MISSING') };
   }
-  return finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, strictTrustPolicy);
+  return finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, strictTrustPolicy, onCleanupError);
 }
 
 module.exports = {
   TRUST_POLICY_SCHEMA_VERSION,
-  SAFE_MAIN_HOOK_BUILTINS,
   sha256Hex,
   loadTrustPolicyFile,
   loadTrustPolicyFileAsync,

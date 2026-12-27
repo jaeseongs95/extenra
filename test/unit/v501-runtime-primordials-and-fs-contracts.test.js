@@ -2978,6 +2978,7 @@ test('Async Main services enforce trust approval/revocation, backup rotation/res
         fileCount: mode === 'count' ? reqFiles.length + 1 : reqFiles.length,
         files,
       };
+      entries.push(makeTarEntry('pkg/package.json', Buffer.from(JSON.stringify({ name: 'extenra', version: '5.0.2' }), 'utf8')));
       entries.push(makeTarEntry('pkg/dist/runtime/build-manifest.json', Buffer.from(JSON.stringify(manifestObj), 'utf8')));
       return zlib.gzipSync(Buffer.concat([...entries, Buffer.alloc(1024, 0)]));
     };
@@ -3126,7 +3127,8 @@ test('Async advisory lock write/close/unlink faults, settings bounded-read/watch
       {},
       { fsImpl: noisyWriteFs }
     );
-    assert.equal(noisyRes.ok, true);
+    assert.equal(noisyRes.ok, false);
+    assert.equal(noisyRes.reason, 'ERR_CONFIG_BACKUP_FAILED');
 
     // Backup ancestor symlink rejected both in writePrivateBackupAsync and resolveBackupDirContextAsync
     const nestedBakDir = path.join(bakDir, 'nested');
@@ -3161,6 +3163,15 @@ test('Async advisory lock write/close/unlink faults, settings bounded-read/watch
         },
       },
     };
+    // Ensure at least one valid backup exists before verifying concurrent vanished backup skip
+    const seedBakRes = await writeFileScopeSnapshotAsync(
+      'main',
+      { path: cfgFile, backupDir: bakDir, maxBytes: 4096 },
+      4096,
+      '{"v":4}',
+      {}
+    );
+    assert.equal(seedBakRes.ok, true);
     const vanishedBridge = createConfigBridge({
       configScopes: { 's:rw': { kind: 'file', path: cfgFile, access: 'rw', backupDir: bakDir, maxBytes: 4096 } },
       fsImpl: vanishedBakFs,
@@ -3334,7 +3345,7 @@ test('Remote bridge server HTTP routes, bundle descriptor validation, remote-hos
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
           let json = null;
-          try { json = JSON.parse(text); } catch (_e) {}
+          try { json = JSON.parse(text); } catch (_parseErr) { json = null; }
           resolve({ status: res.statusCode, text, json });
         });
       });
@@ -3825,7 +3836,7 @@ test('Remote bridge server HTTP routes, bundle descriptor validation, remote-hos
   }
 });
 
-test('Atomic lock heartbeat/identity protection, self-update swap rollback/unreadable loader, and remote transport chrome-promise/fallback contracts', async () => {
+test('Atomic lock heartbeat/identity protection, self-update swap rollback/unreadable loader, and remote transport chrome-promise/fallback contracts', async (t) => {
   const crypto = require('node:crypto');
   const zlib = require('node:zlib');
   const { acquireExclusiveLockDetailed, releaseExclusiveLock } = require('../../src/adapters/fs-lock-atomic');
@@ -3861,12 +3872,17 @@ test('Atomic lock heartbeat/identity protection, self-update swap rollback/unrea
 
     // Live heartbeat refresh (staleMs=2000 -> interval=666ms) refreshes owned lock safely and stops cleanly on release
     const hbLockPath = path.join(tmpDir, 'heartbeat.lock');
-    const hbLock = acquireExclusiveLockDetailed(hbLockPath, 2000);
-    assert.equal(hbLock.ok, true);
-    await new Promise((r) => setTimeout(r, 750));
-    assert.equal(fs.existsSync(path.join(hbLockPath, 'owner.json')), true);
-    releaseExclusiveLock(hbLockPath, hbLock.token);
-    assert.equal(fs.existsSync(hbLockPath), false);
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    try {
+      const hbLock = acquireExclusiveLockDetailed(hbLockPath, 2000);
+      assert.equal(hbLock.ok, true);
+      t.mock.timers.tick(750);
+      assert.equal(fs.existsSync(path.join(hbLockPath, 'owner.json')), true);
+      releaseExclusiveLock(hbLockPath, hbLock.token);
+      assert.equal(fs.existsSync(hbLockPath), false);
+    } finally {
+      t.mock.timers.reset();
+    }
 
     // 2. host-self-updater: valid runtime tree swap rollback on rename failure, unreadable loader, bad loader anchors, and copy read error
     const makeTarEntry = (name, buf) => {
@@ -3900,6 +3916,7 @@ test('Atomic lock heartbeat/identity protection, self-update swap rollback/unrea
     }
     const buildSha256 = hasher.digest('hex');
     const buildSha8 = buildSha256.slice(0, 8);
+    tarEntries.push(makeTarEntry('pkg/package.json', Buffer.from(JSON.stringify({ name: 'extenra', version: '5.0.2' }), 'utf8')));
     tarEntries.push(
       makeTarEntry(
         'pkg/dist/runtime/build-manifest.json',
@@ -4316,11 +4333,11 @@ test('Release packer, remote AST/header guards, net-fetch abort/timeout/DNS, upd
     );
     ctrl.start();
     assert.equal((await ctrl.configureRemoteBridge({ enabled: false })).ok, true);
-    assert.equal(typeof ctrl.rotateRemoteBridgeToken().ok, 'boolean');
-    assert.equal(typeof ctrl.copyRemoteBundleUpdateUrl().ok, 'boolean');
+    assert.equal(ctrl.rotateRemoteBridgeToken().ok, true);
+    assert.equal(ctrl.copyRemoteBundleUpdateUrl().ok, false);
     assert.equal((await ctrl.rebuildRemoteBundle()).ok, false);
     assert.equal(ctrl.setRemoteAddonPreference('bad id!', true).ok, false);
-    assert.equal(typeof ctrl.bindPluginUpdateSource('bad id!', 'https://github.com/a/b').ok, 'boolean');
+    assert.equal(ctrl.bindPluginUpdateSource('bad id!', 'https://github.com/a/b').ok, false);
     assert.equal(ctrl.updateTrustedSources({ allowCustomRepos: false }).ok, true);
     assert.equal(ctrl.refreshSettingsBridge('missing.plugin'), 0);
     assert.equal((await ctrl.applyHostUpdate()).ok, false);
@@ -4486,7 +4503,9 @@ test('Targeted boundary invariants: remote hydrateSettings secret/cache faults, 
         if (sbMidDispose) sbMidDispose.dispose();
       },
     });
-    assert.equal((await sbMidDispose.writeSnapshotForPluginAsync('p1', { fileName: 'prefs.json' }, '{"a":3}')).ok, true);
+    const midDisposeRes = await sbMidDispose.writeSnapshotForPluginAsync('p1', { fileName: 'prefs.json' }, '{"a":3}');
+    assert.equal(midDisposeRes.ok, false);
+    assert.equal(midDisposeRes.reason, 'ERR_SETTINGS_BRIDGE_DISPOSED');
 
     // 4. config-bridge async: writeTempConfigBufferAsync primary ENOSPC + close error, and close-only error after fsync noise
     const cfgDir = path.join(tmpDir, 'cfg-tmp-fault');
@@ -5082,7 +5101,7 @@ test('renderer kernel capability-gate rejections, unavailable bridge fallbacks, 
 
   // Host bridge dialog unavailable fallback
   assert.equal(h1.ui.openHostBridgeDialog().reason, 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE');
-  assert.ok(k1.getErrors().length >= 1);
+  assert.ok(k1.getErrors(t1).length >= 1);
 
   // SettingsBridge cyclic JSON rejection
   await assert.rejects(() => h1.settingsBridge.saveSettings(cyclic), /ERR_SETTINGS_INVALID_JSON/);
@@ -5937,7 +5956,7 @@ test('js-sink-analyzer composedPath/JSON/Set/Map prototype-call vectors, remote-
     for (const s of servers) {
       try {
         await s.stop();
-      } catch (_err) {}
+      } catch (stopErr) { if (stopErr && stopErr.code !== 'ERR_SERVER_NOT_RUNNING') throw stopErr; }
     }
     rmSafe(tmpDir);
   }
@@ -6495,7 +6514,7 @@ test('build-runtime AST zero-dep scanner, build-hub generator/routing, and slot-
     );
     const viols = scanAstZeroDepFile(badFile, { rootDir: astDir });
     assert.ok(viols.includes('FORBIDDEN_DYNAMIC_REQUIRE'));
-    assert.ok(viols.includes('FORBIDDEN_EXTERNAL_REQUIRE:left-pad'));
+    assert.ok(viols.includes('FORBIDDEN_BUILTIN_MODULE:left-pad'));
     assert.ok(viols.includes('MISSING_RELATIVE_REQUIRE:./missing-rel'));
     assert.ok(viols.includes('MISSING_RELATIVE_REQUIRE:../outside-root'));
     assert.ok(viols.includes('FORBIDDEN_DYNAMIC_IMPORT'));

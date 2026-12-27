@@ -197,6 +197,7 @@ function createRuntimeTreeFixtures(baseDir, version = '6.1.0') {
     'main/init-main.js': Buffer.from("'use strict'; module.exports = {};\n", 'utf8'),
     'preload/preload-bridge.cjs': Buffer.from("'use strict';\n", 'utf8'),
     'renderer/kernel-bundle.cjs': Buffer.from("'use strict';\n", 'utf8'),
+    'tools/build-remote-cli.cjs': Buffer.from("'use strict';\n", 'utf8'),
   };
   const fileHashes = {};
   const hasher = crypto.createHash('sha256');
@@ -221,6 +222,7 @@ function createRuntimeTreeFixtures(baseDir, version = '6.1.0') {
   const manifestBuf = Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   fs.writeFileSync(path.join(baseDir, 'build-manifest.json'), manifestBuf);
   const tarEntries = [
+    { name: 'package.json', content: Buffer.from(JSON.stringify({ name: '@extenra/host', version }) + '\n', 'utf8') },
     { name: 'dist/runtime/build-manifest.json', content: manifestBuf },
     ...Object.entries(files).map(([rel, buf]) => ({ name: `dist/runtime/${rel}`, content: buf })),
   ];
@@ -550,9 +552,14 @@ function makeMinimalAddon(pluginId, overrides = {}) {
       trustLevel: 'trusted',
       permissions: { ui: { surfaces: ['settings'] }, ...(overrides.permissions || {}) },
     },
-    register(ctx) {
-      if (typeof overrides.onRegister === 'function') return overrides.onRegister(ctx);
-      return undefined;
+    entryKey: 'index.js',
+    registerModules(defineJs) {
+      defineJs('index.js', (module) => {
+        module.exports = function register(ctx) {
+          if (typeof overrides.onRegister === 'function') return overrides.onRegister(ctx);
+          return undefined;
+        };
+      });
     },
   };
 }
@@ -580,6 +587,20 @@ test('dom-guard blocks unsafe schemes inside srcset and ping and allows safe URL
       ping: 'https://ok.example/p1 da\nta:text/html,hi',
     }),
     /Forbidden URL scheme in attribute ping/
+  );
+
+  assert.throws(
+    () => domGuard.createElementSafe(doc, 'a', {
+      ping: 'https://ok.example/p\tjavascript:alert(1)',
+    }),
+    /Forbidden URL scheme in attribute ping/
+  );
+
+  assert.throws(
+    () => domGuard.createElementSafe(doc, 'img', {
+      srcset: 'https://ok.example/a.png\x01javascript:alert(1)',
+    }),
+    /Forbidden URL scheme in attribute srcset/
   );
 
   const safeLink = domGuard.createElementSafe(doc, 'a', {
@@ -704,7 +725,7 @@ test('remote-bootstrap drawer handles SVG icon cloning, IME Enter guard, net con
     },
   };
 
-  const sharedKernel = createRendererKernel({ doc, win });
+  const sharedKernel = createRendererKernel(doc, win);
   const boot1 = await remoteBoot.bootRemoteWebHost({
     win,
     doc,
@@ -719,9 +740,8 @@ test('remote-bootstrap drawer handles SVG icon cloning, IME Enter guard, net con
     },
   });
   assert.equal(boot1.ok, true, boot1.reason || boot1.error || 'boot1 failed');
-  if (readStorageRes) {
-    assert.equal(typeof readStorageRes.then, 'function');
-  }
+  assert.ok(readStorageRes, 'expected addonA onRegister to invoke ctx.storage.get');
+  assert.equal(typeof readStorageRes.then, 'function');
 
   const sr = boot1.controller.drawerUi && (boot1.controller.drawerUi.shadowRoot || (boot1.controller.drawerUi.hostEl && typeof boot1.controller.drawerUi.hostEl._getAttachedShadow === 'function' ? boot1.controller.drawerUi.hostEl._getAttachedShadow() : null));
   assert.ok(sr);
@@ -844,8 +864,13 @@ test('remote-bootstrap removes stale addon cards when addon status updates and a
   const remoteBoot = loadFreshRemoteBootstrapIsolated();
   const profile = { ...ANTIGRAVITY_REMOTE_WEB_PROFILE, id: 'test-cov-abort-profile' };
   let finishAsync;
+  let markStarted;
+  const startedAsync = new Promise((resolve) => {
+    markStarted = resolve;
+  });
   const asyncAddon = makeMinimalAddon('addon-async', {
     onRegister() {
+      markStarted();
       return new Promise((resolve) => {
         finishAsync = resolve;
       });
@@ -855,14 +880,15 @@ test('remote-bootstrap removes stale addon cards when addon status updates and a
     win,
     doc,
     profile,
-    kernel: createRendererKernel({ doc, win }),
+    kernel: createRendererKernel(doc, win),
     allowedOrigins: ['https://app.example.com'],
     packedAddons: [asyncAddon],
     allowLoopbackHttp: true,
   });
+  await startedAsync;
+  if (typeof finishAsync === 'function') finishAsync(undefined);
   const bootRes = await bootPromise;
   assert.equal(bootRes.ok, true, bootRes.reason || bootRes.error || 'bootRes failed');
-  if (typeof finishAsync === 'function') finishAsync(undefined);
   bootRes.controller.dispose();
 });
 
@@ -1138,8 +1164,7 @@ test('host-self-updater applyHostUpdate covers pre-inspect errors, async unliste
     });
     assert.ok(diags.some((d) => d.code === 'HOST_SELF_UPDATE_BACKUP_CLEANUP_ERR'), JSON.stringify(diags));
     assert.ok(diags.some((d) => d.code === 'HOST_SELF_UPDATE_TEMP_CLEANUP_ERR'), JSON.stringify(diags));
-    assert.ok(stderrChunks.some((s) => s.includes('chmod warning')));
-    assert.ok(stderrChunks.some((s) => s.includes('post-commit diag warning')));
+    assert.equal(stderrChunks.length, 0);
 
     // 4. Fail after creating new runtime and fail rollback removal -> rollbackFailed: true
     fs.rmSync(targetRt, { recursive: true, force: true });
@@ -2475,8 +2500,7 @@ test('config-bridge covers sleep fallback, active advisory token preservation, r
       );
       assert.equal(wRes.ok, true);
     });
-    assert.ok(stderrOut.some((s) => s.includes('chmod warning')));
-    assert.ok(stderrOut.some((s) => s.includes('backup rotate unlink warning')));
+    assert.equal(stderrOut.length, 0);
 
     // Atomics.wait throws during advisory lock contention
     const stderrSleep = [];
@@ -2500,7 +2524,7 @@ test('config-bridge covers sleep fallback, active advisory token preservation, r
       });
     });
     fs.unlinkSync(lockFile);
-    assert.ok(stderrSleep.some((s) => s.includes('sync sleep fallback')));
+    assert.equal(stderrSleep.length, 0);
 
     // listBackupsForPlugin sync + async stat diagnostics and unsafe backupDir path
     fs.writeFileSync(path.join(bakDir, 'settings.json.2020-01-02T00-00-00-000Z.abcd0002.bak'), '{"v":2}', 'utf8');
@@ -3183,7 +3207,7 @@ test('additional targeted boundaries for github-addon-installer, remote-bridge-s
       assert.equal(syncRes.backupCleaned, false);
       assert.ok(rmRenameCount >= 2);
     });
-    assert.ok(ghiStderr.some((s) => s.includes('PLUGIN_SYNC_BACKUP_CLEANUP_ERR')));
+    assert.equal(ghiStderr.some((s) => s.includes('PLUGIN_SYNC_BACKUP_CLEANUP_ERR')), false);
 
     // 2. remote-bridge-server: readRemoteBridgeConfigFileAsync EACCES diagnostic + res.end throw during error handler
     const rbsDiags = [];
@@ -3381,7 +3405,7 @@ test('update-survival-hook and main-hook-runner handle stat errors, ack read err
         assert.equal(isValidExternalNodeBinary(nodePath), false);
       });
     });
-    assert.ok(stderrLines.some((s) => s.includes('node stat warning')));
+    assert.equal(stderrLines.length, 0);
 
     // waitForAckFileSync returns false on non-ENOENT read error and accepts READY: prefix
     const ackPath = path.join(tmp, 'ack.txt');

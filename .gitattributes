@@ -5,4 +5,5 @@ scripts/** text eol=lf
 src/** text eol=lf
 dist/runtime/** text eol=lf
 packages/sdk/src/** text eol=lf
+packages/sdk/dist/** text eol=lf
 schemas/*.json text eol=lf

@@ -51,7 +51,7 @@ function makeTempDir(prefix) {
 function rmSafe(dirPath) {
   try {
     fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 // ============================================================================
@@ -931,7 +931,8 @@ test('TC-V410-C01: strict SemVer 2.0.0, DOS space-padding, RFC 1952 GZIP, ag-add
     assert.ok(drifted.extra.includes('unexpected-extra.cjs'));
     const missingDir = checkSdkDist(path.join(sdkTmp, 'does-not-exist'));
     assert.equal(missingDir.ok, false);
-    assert.equal(missingDir.missing.length, 10);
+    assert.equal(missingDir.missing.length, 11);
+    assert.ok(missingDir.missing.includes('test-harness-browser.js'));
     assert.ok(missingDir.missing.includes('domain-enums.cjs'));
     assert.ok(missingDir.missing.includes('renderer-bundle-snapshot.cjs'));
     assert.ok(missingDir.missing.includes('plugin-module-emitter.cjs'));
@@ -1446,8 +1447,8 @@ test('TC-V410-A04: kernel configBridge and context-v3 deep-freeze direct diagnos
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     navigator: { language: 'en-US', userActivation: { isActive: true } },
   };
-  const hostToken = 'tok-v410-a04';
-  const kernel = createRendererKernel({ doc, win });
+  const hostToken = 'tok-v410-a04-0123456789abcdef';
+  const kernel = createRendererKernel(doc, win);
   kernel.boot({ hostBridge: mockHostBridge, docGenId: 1, hostToken, surface: 'desktop' });
   const capturedCtx = kernel.createPluginHandle(
     {
@@ -1991,8 +1992,8 @@ test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean sa
     },
   });
   try {
-    const k = createRendererKernel({ doc: minDoc, win: minWin });
-    const tok = 'tok-proto-diag';
+    const k = createRendererKernel(minDoc, minWin);
+    const tok = 'tok-proto-diag-0123456789abcdef';
     k.boot({
       hostBridge: {
         docGenId: 1,
