@@ -12,22 +12,15 @@
  * Uses captured primordials to remain immune to shared-world prototype tampering.
  */
 
-const _Error = Error;
-const _Number = Number;
-const _ObjectCreate = Object.create;
-const _ObjectDefineProperty = Object.defineProperty;
-const _ObjectFreeze = Object.freeze;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ReflectApply = Reflect.apply;
-
-function defineSafeDataProp(target, key, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.enumerable = true;
-  desc.writable = true;
-  desc.configurable = true;
-  _ObjectDefineProperty(target, key, desc);
-}
+const {
+  _Error,
+  _Number,
+  _ObjectCreate,
+  _ObjectFreeze,
+  _ObjectHasOwn,
+  _ReflectApply,
+  defineSafeDataProp,
+} = require('./primordials');
 
 function getOwnFunction(obj, key) {
   if (!_ObjectHasOwn(obj, key)) return null;

@@ -1,11 +1,9 @@
 'use strict';
 
-const { PLACEMENT_ZONES, SETTINGS_PAGE_KINDS } = require('../../core/domain-enums');
+const { PLACEMENT_ZONES, SETTINGS_PAGE_KINDS, TRUST_LEVELS } = require('../../core/domain-enums');
 const {
   _Map,
   _MapGet,
-  _MapSet,
-  _MapDelete,
   _MapForEach,
   _Set,
   _SetAdd,
@@ -13,23 +11,22 @@ const {
   _SetForEach,
   _ArraySort,
   _ObjectFreeze,
-  _ObjectHasOwn,
   _ReflectApply,
   _Error,
   _String,
+  _StringIndexOf,
   _StringTrim,
   _NumberIsFinite,
-  defineSafeDataProp,
+  _NumberNaN,
   pushSafeOwn,
+  getOwn,
+  getNestedMap,
+  setNestedMap,
+  deleteNestedMap,
   reportSafeWarn,
   _Boolean,
   _Number,
 } = require('./primordials');
-
-function getOwn(obj, key) {
-  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
-  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
-}
 
 /**
  * Vendor-neutral Unified Settings Page Coordinator for Tier-1 `ui.registerSettingsPage` (v3.0.3 — SOLID #0).
@@ -44,6 +41,22 @@ function getOwn(obj, key) {
  */
 
 /**
+ * Encodes a collision-free scoped key for a plugin settings page.
+ *
+ * @param {string} pluginId
+ * @param {string} pageId
+ * @returns {string}
+ */
+function encodeScopedPageKey(pluginId, pageId) {
+  const pid = _String(pluginId || '');
+  const pgid = _String(pageId || '');
+  if (_StringIndexOf(pid, ':') === -1 && _StringIndexOf(pgid, ':') === -1) {
+    return `${pid}:${pgid}`;
+  }
+  return `${pid.length}:${pid}:${pgid}`;
+}
+
+/**
  * Creates and returns a configured settings page coordinator instance.
  *
  * @param {{ settingsTabs?: unknown | null, openTier2Modal?: unknown | null, openTier3Modal?: unknown | null }} [options]
@@ -53,10 +66,11 @@ function createSettingsPageCoordinator(options) {
   const settingsTabs = getOwn(options, 'settingsTabs') || null;
   const openTier2Modal = getOwn(options, 'openTier2Modal') || null;
   const openTier3Modal = getOwn(options, 'openTier3Modal') || null;
-  const pagesByKey = new _Map(); // `${pluginId}:${pageId}` -> record
+  const pagesByPlugin = new _Map(); // pluginId -> Map<pageId, record>
   const changeListeners = new _Set();
   let inlineHost = null;
-  let activePageKey = null;
+  let activePluginId = null;
+  let activePageId = null;
   let activePageHandle = null;
 
   function notifyChange() {
@@ -74,7 +88,8 @@ function createSettingsPageCoordinator(options) {
   function closeActiveHandle() {
     const prev = activePageHandle;
     activePageHandle = null;
-    activePageKey = null;
+    activePluginId = null;
+    activePageId = null;
     if (prev && typeof prev.close === 'function') {
       try {
         prev.close();
@@ -82,6 +97,10 @@ function createSettingsPageCoordinator(options) {
         reportSafeWarn('settings-page-coordinator.closeActiveHandle', closeErr);
       }
     }
+  }
+
+  function isSameActivePage(pluginId, pageId) {
+    return activePluginId === pluginId && activePageId === pageId;
   }
 
   function setInlineHost(host) {
@@ -101,8 +120,12 @@ function createSettingsPageCoordinator(options) {
       throw new _Error('ERR_INVALID_SETTINGS_PAGE_ID');
     }
     const pageId = _StringTrim(rawId);
-    const pluginId = getOwn(pluginMeta, 'pluginId');
-    const key = `${pluginId}:${pageId}`;
+    const rawPluginId = getOwn(pluginMeta, 'pluginId');
+    if (typeof rawPluginId !== 'string' || !_StringTrim(rawPluginId)) {
+      throw new _Error('ERR_INVALID_SETTINGS_PAGE_PLUGIN_ID');
+    }
+    const pluginId = _StringTrim(rawPluginId);
+    const key = encodeScopedPageKey(pluginId, pageId);
     const resolveTitle = () => {
       const getTitleFn = getOwn(spec, 'getTitle');
       if (typeof getTitleFn === 'function') {
@@ -118,11 +141,38 @@ function createSettingsPageCoordinator(options) {
     const showLocaleSwitch = getOwn(spec, 'showLocaleSwitch') !== false;
     const initialSchema = getOwn(spec, 'schema');
     const initialGetSchema = getOwn(spec, 'getSchema');
+    const initialState = getOwn(spec, 'state');
     const hasSchema = _Boolean((initialSchema && typeof initialSchema === 'object') || typeof initialGetSchema === 'function');
     const hasRender = typeof getOwn(spec, 'render') === 'function';
     if (!hasSchema && !hasRender) {
       throw new _Error('ERR_SETTINGS_PAGE_REQUIRES_SCHEMA_OR_RENDER');
     }
+    if (!hasSchema && hasRender && getOwn(pluginMeta, 'trustLevel') !== TRUST_LEVELS.TRUSTED) {
+      throw new _Error('ERR_RESTRICTED_CANVAS_FORBIDDEN');
+    }
+    let currentSchema = initialSchema && typeof initialSchema === 'object' ? initialSchema : undefined;
+    let currentState = initialState && typeof initialState === 'object' ? initialState : undefined;
+    const bindSpecMethod = (prop) => {
+      const fn = getOwn(spec, prop);
+      if (typeof fn !== 'function') return fn;
+      return function boundSpecMethod() {
+        return _ReflectApply(fn, spec, arguments);
+      };
+    };
+    const pageSpecSnapshot = {
+      get schema() { return currentSchema; },
+      get getSchema() { return bindSpecMethod('getSchema'); },
+      get state() { return currentState; },
+      get getState() { return bindSpecMethod('getState'); },
+      get onChange() { return bindSpecMethod('onChange'); },
+      get onAction() { return bindSpecMethod('onAction'); },
+      get onClose() { return bindSpecMethod('onClose'); },
+      get getTitle() { return bindSpecMethod('getTitle'); },
+      get title() { return getOwn(spec, 'title'); },
+      get label() { return getOwn(spec, 'label'); },
+      get width() { return getOwn(spec, 'width'); },
+      get render() { return bindSpecMethod('render'); },
+    };
 
     const openPage = () => {
       closeActiveHandle();
@@ -132,7 +182,8 @@ function createSettingsPageCoordinator(options) {
       const onClosed = () => {
         if (activePageHandle === openedHandle) {
           activePageHandle = null;
-          activePageKey = null;
+          activePluginId = null;
+          activePageId = null;
         }
       };
 
@@ -144,12 +195,13 @@ function createSettingsPageCoordinator(options) {
           title: liveTitle,
           showLocaleSwitch,
           kind: hasSchema ? SETTINGS_PAGE_KINDS.SCHEMA : SETTINGS_PAGE_KINDS.CANVAS,
-          spec,
+          spec: pageSpecSnapshot,
           onClosed,
         });
         if (openedHandle) {
           activePageHandle = openedHandle;
-          activePageKey = key;
+          activePluginId = pluginId;
+          activePageId = pageId;
           return openedHandle;
         }
       }
@@ -157,12 +209,12 @@ function createSettingsPageCoordinator(options) {
       if (hasSchema && typeof openTier2Modal === 'function') {
         const curGetTitle = getOwn(spec, 'getTitle');
         const curGetSchema = getOwn(spec, 'getSchema');
-        const curSchema = getOwn(spec, 'schema');
+        const curSchema = currentSchema;
         const curGetState = getOwn(spec, 'getState');
-        const curState = getOwn(spec, 'state');
-        const curOnChange = getOwn(spec, 'onChange');
-        const curOnAction = getOwn(spec, 'onAction');
+        const curState = currentState;
         const curWidth = getOwn(spec, 'width');
+        const boundOnChange = bindSpecMethod('onChange');
+        const boundOnAction = bindSpecMethod('onAction');
         openedHandle = openTier2Modal(pluginMeta, {
           title: liveTitle,
           getTitle: typeof curGetTitle === 'function' ? resolveTitle : null,
@@ -170,8 +222,8 @@ function createSettingsPageCoordinator(options) {
           placement: { zone: PLACEMENT_ZONES.SURFACE_CENTER, width: curWidth || 560 },
           tree: typeof curGetSchema === 'function' ? _ReflectApply(curGetSchema, spec, []) : curSchema,
           state: typeof curGetState === 'function' ? _ReflectApply(curGetState, spec, []) : curState || {},
-          onChange: typeof curOnChange === 'function' ? curOnChange : null,
-          onAction: typeof curOnAction === 'function' ? curOnAction : null,
+          onChange: typeof boundOnChange === 'function' ? boundOnChange : null,
+          onAction: typeof boundOnAction === 'function' ? boundOnAction : null,
           onClose: () => {
             onClosed();
             const curOnClose = getOwn(spec, 'onClose');
@@ -180,7 +232,8 @@ function createSettingsPageCoordinator(options) {
         });
         if (openedHandle) {
           activePageHandle = openedHandle;
-          activePageKey = key;
+          activePluginId = pluginId;
+          activePageId = pageId;
         }
         return openedHandle;
       }
@@ -200,10 +253,24 @@ function createSettingsPageCoordinator(options) {
         });
         if (openedHandle) {
           activePageHandle = openedHandle;
-          activePageKey = key;
+          activePluginId = pluginId;
+          activePageId = pageId;
           const curRender = getOwn(spec, 'render');
           if (openedHandle.bodyEl && typeof curRender === 'function') {
-            _ReflectApply(curRender, spec, [openedHandle.bodyEl, openedHandle]);
+            try {
+              _ReflectApply(curRender, spec, [openedHandle.bodyEl, openedHandle]);
+            } catch (renderErr) {
+              const wasActive = activePageHandle === openedHandle;
+              closeActiveHandle();
+              if (!wasActive && typeof openedHandle.close === 'function') {
+                try {
+                  openedHandle.close();
+                } catch (closeErr) {
+                  reportSafeWarn(`settings-page-coordinator:tier3Rollback(${key})`, closeErr);
+                }
+              }
+              throw renderErr;
+            }
           }
         }
         return openedHandle;
@@ -215,37 +282,60 @@ function createSettingsPageCoordinator(options) {
     if (settingsTabs && typeof settingsTabs.registerSettingsTab === 'function') {
       tabHandle = settingsTabs.registerSettingsTab(pluginId, pageId, {
         label: resolveTitle(),
+        getLabel: resolveTitle,
         onSelect: () => openPage(),
       });
     }
 
+    const prevRecord = getNestedMap(pagesByPlugin, pluginId, pageId);
+    if (prevRecord) {
+      if (isSameActivePage(pluginId, pageId)) {
+        closeActiveHandle();
+      }
+      if (prevRecord.tabHandle && typeof prevRecord.tabHandle.unregister === 'function') {
+        try {
+          prevRecord.tabHandle.unregister();
+        } catch (err) {
+          reportSafeWarn(`settings-page-coordinator:replaceTab(${key})`, err);
+        }
+      }
+    }
+
     const rawOrder = getOwn(spec, 'order');
+    const parsedOrder =
+      typeof rawOrder === 'number'
+        ? rawOrder
+        : typeof rawOrder === 'string' && _StringTrim(rawOrder) !== ''
+          ? _Number(rawOrder)
+          : _NumberNaN;
     const record = {
       key,
       pluginId,
       id: pageId,
       resolveTitle,
       showLocaleSwitch,
-      order: _NumberIsFinite(_Number(rawOrder)) ? _Number(rawOrder) : 100,
+      order: _NumberIsFinite(parsedOrder) ? parsedOrder : 100,
       kind: hasSchema ? SETTINGS_PAGE_KINDS.SCHEMA : SETTINGS_PAGE_KINDS.CANVAS,
       openPage,
       tabHandle,
     };
-    _MapSet(pagesByKey, key, record);
+    setNestedMap(pagesByPlugin, pluginId, pageId, record);
     notifyChange();
 
     return _ObjectFreeze({
       id: pageId,
       open: openPage,
       update(nextSchema, nextState) {
-        if (nextSchema && typeof nextSchema === 'object') defineSafeDataProp(spec, 'schema', nextSchema);
-        if (nextState && typeof nextState === 'object') defineSafeDataProp(spec, 'state', nextState);
-        if (activePageKey === key && activePageHandle && typeof activePageHandle.update === 'function') {
-          activePageHandle.update(nextSchema || getOwn(spec, 'schema'), nextState);
+        if (getNestedMap(pagesByPlugin, pluginId, pageId) !== record) return;
+        if (nextSchema && typeof nextSchema === 'object') currentSchema = nextSchema;
+        if (nextState && typeof nextState === 'object') currentState = nextState;
+        if (isSameActivePage(pluginId, pageId) && activePageHandle && typeof activePageHandle.update === 'function') {
+          activePageHandle.update(nextSchema || currentSchema, nextState);
         }
       },
       dispose() {
-        if (activePageKey === key) {
+        if (getNestedMap(pagesByPlugin, pluginId, pageId) !== record) return;
+        if (isSameActivePage(pluginId, pageId)) {
           closeActiveHandle();
         }
         if (tabHandle && typeof tabHandle.unregister === 'function') {
@@ -255,7 +345,7 @@ function createSettingsPageCoordinator(options) {
             reportSafeWarn(`settings-page-coordinator:unregisterTab(${key})`, err);
           }
         }
-        const deleted = _MapDelete(pagesByKey, key);
+        const deleted = deleteNestedMap(pagesByPlugin, pluginId, pageId);
         if (deleted) notifyChange();
       },
     });
@@ -263,10 +353,14 @@ function createSettingsPageCoordinator(options) {
 
   function listSettingsPages() {
     const records = [];
-    _MapForEach(pagesByKey, (rec) => { pushSafeOwn(records, rec); });
+    _MapForEach(pagesByPlugin, (pageMap) => {
+      _MapForEach(pageMap, (rec) => {
+        pushSafeOwn(records, rec);
+      });
+    });
     _ArraySort(records, (a, b) => {
       if (a.order !== b.order) return a.order - b.order;
-      return a.key < b.key ? -1 : 1;
+      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
     });
     const out = [];
     for (let i = 0; i < records.length; i += 1) {
@@ -284,31 +378,38 @@ function createSettingsPageCoordinator(options) {
   }
 
   function openSettingsPage(pluginId, pageId) {
-    const rec = _MapGet(pagesByKey, `${pluginId}:${pageId}`);
+    const rec = getNestedMap(pagesByPlugin, pluginId, pageId);
     if (!rec) return { ok: false, reason: 'ERR_SETTINGS_PAGE_NOT_FOUND' };
-    const handle = rec.openPage();
-    return { ok: true, handle };
+    try {
+      const handle = rec.openPage();
+      const overlayId = handle && typeof handle.overlayId === 'string' ? handle.overlayId : null;
+      return { ok: true, reason: null, handle, overlayId };
+    } catch (_err) {
+      reportSafeWarn(`settings-page-coordinator:openSettingsPage(${pluginId}:${pageId})`, _err);
+      return { ok: false, reason: 'ERR_SETTINGS_PAGE_RENDER_FAILED' };
+    }
   }
 
   function disposePlugin(pluginId) {
+    const pageMap = _MapGet(pagesByPlugin, pluginId);
+    if (!pageMap) return;
     let removed = false;
     const entries = [];
-    _MapForEach(pagesByKey, (rec, key) => { pushSafeOwn(entries, { key, rec }); });
+    _MapForEach(pageMap, (rec, pId) => { pushSafeOwn(entries, { pId, rec }); });
     for (let i = 0; i < entries.length; i += 1) {
-      const key = entries[i].key;
+      const pId = entries[i].pId;
       const rec = entries[i].rec;
-      if (rec.pluginId !== pluginId) continue;
-      if (activePageKey === key) {
+      if (isSameActivePage(pluginId, pId)) {
         closeActiveHandle();
       }
       if (rec.tabHandle && typeof rec.tabHandle.unregister === 'function') {
         try {
           rec.tabHandle.unregister();
         } catch (err) {
-          reportSafeWarn(`settings-page-coordinator:disposeTab(${key})`, err);
+          reportSafeWarn(`settings-page-coordinator:disposeTab(${rec.key})`, err);
         }
       }
-      if (_MapDelete(pagesByKey, key)) removed = true;
+      if (deleteNestedMap(pagesByPlugin, pluginId, pId)) removed = true;
     }
     if (removed) notifyChange();
   }
@@ -326,7 +427,8 @@ function createSettingsPageCoordinator(options) {
     listSettingsPages,
     openSettingsPage,
     setInlineHost,
-    getActivePageKey: () => activePageKey,
+    getActivePageKey: () =>
+      activePluginId !== null && activePageId !== null ? encodeScopedPageKey(activePluginId, activePageId) : null,
     disposePlugin,
     onChange,
   });

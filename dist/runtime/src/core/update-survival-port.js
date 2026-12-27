@@ -116,7 +116,7 @@ function normalizeReconcileState(raw) {
 }
 
 /**
- * Evaluates whether automatic post-update ASAR reconciliation is eligible to run right now.
+ * Evaluates whether automatic post-update host bundle reconciliation is eligible to run right now.
  *
  * @param {{ diag?: Record<string, unknown> | null, state?: Record<string, unknown> | null, detectOnly?: boolean, forceMacAutoRepatch?: boolean, maxFailuresPerSha?: number }} [params]
  * @returns {{ eligible: boolean, reason: string, asarSha256: string | null, status?: string | null, rolledBackAt?: string, appVersion?: string | null, priorFailure?: Record<string, unknown> }}

@@ -15,18 +15,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  sonarqube:
-    name: SonarQube Analysis
-    timeout-minutes: 20
+  coverage-unit:
+    name: Coverage Unit (${{ matrix.shard }}/4)
+    timeout-minutes: 25
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Node.js 24
@@ -47,10 +50,162 @@ jobs:
             exit 0
           fi
           base="${NEXUS_MIRROR_URL%/}"
-          host="${base#https://}"
-          host="${host#http://}"
+          if [[ "$NEXUS_MIRROR_URL" == *[[:space:][:cntrl:]]* ]] || [[ "$NEXUS_MIRROR_URL" == *'\'* ]] || [[ "$NEXUS_MIRROR_URL" == *'${'* ]] || ! LC_ALL=C bash -c '[[ "$1" =~ ^https://[^[:space:][:cntrl:]/?#@\\]+(/[^[:space:][:cntrl:]?#\\]*)?$ ]]' _ "$base"; then
+            echo "NEXUS_MIRROR_URL must be a valid https origin URL without whitespace, control characters, userinfo, query, or fragment." >&2
+            exit 1
+          fi
+          node -e '
+            const raw = process.env.NEXUS_MIRROR_URL || "";
+            if (!raw || /[\s\x00-\x1f\x7f\x5c]/.test(raw) || raw.includes("${")) {
+              console.error("NEXUS_MIRROR_URL must not contain whitespace, control characters, backslashes, or variable expansion.");
+              process.exit(1);
+            }
+            let u;
+            try { u = new URL(raw); } catch {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL.");
+              process.exit(1);
+            }
+            if (u.protocol !== "https:" || !u.hostname || u.username || u.password || u.search || u.hash) {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL without userinfo, query, or fragment.");
+              process.exit(1);
+            }
+          '
+          scheme="${base%%://*}"
+          without_scheme="${base#*://}"
+          without_query="${without_scheme%%[?#]*}"
+          host="${without_query%%/*}"
+          base_path="${without_query#"$host"}"
+          base_path="${base_path%/}"
+          clean_base="${scheme}://${host}${base_path}"
+          registry_path="${base_path}/repository/npm-group/"
           umask 077
-          printf 'registry=%s/repository/npm-group/\n//%s/repository/npm-group/:_authToken=${NEXUS_NPM_TOKEN}\n' "$base" "$host" > "$HOME/.npmrc"
+          printf 'registry=%s/repository/npm-group/\n//%s%s:_authToken=${NEXUS_NPM_TOKEN}\n' "$clean_base" "$host" "$registry_path" > "$HOME/.npmrc"
+
+      - name: Install dependencies
+        env:
+          NEXUS_NPM_TOKEN: ${{ secrets.NEXUS_NPM_TOKEN }}
+        run: npm ci
+
+      - name: Pre-download Electron binary
+        run: node -e "require('electron')"
+
+      - name: Run unit shard with LCOV coverage
+        shell: bash
+        env:
+          SHARD_IDX: ${{ matrix.shard }}
+          SHARD_TOTAL: '4'
+          NODE_OPTIONS: --max-old-space-size=2048
+        run: |
+          set -euo pipefail
+          mkdir -p coverage
+          SHARD_FILES=()
+          while IFS= read -r f; do
+            f="${f%$'\r'}"
+            [ -n "$f" ] && SHARD_FILES+=("$f")
+          done < <(node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const idx = Number(process.env.SHARD_IDX) - 1;
+            const total = Number(process.env.SHARD_TOTAL);
+            const files = [];
+            (function walk(dir) {
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) walk(full);
+                else if (ent.isFile() && ent.name.endsWith(".test.js")) {
+                  files.push({ rel: full.split(path.sep).join("/"), size: fs.statSync(full).size });
+                }
+              }
+            })("test/unit");
+            files.sort((a, b) => (b.size - a.size) || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+            const picked = files.filter((_, i) => (i % total) === idx).map((f) => f.rel);
+            if (picked.length === 0) process.exit(1);
+            process.stdout.write(picked.join("\n") + "\n");
+          ')
+          echo "Running ${#SHARD_FILES[@]} unit test files in coverage shard ${SHARD_IDX}/${SHARD_TOTAL}"
+          node --test --test-concurrency=2 \
+            --experimental-test-coverage \
+            --test-coverage-include="src/**" \
+            --test-coverage-include="bin/**" \
+            --test-coverage-include="packages/sdk/src/**" \
+            --test-coverage-include="packages/sdk/bin/**" \
+            --test-coverage-include="scripts/**" \
+            --test-coverage-exclude="node_modules/**" \
+            --test-coverage-exclude="test/**" \
+            --test-coverage-exclude="dist/**" \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination="coverage/lcov-unit-${SHARD_IDX}.info" \
+            "${SHARD_FILES[@]}"
+
+      - name: Upload unit LCOV shard
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lcov-unit-${{ matrix.shard }}
+          path: coverage/lcov-unit-${{ matrix.shard }}.info
+          if-no-files-found: error
+          retention-days: 1
+
+  coverage-e2e:
+    name: Coverage Conformance & E2E
+    timeout-minutes: 25
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Configure npm Nexus mirror
+        shell: bash
+        env:
+          NEXUS_MIRROR_URL: ${{ secrets.NEXUS_MIRROR_URL }}
+          NEXUS_NPM_TOKEN: ${{ secrets.NEXUS_NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NEXUS_MIRROR_URL:-}" ] || [ -z "${NEXUS_NPM_TOKEN:-}" ]; then
+            echo "Nexus npm mirror secrets not configured; using default npm registry."
+            exit 0
+          fi
+          base="${NEXUS_MIRROR_URL%/}"
+          if [[ "$NEXUS_MIRROR_URL" == *[[:space:][:cntrl:]]* ]] || [[ "$NEXUS_MIRROR_URL" == *'\'* ]] || [[ "$NEXUS_MIRROR_URL" == *'${'* ]] || ! LC_ALL=C bash -c '[[ "$1" =~ ^https://[^[:space:][:cntrl:]/?#@\\]+(/[^[:space:][:cntrl:]?#\\]*)?$ ]]' _ "$base"; then
+            echo "NEXUS_MIRROR_URL must be a valid https origin URL without whitespace, control characters, userinfo, query, or fragment." >&2
+            exit 1
+          fi
+          node -e '
+            const raw = process.env.NEXUS_MIRROR_URL || "";
+            if (!raw || /[\s\x00-\x1f\x7f\x5c]/.test(raw) || raw.includes("${")) {
+              console.error("NEXUS_MIRROR_URL must not contain whitespace, control characters, backslashes, or variable expansion.");
+              process.exit(1);
+            }
+            let u;
+            try { u = new URL(raw); } catch {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL.");
+              process.exit(1);
+            }
+            if (u.protocol !== "https:" || !u.hostname || u.username || u.password || u.search || u.hash) {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL without userinfo, query, or fragment.");
+              process.exit(1);
+            }
+          '
+          scheme="${base%%://*}"
+          without_scheme="${base#*://}"
+          without_query="${without_scheme%%[?#]*}"
+          host="${without_query%%/*}"
+          base_path="${without_query#"$host"}"
+          base_path="${base_path%/}"
+          clean_base="${scheme}://${host}${base_path}"
+          registry_path="${base_path}/repository/npm-group/"
+          umask 077
+          printf 'registry=%s/repository/npm-group/\n//%s%s:_authToken=${NEXUS_NPM_TOKEN}\n' "$clean_base" "$host" "$registry_path" > "$HOME/.npmrc"
 
       - name: Install dependencies
         env:
@@ -61,24 +216,136 @@ jobs:
         run: node -e "require('electron')"
 
       - name: Build and verify all distribution bundles
-        run: npm run build:sdk && npm run build:runtime && npm run build:remote -- --no-addons && npm run build:hub
+        run: npm run check:sdk && npm run check:runtime && npm run check:remote && npm run check:hub
 
-      - name: Run tests with LCOV coverage
-        run: xvfb-run -a npm run test:coverage
+      - name: Run conformance & E2E suites with LCOV coverage
+        shell: bash
+        env:
+          NODE_OPTIONS: --max-old-space-size=2048
+        run: |
+          set -euo pipefail
+          mkdir -p coverage
+          xvfb-run -a node --test --test-concurrency=1 \
+            --experimental-test-coverage \
+            --test-coverage-include="src/**" \
+            --test-coverage-include="bin/**" \
+            --test-coverage-include="packages/sdk/src/**" \
+            --test-coverage-include="packages/sdk/bin/**" \
+            --test-coverage-include="scripts/**" \
+            --test-coverage-exclude="node_modules/**" \
+            --test-coverage-exclude="test/**" \
+            --test-coverage-exclude="dist/**" \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination="coverage/lcov-e2e.info" \
+            "test/conformance/**/*.test.js" \
+            "test/e2e/electron-real-runtime.test.js" \
+            "test/e2e/v23-remote-web-chromium.test.js" \
+            "test/e2e/v30-api-first-chromium.test.js" \
+            "test/e2e/v605-security-and-a11y.test.js" \
+            "test/e2e/v610-test-harness-chromium.test.js" \
+            "test/e2e/v610-renderer-and-a11y-chromium.test.js"
+
+      - name: Upload E2E LCOV report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lcov-e2e
+          path: coverage/lcov-e2e.info
+          if-no-files-found: error
+          retention-days: 1
+
+  sonarqube:
+    name: SonarQube Analysis
+    needs: [coverage-unit, coverage-e2e]
+    timeout-minutes: 15
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - name: Download LCOV artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: lcov-*
+          path: coverage
+          merge-multiple: true
+
+      - name: Verify LCOV artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in coverage/lcov-unit-1.info coverage/lcov-unit-2.info coverage/lcov-unit-3.info coverage/lcov-unit-4.info coverage/lcov-e2e.info; do
+            if [ ! -s "$f" ]; then
+              echo "Missing or empty LCOV artifact: $f" >&2
+              exit 1
+            fi
+          done
+          ls -lh coverage/*.info
 
       - name: Read package version
         id: pkg
-        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const v = String(require('./package.json').version || '');
+            if (!/^[0-9A-Za-z._+-]+$/.test(v)) process.exit(1);
+            fs.appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              'version=' + v + '\nsonar_params=' + JSON.stringify({ 'sonar.projectVersion': v }) + '\n'
+            );
+          "
+
+      - name: Validate SonarQube host URL
+        shell: bash
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SONAR_HOST_URL:-}" ]; then
+            echo "SONAR_HOST_URL must be configured as a valid https URL." >&2
+            exit 1
+          fi
+          if [[ "$SONAR_HOST_URL" == *[[:space:][:cntrl:]]* ]] || [[ "$SONAR_HOST_URL" == *'\'* ]]; then
+            echo "SONAR_HOST_URL must not contain whitespace, control characters, or backslashes." >&2
+            exit 1
+          fi
+          node -e '
+            const raw = process.env.SONAR_HOST_URL || "";
+            if (!raw || /[\s\x00-\x1f\x7f\x5c]/.test(raw)) {
+              console.error("SONAR_HOST_URL must not contain whitespace, control characters, or backslashes.");
+              process.exit(1);
+            }
+            let u;
+            try { u = new URL(raw); } catch {
+              console.error("SONAR_HOST_URL must be a valid https URL.");
+              process.exit(1);
+            }
+            if (u.protocol !== "https:" || !u.hostname || u.username || u.password || u.search || u.hash) {
+              console.error("SONAR_HOST_URL must be a valid https URL without userinfo, query, or fragment.");
+              process.exit(1);
+            }
+          '
 
       - name: Extenra SonarQube
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_SCANNER_JSON_PARAMS: ${{ steps.pkg.outputs.sonar_params }}
         with:
           args: >
             -Dsonar.projectKey=extenra
-            -Dsonar.projectVersion=${{ steps.pkg.outputs.version }}
+            -Dsonar.javascript.lcov.reportPaths=coverage/lcov-unit-1.info,coverage/lcov-unit-2.info,coverage/lcov-unit-3.info,coverage/lcov-unit-4.info,coverage/lcov-e2e.info
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
             -Dsonar.verbose=false

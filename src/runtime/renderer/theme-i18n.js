@@ -11,6 +11,7 @@
 const { THEME_MODES } = require('../../core/domain-enums');
 const {
   _ObjectFreeze,
+  _ObjectCreate,
   _ObjectKeys,
   _ObjectHasOwn,
   _DateNow,
@@ -32,22 +33,20 @@ const {
   _Error,
   freezeNullDict,
   pushSafeOwn,
+  defineSafeDataProp,
+  getOwn,
   regexTestSafe,
   reportSafeWarn,
+  MODULE_DOM_PRIMORDIALS,
+  _Number,
 } = require('./primordials');
-
-const _Number = Number;
-const _NativeMutationObserver =
-  typeof globalThis !== 'undefined' && typeof globalThis.MutationObserver === 'function'
-    ? globalThis.MutationObserver
-    : null;
 
 const _RGB_COLOR_RE = /^rgba?\(\s*([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*,\s*|\s+)([0-9.]+)(?:\s*[,/]\s*([0-9.]+))?\s*\)$/i;
 const HOST_LOCALE_STORAGE_KEY = 'addon-host:settings-ui-lang';
 const _SAFE_LOCALE_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
 const _LIGHT_WORD_RE = /\blight\b/i;
 const _DARK_WORD_RE = /\bdark\b/i;
-const _TEMPLATE_VAR_RE = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
+const _TEMPLATE_VAR_RE = /\{\{\s*([a-zA-Z0-9_.-]+)\s*}}/g;
 
 /**
  * Normalizes host locale.
@@ -73,6 +72,7 @@ function readStoredHostLocale(win) {
       return normalizeHostLocale(storage.getItem(HOST_LOCALE_STORAGE_KEY));
     }
   } catch (_e) {
+    reportSafeWarn('theme-i18n:readStoredHostLocale', _e);
     return null;
   }
   return null;
@@ -86,6 +86,7 @@ function writeStoredHostLocale(win, locale) {
       return true;
     }
   } catch (_e) {
+    reportSafeWarn('theme-i18n:writeStoredHostLocale', _e);
     return false;
   }
   return false;
@@ -135,7 +136,11 @@ const DARK_TOKENS = freezeNullDict({
   '--ag-hover-bg': 'rgba(255, 255, 255, 0.08)',
   '--ag-input-bg': 'rgba(9, 12, 18, 0.78)',
   '--ag-border': 'rgba(255, 255, 255, 0.09)',
-  '--ag-border-strong': 'rgba(255, 255, 255, 0.16)',
+  '--ag-border-strong': '#64748b',
+  '--ag-input-border': '#64748b',
+  '--ag-progress-track': '#090d14',
+  '--ag-toggle-off-bg': '#64748b',
+  '--ag-toggle-off-border': '#94a3b8',
   '--ag-text': '#f1f5f9',
   '--ag-text-muted': '#94a3b8',
   '--ag-accent': '#38bdf8',
@@ -145,6 +150,7 @@ const DARK_TOKENS = freezeNullDict({
   '--ag-primary-hover': '#1d4ed8',
   '--ag-primary-fg': '#ffffff',
   '--ag-focus-ring': 'rgba(59, 130, 246, 0.32)',
+  '--ag-focus-ring-solid': '#60a5fa',
   '--ag-scrollbar-thumb': 'rgba(148, 163, 184, 0.28)',
   '--ag-scrollbar-thumb-hover': 'rgba(148, 163, 184, 0.46)',
   '--ag-danger': '#f87171',
@@ -170,7 +176,11 @@ const LIGHT_TOKENS = freezeNullDict({
   '--ag-hover-bg': 'rgba(15, 23, 42, 0.06)',
   '--ag-input-bg': '#ffffff',
   '--ag-border': 'rgba(15, 23, 42, 0.11)',
-  '--ag-border-strong': 'rgba(15, 23, 42, 0.2)',
+  '--ag-border-strong': '#64748b',
+  '--ag-input-border': '#64748b',
+  '--ag-progress-track': '#e2e8f0',
+  '--ag-toggle-off-bg': '#64748b',
+  '--ag-toggle-off-border': '#475569',
   '--ag-text': '#0f172a',
   '--ag-text-muted': '#475569',
   '--ag-accent': '#0369a1',
@@ -180,6 +190,7 @@ const LIGHT_TOKENS = freezeNullDict({
   '--ag-primary-hover': '#1d4ed8',
   '--ag-primary-fg': '#ffffff',
   '--ag-focus-ring': 'rgba(37, 99, 235, 0.24)',
+  '--ag-focus-ring-solid': '#1d4ed8',
   '--ag-scrollbar-thumb': 'rgba(100, 116, 139, 0.3)',
   '--ag-scrollbar-thumb-hover': 'rgba(100, 116, 139, 0.5)',
   '--ag-danger': '#b91c1c',
@@ -230,21 +241,22 @@ function buildTokenCss(mode) {
  * @param {Record<string, unknown>} [opts]
  * @returns {Record<string, unknown>}
  */
-function createThemeAndI18n(doc, win, opts = {}) {
+function createThemeAndI18n(doc, win, opts) {
   const listeners = new _Set();
   const localeListeners = new _Set();
-  const onPersistLocale = opts && typeof opts.onPersistLocale === 'function' ? opts.onPersistLocale : null;
+  const rawOnPersist = getOwn(opts, 'onPersistLocale');
+  const onPersistLocale = typeof rawOnPersist === 'function' ? rawOnPersist : null;
+  const rawCacheTtl = getOwn(opts, 'computedCacheTtlMs');
   const computedCacheTtlMs =
-    opts &&
-    typeof opts.computedCacheTtlMs === 'number' &&
-    _NumberIsFinite(opts.computedCacheTtlMs) &&
-    opts.computedCacheTtlMs >= 0
-      ? opts.computedCacheTtlMs
+    typeof rawCacheTtl === 'number' &&
+    _NumberIsFinite(rawCacheTtl) &&
+    rawCacheTtl >= 0
+      ? rawCacheTtl
       : 250;
   let cachedBgMode = null;
   let cachedBgAt = 0;
   let bgCacheDirty = true;
-  const initialLocale = normalizeHostLocale(opts && opts.initialLocale);
+  const initialLocale = normalizeHostLocale(getOwn(opts, 'initialLocale'));
   const storedLocalLocale = readStoredHostLocale(win);
   let overrideLocale = initialLocale || storedLocalLocale;
   if (initialLocale) {
@@ -293,6 +305,7 @@ function createThemeAndI18n(doc, win, opts = {}) {
   let currentMode = detectMode();
   let mediaQuery = null;
   let themeObserver = null;
+  let observerRafId = null;
   const handleMediaChange = () => {
     bgCacheDirty = true;
     const next = detectMode();
@@ -306,6 +319,22 @@ function createThemeAndI18n(doc, win, opts = {}) {
         reportSafeWarn('theme-i18n.listener', cbErr);
       }
     });
+  };
+  const scheduleMediaCheck = () => {
+    if (win && typeof win.requestAnimationFrame === 'function') {
+      if (observerRafId !== null) return;
+      try {
+        observerRafId = win.requestAnimationFrame(() => {
+          observerRafId = null;
+          handleMediaChange();
+        });
+        return;
+      } catch (rafErr) {
+        reportSafeWarn('theme-i18n:requestAnimationFrame', rafErr);
+        observerRafId = null;
+      }
+    }
+    handleMediaChange();
   };
 
   try {
@@ -322,14 +351,13 @@ function createThemeAndI18n(doc, win, opts = {}) {
   try {
     const MutationObs =
       (win && win !== globalThis && typeof win.MutationObserver === 'function' ? win.MutationObserver : null) ||
-      _NativeMutationObserver ||
+      MODULE_DOM_PRIMORDIALS.MutationObserverCtor ||
       (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
     if (typeof MutationObs === 'function' && doc) {
-      themeObserver = new MutationObs(() => handleMediaChange());
-      const obsOpts = {
-        attributes: true,
-        attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'],
-      };
+      themeObserver = new MutationObs(scheduleMediaCheck);
+      const obsOpts = _ObjectCreate(null);
+      defineSafeDataProp(obsOpts, 'attributes', true);
+      defineSafeDataProp(obsOpts, 'attributeFilter', ['class', 'style', 'data-theme', 'data-color-scheme']);
       if (doc.documentElement) {
         try {
           themeObserver.observe(doc.documentElement, obsOpts);
@@ -351,7 +379,6 @@ function createThemeAndI18n(doc, win, opts = {}) {
 
   function getSnapshot() {
     const mode = detectMode();
-    currentMode = mode;
     return mode === THEME_MODES.LIGHT ? LIGHT_SNAPSHOT : DARK_SNAPSHOT;
   }
 
@@ -384,7 +411,9 @@ function createThemeAndI18n(doc, win, opts = {}) {
     });
   }
 
-  function setLocale(nextLocale, { persist = true } = {}) {
+  function setLocale(nextLocale, setOpts) {
+    const rawPersist = getOwn(setOpts, 'persist');
+    const persist = rawPersist !== undefined ? rawPersist : true;
     const normalized = normalizeHostLocale(nextLocale);
     if (!normalized) return getLocale();
     const prev = getLocale();
@@ -430,20 +459,84 @@ function createThemeAndI18n(doc, win, opts = {}) {
     reportSafeWarn('theme-i18n:storageListen', err);
   }
 
+  function resolveLocaleDictKey(dict, rawLocale, lowerLocale, shortLocale, valueType = 'string') {
+    const matchesType = (val) =>
+      valueType === 'object'
+        ? val !== null && typeof val === 'object' && !_ArrayIsArray(val)
+        : typeof val === 'string';
+    if (_ObjectHasOwn(dict, rawLocale) && matchesType(dict[rawLocale])) return rawLocale;
+    if (_ObjectHasOwn(dict, lowerLocale) && matchesType(dict[lowerLocale])) return lowerLocale;
+    const keys = _ObjectKeys(dict);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (matchesType(dict[k]) && _StringToLowerCase(k) === lowerLocale) {
+        return k;
+      }
+    }
+    if (_ObjectHasOwn(dict, shortLocale) && matchesType(dict[shortLocale])) return shortLocale;
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (matchesType(dict[k]) && _StringToLowerCase(k) === shortLocale) {
+        return k;
+      }
+    }
+    if (_ObjectHasOwn(dict, 'en') && matchesType(dict.en)) return 'en';
+    return null;
+  }
+
   function translate(key, dictOrParams = null, params = null) {
-    const locale = _StringToLowerCase(_String(getLocale()));
+    const rawLocale = _StringTrim(_String(getLocale()));
+    const locale = _StringToLowerCase(rawLocale);
     const shortLocale = _StringSplit(locale, '-')[0];
     let template = _String(key || '');
     let vars = params;
     if (dictOrParams && typeof dictOrParams === 'object' && !_ArrayIsArray(dictOrParams)) {
-      if (_ObjectHasOwn(dictOrParams, locale) && typeof dictOrParams[locale] === 'string') {
-        template = dictOrParams[locale];
-      } else if (_ObjectHasOwn(dictOrParams, shortLocale) && typeof dictOrParams[shortLocale] === 'string') {
-        template = dictOrParams[shortLocale];
-      } else if (_ObjectHasOwn(dictOrParams, 'en') && typeof dictOrParams.en === 'string') {
-        template = dictOrParams.en;
+      if (params !== null) {
+        const hitKey = resolveLocaleDictKey(dictOrParams, rawLocale, locale, shortLocale);
+        if (hitKey !== null) {
+          template = dictOrParams[hitKey];
+        }
       } else {
-        vars = dictOrParams;
+        const ownKeys = _ObjectKeys(dictOrParams);
+        let allLocaleTagStringEntries = ownKeys.length > 0;
+        let hasKnownLocaleKey = false;
+        for (let i = 0; i < ownKeys.length; i += 1) {
+          const dk = ownKeys[i];
+          if (typeof dictOrParams[dk] !== 'string' || !regexTestSafe(_SAFE_LOCALE_RE, dk)) {
+            allLocaleTagStringEntries = false;
+            break;
+          }
+          const dkLower = _StringToLowerCase(dk);
+          if (dkLower === locale || dkLower === shortLocale || dkLower === 'en' || dkLower === 'ko') {
+            hasKnownLocaleKey = true;
+          }
+        }
+        let allKeysAreTemplateVars = false;
+        if (allLocaleTagStringEntries && hasKnownLocaleKey && _TEMPLATE_VAR_RE) {
+          const varNames = _ObjectCreate(null);
+          _TEMPLATE_VAR_RE.lastIndex = 0;
+          let vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
+          while (vm !== null) {
+            varNames[vm[1]] = true;
+            vm = _RegExpExec(_TEMPLATE_VAR_RE, template);
+          }
+          allKeysAreTemplateVars = true;
+          for (let i = 0; i < ownKeys.length; i += 1) {
+            if (!_ObjectHasOwn(varNames, ownKeys[i])) {
+              allKeysAreTemplateVars = false;
+              break;
+            }
+          }
+        }
+        const enEchoesTemplate = _ObjectHasOwn(dictOrParams, 'en') && dictOrParams.en === template;
+        if (allLocaleTagStringEntries && hasKnownLocaleKey && (!allKeysAreTemplateVars || enEchoesTemplate)) {
+          const hitKey = resolveLocaleDictKey(dictOrParams, rawLocale, locale, shortLocale);
+          if (hitKey !== null) {
+            template = dictOrParams[hitKey];
+          }
+        } else {
+          vars = dictOrParams;
+        }
       }
     }
     if (vars && typeof vars === 'object') {
@@ -483,11 +576,14 @@ function createThemeAndI18n(doc, win, opts = {}) {
     return (key, params = null) => {
       const k = _String(key || '');
       if (!k) return '';
+      const rawLocale = _String(getLocale() || 'en');
+      const fullLoc = _StringToLowerCase(rawLocale);
       const lang = getLanguage();
-      const fullLoc = _StringToLowerCase(_String(getLocale() || 'en'));
+      const hitKey = resolveLocaleDictKey(safeBundles, rawLocale, fullLoc, lang, 'object');
       const langDict =
-        (_ObjectHasOwn(safeBundles, fullLoc) && safeBundles[fullLoc] && typeof safeBundles[fullLoc] === 'object' ? safeBundles[fullLoc] : null) ||
-        (_ObjectHasOwn(safeBundles, lang) && safeBundles[lang] && typeof safeBundles[lang] === 'object' ? safeBundles[lang] : null);
+        hitKey !== null && safeBundles[hitKey] && typeof safeBundles[hitKey] === 'object'
+          ? safeBundles[hitKey]
+          : null;
       const enDict = _ObjectHasOwn(safeBundles, 'en') && safeBundles.en && typeof safeBundles.en === 'object' ? safeBundles.en : null;
       const tpl =
         (langDict && _ObjectHasOwn(langDict, k) && typeof langDict[k] === 'string'
@@ -496,7 +592,7 @@ function createThemeAndI18n(doc, win, opts = {}) {
         (enDict && _ObjectHasOwn(enDict, k) && typeof enDict[k] === 'string'
           ? enDict[k]
           : k);
-      return translate(tpl, params);
+      return translate(tpl, null, params);
     };
   }
 
@@ -518,6 +614,14 @@ function createThemeAndI18n(doc, win, opts = {}) {
   function dispose() {
     _SetClear(listeners);
     _SetClear(localeListeners);
+    if (observerRafId !== null && win && typeof win.cancelAnimationFrame === 'function') {
+      try {
+        win.cancelAnimationFrame(observerRafId);
+      } catch (err) {
+        reportSafeWarn('theme-i18n:cancelAnimationFrame', err);
+      }
+      observerRafId = null;
+    }
     if (themeObserver && typeof themeObserver.disconnect === 'function') {
       try {
         themeObserver.disconnect();

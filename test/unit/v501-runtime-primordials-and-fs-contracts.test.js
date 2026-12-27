@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
+const { execFile } = require('node:child_process');
 const acorn = require('acorn');
 
 const { scanUnsafeSinksAst, cmdInit, cmdCheck } = require('../../packages/sdk/bin/ag-addon');
@@ -63,6 +63,36 @@ function rmSafe(targetPath) {
   } catch (_err) {
     // Best-effort temp cleanup.
   }
+}
+
+function runIsolatedNodeCjs(scriptSource, payload = {}) {
+  return new Promise((resolve, reject) => {
+    const tmpDir = makeTempDir('extenra-t-');
+    const scriptPath = path.join(tmpDir, 'run.cjs');
+    const payloadPath = path.join(tmpDir, 'payload.json');
+    fs.writeFileSync(payloadPath, JSON.stringify(payload), 'utf8');
+    fs.writeFileSync(scriptPath, scriptSource, 'utf8');
+    execFile(
+      process.execPath,
+      [scriptPath, payloadPath],
+      { encoding: 'utf8', shell: false, timeout: 30000, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        rmSafe(tmpDir);
+        if (err) {
+          err.stdout = stdout;
+          err.stderr = stderr;
+          reject(err);
+          return;
+        }
+        const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
+        try {
+          resolve(JSON.parse(lines[lines.length - 1] || '{}'));
+        } catch (parseErr) {
+          reject(new Error(`Failed to parse isolated output: ${parseErr.message}\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`));
+        }
+      }
+    );
+  });
 }
 
 test('Static sink analyzer blocks TypedArray/loop/comparator/non-static string tricks, extra DOM/Global receivers, dynamic URIs, and indirect Blob URLs', () => {
@@ -246,94 +276,85 @@ test('Shared-realm renderer and Remote Web modules contain zero uncaptured globa
 
 test('Shared-realm Remote Web runtime bundle remains isolated under globalThis.String/Boolean/Number and Date.prototype.toISOString tampering', async () => {
   const bundleSrc = buildRemoteRuntimeBundleSource();
-  const sandbox = {
-    console,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    queueMicrotask,
-    URL,
-    TextEncoder,
-    TextDecoder,
-    Uint8Array,
-    AbortController,
-    window: null,
-    self: null,
-    globalThis: null,
-    document: {
-      nodeType: 9,
-      documentElement: {
-        dataset: {},
-        style: {},
-        getAttribute: () => null,
-        setAttribute: () => {},
-        appendChild: () => {},
-      },
-      head: { appendChild: () => {} },
-      body: { appendChild: () => {} },
-      createElement: () => ({
-        style: {},
-        dataset: {},
-        setAttribute: () => {},
-        appendChild: () => {},
-        addEventListener: () => {},
-        remove: () => {},
-        textContent: '',
-      }),
-      createTextNode: (t) => ({ nodeType: 3, textContent: t }),
-      querySelector: () => null,
-      querySelectorAll: () => [],
-      addEventListener: () => {},
-    },
-  };
-  sandbox.window = sandbox;
-  sandbox.self = sandbox;
-  sandbox.globalThis = sandbox;
-  const ctx = vm.createContext(sandbox);
-  vm.runInContext(bundleSrc, ctx);
-
-  // Poison globals AFTER runtime boot (simulating a malicious restricted addon sharing the realm)
-  vm.runInContext(
-    `
-    globalThis.__hits = { str: 0, bool: 0, num: 0, dateIso: 0, mapInst: 0, acAbort: 0, acSig: 0, promThen: 0 };
-    globalThis.String = function poisonedString() { __hits.str += 1; return 'POISONED'; };
-    globalThis.Boolean = function poisonedBoolean() { __hits.bool += 1; return false; };
-    globalThis.Number = function poisonedNumber() { __hits.num += 1; return NaN; };
-    Date.prototype.toISOString = function poisonedIso() { __hits.dateIso += 1; throw new Error('POISONED_DATE_ISO'); };
-    Object.defineProperty(Map, Symbol.hasInstance, {
-      configurable: true,
-      value() { __hits.mapInst += 1; return false; },
-    });
-    const origPromThen = Promise.prototype.then;
-    Promise.prototype.then = function poisonedThen() { __hits.promThen += 1; return origPromThen.apply(this, arguments); };
-    `,
-    ctx
-  );
-
-  // Actively invoke the bundled Remote Web facade after poisoning and verify zero hijacks
-  const domGuardResult = await new Promise((resolve) => {
-    ctx.__finishDomGuard = resolve;
-    vm.runInContext(
-      `
-      const api = globalThis.__addonHostRemoteRuntime;
-      const regs = typeof api.getRegisteredAddons === 'function' ? api.getRegisteredAddons() : null;
-      const bootPromise = typeof api.bootRemoteWebHost === 'function'
-        ? api.bootRemoteWebHost({ profile: api.REMOTE_WEB_PROFILE, addons: [], hostVersion: '5.0.1' })
-        : null;
-      origPromThen.call(
-        bootPromise,
-        (booted) => __finishDomGuard({
-          hasApi: typeof api === 'object' && api !== null && typeof api.bootRemoteWebHost === 'function',
-          bootedOk: !!(regs && booted && typeof booted === 'object'),
-          hits: { ...__hits },
-        }),
-        () => __finishDomGuard({ hasApi: true, bootedOk: false, hits: { ...__hits } })
-      );
-      `,
-      ctx
+  const bundleDir = makeTempDir('extenra-t-');
+  let domGuardResult;
+  try {
+    const bundlePath = path.join(bundleDir, 'remote-runtime.cjs');
+    fs.writeFileSync(
+      bundlePath,
+      `'use strict';\nmodule.exports = function(module, exports) {\n${bundleSrc}\n};\n`,
+      'utf8'
     );
-  });
+    domGuardResult = await runIsolatedNodeCjs(
+      `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const origPromThen = Promise.prototype.then;
+const origJsonStringify = JSON.stringify;
+const writeOut = process.stdout.write.bind(process.stdout);
+globalThis.document = {
+  nodeType: 9,
+  documentElement: {
+    dataset: {},
+    style: {},
+    getAttribute: () => null,
+    setAttribute: () => {},
+    appendChild: () => {},
+  },
+  head: { appendChild: () => {} },
+  body: { appendChild: () => {} },
+  createElement: () => ({
+    style: {},
+    dataset: {},
+    setAttribute: () => {},
+    appendChild: () => {},
+    addEventListener: () => {},
+    remove: () => {},
+    textContent: '',
+  }),
+  createTextNode: (t) => ({ nodeType: 3, textContent: t }),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener: () => {},
+};
+globalThis.window = globalThis;
+globalThis.self = globalThis;
+const loadBundle = require(payload.bundlePath);
+loadBundle(undefined, undefined);
+const hits = { str: 0, bool: 0, num: 0, dateIso: 0, mapInst: 0, acAbort: 0, acSig: 0, promThen: 0 };
+globalThis.String = function poisonedString() { hits.str += 1; return 'POISONED'; };
+globalThis.Boolean = function poisonedBoolean() { hits.bool += 1; return false; };
+globalThis.Number = function poisonedNumber() { hits.num += 1; return NaN; };
+Date.prototype.toISOString = function poisonedIso() { hits.dateIso += 1; throw new Error('POISONED_DATE_ISO'); };
+Object.defineProperty(Map, Symbol.hasInstance, {
+  configurable: true,
+  value() { hits.mapInst += 1; return false; },
+});
+Promise.prototype.then = function poisonedThen() { hits.promThen += 1; return origPromThen.apply(this, arguments); };
+const api = globalThis.__addonHostRemoteRuntime;
+const regs = typeof api.getRegisteredAddons === 'function' ? api.getRegisteredAddons() : null;
+const bootPromise = typeof api.bootRemoteWebHost === 'function'
+  ? api.bootRemoteWebHost({ profile: api.REMOTE_WEB_PROFILE, addons: [], hostVersion: '5.0.1' })
+  : null;
+origPromThen.call(
+  bootPromise,
+  (booted) => {
+    writeOut(origJsonStringify({
+      hasApi: typeof api === 'object' && api !== null && typeof api.bootRemoteWebHost === 'function',
+      bootedOk: !!(regs && booted && typeof booted === 'object'),
+      hits: { ...hits },
+    }) + '\\n');
+  },
+  () => {
+    writeOut(origJsonStringify({ hasApi: true, bootedOk: false, hits: { ...hits } }) + '\\n');
+  }
+);
+`,
+      { bundlePath }
+    );
+  } finally {
+    rmSafe(bundleDir);
+  }
   assert.equal(domGuardResult.hasApi, true);
   assert.equal(domGuardResult.bootedOk, true);
   assert.equal(domGuardResult.hits.str, 0);
@@ -1405,46 +1426,48 @@ test('Static sink analyzer closes dynamic DOM constructors, collection propagati
 });
 
 test('Shared-realm kernel and remote bundles resist Boolean, Promise.species, Object.prototype.get, Response, and AbortController tampering', async () => {
-  const kernelSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs'), 'utf8');
-  const kSandbox = {
-    console,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    URL,
-    TextEncoder,
-    TextDecoder,
-    Event,
-    CustomEvent: typeof CustomEvent === 'function' ? CustomEvent : Event,
-    document: {
-      documentElement: { lang: 'en', getAttribute: () => null, setAttribute: () => {} },
-      body: { appendChild: () => {}, removeChild: () => {}, contains: () => false },
-      createElement: () => ({ style: {}, setAttribute: () => {}, appendChild: () => {}, remove: () => {}, textContent: '' }),
-      createTextNode: (t) => ({ nodeType: 3, textContent: t }),
-      querySelector: () => null,
-      querySelectorAll: () => [],
-      addEventListener: () => {},
-    },
-  };
-  kSandbox.window = kSandbox;
-  kSandbox.self = kSandbox;
-  kSandbox.globalThis = kSandbox;
-  const kCtx = vm.createContext(kSandbox);
-  vm.runInContext(kernelSrc, kCtx);
-  const kRes = vm.runInContext(
-    `
-    const hits = { bool: 0, species: 0, objGet: 0 };
-    globalThis.Boolean = function () { hits.bool += 1; return false; };
-    Object.defineProperty(Promise, Symbol.species, { configurable: true, get() { hits.species += 1; return Promise; } });
-    Object.defineProperty(Object.prototype, 'get', { configurable: true, get() { hits.objGet += 1; return undefined; } });
-    const k = globalThis.__addonHostKernel;
-    const booted = k.boot({ hostVersion: '5.0.1', buildSha8: 'testsha8', profile: { id: 'test-desktop' } });
-    const hardened = k.hardenPromise(Promise.resolve('ok'));
-    const ok = !!(booted && typeof booted === 'object' && hardened && typeof hardened.then === 'function');
-    ({ ok, hits });
-    `,
-    kCtx
+  const kernelBundlePath = path.join(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
+  const kRes = await runIsolatedNodeCjs(
+    `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const origJsonStringify = JSON.stringify;
+const writeOut = process.stdout.write.bind(process.stdout);
+globalThis.document = {
+  documentElement: { lang: 'en', getAttribute: () => null, setAttribute: () => {} },
+  body: { appendChild: () => {}, removeChild: () => {}, contains: () => false },
+  createElement: () => ({ style: {}, setAttribute: () => {}, appendChild: () => {}, remove: () => {}, textContent: '' }),
+  createTextNode: (t) => ({ nodeType: 3, textContent: t }),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener: () => {},
+};
+if (typeof globalThis.CustomEvent !== 'function') globalThis.CustomEvent = globalThis.Event;
+globalThis.window = globalThis;
+globalThis.self = globalThis;
+require(payload.kernelBundlePath);
+const hits = { bool: 0, species: 0, objGet: 0 };
+const origBool = globalThis.Boolean;
+const origSpeciesDesc = Object.getOwnPropertyDescriptor(Promise, Symbol.species);
+const origObjGetDesc = Object.getOwnPropertyDescriptor(Object.prototype, 'get');
+try {
+  globalThis.Boolean = function () { hits.bool += 1; return false; };
+  Object.defineProperty(Promise, Symbol.species, { configurable: true, get() { hits.species += 1; return Promise; } });
+  Object.defineProperty(Object.prototype, 'get', { configurable: true, get() { hits.objGet += 1; return undefined; } });
+  const k = globalThis.__addonHostKernel;
+  const booted = k.boot({ hostVersion: '5.0.1', buildSha8: 'testsha8', profile: { id: 'test-desktop' } });
+  const hardened = k.hardenPromise(Promise.resolve('ok'));
+  const ok = origBool(booted && typeof booted === 'object' && hardened && typeof hardened.then === 'function');
+  writeOut(origJsonStringify({ ok, hits }) + '\\n');
+} finally {
+  globalThis.Boolean = origBool;
+  if (origSpeciesDesc) Object.defineProperty(Promise, Symbol.species, origSpeciesDesc);
+  else delete Promise[Symbol.species];
+  if (origObjGetDesc) Object.defineProperty(Object.prototype, 'get', origObjGetDesc);
+  else delete Object.prototype.get;
+}
+`,
+    { kernelBundlePath }
   );
   assert.equal(kRes.ok, true);
   assert.deepEqual({ ...kRes.hits }, { bool: 0, species: 0, objGet: 0 });
@@ -2732,9 +2755,13 @@ test('Async Main services enforce trust approval/revocation, backup rotation/res
     );
     assert.equal(
       (await cfgBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw', { backupFileName: 'app.json.20990101T000000000Z.000000.bak' })).reason,
+      'ERR_CONFIG_INVALID_BACKUP_NAME'
+    );
+    assert.equal(
+      (await cfgBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw', { backupFileName: 'app.json.2099-01-01T00-00-00-000Z.00000000.bak' })).reason,
       'ERR_CONFIG_BACKUP_NOT_FOUND'
     );
-    const badBakName = 'app.json.20260101T000000000Z.abcdef.bak';
+    const badBakName = 'app.json.2026-01-01T00-00-00-000Z.abcdef01.bak';
     fs.writeFileSync(path.join(bakDir, badBakName), '{bad-json', 'utf8');
     assert.equal(
       (await cfgBridge.restoreBackupForPlugin('p1', rwBinding, 's:rw', { backupFileName: badBakName })).reason,
@@ -2951,6 +2978,7 @@ test('Async Main services enforce trust approval/revocation, backup rotation/res
         fileCount: mode === 'count' ? reqFiles.length + 1 : reqFiles.length,
         files,
       };
+      entries.push(makeTarEntry('pkg/package.json', Buffer.from(JSON.stringify({ name: 'extenra', version: '5.0.2' }), 'utf8')));
       entries.push(makeTarEntry('pkg/dist/runtime/build-manifest.json', Buffer.from(JSON.stringify(manifestObj), 'utf8')));
       return zlib.gzipSync(Buffer.concat([...entries, Buffer.alloc(1024, 0)]));
     };
@@ -3074,7 +3102,7 @@ test('Async advisory lock write/close/unlink faults, settings bounded-read/watch
           if (String(p).includes('baks')) {
             return {
               writeFile: (...a) => fh.writeFile(...a),
-              sync: async () => { throw new Error('FSYNC_NOISE'); },
+              sync: async () => { throw Object.assign(new Error('FSYNC_NOISE'), { code: 'ENOSYS' }); },
               close: async () => {
                 await fh.close();
                 throw new Error('CLOSE_NOISE');
@@ -3099,7 +3127,8 @@ test('Async advisory lock write/close/unlink faults, settings bounded-read/watch
       {},
       { fsImpl: noisyWriteFs }
     );
-    assert.equal(noisyRes.ok, true);
+    assert.equal(noisyRes.ok, false);
+    assert.equal(noisyRes.reason, 'ERR_CONFIG_BACKUP_FAILED');
 
     // Backup ancestor symlink rejected both in writePrivateBackupAsync and resolveBackupDirContextAsync
     const nestedBakDir = path.join(bakDir, 'nested');
@@ -3134,6 +3163,15 @@ test('Async advisory lock write/close/unlink faults, settings bounded-read/watch
         },
       },
     };
+    // Ensure at least one valid backup exists before verifying concurrent vanished backup skip
+    const seedBakRes = await writeFileScopeSnapshotAsync(
+      'main',
+      { path: cfgFile, backupDir: bakDir, maxBytes: 4096 },
+      4096,
+      '{"v":4}',
+      {}
+    );
+    assert.equal(seedBakRes.ok, true);
     const vanishedBridge = createConfigBridge({
       configScopes: { 's:rw': { kind: 'file', path: cfgFile, access: 'rw', backupDir: bakDir, maxBytes: 4096 } },
       fsImpl: vanishedBakFs,
@@ -3307,7 +3345,7 @@ test('Remote bridge server HTTP routes, bundle descriptor validation, remote-hos
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
           let json = null;
-          try { json = JSON.parse(text); } catch (_e) {}
+          try { json = JSON.parse(text); } catch (_parseErr) { json = null; }
           resolve({ status: res.statusCode, text, json });
         });
       });
@@ -3798,7 +3836,7 @@ test('Remote bridge server HTTP routes, bundle descriptor validation, remote-hos
   }
 });
 
-test('Atomic lock heartbeat/identity protection, self-update swap rollback/unreadable loader, and remote transport chrome-promise/fallback contracts', async () => {
+test('Atomic lock heartbeat/identity protection, self-update swap rollback/unreadable loader, and remote transport chrome-promise/fallback contracts', async (t) => {
   const crypto = require('node:crypto');
   const zlib = require('node:zlib');
   const { acquireExclusiveLockDetailed, releaseExclusiveLock } = require('../../src/adapters/fs-lock-atomic');
@@ -3834,12 +3872,17 @@ test('Atomic lock heartbeat/identity protection, self-update swap rollback/unrea
 
     // Live heartbeat refresh (staleMs=2000 -> interval=666ms) refreshes owned lock safely and stops cleanly on release
     const hbLockPath = path.join(tmpDir, 'heartbeat.lock');
-    const hbLock = acquireExclusiveLockDetailed(hbLockPath, 2000);
-    assert.equal(hbLock.ok, true);
-    await new Promise((r) => setTimeout(r, 750));
-    assert.equal(fs.existsSync(path.join(hbLockPath, 'owner.json')), true);
-    releaseExclusiveLock(hbLockPath, hbLock.token);
-    assert.equal(fs.existsSync(hbLockPath), false);
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    try {
+      const hbLock = acquireExclusiveLockDetailed(hbLockPath, 2000);
+      assert.equal(hbLock.ok, true);
+      t.mock.timers.tick(750);
+      assert.equal(fs.existsSync(path.join(hbLockPath, 'owner.json')), true);
+      releaseExclusiveLock(hbLockPath, hbLock.token);
+      assert.equal(fs.existsSync(hbLockPath), false);
+    } finally {
+      t.mock.timers.reset();
+    }
 
     // 2. host-self-updater: valid runtime tree swap rollback on rename failure, unreadable loader, bad loader anchors, and copy read error
     const makeTarEntry = (name, buf) => {
@@ -3873,6 +3916,7 @@ test('Atomic lock heartbeat/identity protection, self-update swap rollback/unrea
     }
     const buildSha256 = hasher.digest('hex');
     const buildSha8 = buildSha256.slice(0, 8);
+    tarEntries.push(makeTarEntry('pkg/package.json', Buffer.from(JSON.stringify({ name: 'extenra', version: '5.0.2' }), 'utf8')));
     tarEntries.push(
       makeTarEntry(
         'pkg/dist/runtime/build-manifest.json',
@@ -4043,7 +4087,7 @@ test('Release packer, remote AST/header guards, net-fetch abort/timeout/DNS, upd
     fs.linkSync(seedRt, path.join(fakeRt, 'linked.js'));
     assert.throws(
       () => packRuntimeRelease({ repoRoot: fakeRepo, outDir: path.join(tmpDir, 'out-hl') }),
-      /ERR_UNSAFE_RUNTIME_ENTRY:HARDLINK/
+      /ERR_DIST_RUNTIME_INTEGRITY:ERR_RUNTIME_FILE_UNLISTED:linked\.js/
     );
     fs.unlinkSync(path.join(fakeRt, 'linked.js'));
     assert.throws(
@@ -4289,11 +4333,11 @@ test('Release packer, remote AST/header guards, net-fetch abort/timeout/DNS, upd
     );
     ctrl.start();
     assert.equal((await ctrl.configureRemoteBridge({ enabled: false })).ok, true);
-    assert.equal(typeof ctrl.rotateRemoteBridgeToken().ok, 'boolean');
-    assert.equal(typeof ctrl.copyRemoteBundleUpdateUrl().ok, 'boolean');
+    assert.equal(ctrl.rotateRemoteBridgeToken().ok, true);
+    assert.equal(ctrl.copyRemoteBundleUpdateUrl().ok, false);
     assert.equal((await ctrl.rebuildRemoteBundle()).ok, false);
     assert.equal(ctrl.setRemoteAddonPreference('bad id!', true).ok, false);
-    assert.equal(typeof ctrl.bindPluginUpdateSource('bad id!', 'https://github.com/a/b').ok, 'boolean');
+    assert.equal(ctrl.bindPluginUpdateSource('bad id!', 'https://github.com/a/b').ok, false);
     assert.equal(ctrl.updateTrustedSources({ allowCustomRepos: false }).ok, true);
     assert.equal(ctrl.refreshSettingsBridge('missing.plugin'), 0);
     assert.equal((await ctrl.applyHostUpdate()).ok, false);
@@ -4459,7 +4503,9 @@ test('Targeted boundary invariants: remote hydrateSettings secret/cache faults, 
         if (sbMidDispose) sbMidDispose.dispose();
       },
     });
-    assert.equal((await sbMidDispose.writeSnapshotForPluginAsync('p1', { fileName: 'prefs.json' }, '{"a":3}')).ok, true);
+    const midDisposeRes = await sbMidDispose.writeSnapshotForPluginAsync('p1', { fileName: 'prefs.json' }, '{"a":3}');
+    assert.equal(midDisposeRes.ok, false);
+    assert.equal(midDisposeRes.reason, 'ERR_SETTINGS_BRIDGE_DISPOSED');
 
     // 4. config-bridge async: writeTempConfigBufferAsync primary ENOSPC + close error, and close-only error after fsync noise
     const cfgDir = path.join(tmpDir, 'cfg-tmp-fault');
@@ -5055,7 +5101,7 @@ test('renderer kernel capability-gate rejections, unavailable bridge fallbacks, 
 
   // Host bridge dialog unavailable fallback
   assert.equal(h1.ui.openHostBridgeDialog().reason, 'ERR_HOST_BRIDGE_DIALOG_UNAVAILABLE');
-  assert.ok(k1.getErrors().length >= 1);
+  assert.ok(k1.getErrors(t1).length >= 1);
 
   // SettingsBridge cyclic JSON rejection
   await assert.rejects(() => h1.settingsBridge.saveSettings(cyclic), /ERR_SETTINGS_INVALID_JSON/);
@@ -5910,7 +5956,7 @@ test('js-sink-analyzer composedPath/JSON/Set/Map prototype-call vectors, remote-
     for (const s of servers) {
       try {
         await s.stop();
-      } catch (_err) {}
+      } catch (stopErr) { if (stopErr && stopErr.code !== 'ERR_SERVER_NOT_RUNNING') throw stopErr; }
     }
     rmSafe(tmpDir);
   }
@@ -6133,9 +6179,9 @@ test('browser-io export/import/openExternal guards, preload-registrar lifecycle 
   assert.equal((await ioOk.exportText({ filename: 'con.json', content: '{}' })).ok, false);
   assert.equal((await ioOk.exportText({ filename: 'a.exe', content: '{}' })).ok, false);
   assert.equal((await ioOk.exportText({ filename: 'a.json', content: '{}', mimeType: 'text/html' })).ok, false);
-  const expOk = await ioOk.exportText({ filename: 'data.json', content: '{"ok":1}', mimeType: 'application/json' });
-  assert.equal(expOk.ok, true);
-  assert.equal(exportRevoked, 'blob:mock-1');
+    const expOk = await ioOk.exportText({ filename: 'data.json', content: '{"ok":1}', mimeType: 'application/json' });
+    assert.equal(expOk.ok, true);
+    assert.equal(exportRevoked, null);
 
   const ioThrowUrl = createBrowserIo(makeMockDoc(), makeMockWin({ throwCreateUrl: true }), { assertActive: () => {} });
   assert.equal((await ioThrowUrl.exportText({ filename: 'data.json', content: '{}' })).reason, 'ERR_FILE_EXPORT_FAILED');
@@ -6468,7 +6514,7 @@ test('build-runtime AST zero-dep scanner, build-hub generator/routing, and slot-
     );
     const viols = scanAstZeroDepFile(badFile, { rootDir: astDir });
     assert.ok(viols.includes('FORBIDDEN_DYNAMIC_REQUIRE'));
-    assert.ok(viols.includes('FORBIDDEN_EXTERNAL_REQUIRE:left-pad'));
+    assert.ok(viols.includes('FORBIDDEN_BUILTIN_MODULE:left-pad'));
     assert.ok(viols.includes('MISSING_RELATIVE_REQUIRE:./missing-rel'));
     assert.ok(viols.includes('MISSING_RELATIVE_REQUIRE:../outside-root'));
     assert.ok(viols.includes('FORBIDDEN_DYNAMIC_IMPORT'));
@@ -6942,19 +6988,31 @@ test('host-admin-service: PATH cmd shim resolution, CLI metadata validation, and
     fs.writeFileSync(realJs, '// cli\n', 'utf8');
     const goodCmd = path.join(binDir, 'demo-cli.cmd');
     fs.writeFileSync(goodCmd, '@ECHO off\r\n"%_prog%"  "%dp0%/../lib/cli.js" %*\r\n', 'utf8');
+    const localJs = path.join(binDir, 'cli.js');
+    fs.writeFileSync(localJs, '// local cli\n', 'utf8');
+    const inDirCmd = path.join(binDir, 'local-cli.cmd');
+    fs.writeFileSync(inDirCmd, '@ECHO off\r\n"%_prog%"  "%dp0%\\cli.js" %*\r\n', 'utf8');
     const badCmd = path.join(binDir, 'broken-cli.cmd');
     fs.writeFileSync(badCmd, '@ECHO off\r\n"%_prog%"  "%dp0%/../lib/missing.js" %*\r\n', 'utf8');
 
     assert.equal(isCommandOnPath('demo-cli', { pathEnv: binDir, pathExtEnv: '.CMD;.EXE' }), true);
     assert.equal(isCommandOnPath('bad;cmd', { pathEnv: binDir, pathExtEnv: '.CMD' }), false);
 
-    const resolvedGood = resolveBuildRemoteCommand({
+    const resolvedEscape = resolveBuildRemoteCommand({
       cliCommandName: 'demo-cli',
       pathEnv: binDir,
       pathExtEnv: '.CMD',
+      bundledBuildRemoteCliPath: null,
+    });
+    assert.equal(resolvedEscape.runnable, false);
+    const resolvedGood = resolveBuildRemoteCommand({
+      cliCommandName: 'local-cli',
+      pathEnv: binDir,
+      pathExtEnv: '.CMD',
+      bundledBuildRemoteCliPath: null,
     });
     assert.equal(resolvedGood.runnable, true);
-    assert.equal(resolvedGood.cliEntryPath, path.resolve(realJs));
+    assert.equal(resolvedGood.cliEntryPath, path.resolve(localJs));
 
     const resolvedBroken = resolveServeRemoteCommand({
       cliCommandName: 'broken-cli',

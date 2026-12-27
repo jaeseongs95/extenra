@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
 
 const { validateSafeCssText } = require('../../src/runtime/renderer/style-manager');
 const { createSectionActionRegistry } = require('../../src/runtime/renderer/section-action-registry');
@@ -30,13 +29,19 @@ test('TC-V332-SONAR-01: style-manager linear regexes, NUL replacement, hex parse
   // Unquoted url(...) lexer branches: comment, quoted string with escape, outside backslash, quoted url, valid/invalid unquoted url
   assert.equal(
     validateSafeCssText(
-      '/* block comment */ .a\\-b { content: "hi \\"quote\\""; background: url("https://example.com/a.png"); }',
+      '/* block comment */ .a\\-b { content: "hi \\"quote\\""; background: url("#local-grad"); }',
       { scope: 'owner' }
     ).ok,
     true
   );
+  const quotedExtUrl = validateSafeCssText('.a { background: url("https://example.com/a.png"); }', { scope: 'owner' });
+  assert.equal(quotedExtUrl.ok, false);
+  assert.equal(quotedExtUrl.reason, 'ERR_UNSAFE_CSS_CONSTRUCT');
+  const unquotedExtUrl = validateSafeCssText('.a { background: url(https://example.com/a.png   ); }', { scope: 'owner' });
+  assert.equal(unquotedExtUrl.ok, false);
+  assert.equal(unquotedExtUrl.reason, 'ERR_UNSAFE_CSS_CONSTRUCT');
   assert.equal(
-    validateSafeCssText('.a { background: url(https://example.com/a.png   ); }', { scope: 'owner' }).ok,
+    validateSafeCssText('.a { background: url(#local-clip   ); }', { scope: 'owner' }).ok,
     true
   );
   assert.equal(
@@ -210,7 +215,7 @@ test('TC-V332-SONAR-02: section-action-registry linear stripCountSuffix covers a
   }
 });
 
-test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, comment stripper, and vm.compileFunction', () => {
+test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, comment stripper, and temp-dir CJS execution', () => {
   // Trailing slashes (no backtracking) across remote-bridge-server, remote-host-transport, build-remote
   const pub = normalizePublicUrl('https://bridge.example.com///');
   assert.equal(pub.ok, true);
@@ -288,8 +293,8 @@ test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, co
     ti.dispose();
   }
 
-  // vm.compileFunction CJS execution in trust-verifier (process shadowed, accurate CJS contract)
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-sonar-vm-'));
+  // Temp-dir CJS execution in trust-verifier (real Node process inside verified private extenra-mh-* directory)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-sonar-mh-'));
   try {
     fs.writeFileSync(
       path.join(dir, 'hook.js'),
@@ -298,9 +303,12 @@ test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, co
     );
     const snap = snapshotPluginBundleInMemory(dir);
     const mod = executeInMemoryMainHookBundle(snap, 'hook.js');
-    assert.equal(mod.hasProcess, false);
+    assert.equal(mod.hasProcess, true);
     assert.ok(mod.file.endsWith('hook.js'));
-    assert.equal(mod.dir, snap.realRoot);
+    assert.ok(path.basename(mod.dir).startsWith('extenra-mh-'));
+    assert.equal(path.dirname(mod.dir), fs.realpathSync(os.tmpdir()));
+    assert.equal(path.dirname(mod.file), mod.dir);
+    assert.notEqual(mod.dir, snap.realRoot);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -308,35 +316,43 @@ test('TC-V332-SONAR-03: linear trailing-slash/separator strippers, RGB regex, co
 
 test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsList, and init-main async disposal safety', async () => {
   // 1. kernel.js must fail closed with ERR_WEBCRYPTO_UNAVAILABLE instead of falling back to Math.random()
-  const kernelSrc = fs.readFileSync(KERNEL_BUNDLE_PATH, 'utf8');
-  const bareWin = {
-    document: { body: {}, head: {}, documentElement: {}, createElement: () => ({ style: {}, setAttribute() {}, appendChild() {} }) },
-    location: { protocol: 'http:', host: '127.0.0.1:4173', origin: 'http://127.0.0.1:4173' },
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  bareWin.window = bareWin;
-  const noCryptoCtx = vm.createContext({
-    window: bareWin,
-    globalThis: bareWin,
-    document: bareWin.document,
-    setTimeout,
-    clearTimeout,
-    TextEncoder,
-    TextDecoder,
-    Promise,
-  });
-  vm.runInContext(kernelSrc, noCryptoCtx);
-  const bootRes = bareWin.__addonHostKernel.boot({ hostToken: 'tok-test', docGenId: 1 });
-  assert.equal(bootRes.ok, true);
-  assert.throws(
-    () =>
-      bareWin.__addonHostKernel.stagePluginHandle(
-        { pluginId: 'demo', trustLevel: 'restricted', capabilities: ['renderer'] },
-        'tok-test'
-      ),
-    /ERR_WEBCRYPTO_UNAVAILABLE/
-  );
+  const { spawnSync } = require('node:child_process');
+  const childDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-child-'));
+  const childFile = path.join(childDir, 'no-crypto.cjs');
+  let childOut;
+  try {
+    fs.writeFileSync(
+      childFile,
+      [
+        "'use strict';",
+        'const bareWin = {',
+        '  document: { body: {}, head: {}, documentElement: {}, createElement: () => ({ style: {}, setAttribute() {}, appendChild() {} }) },',
+        "  location: { protocol: 'http:', host: '127.0.0.1:4173', origin: 'http://127.0.0.1:4173' },",
+        '  addEventListener() {},',
+        '  removeEventListener() {},',
+        '};',
+        'bareWin.window = bareWin;',
+        "Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: bareWin });",
+        "Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value: bareWin.document });",
+        "Object.defineProperty(globalThis, 'crypto', { configurable: true, writable: true, value: undefined });",
+        `require(${JSON.stringify(KERNEL_BUNDLE_PATH)});`,
+        "const bootRes = globalThis.__addonHostKernel.boot({ hostToken: 'tok-test-unit-0123456789abcdef', docGenId: 1 });",
+        'let stageErr = "";',
+        'try {',
+        "  globalThis.__addonHostKernel.stagePluginHandle({ pluginId: 'demo', trustLevel: 'restricted', capabilities: ['renderer'] }, 'tok-test-unit-0123456789abcdef');",
+        '} catch (e) { stageErr = String(e && e.message || e); }',
+        'process.stdout.write(JSON.stringify({ bootOk: bootRes.ok, stageErr }));',
+      ].join('\n'),
+      'utf8'
+    );
+    const res = spawnSync(process.execPath, [childFile], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(res.status, 0, `no-crypto child exited ${res.status}: ${res.stderr}`);
+    childOut = JSON.parse(res.stdout);
+  } finally {
+    fs.rmSync(childDir, { recursive: true, force: true });
+  }
+  assert.equal(childOut.bootOk, true);
+  assert.match(childOut.stageErr, /ERR_WEBCRYPTO_UNAVAILABLE/);
 
   // 2. SDK test-host secretsList uses deterministic comparator
   const host = createTestHost({ surface: 'desktop' });
@@ -450,6 +466,9 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
       handle(ch, fn) {
         ipcHandleHandlers.set(ch, fn);
       },
+      removeListener(ch, fn) {
+        if (ipcOnHandlers.get(ch) === fn) ipcOnHandlers.delete(ch);
+      },
       removeHandler(ch) {
         ipcHandleHandlers.delete(ch);
       },
@@ -468,6 +487,7 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
       { app, session: { defaultSession }, ipcMain }
     );
     controller.start();
+    assert.ok(ipcHandleHandlers.size > 0 && ipcOnHandlers.size > 0, 'start() must register IPC handlers before dispose()');
     await controller.reconcileMainHooks();
     assert.equal(
       controller.getAddonLifecycleStates()['sonar-reject-hook'],
@@ -488,14 +508,16 @@ test('TC-V332-SONAR-04: failure-path WebCrypto fail-closed, SDK sorted secretsLi
     assert.equal(controller.getAddonLifecycleStates()['sonar-reject-hook'], 'DISPOSED');
     const diags = controller.getDiagnostics();
     assert.ok(
-      diags.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('ASYNC_HOOK_DISPOSE_BOOM')),
-      'Broker onDispose async rejection must be caught and recorded in diagnostics'
+      diags.filter((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('ERR_MAIN_HOOK_DISPOSE_FAILED')).length >= 2,
+      'Broker onDispose and exported dispose() async rejections must be caught and recorded with closed diagnostic codes'
     );
-    assert.ok(
-      diags.some((d) => d.code === 'MAIN_HOOK_DISPOSE_ERR' && d.detail.includes('EXPORTED_DISPOSE_BOOM')),
-      'Exported dispose() async rejection must be caught and recorded in diagnostics'
+    assert.equal(
+      diags.some((d) => d.detail.includes('ASYNC_HOOK_DISPOSE_BOOM') || d.detail.includes('EXPORTED_DISPOSE_BOOM')),
+      false,
+      'Raw exception messages must not leak into diagnostics'
     );
-    assert.ok(ipcHandleHandlers.size > 0 && ipcOnHandlers.size > 0);
+    assert.equal(ipcHandleHandlers.size, 0, 'dispose() must remove registered ipcMain.handle listeners');
+    assert.equal(ipcOnHandlers.size, 0, 'dispose() must remove registered ipcMain.on listeners');
   } finally {
     process.removeListener('unhandledRejection', onUnhandledRejection);
     fs.rmSync(dir, { recursive: true, force: true });

@@ -53,7 +53,7 @@ function sha256(bufOrStr) {
 function rmDirSafe(dirPath) {
   try {
     fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function makeRestrictedManifest(pluginId, version = '1.0.0', extra = {}) {
@@ -74,6 +74,7 @@ function buildFakeRuntimeArchive(version = '3.9.4') {
     'main/init-main.js': `'use strict'; module.exports = { version: '${version}' };\n`,
     'preload/preload-bridge.cjs': "'use strict';\n",
     'renderer/kernel-bundle.cjs': "globalThis.__addonHostKernel = { boot() {} };\n",
+    'tools/build-remote-cli.cjs': "'use strict';\n",
   };
   const manifestFiles = {};
   const hasher = crypto.createHash('sha256');
@@ -679,7 +680,7 @@ test('TC-V394-08: host-self-updater applyHostUpdate blocks UNC/junction before n
     fs.mkdirSync(cleanHost, { recursive: true });
     fs.writeFileSync(
       path.join(cleanHost, 'addon-host-loader.js'),
-      'const RUNTIME_DIR = "C:\\\\data\\\\runtime\\\\11223344";\nconst cfg = { hostVersion:"3.9.3", buildSha8:"11223344" };\nmodule.exports={cfg, RUNTIME_DIR};\n',
+      'const RUNTIME_DIR = "C:\\\\data\\\\runtime\\\\11223344";\nconst H = { hostVersion:"3.9.3", buildSha8:"11223344" };\nmodule.exports={H, RUNTIME_DIR};\n',
       'utf8'
     );
     const { tarBuf, buildSha8 } = buildFakeRuntimeArchive('3.9.4');
@@ -740,7 +741,7 @@ test('TC-V394-08: host-self-updater applyHostUpdate blocks UNC/junction before n
       fetchJson: countFetchJson,
     });
     assert.equal(preErrRes.ok, false);
-    assert.equal(preErrRes.reason, 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK');
+    assert.equal(preErrRes.reason, 'ERR_RUNTIME_INSPECT_FAILED');
 
     // Inject non-directory runtimeBaseDir after first pre-network check (right before mkdir)
     let seenRuntimeLstats = 0;
@@ -748,7 +749,7 @@ test('TC-V394-08: host-self-updater applyHostUpdate blocks UNC/junction before n
     fs.mkdirSync(toctouHost, { recursive: true });
     fs.writeFileSync(
       path.join(toctouHost, 'addon-host-loader.js'),
-      'const RUNTIME_DIR = "C:\\\\data\\\\runtime\\\\11223344";\nconst cfg = { hostVersion:"3.9.3", buildSha8:"11223344" };\nmodule.exports={cfg, RUNTIME_DIR};\n',
+      'const RUNTIME_DIR = "C:\\\\data\\\\runtime\\\\11223344";\nconst H = { hostVersion:"3.9.3", buildSha8:"11223344" };\nmodule.exports={H, RUNTIME_DIR};\n',
       'utf8'
     );
     const toctouFsPromises = {
@@ -795,7 +796,7 @@ test('TC-V394-08: host-self-updater applyHostUpdate blocks UNC/junction before n
       fs.mkdirSync(path.join(hostInner, 'runtime'), { recursive: true });
       fs.writeFileSync(
         path.join(hostInner, 'addon-host-loader.js'),
-        'const RUNTIME_DIR = "C:\\\\data\\\\runtime\\\\11223344";\nconst cfg = { hostVersion:"3.9.3", buildSha8:"11223344" };\nmodule.exports={cfg, RUNTIME_DIR};\n',
+        'const RUNTIME_DIR = "C:\\\\data\\\\runtime\\\\11223344";\nconst H = { hostVersion:"3.9.3", buildSha8:"11223344" };\nmodule.exports={H, RUNTIME_DIR};\n',
         'utf8'
       );
       let sawExtractedManifest = false;
@@ -855,7 +856,7 @@ test('TC-V394-08: host-self-updater applyHostUpdate blocks UNC/junction before n
     assert.equal(rPostMkdir.reason, 'ERR_RUNTIME_BASE_NON_REGULAR_OR_SYMLINK');
     const rPreRead = await runSwapCase('pre-read');
     assert.equal(rPreRead.ok, false);
-    assert.equal(rPreRead.reason, 'ERR_SYMLINK_NOT_ALLOWED');
+    assert.equal(rPreRead.reason, 'ERR_RUNTIME_DIR_UNSAFE_PATH');
   } finally {
     rmDirSafe(root);
   }

@@ -9,9 +9,14 @@ on:
   pull_request:
     branches: ['main', 'develop']
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
-    timeout-minutes: 20
+  checks-and-e2e:
+    name: Checks, Pack & E2E (${{ matrix.os }})
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
@@ -43,10 +48,36 @@ jobs:
             exit 0
           fi
           base="${NEXUS_MIRROR_URL%/}"
-          host="${base#https://}"
-          host="${host#http://}"
+          if [[ "$NEXUS_MIRROR_URL" == *[[:space:][:cntrl:]]* ]] || [[ "$NEXUS_MIRROR_URL" == *'\'* ]] || [[ "$NEXUS_MIRROR_URL" == *'${'* ]] || ! LC_ALL=C bash -c '[[ "$1" =~ ^https://[^[:space:][:cntrl:]/?#@\\]+(/[^[:space:][:cntrl:]?#\\]*)?$ ]]' _ "$base"; then
+            echo "NEXUS_MIRROR_URL must be a valid https origin URL without whitespace, control characters, userinfo, query, or fragment." >&2
+            exit 1
+          fi
+          node -e '
+            const raw = process.env.NEXUS_MIRROR_URL || "";
+            if (!raw || /[\s\x00-\x1f\x7f\x5c]/.test(raw) || raw.includes("${")) {
+              console.error("NEXUS_MIRROR_URL must not contain whitespace, control characters, backslashes, or variable expansion.");
+              process.exit(1);
+            }
+            let u;
+            try { u = new URL(raw); } catch {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL.");
+              process.exit(1);
+            }
+            if (u.protocol !== "https:" || !u.hostname || u.username || u.password || u.search || u.hash) {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL without userinfo, query, or fragment.");
+              process.exit(1);
+            }
+          '
+          scheme="${base%%://*}"
+          without_scheme="${base#*://}"
+          without_query="${without_scheme%%[?#]*}"
+          host="${without_query%%/*}"
+          base_path="${without_query#"$host"}"
+          base_path="${base_path%/}"
+          clean_base="${scheme}://${host}${base_path}"
+          registry_path="${base_path}/repository/npm-group/"
           umask 077
-          printf 'registry=%s/repository/npm-group/\n//%s/repository/npm-group/:_authToken=${NEXUS_NPM_TOKEN}\n' "$base" "$host" > "$HOME/.npmrc"
+          printf 'registry=%s/repository/npm-group/\n//%s%s:_authToken=${NEXUS_NPM_TOKEN}\n' "$clean_base" "$host" "$registry_path" > "$HOME/.npmrc"
 
       - name: Install dependencies
         env:
@@ -58,6 +89,9 @@ jobs:
 
       - name: Pre-download Electron binary (prevents parallel test worker ETXTBSY/EBUSY race)
         run: node -e "require('electron')"
+
+      - name: Verify static, SDK, runtime, remote, and Hub integrity gates
+        run: npm run check:solid && npm run check:sdk && npm run check:runtime && npm run check:remote && npm run check:hub
 
       - name: Verify standalone @extenra/sdk npm pack (zero node_modules)
         shell: bash
@@ -73,6 +107,8 @@ jobs:
 
       - name: Verify standalone @extenra/host npm pack (prod-only deps & --build-remote)
         shell: bash
+        env:
+          NEXUS_NPM_TOKEN: ${{ secrets.NEXUS_NPM_TOKEN }}
         run: |
           set -euo pipefail
           TMP_HOST_DIR="$(mktemp -d)"
@@ -81,16 +117,150 @@ jobs:
           mkdir -p "$TMP_HOST_DIR/host" "$TMP_HOST_DIR/host-prod"
           tar -xzf "$TMP_HOST_DIR/$HOST_TGZ" -C "$TMP_HOST_DIR/host"
           cp package.json package-lock.json "$TMP_HOST_DIR/host-prod/"
-          (cd "$TMP_HOST_DIR/host-prod" && npm ci --omit=dev --ignore-scripts --offline 2>/dev/null || npm ci --omit=dev --ignore-scripts)
+          (
+            cd "$TMP_HOST_DIR/host-prod"
+            if ! npm ci --omit=dev --ignore-scripts --offline; then
+              echo "Offline prod-only npm ci failed; retrying online." >&2
+              npm ci --omit=dev --ignore-scripts
+            fi
+          )
           NODE_PATH="$TMP_HOST_DIR/host-prod/node_modules" node "$TMP_HOST_DIR/host/package/bin/addon-host.js" --version
           NODE_PATH="$TMP_HOST_DIR/host-prod/node_modules" node -e "const api = require(process.argv[1]); if (typeof api.validateAddonManifest !== 'function' || typeof api.createElectronHostLifecyclePort !== 'function') process.exit(1);" "$TMP_HOST_DIR/host/package"
           NODE_PATH="$TMP_HOST_DIR/host-prod/node_modules" node "$TMP_HOST_DIR/host/package/bin/addon-host.js" --build-remote --no-addons --out-dir "$TMP_HOST_DIR/remote-out"
           node "$TMP_HOST_DIR/host/package/dist/runtime/tools/build-remote-cli.cjs" --no-addons --out-dir "$TMP_HOST_DIR/remote-out-bundled"
 
-      - name: Run full v6 verification suite (Linux headless Electron via xvfb-run)
+      - name: Run conformance and E2E suites (Linux headless Electron via xvfb-run)
         if: runner.os == 'Linux'
-        run: xvfb-run -a npm run test:all
+        run: xvfb-run -a node --test --test-concurrency=1 "test/conformance/**/*.test.js" "test/e2e/electron-real-runtime.test.js" && xvfb-run -a npm run test:e2e:remote && xvfb-run -a npm run test:e2e:isolated
 
-      - name: Run full v6 verification suite (Windows / macOS native Electron)
+      - name: Run conformance and E2E suites (Windows / macOS native Electron)
         if: runner.os != 'Linux'
-        run: npm run test:all
+        run: node --test --test-concurrency=1 "test/conformance/**/*.test.js" "test/e2e/electron-real-runtime.test.js" && npm run test:e2e:remote && npm run test:e2e:isolated
+
+  unit:
+    name: Unit (${{ matrix.os }} ${{ matrix.shard }}/${{ matrix.total }})
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            shard: 1
+            total: 3
+          - os: ubuntu-latest
+            shard: 2
+            total: 3
+          - os: ubuntu-latest
+            shard: 3
+            total: 3
+          - os: windows-latest
+            shard: 1
+            total: 3
+          - os: windows-latest
+            shard: 2
+            total: 3
+          - os: windows-latest
+            shard: 3
+            total: 3
+          - os: macos-latest
+            shard: 1
+            total: 1
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Configure npm Nexus mirror
+        shell: bash
+        env:
+          NEXUS_MIRROR_URL: ${{ secrets.NEXUS_MIRROR_URL }}
+          NEXUS_NPM_TOKEN: ${{ secrets.NEXUS_NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NEXUS_MIRROR_URL:-}" ] || [ -z "${NEXUS_NPM_TOKEN:-}" ]; then
+            echo "Nexus npm mirror secrets not configured; using default npm registry."
+            exit 0
+          fi
+          base="${NEXUS_MIRROR_URL%/}"
+          if [[ "$NEXUS_MIRROR_URL" == *[[:space:][:cntrl:]]* ]] || [[ "$NEXUS_MIRROR_URL" == *'\'* ]] || [[ "$NEXUS_MIRROR_URL" == *'${'* ]] || ! LC_ALL=C bash -c '[[ "$1" =~ ^https://[^[:space:][:cntrl:]/?#@\\]+(/[^[:space:][:cntrl:]?#\\]*)?$ ]]' _ "$base"; then
+            echo "NEXUS_MIRROR_URL must be a valid https origin URL without whitespace, control characters, userinfo, query, or fragment." >&2
+            exit 1
+          fi
+          node -e '
+            const raw = process.env.NEXUS_MIRROR_URL || "";
+            if (!raw || /[\s\x00-\x1f\x7f\x5c]/.test(raw) || raw.includes("${")) {
+              console.error("NEXUS_MIRROR_URL must not contain whitespace, control characters, backslashes, or variable expansion.");
+              process.exit(1);
+            }
+            let u;
+            try { u = new URL(raw); } catch {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL.");
+              process.exit(1);
+            }
+            if (u.protocol !== "https:" || !u.hostname || u.username || u.password || u.search || u.hash) {
+              console.error("NEXUS_MIRROR_URL must be a valid https origin URL without userinfo, query, or fragment.");
+              process.exit(1);
+            }
+          '
+          scheme="${base%%://*}"
+          without_scheme="${base#*://}"
+          without_query="${without_scheme%%[?#]*}"
+          host="${without_query%%/*}"
+          base_path="${without_query#"$host"}"
+          base_path="${base_path%/}"
+          clean_base="${scheme}://${host}${base_path}"
+          registry_path="${base_path}/repository/npm-group/"
+          umask 077
+          printf 'registry=%s/repository/npm-group/\n//%s%s:_authToken=${NEXUS_NPM_TOKEN}\n' "$clean_base" "$host" "$registry_path" > "$HOME/.npmrc"
+
+      - name: Install dependencies
+        env:
+          NEXUS_NPM_TOKEN: ${{ secrets.NEXUS_NPM_TOKEN }}
+        run: npm ci
+
+      - name: Pre-download Electron binary (prevents parallel test worker ETXTBSY/EBUSY race)
+        run: node -e "require('electron')"
+
+      - name: Run sharded unit suite
+        shell: bash
+        env:
+          SHARD_IDX: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ matrix.total }}
+        run: |
+          set -euo pipefail
+          SHARD_FILES=()
+          while IFS= read -r f; do
+            f="${f%$'\r'}"
+            [ -n "$f" ] && SHARD_FILES+=("$f")
+          done < <(node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const idx = Number(process.env.SHARD_IDX) - 1;
+            const total = Number(process.env.SHARD_TOTAL);
+            const files = [];
+            (function walk(dir) {
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) walk(full);
+                else if (ent.isFile() && ent.name.endsWith(".test.js")) {
+                  files.push({ rel: full.split(path.sep).join("/"), size: fs.statSync(full).size });
+                }
+              }
+            })("test/unit");
+            files.sort((a, b) => (b.size - a.size) || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+            const picked = files.filter((_, i) => (i % total) === idx).map((f) => f.rel);
+            if (picked.length === 0) process.exit(1);
+            process.stdout.write(picked.join("\n") + "\n");
+          ')
+          echo "Running ${#SHARD_FILES[@]} unit test files in shard ${SHARD_IDX}/${SHARD_TOTAL}"
+          node --test "${SHARD_FILES[@]}"

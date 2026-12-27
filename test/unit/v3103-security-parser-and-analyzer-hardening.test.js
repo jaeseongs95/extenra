@@ -5,8 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
 const { loadRawManifestsFromDir } = require('../../src/runtime/main/init-main');
@@ -31,6 +30,51 @@ function rmSafe(dirPath) {
   }
 }
 
+function runProbeInIsolatedProcess(code) {
+  const dir = makeTmpDir('extenra-probe-');
+  const file = path.join(dir, 'probe.cjs');
+  const source = [
+    'var hit = false;',
+    'var el = {',
+    "  setAttribute(name) { var n = String(name).toLowerCase(); if (n.startsWith('on') || n === 'srcdoc') hit = true; },",
+    '};',
+    "Object.defineProperty(el, 'innerHTML', { configurable: true, set() { hit = true; } });",
+    'var doc = {',
+    '  write() { hit = true; },',
+    '  createElement(tag) { if (String(tag).toLowerCase() === "script") hit = true; return el; },',
+    '};',
+    'var DocumentCtor = function Document() {};',
+    'DocumentCtor.prototype.write = doc.write;',
+    'var HTMLDocumentCtor = function HTMLDocument() {};',
+    'HTMLDocumentCtor.prototype.write = doc.write;',
+    'var ElementCtor = function Element() {};',
+    "Object.defineProperty(ElementCtor.prototype, 'innerHTML', { configurable: true, set() { hit = true; } });",
+    'var x = "<b>x</b>", d = { value: "<b>x</b>" }, cond = true;',
+    'var Document = DocumentCtor, HTMLDocument = HTMLDocumentCtor, Element = ElementCtor, document = doc;',
+    'var atob = (s) => Buffer.from(String(s), "base64").toString("latin1");',
+    'var setTimeout = (cb) => { if (typeof cb === "string" || (Array.isArray(cb) && typeof cb[0] === "string")) hit = true; };',
+    'var __eval = () => { hit = true; };',
+    'function FakeFunction() { hit = true; return () => {}; }',
+    'FakeFunction.prototype = Function.prototype;',
+    'var __env = { el, x, d, cond, Reflect, Object, String, Array, JSON, RegExp, decodeURIComponent, decodeURI, unescape, Document, HTMLDocument, Element, document, atob, setTimeout, Function: FakeFunction, eval: __eval };',
+    '__env.globalThis = __env; __env.window = __env; __env.frames = __env; __env.top = __env; __env.parent = __env;',
+    '(function(el, x, d, cond, Reflect, Object, String, Array, JSON, RegExp, decodeURIComponent, decodeURI, unescape, Document, HTMLDocument, Element, document, atob, setTimeout, globalThis, window, frames, top, parent, Function, eval) {',
+    '  {',
+    code,
+    '  }',
+    '})(__env.el, __env.x, __env.d, __env.cond, __env.Reflect, __env.Object, __env.String, __env.Array, __env.JSON, __env.RegExp, __env.decodeURIComponent, __env.decodeURI, __env.unescape, __env.Document, __env.HTMLDocument, __env.Element, __env.document, __env.atob, __env.setTimeout, __env.globalThis, __env.window, __env.frames, __env.top, __env.parent, __env.Function, __env.eval);',
+    'process.stdout.write(JSON.stringify({ hit }));',
+  ].join('\n');
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const res = spawnSync(process.execPath, [file], { encoding: 'utf8', timeout: 5000 });
+    if (res.status !== 0) throw new Error(`Probe exited ${res.status}: ${res.stderr}`);
+    return Boolean(JSON.parse(res.stdout).hit);
+  } finally {
+    rmSafe(dir);
+  }
+}
+
 function assertBothModes(code, expectedOk, label) {
   const ac = scanUnsafeSinksAst(code);
   assert.equal(ac.ok, expectedOk, `Acorn expected ok=${expectedOk} for ${label}: ${JSON.stringify(ac.violations)}`);
@@ -38,74 +82,7 @@ function assertBothModes(code, expectedOk, label) {
 }
 
 function createV8ProbeRunner() {
-  return (code) => {
-    let hit = false;
-    const el = {
-      setAttribute(name) {
-        if (String(name).toLowerCase().startsWith('on') || String(name).toLowerCase() === 'srcdoc') hit = true;
-      },
-    };
-    Object.defineProperty(el, 'innerHTML', {
-      configurable: true,
-      set() {
-        hit = true;
-      },
-    });
-    const doc = {
-      write() {
-        hit = true;
-      },
-      createElement(tag) {
-        if (String(tag).toLowerCase() === 'script') hit = true;
-        return el;
-      },
-    };
-    const DocumentCtor = function Document() {};
-    DocumentCtor.prototype.write = doc.write;
-    const HTMLDocumentCtor = function HTMLDocument() {};
-    HTMLDocumentCtor.prototype.write = doc.write;
-    const ElementCtor = function Element() {};
-    Object.defineProperty(ElementCtor.prototype, 'innerHTML', { configurable: true, set() { hit = true; } });
-    const ctx = vm.createContext({
-      el,
-      x: '<b>x</b>',
-      d: { value: '<b>x</b>' },
-      cond: true,
-      Reflect,
-      Object,
-      String,
-      Array,
-      JSON,
-      RegExp,
-      decodeURIComponent,
-      decodeURI,
-      unescape,
-      Document: DocumentCtor,
-      HTMLDocument: HTMLDocumentCtor,
-      Element: ElementCtor,
-      document: doc,
-      atob: (s) => Buffer.from(String(s), 'base64').toString('latin1'),
-      setTimeout: (cb) => {
-        if (typeof cb === 'string' || (Array.isArray(cb) && typeof cb[0] === 'string')) hit = true;
-      },
-    });
-    ctx.globalThis = ctx;
-    ctx.window = ctx;
-    ctx.frames = ctx;
-    ctx.top = ctx;
-    ctx.parent = ctx;
-    ctx.eval = () => {
-      hit = true;
-    };
-    function FakeFunction() {
-      hit = true;
-      return () => {};
-    }
-    FakeFunction.prototype = Function.prototype;
-    ctx.Function = FakeFunction;
-    vm.runInContext(code, ctx);
-    return hit;
-  };
+  return (code) => runProbeInIsolatedProcess(code);
 }
 
 // ============================================================================
@@ -338,7 +315,7 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     fs.mkdirSync(stubManifestDir, { recursive: true });
     const targetManifest = path.join(stubManifestDir, 'addon-manifest.json');
     const realTargetManifest = path.join(fs.realpathSync(stubManifestDir), 'addon-manifest.json');
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (
         typeof p === 'string' &&
         (path.resolve(p).toLowerCase() === targetManifest.toLowerCase() ||
@@ -347,9 +324,9 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
         return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
       }
       return origLstat.call(fs, p, ...rest);
-    };
+    });
     const resStubManifest = cmdInit(stubManifestDir, 'stub-m');
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(resStubManifest.ok, false);
     assert.match(resStubManifest.errors[0], /Symlink forbidden/i);
 
@@ -357,7 +334,7 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     fs.mkdirSync(path.join(stubIndexDir, 'src'), { recursive: true });
     const targetIndex = path.join(stubIndexDir, 'src', 'index.js');
     const realTargetIndex = path.join(fs.realpathSync(stubIndexDir), 'src', 'index.js');
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (
         typeof p === 'string' &&
         (path.resolve(p).toLowerCase() === targetIndex.toLowerCase() ||
@@ -366,9 +343,9 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
         return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
       }
       return origLstat.call(fs, p, ...rest);
-    };
+    });
     const resStubIndex = cmdInit(stubIndexDir, 'stub-i');
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(resStubIndex.ok, false);
     assert.match(resStubIndex.errors[0], /Symlink forbidden/i);
 
@@ -405,7 +382,7 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     const realEaccesSubDir = fs.realpathSync(eaccesSubDir);
     const srcTarget = path.join(eaccesSubDir, 'src');
     const realSrcTarget = path.join(realEaccesSubDir, 'src');
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (
         typeof p === 'string' &&
         (path.resolve(p).toLowerCase() === srcTarget.toLowerCase() ||
@@ -416,14 +393,14 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
         throw err;
       }
       return origLstat.call(fs, p, ...rest);
-    };
+    });
     const resSubErr = cmdInit(eaccesSubDir, 'sub-err');
     assert.equal(resSubErr.ok, false);
     assert.match(resSubErr.errors[0], /Cannot prepare init src directory/i);
 
     const manifestTarget = path.join(eaccesSubDir, 'addon-manifest.json');
     const realManifestTarget = path.join(realEaccesSubDir, 'addon-manifest.json');
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (
         typeof p === 'string' &&
         (path.resolve(p).toLowerCase() === manifestTarget.toLowerCase() ||
@@ -434,9 +411,9 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
         throw err;
       }
       return origLstat.call(fs, p, ...rest);
-    };
+    });
     const resManErr = cmdInit(eaccesSubDir, 'man-err');
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(resManErr.ok, false);
     assert.match(resManErr.errors[0], /Cannot inspect addon-manifest\.json path/i);
 
@@ -474,7 +451,7 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     assert.equal(initOut.ok, true);
     assert.equal(checkOut.ok, true);
   } finally {
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     rmSafe(root);
     rmSafe(outside);
   }

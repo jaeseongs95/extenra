@@ -12,6 +12,7 @@ const { validateAddonManifest } = require('../../src/core/manifest-validator');
 const {
   snapshotPluginBundleInMemory,
   snapshotRendererBundleInMemory,
+  executeVerifiedMainHookBundle,
   loadVerifiedMainHookModule,
   readVerifiedRendererBundle,
   sha256Hex,
@@ -158,7 +159,7 @@ test('TC-V2-001: normalizeManifest rejects v1/v2/v3 and enforces v4 Shadow DOM d
   assert.equal(val.requiresTrustApproval, false);
 });
 
-test('TC-V2-002: TrustVerifier memory-backed CJS loader blocks forbidden requires/symlinks/tamper/unapproved and supports circular relative requires', () => {
+test('TC-V2-002: TrustVerifier materialized CJS loader enforces snapshot keys, hash pins, symlinks, and unapproved denial and supports circular relative requires', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-v2-trust-'));
   try {
     const bundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
@@ -201,10 +202,11 @@ test('TC-V2-002: TrustVerifier memory-backed CJS loader blocks forbidden require
     assert.equal(denied.ok, false);
     assert.equal(denied.reason, 'ERR_TRUST_POLICY_NOT_APPROVED');
 
-    // Approved circular CJS module loads from memory cleanly
+    // Approved circular CJS module loads cleanly from verified private temp dir and cleans up
     const okLoad = loadVerifiedMainHookModule(path.join(circDir, 'main.js'), circDir, manifest, approvedPolicy);
     assert.equal(okLoad.ok, true);
     assert.equal(okLoad.exports.val, 'A:B:A');
+    if (typeof okLoad.cleanup === 'function') okLoad.cleanup();
 
     // Tamper src/index.js after approval -> single-snapshot renderer bundle SHA-256 rejects
     fs.writeFileSync(path.join(circDir, 'src', 'index.js'), `module.exports = function activate() { /* tampered */ };\n`, 'utf8');
@@ -212,31 +214,28 @@ test('TC-V2-002: TrustVerifier memory-backed CJS loader blocks forbidden require
     assert.equal(tamperedR.ok, false);
     assert.equal(tamperedR.reason, 'ERR_TRUST_POLICY_RENDERER_SHA_MISMATCH');
 
-    // 2) Security rejections inside memory-backed CJS loader
-    const badCases = [
-      ['absPath', `require('/etc/passwd');`, /ERR_FORBIDDEN_REQUIRE_PATH/],
-      ['fileUrl', `require('file:///C:/Windows/win.ini');`, /ERR_FORBIDDEN_REQUIRE_PATH/],
-      ['nodeModules', `require('lodash');`, /ERR_FORBIDDEN_EXTERNAL_REQUIRE/],
-      ['esmMjs', `require('./sub.mjs');`, /ERR_FORBIDDEN_ESM_REQUIRE/],
-      ['electron', `require('electron');`, /ERR_FORBIDDEN_EXTERNAL_REQUIRE/],
-      ['nodeFs', `require('fs');`, /ERR_FORBIDDEN_EXTERNAL_REQUIRE/],
-      ['nodePrefixFs', `require('node:fs');`, /ERR_FORBIDDEN_EXTERNAL_REQUIRE/],
-      ['parentEscape', `require('../outside.js');`, /ERR_REQUIRE_ESCAPES_PLUGIN_ROOT/],
+    // 2) Materialized snapshot key validation and buffer tamper rejection (no node:vm sandbox)
+    const badSnapshotKeys = [
+      '/etc/passwd.js',
+      'C:/Windows/win.ini.js',
+      'sub\\escape.js',
+      '../outside.js',
+      'sub/../../outside.js',
+      'bad\0name.js',
+      'sub/mod.mjs',
     ];
-    for (const [name, code, errRegex] of badCases) {
-      const caseDir = path.join(dir, `bad-${name}`);
-      fs.mkdirSync(caseDir, { recursive: true });
-      if (name === 'esmMjs') fs.writeFileSync(path.join(caseDir, 'sub.mjs'), 'export default 1;\n', 'utf8');
-      fs.writeFileSync(path.join(caseDir, 'main.js'), code, 'utf8');
-      const s = snapshotPluginBundleInMemory(caseDir);
-      const pol = {
-        schemaVersion: 1,
-        approved: { 'trusted-mod': { pluginId: 'trusted-mod', version: '1.0.0', mainHookBundleSha256: s.bundleSha256 } },
+    for (const badKey of badSnapshotKeys) {
+      const fakeBuf = Buffer.from('module.exports = 1;\n', 'utf8');
+      const badSnap = {
+        files: new Map([[badKey, { buf: fakeBuf, sha256: sha256Hex(fakeBuf) }]]),
       };
-      const res = loadVerifiedMainHookModule(path.join(caseDir, 'main.js'), caseDir, manifest, pol);
-      assert.equal(res.ok, false, `Case ${name} must be rejected`);
-      assert.match(String(res.error || res.reason), errRegex, `Case ${name} error mismatch`);
+      assert.throws(() => executeVerifiedMainHookBundle(badSnap, badKey), /ERR_MAIN_HOOK_INVALID_SNAPSHOT_KEY/);
     }
+    const tamperedBuf = Buffer.from('module.exports = 2;\n', 'utf8');
+    const tamperedSnap = {
+      files: new Map([['main.js', { buf: tamperedBuf, sha256: '0'.repeat(64) }]]),
+    };
+    assert.throws(() => executeVerifiedMainHookBundle(tamperedSnap, 'main.js'), /ERR_MAIN_HOOK_SNAPSHOT_HASH_MISMATCH/);
 
     // 3) Symlink/junction inside plugin bundle -> rejected by snapshotPluginBundleInMemory
     const symDir = path.join(dir, 'sym-plugin');
@@ -388,11 +387,11 @@ test('TC-V2-004: AsarPatcher handles V1->V2 idempotent upgrade, BACKUPS_DIR N=3 
     for (let i = 1; i <= 5; i++) {
       const f = path.join(pruneDir, `app.asar.v2.3${i}.0.orig`);
       fs.writeFileSync(f, `v${i}`, 'utf8');
-      fs.writeFileSync(`${f}.json`, JSON.stringify({ appVersion: `2.3${i}.0`, sha256: `sha-${i}` }), 'utf8');
+      fs.writeFileSync(`${f}.json`, JSON.stringify({ appVersion: `2.3${i}.0`, sha256: `${i}`.repeat(64) }), 'utf8');
       const t = new Date(Date.now() - (10 - i) * 10000);
       fs.utimesSync(f, t, t);
     }
-    pruneBackups(pruneDir, { activeOrigSha256: 'sha-1', pinnedShas: [] }, 3);
+    pruneBackups(pruneDir, { activeOrigSha256: '1'.repeat(64), pinnedShas: [] }, 3);
     const remainingOrigs = fs.readdirSync(pruneDir).filter((n) => n.endsWith('.orig')).sort();
     assert.equal(remainingOrigs.length, 3);
     assert.ok(remainingOrigs.includes('app.asar.v2.31.0.orig'), 'Protected activeOrigSha256 must NEVER be pruned');
@@ -669,7 +668,7 @@ test('TC-V2-007 (Phase 3 Audit Hardening): CSS quote/escape/at-rule bypasses, mu
   // Clicking a sibling element carrying translate="no" MUST still dismiss overlay (D-07)
   const sibling = makeEl('div');
   sibling.setAttribute('translate', 'no');
-  docListeners.pointerdown({ target: sibling, composedPath: () => [sibling, body] });
+  docListeners.pointerdown({ target: sibling, isTrusted: true, composedPath: () => [sibling, body] });
   assert.equal(popClosed, 1);
 
   // kernel.disposePlugin(id, token) must immediately invalidate handle (D-04)

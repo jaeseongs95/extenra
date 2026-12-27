@@ -180,5 +180,8 @@ node ./bin/addon-host.js --serve-remote --once
 ```bash
 node --test test/unit/v23-remote-web-adapter.test.js
 node --test test/unit/v27-universal-remote-web.test.js
+node --test test/unit/v603-self-update-compat-and-bundled-builder.test.js
+node --test test/unit/v605-renderer-and-remote-regressions.test.js
 node --test test/e2e/v23-remote-web-chromium.test.js
+node --test test/e2e/v605-security-and-a11y.test.js
 ```

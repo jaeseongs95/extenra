@@ -35,6 +35,7 @@ const {
   launchHostWithReconcile,
 } = require('./update-reconciler');
 const { createUpdateManager } = require('../../runtime/main/update-manager');
+const { verifyDistRuntimeTreeIntegrity } = require('../../runtime/main/host-self-updater');
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
@@ -43,31 +44,32 @@ const {
   readFileBoundedNoFollowSync,
 } = require('../fs-safety');
 const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
+const { parseSafeJson } = require('../../runtime/shared/safe-json');
 
 const DIST_RUNTIME_DIR = path.resolve(__dirname, '..', '..', '..', 'dist', 'runtime');
 const DEFAULT_CLI_ENTRY_PATH = path.resolve(__dirname, '..', '..', '..', 'bin', 'addon-host.js');
 const HOST_CLI_META_FILENAME = 'host-cli.json';
-const REQUIRED_RUNTIME_FILES = Object.freeze([
-  'build-manifest.json',
-  'main/init-main.js',
-  'preload/preload-bridge.cjs',
-  'renderer/kernel-bundle.cjs',
-]);
 
 function writeHostCliMetaIfAvailable(hostDataDir, cliEntryPath, paths = null, asarResult = null) {
   if (!hostDataDir || typeof hostDataDir !== 'string' || !cliEntryPath || typeof cliEntryPath !== 'string') {
-    return null;
+    return { ok: false, path: null, warning: 'HOST_CLI_META_PATH_MISSING' };
   }
   try {
     const resolvedCli = path.resolve(cliEntryPath);
-    const cliStat = lstatSafeNoFollow(resolvedCli);
-    if (!cliStat || cliStat.isSymbolicLink() || !cliStat.isFile()) {
-      return null;
+    if (isUnsafePlatformPath(resolvedCli) || hasUnsafeAncestorDirectory(resolvedCli)) {
+      return { ok: false, path: null, warning: 'HOST_CLI_META_CLI_MISSING_OR_UNSAFE' };
+    }
+    const cliStat = lstatSafeNoFollow(resolvedCli, fs, { bigint: true });
+    if (!cliStat || cliStat.isSymbolicLink() || !cliStat.isFile() || statNlinkExceedsOne(cliStat)) {
+      return { ok: false, path: null, warning: 'HOST_CLI_META_CLI_MISSING_OR_UNSAFE' };
     }
     const metaPath = path.join(hostDataDir, HOST_CLI_META_FILENAME);
-    const metaStat = lstatSafeNoFollow(metaPath);
-    if (metaStat && (metaStat.isSymbolicLink() || !metaStat.isFile())) {
-      return null;
+    if (isUnsafePlatformPath(metaPath) || hasUnsafeAncestorDirectory(metaPath)) {
+      return { ok: false, path: null, warning: 'HOST_CLI_META_TARGET_UNSAFE' };
+    }
+    const metaStat = lstatSafeNoFollow(metaPath, fs, { bigint: true });
+    if (metaStat && (metaStat.isSymbolicLink() || !metaStat.isFile() || statNlinkExceedsOne(metaStat))) {
+      return { ok: false, path: null, warning: 'HOST_CLI_META_TARGET_UNSAFE' };
     }
     const appExecutablePath = paths && typeof paths.APP_EXECUTABLE_PATH === 'string' ? paths.APP_EXECUTABLE_PATH : null;
     const asarPath = paths && typeof paths.ASAR_PATH === 'string' ? paths.ASAR_PATH : null;
@@ -95,9 +97,10 @@ function writeHostCliMetaIfAvailable(hostDataDir, cliEntryPath, paths = null, as
         2
       ) + '\n';
     writeAtomicSync(metaPath, payload);
-    return metaPath;
-  } catch (_err) {
-    return null;
+    return { ok: true, path: metaPath, warning: null };
+  } catch (err) {
+    const code = err && typeof err.code === 'string' && err.code ? err.code : 'ERR_WRITE_FAILED';
+    return { ok: false, path: null, warning: `HOST_CLI_META_WRITE_FAILED:${code}` };
   }
 }
 
@@ -164,18 +167,30 @@ function readDistRuntimeBuildInfo(distRuntimeDir = DIST_RUNTIME_DIR) {
     if (!readRes.ok || typeof readRes.text !== 'string') {
       return null;
     }
-    const data = JSON.parse(readRes.text);
+    const data = parseSafeJson(readRes.text);
     if (data && typeof data.buildSha8 === 'string' && /^[a-f0-9]{8}$/.test(data.buildSha8)) {
       return { distRuntimeDir, buildSha8: data.buildSha8, manifest: data };
     }
-  } catch (_err) {}
+  } catch (_err) {
+    return null;
+  }
   return null;
 }
 
 function verifyStagedRuntimeIntegrity(runtimeDir, expectedBuildSha8 = null) {
+  if (!runtimeDir || typeof runtimeDir !== 'string' || isUnsafePlatformPath(runtimeDir)) {
+    return { ok: false, reason: 'ERR_STAGED_RUNTIME_MISSING' };
+  }
+  try {
+    if (hasUnsafeAncestorDirectory(runtimeDir)) {
+      return { ok: false, reason: 'ERR_STAGED_RUNTIME_MISSING' };
+    }
+  } catch (_err) {
+    return { ok: false, reason: 'ERR_STAGED_RUNTIME_MISSING' };
+  }
   let dirStat = null;
   try {
-    dirStat = runtimeDir ? lstatSafeNoFollow(runtimeDir) : null;
+    dirStat = lstatSafeNoFollow(runtimeDir);
   } catch (_err) {
     dirStat = null;
   }
@@ -189,18 +204,20 @@ function verifyStagedRuntimeIntegrity(runtimeDir, expectedBuildSha8 = null) {
   if (expectedBuildSha8 && info.buildSha8 !== expectedBuildSha8) {
     return { ok: false, reason: 'ERR_STAGED_RUNTIME_SHA_MISMATCH', buildSha8: info.buildSha8 };
   }
-  for (const rel of REQUIRED_RUNTIME_FILES) {
-    const full = path.join(runtimeDir, ...rel.split('/'));
-    try {
-      const fileStat = lstatSafeNoFollow(full, fs, { bigint: true });
-      if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile() || statNlinkExceedsOne(fileStat)) {
-        return { ok: false, reason: `ERR_STAGED_RUNTIME_FILE_MISSING:${rel}` };
-      }
-    } catch (_err) {
-      return { ok: false, reason: `ERR_STAGED_RUNTIME_FILE_MISSING:${rel}` };
+  const treeRes = verifyDistRuntimeTreeIntegrity(runtimeDir);
+  if (!treeRes.ok) {
+    if (treeRes.reason && treeRes.reason.startsWith('ERR_RUNTIME_FILE_MISSING:')) {
+      return { ok: false, reason: `ERR_STAGED_RUNTIME_FILE_MISSING:${treeRes.reason.slice('ERR_RUNTIME_FILE_MISSING:'.length)}` };
     }
+    if (treeRes.reason === 'ERR_RUNTIME_BUILD_MANIFEST_INVALID') {
+      return { ok: false, reason: 'ERR_STAGED_RUNTIME_MANIFEST_INVALID' };
+    }
+    if (treeRes.reason === 'ERR_RUNTIME_DIR_MISSING' || treeRes.reason === 'ERR_RUNTIME_DIR_UNSAFE_PATH') {
+      return { ok: false, reason: 'ERR_STAGED_RUNTIME_MISSING' };
+    }
+    return { ok: false, reason: 'ERR_STAGED_RUNTIME_INTEGRITY_MISMATCH', file: treeRes.file };
   }
-  return { ok: true, buildSha8: info.buildSha8, runtimeDir };
+  return { ok: true, buildSha8: treeRes.buildSha8, runtimeDir };
 }
 
 function inspectInstalledLoader(loaderScriptPath, runtimeBaseDir) {
@@ -221,20 +238,36 @@ function inspectInstalledLoader(loaderScriptPath, runtimeBaseDir) {
   }
   const src = loaderRead.text;
   const shaMatch =
-    src.match(/(?:["']?buildSha8["']?)\s*:\s*["']([a-f0-9]{8})["']/) || src.match(/,\s*build\s+([a-f0-9]{8})\)/);
+    src.match(/["']?buildSha8["']?\s*:\s*["']([a-f0-9]{8})["']/) || src.match(/,\s*build\s+([a-f0-9]{8})\)/);
   const installedBuildSha8 = shaMatch ? shaMatch[1] : null;
   const loaderDir = path.dirname(loaderScriptPath);
   let stagedRuntimeDir = null;
-  const relMatch = src.match(/const\s+RUNTIME_DIR\s*=\s*path\.resolve\(__dirname,\s*"([^"]+)"\)/);
+  const relMatch = src.match(
+    /(?:const|,)\s+RUNTIME_DIR\s*=\s*(?:require\(\s*['"](?:node:)?path['"]\s*\)|path)\.resolve\(\s*__dirname\s*,\s*(?:"([^"]+)"|'([^']+)')\s*\)/
+  );
   if (relMatch) {
-    stagedRuntimeDir = path.resolve(loaderDir, relMatch[1]);
-  } else {
-    const absMatch = src.match(/const\s+RUNTIME_DIR\s*=\s*"([^"]+)"/);
-    if (absMatch) {
+    let rawRel = relMatch[1] !== undefined ? relMatch[1] : relMatch[2];
+    if (relMatch[1] !== undefined) {
       try {
-        stagedRuntimeDir = JSON.parse(`"${absMatch[1]}"`);
-      } catch (_e) {
-        stagedRuntimeDir = absMatch[1];
+        const parsedRel = parseSafeJson(`"${relMatch[1]}"`);
+        if (typeof parsedRel === 'string') rawRel = parsedRel;
+      } catch (_relParseErr) {
+        rawRel = relMatch[1];
+      }
+    }
+    stagedRuntimeDir = path.resolve(loaderDir, rawRel);
+  } else {
+    const absMatch = src.match(/(?:const|,)\s+RUNTIME_DIR\s*=\s*(?:"([^"]+)"|'([^']+)')/);
+    if (absMatch) {
+      if (absMatch[1] !== undefined) {
+        try {
+          const parsedAbs = parseSafeJson(`"${absMatch[1]}"`);
+          stagedRuntimeDir = typeof parsedAbs === 'string' ? parsedAbs : absMatch[1];
+        } catch (_e) {
+          stagedRuntimeDir = absMatch[1];
+        }
+      } else {
+        stagedRuntimeDir = absMatch[2].replace(/\\'/g, "'").replace(/\\\\/g, '\\');
       }
     } else if (installedBuildSha8 && runtimeBaseDir) {
       stagedRuntimeDir = path.join(runtimeBaseDir, installedBuildSha8);
@@ -253,7 +286,7 @@ function inspectInstalledLoader(loaderScriptPath, runtimeBaseDir) {
 /**
  * Resolves electron paths.
  *
- * @param {string} profile
+ * @param {Record<string, unknown>} profile
  * @param {NodeJS.ProcessEnv} [env]
  * @param {unknown} [pathOverrides]
  * @returns {Record<string, unknown>}
@@ -357,6 +390,7 @@ function createElectronHostLifecyclePort({
     let loaderStaged = false;
     let stagedRuntimeDir = null;
     let createdNewRuntimeDir = false;
+    const stageCleanupWarnings = [];
 
     const compensateStaged = () => {
       let ok = true;
@@ -364,16 +398,32 @@ function createElectronHostLifecyclePort({
         try {
           if (hadPrevLoader && prevLoaderContent !== null) {
             writeAtomicSync(paths.LOADER_SCRIPT_PATH, prevLoaderContent);
-          } else if (lstatSafeNoFollow(paths.LOADER_SCRIPT_PATH)) {
-            fs.unlinkSync(paths.LOADER_SCRIPT_PATH);
+          } else if (isUnsafePlatformPath(paths.LOADER_SCRIPT_PATH) || hasUnsafeAncestorDirectory(paths.LOADER_SCRIPT_PATH)) {
+            ok = false;
+          } else {
+            const loaderSt = lstatSafeNoFollow(paths.LOADER_SCRIPT_PATH, fs, { bigint: true });
+            if (loaderSt && !loaderSt.isSymbolicLink() && loaderSt.isFile() && !statNlinkExceedsOne(loaderSt)) {
+              fs.unlinkSync(paths.LOADER_SCRIPT_PATH);
+            } else if (loaderSt) {
+              ok = false;
+            }
           }
         } catch (_compErr) {
           ok = false;
         }
       }
-      if (createdNewRuntimeDir && stagedRuntimeDir && lstatSafeNoFollow(stagedRuntimeDir)) {
+      if (createdNewRuntimeDir && stagedRuntimeDir) {
         try {
-          fs.rmSync(stagedRuntimeDir, { recursive: true, force: true });
+          if (isUnsafePlatformPath(stagedRuntimeDir) || hasUnsafeAncestorDirectory(stagedRuntimeDir)) {
+            ok = false;
+          } else {
+            const stagedSt = lstatSafeNoFollow(stagedRuntimeDir);
+            if (stagedSt && !stagedSt.isSymbolicLink() && stagedSt.isDirectory()) {
+              fs.rmSync(stagedRuntimeDir, { recursive: true, force: true });
+            } else if (stagedSt) {
+              ok = false;
+            }
+          }
         } catch (_rmErr) {
           ok = false;
         }
@@ -434,14 +484,17 @@ function createElectronHostLifecyclePort({
         if (!existingCheck.ok) {
           const tmpStage = `${stagedRuntimeDir}.tmp-${process.pid}-${Date.now()}`;
           let displacedCorruptDir = null;
+          const assertNotSymlinkStage = (st) => {
+            if (st.isSymbolicLink()) {
+              throw new Error('ERR_RUNTIME_STAGE_UNSAFE_PATH');
+            }
+          };
           try {
             copyDirRecursive(buildInfo.distRuntimeDir, tmpStage);
             assertSafeDirPathNoFollow(paths.RUNTIME_DIR, { mustExist: true });
             const existingStaged = lstatSafeNoFollow(stagedRuntimeDir);
             if (existingStaged) {
-              if (existingStaged.isSymbolicLink()) {
-                throw new Error('ERR_RUNTIME_STAGE_UNSAFE_PATH');
-              }
+              assertNotSymlinkStage(existingStaged);
               displacedCorruptDir = `${stagedRuntimeDir}.corrupt-${process.pid}-${Date.now()}`;
               fs.renameSync(stagedRuntimeDir, displacedCorruptDir);
             }
@@ -450,16 +503,28 @@ function createElectronHostLifecyclePort({
             if (displacedCorruptDir) {
               try {
                 fs.rmSync(displacedCorruptDir, { recursive: true, force: true });
-              } catch (_rmOld) {}
+              } catch (rmOld) {
+                if (!rmOld || rmOld.code !== 'ENOENT') {
+                  stageCleanupWarnings.push(rmOld && rmOld.code ? `REMOVE_CORRUPT:${rmOld.code}` : 'REMOVE_CORRUPT_FAILED');
+                }
+              }
             }
           } catch (stageErr) {
             try {
               fs.rmSync(tmpStage, { recursive: true, force: true });
-            } catch (_e) {}
+            } catch (tmpRmErr) {
+              if (!tmpRmErr || tmpRmErr.code !== 'ENOENT') {
+                stageCleanupWarnings.push(tmpRmErr && tmpRmErr.code ? `REMOVE_TMP:${tmpRmErr.code}` : 'REMOVE_TMP_FAILED');
+              }
+            }
+            let rollbackFailed = false;
             if (displacedCorruptDir && lstatSafeNoFollow(displacedCorruptDir) && !lstatSafeNoFollow(stagedRuntimeDir)) {
               try {
                 fs.renameSync(displacedCorruptDir, stagedRuntimeDir);
-              } catch (_restoreErr) {}
+              } catch (restoreErr) {
+                rollbackFailed = true;
+                stageCleanupWarnings.push(restoreErr && restoreErr.code ? `RESTORE_BACKUP:${restoreErr.code}` : 'RESTORE_BACKUP_FAILED');
+              }
             }
             return {
               ok: false,
@@ -468,6 +533,8 @@ function createElectronHostLifecyclePort({
               reason: 'ERR_RUNTIME_STAGE_FAILED',
               error: stageErr && stageErr.message ? stageErr.message : String(stageErr),
               loaderScriptPath: paths.LOADER_SCRIPT_PATH,
+              ...(rollbackFailed ? { rollbackFailed: true } : {}),
+              ...(stageCleanupWarnings.length > 0 ? { cleanupWarnings: stageCleanupWarnings } : {}),
             };
           }
         }
@@ -488,12 +555,13 @@ function createElectronHostLifecyclePort({
         );
         loaderStaged = true;
       } catch (err) {
-        compensateStaged();
+        const compensated = compensateStaged();
         return {
           ok: false,
           status: ASAR_PATCH_STATUSES.FAILED,
           phase: 'LOADER_STAGE_FAILED',
           reason: 'ERR_LOADER_WRITE_FAILED',
+          compensated,
           error: err && err.message ? err.message : String(err),
           loaderScriptPath: paths.LOADER_SCRIPT_PATH,
         };
@@ -535,7 +603,10 @@ function createElectronHostLifecyclePort({
         };
       }
 
-      writeHostCliMetaIfAvailable(paths.HOST_DATA_DIR, cliEntryPath, paths, asar);
+      const cliMetaRes = writeHostCliMetaIfAvailable(paths.HOST_DATA_DIR, cliEntryPath, paths, asar);
+      if (cliMetaRes && !cliMetaRes.ok && cliMetaRes.warning) {
+        stageCleanupWarnings.push(cliMetaRes.warning);
+      }
 
       let status = ASAR_PATCH_STATUSES.INSTALLED;
       if (asar.status === ASAR_PATCH_STATUSES.SKIPPED_NO_ASAR) {
@@ -551,6 +622,7 @@ function createElectronHostLifecyclePort({
         runtimeEntryDir,
         loaderScriptPath: paths.LOADER_SCRIPT_PATH,
         asar,
+        ...(stageCleanupWarnings.length > 0 ? { cleanupWarnings: stageCleanupWarnings } : {}),
       };
     } finally {
       releaseExclusiveLock(paths.ADDONS_LOCK_PATH, lockRes.token);

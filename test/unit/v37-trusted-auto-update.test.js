@@ -70,10 +70,12 @@ function buildValidFakeRuntimeDir(rootDir, { overrideContent = null } = {}) {
   fs.mkdirSync(path.join(rtDir, 'main'), { recursive: true });
   fs.mkdirSync(path.join(rtDir, 'preload'), { recursive: true });
   fs.mkdirSync(path.join(rtDir, 'renderer'), { recursive: true });
+  fs.mkdirSync(path.join(rtDir, 'tools'), { recursive: true });
   const files = {
     'main/init-main.js': overrideContent || "'use strict'; module.exports = { initMain() {}, createHostRuntimeController() {} };\n",
     'preload/preload-bridge.cjs': "'use strict';\n",
     'renderer/kernel-bundle.cjs': "globalThis.__addonHostKernel = { boot() {} };\n",
+    'tools/build-remote-cli.cjs': "'use strict';\n",
   };
   const manifestFiles = {};
   const hasher = crypto.createHash('sha256');
@@ -1221,7 +1223,8 @@ test('TC-V37-EDGE-01: edge error handling, policy mutations, scheduler tick, sel
     assert.equal((await svc.applyHostUpdate({ ref: null })).ok, true);
 
     // Additional trusted-asset-verifier & host-self-updater branches
-    assert.equal(parseSha256SumsText(`${'a'.repeat(64)}  ./sub/file.js\n# comment\nbadline\n`).get('file.js'), 'a'.repeat(64));
+    assert.equal(parseSha256SumsText(`${'a'.repeat(64)}  file.js\n# comment\nbadline\n`).get('file.js'), 'a'.repeat(64));
+    assert.equal(parseSha256SumsText(`${'a'.repeat(64)}  ./sub/file.js\n`).size, 0);
     assert.equal(verifyGitHubReleaseMetadata(null, {}).reason, 'ERR_UNTRUSTED_NO_RELEASE');
     const missingHostCheck = await checkHostUpdate({
       currentHostVersion: '3.7.0',

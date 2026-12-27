@@ -63,4 +63,5 @@ flowchart LR
 - [보안 모델 및 신뢰 경계](security-model.ko.md)
 - [AddonManifest.v4 & `AddonContextV3` API 레퍼런스](API_V3.ko.md)
 - [ADR-0002: 다중 파일 모듈형 렌더러 애드온](architecture/decisions/0002-multi-file-modular-renderer-addons.ko.md)
+- [ADR-0003: 런타임 경계 및 거버넌스 예외 정책](architecture/decisions/0003-runtime-boundary-and-governance-exceptions.ko.md)
 - [원격 웹 배포 가이드](REMOTE_WEB.ko.md)

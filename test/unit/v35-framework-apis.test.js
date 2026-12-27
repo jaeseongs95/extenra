@@ -145,6 +145,11 @@ test('TC-V35-01: security-redactor and browser-io cover redaction, clipboard, ex
   const expOk = await bioFallback.exportText({ filename: 'cfg.json', content: '{"a":1}' });
   assert.equal(expOk.ok, true);
   assert.equal(expOk.filename, 'cfg.json');
+  assert.deepEqual(revoked, []);
+  const revokeDeadline = Date.now() + 2500;
+  while (revoked.length === 0 && Date.now() < revokeDeadline) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
   assert.deepEqual(revoked, ['blob:mock-1']);
 
   // importText cancel, oversize, FileReader fallback, file.text(), read error
@@ -529,7 +534,7 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
       label: 'Remote Only',
     });
     assert.equal(skippedItem.id, 'st-remote-only');
-    assert.ok(host.kernel.listStatusItems().some((i) => i.id === 'st-1'));
+    assert.ok(host.getStatusItems().some((i) => i.id === 'st-1'));
 
     const secHandle = ctx.ui.registerSectionAction({
       id: 'sec-act',
@@ -545,7 +550,7 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     });
     assert.equal(secRemote.id, 'sec-remote');
     ctx.i18n.setLocale('ko');
-    assert.ok(host.kernel.listStatusItems().some((i) => i.id === 'st-1' && i.label === '상태: 한글'));
+    assert.ok(host.getStatusItems().some((i) => i.id === 'st-1' && i.label === '상태: 한글'));
     sbItem.update({ badge: '3' });
     secHandle.update({ tooltip: 'Updated' });
 
@@ -561,9 +566,11 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     });
     assert.equal(typeof cmdH.update, 'function');
     assert.equal(ctx.ui.listCommands().some((c) => c.actionId === 'v35-cmd' && c.label === 'Cmd V35'), true);
-    host.win.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, shiftKey: true, target: host.doc.body, preventDefault() {}, stopPropagation() {} });
+    host.win.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, shiftKey: true, isTrusted: false, target: host.doc.body, preventDefault() {}, stopPropagation() {} });
+    assert.equal(cmdRan, 0);
+    host.win.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, shiftKey: true, isTrusted: true, target: host.doc.body, preventDefault() {}, stopPropagation() {} });
     assert.equal(cmdRan, 1);
-    host.win.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, shiftKey: true, isComposing: true, target: host.doc.body });
+    host.win.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, shiftKey: true, isTrusted: true, isComposing: true, target: host.doc.body });
     assert.equal(cmdRan, 1);
     cmdH.update({ label: 'Cmd Renamed', getLabel: null });
     assert.equal(ctx.ui.listCommands().some((c) => c.actionId === 'v35-cmd' && c.label === 'Cmd Renamed'), true);
@@ -596,9 +603,12 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     });
     assert.equal(typeof popEsc, 'function');
     // IME composition should NOT trigger escape handler
-    host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: true, target: host.doc.body });
+    host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: true, isTrusted: true, target: host.doc.body });
     assert.equal(escHandled.length, 0);
-    host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: false, keyCode: 27, target: host.doc.body });
+    // Untrusted Escape should NOT trigger escape handler
+    host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: false, keyCode: 27, isTrusted: false, target: host.doc.body });
+    assert.equal(escHandled.length, 0);
+    host.win.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: false, keyCode: 27, isTrusted: true, target: host.doc.body });
     assert.equal(escHandled.length, 1);
 
     // Same update twice hits canonical no-op fast path cleanly
@@ -635,6 +645,20 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     }
 
     // toast confirm with details, codeBlock, variant via ctx.ui.confirm
+    const closedShadowRoots = new WeakMap();
+    const origCreateElForDialog = host.doc.createElement.bind(host.doc);
+    host.doc.createElement = (tag) => {
+      const el = origCreateElForDialog(tag);
+      if (el && typeof el.attachShadow === 'function') {
+        const origAttachShadow = el.attachShadow.bind(el);
+        el.attachShadow = (init) => {
+          const sr = origAttachShadow(init);
+          closedShadowRoots.set(el, sr);
+          return sr;
+        };
+      }
+      return el;
+    };
     const confirmP = ctx.ui.confirm({
       title: 'Danger',
       message: 'Proceed?',
@@ -642,9 +666,11 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
       codeBlock: 'DELETE /scope',
       variant: 'danger',
     });
+    host.doc.createElement = origCreateElForDialog;
     const dialogs = host.doc.body.querySelectorAll('dialog');
     const lastDlg = dialogs[dialogs.length - 1];
-    const sr = (lastDlg.firstChild && lastDlg.firstChild.shadowRoot) || lastDlg.shadowRoot || lastDlg;
+    assert.equal(lastDlg.firstChild.shadowRoot, null, 'Confirm dialog shadowRoot must be closed');
+    const sr = closedShadowRoots.get(lastDlg.firstChild) || lastDlg.shadowRoot || lastDlg;
     const okBtn = sr.querySelector('[data-ag-dialog-confirm="1"]');
     assert.equal(okBtn.getAttribute('data-variant'), 'danger');
     okBtn.dispatchEvent({ type: 'click', isTrusted: true, stopPropagation() {} });
@@ -763,7 +789,7 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     let inlineHandle = null;
     const spc = createSettingsPageCoordinator();
     spc.registerSettingsPage(
-      { pluginId: 'v35-demo', displayName: 'v3.5 Demo' },
+      { pluginId: 'v35-demo', displayName: 'v3.5 Demo', trustLevel: 'trusted' },
       {
         id: 'v35-inline',
         title: 'V35 Inline',
@@ -784,7 +810,11 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     assert.ok(pluginNav);
     pluginNav.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
     assert.equal(inlineHandle.surfaceMode, 'inline-settings');
-    assert.equal(inlineHandle.element.getAttribute('data-ag-surface-mode'), 'inline-settings');
+    assert.equal(inlineHandle.element, null);
+    const inlineHostEl = sMain.children.find(
+      (c) => typeof c.getAttribute === 'function' && c.getAttribute('data-ag-surface-mode') === 'inline-settings'
+    );
+    assert.ok(inlineHostEl, 'Host inline-settings container must carry data-ag-surface-mode="inline-settings"');
     assert.equal(hs.openHostBridgeSection(), true);
     inlineHandle.close();
     hs.dispose();
@@ -883,7 +913,9 @@ test('TC-V35-03: createTestHost exercises all v3.5.0 AddonContextV3 APIs (Tier-2
     let fallClosed = 0;
     const fallPop = escFallCtx.ui.openPopup({ title: 'Fall', tree: { type: 'text', id: 'ft', text: 'x' }, onClose: () => { fallClosed += 1; } });
     fallPop.pushEscapeHandler(() => false);
-    escFallHost.win.dispatchEvent({ type: 'keydown', key: 'Escape', target: escFallHost.doc.body, preventDefault() {} });
+    escFallHost.win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: false, target: escFallHost.doc.body, preventDefault() {} });
+    assert.equal(fallClosed, 0);
+    escFallHost.win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true, target: escFallHost.doc.body, preventDefault() {} });
     assert.equal(fallClosed, 1);
     const abortDomP = escFallCtx.lifecycle.whenDomReady();
     escFallHost.disposePlugin('v35-esc');

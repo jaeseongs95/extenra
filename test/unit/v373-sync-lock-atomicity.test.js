@@ -32,6 +32,7 @@ function buildFakeRuntimeArchive({ version = '3.7.3', corruptManifest = false } 
     'main/init-main.js': `'use strict'; module.exports = { version: '${version}' };\n`,
     'preload/preload-bridge.cjs': "'use strict';\n",
     'renderer/kernel-bundle.cjs': "globalThis.__addonHostKernel = { boot() {} };\n",
+    'tools/build-remote-cli.cjs': "'use strict';\n",
   };
   const manifestFiles = {};
   const hasher = crypto.createHash('sha256');
@@ -188,10 +189,12 @@ test('TC-V373-LOCK-01: isPidAlive, acquirePluginSyncLock, releasePluginSyncLock 
           }
           return fs.lstatSync(p);
         },
-        writeFileSync(p, data, opts) {
-          raceWriteCalls += 1;
-          if (raceWriteCalls === 1) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
-          return fs.writeFileSync(p, data, opts);
+        openSync(p, flags, mode) {
+          if (String(p).endsWith('.extenra-sync.lock') && flags === 'wx') {
+            raceWriteCalls += 1;
+            if (raceWriteCalls === 1) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+          }
+          return fs.openSync(p, flags, mode);
         },
       },
     });

@@ -20,7 +20,17 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { buildRendererKernelBundleSource, scanPublicHygiene } = require('./build-runtime');
+
+function lstatOrNull(filePath) {
+  try {
+    return fs.lstatSync(filePath);
+  } catch (statErr) {
+    if (!statErr || (statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR')) throw statErr;
+    return null;
+  }
+}
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_SDK_DIST_DIR = path.join(REPO_ROOT, 'packages', 'sdk', 'dist');
@@ -40,16 +50,22 @@ function writeFileLf(filePath, content) {
 
 function buildSelfContainedCjsBundle(entryId, moduleDefs, banner, { allowedNodeBuiltins = [] } = {}) {
   const entries = moduleDefs.map((def) => {
+    if (typeof def.aliasTarget === 'string') {
+      return `  ${JSON.stringify(def.id)}: function(module, exports, require) {\n    module.exports = require(${JSON.stringify(def.aliasTarget)});\n  }`;
+    }
+    if (typeof def.inlineSource === 'string') {
+      return `  ${JSON.stringify(def.id)}: function(module) {\n${def.inlineSource}\n  }`;
+    }
     if (def.json) {
       const parsed = JSON.parse(readLf(def.abs));
       return `  ${JSON.stringify(def.id)}: function(module) {\n    module.exports = ${JSON.stringify(parsed)};\n  }`;
     }
     return `  ${JSON.stringify(def.id)}: function(module, exports, require) {\n${readLf(def.abs)}\n  }`;
   });
-  const builtinWhitelistLine =
-    allowedNodeBuiltins.length > 0
-      ? `  const __hostReq = require;\n  const __allowedBuiltins = new Set(${JSON.stringify(allowedNodeBuiltins)});\n`
-      : '';
+  const needsHostReq = allowedNodeBuiltins.length > 0 || moduleDefs.some((def) => typeof def.inlineSource === 'string');
+  const builtinWhitelistLine = needsHostReq
+    ? `  const __hostReq = require;\n${allowedNodeBuiltins.length > 0 ? `  const __allowedBuiltins = new Set(${JSON.stringify(allowedNodeBuiltins)});\n` : ''}`
+    : '';
   const builtinBranchLine =
     allowedNodeBuiltins.length > 0
       ? `    if (__allowedBuiltins.has(id)) return __hostReq(id);\n`
@@ -62,7 +78,7 @@ ${entries.join(',\n')}
   };
   const __cache = Object.create(null);
   function __req(id) {
-${builtinBranchLine}    const key = id.endsWith('.js') || id.endsWith('.json') ? id : id + '.js';
+${builtinBranchLine}    const key = id.endsWith('.js') || id.endsWith('.json') || id.endsWith('.cjs') ? id : id + '.js';
     if (__cache[key]) return __cache[key].exports;
     const fn = __mods[key];
     if (!fn) throw new Error('ERR_SDK_DIST_MISSING_MOD:' + key);
@@ -143,7 +159,7 @@ function buildSdkDistFileMap() {
     './renderer-bundle-snapshot.js',
     [
       { id: '../core/domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
-      { id: '../../core/domain-enums.js', abs: path.join(coreDir, 'domain-enums.js') },
+      { id: '../../core/domain-enums.js', aliasTarget: '../core/domain-enums.js' },
       { id: '../../adapters/fs-safety.js', abs: path.join(adaptersDir, 'fs-safety.js') },
       { id: './safe-json.js', abs: path.join(sharedDir, 'safe-json.js') },
       { id: './renderer-bundle-snapshot.js', abs: path.join(sharedDir, 'renderer-bundle-snapshot.js') },
@@ -156,11 +172,28 @@ function buildSdkDistFileMap() {
     './plugin-module-emitter.js',
     [
       { id: './safe-json.js', abs: path.join(sharedDir, 'safe-json.js') },
+      { id: '../../../packages/sdk/dist/acorn.cjs', inlineSource: "    module.exports = __hostReq('./acorn.cjs');" },
       { id: './plugin-module-emitter.js', abs: path.join(sharedDir, 'plugin-module-emitter.js') },
     ],
-    'Auto-generated @extenra/sdk standalone plugin-module-emitter bundle (Node node:vm builtin only).',
-    { allowedNodeBuiltins: ['node:vm'] }
+    'Auto-generated @extenra/sdk standalone plugin-module-emitter bundle (Acorn parser via sibling ./acorn.cjs, zero Node builtins).'
   );
+
+  const testHarnessBrowserBundle = `'use strict';
+// Auto-generated @extenra/sdk browser TestHarnessV1 UMD/CJS+global bundle (zero Node dependencies).
+(function(globalObj) {
+  const __mod = { exports: {} };
+  (function(module, exports) {
+${readLf(path.join(REPO_ROOT, 'packages', 'sdk', 'src', 'test-harness-browser.js'))}
+  })(__mod, __mod.exports);
+  const __frozen = Object.freeze(__mod.exports);
+  if (typeof module !== 'undefined' && module && module.exports) {
+    module.exports = __frozen;
+  }
+  if (globalObj && typeof globalObj === 'object') {
+    globalObj.ExtenraTestHarness = __frozen;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+`;
 
   const acornDistPath = require.resolve('acorn');
   const acornPkgDir = path.resolve(path.dirname(acornDistPath), '..');
@@ -196,19 +229,26 @@ function buildSdkDistFileMap() {
     'manifest-validator.cjs': manifestValidatorBundle,
     'renderer-bundle-snapshot.cjs': rendererBundleSnapshotBundle,
     'plugin-module-emitter.cjs': pluginModuleEmitterBundle,
+    'test-harness-browser.js': testHarnessBrowserBundle,
     'schemas/addon-manifest.v4.schema.json': readLf(path.join(schemasDir, 'addon-manifest.v4.schema.json')),
   };
 }
 
 function listFilesRecursive(dir, relPrefix = '') {
-  if (!fs.existsSync(dir)) return [];
+  const rootStat = lstatOrNull(dir);
+  if (!rootStat) return [];
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return [relPrefix || '<root-symlink>'];
+  }
   const out = [];
   const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
   for (let i = 0; i < entries.length; i += 1) {
     const ent = entries[i];
     const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
     const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) {
+    if (ent.isSymbolicLink()) {
+      out.push(`${rel} (symlink)`);
+    } else if (ent.isDirectory()) {
       out.push(...listFilesRecursive(full, rel));
     } else if (ent.isFile()) {
       out.push(rel);
@@ -232,12 +272,57 @@ function buildSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
   if (hygieneViolations.length > 0) {
     throw new Error(`SDK_DIST_PUBLIC_HYGIENE_VIOLATIONS:${JSON.stringify(hygieneViolations)}`);
   }
-  fs.rmSync(targetDir, { recursive: true, force: true });
-  fs.mkdirSync(targetDir, { recursive: true });
+  const resolvedTargetDir = path.resolve(targetDir);
+  const parentDir = path.dirname(resolvedTargetDir);
+  fs.mkdirSync(parentDir, { recursive: true });
+  const suffix = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const siblingStageDir = path.join(parentDir, `.sdk-dist-stage-${suffix}`);
+  const backupDir = path.join(parentDir, `.sdk-dist-bak-${suffix}`);
   const files = Object.keys(fileMap).sort((a, b) => (a < b ? -1 : 1));
-  for (let i = 0; i < files.length; i += 1) {
-    const rel = files[i];
-    writeFileLf(path.join(targetDir, ...rel.split('/')), fileMap[rel]);
+  const assertSafeSdkTargetDir = (st) => {
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error('ERR_SDK_DIST_UNSAFE_TARGET');
+    }
+  };
+  let backedUp = false;
+  try {
+    fs.mkdirSync(siblingStageDir, { recursive: true });
+    for (let i = 0; i < files.length; i += 1) {
+      const rel = files[i];
+      writeFileLf(path.join(siblingStageDir, ...rel.split('/')), fileMap[rel]);
+    }
+    const existingStat = lstatOrNull(resolvedTargetDir);
+    if (existingStat) {
+      assertSafeSdkTargetDir(existingStat);
+      fs.renameSync(resolvedTargetDir, backupDir);
+      backedUp = true;
+    }
+    fs.renameSync(siblingStageDir, resolvedTargetDir);
+  } catch (swapErr) {
+    if (backedUp && !lstatOrNull(resolvedTargetDir) && lstatOrNull(backupDir)) {
+      try {
+        fs.renameSync(backupDir, resolvedTargetDir);
+      } catch (rbErr) {
+        process.stderr.write(`[build-sdk] rollback warning: ${rbErr.message || String(rbErr)}\n`);
+      }
+    }
+    try {
+      fs.rmSync(siblingStageDir, { recursive: true, force: true });
+    } catch (cleanStageErr) {
+      if (cleanStageErr && cleanStageErr.code !== 'ENOENT') {
+        process.stderr.write(`[build-sdk] stage cleanup warning: ${cleanStageErr.message || String(cleanStageErr)}\n`);
+      }
+    }
+    throw swapErr;
+  }
+  if (backedUp) {
+    try {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    } catch (rmBakErr) {
+      if (rmBakErr && rmBakErr.code !== 'ENOENT') {
+        process.stderr.write(`[build-sdk] backup cleanup warning: ${rmBakErr.message || String(rmBakErr)}\n`);
+      }
+    }
   }
   return { ok: true, targetDir, files };
 }
@@ -262,7 +347,8 @@ function checkSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
     const rel = expectedFiles[i];
     hygieneViolations.push(...scanPublicHygiene(expectedMap[rel], rel));
     const abs = path.join(targetDir, ...rel.split('/'));
-    if (!fs.existsSync(abs)) {
+    const st = lstatOrNull(abs);
+    if (!st || st.isSymbolicLink() || !st.isFile()) {
       missing.push(rel);
       continue;
     }
@@ -281,7 +367,12 @@ function checkSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
 }
 
 if (require.main === module) {
-  const isCheck = process.argv.includes('--check');
+  const cliArgs = process.argv.slice(2);
+  let isCheck = false;
+  for (const arg of cliArgs) {
+    if (arg === '--check') isCheck = true;
+    else throw new Error(`ERR_UNKNOWN_CLI_FLAG:${arg}`);
+  }
   if (isCheck) {
     const res = checkSdkDist();
     process.stdout.write(JSON.stringify(res, null, 2) + '\n');

@@ -21,6 +21,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { CI_ELECTRON_FLAGS } = require('./electron-flags.cjs');
 
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
@@ -96,11 +97,11 @@ test(
           '[data-addon-host-owner="e2e-first"]:is(a;, *) ~ * { background: rgb(255, 0, 0) !important; }',
           'body { ~ * { color: red } }',
           '[data-addon-host-owner="e2e-first"] { + * { color: red } }',
+          '.a { x: //**/* "*/ } body { background: rgb(255, 0, 0) !important; } /* "; }',
         ]) {
           try { addonHost.ui.injectStyle('bad', badCss); } catch (e) { blockedErrors.push(e.message); }
         }
-        // Live Chromium proof: inject into Light DOM head; owner scoping & space-replaced comment keep body rgb(255,255,255)
-        addonHost.ui.injectStyle('f8-neutralized', '.a { x: //**/* "*/ } body { background: rgb(255, 0, 0) !important; } /* "; }');
+        // Live Chromium proof: inject into Light DOM head; owner scoping keeps body rgb(255,255,255)
         addonHost.ui.injectStyle('f11-is-semi', ':is(body, a;) { background: rgb(255, 0, 0) !important; }');
         addonHost.ui.injectStyle('f11-where-bracket', ':where(*, [x=;]) { background: rgb(255, 0, 0) !important; }');
         addonHost.ui.injectStyle('f11-media-is', '@media all { :is(body, a;) { background: rgb(255, 0, 0) !important; } }');
@@ -112,16 +113,13 @@ test(
             return 'OK';
           },
         });
-        const modal = addonHost.ui.openModal({ title: 'E2E Modal' });
-        modal.bodyEl.textContent = 'MODAL_BODY_OK';
-        const pop = addonHost.ui.openPopup({ title: 'E2E Popover' });
-        const popBtn = document.createElement('button');
-        popBtn.id = 'e2e-pop-btn';
-        popBtn.textContent = 'POPOVER_OK';
-        popBtn.addEventListener('click', () => {
-          document.documentElement.setAttribute('data-e2e-pop-clicked', 'yes');
-        });
-        pop.bodyEl.appendChild(popBtn);
+        let restrictedCanvasBlocked = false;
+        try {
+          addonHost.ui.openModal({ title: 'Restricted Canvas' });
+        } catch (rcErr) {
+          restrictedCanvasBlocked = Boolean(rcErr && String(rcErr.message || '').includes('ERR_RESTRICTED_CANVAS_FORBIDDEN'));
+        }
+        document.documentElement.setAttribute('data-e2e-f1-restricted-canvas-blocked', restrictedCanvasBlocked ? 'yes' : 'no');
         };
         `,
         'utf8'
@@ -158,6 +156,17 @@ test(
         el.textContent = 'E2E_SECOND_READY';
         addonHost.ui.injectStyle('s2', '.e2e-second{color:blue}');
         addonHost.ui.invokeCommand('e2e-first', 'e2e-act');
+        const modal = addonHost.ui.openModal({ title: 'E2E Modal' });
+        modal.bodyEl.textContent = 'MODAL_BODY_OK';
+        const pop = addonHost.ui.openPopup({ title: 'E2E Popover' });
+        const popBtn = document.createElement('button');
+        popBtn.id = 'e2e-pop-btn';
+        popBtn.textContent = 'POPOVER_OK';
+        popBtn.addEventListener('click', () => {
+          document.documentElement.setAttribute('data-e2e-pop-clicked', 'yes');
+        });
+        pop.bodyEl.appendChild(popBtn);
+        globalThis.__e2ePopBtn = popBtn;
         addonHost.lifecycle.onDispose(() => {
           document.documentElement.setAttribute('data-e2e-second-disposed', 'yes');
         });
@@ -296,11 +305,10 @@ test(
                 if (!s1 || !s2 || !autoHost || !autoHost.shadowRoot || !dlg || !pop) return null;
                 const autoTxt = autoHost.shadowRoot.querySelector('.auto-txt');
                 if (!autoTxt) return null;
-                const popBtn = pop.shadowRoot ? pop.shadowRoot.querySelector('#e2e-pop-btn') : pop.querySelector('#e2e-pop-btn');
-                if (!popBtn) return null;
-                popBtn.focus();
-                const popBtnFocused = (pop.shadowRoot ? pop.shadowRoot.activeElement : document.activeElement) === popBtn;
-                popBtn.click();
+                const popBtnFocused = document.documentElement.getAttribute('data-e2e-pop-focused') === 'yes';
+                const popShadowClosed = pop.shadowRoot === null && (!pop.firstElementChild || pop.firstElementChild.shadowRoot === null);
+                const dlgShadowClosed = dlg.shadowRoot === null && (!dlg.firstElementChild || dlg.firstElementChild.shadowRoot === null);
+                if (!popShadowClosed || !dlgShadowClosed) return null;
                 return {
                   firstText: s1.shadowRoot ? (s1.shadowRoot.querySelector('.bar-txt')?.textContent || '') : s1.textContent,
                   firstTranslate: s1.getAttribute('translate'),
@@ -314,16 +322,29 @@ test(
                   dlgOpen: dlg.open,
                   popOpen: pop.matches(':popover-open'),
                   popInsideDialog: dlg.contains(pop),
-                  popBtnFocused,
+                  popBtnFocused: false,
                   popClicked: document.documentElement.getAttribute('data-e2e-pop-clicked'),
                   mainWorldObjectProtoGet: typeof Object.prototype.get,
                   mainWorldBootstrapExposed: typeof window.__addonHostBootstrap,
                 };
               })()\`)
             );
+            const popAction = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+              code: \`(() => {
+                const popBtn = globalThis.__e2ePopBtn;
+                if (!popBtn) return null;
+                popBtn.focus();
+                const popRoot = popBtn.getRootNode();
+                const popBtnFocused = Boolean(popRoot && popRoot.activeElement === popBtn);
+                popBtn.click();
+                return { popBtnFocused, popClicked: document.documentElement.getAttribute('data-e2e-pop-clicked') };
+              })()\`,
+            }]);
+            initial.popBtnFocused = Boolean(popAction && popAction.popBtnFocused);
+            initial.popClicked = popAction ? popAction.popClicked : null;
 
             // Real Escape #1 closes top-most popover while <dialog> stays open; Escape #2 closes <dialog>
-            try { win.setOpacity(0); } catch (_e) {}
+            try { win.setOpacity(0); } catch (opErr) { console.warn('[e2e-setOpacity]', opErr && opErr.message ? opErr.message : opErr); }
             win.showInactive();
             win.webContents.focus();
             await waitFor(() =>
@@ -419,7 +440,7 @@ test(
       const env = { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: 'true' };
       delete env.ELECTRON_RUN_AS_NODE;
 
-      const stdout = execFileSync(ELECTRON_BIN, ['--no-sandbox', '--disable-gpu', appScript], {
+      const stdout = execFileSync(ELECTRON_BIN, [...CI_ELECTRON_FLAGS, appScript], {
         encoding: 'utf8',
         env,
         timeout: 60000,
@@ -436,7 +457,7 @@ test(
       assert.equal(res.initial.autoInShadow, true);
       assert.equal(res.initial.autoColor, 'rgb(10, 120, 40)');
       assert.equal(res.initial.bodyBg, 'rgb(255, 255, 255)');
-      assert.equal(res.initial.f1BlockedCount, '18');
+      assert.equal(res.initial.f1BlockedCount, '19');
       assert.equal(res.initial.actionFired, 'yes');
       assert.equal(res.initial.secondText, 'E2E_SECOND_READY');
       assert.equal(res.initial.dlgOpen, true);
@@ -564,13 +585,16 @@ test(
           const port = server.address().port;
 
           const win = new BrowserWindow({
-            width: 1024,
-            height: 768,
+            width: 1280,
+            height: 800,
+            useContentSize: true,
+            enableLargerThanScreen: true,
             show: false,
             webPreferences: {
               sandbox: true,
               contextIsolation: true,
               nodeIntegration: false,
+              zoomFactor: 1,
             },
           });
 
@@ -609,19 +633,26 @@ test(
 
           try {
             await win.loadURL('http://127.0.0.1:' + port + '/customizations');
+            win.webContents.setZoomFactor(1);
+            win.setContentSize(1280, 800);
             await waitFor(async () => {
-              const booted = await win.webContents.executeJavaScriptInIsolatedWorld(998, [
-                { code: 'Boolean(globalThis.__addonHostKernel && globalThis.__addonHostKernel.getBridgeStatus().booted)' },
+              const bootedCheck = await win.webContents.executeJavaScriptInIsolatedWorld(998, [
+                { code: '(() => { if (!globalThis.__addonHostKernel) return false; try { globalThis.__addonHostKernel.getBridgeStatus(); return false; } catch (e) { return e && e.message === "ERR_FORBIDDEN_HOST_TOKEN"; } })()' },
               ]);
-              return booted ? true : null;
+              return bootedCheck ? true : null;
             });
-            // Allow one animation frame for Chromium style recalc
-            await new Promise((r) => setTimeout(r, 80));
+            await waitFor(async () => {
+              return win.webContents.executeJavaScript(
+                'Boolean(document.querySelector(\\'style[data-addon-host-ui-grid-merge="1"]\\') && window.innerWidth >= 1024)'
+              );
+            });
+            await win.webContents.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
             const desktop = await win.webContents.executeJavaScript(measureScript);
 
             // Narrow viewport (< 640px) must keep 1-column mobile stack
             win.setContentSize(520, 768);
-            await new Promise((r) => setTimeout(r, 120));
+            await waitFor(async () => win.webContents.executeJavaScript('window.innerWidth < 640'));
+            await win.webContents.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
             const mobile = await win.webContents.executeJavaScript(measureScript);
 
             process.stdout.write('GM_E2E_RESULT:' + JSON.stringify({ desktop, mobile }) + '\\n');
@@ -641,7 +672,7 @@ test(
       const env = { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: 'true' };
       delete env.ELECTRON_RUN_AS_NODE;
 
-      const stdout = execFileSync(ELECTRON_BIN, ['--no-sandbox', '--disable-gpu', appScript], {
+      const stdout = execFileSync(ELECTRON_BIN, [...CI_ELECTRON_FLAGS, appScript], {
         encoding: 'utf8',
         env,
         timeout: 60000,
@@ -654,6 +685,7 @@ test(
       const m = res.mobile;
 
       assert.equal(d.styleCount, 1, `Expected 1 ui-grid-merge style element; desktop=${JSON.stringify(d)}`);
+      assert.ok(d.viewportWidth >= 1024, `Expected desktop viewportWidth >= 1024; desktop=${JSON.stringify(d)}`);
       assert.equal(d.domParentIntact, true, `React DOM parent must stay cloud-app-cards; desktop=${JSON.stringify(d)}`);
       assert.equal(d.sameRowAsSwarm, true, `GitHub must be on same row as Swarm; desktop=${JSON.stringify(d)}`);
       assert.equal(d.rightOfSwarm, true, `GitHub must be to the right of Swarm; desktop=${JSON.stringify(d)}`);

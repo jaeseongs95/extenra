@@ -304,6 +304,9 @@ const CORE_ERROR_CODES = freezeEnum({
   UI_CONDITION_TOO_COMPLEX: 'ERR_UI_CONDITION_TOO_COMPLEX',
   SLOT_CONFLICT: 'ERR_SLOT_CONFLICT',
   NAMESPACE_CONFLICT: 'ERR_NAMESPACE_CONFLICT',
+  IPC_PREFIX_CONFLICT: 'ERR_IPC_PREFIX_CONFLICT',
+  DUPLICATE_SETTINGS_FILE: 'ERR_DUPLICATE_SETTINGS_FILE',
+  DUPLICATE_CONFIG_SCOPE_WRITER: 'ERR_DUPLICATE_CONFIG_SCOPE_WRITER',
   JSON_OUTPUT_TOO_LARGE: 'ERR_JSON_OUTPUT_TOO_LARGE',
   JSON_MAX_DEPTH_EXCEEDED: 'ERR_JSON_MAX_DEPTH_EXCEEDED',
   JSON_MAX_NODES_EXCEEDED: 'ERR_JSON_MAX_NODES_EXCEEDED',
@@ -435,6 +438,17 @@ const RECONCILE_STATUSES = freezeEnum({
   ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
 });
 
+const SAFE_EXPORT_MIME_TYPES = freezeEnum({
+  JSON: 'application/json',
+  PLAIN: 'text/plain',
+  MARKDOWN: 'text/markdown',
+  CSV: 'text/csv',
+  YAML: 'application/yaml',
+  X_YAML: 'application/x-yaml',
+  TEXT_YAML: 'text/yaml',
+  TOML: 'application/toml',
+});
+
 module.exports = _ObjectFreeze({
   freezeEnum,
   TRUST_LEVELS,
@@ -484,491 +498,12 @@ module.exports = _ObjectFreeze({
   SHADOW_MODES,
   BUILD_MODES,
   RECONCILE_STATUSES,
+  SAFE_EXPORT_MIME_TYPES,
 });
 
   },
   "../../core/domain-enums.js": function(module, exports, require) {
-'use strict';
-
-/**
- * Pure vendor- & runtime-neutral frozen domain enumerations (Single Source of Truth).
- *
- * ZERO Node.js built-in imports, ZERO external dependencies, ZERO vendor literals.
- * All enumerations are deeply frozen at module load time for safe use across Main,
- * Isolated World 998, Remote Web, SDK, and build tooling.
- */
-
-const _ObjectFreeze = Object.freeze;
-const _ObjectCreate = Object.create;
-const _ObjectKeys = Object.keys;
-
-/**
- * Creates a null-prototype deeply frozen enum dictionary from a literal map.
- *
- * @template {Record<string, string>} T
- * @param {T} entries
- * @returns {Readonly<T>}
- */
-function freezeEnum(entries) {
-  const out = _ObjectCreate(null);
-  const keys = _ObjectKeys(entries);
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i];
-    out[k] = entries[k];
-  }
-  return _ObjectFreeze(out);
-}
-
-const TRUST_LEVELS = freezeEnum({
-  RESTRICTED: 'restricted',
-  TRUSTED: 'trusted',
-});
-
-const CAPABILITIES = freezeEnum({
-  RENDERER: 'renderer',
-  MAIN_HOOK: 'mainHook',
-});
-
-const RENDERER_ENTRY_MODES = freezeEnum({
-  NONE: 'none',
-  BUNDLE: 'bundle',
-});
-
-const RENDERER_BUNDLE_FORMATS = freezeEnum({
-  CJS: 'cjs',
-});
-
-const ADDON_DISABLE_REASONS = freezeEnum({
-  DISABLED_IN_CONFIG: 'DISABLED_IN_CONFIG',
-  SKIPPED_DISABLED: 'SKIPPED_DISABLED',
-});
-
-const HOST_SURFACES = freezeEnum({
-  DESKTOP: 'desktop',
-  REMOTE_WEB: 'remote-web',
-});
-
-const ACCESS_MODES = freezeEnum({
-  READ_ONLY: 'ro',
-  READ_WRITE: 'rw',
-});
-
-const SLOT_KINDS = freezeEnum({
-  TITLE_BAR: 'title-bar',
-  SIDEBAR: 'sidebar',
-  OVERVIEW_PANE: 'overview-pane',
-  STATUS_BAR: 'status-bar',
-  COMPOSER_TOOLBAR: 'composer-toolbar',
-  SETTINGS_PANE: 'settings-pane',
-  PAGE_SECTION: 'page-section',
-  AUX_PANE: 'aux-pane',
-  MODAL: 'modal',
-  OVERLAY: 'overlay',
-  THEME: 'theme',
-  DOCUMENT_TRANSFORM: 'document-transform',
-  CUSTOM: 'custom',
-});
-
-const SLOT_SCOPES = freezeEnum({
-  ADDON_OWNED: 'addon-owned-slot',
-  NATIVE_HOST_ONLY: 'native-host-only',
-});
-
-const DIAGNOSTIC_CATEGORY = freezeEnum({
-  AUTH: 'auth',
-  NETWORK: 'network',
-  TIMEOUT: 'timeout',
-  VALIDATION: 'validation',
-  PERMISSION: 'permission',
-  CONFLICT: 'conflict',
-  FILESYSTEM: 'filesystem',
-  UNAVAILABLE: 'unavailable',
-  RATE_LIMIT: 'rate_limit',
-  INTERNAL: 'internal',
-});
-
-const UI_NODE_TYPE = freezeEnum({
-  STACK: 'stack',
-  ROW: 'row',
-  SECTION: 'section',
-  HEADING: 'heading',
-  TEXT: 'text',
-  BADGE: 'badge',
-  DIVIDER: 'divider',
-  ALERT: 'alert',
-  BUTTON: 'button',
-  TOGGLE: 'toggle',
-  INPUT: 'input',
-  TEXTAREA: 'textarea',
-  SELECT: 'select',
-  SEGMENTED: 'segmented',
-  TABS: 'tabs',
-  SLIDER: 'slider',
-  PROGRESS: 'progress',
-  LIST: 'list',
-});
-
-const STYLE_SCOPES = freezeEnum({
-  OWNER: 'owner',
-  GLOBAL: 'global',
-});
-
-const DIALOG_MODES = freezeEnum({
-  CONFIRM: 'confirm',
-  PROMPT: 'prompt',
-});
-
-const UI_BUTTON_VARIANTS = freezeEnum({
-  PRIMARY: 'primary',
-  DANGER: 'danger',
-  WARNING: 'warning',
-});
-
-const THEME_MODES = freezeEnum({
-  DARK: 'dark',
-  LIGHT: 'light',
-});
-
-const PLACEMENT_ZONES = freezeEnum({
-  SHEET: 'sheet',
-  ANCHOR: 'anchor',
-  CORNER: 'corner',
-  DRAWER: 'drawer',
-  SURFACE_CENTER: 'surface-center',
-});
-
-const PLACEMENT_SIDES = freezeEnum({
-  TOP: 'top',
-  BOTTOM: 'bottom',
-  LEFT: 'left',
-  RIGHT: 'right',
-});
-
-const REMOTE_DOCK_MODES = freezeEnum({
-  DRAWER: 'drawer',
-  PINNED: 'pinned',
-});
-
-const CONFIG_SCOPE_KINDS = freezeEnum({
-  FILE: 'file',
-  PLUGIN_FILES: 'plugin-files',
-});
-
-const CONFIG_SNAPSHOT_STATUSES = freezeEnum({
-  OK: 'ok',
-  MISSING: 'missing',
-  CORRUPT: 'corrupt',
-  ERROR: 'error',
-  UNAVAILABLE: 'unavailable',
-});
-
-const CONFIG_ACTION_KINDS = freezeEnum({
-  STATE_MAP: 'state-map',
-  OAUTH_START: 'oauth-start',
-  OAUTH_COMPLETE: 'oauth-complete',
-  OAUTH_DISCONNECT: 'oauth-disconnect',
-  SERVER_REFRESH: 'server-refresh',
-});
-
-const UPDATE_CHANNELS = freezeEnum({
-  STABLE: 'stable',
-  PRERELEASE: 'prerelease',
-});
-
-const ASSET_VERIFICATION_TIERS = freezeEnum({
-  ED25519_SIGNED: 'ed25519-signed',
-  RELEASE_CHECKSUM_VERIFIED: 'release-checksum-verified',
-  RELEASE_DIGEST_VERIFIED: 'release-digest-verified',
-  TRUSTED_RELEASE_TAG: 'trusted-release-tag',
-  BRANCH_TARBALL: 'branch-tarball',
-});
-
-const LOCK_ERROR_CODES = freezeEnum({
-  PATH_MISSING: 'ERR_LOCK_PATH_MISSING',
-  SYMLINK_REJECTED: 'ERR_LOCK_SYMLINK_REJECTED',
-  LOCK_BUSY: 'LOCK_BUSY',
-  FS_ERROR: 'ERR_LOCK_FS_ERROR',
-  LOCK_TIMEOUT: 'ERR_LOCK_TIMEOUT',
-  LOCK_FAILED: 'ERR_LOCK_FAILED',
-  TARGET_LOCKED_APP_RUNNING: 'ERR_TARGET_LOCKED_APP_RUNNING',
-});
-
-const LOCK_RECLAIM_STATES = freezeEnum({
-  RETRY: 'RETRY',
-  BUSY: 'BUSY',
-});
-
-const TRUST_VERIFICATION_MODES = freezeEnum({
-  STRICT: 'strict',
-  PERMISSIVE: 'permissive',
-});
-
-const REMOTE_STORAGE_BACKENDS = freezeEnum({
-  GM_SYNC: 'gm-sync',
-  GM_ASYNC: 'gm-async',
-  CHROME_STORAGE_LOCAL: 'chrome-storage-local',
-  LOCAL_STORAGE: 'localStorage',
-  MEMORY_EPHEMERAL: 'memory-ephemeral',
-  GM_STORAGE: 'gm-storage',
-  EXTENSION_STORAGE: 'extension-storage',
-  LOCAL_STORAGE_PERSISTENCE: 'local-storage',
-  MEMORY: 'memory',
-});
-
-const BOUNDED_READ_FAILURE_KINDS = freezeEnum({
-  UNSAFE_PATH: 'UNSAFE_PATH',
-  TOO_LARGE: 'TOO_LARGE',
-  ENOENT: 'ENOENT',
-  SYMLINK: 'SYMLINK',
-  NOT_REGULAR: 'NOT_REGULAR',
-  HARDLINK: 'HARDLINK',
-  READ_FAILED: 'READ_FAILED',
-  STAT_FAILED: 'STAT_FAILED',
-});
-
-const CORE_ERROR_CODES = freezeEnum({
-  INVALID_PLUGIN_ID: 'ERR_INVALID_PLUGIN_ID',
-  ENTRY_ESCAPES_PLUGIN_DIR: 'ERR_ENTRY_ESCAPES_PLUGIN_DIR',
-  MANIFEST_SCHEMA_INVALID: 'ERR_MANIFEST_SCHEMA_INVALID',
-  UNSUPPORTED_MANIFEST_SCHEMA_VERSION: 'ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION',
-  NET_CREDENTIALS_IN_URL_FORBIDDEN: 'ERR_NET_CREDENTIALS_IN_URL_FORBIDDEN',
-  NET_URL_TOO_LONG: 'ERR_NET_URL_TOO_LONG',
-  NET_HTTPS_REQUIRED: 'ERR_NET_HTTPS_REQUIRED',
-  NET_INVALID_URL: 'ERR_NET_INVALID_URL',
-  NET_URL_SYNTAX_FORBIDDEN: 'ERR_NET_URL_SYNTAX_FORBIDDEN',
-  NET_URL_FRAGMENT_FORBIDDEN: 'ERR_NET_URL_FRAGMENT_FORBIDDEN',
-  NET_URL_MATRIX_FORBIDDEN: 'ERR_NET_URL_MATRIX_FORBIDDEN',
-  NET_HOST_FORBIDDEN: 'ERR_NET_HOST_FORBIDDEN',
-  NET_HOST_NOT_ALLOWED: 'ERR_NET_HOST_NOT_ALLOWED',
-  NET_METHOD_FORBIDDEN: 'ERR_NET_METHOD_FORBIDDEN',
-  NET_LOOPBACK_PORT_NOT_ALLOWED: 'ERR_NET_LOOPBACK_PORT_NOT_ALLOWED',
-  NET_LOOPBACK_NOT_SUPPORTED: 'ERR_NET_LOOPBACK_NOT_SUPPORTED',
-  NET_SCHEME_FORBIDDEN: 'ERR_NET_SCHEME_FORBIDDEN',
-  NET_LOOPBACK_PORT_FORBIDDEN: 'ERR_NET_LOOPBACK_PORT_FORBIDDEN',
-  NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN: 'ERR_NET_NON_STANDARD_HTTPS_PORT_FORBIDDEN',
-  NET_CONNECTION_REFUSED: 'ERR_NET_CONNECTION_REFUSED',
-  NET_CONNECTION_RESET: 'ERR_NET_CONNECTION_RESET',
-  NET_DNS_RESOLUTION_FAILED: 'ERR_NET_DNS_RESOLUTION_FAILED',
-  NET_TIMEOUT: 'ERR_NET_TIMEOUT',
-  NET_REQUEST_FAILED: 'ERR_NET_REQUEST_FAILED',
-  NET_ABORTED: 'ERR_NET_ABORTED',
-  RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN: 'ERR_RESTRICTED_LOCAL_LOOPBACK_FORBIDDEN',
-  RESTRICTED_SECRETS_FORBIDDEN: 'ERR_RESTRICTED_SECRETS_FORBIDDEN',
-  SETTINGS_PLAINTEXT_SECRET_FORBIDDEN: 'ERR_SETTINGS_PLAINTEXT_SECRET_FORBIDDEN',
-  SETTINGS_INVALID_JSON: 'ERR_SETTINGS_INVALID_JSON',
-  SETTINGS_UNSAFE_PROTO_KEY: 'ERR_SETTINGS_UNSAFE_PROTO_KEY',
-  SETTINGS_MUST_BE_OBJECT: 'ERR_SETTINGS_MUST_BE_OBJECT',
-  FS_NOT_FOUND: 'ERR_FS_NOT_FOUND',
-  FS_PERMISSION_DENIED: 'ERR_FS_PERMISSION_DENIED',
-  FS_ALREADY_EXISTS: 'ERR_FS_ALREADY_EXISTS',
-  FS_NO_SPACE: 'ERR_FS_NO_SPACE',
-  FS_TOO_MANY_OPEN_FILES: 'ERR_FS_TOO_MANY_OPEN_FILES',
-  AUTH_REQUIRED: 'ERR_AUTH_REQUIRED',
-  PERMISSION_DENIED: 'ERR_PERMISSION_DENIED',
-  TIMEOUT: 'ERR_TIMEOUT',
-  CONFLICT: 'ERR_CONFLICT',
-  RATE_LIMITED: 'ERR_RATE_LIMITED',
-  INVALID_REQUEST: 'ERR_INVALID_REQUEST',
-  SERVICE_UNAVAILABLE: 'ERR_SERVICE_UNAVAILABLE',
-  MCP_AUTH_REQUIRED: 'ERR_MCP_AUTH_REQUIRED',
-  MCP_CONNECTION_FAILED: 'ERR_MCP_CONNECTION_FAILED',
-  MCP_TIMEOUT: 'ERR_MCP_TIMEOUT',
-  MCP_RATE_LIMITED: 'ERR_MCP_RATE_LIMITED',
-  MCP_PROCESS_UNAVAILABLE: 'ERR_MCP_PROCESS_UNAVAILABLE',
-  MCP_PROTOCOL_ERROR: 'ERR_MCP_PROTOCOL_ERROR',
-  MCP_UPSTREAM_UNAVAILABLE: 'ERR_MCP_UPSTREAM_UNAVAILABLE',
-  MCP_RUNTIME_ERROR: 'ERR_MCP_RUNTIME_ERROR',
-  INCOMPATIBLE_HOST_PROFILE: 'ERR_INCOMPATIBLE_HOST_PROFILE',
-  DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE: 'ERR_DOCUMENT_TRANSFORM_MUST_RESPECT_NO_TRANSLATE',
-  SERVICE_NAMESPACE_MISMATCH: 'ERR_SERVICE_NAMESPACE_MISMATCH',
-  BUS_PAYLOAD_TOO_LARGE: 'ERR_BUS_PAYLOAD_TOO_LARGE',
-  INVALID_SERVICE_PERMISSIONS: 'ERR_INVALID_SERVICE_PERMISSIONS',
-  UI_CONDITION_INVALID: 'ERR_UI_CONDITION_INVALID',
-  UI_CONDITION_TOO_COMPLEX: 'ERR_UI_CONDITION_TOO_COMPLEX',
-  SLOT_CONFLICT: 'ERR_SLOT_CONFLICT',
-  NAMESPACE_CONFLICT: 'ERR_NAMESPACE_CONFLICT',
-  JSON_OUTPUT_TOO_LARGE: 'ERR_JSON_OUTPUT_TOO_LARGE',
-  JSON_MAX_DEPTH_EXCEEDED: 'ERR_JSON_MAX_DEPTH_EXCEEDED',
-  JSON_MAX_NODES_EXCEEDED: 'ERR_JSON_MAX_NODES_EXCEEDED',
-  JSON_ARRAY_TOO_LARGE: 'ERR_JSON_ARRAY_TOO_LARGE',
-  BUNDLE_ROOT_NOT_FOUND: 'ERR_BUNDLE_ROOT_NOT_FOUND',
-  BUNDLE_MODULE_NOT_FOUND: 'ERR_BUNDLE_MODULE_NOT_FOUND',
-  UNSAFE_JSON_PROTO_KEY: 'ERR_UNSAFE_JSON_PROTO_KEY',
-  UNKNOWN: 'ERR_UNKNOWN',
-});
-
-const LIFECYCLE_STATES = freezeEnum({
-  PENDING: 'PENDING',
-  ACTIVATING: 'ACTIVATING',
-  ACTIVE: 'ACTIVE',
-  FAILED: 'FAILED',
-  DISPOSING: 'DISPOSING',
-  DISPOSED: 'DISPOSED',
-});
-
-const PORTAL_ARBITER_MODES = freezeEnum({
-  ARMED: 'ARMED',
-  DISABLED: 'DISABLED',
-  ACTIVE_ARBITER: 'ACTIVE_ARBITER',
-  DEGRADED_LOCAL: 'PORTAL_ARBITER_DEGRADED_LOCAL',
-});
-
-const REMOTE_ADDON_STATUSES = freezeEnum({
-  ACTIVE: 'active',
-  FAILED: 'failed',
-  PENDING: 'pending',
-  REJECTED: 'rejected',
-  DUPLICATE: 'duplicate',
-});
-
-const NET_CHANNELS = freezeEnum({
-  HTTPS: 'https',
-  LOCAL_LOOPBACK: 'localLoopback',
-});
-
-const SECRETS_PERSISTENCE_MODES = freezeEnum({
-  NONE: 'none',
-  OS_ENCRYPTED: 'os-encrypted',
-  REMOTE_BRIDGE: 'remote-bridge',
-  SESSION_MEMORY: 'session-memory',
-  UNAVAILABLE: 'unavailable',
-});
-
-const SETTINGS_PAGE_KINDS = freezeEnum({
-  SCHEMA: 'schema',
-  CANVAS: 'canvas',
-});
-
-const OVERLAY_KINDS = freezeEnum({
-  POPUP: 'popup',
-  MODAL: 'modal',
-  PANEL: 'panel',
-});
-
-const UPDATE_TARGETS = freezeEnum({
-  ALL: 'all',
-  HOST: 'host',
-  PLUGINS: 'plugins',
-});
-
-const UPDATE_BIND_SOURCES = freezeEnum({
-  INSTALLED: 'installed',
-  MANIFEST: 'manifest',
-  USER: 'user',
-});
-
-const DIAGNOSTIC_LOG_LEVELS = freezeEnum({
-  INFO: 'info',
-  WARN: 'warn',
-  ERROR: 'error',
-});
-
-const DESKTOP_ADDON_STATUSES = freezeEnum({
-  PENDING: 'pending',
-  DISABLED: 'disabled',
-  REJECTED: 'rejected',
-  FAILED: 'failed',
-  ACTIVE: 'active',
-});
-
-const SHADOW_MODES = freezeEnum({
-  OPEN: 'open',
-  CLOSED: 'closed',
-});
-
-const BUILD_MODES = freezeEnum({
-  CHECK: 'check',
-  BUILD: 'build',
-});
-
-const PLACEMENT_ALIGNS = freezeEnum({
-  START: 'start',
-  CENTER: 'center',
-  END: 'end',
-});
-
-const RESERVED_SURFACE_IDS = freezeEnum({
-  VIEWPORT: 'viewport',
-  AUTO: 'auto',
-  ACTIVE: 'active',
-});
-
-const STORAGE_PERSISTENCE_MODES = freezeEnum({
-  HOST_FILE: 'host-file',
-  LOCAL_STORAGE: 'local-storage',
-  MEMORY: 'memory',
-  UNAVAILABLE: 'unavailable',
-});
-
-const CLI_COMMAND_SOURCES = freezeEnum({
-  CLI_ENTRY: 'cli-entry',
-  PATH: 'path',
-  FALLBACK: 'fallback',
-});
-
-const RECONCILE_STATUSES = freezeEnum({
-  UPDATED_UNPATCHED: 'UPDATED_UNPATCHED',
-  DIAG_MISSING: 'DIAG_MISSING',
-  NO_TARGET: 'NO_TARGET',
-  INTENTIONAL_ROLLBACK_PRESERVED: 'INTENTIONAL_ROLLBACK_PRESERVED',
-  ALREADY_PATCHED: 'ALREADY_PATCHED',
-  NOT_UPDATED_UNPATCHED: 'NOT_UPDATED_UNPATCHED',
-  MACOS_DETECT_ONLY: 'MACOS_DETECT_ONLY',
-  CIRCUIT_BREAKER_TRIPPED: 'CIRCUIT_BREAKER_TRIPPED',
-  ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
-});
-
-module.exports = _ObjectFreeze({
-  freezeEnum,
-  TRUST_LEVELS,
-  CAPABILITIES,
-  RENDERER_ENTRY_MODES,
-  RENDERER_BUNDLE_FORMATS,
-  ADDON_DISABLE_REASONS,
-  HOST_SURFACES,
-  ACCESS_MODES,
-  SLOT_KINDS,
-  SLOT_SCOPES,
-  DIAGNOSTIC_CATEGORY,
-  UI_NODE_TYPE,
-  STYLE_SCOPES,
-  DIALOG_MODES,
-  UI_BUTTON_VARIANTS,
-  THEME_MODES,
-  PLACEMENT_ZONES,
-  PLACEMENT_SIDES,
-  PLACEMENT_ALIGNS,
-  RESERVED_SURFACE_IDS,
-  STORAGE_PERSISTENCE_MODES,
-  CLI_COMMAND_SOURCES,
-  REMOTE_DOCK_MODES,
-  CONFIG_SCOPE_KINDS,
-  CONFIG_SNAPSHOT_STATUSES,
-  CONFIG_ACTION_KINDS,
-  UPDATE_CHANNELS,
-  ASSET_VERIFICATION_TIERS,
-  LOCK_ERROR_CODES,
-  LOCK_RECLAIM_STATES,
-  TRUST_VERIFICATION_MODES,
-  REMOTE_STORAGE_BACKENDS,
-  BOUNDED_READ_FAILURE_KINDS,
-  CORE_ERROR_CODES,
-  LIFECYCLE_STATES,
-  PORTAL_ARBITER_MODES,
-  REMOTE_ADDON_STATUSES,
-  NET_CHANNELS,
-  SECRETS_PERSISTENCE_MODES,
-  SETTINGS_PAGE_KINDS,
-  OVERLAY_KINDS,
-  UPDATE_TARGETS,
-  UPDATE_BIND_SOURCES,
-  DIAGNOSTIC_LOG_LEVELS,
-  DESKTOP_ADDON_STATUSES,
-  SHADOW_MODES,
-  BUILD_MODES,
-  RECONCILE_STATUSES,
-});
-
+    module.exports = require("../core/domain-enums.js");
   },
   "../../adapters/fs-safety.js": function(module, exports, require) {
 'use strict';
@@ -991,7 +526,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { BOUNDED_READ_FAILURE_KINDS } = require('../core/domain-enums');
 
-const UNSAFE_PLATFORM_PATH_PREFIX_RE = /^(?:[\\/]{2}|\\\?)/;
+const UNSAFE_PLATFORM_PATH_PREFIX_RE = /^(?:[\\/]{2}|[\\/]\?)/;
 const WINDOWS_DRIVE_RELATIVE_RE = /^[A-Za-z]:(?![\\/])/;
 const WINDOWS_RESERVED_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)$/i;
 const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
@@ -1100,7 +635,7 @@ function hasWindowsReservedDeviceSegment(trimmed) {
  */
 function isUnsafePlatformPath(rawPath) {
   if (typeof rawPath !== 'string') return true;
-  if (rawPath.includes('\0')) return true;
+  if (/[\x00-\x1f\x7f]/.test(rawPath)) return true;
   const trimmed = rawPath.trim();
   if (!trimmed) return true;
   if (UNSAFE_PLATFORM_PATH_PREFIX_RE.test(rawPath) || UNSAFE_PLATFORM_PATH_PREFIX_RE.test(trimmed)) {
@@ -1190,15 +725,15 @@ function hasSameFileIdentity(preStat, openStat) {
   if (!preStat || !openStat) return false;
   const preDev = toBigIntStatField(preStat.dev);
   const openDev = toBigIntStatField(openStat.dev);
-  if (preDev !== null && openDev !== null && preDev !== openDev) {
-    return false;
-  }
   const preIno = toBigIntStatField(preStat.ino);
   const openIno = toBigIntStatField(openStat.ino);
-  if (preIno !== null && openIno !== null && (preIno !== 0n || openIno !== 0n) && preIno !== openIno) {
+  if (preDev === null || openDev === null || preIno === null || openIno === null) {
     return false;
   }
-  return true;
+  if (preIno === 0n || openIno === 0n) {
+    return false;
+  }
+  return preDev === openDev && preIno === openIno;
 }
 
 /**
@@ -1575,13 +1110,13 @@ function writeAtomicUtf8FileSafe(filePath, content, opts = {}) {
     const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     tmpPath = path.join(dir, tmpName);
     fsImpl.writeFileSync(tmpPath, text, { encoding: 'utf8', mode, flag: 'wx' });
+    if (chmodAfterRename) {
+      chmodBestEffortSync(tmpPath, mode, fsImpl);
+    }
     renameWithTransientRetrySync(tmpPath, absPath, {
       fsImpl,
       retryCount: normalizeTransientRetryCount(retryCount),
     });
-    if (chmodAfterRename) {
-      chmodBestEffortSync(absPath, mode, fsImpl);
-    }
     return { ok: true, reason: null };
   } catch (err) {
     unlinkTempNoFollowSafe(tmpPath, fsImpl);
@@ -1659,13 +1194,13 @@ async function writeAtomicUtf8FileSafeAsync(filePath, content, opts = {}) {
     const tmpName = `.${tmpPrefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     tmpPath = path.join(dir, tmpName);
     await fsp.writeFile(tmpPath, text, { encoding: 'utf8', mode, flag: 'wx' });
+    if (chmodAfterRename) {
+      await chmodBestEffortAsync(tmpPath, mode, fsp);
+    }
     await renameWithTransientRetryAsync(tmpPath, absPath, {
       fsImpl: effectiveFsImpl,
       retryDelaysMs: buildTransientRetryDelaysMs(retryCount),
     });
-    if (chmodAfterRename) {
-      await chmodBestEffortAsync(absPath, mode, fsp);
-    }
     return { ok: true, reason: null };
   } catch (err) {
     await unlinkTempNoFollowSafeAsync(tmpPath, effectiveFsImpl);
@@ -1683,6 +1218,45 @@ function sleepRetryMs(delayMs) {
   });
 }
 
+let syncSleepWaitBuf = null;
+let lastSyncSleepFallbackCode = null;
+
+/**
+ * Synchronously pauses execution for up to `delayMs` milliseconds without CPU spin-looping.
+ *
+ * @param {number} delayMs
+ * @returns {void}
+ */
+function sleepSyncMs(delayMs) {
+  const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
+  if (ms <= 0) return;
+  if (typeof SharedArrayBuffer === 'function' && typeof Atomics === 'object' && typeof Atomics.wait === 'function') {
+    try {
+      if (!syncSleepWaitBuf) {
+        syncSleepWaitBuf = new Int32Array(new SharedArrayBuffer(4));
+      }
+      Atomics.wait(syncSleepWaitBuf, 0, 0, ms);
+      return;
+    } catch (waitErr) {
+      lastSyncSleepFallbackCode = waitErr && typeof waitErr.code === 'string' && waitErr.code ? waitErr.code : 'ATOMICS_WAIT_FAILED';
+    }
+  }
+  const end = Date.now() + Math.min(ms, 50);
+  while (Date.now() < end) {
+    // Bounded fallback sleep when Atomics.wait throws or is unavailable.
+  }
+  void lastSyncSleepFallbackCode;
+}
+
+/**
+ * Returns the error code recorded by the most recent synchronous sleep fallback.
+ *
+ * @returns {string | null}
+ */
+function getLastSyncSleepFallbackCode() {
+  return lastSyncSleepFallbackCode;
+}
+
 /**
  * Synchronously renames `tmpPath` onto `finalTarget`, retrying transient Windows/POSIX lock errors.
  *
@@ -1693,6 +1267,7 @@ function sleepRetryMs(delayMs) {
  */
 function renameWithTransientRetrySync(tmpPath, finalTarget, { fsImpl = fs, retryCount = 4 } = {}) {
   const maxRetries = normalizeTransientRetryCount(retryCount);
+  const retryDelaysMs = buildTransientRetryDelaysMs(maxRetries);
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
       fsImpl.renameSync(tmpPath, finalTarget);
@@ -1701,6 +1276,7 @@ function renameWithTransientRetrySync(tmpPath, finalTarget, { fsImpl = fs, retry
       if (!err || !TRANSIENT_RENAME_CODES.has(err.code) || attempt >= maxRetries) {
         throw err;
       }
+      sleepSyncMs(retryDelaysMs[attempt]);
     }
   }
 }
@@ -1787,19 +1363,25 @@ async function renameWithTransientRetryAsync(
  * @returns {Promise<boolean>}
  */
 async function unlinkTempNoFollowSafeAsync(tmpPath, fsImpl = fs) {
-  if (!tmpPath) return false;
+  if (!tmpPath || typeof tmpPath !== 'string' || isUnsafePlatformPath(tmpPath)) return false;
   const fsp = resolveAsyncFsPromises(fsImpl);
   try {
     if (fsp && typeof fsp.lstat === 'function' && typeof fsp.unlink === 'function') {
+      let st = null;
       try {
-        await fsp.lstat(tmpPath, { bigint: true });
+        st = await fsp.lstat(tmpPath, { bigint: true });
       } catch (_missErr) {
         return false;
       }
+      if (!st) return false;
+      if (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) return false;
+      if (typeof st.isFile === 'function' && !st.isFile()) return false;
+      if (statNlinkExceedsOne(st)) return false;
       await fsp.unlink(tmpPath);
       return true;
     }
-    if (lstatSafeNoFollow(tmpPath, fsImpl)) {
+    const st = lstatSafeNoFollow(tmpPath, fsImpl, { bigint: true });
+    if (st && !(typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) && !(typeof st.isFile === 'function' && !st.isFile()) && !statNlinkExceedsOne(st)) {
       fsImpl.unlinkSync(tmpPath);
       return true;
     }
@@ -1809,35 +1391,129 @@ async function unlinkTempNoFollowSafeAsync(tmpPath, fsImpl = fs) {
   }
 }
 
+const DANGEROUS_SPAWN_ENV_PREFIXES = Object.freeze([
+  'LD_',
+  'DYLD_',
+  'GIT_CONFIG_',
+  'NPM_CONFIG_',
+  'BASH_FUNC_',
+  'CORECLR_',
+  'COMPLUS_',
+  'OPENSSL_',
+]);
+
+const DANGEROUS_PROTO_ENV_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
 const DANGEROUS_SPAWN_ENV_KEYS = new Set([
-  'electron_run_as_node',
-  'node_options',
-  'node_extra_ca_certs',
-  'node_redirect_warnings',
-  'node_repl_external_module',
-  'node_debug',
-  'node_debug_native',
-  'node_tls_reject_unauthorized',
-  'ld_preload',
-  'ld_library_path',
-  'dyld_insert_libraries',
-  'dyld_library_path',
-  'dyld_framework_path',
+  'ELECTRON_RUN_AS_NODE',
+  'ELECTRON_NO_ASAR',
+  'ELECTRON_DISABLE_SANDBOX',
+  'ELECTRON_OVERRIDE_DIST_PATH',
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'NODE_EXTRA_CA_CERTS',
+  'NODE_REDIRECT_WARNINGS',
+  'NODE_REPL_EXTERNAL_MODULE',
+  'NODE_DEBUG',
+  'NODE_DEBUG_NATIVE',
+  'NODE_TLS_REJECT_UNAUTHORIZED',
+  'NODE_USE_ENV_PROXY',
+  'NODE_COMPILE_CACHE',
+  'NODE_V8_COVERAGE',
+  'NODE_ICU_DATA',
+  'ELECTRON_LOG_FILE',
+  'CHROME_DEVEL_SANDBOX',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'FTP_PROXY',
+  'NO_PROXY',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'SSLKEYLOGFILE',
+  'CURL_CA_BUNDLE',
+  'REQUESTS_CA_BUNDLE',
+  'GCONV_PATH',
+  'GLIBC_TUNABLES',
+  'HOSTALIASES',
+  'LOCPATH',
+  'NLSPATH',
+  'COMSPEC',
+  'PATHEXT',
+  'PSMODULEPATH',
+  'APPINIT_DLLS',
+  'UV_THREADPOOL_SIZE',
+  'GIT_SSH_COMMAND',
+  'GIT_SSH',
+  'GIT_EXEC_PATH',
+  'GIT_PAGER',
+  'GIT_EDITOR',
+  'GIT_ASKPASS',
+  'GIT_EXTERNAL_DIFF',
+  'GIT_PROXY_COMMAND',
+  'GIT_SSL_NO_VERIFY',
+  'GIT_SSL_CAINFO',
+  'GIT_SSL_CAPATH',
+  'GIT_TEMPLATE_DIR',
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_SEQUENCE_EDITOR',
+  'GIT_HOOKS_PATH',
+  'SSH_ASKPASS',
+  'BASH_ENV',
+  'ENV',
+  'SHELLOPTS',
+  'BASHOPTS',
+  'PROMPT_COMMAND',
+  'PS4',
+  'CDPATH',
+  'IFS',
+  'ZDOTDIR',
+  'FPATH',
+  'JAVA_TOOL_OPTIONS',
+  '_JAVA_OPTIONS',
+  'JDK_JAVA_OPTIONS',
+  'CLASSPATH',
+  'DOTNET_STARTUP_HOOKS',
+  'DOTNET_ADDITIONAL_DEPS',
+  'PYTHONHOME',
+  'PYTHONPATH',
+  'PYTHONSTARTUP',
+  'PYTHONUSERBASE',
+  'PYTHONBREAKPOINT',
+  'PYTHONINSPECT',
+  'RUBYOPT',
+  'RUBYLIB',
+  'GEM_PATH',
+  'GEM_HOME',
+  'PERL5OPT',
+  'PERL5LIB',
+  'PERL5DB',
+  'PERL5DB_CMD',
+  'PERL5SHELL',
 ]);
 
 /**
- * Returns a shallow copy of `baseEnv` with dangerous Node/Electron injection variables stripped case-insensitively.
+ * Returns a null-prototype shallow copy of `baseEnv` with dangerous dynamic-loader, runtime,
+ * CA-override, shell-hook, and prototype-pollution environment variables stripped case-insensitively.
  *
  * @param {Record<string, string | undefined> | null | undefined} [baseEnv=process.env]
  * @returns {Record<string, string>}
  */
 function sanitizeChildSpawnEnv(baseEnv = process.env) {
-  const clean = {};
+  const clean = Object.create(null);
   if (!baseEnv || typeof baseEnv !== 'object') return clean;
   for (const key of Object.keys(baseEnv)) {
+    if (DANGEROUS_PROTO_ENV_KEYS.has(key)) continue;
     const val = baseEnv[key];
     if (val === undefined) continue;
-    if (DANGEROUS_SPAWN_ENV_KEYS.has(key.toLowerCase())) continue;
+    const upper = key.toUpperCase();
+    if (DANGEROUS_SPAWN_ENV_KEYS.has(upper)) continue;
+    if (DANGEROUS_SPAWN_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))) continue;
     clean[key] = String(val);
   }
   return clean;
@@ -1857,7 +1533,15 @@ function isFilesystemCaseInsensitiveAtPath(probePath, fsImpl = fs) {
   let stOrig = null;
   for (let depth = 0; depth < 32; depth += 1) {
     if (isUnsafePlatformPath(current)) return false;
-    stOrig = lstatSafeNoFollow(current, fsImpl, { bigint: true });
+    try {
+      stOrig = lstatSafeNoFollow(current, fsImpl, { bigint: true });
+    } catch (err) {
+      if (err && (err.code === 'ENAMETOOLONG' || err.code === 'ENOTDIR')) {
+        stOrig = null;
+      } else {
+        throw err;
+      }
+    }
     if (stOrig) break;
     const parent = path.dirname(current);
     if (!parent || parent === current) break;
@@ -1866,7 +1550,13 @@ function isFilesystemCaseInsensitiveAtPath(probePath, fsImpl = fs) {
   if (!stOrig) return false;
   const flipped = flipPathAsciiCase(current);
   if (!flipped) return false;
-  const stFlip = lstatSafeNoFollow(flipped, fsImpl, { bigint: true });
+  let stFlip = null;
+  try {
+    stFlip = lstatSafeNoFollow(flipped, fsImpl, { bigint: true });
+  } catch (err) {
+    if (err && (err.code === 'ENAMETOOLONG' || err.code === 'ENOTDIR')) return false;
+    throw err;
+  }
   if (!stFlip) return false;
   return hasSameFileIdentity(stOrig, stFlip);
 }
@@ -1887,7 +1577,15 @@ async function isFilesystemCaseInsensitiveAtPathAsync(probePath, fsImpl = fs) {
   let stOrig = null;
   for (let depth = 0; depth < 32; depth += 1) {
     if (isUnsafePlatformPath(current)) return false;
-    stOrig = await lstatSafeNoFollowAsync(current, fsp, { bigint: true });
+    try {
+      stOrig = await lstatSafeNoFollowAsync(current, fsp, { bigint: true });
+    } catch (err) {
+      if (err && (err.code === 'ENAMETOOLONG' || err.code === 'ENOTDIR')) {
+        stOrig = null;
+      } else {
+        throw err;
+      }
+    }
     if (stOrig) break;
     const parent = path.dirname(current);
     if (!parent || parent === current) break;
@@ -1896,7 +1594,13 @@ async function isFilesystemCaseInsensitiveAtPathAsync(probePath, fsImpl = fs) {
   if (!stOrig) return false;
   const flipped = flipPathAsciiCase(current);
   if (!flipped) return false;
-  const stFlip = await lstatSafeNoFollowAsync(flipped, fsp, { bigint: true });
+  let stFlip = null;
+  try {
+    stFlip = await lstatSafeNoFollowAsync(flipped, fsp, { bigint: true });
+  } catch (err) {
+    if (err && (err.code === 'ENAMETOOLONG' || err.code === 'ENOTDIR')) return false;
+    throw err;
+  }
   if (!stFlip) return false;
   return hasSameFileIdentity(stOrig, stFlip);
 }
@@ -1912,11 +1616,19 @@ async function isFilesystemCaseInsensitiveAtPathAsync(probePath, fsImpl = fs) {
  */
 function arePathsEquivalentOnFs(pathA, pathB, fsImpl = fs) {
   if (typeof pathA !== 'string' || typeof pathB !== 'string' || !pathA || !pathB) return false;
+  if (isUnsafePlatformPath(pathA) || isUnsafePlatformPath(pathB)) return false;
   const resA = path.resolve(pathA);
   const resB = path.resolve(pathB);
+  if (isUnsafePlatformPath(resA) || isUnsafePlatformPath(resB)) return false;
   if (path.relative(resA, resB) === '') return true;
-  const stA = lstatSafeNoFollow(resA, fsImpl, { bigint: true });
-  const stB = lstatSafeNoFollow(resB, fsImpl, { bigint: true });
+  let stA = null;
+  let stB = null;
+  try {
+    stA = lstatSafeNoFollow(resA, fsImpl, { bigint: true });
+    stB = lstatSafeNoFollow(resB, fsImpl, { bigint: true });
+  } catch (_statErr) {
+    return false;
+  }
   if (stA && stB) {
     return hasSameFileIdentity(stA, stB);
   }
@@ -1939,9 +1651,10 @@ function arePathsEquivalentOnFs(pathA, pathB, fsImpl = fs) {
  * @returns {boolean}
  */
 function unlinkTempNoFollowSafe(tmpPath, fsImpl = fs) {
-  if (!tmpPath) return false;
+  if (!tmpPath || typeof tmpPath !== 'string' || isUnsafePlatformPath(tmpPath)) return false;
   try {
-    if (lstatSafeNoFollow(tmpPath, fsImpl)) {
+    const st = lstatSafeNoFollow(tmpPath, fsImpl, { bigint: true });
+    if (st && !(typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) && !(typeof st.isFile === 'function' && !st.isFile()) && !statNlinkExceedsOne(st)) {
       fsImpl.unlinkSync(tmpPath);
       return true;
     }
@@ -1951,7 +1664,36 @@ function unlinkTempNoFollowSafe(tmpPath, fsImpl = fs) {
   }
 }
 
+/**
+ * Returns a self-contained JS source snippet exposing the canonical `isUnsafePlatformPath` and
+ * `hasUnsafeAncestorDirectory` helpers for standalone bootstrap scripts that run before the host tree is loaded.
+ *
+ * @returns {string}
+ */
+function buildStandaloneFsSafetyBootstrapSnippet() {
+  return [
+    `const UNSAFE_PLATFORM_PATH_PREFIX_RE = ${UNSAFE_PLATFORM_PATH_PREFIX_RE.toString()};`,
+    `const WINDOWS_DRIVE_RELATIVE_RE = ${WINDOWS_DRIVE_RELATIVE_RE.toString()};`,
+    `const WINDOWS_RESERVED_BASE_RE = ${WINDOWS_RESERVED_BASE_RE.toString()};`,
+    `const SYSTEM_ALIAS_SYMLINK_DIRS = new Set(${JSON.stringify(Array.from(SYSTEM_ALIAS_SYMLINK_DIRS))});`,
+    `const MAX_ANCESTOR_HOPS = ${MAX_ANCESTOR_HOPS};`,
+    trimTrailingDotsAndSpaces.toString(),
+    isWindowsReservedDeviceSegment.toString(),
+    hasDisallowedColon.toString(),
+    hasWindowsReservedDeviceSegment.toString(),
+    hasTrailingDotOrSpaceSegment.toString(),
+    isUnsafePlatformPath.toString(),
+    lstatSafeNoFollow.toString(),
+    collectAncestorDirsToCheck.toString(),
+    isAllowedSystemAliasTarget.toString(),
+    isAllowedSystemAliasSymlinkSync.toString(),
+    isUnsafeAncestorStat.toString(),
+    hasUnsafeAncestorDirectory.toString(),
+  ].join('\n');
+}
+
 module.exports = {
+  WINDOWS_RESERVED_BASE_RE,
   isUnsafePlatformPath,
   hasTrailingDotOrSpaceSegment,
   toBigIntStatField,
@@ -1966,6 +1708,8 @@ module.exports = {
   readFileBoundedNoFollowAsync,
   writeAtomicUtf8FileSafe,
   writeAtomicUtf8FileSafeAsync,
+  sleepSyncMs,
+  getLastSyncSleepFallbackCode,
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,
@@ -1975,6 +1719,7 @@ module.exports = {
   isFilesystemCaseInsensitiveAtPath,
   isFilesystemCaseInsensitiveAtPathAsync,
   arePathsEquivalentOnFs,
+  buildStandaloneFsSafetyBootstrapSnippet,
 };
 
   },
@@ -2105,6 +1850,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {
+  WINDOWS_RESERVED_BASE_RE,
   isUnsafePlatformPath,
   hasTrailingDotOrSpaceSegment,
   hasUnsafeAncestorDirectory,
@@ -2122,7 +1868,6 @@ const { RENDERER_BUNDLE_FORMATS, BOUNDED_READ_FAILURE_KINDS, CORE_ERROR_CODES } 
 
 const ALLOWED_RENDERER_BUNDLE_EXTS = new Set(['.js', '.cjs', '.json']);
 const TEST_SPEC_FILE_RE = /\.(?:test|spec)\.(?:js|cjs)$/i;
-const WINDOWS_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)$/i;
 const MAX_BUNDLE_FILES = 256;
 const MAX_BUNDLE_DIRS = 256;
 const MAX_SINGLE_FILE_BYTES = 512 * 1024;
@@ -2156,22 +1901,32 @@ function isWindowsReservedSegment(seg) {
   const dot = clean.indexOf('.');
   let baseEnd = dot === -1 ? clean.length : dot;
   while (baseEnd > 0 && (clean[baseEnd - 1] === '.' || clean[baseEnd - 1] === ' ')) baseEnd -= 1;
-  return WINDOWS_RESERVED_NAME_RE.test(clean.slice(0, baseEnd));
+  return WINDOWS_RESERVED_BASE_RE.test(clean.slice(0, baseEnd));
 }
 
 function validateSegmentName(seg) {
   if (!seg || seg === '.' || seg === '..') return false;
   if (seg !== seg.normalize('NFC')) return false;
-  if (hasTrailingDotOrSpaceSegment(seg) || isWindowsReservedSegment(seg)) return false;
+  if (seg.startsWith(' ') || hasTrailingDotOrSpaceSegment(seg) || isWindowsReservedSegment(seg)) return false;
   for (let i = 0; i < seg.length; i += 1) {
     const c = seg.charCodeAt(i);
-    if (c <= 0x1f || c === 0x7f || c === 0x3a) return false;
+    if (
+      c <= 0x1f ||
+      (c >= 0x7f && c <= 0x9f) ||
+      c === 0x3a ||
+      (c >= 0x200b && c <= 0x200f) ||
+      (c >= 0x202a && c <= 0x202e) ||
+      (c >= 0x2066 && c <= 0x2069) ||
+      c === 0xfeff
+    ) {
+      return false;
+    }
   }
   return true;
 }
 
 function normalizePosixRelStrict(raw) {
-  if (typeof raw !== 'string' || !raw.trim() || raw.includes('\\') || raw.startsWith('/')) {
+  if (typeof raw !== 'string' || !raw || raw !== raw.trim() || raw.includes('\\') || raw.startsWith('/')) {
     return null;
   }
   const segs = raw.split('/').filter((s) => s && s !== '.');
@@ -2272,9 +2027,18 @@ function validateBundleRootSpecArgs(pluginRootDir, bundleSpec) {
   return { rootPosix, entryPosix };
 }
 
+function isEscapingRelativePath(rel) {
+  return (
+    rel === '..' ||
+    rel.startsWith('../') ||
+    rel.startsWith('..\\') ||
+    (path.sep !== '/' && path.sep !== '\\' && rel.startsWith(`..${path.sep}`))
+  );
+}
+
 function assertRealBundleRootConfined(realPluginRoot, realBundleRoot) {
   const relFromPlugin = toPosixPath(path.relative(realPluginRoot, realBundleRoot));
-  if (!relFromPlugin || relFromPlugin.startsWith('..') || path.isAbsolute(relFromPlugin)) {
+  if (!relFromPlugin || isEscapingRelativePath(relFromPlugin) || path.isAbsolute(relFromPlugin)) {
     throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
   }
   if (hasPathPrefixCaseInsensitive(relFromPlugin, 'data')) {
@@ -2299,8 +2063,11 @@ function validateMainHookScriptRelPath(realPluginRoot, mainHookScript) {
   if (typeof mainHookScript !== 'string') {
     throw new Error('ERR_BUNDLE_UNSAFE_PATH');
   }
-  const trimmed = mainHookScript.trim();
-  if (!trimmed) return null;
+  if (mainHookScript === '') return null;
+  if (mainHookScript !== mainHookScript.trim()) {
+    throw new Error('ERR_BUNDLE_UNSAFE_PATH');
+  }
+  const trimmed = mainHookScript;
   if (
     UNC_OR_MIXED_SLASH_PREFIX_RE.test(trimmed) ||
     WINDOWS_DRIVE_PREFIX_RE.test(trimmed) ||
@@ -2321,7 +2088,7 @@ function validateMainHookScriptRelPath(realPluginRoot, mainHookScript) {
     throw new Error('ERR_BUNDLE_UNSAFE_PATH');
   }
   const mhPosix = toPosixPath(path.relative(realPluginRoot, mhCand));
-  if (!mhPosix || mhPosix.startsWith('..') || path.isAbsolute(mhPosix)) {
+  if (!mhPosix || isEscapingRelativePath(mhPosix) || path.isAbsolute(mhPosix)) {
     throw new Error('ERR_BUNDLE_UNSAFE_PATH');
   }
   return { mhCand, mhPosix };
@@ -2339,7 +2106,7 @@ function checkMainHookStaticOverlap(realPluginRoot, relFromPlugin, mainHookScrip
 function assertRealMainHookNoOverlap(realBundleRoot, realMh) {
   if (!realMh) return;
   const mhRelBundle = toPosixPath(path.relative(realBundleRoot, realMh));
-  if (mhRelBundle === '' || (!mhRelBundle.startsWith('..') && !path.isAbsolute(mhRelBundle))) {
+  if (mhRelBundle === '' || (!isEscapingRelativePath(mhRelBundle) && !path.isAbsolute(mhRelBundle))) {
     throw new Error('ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN');
   }
 }
@@ -2360,7 +2127,7 @@ function validateMainHookSegmentStat(st, isTerminal) {
 function assertRealMainHookConfinedAndNoOverlap(realPluginRoot, realBundleRoot, realMh) {
   if (!realMh) return;
   const mhRelPlugin = toPosixPath(path.relative(realPluginRoot, realMh));
-  if (!mhRelPlugin || mhRelPlugin.startsWith('..') || path.isAbsolute(mhRelPlugin)) {
+  if (!mhRelPlugin || isEscapingRelativePath(mhRelPlugin) || path.isAbsolute(mhRelPlugin)) {
     throw new Error('ERR_BUNDLE_SYMLINK_ESCAPE');
   }
   assertRealMainHookNoOverlap(realBundleRoot, realMh);
@@ -2488,7 +2255,7 @@ async function resolveValidatedBundleRootsAsync(pluginRootDir, bundleSpec, mainH
 
 function assertEntryRelConfined(realBundleRoot, entName, realFull) {
   const relFromRoot = path.relative(realBundleRoot, realFull);
-  if (!relFromRoot || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+  if (!relFromRoot || isEscapingRelativePath(relFromRoot) || path.isAbsolute(relFromRoot)) {
     throw new Error(`ERR_BUNDLE_SYMLINK_ESCAPE:${entName}`);
   }
   return toPosixPath(relFromRoot);
@@ -2967,7 +2734,7 @@ module.exports = {
   const __cache = Object.create(null);
   function __req(id) {
     if (__allowedBuiltins.has(id)) return __hostReq(id);
-    const key = id.endsWith('.js') || id.endsWith('.json') ? id : id + '.js';
+    const key = id.endsWith('.js') || id.endsWith('.json') || id.endsWith('.cjs') ? id : id + '.js';
     if (__cache[key]) return __cache[key].exports;
     const fn = __mods[key];
     if (!fn) throw new Error('ERR_SDK_DIST_MISSING_MOD:' + key);

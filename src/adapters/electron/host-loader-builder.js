@@ -187,20 +187,40 @@ function compactUiSurfacesForShim(uiSurfaces, uiAnchors) {
   return out;
 }
 
-function scanStringValueLiterals(text) {
+const PROTECTED_SHIM_VALUE_KEYS = new Set(['hostVersion', 'buildSha8']);
+
+function isProtectedShimValueAt(text, valueStartIdx) {
+  if (valueStartIdx <= 0 || text[valueStartIdx - 1] !== ':') return false;
+  const beforeColon = valueStartIdx - 1;
+  for (const key of PROTECTED_SHIM_VALUE_KEYS) {
+    const quoted = `"${key}"`;
+    if (beforeColon >= quoted.length && text.endsWith(quoted, beforeColon)) {
+      const prev = beforeColon - quoted.length > 0 ? text[beforeColon - quoted.length - 1] : '';
+      if (prev === '{' || prev === ',') return true;
+    }
+    if (beforeColon >= key.length && text.endsWith(key, beforeColon)) {
+      const prev = beforeColon - key.length > 0 ? text[beforeColon - key.length - 1] : '';
+      if (prev === '{' || prev === ',') return true;
+    }
+  }
+  return false;
+}
+
+function scanStringValueLiterals(text, { skipProtectedKeys = false } = {}) {
   const out = [];
   const tokenRe = /"(?:\\.|[^"\\])*"/g;
   let m;
   while ((m = tokenRe.exec(text)) !== null) {
     const end = m.index + m[0].length;
     if (text[end] === ':') continue; // Skip object keys
+    if (skipProtectedKeys && isProtectedShimValueAt(text, m.index)) continue;
     out.push(m[0]);
   }
   return out;
 }
 
 // Token-aware replacement that ONLY replaces JSON string values, NEVER object keys
-function replaceStringValueLiterals(text, repMap) {
+function replaceStringValueLiterals(text, repMap, { skipProtectedKeys = false } = {}) {
   if (!repMap || repMap.size === 0) return text;
   const tokenRe = /"(?:\\.|[^"\\])*"/g;
   let out = '';
@@ -209,6 +229,7 @@ function replaceStringValueLiterals(text, repMap) {
   while ((m = tokenRe.exec(text)) !== null) {
     const end = m.index + m[0].length;
     if (text[end] === ':') continue; // Never mutate object keys!
+    if (skipProtectedKeys && isProtectedShimValueAt(text, m.index)) continue;
     const rep = repMap.get(m[0]);
     if (rep !== undefined) {
       out += text.slice(lastIdx, m.index) + rep;
@@ -273,15 +294,15 @@ function compactBooleanLiterals(text) {
 
 function applyRepMapToTargets(state, repMap) {
   for (let i = 0; i < state.strBindings.length; i += 1) {
-    state.strBindings[i] = replaceStringValueLiterals(state.strBindings[i], repMap);
+    state.strBindings[i] = replaceStringValueLiterals(state.strBindings[i], repMap, { skipProtectedKeys: true });
   }
   for (let i = 0; i < state.arrBindings.length; i += 1) {
-    state.arrBindings[i] = replaceStringValueLiterals(state.arrBindings[i], repMap);
+    state.arrBindings[i] = replaceStringValueLiterals(state.arrBindings[i], repMap, { skipProtectedKeys: true });
   }
   for (let i = 0; i < state.objBindings.length; i += 1) {
-    state.objBindings[i] = replaceStringValueLiterals(state.objBindings[i], repMap);
+    state.objBindings[i] = replaceStringValueLiterals(state.objBindings[i], repMap, { skipProtectedKeys: true });
   }
-  state.expr = replaceStringValueLiterals(state.expr, repMap);
+  state.expr = replaceStringValueLiterals(state.expr, repMap, { skipProtectedKeys: true });
 }
 
 function addSuffixCandidatesForValue(val, sufCounts) {
@@ -310,20 +331,31 @@ function addSuffixCandidatesForValue(val, sufCounts) {
   record(val, 8);
 }
 
+const STRICT_HOST_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const STRICT_BUILD_SHA_RE = /^[A-Za-z0-9._-]{1,32}$/;
+
+function tryParseJsonStringLiteral(lit) {
+  if (typeof lit !== 'string' || lit.length < 2 || lit[0] !== '"' || lit[lit.length - 1] !== '"') {
+    return null;
+  }
+  try {
+    const val = JSON.parse(lit);
+    return typeof val === 'string' ? val : null;
+  } catch (_parseErr) {
+    return null;
+  }
+}
+
 function collectSuffixCandidates(chunks) {
   const sufCounts = new Map();
   const sufLiterals = new Set();
   for (const chunk of chunks) {
-    for (const lit of scanStringValueLiterals(chunk)) {
+    for (const lit of scanStringValueLiterals(chunk, { skipProtectedKeys: true })) {
       if (lit.length < 8) continue;
       sufLiterals.add(lit);
-      try {
-        const val = JSON.parse(lit);
-        if (typeof val === 'string' && val.length >= 6) {
-          addSuffixCandidatesForValue(val, sufCounts);
-        }
-      } catch (_e) {
-        // Ignore non-JSON string fragments
+      const val = tryParseJsonStringLiteral(lit);
+      if (val !== null && val.length >= 6) {
+        addSuffixCandidatesForValue(val, sufCounts);
       }
     }
   }
@@ -335,8 +367,8 @@ function findBestSuffix(sufCounts, xVar) {
   let bestSavings = 0;
   for (const [sfx, count] of sufCounts.entries()) {
     if (count < 2) continue;
-    const encLen = serializeSafeInlineJson(sfx).length - 2;
-    const savings = count * (encLen - (xVar.length + 1)) - (encLen + xVar.length + 4);
+    const encBytes = Buffer.byteLength(serializeSafeInlineJson(sfx), 'utf8') - 2;
+    const savings = count * (encBytes - (xVar.length + 1)) - (encBytes + xVar.length + 4);
     if (savings > bestSavings) {
       bestSavings = savings;
       bestSfx = sfx;
@@ -348,17 +380,13 @@ function findBestSuffix(sufCounts, xVar) {
 function buildSuffixRepMap(sufLiterals, bestSfx, xVar) {
   const sfxRepMap = new Map();
   for (const lit of sufLiterals) {
-    try {
-      const val = JSON.parse(lit);
-      if (typeof val !== 'string' || !val.endsWith(bestSfx)) continue;
-      if (val.length === bestSfx.length) {
-        sfxRepMap.set(lit, xVar);
-      } else {
-        const head = val.slice(0, val.length - bestSfx.length);
-        sfxRepMap.set(lit, `${serializeSafeInlineJson(head)}+${xVar}`);
-      }
-    } catch (_e) {
-      // Ignore non-JSON string fragments
+    const val = tryParseJsonStringLiteral(lit);
+    if (val === null || !val.endsWith(bestSfx)) continue;
+    if (val.length === bestSfx.length) {
+      sfxRepMap.set(lit, xVar);
+    } else {
+      const head = val.slice(0, val.length - bestSfx.length);
+      sfxRepMap.set(lit, `${serializeSafeInlineJson(head)}+${xVar}`);
     }
   }
   return sfxRepMap;
@@ -434,7 +462,7 @@ function collapseTrivialAliasBindings(state) {
 }
 
 function hoistCommonSuffixes(state, vars = createShortVarAllocator()) {
-  for (let xPass = 0; xPass < 18; xPass += 1) {
+  for (let xPass = 0; xPass < 32; xPass += 1) {
     const xVar = vars.peek();
     const chunks = [...state.strBindings, ...state.arrBindings, ...state.objBindings, state.expr];
     const { sufCounts, sufLiterals } = collectSuffixCandidates(chunks);
@@ -487,7 +515,7 @@ function unquoteSafeObjectKeys(text) {
 }
 
 function hoistBaseDirWithSeparator(baseDefs, expr, vars) {
-  if (baseDefs.length === 0 || !baseDefs[0].startsWith('_B = ')) return expr;
+  if (baseDefs.length === 0 || !baseDefs[0].startsWith('_B=')) return expr;
   for (const sepTok of ['\\\\', '/']) {
     const needle = `_B+"${sepTok}`;
     const count = expr.split(needle).length - 1;
@@ -500,7 +528,23 @@ function hoistBaseDirWithSeparator(baseDefs, expr, vars) {
   return expr;
 }
 
-function serializeDeduplicatedConfigJs(obj) {
+function resolveRelativeBaseDirExpr(bestPrefix, loaderDir) {
+  if (!loaderDir || typeof loaderDir !== 'string' || typeof bestPrefix !== 'string') return null;
+  const resolvedLoader = path.resolve(loaderDir);
+  const resolvedPrefix = path.resolve(bestPrefix);
+  const rel = path.relative(resolvedLoader, resolvedPrefix);
+  let expr = null;
+  if (rel === '') {
+    expr = '__dirname';
+  } else if (/^\.\.(?:[\\/]\.\.){0,2}$/.test(rel) && path.resolve(resolvedLoader, rel) === resolvedPrefix) {
+    expr = `require('node:path').resolve(__dirname,${serializeSafeInlineJson(rel.replace(/\\/g, '/'))})`;
+  }
+  if (!expr) return null;
+  const literal = serializeSafeInlineJson(bestPrefix);
+  return Buffer.byteLength(expr, 'utf8') < Buffer.byteLength(literal, 'utf8') ? expr : null;
+}
+
+function serializeDeduplicatedConfigJs(obj, { loaderDir = null } = {}) {
   const raw = serializeSafeInlineJson(obj);
   const vars = createShortVarAllocator();
   const arrBindings = [];
@@ -509,7 +553,7 @@ function serializeDeduplicatedConfigJs(obj) {
 
   // 1. Deduplicate repeated non-trivial string-array literals (e.g. selector lists shared across surfaces)
   const counts = new Map();
-  const arrRe = /\["(?:\\.|[^"\\]){4,}"(?:,"(?:\\.|[^"\\]){1,}")*\]/g;
+  const arrRe = /\["(?:\\.|[^"\\]){4,}"(?:,"(?:\\.|[^"\\])+")*]/g;
   let m;
   while ((m = arrRe.exec(raw)) !== null) {
     if (m[0].length >= 28) {
@@ -525,7 +569,7 @@ function serializeDeduplicatedConfigJs(obj) {
 
   // 1b. Deduplicate repeated surface-chrome trailing fragments (e.g. shared exclude* + safeInsets across uiSurfaces)
   const objBindings = [];
-  const chromeRe = /"excludeLeftSelectors":[A-Za-z_]\w*,"excludeRightSelectors":[A-Za-z_]\w*,"excludeBottomSelectors":[A-Za-z_]\w*,"safeInsets":\{"top":\d+\}/g;
+  const chromeRe = /"excludeLeftSelectors":[A-Za-z_]\w*,"excludeRightSelectors":[A-Za-z_]\w*,"excludeBottomSelectors":[A-Za-z_]\w*,"safeInsets":\{"top":\d+}/g;
   const chromeCounts = new Map();
   while ((m = chromeRe.exec(expr)) !== null) {
     chromeCounts.set(m[0], (chromeCounts.get(m[0]) || 0) + 1);
@@ -551,68 +595,67 @@ function serializeDeduplicatedConfigJs(obj) {
     const minSavings = pass === 0 ? 40 : 12;
     const dirPrefixCounts = new Map();
     const matchedStrings = [];
-    for (const lit of scanStringValueLiterals(expr)) {
+    for (const lit of scanStringValueLiterals(expr, { skipProtectedKeys: true })) {
       if (lit.length < (pass === 0 ? 22 : 9)) continue;
       matchedStrings.push(lit);
-      try {
-        const val = JSON.parse(lit);
-        if (typeof val === 'string' && (val.includes('\\') || (val.includes('/') && !val.includes('://')))) {
-          const sep = val.includes('\\') ? '\\' : '/';
-          let cut = val.lastIndexOf(sep);
-          let depth = 0;
-          const minCut = pass === 0 ? 12 : 6;
-          while (cut >= minCut && depth < 3) {
-            const dirPrefix = val.slice(0, cut);
-            dirPrefixCounts.set(dirPrefix, (dirPrefixCounts.get(dirPrefix) || 0) + 1);
-            if (pass > 0 && cut + 1 < val.length) {
-              const dirPrefixWithSep = val.slice(0, cut + 1);
-              dirPrefixCounts.set(dirPrefixWithSep, (dirPrefixCounts.get(dirPrefixWithSep) || 0) + 1);
-            }
-            cut = val.lastIndexOf(sep, cut - 1);
-            depth += 1;
+      const val = tryParseJsonStringLiteral(lit);
+      if (val !== null && (val.includes('\\') || (val.includes('/') && !val.includes('://')))) {
+        const sep = val.includes('\\') ? '\\' : '/';
+        let cut = val.lastIndexOf(sep);
+        let depth = 0;
+        const minCut = pass === 0 ? 12 : 6;
+        while (cut >= minCut && depth < 3) {
+          const dirPrefix = val.slice(0, cut);
+          dirPrefixCounts.set(dirPrefix, (dirPrefixCounts.get(dirPrefix) || 0) + 1);
+          if (pass > 0 && cut + 1 < val.length) {
+            const dirPrefixWithSep = val.slice(0, cut + 1);
+            dirPrefixCounts.set(dirPrefixWithSep, (dirPrefixCounts.get(dirPrefixWithSep) || 0) + 1);
           }
+          cut = val.lastIndexOf(sep, cut - 1);
+          depth += 1;
         }
-      } catch (_e) {
-        // Ignore non-JSON string fragments during static prefix analysis.
       }
     }
     let bestPrefix = null;
     let bestSavings = 0;
+    let bestRelExpr = null;
     for (const [prefix, count] of dirPrefixCounts.entries()) {
       if (count < minCount) continue;
-      const encLen = serializeSafeInlineJson(prefix).length - 2;
-      const savings = count * encLen - (encLen + 14);
+      const literal = serializeSafeInlineJson(prefix);
+      const relExpr = pass === 0 ? resolveRelativeBaseDirExpr(prefix, loaderDir) : null;
+      const encBytes = Buffer.byteLength(literal, 'utf8') - 2;
+      const defBytes = Buffer.byteLength(relExpr || literal, 'utf8');
+      const savings = count * encBytes - (defBytes + 12);
       if (savings > bestSavings) {
         bestSavings = savings;
         bestPrefix = prefix;
+        bestRelExpr = relExpr;
       }
     }
     if (!bestPrefix || bestSavings < minSavings) break;
     const uniqueMatches = Array.from(new Set(matchedStrings));
     const repMap = new Map();
     for (const lit of uniqueMatches) {
-      try {
-        const val = JSON.parse(lit);
-        if (typeof val === 'string' && val.startsWith(bestPrefix)) {
-          const rest = val.slice(bestPrefix.length);
-          const rep = rest.length === 0 ? varName : `${varName}+${serializeSafeInlineJson(rest)}`;
-          repMap.set(lit, rep);
-        }
-      } catch (_e) {
-        // Ignore non-JSON string fragments during static prefix replacement.
+      const val = tryParseJsonStringLiteral(lit);
+      if (val !== null && val.startsWith(bestPrefix)) {
+        const rest = val.slice(bestPrefix.length);
+        const rep = rest.length === 0 ? varName : `${varName}+${serializeSafeInlineJson(rest)}`;
+        repMap.set(lit, rep);
       }
     }
     if (repMap.size < minCount) break;
     if (pass > 0) vars.next();
-    expr = replaceStringValueLiterals(expr, repMap);
-    const bareRefRe = new RegExp(`(?:^|[:,\\[])${varName}(?![A-Za-z0-9_$])`);
-    if (pass > 0 && expr.includes(`_B+${varName}`) && !bareRefRe.test(expr)) {
+    expr = replaceStringValueLiterals(expr, repMap, { skipProtectedKeys: true });
+    const strippedNonLitExpr = expr.replace(/"(?:\\.|[^"\\])*"/g, '""').split(`_B+${varName}`).join('');
+    const strayRefRe = new RegExp(`(?<![A-Za-z0-9_$])${varName}(?![A-Za-z0-9_$])`);
+    if (pass > 0 && expr.includes(`_B+${varName}`) && !strayRefRe.test(strippedNonLitExpr)) {
       baseDefs.push(`${varName}=_B+${serializeSafeInlineJson(bestPrefix)}`);
       expr = expr.split(`_B+${varName}`).join(varName);
     } else if (pass === 0) {
-      baseDefs.push(`${varName} = ${serializeSafeInlineJson(bestPrefix)}`);
+      baseDefs.push(`${varName}=${bestRelExpr || serializeSafeInlineJson(bestPrefix)}`);
     } else {
-      baseDefs.push(`${varName}=${serializeSafeInlineJson(bestPrefix)}`);
+      const passRelExpr = resolveRelativeBaseDirExpr(bestPrefix, loaderDir);
+      baseDefs.push(`${varName}=${passRelExpr || serializeSafeInlineJson(bestPrefix)}`);
     }
   }
   expr = hoistBaseDirWithSeparator(baseDefs, expr, vars);
@@ -620,7 +663,7 @@ function serializeDeduplicatedConfigJs(obj) {
   // 3. Deduplicate repeated non-key string value literals shared across defs & expr (e.g. uiAnchors & uiSurfaces selectors)
   const valCounts = new Map();
   for (const chunk of [...arrBindings, ...objBindings, expr]) {
-    for (const lit of scanStringValueLiterals(chunk)) {
+    for (const lit of scanStringValueLiterals(chunk, { skipProtectedKeys: true })) {
       if (lit.length >= 6) {
         valCounts.set(lit, (valCounts.get(lit) || 0) + 1);
       }
@@ -640,55 +683,51 @@ function serializeDeduplicatedConfigJs(obj) {
   }
   if (strRepMap.size > 0) {
     for (let i = 0; i < arrBindings.length; i += 1) {
-      arrBindings[i] = replaceStringValueLiterals(arrBindings[i], strRepMap);
+      arrBindings[i] = replaceStringValueLiterals(arrBindings[i], strRepMap, { skipProtectedKeys: true });
     }
     for (let i = 0; i < objBindings.length; i += 1) {
-      objBindings[i] = replaceStringValueLiterals(objBindings[i], strRepMap);
+      objBindings[i] = replaceStringValueLiterals(objBindings[i], strRepMap, { skipProtectedKeys: true });
     }
-    expr = replaceStringValueLiterals(expr, strRepMap);
+    expr = replaceStringValueLiterals(expr, strRepMap, { skipProtectedKeys: true });
   }
 
-  // 4. Hoist up to 18 high-frequency common string prefixes across remaining non-key string values (keeps thin shim well <4096 B)
-  for (let pPass = 0; pPass < 18; pPass += 1) {
+  // 4. Hoist up to 32 high-frequency common string prefixes across remaining non-key string values (keeps thin shim well <4096 B)
+  for (let pPass = 0; pPass < 32; pPass += 1) {
     const pVar = vars.peek();
     const prefCounts = new Map();
     const allTargets = [...strBindings, ...arrBindings, ...objBindings, expr];
     const prefLiterals = new Set();
     for (const chunk of allTargets) {
-      for (const lit of scanStringValueLiterals(chunk)) {
+      for (const lit of scanStringValueLiterals(chunk, { skipProtectedKeys: true })) {
         if (lit.length < 9) continue;
         prefLiterals.add(lit);
-        try {
-          const val = JSON.parse(lit);
-          if (typeof val !== 'string' || val.length < 7) continue;
-          const seenPfx = new Set();
-          const recordPrefix = (candidate) => {
-            if (!seenPfx.has(candidate)) {
-              seenPfx.add(candidate);
-              prefCounts.set(candidate, (prefCounts.get(candidate) || 0) + 1);
-            }
-          };
-          for (const delim of ['="', ':', '/', '\\', '-', '.', '"']) {
-            let pos = val.indexOf(delim);
-            while (pos >= 0) {
-              if (delim !== '-' && pos >= 5 && pos < val.length - 2) {
-                recordPrefix(val.slice(0, pos));
-              }
-              if (pos >= 5 && pos + delim.length < val.length - 2) {
-                recordPrefix(val.slice(0, pos + delim.length));
-              }
-              pos = val.indexOf(delim, pos + 1);
-            }
+        const val = tryParseJsonStringLiteral(lit);
+        if (val === null || val.length < 7) continue;
+        const seenPfx = new Set();
+        const recordPrefix = (candidate) => {
+          if (!seenPfx.has(candidate)) {
+            seenPfx.add(candidate);
+            prefCounts.set(candidate, (prefCounts.get(candidate) || 0) + 1);
           }
-          for (let ci = 5; ci < val.length - 2; ci += 1) {
-            const prevCode = val.charCodeAt(ci - 1);
-            const currCode = val.charCodeAt(ci);
-            if (prevCode >= 97 && prevCode <= 122 && currCode >= 65 && currCode <= 90) {
-              recordPrefix(val.slice(0, ci));
+        };
+        for (const delim of ['="', ':', '/', '\\', '-', '.', '"']) {
+          let pos = val.indexOf(delim);
+          while (pos >= 0) {
+            if (delim !== '-' && pos >= 5 && pos < val.length - 2) {
+              recordPrefix(val.slice(0, pos));
             }
+            if (pos >= 5 && pos + delim.length < val.length - 2) {
+              recordPrefix(val.slice(0, pos + delim.length));
+            }
+            pos = val.indexOf(delim, pos + 1);
           }
-        } catch (_e) {
-          // Ignore non-JSON string fragments while collecting common prefixes.
+        }
+        for (let ci = 5; ci < val.length - 2; ci += 1) {
+          const prevCode = val.charCodeAt(ci - 1);
+          const currCode = val.charCodeAt(ci);
+          if (prevCode >= 97 && prevCode <= 122 && currCode >= 65 && currCode <= 90) {
+            recordPrefix(val.slice(0, ci));
+          }
         }
       }
     }
@@ -696,8 +735,8 @@ function serializeDeduplicatedConfigJs(obj) {
     let bestValPfxSavings = 0;
     for (const [pfx, count] of prefCounts.entries()) {
       if (count < 2) continue;
-      const encLen = serializeSafeInlineJson(pfx).length - 2;
-      const savings = count * (encLen - (pVar.length + 1)) - (encLen + pVar.length + 5);
+      const encBytes = Buffer.byteLength(serializeSafeInlineJson(pfx), 'utf8') - 2;
+      const savings = count * (encBytes - (pVar.length + 1)) - (encBytes + pVar.length + 5);
       if (savings > bestValPfxSavings) {
         bestValPfxSavings = savings;
         bestValPfx = pfx;
@@ -706,28 +745,24 @@ function serializeDeduplicatedConfigJs(obj) {
     if (!bestValPfx || bestValPfxSavings < 5) break;
     const pfxRepMap = new Map();
     for (const lit of prefLiterals) {
-      try {
-        const val = JSON.parse(lit);
-        if (typeof val === 'string' && val.startsWith(bestValPfx) && val.length > bestValPfx.length) {
-          const rest = val.slice(bestValPfx.length);
-          pfxRepMap.set(lit, `${pVar}+${serializeSafeInlineJson(rest)}`);
-        }
-      } catch (_e) {
-        // Ignore non-JSON string fragments while replacing common prefixes.
+      const val = tryParseJsonStringLiteral(lit);
+      if (val !== null && val.startsWith(bestValPfx) && val.length > bestValPfx.length) {
+        const rest = val.slice(bestValPfx.length);
+        pfxRepMap.set(lit, `${pVar}+${serializeSafeInlineJson(rest)}`);
       }
     }
     if (pfxRepMap.size >= 2) {
       vars.next();
       for (let i = 0; i < strBindings.length; i += 1) {
-        strBindings[i] = replaceStringValueLiterals(strBindings[i], pfxRepMap);
+        strBindings[i] = replaceStringValueLiterals(strBindings[i], pfxRepMap, { skipProtectedKeys: true });
       }
       for (let i = 0; i < arrBindings.length; i += 1) {
-        arrBindings[i] = replaceStringValueLiterals(arrBindings[i], pfxRepMap);
+        arrBindings[i] = replaceStringValueLiterals(arrBindings[i], pfxRepMap, { skipProtectedKeys: true });
       }
       for (let i = 0; i < objBindings.length; i += 1) {
-        objBindings[i] = replaceStringValueLiterals(objBindings[i], pfxRepMap);
+        objBindings[i] = replaceStringValueLiterals(objBindings[i], pfxRepMap, { skipProtectedKeys: true });
       }
-      expr = replaceStringValueLiterals(expr, pfxRepMap);
+      expr = replaceStringValueLiterals(expr, pfxRepMap, { skipProtectedKeys: true });
       strBindings.unshift(`${pVar}=${serializeSafeInlineJson(bestValPfx)}`);
     } else {
       break;
@@ -779,6 +814,16 @@ function buildHostLoaderScriptSource(
   } = {}
 ) {
   assertValidElectronHostProfile(profile);
+  if (typeof hostVersion !== 'string' || !STRICT_HOST_VERSION_RE.test(hostVersion)) {
+    const err = new Error('ERR_INVALID_HOST_VERSION');
+    err.code = 'ERR_INVALID_HOST_VERSION';
+    throw err;
+  }
+  if (typeof buildSha8 !== 'string' || !STRICT_BUILD_SHA_RE.test(buildSha8)) {
+    const err = new Error('ERR_INVALID_BUILD_SHA8');
+    err.code = 'ERR_INVALID_BUILD_SHA8';
+    throw err;
+  }
 
   const loaderDir = paths.LOADER_SCRIPT_PATH ? path.dirname(path.resolve(paths.LOADER_SCRIPT_PATH)) : null;
   let relRuntimeDir = null;
@@ -880,7 +925,7 @@ function buildHostLoaderScriptSource(
     },
   };
 
-  const { defs: cfgDefs, expr: cfgExpr } = serializeDeduplicatedConfigJs(hostCfg);
+  const { defs: cfgDefs, expr: cfgExpr } = serializeDeduplicatedConfigJs(hostCfg, { loaderDir });
   const cfgDecls = cfgDefs.length > 0 ? `${cfgDefs[0].slice(6, -1)},` : '';
   const runtimeLookupExpr = relRuntimeDir
     ? `require('node:path').resolve(__dirname,${serializeSafeInlineJson(relRuntimeDir)})`
@@ -888,7 +933,15 @@ function buildHostLoaderScriptSource(
 
   const header = `// Auto-generated thin v${hostVersion} entry shim.\n`;
   const body = `'use strict';const ${cfgDecls}H=${cfgExpr};const RUNTIME_DIR=${runtimeLookupExpr},R=require(RUNTIME_DIR+'/main/init-main.js');module.exports={HOST_CFG:H,RUNTIME_DIR,initMain:(a,d)=>R.initMain(a,H,d),createHostRuntimeController:d=>R.createHostRuntimeController(H,d),getBuildInfo:()=>({hostVersion:H.hostVersion,buildSha8:H.buildSha8,patchMarker:H.profile.patchMarker})};\n`;
-  return Buffer.byteLength(header + body, 'utf8') < 4096 ? header + body : body;
+  const withHeader = header + body;
+  const out = Buffer.byteLength(withHeader, 'utf8') < 4096 ? withHeader : body;
+  const outBytes = Buffer.byteLength(out, 'utf8');
+  if (outBytes >= 4096) {
+    const err = new Error(`ERR_LOADER_SHIM_SIZE_EXCEEDED:${outBytes}`);
+    err.code = 'ERR_LOADER_SHIM_SIZE_EXCEEDED';
+    throw err;
+  }
+  return out;
 }
 
 module.exports = {

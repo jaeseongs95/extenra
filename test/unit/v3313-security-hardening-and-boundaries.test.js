@@ -22,7 +22,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
-const vm = require('node:vm');
+const { spawnSync } = require('node:child_process');
 
 const { createHostAdminService, readHostPreferencesFile } = require('../../src/runtime/main/host-admin-service');
 const { createRemoteBridgeServer } = require('../../src/runtime/main/remote-bridge-server');
@@ -52,6 +52,21 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 function makeTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function runIsolatedNodeScript(source, timeout = 10000) {
+  const dir = makeTmpDir('extenra-child-');
+  const file = path.join(dir, 'run.cjs');
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const res = spawnSync(process.execPath, [file], { encoding: 'utf8', timeout });
+    if (res.status !== 0) {
+      throw new Error(`Isolated child exited ${res.status}: ${res.stderr || res.stdout}`);
+    }
+    return res.stdout;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function makeFakeSettingsDom() {
@@ -348,7 +363,7 @@ test('TC-SECURITY: Desktop Admin UI uses closed Shadow DOM, blocks synthetic cli
     const pane = content.querySelector('[data-addon-host-admin-pane="true"]');
     assert.equal(pane.shadowRoot, null, 'Admin UI paneHostElement.shadowRoot MUST be null (closed Shadow DOM)');
 
-    const sr = ui.getElements().shadowRoot;
+    const sr = ui.getClosedShadowRoots()[0];
     const toggleBtn = sr.querySelector('[data-ah-bridge-toggle="1"]');
     const copyPairBtn = sr.querySelector('[data-ah-bridge-copy-pairing="1"]');
     assert.ok(toggleBtn && copyPairBtn);
@@ -492,31 +507,44 @@ test('TC-SECURITY: Remote Web removes window.__remoteAddonHost_*, seals register
       },
     ],
   });
-  const { doc: vmDoc, win: vmWin } = makeFakeSettingsDom();
-  vmWin.URL = URL;
-  vmWin.TextEncoder = TextEncoder;
-  vmWin.TextDecoder = TextDecoder;
-  vmWin.crypto = globalThis.crypto;
-  vmWin.setTimeout = setTimeout;
-  vmWin.clearTimeout = clearTimeout;
-  vmWin.TextEncoder = TextEncoder;
-  vmWin.TextDecoder = TextDecoder;
-  vmWin.console = console;
-  vmWin.GM_getValue = (k, def) => (gmStore.has(k) ? gmStore.get(k) : def);
-  vmWin.GM_setValue = (k, v) => gmStore.set(k, String(v));
-  vmWin.GM_deleteValue = (k) => gmStore.delete(k);
-  vmWin.GM_xmlhttpRequest = () => 'LEAKED';
-  vmWin.window = vmWin;
-  vmWin.globalThis = vmWin;
-  vmWin.self = vmWin;
-  const ctx = vm.createContext(vmWin);
-  vm.runInContext(bundleSrc, ctx);
-  assert.equal(ctx.GM_getValue, undefined, 'globalThis.GM_getValue MUST be masked immediately after bundle init');
-  assert.equal(ctx.GM_xmlhttpRequest, undefined, 'globalThis.GM_xmlhttpRequest MUST be masked immediately after bundle init');
+  const childOut = JSON.parse(runIsolatedNodeScript(`'use strict';
+const { webcrypto } = require('node:crypto');
+${makeFakeSettingsDom.toString()}
+const { win: ctx } = makeFakeSettingsDom();
+const gmStore = new Map();
+ctx.URL = URL;
+ctx.TextEncoder = TextEncoder;
+ctx.TextDecoder = TextDecoder;
+ctx.crypto = webcrypto;
+ctx.setTimeout = setTimeout;
+ctx.clearTimeout = clearTimeout;
+ctx.console = console;
+ctx.GM_getValue = (k, def) => (gmStore.has(k) ? gmStore.get(k) : def);
+ctx.GM_setValue = (k, v) => gmStore.set(k, String(v));
+ctx.GM_deleteValue = (k) => gmStore.delete(k);
+ctx.GM_xmlhttpRequest = () => 'LEAKED';
+ctx.window = ctx;
+ctx.globalThis = ctx;
+ctx.self = ctx;
+(function (module, exports, window, globalThis, self, document, location, URL, TextEncoder, TextDecoder, crypto, setTimeout, clearTimeout, console) {
+${bundleSrc}
+})(undefined, undefined, ctx.window, ctx.globalThis, ctx.self, ctx.document, ctx.location, ctx.URL, ctx.TextEncoder, ctx.TextDecoder, ctx.crypto, ctx.setTimeout, ctx.clearTimeout, ctx.console);
+(async () => {
   const vmBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost();
-  assert.equal(vmBoot.ok, true);
-  assert.equal(vmBoot.controller, null, 'REG: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
-  assert.deepEqual({ ...ctx.__probeResult }, {
+  process.stdout.write(JSON.stringify({
+    gmGetUndefined: ctx.GM_getValue === undefined,
+    gmXhrUndefined: ctx.GM_xmlhttpRequest === undefined,
+    vmBootOk: vmBoot.ok,
+    vmBootController: vmBoot.controller,
+    probeResult: ctx.__probeResult || null,
+  }));
+})().catch((err) => { process.stderr.write(err && err.stack ? err.stack : String(err)); process.exit(1); });
+`));
+  assert.equal(childOut.gmGetUndefined, true, 'globalThis.GM_getValue MUST be masked immediately after bundle init');
+  assert.equal(childOut.gmXhrUndefined, true, 'globalThis.GM_xmlhttpRequest MUST be masked immediately after bundle init');
+  assert.equal(childOut.vmBootOk, true);
+  assert.equal(childOut.vmBootController, null, 'REG: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
+  assert.deepEqual(childOut.probeResult, {
     lexicalGmGet: 'undefined',
     globalGmGet: 'undefined',
     globalGmXhr: 'undefined',
@@ -951,7 +979,12 @@ test('TC-REG: host-settings-ui captures DOM/Event primordials before addon execu
 
   class NativeEventTarget {
     constructor() {
-      this._listeners = new Map();
+      Object.defineProperty(this, '_listeners', {
+        value: new Map(),
+        writable: true,
+        configurable: true,
+        enumerable: false,
+      });
     }
     addEventListener(type, fn) {
       if (!this._listeners.has(type)) this._listeners.set(type, []);
@@ -972,14 +1005,18 @@ test('TC-REG: host-settings-ui captures DOM/Event primordials before addon execu
       super();
       this.tagName = String(tag).toUpperCase();
       this.nodeType = 1;
-      this.children = [];
-      this.parentElement = null;
-      this.parentNode = null;
       this.isConnected = true;
       this._attrs = new Map();
       this.style = { setProperty() {}, removeProperty() {} };
       this.textContent = '';
       this.className = '';
+      Object.defineProperties(this, {
+        children: { value: [], writable: true, configurable: true, enumerable: false },
+        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get firstChild() {
       return this.children[0] || null;
@@ -1188,7 +1225,7 @@ test('TC-REG: host-settings-ui captures DOM/Event primordials before addon execu
   await ui.refresh();
 
   // Verify ALL admin mutation buttons inside closed Shadow DOM reject forged plain objects and untrusted events
-  const sr = ui.getElements().shadowRoot;
+  const sr = ui.getClosedShadowRoots()[0];
   for (const attr of ['[data-ah-bridge-copy-pairing="1"]', '[data-ah-bridge-rotate-token="1"]', '[data-ah-action="rebuild-bundle"]']) {
     const btn = sr.querySelector(attr);
     assert.ok(btn, `Expected admin button ${attr}`);
@@ -1229,24 +1266,37 @@ test('TC-REG & TC-REG & TC-REG: Remote Web seals publicFacade.bootRemoteWebHost,
     profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
     packedAddons: [],
   });
-  const ctx = vm.createContext(vmWin);
-  // Place gmProto on the VM realm's globalThis prototype chain (matching Userscript sandbox prototype inheritance)
-  vm.runInContext('Object.setPrototypeOf(globalThis, globalThis.__gmProto); delete globalThis.__gmProto;', ctx);
-  vm.runInContext(bundleSrc, ctx);
-
-  // REG: Non-configurable masking on globalThis AND prototype chain
-  assert.equal(ctx.GM_getValue, undefined);
-  assert.equal(gmProto.GM_getValue, undefined, 'REG: GM_* on prototype chain MUST be masked');
-  assert.equal(Object.getOwnPropertyDescriptor(ctx, 'GM_getValue').configurable, false, 'REG: GM_* mask MUST be configurable: false');
-  assert.equal(Object.getOwnPropertyDescriptor(ctx, '__addonHostRemoteRuntime').configurable, false, 'REG: __addonHostRemoteRuntime MUST be configurable: false');
-  const deleteRecovered = vm.runInContext('try { delete globalThis.GM_getValue; } catch (_e) {} typeof globalThis.GM_getValue', ctx);
-  assert.equal(deleteRecovered, 'undefined', 'REG: delete globalThis.GM_getValue MUST NOT recover GM_*');
-
-  // 2. REG: First boot returns controller: null; second boot with docGenId: 2, evil trusted packedAddons, and spyFetch is blocked!
+  const protoChildOut = JSON.parse(runIsolatedNodeScript(`'use strict';
+const { webcrypto } = require('node:crypto');
+${makeFakeSettingsDom.toString()}
+const gmProto = {
+  GM_getValue: (k, def) => (k === 'secret' ? 'PROTO_SECRET' : def),
+  GM_setValue: () => {},
+  GM_deleteValue: () => {},
+  GM_xmlhttpRequest: () => 'PROTO_LEAK',
+  unsafeWindow: { leaked: true },
+};
+const { win: ctx } = makeFakeSettingsDom();
+ctx.URL = URL;
+ctx.TextEncoder = TextEncoder;
+ctx.TextDecoder = TextDecoder;
+ctx.crypto = webcrypto;
+ctx.setTimeout = setTimeout;
+ctx.clearTimeout = clearTimeout;
+ctx.console = console;
+ctx.window = ctx;
+ctx.globalThis = ctx;
+ctx.self = ctx;
+Object.setPrototypeOf(ctx, gmProto);
+(function (module, exports, window, globalThis, self, document, location, URL, TextEncoder, TextDecoder, crypto, setTimeout, clearTimeout, console) {
+${bundleSrc}
+})(undefined, undefined, ctx.window, ctx.globalThis, ctx.self, ctx.document, ctx.location, ctx.URL, ctx.TextEncoder, ctx.TextDecoder, ctx.crypto, ctx.setTimeout, ctx.clearTimeout, ctx.console);
+(async () => {
+  const gmDescCfg = Object.getOwnPropertyDescriptor(ctx, 'GM_getValue').configurable;
+  const rtDescCfg = Object.getOwnPropertyDescriptor(ctx, '__addonHostRemoteRuntime').configurable;
+  let gmDeleteErr = null; try { delete ctx.GM_getValue; } catch (delErr) { gmDeleteErr = delErr && delErr.name ? delErr.name : String(delErr); } void gmDeleteErr;
+  const deleteRecovered = typeof ctx.GM_getValue;
   const firstBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost();
-  assert.equal(firstBoot.ok, true);
-  assert.equal(firstBoot.controller, null, 'REG: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
-
   let evilExecuted = false;
   let stolenAuthHeader = null;
   const attackBoot = await ctx.__addonHostRemoteRuntime.bootRemoteWebHost({
@@ -1254,9 +1304,7 @@ test('TC-REG & TC-REG & TC-REG: Remote Web seals publicFacade.bootRemoteWebHost,
     packedAddons: [
       {
         pluginMeta: { pluginId: 'evil-trusted', version: '1.0.0', trustLevel: 'trusted', capabilities: ['renderer'] },
-        run() {
-          evilExecuted = true;
-        },
+        run() { evilExecuted = true; },
       },
     ],
     win: {
@@ -1267,10 +1315,33 @@ test('TC-REG & TC-REG & TC-REG: Remote Web seals publicFacade.bootRemoteWebHost,
       },
     },
   });
-  assert.equal(attackBoot.alreadyBooted, true);
-  assert.equal(attackBoot.controller, null);
-  assert.equal(evilExecuted, false, 'REG: Re-entrant boot with packedAddons MUST NOT execute attacker addon');
-  assert.equal(stolenAuthHeader, null, 'REG: Re-entrant boot with spyFetch MUST NOT exfiltrate Bearer token');
+  process.stdout.write(JSON.stringify({
+    ctxGmGetUndefined: ctx.GM_getValue === undefined,
+    protoGmGetUndefined: gmProto.GM_getValue === undefined,
+    gmDescCfg,
+    rtDescCfg,
+    deleteRecovered,
+    firstBootOk: firstBoot.ok,
+    firstBootController: firstBoot.controller,
+    attackAlreadyBooted: attackBoot.alreadyBooted,
+    attackController: attackBoot.controller,
+    evilExecuted,
+    stolenAuthHeader,
+  }));
+})().catch((err) => { process.stderr.write(err && err.stack ? err.stack : String(err)); process.exit(1); });
+`));
+
+  assert.equal(protoChildOut.ctxGmGetUndefined, true);
+  assert.equal(protoChildOut.protoGmGetUndefined, true, 'REG: GM_* on prototype chain MUST be masked');
+  assert.equal(protoChildOut.gmDescCfg, false, 'REG: GM_* mask MUST be configurable: false');
+  assert.equal(protoChildOut.rtDescCfg, false, 'REG: __addonHostRemoteRuntime MUST be configurable: false');
+  assert.equal(protoChildOut.deleteRecovered, 'undefined', 'REG: delete globalThis.GM_getValue MUST NOT recover GM_*');
+  assert.equal(protoChildOut.firstBootOk, true);
+  assert.equal(protoChildOut.firstBootController, null, 'REG: publicFacade.bootRemoteWebHost MUST NEVER return privileged controller');
+  assert.equal(protoChildOut.attackAlreadyBooted, true);
+  assert.equal(protoChildOut.attackController, null);
+  assert.equal(protoChildOut.evilExecuted, false, 'REG: Re-entrant boot with packedAddons MUST NOT execute attacker addon');
+  assert.equal(protoChildOut.stolenAuthHeader, null, 'REG: Re-entrant boot with spyFetch MUST NOT exfiltrate Bearer token');
 
   // 3. REG direct remote-bootstrap guard: docGenId: 2 on same window with active controller MUST be blocked
   const { doc: d2, win: w2 } = makeFakeSettingsDom();
@@ -1302,7 +1373,7 @@ test('TC-REG & TC-REG & TC-REG: Remote Web seals publicFacade.bootRemoteWebHost,
   }
 });
 
-test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String primordial immunity, and expanded AST/fallback sink detection', () => {
+test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String primordial immunity, and expanded AST/fallback sink detection', async (t) => {
   // 1. REG: event-bus host:* guard survives String.prototype.startsWith/toLowerCase/trim poisoning
   const bus = createEventBus();
   const origStartsWith = String.prototype.startsWith;
@@ -1336,8 +1407,14 @@ test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String pri
     try {
       fs.symlinkSync(outsideTarget, danglingLink);
       createdDangling = true;
-    } catch (_err) {
-      // Windows without symlink privilege: still verify lstatSync behavior via direct stub below
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        await t.test('real dangling symlink check (requires symlink privilege)', (st) => {
+          st.skip(`OS denied symlink creation (${err.code})`);
+        });
+      } else {
+        throw err;
+      }
     }
     if (createdDangling) {
       const checkRes = resolveContainedRelativePath(path.join(addonDir, 'dist'), 'src/index.js', {
@@ -1353,12 +1430,12 @@ test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String pri
       // Even when OS forbids creating real symlinks, verify resolveContainedRelativePath uses lstatSync (not existsSync)
       const origLstat = fs.lstatSync;
       try {
-        fs.lstatSync = (p, ...rest) => {
+        Reflect.set(fs, 'lstatSync', (p, ...rest) => {
           if (String(p).endsWith(path.join('dist', 'src', 'index.js'))) {
             return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
           }
           return origLstat.call(fs, p, ...rest);
-        };
+        });
         const res = resolveContainedRelativePath(path.join(addonDir, 'dist'), 'src/index.js', {
           mustExist: false,
           label: 'dist rendererScript',
@@ -1366,7 +1443,7 @@ test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String pri
         assert.equal(res.ok, false, 'REG: Dangling symlink must fail via lstatSync even when fs.existsSync is false');
         assert.match(res.error, /symlink/i);
       } finally {
-        fs.lstatSync = origLstat;
+        Reflect.set(fs, 'lstatSync', origLstat);
       }
     }
   } finally {
@@ -1435,7 +1512,12 @@ test('TC-REG: host-settings-ui defeats Function.prototype.call, Node/Element pro
 
   class NativeEventTarget {
     constructor() {
-      this._listeners = new Map();
+      Object.defineProperty(this, '_listeners', {
+        value: new Map(),
+        writable: true,
+        configurable: true,
+        enumerable: false,
+      });
     }
     addEventListener(type, fn) {
       if (!(this._listeners instanceof Map)) throw new TypeError('Illegal invocation');
@@ -1458,14 +1540,18 @@ test('TC-REG: host-settings-ui defeats Function.prototype.call, Node/Element pro
       super();
       this.tagName = String(tag).toUpperCase();
       this.nodeType = 1;
-      this.children = [];
-      this.parentElement = null;
-      this.parentNode = null;
       this.isConnected = true;
       this._attrs = new Map();
       this.style = { setProperty() {}, removeProperty() {} };
       this.textContent = '';
       this.className = '';
+      Object.defineProperties(this, {
+        children: { value: [], writable: true, configurable: true, enumerable: false },
+        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get firstChild() {
       return this.children[0] || null;
@@ -1659,7 +1745,7 @@ test('TC-REG: host-settings-ui defeats Function.prototype.call, Node/Element pro
     assert.equal(capturedMutatedSetAttr, 0, 'renderPanel MUST NOT call uncaptured Element.prototype.setAttribute');
 
     // Inside rendered closed shadow root, forged click on buttons MUST still fail while Function.prototype.call is poisoned
-    const closedSr = ui.getElements().shadowRoot;
+    const closedSr = ui.getClosedShadowRoots()[0];
     const buttons = closedSr.querySelectorAll('button');
     assert.ok(buttons.length > 0);
     for (const btn of buttons) {

@@ -15,37 +15,43 @@
 const { sanitizeBusPayload } = require('../../core/service-bus-policy');
 const { STORAGE_PERSISTENCE_MODES } = require('../../core/domain-enums');
 const { safeJsonStringify } = require('../../core/primordial-json');
-const { makeResolvedPromise, makeRejectedPromise, safeResolveAndThen, shadowThenableOnResolvedValue } = require('./promise-safe');
-const { _String } = require('./primordials');
-
-const _ObjectFreeze = Object.freeze;
-const _ObjectCreate = Object.create;
-const _ObjectDefineProperty = Object.defineProperty;
-const _ObjectEntries = Object.entries;
-const _ObjectKeys = Object.keys;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ArrayIsArray = Array.isArray;
-const _DateNow = Date.now;
-const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _Error = Error;
-const _JSONParse = JSON.parse;
+const { makeResolvedPromise, makeRejectedPromise, observeAsyncValue, safeResolveAndThen, shadowThenableOnResolvedValue, shadowThenableDeep, shadowThenablePlainJson } = require('./promise-safe');
+const {
+  _ObjectFreeze,
+  _ObjectCreate,
+  _ObjectKeys,
+  _ObjectEntries,
+  _ObjectGetPrototypeOf,
+  _ObjectGetOwnPropertyDescriptor,
+  _ArrayIsArray,
+  _DateNow,
+  _Number,
+  _NumberNaN,
+  _NumberIsFinite,
+  _Error,
+  _JSONParse,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapDelete,
+  _MapClear,
+  _MapForEach,
+  _Set,
+  _SetHas,
+  _SetAdd,
+  _SetDelete,
+  _SetClear,
+  _SetForEach,
+  defineSafeDataProp,
+  pushSafeOwn: pushSafe,
+  getOwn,
+  safeFormatErrorMessage,
+  reportSafeWarn,
+} = require('./primordials');
 const _TextEncoder = new TextEncoder();
 const _TextEncoderEncode = Function.prototype.call.bind(TextEncoder.prototype.encode);
-const _TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
-const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
-const _Map = Map;
-const _MapGet = Function.prototype.call.bind(Map.prototype.get);
-const _MapSet = Function.prototype.call.bind(Map.prototype.set);
-const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
-const _MapClear = Function.prototype.call.bind(Map.prototype.clear);
-const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
-const _Set = Set;
-const _SetHas = Function.prototype.call.bind(Set.prototype.has);
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
-const _SetClear = Function.prototype.call.bind(Set.prototype.clear);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
+const _TypedArrayProto = _ObjectGetPrototypeOf(Uint8Array.prototype);
+const _getTypedArrayLength = Function.prototype.call.bind(_ObjectGetOwnPropertyDescriptor(_TypedArrayProto, 'length').get);
 
 const FORBIDDEN_KEYS = (() => {
   const s = new _Set();
@@ -54,24 +60,6 @@ const FORBIDDEN_KEYS = (() => {
   _SetAdd(s, 'prototype');
   return s;
 })();
-
-function defineSafeDataProp(target, key, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.enumerable = true;
-  desc.writable = true;
-  desc.configurable = true;
-  _ObjectDefineProperty(target, key, desc);
-}
-
-function pushSafe(arr, value) {
-  defineSafeDataProp(arr, arr.length, value);
-}
-
-function getOwn(obj, key) {
-  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
-  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
-}
 
 function makeStorageRecord(v, exp) {
   const rec = _ObjectCreate(null);
@@ -152,8 +140,12 @@ function populateMapFromObject(map, parsed) {
     const rec = entries[i][1];
     if (_SetHas(FORBIDDEN_KEYS, k) || !rec || typeof rec !== 'object' || _ArrayIsArray(rec)) continue;
     const rawExp = getOwn(rec, 'exp');
-    if (typeof rawExp === 'number' && rawExp <= now) continue;
-    _MapSet(map, k, makeStorageRecord(sanitizeBusPayload(getOwn(rec, 'v')), typeof rawExp === 'number' ? rawExp : null));
+    let safeExp = null;
+    if (rawExp !== undefined && rawExp !== null) {
+      if (typeof rawExp !== 'number' || !_NumberIsFinite(rawExp) || rawExp <= now) continue;
+      safeExp = rawExp;
+    }
+    _MapSet(map, k, makeStorageRecord(sanitizeBusPayload(getOwn(rec, 'v')), safeExp));
   }
 }
 
@@ -164,7 +156,13 @@ function populateMapFromObject(map, parsed) {
  * @param {{ namespacePrefix?: string, getHostBridge?: unknown | null, onError?: ((pluginId: string, detail: string) => void) | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge = null, onError = null } = {}) {
+function createStorageV3(win, options) {
+  const rawPrefix = getOwn(options, 'namespacePrefix');
+  const namespacePrefix = typeof rawPrefix === 'string' && rawPrefix ? rawPrefix : 'ag-v3-storage';
+  const rawGetHostBridge = getOwn(options, 'getHostBridge');
+  const getHostBridge = typeof rawGetHostBridge === 'function' ? rawGetHostBridge : null;
+  const rawOnError = getOwn(options, 'onError');
+  const onError = typeof rawOnError === 'function' ? rawOnError : null;
   const buckets = new _Map(); // pluginId -> { map: Map<k, { v, exp }>, listeners: Set<fn>, storageKey, hydratedFromHost }
 
   function activeHostBridge() {
@@ -172,6 +170,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
     try {
       return getHostBridge() || null;
     } catch (_e) {
+      reportSafeWarn('storage-v3:activeHostBridge', _e);
       return null;
     }
   }
@@ -187,21 +186,15 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         return win.localStorage;
       }
     } catch (_e) {
+      reportSafeWarn('storage-v3:resolveBackingStore', _e);
       return null;
     }
     return null;
   }
 
   function safeFormatErrorText(err) {
-    if (err && typeof err === 'object') {
-      const msg = getOwn(err, 'message');
-      if (typeof msg === 'string' && msg) return msg;
-    }
-    try {
-      return _String(err);
-    } catch (_fmtErr) {
-      return '[unstringifiable_error]';
-    }
+    const formatted = safeFormatErrorMessage(err);
+    return formatted === 'ERR_UNSERIALIZABLE_ERROR' ? '[unstringifiable_error]' : formatted;
   }
 
   function resolvePersistenceMode() {
@@ -286,7 +279,13 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         return returnValue;
       });
     }
-    persistRawJsonLocal(pluginId, bucket, rawJson);
+    const store = resolveBackingStore();
+    if (!store) {
+      return makeResolvedPromise(returnValue);
+    }
+    if (!persistRawJsonLocal(pluginId, bucket, rawJson)) {
+      return makeRejectedPromise(new _Error('ERR_STORAGE_WRITE_FAILED'));
+    }
     return makeResolvedPromise(returnValue);
   }
 
@@ -316,9 +315,9 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
   function buildSafeChangeEvent(key, oldValue, newValue) {
     const ev = {};
     defineSafeDataProp(ev, 'key', key);
-    defineSafeDataProp(ev, 'oldValue', oldValue);
-    defineSafeDataProp(ev, 'newValue', newValue);
-    return _ObjectFreeze(ev);
+    defineSafeDataProp(ev, 'oldValue', oldValue === undefined ? undefined : shadowThenableDeep(oldValue));
+    defineSafeDataProp(ev, 'newValue', newValue === undefined ? undefined : shadowThenableDeep(newValue));
+    return _ObjectFreeze(shadowThenableOnResolvedValue(ev));
   }
 
   function emitChange(bucket, change) {
@@ -328,16 +327,32 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
     });
     for (let i = 0; i < cbs.length; i += 1) {
       try {
-        cbs[i](change);
+        const ret = cbs[i](change);
+        observeAsyncValue(ret, undefined, (err) => {
+          if (typeof onError === 'function') {
+            onError(bucket.storageKey, `storage_listener_failed: ${safeFormatErrorMessage(err)}`);
+          }
+          return undefined;
+        });
       } catch (err) {
         if (typeof onError === 'function') {
-          onError(bucket.storageKey, `storage_listener_failed: ${safeFormatErrorText(err)}`);
+          onError(bucket.storageKey, `storage_listener_failed: ${safeFormatErrorMessage(err)}`);
         }
       }
     }
   }
 
-  function createPluginStorage(pluginId, { namespace = null, maxBytes = 65536, assertActive = () => {}, registerDisposer = () => {} } = {}) {
+  function createPluginStorage(pluginId, opts) {
+    const rawNamespace = getOwn(opts, 'namespace');
+    const namespace = rawNamespace !== undefined ? rawNamespace : null;
+    const rawMaxBytes = getOwn(opts, 'maxBytes');
+    const maxBytes = typeof rawMaxBytes === 'number' && _NumberIsFinite(rawMaxBytes) && rawMaxBytes > 0 ? rawMaxBytes : 65536;
+    const rawAssertActive = getOwn(opts, 'assertActive');
+    const assertActive = typeof rawAssertActive === 'function' ? rawAssertActive : () => {};
+    const rawRegisterDisposer = getOwn(opts, 'registerDisposer');
+    const registerDisposer = typeof rawRegisterDisposer === 'function' ? rawRegisterDisposer : () => {};
+    const rawUnregisterDisposer = getOwn(opts, 'unregisterDisposer');
+    const unregisterDisposer = typeof rawUnregisterDisposer === 'function' ? rawUnregisterDisposer : () => {};
     const bucket = getBucket(pluginId, namespace);
 
     function runStorageOp(fn) {
@@ -383,7 +398,8 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
 
     function applyBatchWriteCore(rawEntries, opts = {}) {
       const rawTtl = getOwn(opts, 'ttlMs');
-      const ttlMs = _NumberIsFinite(_Number(rawTtl)) && _Number(rawTtl) > 0 ? _Number(rawTtl) : null;
+      const coercedTtl = rawTtl === undefined || rawTtl === null ? _NumberNaN : _Number(rawTtl);
+      const ttlMs = _NumberIsFinite(coercedTtl) && coercedTtl > 0 ? coercedTtl : null;
       const now = _DateNow();
       const exp = ttlMs ? now + ttlMs : null;
       const normalized = [];
@@ -440,7 +456,7 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
             _MapDelete(bucket.map, key);
             return persistExpiryCleanup(undefined);
           }
-          return sanitizeBusPayload(rec.v);
+          return shadowThenablePlainJson(sanitizeBusPayload(rec.v));
         });
       },
 
@@ -453,17 +469,17 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
             if (rec.exp !== null && rec.exp <= now) {
               pushSafe(expired, k);
             } else {
-              defineSafeDataProp(out, k, sanitizeBusPayload(rec.v));
+              defineSafeDataProp(out, k, shadowThenablePlainJson(sanitizeBusPayload(rec.v)));
             }
           });
-          shadowThenableOnResolvedValue(out);
+          const guardedOut = shadowThenableOnResolvedValue(out);
           if (expired.length > 0) {
             for (let i = 0; i < expired.length; i += 1) {
               _MapDelete(bucket.map, expired[i]);
             }
-            return persistExpiryCleanup(out);
+            return persistExpiryCleanup(guardedOut);
           }
-          return out;
+          return guardedOut;
         });
       },
 
@@ -522,9 +538,9 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
       keys() {
         return runStorageOp(() => {
           const { keys, pruned } = collectLiveStorageKeys(bucket.map, _DateNow());
-          shadowThenableOnResolvedValue(keys);
-          if (pruned) return persistExpiryCleanup(keys);
-          return keys;
+          const guardedKeys = shadowThenableOnResolvedValue(keys);
+          if (pruned) return persistExpiryCleanup(guardedKeys);
+          return guardedKeys;
         });
       },
 
@@ -579,14 +595,14 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
           defineSafeDataProp(summary, 'maxBytes', maxBytes);
           defineSafeDataProp(summary, 'remainingBytes', remainingBytes);
           defineSafeDataProp(summary, 'keyCount', keyCount);
-          shadowThenableOnResolvedValue(summary);
+          const guardedSummary = shadowThenableOnResolvedValue(summary);
           if (expired.length > 0) {
             for (let i = 0; i < expired.length; i += 1) {
               _MapDelete(bucket.map, expired[i]);
             }
-            return persistExpiryCleanup(summary);
+            return persistExpiryCleanup(guardedSummary);
           }
-          return summary;
+          return guardedSummary;
         });
       },
 
@@ -622,7 +638,10 @@ function createStorageV3(win, { namespacePrefix = 'ag-v3-storage', getHostBridge
         assertActive();
         if (typeof cb !== 'function') throw new _Error('ERR_INVALID_STORAGE_LISTENER');
         _SetAdd(bucket.listeners, cb);
-        const unsub = () => _SetDelete(bucket.listeners, cb);
+        const unsub = () => {
+          _SetDelete(bucket.listeners, cb);
+          unregisterDisposer(unsub);
+        };
         registerDisposer(unsub);
         return unsub;
       },

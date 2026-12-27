@@ -23,6 +23,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
+const { CI_ELECTRON_FLAGS } = require('./electron-flags.cjs');
 
 const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
 const { buildDistRemote, buildAddonUserscript } = require('../../scripts/build-remote');
@@ -41,7 +42,7 @@ function sha256(str) {
 
 const CLICK_SHADOW_TRUSTED_HELPER = `
 async function ensureInputReady(win) {
-  try { win.setOpacity(0); } catch (_e) { /* headless platforms may not support setOpacity */ }
+  try { win.setOpacity(0); } catch (opErr) { console.warn('[e2e-setOpacity]', opErr && opErr.message ? opErr.message : opErr); }
   win.showInactive();
   win.webContents.focus();
   await new Promise((r) => setTimeout(r, 120));
@@ -161,7 +162,7 @@ test(
         addonHost.ui.registerSettingsPage({
           id: 'rw-tab',
           title: 'RW Status Settings',
-          render() {},
+          getSchema: () => ({ type: 'text', text: 'RW Status Settings' }),
         });
         };
         `,
@@ -452,7 +453,7 @@ app.whenReady().then(async () => {
       '})()'
     );
 
-    try { win.setOpacity(0); } catch (_e) { /* headless platforms may not support setOpacity */ }
+    try { win.setOpacity(0); } catch (opErr) { console.warn('[e2e-setOpacity]', opErr && opErr.message ? opErr.message : opErr); }
     win.showInactive();
     win.webContents.focus();
     await win.webContents.executeJavaScript(
@@ -523,10 +524,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
 
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
@@ -695,11 +693,8 @@ app.whenReady().then(async () => {
                   addonHost.ui.registerSettingsPage({
                     id: 'mobile-settings',
                     title: 'Mobile Settings Modal',
-                    render(bodyEl, modal) {
-                      const p = document.createElement('p');
-                      p.textContent = 'U6_MODAL_OPENED';
-                      bodyEl.appendChild(p);
-                      document.documentElement.setAttribute('data-u6-modal-open', String(Boolean(modal && modal.element && modal.element.open)));
+                    getSchema() {
+                      return { type: 'text', text: 'U6_MODAL_OPENED' };
                     },
                   });
                 };
@@ -795,7 +790,7 @@ app.whenReady().then(async () => {
             const lateMount = reg2.promise ? await reg2.promise : null;
             return {
               actionCount: document.documentElement.getAttribute('data-u6-action-count'),
-              modalOpen: document.documentElement.getAttribute('data-u6-modal-open'),
+              modalOpen: String(Boolean(document.querySelector('dialog[data-addon-host-v3-overlay="modal"][open]'))),
               lateMounted: document.documentElement.getAttribute('data-u6-late-mounted'),
               lateStatus: lateMount ? lateMount.status : null,
             };
@@ -829,10 +824,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
         encoding: 'utf8',
@@ -860,7 +852,7 @@ app.whenReady().then(async () => {
 );
 
 test(
-  'TC-U8 (Real Chromium — v2.8.0): two independent @require modular addon Userscripts in separate Isolated Worlds (997 & 998) coexist cleanly in one unified mobile drawer under live 3-policy CSP',
+  'TC-U8 (Real Chromium): two independent @require modular addon Userscripts in separate Isolated Worlds (997 & 998) stay strictly isolated in separate closed Shadow DOM drawers under live 3-policy CSP',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
   () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v28-u8-e2e-'));
@@ -912,12 +904,9 @@ addonHost.ui.registerCommand('act', {
 addonHost.ui.registerSettingsPage({
   id: 'prefs',
   title: '${displayName} Settings',
-  render(bodyEl, m) {
-    const p = document.createElement('p');
-    p.textContent = '${attrPrefix}_MODAL';
-    bodyEl.appendChild(p);
-    document.documentElement.setAttribute('data-${attrPrefix}-modal', String(Boolean(m && m.element && m.element.open)));
-    if (m && typeof m.close === 'function') m.close();
+  getSchema() {
+    document.documentElement.setAttribute('data-${attrPrefix}-modal', 'true');
+    return { type: 'text', text: '${attrPrefix}_MODAL' };
   },
 });
 document.documentElement.setAttribute('data-${attrPrefix}-mounted', 'yes');
@@ -1030,31 +1019,104 @@ app.whenReady().then(async () => {
       \`function() {
         const pill = this.querySelector('.rah-pill');
         const badgeBefore = this.querySelector('[data-rah-count-badge]').textContent;
+        const alphaHasSelf = Boolean(this.querySelector('[data-host-action-plugin="alpha-mod"][data-host-action-id="act"]'));
+        const alphaHasBetaLeak = Boolean(this.querySelector('[data-host-action-plugin="beta-mod"]'));
         pill.click();
         const blockedSyntheticOpen = this.querySelector('#rah-drawer-panel').hasAttribute('hidden');
-        return { ok: true, badgeBefore, blockedSyntheticOpen };
+        return { ok: true, badgeBefore, alphaHasSelf, alphaHasBetaLeak, blockedSyntheticOpen };
       }\`
     );
 
-    let outcome = { ...(preClick || { ok: false }), drawerShadowClosed };
-    if (outcome.ok) {
-      await clickShadowTrusted(win, 997, '.rah-pill', 0);
-      await clickShadowTrusted(win, 997, '[data-host-action-plugin="alpha-mod"][data-host-action-id="act"]', 0);
-      await clickShadowTrusted(win, 997, '[data-host-action-plugin="beta-mod"][data-host-action-id="act"]', 0);
-      await clickShadowTrusted(win, 997, '.rah-tab', 1);
-      await clickShadowTrusted(win, 997, '[data-settings-tab-plugin="alpha-mod"][data-settings-tab-id="prefs"]', 0);
-      const closedAfterA = await evalInClosedDrawerShadow(
-        win,
+    await ensureCdp(win);
+    const findAllClosedDrawerRoots = (node, acc = []) => {
+      if (!node) return acc;
+      const attrs = Array.isArray(node.attributes) ? node.attributes : [];
+      let isHost = false;
+      for (let i = 0; i < attrs.length; i += 2) {
+        if (attrs[i] === 'data-addon-host-no-translate' && attrs[i + 1] === 'true') {
+          isHost = true;
+          break;
+        }
+      }
+      if (isHost && Array.isArray(node.shadowRoots) && node.shadowRoots.length > 0) {
+        for (const sr of node.shadowRoots) {
+          if (sr.shadowRootType === 'closed') acc.push({ hostNode: node, srNode: sr });
+        }
+      }
+      for (const ch of node.children || []) findAllClosedDrawerRoots(ch, acc);
+      for (const sr of node.shadowRoots || []) findAllClosedDrawerRoots(sr, acc);
+      return acc;
+    };
+    const evalInShadowNode = async (srNode, fnSource, argValues = []) => {
+      const { object } = await win.webContents.debugger.sendCommand('DOM.resolveNode', { backendNodeId: srNode.backendNodeId });
+      const { result, exceptionDetails } = await win.webContents.debugger.sendCommand('Runtime.callFunctionOn', {
+        objectId: object.objectId,
+        functionDeclaration: fnSource,
+        arguments: argValues.map((v) => ({ value: v })),
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      if (exceptionDetails) {
+        throw new Error('evalInShadowNode failed: ' + JSON.stringify(exceptionDetails));
+      }
+      return result ? result.value : null;
+    };
+    const clickShadowNodeTrusted = async (srNode, selector, index = 0) => {
+      let rect = null;
+      const deadline = Date.now() + 1500;
+      while (Date.now() < deadline) {
+        rect = await evalInShadowNode(
+          srNode,
+          \`function(sel, idx) {
+            const els = Array.from(this.querySelectorAll(sel));
+            const el = els[idx];
+            if (!el) return null;
+            if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', inline: 'center' });
+            const r = el.getBoundingClientRect();
+            return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), width: r.width, height: r.height };
+          }\`,
+          [selector, Number(index)]
+        );
+        if (rect && rect.width > 0 && rect.height > 0) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      if (!rect || rect.width <= 0 || rect.height <= 0) {
+        throw new Error('clickShadowNodeTrusted target not visible: ' + selector + '[' + index + '] -> ' + JSON.stringify(rect));
+      }
+      win.webContents.sendInputEvent({ type: 'mouseMove', x: rect.x, y: rect.y });
+      win.webContents.sendInputEvent({ type: 'mouseDown', x: rect.x, y: rect.y, button: 'left', clickCount: 1 });
+      win.webContents.sendInputEvent({ type: 'mouseUp', x: rect.x, y: rect.y, button: 'left', clickCount: 1 });
+      await new Promise((r) => setTimeout(r, 60));
+    };
+
+    const { root: cdpRoot } = await win.webContents.debugger.sendCommand('DOM.getDocument', { depth: -1, pierce: true });
+    const allClosedRoots = findAllClosedDrawerRoots(cdpRoot);
+    const drawerRoots = [];
+    for (const entry of allClosedRoots) {
+      const isDrawer = await evalInShadowNode(entry.srNode, 'function() { return Boolean(this.querySelector("#rah-drawer-panel")); }');
+      if (isDrawer) drawerRoots.push(entry.srNode);
+    }
+    const totalClosedDrawerRoots = drawerRoots.length;
+    const secondarySr = drawerRoots[drawerRoots.length - 1];
+
+    let outcome = { ...(preClick || { ok: false }), drawerShadowClosed, totalClosedDrawerRoots };
+    if (outcome.ok && totalClosedDrawerRoots === 2 && secondarySr) {
+      const betaInfo = await evalInShadowNode(
+        secondarySr,
         \`function() {
-          return this.querySelector('#rah-drawer-panel').hasAttribute('hidden');
+          return {
+            betaBadge: this.querySelector('[data-rah-count-badge]').textContent,
+            betaHasSelf: Boolean(this.querySelector('[data-host-action-plugin="beta-mod"][data-host-action-id="act"]')),
+            betaHasAlphaLeak: Boolean(this.querySelector('[data-host-action-plugin="alpha-mod"]')),
+          };
         }\`
       );
-
-      await clickShadowTrusted(win, 997, '.rah-pill', 0);
-      await clickShadowTrusted(win, 997, '.rah-tab', 1);
-      await clickShadowTrusted(win, 997, '[data-settings-tab-plugin="beta-mod"][data-settings-tab-id="prefs"]', 0);
-      const closedAfterB = await evalInClosedDrawerShadow(
-        win,
+      await clickShadowNodeTrusted(secondarySr, '.rah-pill', 0);
+      await clickShadowNodeTrusted(secondarySr, '[data-host-action-plugin="beta-mod"][data-host-action-id="act"]', 0);
+      await clickShadowNodeTrusted(secondarySr, '.rah-tab', 1);
+      await clickShadowNodeTrusted(secondarySr, '[data-settings-tab-plugin="beta-mod"][data-settings-tab-id="prefs"]', 0);
+      const closedAfterB = await evalInShadowNode(
+        secondarySr,
         \`function() {
           return this.querySelector('#rah-drawer-panel').hasAttribute('hidden');
         }\`
@@ -1074,7 +1136,7 @@ app.whenReady().then(async () => {
           }))()\`,
         },
       ]);
-      outcome = { ...outcome, closedAfterA, closedAfterB, ...postClick };
+      outcome = { ...outcome, ...betaInfo, closedAfterB, ...postClick };
     }
 
     process.stdout.write(JSON.stringify({ outcome, pageWorldSeesGlobals, consoleErrors }) + '\\n');
@@ -1093,10 +1155,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
         encoding: 'utf8',
@@ -1108,16 +1167,21 @@ app.whenReady().then(async () => {
       assert.equal(result.outcome.ok, true);
       assert.equal(result.outcome.blockedSyntheticOpen, true, 'Synthetic pill.click() must be blocked by isTrusted guard');
       assert.equal(result.outcome.drawerCount, 1);
+      assert.equal(result.outcome.totalClosedDrawerRoots, 2, 'Separate isolated worlds must mount independent closed Shadow DOM drawers');
       assert.equal(result.outcome.dockCount, 1);
-      assert.equal(result.outcome.mountedAttr, 'alpha-mod,beta-mod');
-      assert.equal(result.outcome.badgeBefore, '2/2');
+      assert.equal(result.outcome.mountedAttr, 'beta-mod', 'Isolated World 998 must not merge unauthenticated peer state from World 997');
+      assert.equal(result.outcome.badgeBefore, '1/1');
+      assert.equal(result.outcome.alphaHasSelf, true);
+      assert.equal(result.outcome.alphaHasBetaLeak, false);
+      assert.equal(result.outcome.betaBadge, '1/1');
+      assert.equal(result.outcome.betaHasSelf, true);
+      assert.equal(result.outcome.betaHasAlphaLeak, false);
       assert.equal(result.outcome.alphaMounted, 'yes');
       assert.equal(result.outcome.betaMounted, 'yes');
-      assert.equal(result.outcome.alphaAct, '1');
+      assert.equal(result.outcome.alphaAct, null);
       assert.equal(result.outcome.betaAct, '1');
-      assert.equal(result.outcome.alphaModal, 'true');
+      assert.equal(result.outcome.alphaModal, null);
       assert.equal(result.outcome.betaModal, 'true');
-      assert.equal(result.outcome.closedAfterA, true);
       assert.equal(result.outcome.closedAfterB, true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1380,10 +1444,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
         encoding: 'utf8',
@@ -1649,10 +1710,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
         encoding: 'utf8',
@@ -1788,6 +1846,9 @@ app.whenReady().then(async () => {
       profile: { ...ANTIGRAVITY_REMOTE_WEB_PROFILE, allowedOrigins: [target.origin] },
       allowLoopbackHttp: true,
     });
+    await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: '(() => { const orig = Element.prototype.attachShadow; const map = new WeakMap(); Element.prototype.attachShadow = function(init) { const sr = orig.call(this, init); map.set(this, sr); return sr; }; globalThis.__e2eClosedShadows = map; })();',
+    }]);
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: hostLibCode }]);
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
       code: \`(async () => {
@@ -1808,32 +1869,34 @@ app.whenReady().then(async () => {
           registerModules(defineJs) {
             defineJs('index.js', function(module) {
               module.exports = function(ctx) {
+                const sectionChildren = [];
+                for (let i = 1; i <= 8; i += 1) {
+                  sectionChildren.push({
+                    type: 'section',
+                    id: 'e2e-sec-' + i,
+                    title: '설정 섹션 ' + i,
+                    children: [
+                      { type: 'text', id: 'e2e-sec-txt-' + i, text: '모바일 번역 옵션 상세 항목 ' + i },
+                    ],
+                  });
+                }
+                sectionChildren.push({
+                  type: 'row',
+                  id: 'e2e-foot-row',
+                  children: [
+                    { type: 'button', id: 'e2e-cancel-btn', label: '취소', actionId: 'cancel' },
+                    { type: 'button', id: 'e2e-save-btn', label: '저장 및 적용', variant: 'primary', actionId: 'save' },
+                  ],
+                });
                 const modal = ctx.ui.openModal({
                   title: '한국어 번역 설정',
                   placement: { zone: 'surface-center', width: 516 },
+                  tree: {
+                    type: 'stack',
+                    id: 'e2e-mob-root',
+                    children: sectionChildren,
+                  },
                 });
-                const card = document.createElement('div');
-                card.style.cssText = 'display:flex;flex-direction:column;gap:12px;color:#e5e7eb;font-size:13px';
-                for (let i = 1; i <= 8; i += 1) {
-                  const box = document.createElement('div');
-                  box.style.cssText = 'padding:28px 14px;border-radius:10px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.04)';
-                  box.textContent = '설정 섹션 ' + i;
-                  card.appendChild(box);
-                }
-                const foot = document.createElement('div');
-                foot.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;padding-top:4px';
-                const cancelBtn = document.createElement('button');
-                cancelBtn.type = 'button';
-                cancelBtn.textContent = '취소';
-                const saveBtn = document.createElement('button');
-                saveBtn.id = 'e2e-save-btn';
-                saveBtn.type = 'button';
-                saveBtn.textContent = '저장 및 적용';
-                saveBtn.style.cssText = 'padding:8px 14px;border-radius:8px;background:#2563eb;color:#fff;border:none';
-                foot.appendChild(cancelBtn);
-                foot.appendChild(saveBtn);
-                card.appendChild(foot);
-                modal.bodyEl.appendChild(card);
                 modal.reposition();
                 globalThis.__e2eCloseModal = () => modal.close();
               };
@@ -1846,27 +1909,31 @@ app.whenReady().then(async () => {
     }]);
     await new Promise((r) => setTimeout(r, 180));
 
-    const modalCheck = await win.webContents.executeJavaScript(\`(() => {
-      const dlg = document.querySelector('dialog[data-addon-host-modal-dialog="1"]');
-      const dRect = dlg ? dlg.getBoundingClientRect() : null;
-      const sh = dlg ? dlg.firstElementChild : null;
-      const sr = sh ? sh.shadowRoot : null;
-      const titleEl = sr ? sr.querySelector('.ag-ui-title') : null;
-      const tRect = titleEl ? titleEl.getBoundingClientRect() : null;
-      const bodyEl = sr ? sr.querySelector('.ag-ui-body') : null;
-      if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
-      const saveBtn = sr ? sr.getElementById('e2e-save-btn') : null;
-      const sRect = saveBtn ? saveBtn.getBoundingClientRect() : null;
-      return {
-        dialogBottom: dRect ? dRect.bottom : -1,
-        dialogTop: dRect ? dRect.top : -1,
-        titleText: titleEl ? titleEl.textContent : '',
-        titleWidth: tRect ? tRect.width : 0,
-        titleScrollWidth: titleEl ? titleEl.scrollWidth : 0,
-        titleClientWidth: titleEl ? titleEl.clientWidth : 0,
-        saveBottom: sRect ? sRect.bottom : -1,
-      };
-    })()\`);
+    const modalCheck = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+      code: \`(() => {
+        const dlg = document.querySelector('dialog[data-addon-host-modal-dialog="1"]');
+        const dRect = dlg ? dlg.getBoundingClientRect() : null;
+        const sh = dlg ? dlg.firstElementChild : null;
+        const sr = sh ? (sh.shadowRoot || (globalThis.__e2eClosedShadows && globalThis.__e2eClosedShadows.get(sh)) || null) : null;
+        const titleEl = sr ? sr.querySelector('.ag-ui-title') : null;
+        const tRect = titleEl ? titleEl.getBoundingClientRect() : null;
+        const bodyEl = sr ? sr.querySelector('.ag-ui-body') : null;
+        if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
+        const canvasHost = (sh ? sh.querySelector('.ag-overlay-canvas-host') : null) || (sr ? sr.querySelector('.ag-overlay-canvas-host') : null);
+        const canvasSr = canvasHost ? (canvasHost.shadowRoot || (globalThis.__e2eClosedShadows && globalThis.__e2eClosedShadows.get(canvasHost)) || null) : null;
+        const saveBtn = (canvasSr ? canvasSr.getElementById('e2e-save-btn') : null) || (sr ? (sr.getElementById('e2e-save-btn') || sr.querySelector('[data-ag-node-id="e2e-save-btn"]')) : null);
+        const sRect = saveBtn ? saveBtn.getBoundingClientRect() : null;
+        return {
+          dialogBottom: dRect ? dRect.bottom : -1,
+          dialogTop: dRect ? dRect.top : -1,
+          titleText: titleEl ? titleEl.textContent : '',
+          titleWidth: tRect ? tRect.width : 0,
+          titleScrollWidth: titleEl ? titleEl.scrollWidth : 0,
+          titleClientWidth: titleEl ? titleEl.clientWidth : 0,
+          saveBottom: sRect ? sRect.bottom : -1,
+        };
+      })()\`,
+    }]);
     await saveShot(win, shotDir, 'modal-mobile-fit.png');
 
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
@@ -1919,10 +1986,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
         encoding: 'utf8',
@@ -2007,9 +2071,10 @@ app.whenReady().then(async () => {
         const k = globalThis.__addonHostKernel;
         const tok = '0123456789abcdef0123456789abcdef';
         const boot = k.boot({
+          hostToken: tok,
           bridge: { docGenId: 1, profileId: 'antigravity-desktop', surface: 'desktop' },
           uiAnchors: {},
-        }, tok);
+        });
         const ctx = k.createPluginHandle({
           schemaVersion: 4,
           apiVersion: 3,
@@ -2033,7 +2098,7 @@ app.whenReady().then(async () => {
         };
 
         // Tamper shared World 998 globals & prototypes AFTER boot
-        try { delete Navigator.prototype.userActivation; } catch (_e) {}
+        try { delete Navigator.prototype.userActivation; } catch (_delErr) { globalThis.__w14Stats.tamperErrors = (globalThis.__w14Stats.tamperErrors || 0) + 1; }
         try {
           Object.defineProperty(window, 'navigator', {
             configurable: true,
@@ -2049,7 +2114,7 @@ app.whenReady().then(async () => {
               };
             },
           });
-        } catch (_e) {}
+        } catch (_defErr) { globalThis.__w14Stats.tamperErrors = (globalThis.__w14Stats.tamperErrors || 0) + 1; }
         Object.defineProperty(Object.prototype, 'get', {
           configurable: true,
           writable: true,
@@ -2098,7 +2163,7 @@ app.whenReady().then(async () => {
               return { writeText() { globalThis.__w14Stats.navClipGetSpy += 100; return Promise.resolve(); } };
             },
           });
-        } catch (_e) {}
+        } catch (_defErr) { globalThis.__w14Stats.tamperErrors = (globalThis.__w14Stats.tamperErrors || 0) + 1; }
         const origCreateEl = Document.prototype.createElement;
         Document.prototype.createElement = function(tag) {
           if (String(tag).toLowerCase() === 'input') {
@@ -2206,10 +2271,7 @@ app.whenReady().then(async () => {
 
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [runnerPath];
-      if (process.platform === 'linux') {
-        args.unshift('--no-sandbox', '--disable-gpu');
-      }
+      const args = [...CI_ELECTRON_FLAGS, runnerPath];
       const rawOut = execFileSync(ELECTRON_BIN, args, {
         env,
         encoding: 'utf8',

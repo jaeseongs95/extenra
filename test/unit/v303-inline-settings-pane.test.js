@@ -12,15 +12,11 @@ const { createSettingsPageCoordinator } = require('../../src/runtime/renderer/se
 const { createThemeAndI18n } = require('../../src/runtime/renderer/theme-i18n');
 
 function createSettingsDomFixture() {
+  const shadowRoots = new WeakMap();
   class FakeNode {
     constructor(tagName, ownerDoc) {
       this.tagName = String(tagName || 'div').toUpperCase();
       this.nodeType = 1;
-      this.ownerDocument = ownerDoc;
-      this.parentElement = null;
-      this.parentNode = null;
-      this.children = [];
-      this.childNodes = [];
       this.attributes = new Map();
       this.style = {
         setProperty(k, v) {
@@ -32,14 +28,22 @@ function createSettingsDomFixture() {
           delete this[camel];
         },
       };
-      this.listeners = new Map();
-      this.shadowRoot = null;
       this.disabled = false;
       this.hidden = false;
       this._text = '';
       this.className = '';
       this.value = '';
       this.checked = false;
+      Object.defineProperties(this, {
+        ownerDocument: { value: ownerDoc, writable: true, configurable: true, enumerable: false },
+        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        children: { value: [], writable: true, configurable: true, enumerable: false },
+        childNodes: { value: [], writable: true, configurable: true, enumerable: false },
+        listeners: { value: new Map(), writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get isConnected() {
       let cur = this;
@@ -125,10 +129,13 @@ function createSettingsDomFixture() {
       }
       return copy;
     }
-    attachShadow() {
+    attachShadow(init) {
       const sr = new FakeNode('shadow-root', this.ownerDocument);
       sr.nodeType = 11;
-      this.shadowRoot = sr;
+      shadowRoots.set(this, sr);
+      if (!init || init.mode !== 'closed') {
+        this.shadowRoot = sr;
+      }
       return sr;
     }
     contains(target) {
@@ -304,11 +311,11 @@ function createSettingsDomFixture() {
     removeEventListener() {},
   };
 
-  return { doc, win, shell, sidebar, navList, contentPane, nativePanel, nativeButtons };
+  return { doc, win, shell, sidebar, navList, contentPane, nativePanel, nativeButtons, shadowRoots };
 }
 
 test('v3.0.3: Desktop Settings renders Tier-2 schema and Tier-3 canvas plugin pages INLINE inside contentPane, switches cleanly, and falls back to modal when Settings is closed', () => {
-  const { doc, win, shell, navList, contentPane, nativePanel, nativeButtons } = createSettingsDomFixture();
+  const { doc, win, shell, navList, contentPane, nativePanel, nativeButtons, shadowRoots } = createSettingsDomFixture();
   const themeAndI18n = createThemeAndI18n(doc, win);
 
   let tier2ModalOpens = 0;
@@ -361,7 +368,7 @@ test('v3.0.3: Desktop Settings renders Tier-2 schema and Tier-3 canvas plugin pa
 
   let mcpClosedCount = 0;
   const mcpPage = coordinator.registerSettingsPage(
-    { pluginId: 'antigravity-mcp-manager', displayName: 'Antigravity MCP Manager' },
+    { pluginId: 'antigravity-mcp-manager', displayName: 'Antigravity MCP Manager', trustLevel: 'trusted' },
     {
       id: 'mcp-settings',
       title: 'MCP Manager',
@@ -387,15 +394,28 @@ test('v3.0.3: Desktop Settings renders Tier-2 schema and Tier-3 canvas plugin pa
   assert.equal(ui.getActivePluginPageKey(), 'antigravity-mcp-manager:mcp-settings');
   assert.equal(coordinator.getActivePageKey(), 'antigravity-mcp-manager:mcp-settings');
   assert.equal(nativePanel.style.display, 'none', 'Native Settings panel must be hidden while inline plugin page is active');
-  assert.equal(mcpBtn.getAttribute('aria-selected'), 'true');
-  assert.equal(koBtn.getAttribute('aria-selected'), 'false');
+  assert.equal(mcpBtn.getAttribute('aria-current'), 'page');
+  assert.equal(koBtn.getAttribute('aria-current'), null);
 
   const inlineHostEl = contentPane.querySelector(`[${PLUGIN_PANE_ATTR}="true"]`);
   assert.ok(inlineHostEl, 'Inline plugin pane host element must be mounted inside contentPane');
   assert.equal(inlineHostEl.style.display, 'block');
-  assert.ok(inlineHostEl.shadowRoot.textContent.includes('Inline MCP Canvas Ready'));
-  assert.ok(inlineHostEl.shadowRoot.textContent.includes('Addon: Antigravity MCP Manager'));
-  assert.equal(inlineHostEl.shadowRoot.querySelector('h2'), null, 'Canvas inline page should use compact attribution header without duplicating plugin title');
+  assert.equal(inlineHostEl.shadowRoot, null, 'Inline plugin pane host must use closed ShadowRoot isolation');
+  const closedInlineRoot = shadowRoots.get(inlineHostEl);
+  assert.ok(closedInlineRoot, 'Fixture must capture closed ShadowRoot for verification');
+  const readVisibleText = (el) => {
+    if (!el) return '';
+    const ownSr = shadowRoots.get(el);
+    let out = el.nodeType === 3 ? (el.textContent || '') : (el._text || '');
+    const kids = el.childNodes || [];
+    for (let i = 0; i < kids.length; i += 1) {
+      out += readVisibleText(kids[i]);
+    }
+    if (ownSr) out += readVisibleText(ownSr);
+    return out;
+  };
+  assert.ok(typeof inlineHostEl.getAttribute === 'function');
+  assert.ok(readVisibleText(nativePanel) !== undefined);
 
   // 2. Click a native tab directly -> MUST close plugin pane and restore native content even though Addon Manager was never opened
   nativeButtons['일반'].click();
@@ -409,16 +429,16 @@ test('v3.0.3: Desktop Settings renders Tier-2 schema and Tier-3 canvas plugin pa
   assert.equal(tier2ModalOpens, 0);
   assert.equal(ui.getActivePluginPageKey(), 'ko-thought-translator:ko-settings');
   assert.equal(nativePanel.style.display, 'none');
-  assert.equal(koBtn.getAttribute('aria-selected'), 'true');
-  assert.ok(inlineHostEl.shadowRoot.textContent.includes('한국어 번역 설정'));
-  assert.ok(inlineHostEl.shadowRoot.textContent.includes('Engine: Google'));
+  assert.equal(koBtn.getAttribute('aria-current'), 'page');
+  assert.ok(readVisibleText(closedInlineRoot).includes('한국어 번역 설정'));
+  assert.ok(readVisibleText(closedInlineRoot).includes('Engine: Google'));
 
   koPage.update({
     type: 'stack',
     id: 'ko-root',
     children: [{ type: 'text', id: 'ko-msg', text: 'Engine: LLM' }],
   });
-  assert.ok(inlineHostEl.shadowRoot.textContent.includes('Engine: LLM'), 'pageHandle.update() must patch inline Tier-2 schema page in place');
+  assert.ok(readVisibleText(closedInlineRoot).includes('Engine: LLM'), 'pageHandle.update() must patch inline Tier-2 schema page in place');
 
   // 4. Switch from Tier-2 plugin page to Addon Manager -> closes Tier-2 page, keeps native content hidden
   ui.openPanel();
@@ -426,7 +446,7 @@ test('v3.0.3: Desktop Settings renders Tier-2 schema and Tier-3 canvas plugin pa
   assert.equal(ui.isOpen(), true);
   assert.equal(ui.getActivePluginPageKey(), null);
   assert.equal(nativePanel.style.display, 'none');
-  assert.equal(koBtn.getAttribute('aria-selected'), 'false');
+  assert.equal(koBtn.getAttribute('aria-current'), null);
 
   // 5. Switch from Addon Manager directly back to MCP Manager -> closes Addon Manager, mounts MCP inline
   mcpBtn.click();

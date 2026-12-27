@@ -8,6 +8,7 @@
  * ZERO consumer plugin slotIds, ZERO broad fallback selectors, and ZERO production env overrides.
  */
 
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
@@ -40,8 +41,37 @@ const MAIN_ANCHOR_TARGET = "electron_1.app.on('web-contents-created', (_event, c
 // - Uses os.homedir() + path.isAbsolute() (NO process.env.AGY_ADDON_HOST_LOADER_PATH production override).
 // - Runs BEFORE app.whenReady() so PortalArbiter can non-destructively wrap ipcMain.handle.
 const MAIN_ANCHOR_REPLACEMENT =
-  "/*ADDON_HOST_LOADER_V2*/try{const _p=require('path').join(require('os').homedir(),'.gemini','antigravity','addon-host-loader.js');if(require('path').isAbsolute(_p)&&require('fs').existsSync(_p))require(_p).initMain(electron_1.app);}catch(_e){try{process.stderr.write('[addon-host] '+(_e&&_e.message||_e)+'\\n');}catch(_i){}}" +
+  "/*ADDON_HOST_LOADER_V2*/try{let P=require('path'),L=require('fs').lstatSync,a=P.join(require('os').homedir(),'.gemini','antigravity'),p=P.join(a,'addon-host-loader.js'),k=(x,d)=>(x=L(x,{bigint:1}))&&!x.isSymbolicLink()&&(d?x.isDirectory():x.isFile()&&x.nlink<2n);if(P.isAbsolute(p)&&k(P.dirname(a),1)&&k(a,1)&&k(p))require(p).initMain(electron_1.app)}catch(e){e?.code!='ENOENT'&&process.stderr?.writable&&process.stderr.write(e+'\\n')}" +
   MAIN_ANCHOR_TARGET;
+
+/**
+ * Rejects UNC, mixed-slash UNC, Win32 device, or control-character paths before any filesystem probe.
+ *
+ * @param {unknown} candidatePath
+ * @returns {boolean}
+ */
+function isUnsafeProfileProbePath(candidatePath) {
+  if (typeof candidatePath !== 'string' || !candidatePath) return true;
+  if (/[\x00-\x1f\x7f]/.test(candidatePath)) return true;
+  return /^(?:[\\/]{2}|\\\\[?.][\\/])/.test(candidatePath);
+}
+
+/**
+ * Checks whether `candidatePath` is an existing non-symlink directory.
+ *
+ * @param {string} candidatePath
+ * @returns {boolean}
+ */
+function isExistingDirectoryNoFollow(candidatePath) {
+  if (isUnsafeProfileProbePath(candidatePath)) return false;
+  try {
+    const st = fs.lstatSync(candidatePath);
+    return Boolean(st && st.isDirectory() && !st.isSymbolicLink());
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return false;
+    throw err;
+  }
+}
 
 /**
  * Resolves antigravity paths.
@@ -72,11 +102,32 @@ function resolveAntigravityPaths(env = process.env) {
       : path.join(agyDir, 'remote-dist');
   const runtimeDir = path.join(agyDir, 'runtime');
 
+  const rawLocalAppData = typeof env.LOCALAPPDATA === 'string' ? env.LOCALAPPDATA.trim() : '';
+  const safeLocalAppData = rawLocalAppData && !isUnsafeProfileProbePath(rawLocalAppData) ? rawLocalAppData : '';
+  const hasWinLocalInstall = Boolean(
+    safeLocalAppData &&
+      isExistingDirectoryNoFollow(path.join(safeLocalAppData, 'Programs', 'antigravity'))
+  );
+  const hasMacAppInstall = !hasWinLocalInstall && isExistingDirectoryNoFollow('/Applications/Antigravity.app');
+  const hasLinuxLocalInstall =
+    !hasWinLocalInstall &&
+    !hasMacAppInstall &&
+    !isUnsafeProfileProbePath(home) &&
+    isExistingDirectoryNoFollow(path.join(home, '.local', 'share', 'antigravity'));
+  const hasDriveLetterLocalAppData = Boolean(
+    !hasWinLocalInstall &&
+      !hasMacAppInstall &&
+      !hasLinuxLocalInstall &&
+      safeLocalAppData &&
+      /^[A-Za-z]:[\\/]/.test(safeLocalAppData)
+  );
+  const useWindowsPaths = hasWinLocalInstall || hasDriveLetterLocalAppData;
+
   let asarPath = env.AGY_ASAR_PATH || '';
   if (!asarPath) {
-    if (process.platform === 'win32' && env.LOCALAPPDATA) {
-      asarPath = path.join(env.LOCALAPPDATA, 'Programs', 'antigravity', 'resources', 'app.asar');
-    } else if (process.platform === 'darwin') {
+    if (useWindowsPaths) {
+      asarPath = path.join(safeLocalAppData, 'Programs', 'antigravity', 'resources', 'app.asar');
+    } else if (hasMacAppInstall) {
       asarPath = '/Applications/Antigravity.app/Contents/Resources/app.asar';
     } else {
       asarPath = path.join(home, '.local', 'share', 'antigravity', 'resources', 'app.asar');
@@ -85,9 +136,9 @@ function resolveAntigravityPaths(env = process.env) {
 
   let appExecutablePath = env.AGY_EXECUTABLE_PATH || '';
   if (!appExecutablePath) {
-    if (process.platform === 'win32' && env.LOCALAPPDATA) {
-      appExecutablePath = path.join(env.LOCALAPPDATA, 'Programs', 'antigravity', 'Antigravity.exe');
-    } else if (process.platform === 'darwin') {
+    if (useWindowsPaths) {
+      appExecutablePath = path.join(safeLocalAppData, 'Programs', 'antigravity', 'Antigravity.exe');
+    } else if (hasMacAppInstall) {
       appExecutablePath = '/Applications/Antigravity.app/Contents/MacOS/Antigravity';
     } else {
       appExecutablePath = path.join(home, '.local', 'share', 'antigravity', 'antigravity');

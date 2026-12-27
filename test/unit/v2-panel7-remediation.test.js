@@ -27,8 +27,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
+const { spawn } = require('node:child_process');
+const acorn = require('../../packages/sdk/dist/acorn.cjs');
 
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
@@ -55,6 +56,123 @@ const KERNEL_BUNDLE_SRC = fs.readFileSync(
   path.join(REPO_ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs'),
   'utf8'
 );
+
+function createIsolatedWorldProcess() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-child-w998-'));
+  const harnessFile = path.join(dir, 'harness.cjs');
+  const harnessSrc = [
+    "'use strict';",
+    "const fs = require('node:fs');",
+    "const path = require('node:path');",
+    "const { webcrypto } = require('node:crypto');",
+    `const acorn = require(${JSON.stringify(path.resolve(__dirname, '..', '..', 'packages', 'sdk', 'dist', 'acorn.cjs'))});`,
+    createMockElement.toString(),
+    createMockDocAndWin.toString(),
+    'const { doc, win } = createMockDocAndWin();',
+    'const sandbox = { document: doc, window: win, crypto: webcrypto, TextEncoder, TextDecoder, console, setTimeout, clearTimeout, Map, Set, Promise };',
+    'sandbox.globalThis = sandbox;',
+    'let seq = 0;',
+    'function runChunk(code) {',
+    '  let body = code;',
+    '  try {',
+    "    const ast = acorn.parse(code, { ecmaVersion: 'latest' });",
+    "    if (ast.body.length === 1 && ast.body[0].type === 'ExpressionStatement') {",
+    '      const expr = ast.body[0].expression;',
+    '      body = "return (\\n" + code.slice(expr.start, expr.end) + "\\n);";',
+    '    }',
+    '  } catch (_err) {}',
+    '  seq += 1;',
+    "  const chunkFile = path.join(__dirname, 'chunk-' + seq + '.cjs');",
+    '  const source =',
+    '    "\'use strict\';\\n" +',
+    '    "module.exports = function __run(__env) {\\n" +',
+    '    "  const module = undefined; const exports = undefined;\\n" +',
+    '    "  const { document, window, globalThis, crypto, TextEncoder, TextDecoder, console, setTimeout, clearTimeout, Map, Set, Promise } = __env;\\n" +',
+    '    "  void module; void exports; void document; void window; void globalThis; void crypto; void TextEncoder; void TextDecoder; void console; void setTimeout; void clearTimeout; void Map; void Set; void Promise;\\n" +',
+    '    body + "\\n};\\n";',
+    '  fs.writeFileSync(chunkFile, source, "utf8");',
+    '  try {',
+    '    const fn = require(chunkFile);',
+    '    return fn(sandbox);',
+    '  } finally {',
+    '    delete require.cache[chunkFile];',
+    '    fs.rmSync(chunkFile, { force: true });',
+    '  }',
+    '}',
+    "process.on('message', (msg) => {",
+    '  Promise.resolve().then(async () => {',
+    "    if (msg.op === 'exec') {",
+    '      const value = await runChunk(msg.code);',
+    '      if (process.connected) process.send({ id: msg.id, ok: true, value });',
+    "    } else if (msg.op === 'snapshot') {",
+    '      if (process.connected) process.send({ id: msg.id, ok: true, value: {',
+    '        __BREAKOUT_RAN__: sandbox.__BREAKOUT_RAN__,',
+    '        __FORGE_OK__: sandbox.__FORGE_OK__,',
+    '        __FORGE_ERR__: sandbox.__FORGE_ERR__ === undefined ? undefined : String(sandbox.__FORGE_ERR__),',
+    '        __REPLAY_ERR__: sandbox.__REPLAY_ERR__ === undefined ? undefined : String(sandbox.__REPLAY_ERR__),',
+    '        __LEAKED_SRC__: sandbox.__LEAKED_SRC__ === undefined ? undefined : String(sandbox.__LEAKED_SRC__),',
+    '      } });',
+    '    }',
+    '  }).catch((err) => {',
+    '    if (process.connected) process.send({ id: msg.id, ok: false, error: err && err.message ? err.message : String(err) });',
+    '  });',
+    '});',
+  ].join('\n');
+  fs.writeFileSync(harnessFile, harnessSrc, 'utf8');
+  const child = spawn(process.execPath, [harnessFile], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  let nextId = 1;
+  const pending = new Map();
+  let stderrBuf = '';
+  child.stderr.on('data', (d) => { stderrBuf += d.toString('utf8'); });
+  child.on('message', (msg) => {
+    const entry = pending.get(msg.id);
+    if (!entry) return;
+    pending.delete(msg.id);
+    if (msg.ok) entry.resolve(msg.value);
+    else entry.reject(new Error(msg.error));
+  });
+  child.on('exit', (code) => {
+    for (const entry of pending.values()) {
+      entry.reject(new Error(`Isolated child exited ${code}: ${stderrBuf}`));
+    }
+    pending.clear();
+  });
+  let closed = false;
+  const call = (op, extra = {}) =>
+    new Promise((resolve, reject) => {
+      if (closed || !child.connected) {
+        resolve(undefined);
+        return;
+      }
+      const id = nextId;
+      nextId += 1;
+      pending.set(id, { resolve, reject });
+      child.send({ id, op, ...extra }, (err) => {
+        if (err) {
+          pending.delete(id);
+          if (closed) resolve(undefined);
+          else reject(err);
+        }
+      });
+    });
+  return {
+    exec: (code) => call('exec', { code }),
+    snapshot: () => call('snapshot'),
+    async close() {
+      closed = true;
+      try {
+        if (child.exitCode === null) {
+          await new Promise((resolve) => {
+            child.once('exit', resolve);
+            child.kill();
+          });
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  };
+}
 
 function createMockElement(tagName = 'div') {
   const attrs = new Map();
@@ -229,9 +347,10 @@ function buildMinimalSyntheticAsar(targetPath, version = '2.34.0') {
 
 test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restricted plugin and blocks syntax breakout pre-execution', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-s1-'));
+  const worldProc = createIsolatedWorldProcess();
   try {
     const bundleSpec = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
-    // Plugin 1: syntax breakout attempt must be rejected pre-execution by vm.compileFunction syntax gate
+    // Plugin 1: syntax breakout attempt must be rejected pre-execution by the syntax gate
     const breakoutDir = path.join(dir, 'evil-breakout');
     const breakoutSrc = path.join(breakoutDir, 'src');
     fs.mkdirSync(breakoutSrc, { recursive: true });
@@ -273,23 +392,6 @@ test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restr
     );
 
     const { doc, win } = createMockDocAndWin();
-    win.crypto = globalThis.crypto;
-    const sandbox = {
-      document: doc,
-      window: win,
-      crypto: globalThis.crypto,
-      TextEncoder,
-      TextDecoder,
-      console,
-      setTimeout,
-      clearTimeout,
-      Map,
-      Set,
-      Promise,
-    };
-    sandbox.globalThis = sandbox;
-    const ctx = vm.createContext(sandbox);
-
     const fakeSession = { id: 'default' };
     const originResolver = createHostOriginResolver({
       profile: ANTIGRAVITY_HOST_PROFILE,
@@ -304,7 +406,7 @@ test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restr
     wc.executeJavaScriptInIsolatedWorld = async (_worldId, scripts) => {
       const code = scripts[0].code;
       executedCodes.push(code);
-      return await vm.runInContext(code, ctx);
+      return await worldProc.exec(code);
     };
 
     const diags = [];
@@ -345,6 +447,7 @@ test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restr
     injector.attachWebContents(wc);
     await injector.scheduleSync(wc);
 
+    const sandbox = await worldProc.snapshot();
     assert.equal(sandbox.__BREAKOUT_RAN__, undefined, 'syntax breakout module MUST be blocked pre-execution');
     assert.ok(
       diags.some((d) => d.code === 'RENDERER_BUNDLE_EMIT_FAILED' && String(d.detail).includes('ERR_BUNDLE_SYNTAX_INVALID')),
@@ -379,6 +482,7 @@ test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restr
     assert.equal(k.clearStagedHandle(st2.runNonce, '0123456789abcdef0123456789abcdef'), true);
     assert.throws(() => k.consumeStagedHandle(st2.runNonce), /ERR_INVALID_OR_CONSUMED_RUN_NONCE/);
   } finally {
+    await worldProc.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -530,11 +634,14 @@ test('TC-V2-008b: closes all 4 owner-CSS isolation bypasses', () => {
     '[data-addon-host-owner="evil"] body-panel { color: green; }'
   );
 
-  // Valid @media, @keyframes, nested calc(), :is(), quoted ";"/brace in content, and unquoted data: URL remain allowed
+  // Valid @media, @keyframes, nested calc(), :is(), and quoted ";"/brace in content remain allowed; data URLs are blocked
   assert.equal(
-    validateSafeCssText('@media (max-width: 600px) { .btn { content: "{;"; width: calc((100% - 20px) / 2); background: url(data:image/png;base64,AAAA); } }', { scope: 'owner' }).ok,
+    validateSafeCssText('@media (max-width: 600px) { .btn { content: "{;"; width: calc((100% - 20px) / 2); } }', { scope: 'owner' }).ok,
     true
   );
+  const dataUrlRes = validateSafeCssText('.btn { background: url(data:image/png;base64,AAAA); }', { scope: 'owner' });
+  assert.equal(dataUrlRes.ok, false);
+  assert.equal(dataUrlRes.reason, 'ERR_UNSAFE_CSS_CONSTRUCT');
   assert.equal(
     validateSafeCssText('@keyframes fade { from { opacity: 0; } to { opacity: 1; } }', { scope: 'owner' }).ok,
     true
@@ -680,18 +787,15 @@ test('TC-V2-008d: aborted did-start-navigation preserves live bridge/PortalArbit
       nativeCalls.push(open);
     });
 
-    const { doc, win } = createMockDocAndWin();
-    const sandbox = { document: doc, window: win, console, TextEncoder, TextDecoder, setTimeout, clearTimeout, Map, Set, Promise };
-    sandbox.globalThis = sandbox;
-    const vmCtx = vm.createContext(sandbox);
-
+    const worldProc = createIsolatedWorldProcess();
     const wc = new EventEmitter();
     wc.id = 88;
     wc.session = ses;
     wc.mainFrame = { url: 'http://127.0.0.1:41234/page', origin: 'http://127.0.0.1:41234' };
     wc.isDestroyed = () => false;
     wc.getURL = () => wc.mainFrame.url;
-    wc.executeJavaScriptInIsolatedWorld = async (_wid, scripts) => vm.runInContext(scripts[0].code, vmCtx);
+    wc.executeJavaScriptInIsolatedWorld = async (_wid, scripts) => worldProc.exec(scripts[0].code);
+    try {
 
     const diags = [];
     const inj = createRendererInjector({
@@ -733,6 +837,9 @@ test('TC-V2-008d: aborted did-start-navigation preserves live bridge/PortalArbit
     wc.emit('did-navigate', {}, 'http://127.0.0.1:41234/page');
     assert.equal(resolver.getState(wc.id).docGenId, gen1 + 1);
     assert.deepEqual(nativeCalls, [true, false]);
+    } finally {
+      await worldProc.close();
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -794,8 +901,8 @@ test('TC-V2-008e: mountSlot isConnected, <a>/<form> ignore-guard & multi-ShadowR
 test('TC-V2-008f: CI flags, fail-closed dist/runtime, corrupt restage, doctor/status health, zero resources/ write, and docs sync', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-o15-'));
   try {
-    // test/e2e/e2e-isolated-runtime.cjs exports and uses Linux CI Electron flags
-    const { CI_ELECTRON_FLAGS } = require('../e2e/e2e-isolated-runtime.cjs');
+    // test/e2e/electron-flags.cjs exports Linux CI Electron flags without requiring electron
+    const { CI_ELECTRON_FLAGS } = require('../e2e/electron-flags.cjs');
     assert.ok(Array.isArray(CI_ELECTRON_FLAGS), 'CI_ELECTRON_FLAGS must be exported as an array');
     assert.ok(CI_ELECTRON_FLAGS.includes('--no-sandbox'), 'CI_ELECTRON_FLAGS must include --no-sandbox');
     assert.ok(CI_ELECTRON_FLAGS.includes('--disable-gpu'), 'CI_ELECTRON_FLAGS must include --disable-gpu');

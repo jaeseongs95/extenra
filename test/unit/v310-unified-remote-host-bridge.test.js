@@ -642,10 +642,10 @@ test('TC-V310-03: End-to-End Unified Remote Host Bridge routes settings, config,
   } finally {
     try {
       if (remoteController && typeof remoteController.dispose === 'function') remoteController.dispose();
-    } catch (_e) {}
+    } catch (disposeErr) { console.warn('[test-dispose]', disposeErr && disposeErr.message ? disposeErr.message : disposeErr); }
     try {
       settingsBridge.dispose();
-    } catch (_e) {}
+    } catch (disposeErr) { console.warn('[test-dispose]', disposeErr && disposeErr.message ? disposeErr.message : disposeErr); }
     await bridgeServer.dispose();
     await new Promise((resolve) => {
       sidecarServer.close(() => resolve());
@@ -749,7 +749,7 @@ test('TC-V310-04: Desktop host-admin-service + host-settings-ui Remote Bridge & 
     assert.ok(pane);
     // SECURITY: Admin UI mounts closed Shadow DOM so page/addon scripts see pane.shadowRoot === null
     assert.equal(pane.shadowRoot, null);
-    const sr = ui.getElements().shadowRoot;
+    const sr = ui.getClosedShadowRoots()[0];
     assert.ok(sr);
     assert.ok(sr.querySelector('[data-ah-section="remote-bridge"]'));
     assert.ok(sr.querySelector('[data-ah-bridge-toggle="1"]'));

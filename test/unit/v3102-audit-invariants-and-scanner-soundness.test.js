@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
+const { spawnSync } = require('node:child_process');
 
 const { createLoopbackPortAllocator } = require('../../src/runtime/main/loopback-port-allocator');
 const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
@@ -30,6 +30,37 @@ function rmSafe(dirPath) {
     fs.rmSync(dirPath, { recursive: true, force: true });
   } catch (_err) {
     // best-effort cleanup
+  }
+}
+
+function runProbeInIsolatedProcess(code) {
+  const dir = makeTmpDir('extenra-probe-');
+  const file = path.join(dir, 'probe.cjs');
+  const source = [
+    "'use strict';",
+    'let hit = false;',
+    'const el = {',
+    "  setAttribute(name) { const n = String(name).toLowerCase(); if (n.startsWith('on') || n === 'srcdoc') hit = true; },",
+    '};',
+    "Object.defineProperty(el, 'innerHTML', { configurable: true, set() { hit = true; } });",
+    'const p = "<b>x</b>";',
+    'const x = "<b>x</b>";',
+    'const y = "<b>x</b>";',
+    'const atob = (s) => Buffer.from(s, "base64").toString("latin1");',
+    'const setTimeout = (cb) => { if (typeof cb === "string") hit = true; };',
+    'const document = { write() { hit = true; }, createElement(t) { if (String(t).toLowerCase() === "script") hit = true; return el; } };',
+    '{',
+    code,
+    '}',
+    'process.stdout.write(JSON.stringify({ hit }));',
+  ].join('\n');
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const res = spawnSync(process.execPath, [file], { encoding: 'utf8', timeout: 5000 });
+    if (res.status !== 0) throw new Error(`Probe exited ${res.status}: ${res.stderr}`);
+    return Boolean(JSON.parse(res.stdout).hit);
+  } finally {
+    rmSafe(dir);
   }
 }
 
@@ -181,12 +212,12 @@ test('TC-V3102-02: host-admin-service rejects UNC pluginsRootDir before lstatSyn
 
     // (1) UNC and mixed-slash UNC pluginsRootDir MUST NEVER reach fs.lstatSync
     let uncReachedLstat = false;
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (typeof p === 'string' && /evil\.example/i.test(p)) {
         uncReachedLstat = true;
       }
       return origLstat.call(fs, p, ...rest);
-    };
+    });
     for (const badRoot of ['\\\\evil.example\\share\\plugins', '\\/evil.example/share/plugins', '//evil.example/share/plugins']) {
       const svc = createHostAdminService({
         addonsDir,
@@ -200,7 +231,7 @@ test('TC-V3102-02: host-admin-service rejects UNC pluginsRootDir before lstatSyn
       assert.equal(approveRes.ok, false);
       assert.equal(approveRes.reason, 'ERR_PLUGIN_DIR_NOT_FOUND');
     }
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(uncReachedLstat, false, 'UNC pluginsRootDir must be rejected before fs.lstatSync');
     assert.equal(fs.existsSync(trustPolicyPath), false);
 
@@ -230,7 +261,7 @@ test('TC-V3102-02: host-admin-service rejects UNC pluginsRootDir before lstatSyn
       rmSafe(outsideBase);
     }
   } finally {
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     rmSafe(root);
   }
 });
@@ -249,10 +280,10 @@ test('TC-V3102-03: ag-addon CLI rejects UNC/reserved paths before fs.* and class
       if (typeof p === 'string' && /evil\.example/i.test(p)) uncReachedFs = true;
       return origExists.call(fs, p, ...rest);
     };
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (typeof p === 'string' && /evil\.example/i.test(p)) uncReachedFs = true;
       return origLstat.call(fs, p, ...rest);
-    };
+    });
 
     const unsafePaths = [
       '\\\\evil.example\\share\\addon',
@@ -271,7 +302,7 @@ test('TC-V3102-03: ag-addon CLI rejects UNC/reserved paths before fs.* and class
       assert.equal(resolveContainedRelativePath(bad, 'addon-manifest.json').ok, false);
     }
     fs.existsSync = origExists;
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(uncReachedFs, false, 'UNC paths must NEVER reach fs.existsSync or fs.lstatSync');
 
     // Ancestor junction rejected in cmdInit & cmdCheck
@@ -295,17 +326,17 @@ test('TC-V3102-03: ag-addon CLI rejects UNC/reserved paths before fs.* and class
 
     const eaccesDir = path.join(root, 'eacces-dir');
     fs.mkdirSync(eaccesDir, { recursive: true });
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p).toLowerCase() === eaccesDir.toLowerCase()) {
         const err = new Error('EACCES root inspect');
         err.code = 'EACCES';
         throw err;
       }
       return origLstat.call(fs, p, ...rest);
-    };
+    });
     const eaccesInit = cmdInit(eaccesDir, 'bad-eacces');
     const eaccesCheck = cmdCheck(eaccesDir);
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(eaccesInit.ok, false);
     assert.equal(eaccesCheck.ok, false);
 
@@ -314,7 +345,7 @@ test('TC-V3102-03: ag-addon CLI rejects UNC/reserved paths before fs.* and class
     fs.mkdirSync(addonDir, { recursive: true });
     const manifestPath = path.join(addonDir, 'addon-manifest.json');
     const realManifestPath = path.join(fs.realpathSync(addonDir), 'addon-manifest.json');
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (
         typeof p === 'string' &&
         (path.resolve(p).toLowerCase() === manifestPath.toLowerCase() ||
@@ -323,9 +354,9 @@ test('TC-V3102-03: ag-addon CLI rejects UNC/reserved paths before fs.* and class
         return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
       }
       return origLstat.call(fs, p, ...rest);
-    };
+    });
     const stubRes = cmdCheck(addonDir);
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(stubRes.ok, false);
     assert.match(stubRes.errors[0], /Symlink forbidden/i, 'dangling manifest symlink must NOT be misclassified as Missing');
 
@@ -349,7 +380,7 @@ test('TC-V3102-03: ag-addon CLI rejects UNC/reserved paths before fs.* and class
     });
   } finally {
     fs.existsSync = origExists;
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     rmSafe(root);
   }
 });
@@ -360,40 +391,7 @@ test('TC-V3102-03: ag-addon CLI rejects UNC/reserved paths before fs.* and class
 // ============================================================================
 test('TC-V3102-04: scanner enforces fixed-point loops, structured destructuring/iterators, StaticBlock, deferred PropertyDefinition, and zero ES2022 class false positives', () => {
   // Runtime cross-check helper confirming payloads actually reach innerHTML / eval sink in V8
-  const runSinkProbe = (code) => {
-    let hit = false;
-    const el = {};
-    Object.defineProperty(el, 'innerHTML', {
-      configurable: true,
-      set() {
-        hit = true;
-      },
-    });
-    const ctx = vm.createContext({
-      el,
-      p: '<b>x</b>',
-      x: '<b>x</b>',
-      y: '<b>x</b>',
-      Reflect,
-      Object,
-      String,
-      atob: (s) => Buffer.from(s, 'base64').toString('latin1'),
-      setTimeout: (cb) => {
-        if (typeof cb === 'string') hit = true;
-      },
-      document: {
-        write: () => {
-          hit = true;
-        },
-        createElement: (t) => {
-          if (String(t).toLowerCase() === 'script') hit = true;
-          return el;
-        },
-      },
-    });
-    vm.runInContext(code, ctx);
-    return hit;
-  };
+  const runSinkProbe = (code) => runProbeInIsolatedProcess(code);
 
   const mustBlockAndReach = [
     {

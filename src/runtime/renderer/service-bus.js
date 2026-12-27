@@ -15,7 +15,41 @@ const {
   sanitizeBusPayload,
 } = require('../../core/service-bus-policy');
 const { TRUST_LEVELS } = require('../../core/domain-enums');
-const { _bootSetTimeout, _bootClearTimeout, freezeNullDict, reportSafeWarn } = require('./primordials');
+const {
+  _Error,
+  _String,
+  _Number,
+  _NumberIsFinite,
+  _MathMin,
+  _MathFloor,
+  _ObjectCreate,
+  _ObjectFreeze,
+  _ObjectGetOwnPropertyDescriptor,
+  _ObjectKeys,
+  _ObjectHasOwn,
+  _ArrayIsArray,
+  _Map,
+  _MapGet,
+  _MapSet,
+  _MapHas,
+  _MapDelete,
+  _MapForEach,
+  _Set,
+  _SetHas,
+  _SetAdd,
+  _SetDelete,
+  _SetForEach,
+  _SetSize,
+  _StringStartsWith,
+  _ReflectApply,
+  _bootSetTimeout,
+  _bootClearTimeout,
+  pushSafeOwn: pushSafe,
+  getOwn,
+  ONCE_LISTENER_OPTIONS,
+  freezeNullDict,
+  reportSafeWarn,
+} = require('./primordials');
 
 const SERVICE_BUS_ACTIONS = freezeNullDict({
   PROVIDE: 'provide',
@@ -25,84 +59,12 @@ const {
   _Promise,
   _PromiseThen,
   isNativePromise,
+  observeAsyncValue,
   pinSafePromiseConstructor,
   shadowThenableOnResolvedValue,
+  shadowThenablePlainJson,
   hardenReturnedPromise,
 } = require('./promise-safe');
-
-// Capture JS primordials at module load so shared-world prototype tampering cannot hijack host services, ACLs, or bus payloads.
-const _Error = Error;
-const _String = String;
-const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _ObjectCreate = Object.create;
-const _ObjectDefineProperty = Object.defineProperty;
-const _ObjectFreeze = Object.freeze;
-const _ObjectKeys = Object.keys;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ArrayIsArray = Array.isArray;
-const _Map = Map;
-const _MapGet = Function.prototype.call.bind(Map.prototype.get);
-const _MapSet = Function.prototype.call.bind(Map.prototype.set);
-const _MapHas = Function.prototype.call.bind(Map.prototype.has);
-const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
-const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
-const _Set = Set;
-const _SetHas = Function.prototype.call.bind(Set.prototype.has);
-const _SetAdd = Function.prototype.call.bind(Set.prototype.add);
-const _SetDelete = Function.prototype.call.bind(Set.prototype.delete);
-const _SetForEach = Function.prototype.call.bind(Set.prototype.forEach);
-const _SetSize = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
-const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
-const _ReflectApply = Reflect.apply;
-
-const ONCE_LISTENER_OPTIONS = _ObjectCreate(null);
-defineSafeDataProp(ONCE_LISTENER_OPTIONS, 'once', true);
-_ObjectFreeze(ONCE_LISTENER_OPTIONS);
-
-function shadowThenableDeep(val) {
-  // Recursively shadow non-enumerable own `then: undefined` across the entire freshly
-  // sanitized payload tree (objects, Arrays, Dates) so nested `.then(r => r.nested)`, awaited sync
-  // `serviceBus.call`, and awaited service args cannot trigger a poisoned `Object.prototype.then`.
-  if (val === null || typeof val !== 'object') {
-    return val;
-  }
-  const guarded = shadowThenableOnResolvedValue(val);
-  if (_ArrayIsArray(val)) {
-    for (let i = 0; i < val.length; i += 1) {
-      if (_ObjectHasOwn(val, i)) {
-        shadowThenableDeep(val[i]);
-      }
-    }
-    return guarded;
-  }
-  const keys = _ObjectKeys(val);
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i];
-    if (_ObjectHasOwn(val, k)) {
-      shadowThenableDeep(val[k]);
-    }
-  }
-  return guarded;
-}
-
-function defineSafeDataProp(target, key, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.enumerable = true;
-  desc.configurable = true;
-  desc.writable = true;
-  _ObjectDefineProperty(target, key, desc);
-}
-
-function pushSafe(arr, value) {
-  defineSafeDataProp(arr, arr.length, value);
-}
-
-function getOwn(obj, key) {
-  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return undefined;
-  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
-}
 
 function copyArrayPlain(src) {
   const out = [];
@@ -159,7 +121,7 @@ function createServiceBus(options) {
       const available = !!(rec && isCallerAllowed(rec.providerPluginId, entry.callerPluginId, rec.allowedCallers));
       if (!available && action === SERVICE_BUS_ACTIONS.PROVIDE) continue;
       try {
-        entry.cb(
+        const ret = entry.cb(
           _ObjectFreeze(
             shadowThenableOnResolvedValue({
               serviceName,
@@ -168,6 +130,10 @@ function createServiceBus(options) {
             })
           )
         );
+        observeAsyncValue(ret, undefined, (err) => {
+          reportBusError(`listener:${entry.callerPluginId}:${serviceName}`, err);
+          return undefined;
+        });
       } catch (err) {
         reportBusError(`listener:${entry.callerPluginId}:${serviceName}`, err);
       }
@@ -257,7 +223,7 @@ function createServiceBus(options) {
       name: serviceName,
       dispose() {
         const cur = _MapGet(services, serviceName);
-        if (cur && cur.providerPluginId === pluginId) {
+        if (cur === record) {
           _MapDelete(services, serviceName);
           notifyChange(serviceName, SERVICE_BUS_ACTIONS.DISPOSE);
         }
@@ -278,7 +244,8 @@ function createServiceBus(options) {
         const keys = _ObjectKeys(rec.impl);
         const methods = [];
         for (let i = 0; i < keys.length; i += 1) {
-          if (typeof rec.impl[keys[i]] === 'function') {
+          const desc = _ObjectGetOwnPropertyDescriptor(rec.impl, keys[i]);
+          if (desc && !_ObjectHasOwn(desc, 'get') && !_ObjectHasOwn(desc, 'set') && typeof desc.value === 'function') {
             pushSafe(methods, keys[i]);
           }
         }
@@ -315,7 +282,7 @@ function createServiceBus(options) {
     // Populate cleanArgs via defineSafeDataProp & deep-shadow own `then: undefined`.
     const cleanArgs = [];
     for (let i = 3; i < arguments.length; i += 1) {
-      pushSafe(cleanArgs, shadowThenableDeep(sanitizeBusPayload(arguments[i])));
+      pushSafe(cleanArgs, shadowThenablePlainJson(sanitizeBusPayload(arguments[i])));
     }
     const ret = _ReflectApply(fn, undefined, cleanArgs);
     // Only treat genuine native Promises as async, pin own constructor=undefined
@@ -328,7 +295,7 @@ function createServiceBus(options) {
           ret,
           (resolved) => {
             try {
-              resolve(shadowThenableDeep(sanitizeBusPayload(resolved)));
+              resolve(shadowThenablePlainJson(sanitizeBusPayload(resolved)));
             } catch (err) {
               reject(err);
             }
@@ -338,7 +305,7 @@ function createServiceBus(options) {
       });
       return hardenReturnedPromise(safePromise);
     }
-    return shadowThenableDeep(sanitizeBusPayload(ret));
+    return shadowThenablePlainJson(sanitizeBusPayload(ret));
   }
 
   function onDidChange(callerPluginId, serviceName, cb) {
@@ -381,7 +348,7 @@ function createServiceBus(options) {
       return hardenReturnedPromise(p);
     }
     const rawTimeout = _Number(getOwn(opts, 'timeoutMs'));
-    const timeoutMs = _NumberIsFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 10000;
+    const timeoutMs = _NumberIsFinite(rawTimeout) && rawTimeout > 0 ? _MathMin(2147483647, _MathFloor(rawTimeout)) : 10000;
     const p = new _Promise((resolve) => {
       let settled = false;
       let timer = null;
@@ -418,7 +385,17 @@ function createServiceBus(options) {
         if (ev && ev.available) finish(true);
       });
       if (rawSignal && typeof rawSignal.addEventListener === 'function') {
-        rawSignal.addEventListener('abort', onAbort, ONCE_LISTENER_OPTIONS);
+        try {
+          rawSignal.addEventListener('abort', onAbort, ONCE_LISTENER_OPTIONS);
+        } catch (addErr) {
+          reportBusError(`whenReady:addAbort:${serviceName}`, addErr);
+          finish(false);
+          return;
+        }
+        if (rawSignal.aborted) {
+          finish(false);
+          return;
+        }
       }
       timer = _bootSetTimeout ? _bootSetTimeout(() => finish(false), timeoutMs) : null;
     });

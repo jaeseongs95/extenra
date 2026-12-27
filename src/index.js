@@ -43,7 +43,7 @@ let cachedDefaultCliApp = null;
 /**
  * Lazily instantiates and caches the default Electron host CLI application controller.
  *
- * @returns {ReturnType<typeof cliFactory.createCliApp>}
+ * @returns {import('./cli/main').CliApp}
  */
 function getDefaultCliApp() {
   if (!cachedDefaultCliApp) {

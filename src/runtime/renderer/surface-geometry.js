@@ -35,11 +35,12 @@ const {
   _MathMin,
   _MathRound,
   pushSafeOwn,
+  getOwn,
   freezeNullDict,
   reportSafeWarn,
   _Boolean,
+  _Number,
 } = require('./primordials');
-const _Number = Number;
 
 const SURFACE_MEASURE_SOURCES = freezeNullDict({
   SELECTOR: 'selector',
@@ -63,6 +64,7 @@ function normalizeStringList(list) {
   if (!_ArrayIsArray(list)) return [];
   const out = [];
   for (let i = 0; i < list.length; i += 1) {
+    if (!_ObjectHasOwn(list, i)) continue;
     const s = list[i];
     if (typeof s === 'string' && _StringTrim(s)) {
       pushSafeOwn(out, _StringTrim(s));
@@ -74,10 +76,10 @@ function normalizeStringList(list) {
 function normalizeSafeInsets(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   return _ObjectFreeze({
-    top: toNonNegativeNumber(src.top, 0),
-    right: toNonNegativeNumber(src.right, 0),
-    bottom: toNonNegativeNumber(src.bottom, 0),
-    left: toNonNegativeNumber(src.left, 0),
+    top: toNonNegativeNumber(getOwn(src, 'top'), 0),
+    right: toNonNegativeNumber(getOwn(src, 'right'), 0),
+    bottom: toNonNegativeNumber(getOwn(src, 'bottom'), 0),
+    left: toNonNegativeNumber(getOwn(src, 'left'), 0),
   });
 }
 
@@ -89,7 +91,11 @@ function normalizeSafeInsets(raw) {
  * @param {{ uiSurfaces?: Record<string, unknown>, uiAnchors?: Record<string, unknown> }} [options]
  * @returns {Record<string, unknown>}
  */
-function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {}) {
+function createSurfaceGeometry(doc, win, options) {
+  const rawUiSurfaces = getOwn(options, 'uiSurfaces');
+  const uiSurfaces = rawUiSurfaces && typeof rawUiSurfaces === 'object' ? rawUiSurfaces : {};
+  const rawUiAnchors = getOwn(options, 'uiAnchors');
+  const uiAnchors = rawUiAnchors && typeof rawUiAnchors === 'object' ? rawUiAnchors : {};
   const surfaceSpecs = new _Map();
   const orderedIds = [];
 
@@ -105,20 +111,21 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
       ) {
         continue;
       }
-      const raw = uiSurfaces[id];
+      const raw = getOwn(uiSurfaces, id);
       if (!raw || typeof raw !== 'object' || _ArrayIsArray(raw)) continue;
       const anchorFallback = uiAnchors && _ObjectHasOwn(uiAnchors, id) && _ArrayIsArray(uiAnchors[id]) ? uiAnchors[id] : [];
-      const selectors = normalizeStringList(raw.selectors);
+      const selectors = normalizeStringList(getOwn(raw, 'selectors'));
       const mergedSelectors = selectors.length > 0 ? selectors : normalizeStringList(anchorFallback);
+      const rawPriority = getOwn(raw, 'priority');
       const spec = _ObjectFreeze({
         id,
-        priority: _NumberIsFinite(_Number(raw.priority)) ? _Number(raw.priority) : 0,
+        priority: _NumberIsFinite(_Number(rawPriority)) ? _Number(rawPriority) : 0,
         selectors: _ObjectFreeze(mergedSelectors),
-        excludeLeftSelectors: _ObjectFreeze(normalizeStringList(raw.excludeLeftSelectors)),
-        excludeRightSelectors: _ObjectFreeze(normalizeStringList(raw.excludeRightSelectors)),
-        excludeTopSelectors: _ObjectFreeze(normalizeStringList(raw.excludeTopSelectors)),
-        excludeBottomSelectors: _ObjectFreeze(normalizeStringList(raw.excludeBottomSelectors)),
-        safeInsets: normalizeSafeInsets(raw.safeInsets),
+        excludeLeftSelectors: _ObjectFreeze(normalizeStringList(getOwn(raw, 'excludeLeftSelectors'))),
+        excludeRightSelectors: _ObjectFreeze(normalizeStringList(getOwn(raw, 'excludeRightSelectors'))),
+        excludeTopSelectors: _ObjectFreeze(normalizeStringList(getOwn(raw, 'excludeTopSelectors'))),
+        excludeBottomSelectors: _ObjectFreeze(normalizeStringList(getOwn(raw, 'excludeBottomSelectors'))),
+        safeInsets: normalizeSafeInsets(getOwn(raw, 'safeInsets')),
       });
       _MapSet(surfaceSpecs, id, spec);
       pushSafeOwn(orderedIds, id);
@@ -173,9 +180,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
     if (!el) return false;
     if (typeof el.closest === 'function') {
       try {
-        if (el.closest('[data-addon-host-modal-dialog]') || el.closest('[data-addon-host-popover]')) {
-          return true;
-        }
+        return _Boolean(el.closest('[data-addon-host-modal-dialog]') || el.closest('[data-addon-host-popover]'));
       } catch (err) {
         reportSafeWarn('surface-geometry:portalClosest', err);
       }
@@ -218,6 +223,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
     try {
       rect = el.getBoundingClientRect();
     } catch (_e) {
+      reportSafeWarn('surface-geometry:getBoundingClientRect', _e);
       return null;
     }
     if (!rect || typeof rect !== 'object') return null;
@@ -229,8 +235,8 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
       return null;
     }
     if (width <= 0 || height <= 0) return null;
-    const right = _NumberIsFinite(_Number(rect.right)) ? _Number(rect.right) : left + width;
-    const bottom = _NumberIsFinite(_Number(rect.bottom)) ? _Number(rect.bottom) : top + height;
+    const right = typeof rect.right === 'number' && _NumberIsFinite(rect.right) ? rect.right : left + width;
+    const bottom = typeof rect.bottom === 'number' && _NumberIsFinite(rect.bottom) ? rect.bottom : top + height;
     return { left, top, right, bottom, width, height };
   }
 
@@ -247,6 +253,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
           return out;
         }
       } catch (_e) {
+        reportSafeWarn('surface-geometry:querySelectorAll', _e);
         return [];
       }
     }
@@ -255,6 +262,7 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
         const one = doc.querySelector(selector);
         return one ? [one] : [];
       } catch (_e) {
+        reportSafeWarn('surface-geometry:querySelector', _e);
         return [];
       }
     }
@@ -531,11 +539,13 @@ function createSurfaceGeometry(doc, win, { uiSurfaces = {}, uiAnchors = {} } = {
     if (typeof surfaceIdOrOpts === 'string' && _StringTrim(surfaceIdOrOpts)) {
       requested = _StringTrim(surfaceIdOrOpts);
     } else if (surfaceIdOrOpts && typeof surfaceIdOrOpts === 'object') {
-      if (typeof surfaceIdOrOpts.surface === 'string' && _StringTrim(surfaceIdOrOpts.surface)) {
-        requested = _StringTrim(surfaceIdOrOpts.surface);
+      const rawSurface = getOwn(surfaceIdOrOpts, 'surface');
+      if (typeof rawSurface === 'string' && _StringTrim(rawSurface)) {
+        requested = _StringTrim(rawSurface);
       }
-      if (surfaceIdOrOpts.anchorEl && typeof surfaceIdOrOpts.anchorEl === 'object') {
-        anchorEl = surfaceIdOrOpts.anchorEl;
+      const rawAnchor = getOwn(surfaceIdOrOpts, 'anchorEl');
+      if (rawAnchor && typeof rawAnchor === 'object') {
+        anchorEl = rawAnchor;
       }
     }
 

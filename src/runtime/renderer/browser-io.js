@@ -10,36 +10,52 @@
  */
 
 const { makeResolvedPromise, makeRejectedPromise, invokePromiseSafe, _Promise, hardenReturnedPromise, shadowThenableOnResolvedValue } = require('./promise-safe');
-const { _Error, reportSafeWarn } = require('./primordials');
+const {
+  _Error,
+  _Number,
+  _NumberIsFinite,
+  _MathMin,
+  _MathMax,
+  _ObjectCreate,
+  _ObjectGetPrototypeOf: _ObjectGetProtoOf,
+  _ObjectFreeze,
+  _ObjectKeys,
+  _ObjectHasOwn,
+  _ObjectIsPrototypeOf,
+  _ObjectDefineProperty,
+  _ObjectGetOwnPropertyDescriptor: _GetOwnPropDesc,
+  _ReflectApply,
+  _ArrayIsArray,
+  _StringTrim,
+  _StringSlice,
+  _StringIndexOf,
+  _StringLastIndexOf,
+  _StringCharCodeAt,
+  reportSafeWarn,
+  getOwn,
+  ONCE_LISTENER_OPTIONS,
+  _bootSetTimeout,
+} = require('./primordials');
 const { validateRawUrlSyntax } = require('../../core/net-policy');
 const { normalizeHostDiagnostic, deepFreezeDiagnostic } = require('../../core/diagnostic-normalizer');
-const { CORE_ERROR_CODES } = require('../../core/domain-enums');
+const { CORE_ERROR_CODES, SAFE_EXPORT_MIME_TYPES } = require('../../core/domain-enums');
 
-const _Number = Number;
-const _NumberIsFinite = Number.isFinite;
-const _MathMin = Math.min;
-const _MathMax = Math.max;
-const _ObjectCreate = Object.create;
-const _ObjectGetProtoOf = Object.getPrototypeOf;
-const _ObjectFreeze = Object.freeze;
-const _ObjectKeys = Object.keys;
-const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
-const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
-const _StringIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
-const _StringLastIndexOf = Function.prototype.call.bind(String.prototype.lastIndexOf);
-const _StringCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
 const _StringFromCharCode = String.fromCharCode;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _ObjectIsPrototypeOf = Function.prototype.call.bind(Object.prototype.isPrototypeOf);
-const _URL = typeof URL === 'function' ? URL : null;
 
 const MAX_CLIPBOARD_BYTES = 262144;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 function makeFrozenLookupMap(keys) {
   const map = _ObjectCreate(null);
-  for (let i = 0; i < keys.length; i += 1) {
-    map[keys[i]] = true;
+  if (_ArrayIsArray(keys)) {
+    for (let i = 0; i < keys.length; i += 1) {
+      map[keys[i]] = true;
+    }
+  } else if (keys && typeof keys === 'object') {
+    const enumKeys = _ObjectKeys(keys);
+    for (let i = 0; i < enumKeys.length; i += 1) {
+      map[keys[enumKeys[i]]] = true;
+    }
   }
   return _ObjectFreeze(map);
 }
@@ -52,14 +68,8 @@ const WINDOWS_RESERVED_EXPORT_MAP = makeFrozenLookupMap([
 const ALLOWED_EXPORT_EXTENSIONS_MAP = makeFrozenLookupMap([
   '.json', '.txt', '.md', '.csv', '.log', '.yaml', '.yml', '.toml', '.ini', '.conf',
 ]);
-const ALLOWED_EXPORT_MIME_MAP = makeFrozenLookupMap([
-  'application/json', 'text/plain', 'text/markdown', 'text/csv',
-  'application/yaml', 'application/x-yaml', 'text/yaml', 'application/toml',
-]);
+const ALLOWED_EXPORT_MIME_MAP = makeFrozenLookupMap(SAFE_EXPORT_MIME_TYPES);
 
-const _ReflectApply = typeof Reflect === 'function' && Reflect.apply ? Reflect.apply : (fn, self, args) => fn.apply(self, args);
-const _GetOwnPropDesc = Object.getOwnPropertyDescriptor;
-const _ObjectDefineProperty = Object.defineProperty;
 const _SymbolIterator = typeof Symbol === 'function' ? Symbol.iterator : null;
 
 function findProtoDesc(proto, prop) {
@@ -98,6 +108,7 @@ const _EventTargetProto = typeof EventTarget === 'function' ? EventTarget.protot
 const _NavigatorProto = typeof Navigator === 'function' ? Navigator.prototype : null;
 const _ClipboardProto = typeof Clipboard === 'function' ? Clipboard.prototype : null;
 const _UserActivationProto = typeof UserActivation === 'function' ? UserActivation.prototype : null;
+const _URL = typeof URL === 'function' ? URL : null;
 const _URLProto = _URL && _URL.prototype ? _URL.prototype : null;
 const _Blob = typeof Blob === 'function' ? Blob : null;
 const _BlobProto = _Blob && _Blob.prototype ? _Blob.prototype : null;
@@ -177,13 +188,13 @@ function makeIoFailure(payload) {
     payload && typeof payload === 'object' && _ObjectHasOwn(payload, 'diagnostic')
       ? payload.diagnostic
       : null;
+  const ownReason = getOwn(out, 'reason');
   const diag =
     rawOwnDiag && typeof rawOwnDiag === 'object'
-      ? deepFreezeDiagnostic(normalizeHostDiagnostic(rawOwnDiag, { fallbackCode: out.reason || CORE_ERROR_CODES.UNKNOWN }))
-      : deepFreezeDiagnostic(normalizeHostDiagnostic({ code: out.reason }));
+      ? deepFreezeDiagnostic(normalizeHostDiagnostic(rawOwnDiag, { fallbackCode: ownReason || CORE_ERROR_CODES.UNKNOWN }))
+      : deepFreezeDiagnostic(normalizeHostDiagnostic({ code: ownReason }));
   defineSafeIoProp(out, 'diagnostic', diag);
-  shadowThenableOnResolvedValue(out);
-  return _ObjectFreeze(out);
+  return _ObjectFreeze(shadowThenableOnResolvedValue(out));
 }
 
 function normalizeIoResult(res, fallbackReason) {
@@ -420,7 +431,11 @@ function estimateUtf8Length(str) {
  * @param {{ hostBridge?: Record<string, unknown> | null, assertActive?: () => void }} [options]
  * @returns {Record<string, unknown>}
  */
-function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} } = {}) {
+function createBrowserIo(doc, win, options) {
+  const rawHostBridge = getOwn(options, 'hostBridge');
+  const hostBridge = rawHostBridge !== undefined ? rawHostBridge : null;
+  const rawAssertActive = getOwn(options, 'assertActive');
+  const assertActive = typeof rawAssertActive === 'function' ? rawAssertActive : () => {};
   const isNativeWin = !!(_WindowProto && win && _ObjectIsPrototypeOf(_WindowProto, win));
   const isNativeDoc = !!(_DocumentProto && doc && _ObjectIsPrototypeOf(_DocumentProto, doc));
 
@@ -473,6 +488,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
           navClip = _ReflectApply(_NavigatorClipboardGet, nav, []);
         }
       } catch (_clipErr) {
+        reportSafeWarn('browser-io:navigatorClipboard', _clipErr);
         navClip = null;
       }
       if (!navClip || !_ClipboardProto || !_ObjectIsPrototypeOf(_ClipboardProto, navClip) || !_ClipboardWriteText) {
@@ -510,6 +526,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     try {
       parsed = new UrlCtor(syntax.url);
     } catch (_err) {
+      reportSafeWarn('browser-io:parseExternalUrl', _err);
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
     }
     const useUrlPrimordials = !!(
@@ -540,6 +557,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       const rawHref = useUrlPrimordials ? _ReflectApply(_URLHrefGet, parsed, []) : parsed.href;
       href = origin && origin !== 'null' ? `${origin}${pathname}${search}` : rawHref;
     } catch (_urlReadErr) {
+      reportSafeWarn('browser-io:readExternalUrl', _urlReadErr);
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_EXTERNAL_URL' }));
     }
     if (protocol !== 'https:' || username || password || !href) {
@@ -560,6 +578,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
         _ReflectApply(_WindowOpen, win, [href, '_blank', 'noopener,noreferrer']);
         return makeResolvedPromise({ ok: true, reason: null });
       } catch (_e) {
+        reportSafeWarn('browser-io:nativeWindowOpen', _e);
         return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' }));
       }
     }
@@ -570,11 +589,18 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       win.open(href, '_blank', 'noopener,noreferrer');
       return makeResolvedPromise({ ok: true, reason: null });
     } catch (_e) {
+      reportSafeWarn('browser-io:windowOpen', _e);
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' }));
     }
   }
 
-  function exportText({ filename = 'export.json', content = '', mimeType = 'application/json;charset=utf-8' } = {}) {
+  function exportText(opts) {
+    const rawFilename = getOwn(opts, 'filename');
+    const rawContent = getOwn(opts, 'content');
+    const rawMimeType = getOwn(opts, 'mimeType');
+    const filename = rawFilename !== undefined ? rawFilename : 'export.json';
+    const content = rawContent !== undefined ? rawContent : '';
+    const mimeType = rawMimeType !== undefined ? rawMimeType : 'application/json;charset=utf-8';
     assertActive();
     if (typeof content !== 'string') {
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_INVALID_FILE_CONTENT' }));
@@ -610,6 +636,21 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
 
     let objUrl = null;
     let anchor = null;
+    let exportSucceeded = false;
+    const revokeObjUrlNow = () => {
+      if (objUrl === null) return;
+      const urlToRevoke = objUrl;
+      objUrl = null;
+      try {
+        if (isNativeWin && _URLRevokeObjectURL) {
+          _ReflectApply(_URLRevokeObjectURL, UrlApi, [urlToRevoke]);
+        } else if (typeof UrlApi.revokeObjectURL === 'function') {
+          UrlApi.revokeObjectURL(urlToRevoke);
+        }
+      } catch (revErr) {
+        reportSafeWarn('browser-io:revokeObjectURL', revErr);
+      }
+    };
     try {
       const blob = new BlobCtor(makeSafeSingleItemArray(content), blobOpts);
       objUrl = isNativeWin ? _ReflectApply(_URLCreateObjectURL, UrlApi, [blob]) : UrlApi.createObjectURL(blob);
@@ -638,20 +679,18 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
       } else if (typeof anchor.click === 'function') {
         anchor.click();
       }
+      exportSucceeded = true;
       return makeResolvedPromise({ ok: true, filename: safeName, reason: null });
     } catch (_err) {
+      reportSafeWarn('browser-io:exportText', _err);
       return makeResolvedPromise(makeIoFailure({ ok: false, reason: 'ERR_FILE_EXPORT_FAILED' }));
     } finally {
       removeElementSafe(anchor);
       if (objUrl !== null) {
-        try {
-          if (isNativeWin && _URLRevokeObjectURL) {
-            _ReflectApply(_URLRevokeObjectURL, UrlApi, [objUrl]);
-          } else if (typeof UrlApi.revokeObjectURL === 'function') {
-            UrlApi.revokeObjectURL(objUrl);
-          }
-        } catch (revErr) {
-          reportSafeWarn('browser-io:revokeObjectURL', revErr);
+        if (exportSucceeded && _bootSetTimeout) {
+          _bootSetTimeout(revokeObjUrlNow, 1000);
+        } else {
+          revokeObjUrlNow();
         }
       }
     }
@@ -670,21 +709,30 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     }
     return new _Promise((resolve, reject) => {
       const reader = new FileReaderCtor();
+      let done = false;
+      const settle = (fn, arg) => {
+        if (done) return;
+        done = true;
+        fn(arg);
+      };
       const onLoad = () => {
         const res =
           isNativeWin && _FileReaderProto && _ObjectIsPrototypeOf(_FileReaderProto, reader) && _FileReaderResultGet
             ? _ReflectApply(_FileReaderResultGet, reader, [])
             : reader.result;
-        resolve(typeof res === 'string' ? res : '');
+        settle(resolve, typeof res === 'string' ? res : '');
       };
-      const onError = () => reject(new _Error('ERR_FILE_READ_FAILED'));
+      const onError = () => settle(reject, new _Error('ERR_FILE_READ_FAILED'));
+      const onAbort = () => settle(reject, new _Error('ERR_FILE_READ_ABORTED'));
       if (isNativeWin && _EventTargetProto && _ObjectIsPrototypeOf(_EventTargetProto, reader) && _EventTargetAddListener && _FileReaderReadAsText) {
         _ReflectApply(_EventTargetAddListener, reader, ['load', onLoad]);
         _ReflectApply(_EventTargetAddListener, reader, ['error', onError]);
+        _ReflectApply(_EventTargetAddListener, reader, ['abort', onAbort]);
         _ReflectApply(_FileReaderReadAsText, reader, [file]);
       } else {
         reader.onload = onLoad;
         reader.onerror = onError;
+        reader.onabort = onAbort;
         reader.readAsText(file);
       }
     });
@@ -710,7 +758,12 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     return fileList[0] ? fileList[0] : null;
   }
 
-  function importText({ accept = '.json,application/json,text/plain', maxBytes = 262144 } = {}) {
+  function importText(opts) {
+    const rawAccept = getOwn(opts, 'accept');
+    const rawMaxBytes = getOwn(opts, 'maxBytes');
+    const rawSignal = getOwn(opts, 'signal');
+    const accept = rawAccept !== undefined ? rawAccept : '.json,application/json,text/plain';
+    const maxBytes = rawMaxBytes !== undefined ? rawMaxBytes : 262144;
     assertActive();
     const canCreateDoc = isNativeDoc
       ? !!(_DocCreateElement && _ElemSetAttribute && _EventTargetAddListener && _InputTypeSet && _InputAcceptSet && _InputFilesGet && _HTMLElemClick)
@@ -737,6 +790,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
         if (input.style) input.style.display = 'none';
       }
     } catch (_setupErr) {
+      reportSafeWarn('browser-io:importTextSetup', _setupErr);
       removeElementSafe(input);
       return makeResolvedPromise(makeIoFailure({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_FAILED' }));
     }
@@ -746,12 +800,45 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
     return hardenReturnedPromise(
       new _Promise((resolve) => {
         let settled = false;
+        const onAbort = () => {
+          finish({ ok: false, cancelled: true, reason: 'ERR_FILE_IMPORT_CANCELLED' });
+        };
+        const cleanupSignal = () => {
+          if (rawSignal && typeof rawSignal.removeEventListener === 'function') {
+            try {
+              rawSignal.removeEventListener('abort', onAbort);
+            } catch (sigErr) {
+              reportSafeWarn('browser-io:importRemoveAbort', sigErr);
+            }
+          }
+        };
         const finish = (out) => {
           if (settled) return;
           settled = true;
+          cleanupSignal();
           removeElementSafe(input);
           resolve(out && out.ok === false ? makeIoFailure(out) : shadowThenableOnResolvedValue(out));
         };
+
+        if (rawSignal && typeof rawSignal === 'object') {
+          if (rawSignal.aborted) {
+            finish({ ok: false, cancelled: true, reason: 'ERR_FILE_IMPORT_CANCELLED' });
+            return;
+          }
+          if (typeof rawSignal.addEventListener === 'function') {
+            try {
+              rawSignal.addEventListener('abort', onAbort, ONCE_LISTENER_OPTIONS);
+            } catch (sigErr) {
+              reportSafeWarn('browser-io:importAddAbort', sigErr);
+              finish({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_FAILED' });
+              return;
+            }
+            if (rawSignal.aborted) {
+              finish({ ok: false, cancelled: true, reason: 'ERR_FILE_IMPORT_CANCELLED' });
+              return;
+            }
+          }
+        }
 
         attachInputListener(input, 'cancel', () => {
           finish({ ok: false, cancelled: true, reason: 'ERR_FILE_IMPORT_CANCELLED' });
@@ -771,7 +858,8 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
             isNativeWin && _FileProto && _ObjectIsPrototypeOf(_FileProto, file) && _FileNameGet
               ? _ReflectApply(_FileNameGet, file, [])
               : file.name;
-          const size = _NumberIsFinite(_Number(rawSize)) ? _Number(rawSize) : 0;
+          const coercedSize = _Number(rawSize);
+          const size = _NumberIsFinite(coercedSize) ? coercedSize : 0;
           if (size > limit) {
             finish({ ok: false, cancelled: false, reason: 'ERR_FILE_TOO_LARGE' });
             return;
@@ -815,6 +903,7 @@ function createBrowserIo(doc, win, { hostBridge = null, assertActive = () => {} 
             finish({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_UNAVAILABLE' });
           }
         } catch (_clickErr) {
+          reportSafeWarn('browser-io:importTextClick', _clickErr);
           finish({ ok: false, cancelled: false, reason: 'ERR_FILE_IMPORT_FAILED' });
         }
       })

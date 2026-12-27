@@ -4,11 +4,14 @@
 
 - **Version**: `6.0.3`
 - **Release Date**: `2026-12-16`
-- **Type**: Patch release (`6.0.x` in-app self-update compatibility & bundled Remote Web builder)
+- **Status**: **Unpublished — superseded by [`v6.0.4`](RELEASE_NOTES_v6.0.4.md)** (no GitHub Release; not published on npm)
+- **Type**: Patch notes archive (`6.0.x` in-app self-update compatibility & bundled Remote Web builder)
+
+> **Notice**: Tag `v6.0.3` stopped during isolated tarball verification before publication, so no GitHub Release or npm packages exist for `6.0.3`. Install or upgrade to [`v6.0.4`](https://github.com/jaeseongs95/extenra/releases/tag/v6.0.4) instead.
 
 ## Summary
 
-Extenra `v6.0.3` closes two real-world gaps encountered after upgrading an existing installation via the **in-app Host Self-Updater** (where `addon-host-loader.js` keeps its previously generated profile configuration and `host-cli.json` may still point to an older `npx` cache):
+Extenra `v6.0.3` prepared fixes for two real-world gaps encountered after upgrading an existing installation via the **in-app Host Self-Updater** (where `addon-host-loader.js` keeps its previously generated profile configuration and `host-cli.json` may still point to an older `npx` cache). Those fixes ship in [`v6.0.4`](RELEASE_NOTES_v6.0.4.md) together with the `@extenra/host` npm packaging fix:
 
 ### Fixed
 
@@ -23,14 +26,14 @@ Extenra `v6.0.3` closes two real-world gaps encountered after upgrading an exist
 ## Upgrade & Compatibility
 
 - **Runtime requirement**: Node.js `>= 24.0.0`, `AddonManifest.v4` (`schemaVersion: 4`).
-- **In-app Host Self-Update**: Works seamlessly from `v6.0.0` / `v6.0.1` / `v6.0.2` without requiring a separate CLI re-install.
-- **CLI Upgrade**: Close the host application and run `npx -y @extenra/host@6.0.3 --upgrade`.
+- **Superseded**: Do not target `6.0.3` (not published on npm or GitHub Releases). Upgrade to `v6.0.4` instead; see [v6.0.4 Release Notes](RELEASE_NOTES_v6.0.4.md).
+- **CLI Upgrade**: Close the host application and run `npx -y @extenra/host@6.0.4 --upgrade`.
 
 ## Verification
 
 - All 5 static & integrity checks passed (`check:solid`, `check:sdk`, `check:runtime`, `check:remote`, `check:hub`).
 - Added end-to-end regression tests covering in-app self-update over a legacy `v6.0.1`-format loader shim against live loopback HTTP/HTTPS ConnectRPC servers and zero-`node_modules` isolated staged-runtime Remote Web rebuilds when a stale `host-cli.json` points to an older/failing CLI.
-- Passed full Windows, non-root Docker Linux, and GitHub Actions 3-OS CI (`ubuntu-latest`, `macos-latest`, `windows-latest`) suites, plus Quality Gate checks and signed npm OIDC publishing for `@extenra/host@6.0.3` and `@extenra/sdk@6.0.3`.
+- **Publication status**: Automated publishing for `v6.0.3` halted at the isolated tarball smoke test, so neither a GitHub Release nor `@extenra/host@6.0.3` / `@extenra/sdk@6.0.3` was published. All fixes and verified 3-OS CI, Quality Gate, and signed npm OIDC publishing completed under [`v6.0.4`](RELEASE_NOTES_v6.0.4.md).
 
 ---
 
@@ -40,11 +43,14 @@ Extenra `v6.0.3` closes two real-world gaps encountered after upgrading an exist
 
 - **버전**: `6.0.3`
 - **배포일**: `2026-12-16`
-- **유형**: 패치 릴리즈 (`6.0.x` 인앱 호스트 자가 업데이트 호환 및 내장 무의존 원격 웹 빌더 도입)
+- **상태**: **미발행 — [`v6.0.4`](RELEASE_NOTES_v6.0.4.md#한국어)로 대체됨** (GitHub Release 없음, npm 미배포)
+- **유형**: 패치 기록 보관본 (`6.0.x` 인앱 호스트 자가 업데이트 호환 및 내장 무의존 원격 웹 빌더 도입)
+
+> **안내**: `v6.0.3` 태그는 격리 타르볼 검증 단계에서 발행이 중단되어 GitHub Release와 npm 패키지가 존재하지 않습니다. 설치·업그레이드 시에는 [`v6.0.4`](https://github.com/jaeseongs95/extenra/releases/tag/v6.0.4)를 사용하세요.
 
 ## 핵심 요약
 
-Extenra `v6.0.3`은 기존 설치 환경에서 **인앱 호스트 자가 업데이트**로 업그레이드할 때 발생할 수 있는 두 가지 실제 운용 공백(`addon-host-loader.js`의 구형 프로필 설정 잔존 및 `host-cli.json`의 구버전 `_npx` 캐시 참조)을 근본적으로 해결합니다.
+Extenra `v6.0.3`은 기존 설치 환경에서 **인앱 호스트 자가 업데이트**로 업그레이드할 때 발생할 수 있는 두 가지 실제 운용 공백(`addon-host-loader.js`의 구형 프로필 설정 잔존 및 `host-cli.json`의 구버전 `_npx` 캐시 참조)에 대한 수정을 준비한 태그입니다. 해당 수정 사항은 `@extenra/host` npm 패키징 보완과 함께 [`v6.0.4`](RELEASE_NOTES_v6.0.4.md#한국어)에서 정식 배포되었습니다.
 
 ### 수정 사항
 
@@ -59,11 +65,11 @@ Extenra `v6.0.3`은 기존 설치 환경에서 **인앱 호스트 자가 업데�
 ## 업그레이드 및 호환성 안내
 
 - **요구 환경**: Node.js `>= 24.0.0`, `AddonManifest.v4` (`schemaVersion: 4`).
-- **인앱 호스트 자가 업데이트**: `v6.0.0` / `v6.0.1` / `v6.0.2`에서 별도 CLI 재설치 없이 바로 업데이트·재시작하면 즉시 적용됩니다.
-- **CLI 업그레이드**: 호스트 앱 종료 후 `npx -y @extenra/host@6.0.3 --upgrade` 실행.
+- **대체 버전 안내**: `6.0.3`은 npm 및 GitHub Release에 발행되지 않았습니다. [`v6.0.4` 릴리즈 노트](RELEASE_NOTES_v6.0.4.md#한국어)를 기준으로 `v6.0.4`로 업그레이드하세요.
+- **CLI 업그레이드**: 호스트 앱 종료 후 `npx -y @extenra/host@6.0.4 --upgrade` 실행.
 
 ## 검증 요약
 
 - 정적·무결성 게이트 5종(`check:solid`, `check:sdk`, `check:runtime`, `check:remote`, `check:hub`) 전량 통과.
 - 구형 `v6.0.1` 로더 심 위 인앱 자가 업데이트 → 실제 로컬 HTTP/HTTPS ConnectRPC 서버 호출 E2E 및 구버전/실패 `host-cli.json` 존재 시 무 `node_modules` 격리 `dist/runtime/` 내장 원격 빌더 실빌드 회귀 테스트 추가·통과.
-- 로컬 Windows, 비루트 Docker Linux 및 GitHub Actions 3-OS CI(`ubuntu-latest`, `macos-latest`, `windows-latest`), 품질 게이트, `@extenra/host@6.0.3`·`@extenra/sdk@6.0.3` npm OIDC 자동 배포 검증 완료.
+- **발행 상태**: `v6.0.3` 자동 발행 워크플로가 격리 타르볼 스모크 테스트 단계에서 중단되어 GitHub Release와 `@extenra/host@6.0.3`·`@extenra/sdk@6.0.3` 패키지는 배포되지 않았습니다. 모든 수정 사항과 3-OS CI, 품질 게이트, npm OIDC 서명 배포는 [`v6.0.4`](RELEASE_NOTES_v6.0.4.md#한국어)에서 완료되었습니다.

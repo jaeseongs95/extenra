@@ -2,6 +2,8 @@
 (function initAddonHub() {
   function detectBrowserEnv(ua) {
     const s = String(ua || '');
+    // iOS Chromium/Firefox/Edge (CriOS/FxiOS/EdgiOS) share WebKit Userscripts constraints,
+    // so they intentionally stay routed to the Safari-safe Curated All-in-One channel.
     const isSafari = /Safari\//i.test(s) && !/Chrome\/|Chromium\/|Edg\/|Firefox\/|OPR\//i.test(s);
     const isMobile = /iPhone|iPad|iPod|Android/i.test(s);
     return { isSafari, isMobile };

@@ -64,7 +64,7 @@ const RESERVED_SETTINGS_BRIDGE_FILE_LIST = Object.freeze([
 ]);
 const RESERVED_SETTINGS_BRIDGE_FILES = new Set(RESERVED_SETTINGS_BRIDGE_FILE_LIST);
 const SETTINGS_FILE_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.json$/;
-const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
+const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)\s*(?:\.|$)/i;
 const WINDOWS_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)$/i;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const DIGITS_ONLY_RE = /^\d+$/;
@@ -82,8 +82,7 @@ function isReservedSettingsFileName(fileName) {
   const lower = fileName.toLowerCase();
   if (RESERVED_SETTINGS_BRIDGE_FILES.has(lower)) return true;
   if (lower.endsWith('.orig.json')) return true;
-  if (WINDOWS_DOS_DEVICE_RE.test(lower)) return true;
-  return false;
+  return WINDOWS_DOS_DEVICE_RE.test(lower);
 }
 
 function validatePluginId(pluginId) {
@@ -157,7 +156,26 @@ function compareSemver(a, b) {
 function hasControlChar(s) {
   for (let i = 0; i < s.length; i += 1) {
     const code = s.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069) ||
+      code === 0xfeff
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasLeadingOrTrailingSpaceSegment(rawPath) {
+  const segs = String(rawPath || '').split(/[\\/]+/);
+  for (let i = 0; i < segs.length; i += 1) {
+    const seg = segs[i];
+    if (!seg || seg === '.' || seg === '..') continue;
+    if (seg.startsWith(' ') || seg.endsWith('.') || seg.endsWith(' ')) return true;
   }
   return false;
 }
@@ -169,13 +187,7 @@ function trimRightDotsAndSpaces(s) {
 }
 
 function hasTrailingDotOrSpaceSegment(rawPath) {
-  const segs = String(rawPath || '').split(/[\\/]+/);
-  for (let i = 0; i < segs.length; i += 1) {
-    const seg = segs[i];
-    if (!seg || seg === '.' || seg === '..') continue;
-    if (seg.endsWith('.') || seg.endsWith(' ')) return true;
-  }
-  return false;
+  return hasLeadingOrTrailingSpaceSegment(rawPath);
 }
 
 function hasDisallowedEntrySegmentOrColon(relScript) {
@@ -218,13 +230,17 @@ function stripTrailingPathSeparators(rawPath) {
   return end === s.length ? s : s.slice(0, end);
 }
 
+function isEscapingRelativePath(rel, sep) {
+  if (rel === '..') return true;
+  if (rel.startsWith('../') || rel.startsWith('..\\')) return true;
+  return Boolean(sep && rel.startsWith(`..${sep}`));
+}
+
 function isUnsafeCoreRelPath(raw) {
   if (typeof raw !== 'string') return true;
-  const trimmed = raw.trim();
-  if (!trimmed || hasControlChar(raw)) return true;
+  if (!raw || raw !== raw.trim() || hasControlChar(raw)) return true;
   if (raw.startsWith('/') || raw.startsWith('\\') || raw.includes('\\') || raw.includes(':')) return true;
-  if (hasTrailingDotOrSpaceSegment(raw) || hasDisallowedEntrySegmentOrColon(raw)) return true;
-  return false;
+  return hasTrailingDotOrSpaceSegment(raw) || hasDisallowedEntrySegmentOrColon(raw);
 }
 
 function parseSafePosixSubpath(raw, { allowEscapeReason = 'ERR_BUNDLE_UNSAFE_PATH' } = {}) {
@@ -304,13 +320,13 @@ async function resolveConfinedScriptPathAsync(
     if (pluginsRootDir) {
       const realRoot = await io.realpathAsync(io.resolve(pluginsRootDir));
       const realRootRel = io.relative(realRoot, realBase);
-      if (!realRootRel || realRootRel.startsWith('..') || io.isAbsolute(realRootRel)) {
+      if (!realRootRel || isEscapingRelativePath(realRootRel, io.sep) || io.isAbsolute(realRootRel)) {
         return { ok: false, reason: 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE' };
       }
     }
     const realTarget = await io.realpathAsync(resolvedTarget);
     const realRel = io.relative(realBase, realTarget);
-    if (!realRel || realRel.startsWith('..') || io.isAbsolute(realRel)) {
+    if (!realRel || isEscapingRelativePath(realRel, io.sep) || io.isAbsolute(realRel)) {
       return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
     }
     return { ok: true, resolvedPath: realTarget };
@@ -338,44 +354,58 @@ function resolveConfinedScriptPath(
     return { ok: false, reason: 'EMPTY_ENTRY_SCRIPT' };
   }
   if (
+    relScript !== relScript.trim() ||
+    relScript.includes('\\') ||
     hasControlChar(relScript) ||
+    relScript !== relScript.normalize('NFC') ||
     hasTrailingDotOrSpaceSegment(relScript) ||
     hasDisallowedEntrySegmentOrColon(relScript) ||
     relScript.startsWith('/') ||
-    relScript.startsWith('\\')
+    relScript.split('/').includes('..')
+  ) {
+    return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
+  }
+
+  const portable = normalizePortableSegments(relScript);
+  if (
+    portable.isAbs ||
+    !portable.normalized ||
+    portable.normalized === '..' ||
+    portable.normalized.startsWith('../') ||
+    portable.normalized.includes('/../')
   ) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
 
   if (!fsPort) {
     if (checkExists) return { ok: false, reason: 'ERR_FS_PORT_REQUIRED' };
-    const { isAbs, normalized } = normalizePortableSegments(relScript);
-    if (isAbs || !normalized || normalized === '..' || normalized.startsWith('../') || normalized.includes('/../')) {
-      return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
-    }
     const baseClean = stripTrailingPathSeparators(pluginDir);
-    return { ok: true, resolvedPath: baseClean ? `${baseClean}/${normalized}` : normalized };
+    return { ok: true, resolvedPath: baseClean ? `${baseClean}/${portable.normalized}` : portable.normalized };
   }
 
   const io = assertFileSystemPort(fsPort);
   if (io.isAbsolute(relScript)) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
-  const normalized = io.normalize(relScript);
-  if (normalized === '..' || normalized.startsWith(`..${io.sep}`) || normalized.includes(`${io.sep}..${io.sep}`) || normalized.startsWith('..')) {
+  const normalized = io.normalize(portable.normalized);
+  if (
+    isEscapingRelativePath(normalized, io.sep) ||
+    normalized.includes(`${io.sep}..${io.sep}`) ||
+    normalized.includes('/../')
+  ) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
   const resolvedBase = io.resolve(pluginDir);
   const resolvedTarget = io.resolve(resolvedBase, normalized);
   const rel = io.relative(resolvedBase, resolvedTarget);
-  if (!rel || rel.startsWith('..') || io.isAbsolute(rel)) {
+  if (!rel || isEscapingRelativePath(rel, io.sep) || io.isAbsolute(rel)) {
     return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
   }
 
   if (pluginsRootDir) {
     const resolvedRoot = io.resolve(pluginsRootDir);
     const rootRel = io.relative(resolvedRoot, resolvedBase);
-    if (!rootRel || rootRel.startsWith('..') || io.isAbsolute(rootRel)) {
+    if (!rootRel || isEscapingRelativePath(rootRel, io.sep) || io.isAbsolute(rootRel)) {
       return { ok: false, reason: 'ERR_PLUGIN_DIR_ESCAPES_ROOT' };
     }
   }
@@ -397,13 +427,13 @@ function resolveConfinedScriptPath(
     if (pluginsRootDir) {
       const realRoot = io.realpathSync(io.resolve(pluginsRootDir));
       const realRootRel = io.relative(realRoot, realBase);
-      if (!realRootRel || realRootRel.startsWith('..') || io.isAbsolute(realRootRel)) {
+      if (!realRootRel || isEscapingRelativePath(realRootRel, io.sep) || io.isAbsolute(realRootRel)) {
         return { ok: false, reason: 'ERR_PLUGIN_DIR_SYMLINK_ESCAPE' };
       }
     }
     const realTarget = io.realpathSync(resolvedTarget);
     const realRel = io.relative(realBase, realTarget);
-    if (!realRel || realRel.startsWith('..') || io.isAbsolute(realRel)) {
+    if (!realRel || isEscapingRelativePath(realRel, io.sep) || io.isAbsolute(realRel)) {
       return { ok: false, reason: CORE_ERROR_CODES.ENTRY_ESCAPES_PLUGIN_DIR };
     }
     return { ok: true, resolvedPath: realTarget };
@@ -481,7 +511,7 @@ function validateRendererBundleStaticSpec(bundleSpec, mainHookScript) {
 
 function isConfinedWithinRealDir(io, baseReal, targetReal) {
   const rel = io.relative(baseReal, targetReal);
-  return Boolean(rel) && !rel.startsWith('..') && !io.isAbsolute(rel);
+  return Boolean(rel) && !isEscapingRelativePath(rel, io.sep) && !io.isAbsolute(rel);
 }
 
 function checkRealBundleConfinement(io, realRoot, realBase, realBundleRoot, realEntry, mainHookRealPath, staticSpec) {
@@ -500,7 +530,7 @@ function checkRealBundleConfinement(io, realRoot, realBase, realBundleRoot, real
   }
   if (mainHookRealPath) {
     const mhRel = io.relative(realBundleRoot, mainHookRealPath).replace(/\\/g, '/');
-    if (mhRel === '' || (!mhRel.startsWith('..') && !io.isAbsolute(mhRel))) {
+    if (mhRel === '' || (!isEscapingRelativePath(mhRel, '/') && !io.isAbsolute(mhRel))) {
       return { ok: false, reason: 'ERR_RENDERER_BUNDLE_OVERLAP_FORBIDDEN' };
     }
     const normMh = mainHookRealPath.replace(/\\/g, '/');
@@ -777,15 +807,12 @@ function validateSettingsBridgeDecl(settingsBridge) {
   return null;
 }
 
-function validateConfigBridgeDecl(manifest) {
-  const permsConfig =
-    manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null;
-  const configBridgeSource = manifest.configBridge || permsConfig;
-  if (!configBridgeSource || typeof configBridgeSource !== 'object' || !Array.isArray(configBridgeSource.scopes)) {
+function validateSingleConfigBridgeScopes(configBridgeObj) {
+  if (!configBridgeObj || typeof configBridgeObj !== 'object' || !Array.isArray(configBridgeObj.scopes)) {
     return null;
   }
   const seenScopes = new Set();
-  for (const sc of configBridgeSource.scopes) {
+  for (const sc of configBridgeObj.scopes) {
     if (!sc || typeof sc.scopeId !== 'string') continue;
     if (seenScopes.has(sc.scopeId)) {
       return {
@@ -795,6 +822,38 @@ function validateConfigBridgeDecl(manifest) {
       };
     }
     seenScopes.add(sc.scopeId);
+  }
+  return null;
+}
+
+function canonicalizeConfigBridgeScopes(configBridgeObj) {
+  return configBridgeObj.scopes
+    .filter((sc) => sc && typeof sc === 'object' && typeof sc.scopeId === 'string')
+    .map((sc) => ({
+      scopeId: sc.scopeId,
+      access: sc.access === 'rw' ? 'rw' : 'ro',
+      maxBytes:
+        Number.isInteger(sc.maxBytes) && sc.maxBytes >= 1024 && sc.maxBytes <= 262144 ? sc.maxBytes : 262144,
+    }))
+    .sort((a, b) => (a.scopeId < b.scopeId ? -1 : Number(a.scopeId > b.scopeId)));
+}
+
+function validateConfigBridgeDecl(manifest) {
+  const permsConfig =
+    manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null;
+  const topConfig = manifest.configBridge && typeof manifest.configBridge === 'object' ? manifest.configBridge : null;
+  const dupErr = validateSingleConfigBridgeScopes(topConfig) || validateSingleConfigBridgeScopes(permsConfig);
+  if (dupErr) return dupErr;
+  if (topConfig && Array.isArray(topConfig.scopes) && permsConfig && Array.isArray(permsConfig.scopes)) {
+    const topCanon = canonicalizeConfigBridgeScopes(topConfig);
+    const permsCanon = canonicalizeConfigBridgeScopes(permsConfig);
+    if (JSON.stringify(topCanon) !== JSON.stringify(permsCanon)) {
+      return {
+        ok: false,
+        reason: CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID,
+        errors: ['Conflicting configBridge and permissions.configBridge declarations within the same manifest'],
+      };
+    }
   }
   return null;
 }
@@ -855,51 +914,56 @@ function resolveManifestEntryPaths(manifest, entry, skippedCapabilities, { plugi
   };
   const mustCheckDisk = Boolean(checkFilesExist && pluginsRootDir);
 
-  if (entry.mainHookScript && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
+  if (entry.mainHookScript) {
+    const checkMhExists = mustCheckDisk && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK);
     const mhRes = resolveConfinedScriptPath(entry.mainHookScript, pluginDir, {
       pluginsRootDir,
-      checkExists: mustCheckDisk,
+      checkExists: checkMhExists,
       fsPort: activeFsPort,
     });
     if (!mhRes.ok) return { ok: false, reason: mhRes.reason, errors: [`mainHookScript: ${mhRes.reason}`] };
-    resolvedEntries.mainHookScript = mhRes.resolvedPath;
+    if (checkMhExists || !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
+      resolvedEntries.mainHookScript = mhRes.resolvedPath;
+    }
   }
 
-  if (entry.rendererBundle && !skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
+  if (entry.rendererBundle) {
     const staticSpec = validateRendererBundleStaticSpec(entry.rendererBundle, entry.mainHookScript);
     if (!staticSpec.ok) {
       return { ok: false, reason: staticSpec.reason, errors: [`rendererBundle: ${staticSpec.reason}`] };
     }
-    if (!activeFsPort) {
-      if (mustCheckDisk) {
-        return { ok: false, reason: 'ERR_FS_PORT_REQUIRED', errors: ['rendererBundle: ERR_FS_PORT_REQUIRED'] };
+    if (!skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
+      if (!activeFsPort) {
+        if (mustCheckDisk) {
+          return { ok: false, reason: 'ERR_FS_PORT_REQUIRED', errors: ['rendererBundle: ERR_FS_PORT_REQUIRED'] };
+        }
+        const baseClean = stripTrailingPathSeparators(pluginDir);
+        const bundleRoot = baseClean ? `${baseClean}/${staticSpec.rootPosix}` : staticSpec.rootPosix;
+        resolvedEntries.rendererBundleRoot = bundleRoot;
+        resolvedEntries.rendererBundleEntry = `${bundleRoot}/${staticSpec.entryPosix}`;
+        resolvedEntries.rendererBundleEntryKey = staticSpec.entryPosix;
+        return { ok: true, resolvedEntries };
       }
-      const baseClean = stripTrailingPathSeparators(pluginDir);
-      const bundleRoot = baseClean ? `${baseClean}/${staticSpec.rootPosix}` : staticSpec.rootPosix;
-      resolvedEntries.rendererBundleRoot = bundleRoot;
-      resolvedEntries.rendererBundleEntry = `${bundleRoot}/${staticSpec.entryPosix}`;
-      resolvedEntries.rendererBundleEntryKey = staticSpec.entryPosix;
-      return { ok: true, resolvedEntries };
+      const io = assertFileSystemPort(activeFsPort);
+      if (!mustCheckDisk) {
+        const resolvedBase = io.resolve(pluginDir);
+        const bundleRoot = io.resolve(resolvedBase, ...staticSpec.rootSegments);
+        resolvedEntries.rendererBundleRoot = bundleRoot;
+        resolvedEntries.rendererBundleEntry = io.resolve(bundleRoot, ...staticSpec.entrySegments);
+        resolvedEntries.rendererBundleEntryKey = staticSpec.entryPosix;
+        return { ok: true, resolvedEntries };
+      }
+      const diskRes = resolveConfinedRendererBundleOnDisk(io, pluginDir, staticSpec, {
+        pluginsRootDir,
+        mainHookRealPath: resolvedEntries.mainHookScript,
+      });
+      if (!diskRes.ok) {
+        return { ok: false, reason: diskRes.reason, errors: [`rendererBundle: ${diskRes.reason}`] };
+      }
+      resolvedEntries.rendererBundleRoot = diskRes.rendererBundleRoot;
+      resolvedEntries.rendererBundleEntry = diskRes.rendererBundleEntry;
+      resolvedEntries.rendererBundleEntryKey = diskRes.rendererBundleEntryKey;
     }
-    const io = assertFileSystemPort(activeFsPort);
-    if (!mustCheckDisk) {
-      const resolvedBase = io.resolve(pluginDir);
-      const bundleRoot = io.resolve(resolvedBase, ...staticSpec.rootSegments);
-      resolvedEntries.rendererBundleRoot = bundleRoot;
-      resolvedEntries.rendererBundleEntry = io.resolve(bundleRoot, ...staticSpec.entrySegments);
-      resolvedEntries.rendererBundleEntryKey = staticSpec.entryPosix;
-      return { ok: true, resolvedEntries };
-    }
-    const diskRes = resolveConfinedRendererBundleOnDisk(io, pluginDir, staticSpec, {
-      pluginsRootDir,
-      mainHookRealPath: resolvedEntries.mainHookScript,
-    });
-    if (!diskRes.ok) {
-      return { ok: false, reason: diskRes.reason, errors: [`rendererBundle: ${diskRes.reason}`] };
-    }
-    resolvedEntries.rendererBundleRoot = diskRes.rendererBundleRoot;
-    resolvedEntries.rendererBundleEntry = diskRes.rendererBundleEntry;
-    resolvedEntries.rendererBundleEntryKey = diskRes.rendererBundleEntryKey;
   }
 
   return { ok: true, resolvedEntries };
@@ -956,32 +1020,43 @@ async function resolveManifestEntryPathsAsync(manifest, entry, skippedCapabiliti
     mainHookScript: null,
   };
 
-  if (entry.mainHookScript && !skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
-    const mhRes = await resolveConfinedScriptPathAsync(entry.mainHookScript, pluginDir, {
-      pluginsRootDir,
-      checkExists: true,
-      fsPort: activeFsPort,
-    });
-    if (!mhRes.ok) return { ok: false, reason: mhRes.reason, errors: [`mainHookScript: ${mhRes.reason}`] };
-    resolvedEntries.mainHookScript = mhRes.resolvedPath;
+  if (entry.mainHookScript) {
+    if (!skippedCapabilities.includes(CAPABILITIES.MAIN_HOOK)) {
+      const mhRes = await resolveConfinedScriptPathAsync(entry.mainHookScript, pluginDir, {
+        pluginsRootDir,
+        checkExists: true,
+        fsPort: activeFsPort,
+      });
+      if (!mhRes.ok) return { ok: false, reason: mhRes.reason, errors: [`mainHookScript: ${mhRes.reason}`] };
+      resolvedEntries.mainHookScript = mhRes.resolvedPath;
+    } else {
+      const mhStatic = resolveConfinedScriptPath(entry.mainHookScript, pluginDir, {
+        pluginsRootDir,
+        checkExists: false,
+        fsPort: activeFsPort,
+      });
+      if (!mhStatic.ok) return { ok: false, reason: mhStatic.reason, errors: [`mainHookScript: ${mhStatic.reason}`] };
+    }
   }
 
-  if (entry.rendererBundle && !skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
+  if (entry.rendererBundle) {
     const staticSpec = validateRendererBundleStaticSpec(entry.rendererBundle, entry.mainHookScript);
     if (!staticSpec.ok) {
       return { ok: false, reason: staticSpec.reason, errors: [`rendererBundle: ${staticSpec.reason}`] };
     }
-    const io = assertFileSystemPort(activeFsPort);
-    const diskRes = await resolveConfinedRendererBundleOnDiskAsync(io, pluginDir, staticSpec, {
-      pluginsRootDir,
-      mainHookRealPath: resolvedEntries.mainHookScript,
-    });
-    if (!diskRes.ok) {
-      return { ok: false, reason: diskRes.reason, errors: [`rendererBundle: ${diskRes.reason}`] };
+    if (!skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
+      const io = assertFileSystemPort(activeFsPort);
+      const diskRes = await resolveConfinedRendererBundleOnDiskAsync(io, pluginDir, staticSpec, {
+        pluginsRootDir,
+        mainHookRealPath: resolvedEntries.mainHookScript,
+      });
+      if (!diskRes.ok) {
+        return { ok: false, reason: diskRes.reason, errors: [`rendererBundle: ${diskRes.reason}`] };
+      }
+      resolvedEntries.rendererBundleRoot = diskRes.rendererBundleRoot;
+      resolvedEntries.rendererBundleEntry = diskRes.rendererBundleEntry;
+      resolvedEntries.rendererBundleEntryKey = diskRes.rendererBundleEntryKey;
     }
-    resolvedEntries.rendererBundleRoot = diskRes.rendererBundleRoot;
-    resolvedEntries.rendererBundleEntry = diskRes.rendererBundleEntry;
-    resolvedEntries.rendererBundleEntryKey = diskRes.rendererBundleEntryKey;
   }
 
   return { ok: true, resolvedEntries };

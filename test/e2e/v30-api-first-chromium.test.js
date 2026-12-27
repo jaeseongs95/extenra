@@ -16,6 +16,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { CI_ELECTRON_FLAGS } = require('./electron-flags.cjs');
 
 const { buildRendererKernelBundleSource } = require('../../scripts/build-runtime');
 
@@ -74,6 +75,14 @@ test(
 
           // Boot kernel & create V3 context strictly inside Isolated World 998
           const bootAndToast = await runWorld(win, \`(() => {
+            const closedShadows = new WeakMap();
+            const origAttachShadow = Element.prototype.attachShadow;
+            Element.prototype.attachShadow = function (init) {
+              const sr = origAttachShadow.call(this, init);
+              closedShadows.set(this, sr);
+              return sr;
+            };
+            globalThis.__getTestShadowRoot = (el) => (el ? (el.shadowRoot || closedShadows.get(el) || null) : null);
             \${kernelSrc}
             const k = globalThis.__addonHostKernel;
             const tok = 'e2e-v30-host-token-0123456789abcdef';
@@ -110,9 +119,11 @@ test(
               durationMs: 0,
             });
             const toastHost = document.querySelector('[data-addon-host-toast-root="1"]');
-            const toastSr = toastHost && toastHost.shadowRoot;
+            const toastClosed = toastHost ? toastHost.shadowRoot === null : false;
+            const toastSr = globalThis.__getTestShadowRoot(toastHost);
             const toastCard = toastSr && toastSr.querySelector('.ag-toast[data-addon-host-owner="e2e-v3-plugin"]');
             const toastInfo = {
+              closed: toastClosed,
               rendered: Boolean(toastCard),
               variant: toastCard ? toastCard.getAttribute('data-variant') : null,
               title: toastCard ? toastCard.querySelector('.ag-toast-title').textContent : null,
@@ -146,7 +157,7 @@ test(
               globalThis.__v3ConfirmState = { settled: true, value: val };
             });
             const dlg = document.querySelector('dialog[data-addon-host-modal-dialog="1"]');
-            const sr = dlg && dlg.firstElementChild && dlg.firstElementChild.shadowRoot;
+            const sr = globalThis.__getTestShadowRoot(dlg && dlg.firstElementChild);
             const confirmBtn = sr && sr.querySelector('[data-ag-dialog-confirm="1"]');
             const badge = sr && sr.querySelector('[data-addon-host-attribution="1"]');
             confirmBtn.click();
@@ -180,7 +191,7 @@ test(
               globalThis.__v3PromptState = { settled: true, value: val };
             });
             const dlg = document.querySelector('dialog[data-addon-host-modal-dialog="1"]');
-            const sr = dlg && dlg.firstElementChild && dlg.firstElementChild.shadowRoot;
+            const sr = globalThis.__getTestShadowRoot(dlg && dlg.firstElementChild);
             const inp = sr && sr.querySelector('input.ag-input');
             const confirmBtn = sr && sr.querySelector('[data-ag-dialog-confirm="1"]');
             const badge = sr && sr.querySelector('[data-addon-host-attribution="1"]');
@@ -230,15 +241,23 @@ test(
             });
             globalThis.__v3Popup = popup;
 
-            const inp = popup.getElementById('name-input');
+            const getElNull = popup.getElementById('name-input') === null;
+            const elemNull = popup.element === null;
+            const popupEl = document.querySelector('[data-addon-host-v3-overlay="popup"]');
+            const popupSr = globalThis.__getTestShadowRoot(popupEl);
+            const popupClosed = Boolean(popupEl && popupEl.shadowRoot === null);
+            const inpWrap = popupSr.querySelector('[data-ag-node-id="name-input"]');
+            const inp = inpWrap && inpWrap.querySelector('input');
             inp.focus();
-            const activeBefore = popup.element.shadowRoot.activeElement === inp;
+            const activeBefore = popupSr.activeElement === inp;
             popup.update(makeTree('Patched'), { name: 'Alice' });
-            const activeAfter = popup.element.shadowRoot.activeElement === inp;
-            const sameNode = popup.getElementById('name-input') === inp;
+            const activeAfter = popupSr.activeElement === inp;
+            const afterWrap = popupSr.querySelector('[data-ag-node-id="name-input"]');
+            const sameNode = Boolean(afterWrap && afterWrap.querySelector('input') === inp);
 
             // Synthetic .click() MUST be blocked by ev.isTrusted check
-            const btn = popup.getElementById('act-btn');
+            const btnWrap = popupSr.querySelector('[data-ag-node-id="act-btn"]');
+            const btn = btnWrap && btnWrap.tagName === 'BUTTON' ? btnWrap : btnWrap && btnWrap.querySelector('button');
             btn.click();
             const afterSynthetic = globalThis.__v3ActionCount;
             const btnRect = btn.getBoundingClientRect();
@@ -246,6 +265,9 @@ test(
 
             return {
               badgeText: popup.attributionBadge.textContent,
+              getElNull,
+              elemNull,
+              popupClosed,
               activeBefore,
               activeAfter,
               sameNode,
@@ -287,7 +309,7 @@ test(
       const env = { ...process.env, ELECTRON_ENABLE_LOGGING: '0' };
       delete env.ELECTRON_RUN_AS_NODE;
 
-      const res = spawnSync(ELECTRON_BIN, ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', mainScript], {
+      const res = spawnSync(ELECTRON_BIN, [...CI_ELECTRON_FLAGS, mainScript], {
         encoding: 'utf8',
         timeout: 30000,
         env,
@@ -305,6 +327,7 @@ test(
       assert.equal(parsed.bootAndToast.hasConfigBridge, false);
 
       // Tier 1a: showToast
+      assert.equal(parsed.bootAndToast.toastInfo.closed, true, 'Toast host ShadowRoot must remain closed');
       assert.equal(parsed.bootAndToast.toastInfo.rendered, true);
       assert.equal(parsed.bootAndToast.toastInfo.variant, 'success');
       assert.equal(parsed.bootAndToast.toastInfo.title, 'E2E Notice');
@@ -331,6 +354,9 @@ test(
 
       // Tier 2: openPopup
       assert.equal(parsed.initRes.badgeText, 'Addon: E2E V3 Plugin');
+      assert.equal(parsed.initRes.getElNull, true);
+      assert.equal(parsed.initRes.elemNull, true);
+      assert.equal(parsed.initRes.popupClosed, true);
       assert.equal(parsed.initRes.sameNode, true);
       assert.equal(parsed.initRes.activeBefore, true);
       assert.equal(parsed.initRes.activeAfter, true);

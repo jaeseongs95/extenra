@@ -29,6 +29,8 @@ const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const _StringTrim = Function.prototype.call.bind(String.prototype.trim);
 const _RegExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
 
+const MAX_OPTIONS_PER_CONTROL = 500;
+
 function pushErrorSafe(errors, msg) {
   const desc = _ObjectCreate(null);
   desc.value = msg;
@@ -135,8 +137,19 @@ function validateUiCondition(cond, depth, budget) {
   if (activeBudget.count > MAX_CONDITION_NODES) {
     return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_TOO_COMPLEX };
   }
-  const allList = ownProp(cond, 'all');
-  if (allList !== undefined) {
+  const hasAll = _ObjectHasOwn(cond, 'all');
+  const hasAny = _ObjectHasOwn(cond, 'any');
+  const hasLeafKey =
+    _ObjectHasOwn(cond, 'field') ||
+    _ObjectHasOwn(cond, 'eq') ||
+    _ObjectHasOwn(cond, 'neq') ||
+    _ObjectHasOwn(cond, 'in') ||
+    _ObjectHasOwn(cond, 'truthy');
+  if ((hasAll && hasAny) || ((hasAll || hasAny) && hasLeafKey)) {
+    return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
+  }
+  const allList = hasAll ? cond.all : undefined;
+  if (hasAll) {
     if (!_ArrayIsArray(allList)) {
       return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
     }
@@ -152,8 +165,8 @@ function validateUiCondition(cond, depth, budget) {
     }
     return { ok: true };
   }
-  const anyList = ownProp(cond, 'any');
-  if (anyList !== undefined) {
+  const anyList = hasAny ? cond.any : undefined;
+  if (hasAny) {
     if (!_ArrayIsArray(anyList)) {
       return { ok: false, reason: CORE_ERROR_CODES.UI_CONDITION_INVALID };
     }
@@ -216,16 +229,25 @@ function evaluateUiCondition(cond, state, depth, budget) {
   const activeBudget = budget || { count: 0 };
   activeBudget.count += 1;
   if (activeBudget.count > MAX_CONDITION_NODES) return false;
-  const allList = ownProp(cond, 'all');
-  if (allList !== undefined) {
+  const hasAll = _ObjectHasOwn(cond, 'all');
+  const hasAny = _ObjectHasOwn(cond, 'any');
+  const hasLeafKey =
+    _ObjectHasOwn(cond, 'field') ||
+    _ObjectHasOwn(cond, 'eq') ||
+    _ObjectHasOwn(cond, 'neq') ||
+    _ObjectHasOwn(cond, 'in') ||
+    _ObjectHasOwn(cond, 'truthy');
+  if ((hasAll && hasAny) || ((hasAll || hasAny) && hasLeafKey)) return false;
+  const allList = hasAll ? cond.all : undefined;
+  if (hasAll) {
     if (!_ArrayIsArray(allList) || allList.length > MAX_CONDITION_NODES - activeBudget.count) return false;
     for (let i = 0; i < allList.length; i += 1) {
       if (!_ObjectHasOwn(allList, i) || !evaluateUiCondition(allList[i], state, currentDepth + 1, activeBudget)) return false;
     }
     return true;
   }
-  const anyList = ownProp(cond, 'any');
-  if (anyList !== undefined) {
+  const anyList = hasAny ? cond.any : undefined;
+  if (hasAny) {
     if (!_ArrayIsArray(anyList) || anyList.length > MAX_CONDITION_NODES - activeBudget.count) return false;
     for (let i = 0; i < anyList.length; i += 1) {
       if (_ObjectHasOwn(anyList, i) && evaluateUiCondition(anyList[i], state, currentDepth + 1, activeBudget)) return true;
@@ -244,6 +266,18 @@ function evaluateUiCondition(cond, state, depth, budget) {
     return !!val === cond.truthy;
   }
   return false;
+}
+
+function safeDiagString(val) {
+  if (typeof val === 'string') return val;
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '[object Object]';
+  }
 }
 
 /**
@@ -276,13 +310,13 @@ function validateUiTree(tree) {
     }
     const nodeType = ownProp(node, 'type');
     if (typeof nodeType !== 'string' || !_SetHas(ALLOWED_UI_NODE_TYPE_SET, nodeType)) {
-      pushErrorSafe(errors, `${pathLabel}: unsupported node type "${_String(nodeType)}"`);
+      pushErrorSafe(errors, `${pathLabel}: unsupported node type "${safeDiagString(nodeType)}"`);
       return;
     }
     const nodeId = ownProp(node, 'id');
     if (nodeId !== undefined) {
       if (typeof nodeId !== 'string' || !_RegExpExec(SAFE_NODE_ID_RE, nodeId)) {
-        pushErrorSafe(errors, `${pathLabel}: invalid node id "${_String(nodeId)}"`);
+        pushErrorSafe(errors, `${pathLabel}: invalid node id "${safeDiagString(nodeId)}"`);
       } else if (_SetHas(seenIds, nodeId)) {
         pushErrorSafe(errors, `${pathLabel}: duplicate node id "${nodeId}"`);
       } else {
@@ -315,6 +349,8 @@ function validateUiTree(tree) {
       const optionsVal = ownProp(node, 'options');
       if (!_ArrayIsArray(optionsVal)) {
         pushErrorSafe(errors, `${pathLabel}: ${nodeType} node requires options array`);
+      } else if (optionsVal.length > MAX_OPTIONS_PER_CONTROL) {
+        pushErrorSafe(errors, `${pathLabel}: ${nodeType} options exceeds maximum length (${MAX_OPTIONS_PER_CONTROL})`);
       }
     }
     if (nodeType === UI_NODE_TYPE.LIST) {

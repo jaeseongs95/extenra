@@ -28,6 +28,7 @@ function appendPointer(basePath, segment) {
 }
 
 const MAX_SCHEMA_VALUE_DEPTH = 64;
+const MAX_UNIQUE_ITEM_VISITS = 10000;
 
 function hasPairSeen(seenPairs, a, b) {
   const inner = seenPairs.get(a);
@@ -205,46 +206,89 @@ function validateNumberKeywords(node, data, instancePath, errors) {
   }
 }
 
-function canonicalPrimitiveKey(val) {
+function internCanonicalKey(rawKey, budget) {
+  const existing = budget.internTable.get(rawKey);
+  if (existing !== undefined) return existing;
+  const id = `c:${budget.nextId}`;
+  budget.nextId += 1;
+  budget.internTable.set(rawKey, id);
+  return id;
+}
+
+function canonicalPrimitiveKey(val, budget) {
   if (val === null) return 'n:null';
   const t = typeof val;
-  if (t === 'string') return `s:${val}`;
+  if (t === 'string') return internCanonicalKey(`s:${val}`, budget);
   if (t === 'number') return `d:${Object.is(val, -0) ? '0' : String(val)}`;
   if (t === 'boolean') return val ? 'b:1' : 'b:0';
   if (t === 'undefined') return 'u:';
   return t === 'object' ? null : `x:${t}`;
 }
 
-function canonicalContainerKey(val, seen, depth) {
+function canonicalContainerKey(val, seen, depth, budget, memo) {
   if (Array.isArray(val)) {
     const parts = [];
-    for (let i = 0; i < val.length; i += 1) parts.push(canonicalItemKey(val[i], seen, depth + 1));
+    for (let i = 0; i < val.length; i += 1) {
+      parts.push(canonicalItemKey(val[i], seen, depth + 1, budget, memo));
+      if (budget.overflow) return '~budget';
+      if (budget.sawCycle) return '~cycle';
+      if (budget.sawDepth) return '~depth';
+    }
     return `a:${val.length}:${parts.join(',')}]`;
   }
   const keys = Object.keys(val).sort((a, b) => (a < b ? -1 : Number(a > b)));
   const parts = [];
   for (let i = 0; i < keys.length; i += 1) {
     const k = keys[i];
-    parts.push(`${JSON.stringify(k)}=${canonicalItemKey(val[k], seen, depth + 1)}`);
+    const childKey = canonicalItemKey(val[k], seen, depth + 1, budget, memo);
+    if (budget.overflow) return '~budget';
+    if (budget.sawCycle) return '~cycle';
+    if (budget.sawDepth) return '~depth';
+    parts.push(`${JSON.stringify(k)}=${childKey}`);
   }
   return `o:${keys.length}:${parts.join(',')}}`;
 }
 
-function canonicalItemKey(val, seen, depth) {
-  const prim = canonicalPrimitiveKey(val);
+function canonicalItemKey(val, seen, depth, budget, memo) {
+  const prim = canonicalPrimitiveKey(val, budget);
   if (prim !== null) return prim;
-  if (depth >= MAX_SCHEMA_VALUE_DEPTH) return '~depth';
-  if (seen.has(val)) return '~cycle';
+  budget.visits += 1;
+  if (budget.visits > MAX_UNIQUE_ITEM_VISITS) {
+    budget.overflow = true;
+    return '~budget';
+  }
+  if (depth >= MAX_SCHEMA_VALUE_DEPTH) {
+    budget.sawDepth = true;
+    return '~depth';
+  }
+  if (seen.has(val)) {
+    budget.sawCycle = true;
+    return '~cycle';
+  }
+  if (memo.has(val)) return memo.get(val);
   seen.add(val);
+  const prevSawCycle = budget.sawCycle;
+  const prevSawDepth = budget.sawDepth;
+  budget.sawCycle = false;
+  budget.sawDepth = false;
   try {
-    return canonicalContainerKey(val, seen, depth);
+    const rawKey = canonicalContainerKey(val, seen, depth, budget, memo);
+    const unstable = budget.sawCycle || budget.sawDepth || budget.overflow;
+    const key = unstable ? rawKey : internCanonicalKey(rawKey, budget);
+    if (!unstable) {
+      memo.set(val, key);
+    }
+    budget.sawCycle = prevSawCycle || budget.sawCycle;
+    budget.sawDepth = prevSawDepth || budget.sawDepth;
+    return key;
   } finally {
     seen.delete(val);
   }
 }
 
-function registerComplexDuplicateCheck(item, seenComplexBuckets) {
-  const bucketKey = canonicalItemKey(item, new Set(), 0);
+function registerComplexDuplicateCheck(item, seenComplexBuckets, budget, memo) {
+  const bucketKey = canonicalItemKey(item, new Set(), 0, budget, memo);
+  if (budget.overflow || budget.sawDepth) return 'overflow';
   const bucket = seenComplexBuckets.get(bucketKey);
   if (!bucket) {
     seenComplexBuckets.set(bucketKey, [item]);
@@ -262,14 +306,25 @@ function hasDuplicateItems(arr) {
   if (arr.length >= 2 && Object.keys(arr).length < arr.length - 1) return true;
   const seenPrimitives = new Set();
   const seenComplexBuckets = new Map();
+  const budget = {
+    visits: 0,
+    overflow: false,
+    sawCycle: false,
+    sawDepth: false,
+    internTable: new Map(),
+    nextId: 0,
+  };
+  const memo = new Map();
   for (let i = 0; i < arr.length; i += 1) {
     const item = arr[i];
     if (item === null || (typeof item !== 'object' && typeof item !== 'function')) {
       const primKey = item === null ? 'n:null' : `${typeof item}:${Object.is(item, -0) ? '0' : String(item)}`;
       if (seenPrimitives.has(primKey)) return true;
       seenPrimitives.add(primKey);
-    } else if (registerComplexDuplicateCheck(item, seenComplexBuckets)) {
-      return true;
+    } else {
+      const complexRes = registerComplexDuplicateCheck(item, seenComplexBuckets, budget, memo);
+      if (complexRes) return complexRes;
+      if (budget.overflow) return 'overflow';
     }
   }
   return false;
@@ -283,12 +338,17 @@ function validateArrayKeywords(node, data, instancePath, errors, seenObjects, de
   if (exceedsMaxItems) {
     pushError(errors, instancePath, 'maxItems', `must NOT have more than ${node.maxItems} items`);
   }
-  if (node.uniqueItems && (!exceedsMaxItems || data.length <= 256) && hasDuplicateItems(data)) {
-    pushError(errors, instancePath, 'uniqueItems', 'must NOT have duplicate items');
-  }
   if (node.items && !exceedsMaxItems) {
     for (let i = 0; i < data.length; i += 1) {
       validateNode(node.items, data[i], appendPointer(instancePath, i), errors, seenObjects, depth + 1);
+    }
+  }
+  if (node.uniqueItems && (!exceedsMaxItems || data.length <= 256)) {
+    const dupRes = hasDuplicateItems(data);
+    if (dupRes === 'overflow') {
+      pushError(errors, instancePath, 'uniqueItems', 'must not contain excessively complex values');
+    } else if (dupRes) {
+      pushError(errors, instancePath, 'uniqueItems', 'must NOT have duplicate items');
     }
   }
 }

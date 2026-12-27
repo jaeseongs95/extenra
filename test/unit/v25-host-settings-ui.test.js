@@ -45,18 +45,21 @@ function createFakeDom() {
     constructor(tagName, ownerDoc) {
       this.tagName = String(tagName || 'div').toUpperCase();
       this.nodeType = 1;
-      this.ownerDocument = ownerDoc;
-      this.parentElement = null;
-      this.parentNode = null;
-      this.children = [];
-      this.childNodes = [];
       this.attributes = new Map();
       this.style = {};
-      this.listeners = new Map();
-      this.shadowRoot = null;
       this.disabled = false;
       this._text = '';
       this.className = '';
+      Object.defineProperties(this, {
+        ownerDocument: { value: ownerDoc, writable: true, configurable: true, enumerable: false },
+        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        children: { value: [], writable: true, configurable: true, enumerable: false },
+        childNodes: { value: [], writable: true, configurable: true, enumerable: false },
+        listeners: { value: new Map(), writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
 
     get isConnected() {
@@ -274,8 +277,10 @@ function createFakeDom() {
     constructor(text) {
       this.nodeType = 3;
       this.textContent = String(text);
-      this.parentNode = null;
-      this.parentElement = null;
+      Object.defineProperties(this, {
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     cloneNode() {
       return new FakeTextNode(this.textContent);
@@ -715,7 +720,7 @@ test('TC-V25-005: Consumer addonHost handle never exposes host admin methods; lo
     { hostVersion: '2.5.0', buildSha8: 'testsha8', runtimeEntryDir: `${longWinBase}\\runtime\\testsha8` }
   );
   assert.equal(longShim.length < 4096, true, `Long-path shim exceeded 4096 bytes: ${longShim.length}`);
-  assert.match(longShim, /const _B = /);
+  assert.match(longShim, /const _B\s*=\s*/);
 });
 
 test('TC-V25-006: Built-in host-settings-ui mounts Korean Settings tab, toggles Remote Web, and coexists with peer tabs', async () => {
@@ -834,7 +839,8 @@ test('TC-V25-006: Built-in host-settings-ui mounts Korean Settings tab, toggles 
   assert.equal(nativeBody.style.display, 'none');
   assert.notEqual(closeBtn.style.display, 'none', 'Close button must remain visible');
 
-  const { paneHostElement, shadowRoot } = ui.getElements();
+  const { paneHostElement } = ui.getElements();
+  const shadowRoot = ui.getClosedShadowRoots()[0];
   assert.equal(paneHostElement.getAttribute(PANE_ATTR), 'true');
   assert.ok(shadowRoot);
 
@@ -958,6 +964,7 @@ test('TC-V25-007: host-settings-ui mounts reliably across div/li/wrapped/icon-sp
     host.appendChild(projectsHeading);
 
     const projectLink = doc.createElement('div');
+    projectLink.setAttribute('role', 'button');
     projectLink.textContent = variant === 'late-ko-translation' ? 'Workspace' : '개발자';
     sidebar.appendChild(projectLink);
 
@@ -1063,6 +1070,7 @@ test('TC-V25-008: buildCommand resolves PATH -> host-cli.json -> fallback cleanl
       pathEnv: winBinDir,
       pathExtEnv: '.EXE;.CMD',
       platform: 'win32',
+      bundledBuildRemoteCliPath: null,
     });
     assert.equal(tier1Win.source, 'path');
     assert.equal(tier1Win.runnable, true);
@@ -1077,6 +1085,7 @@ test('TC-V25-008: buildCommand resolves PATH -> host-cli.json -> fallback cleanl
       pathEnv: bareWinBinDir,
       pathExtEnv: '.EXE;.CMD',
       platform: 'win32',
+      bundledBuildRemoteCliPath: null,
     });
     assert.equal(bareWin.source, 'path');
     assert.equal(bareWin.runnable, false);
@@ -1112,6 +1121,7 @@ test('TC-V25-008: buildCommand resolves PATH -> host-cli.json -> fallback cleanl
       hostCliMetaPath: metaPath,
       pathEnv: '',
       platform: 'win32',
+      bundledBuildRemoteCliPath: null,
     });
     assert.equal(tier2.source, 'cli-entry');
     assert.equal(tier2.runnable, true);
@@ -1423,7 +1433,7 @@ test('TC-V25-010: universal Userscript + LAN QR status, !hasUserscript rebuild t
     ui.getElements().navElement.dispatchClick();
     await new Promise((r) => setImmediate(r));
 
-    const sr = ui.getElements().shadowRoot;
+    const sr = ui.getClosedShadowRoots()[0];
     const cmdBtnUp = sr.querySelector('[data-ah-action="copy-command"]');
     const userBtnUp = sr.querySelector('[data-ah-action="copy-userscript-path"]');
     const serveBtnUp = sr.querySelector('[data-ah-action="copy-serve-command"]');

@@ -302,6 +302,9 @@ const CORE_ERROR_CODES = freezeEnum({
   UI_CONDITION_TOO_COMPLEX: 'ERR_UI_CONDITION_TOO_COMPLEX',
   SLOT_CONFLICT: 'ERR_SLOT_CONFLICT',
   NAMESPACE_CONFLICT: 'ERR_NAMESPACE_CONFLICT',
+  IPC_PREFIX_CONFLICT: 'ERR_IPC_PREFIX_CONFLICT',
+  DUPLICATE_SETTINGS_FILE: 'ERR_DUPLICATE_SETTINGS_FILE',
+  DUPLICATE_CONFIG_SCOPE_WRITER: 'ERR_DUPLICATE_CONFIG_SCOPE_WRITER',
   JSON_OUTPUT_TOO_LARGE: 'ERR_JSON_OUTPUT_TOO_LARGE',
   JSON_MAX_DEPTH_EXCEEDED: 'ERR_JSON_MAX_DEPTH_EXCEEDED',
   JSON_MAX_NODES_EXCEEDED: 'ERR_JSON_MAX_NODES_EXCEEDED',
@@ -433,6 +436,17 @@ const RECONCILE_STATUSES = freezeEnum({
   ELIGIBLE_UPDATED_UNPATCHED: 'ELIGIBLE_UPDATED_UNPATCHED',
 });
 
+const SAFE_EXPORT_MIME_TYPES = freezeEnum({
+  JSON: 'application/json',
+  PLAIN: 'text/plain',
+  MARKDOWN: 'text/markdown',
+  CSV: 'text/csv',
+  YAML: 'application/yaml',
+  X_YAML: 'application/x-yaml',
+  TEXT_YAML: 'text/yaml',
+  TOML: 'application/toml',
+});
+
 module.exports = _ObjectFreeze({
   freezeEnum,
   TRUST_LEVELS,
@@ -482,6 +496,7 @@ module.exports = _ObjectFreeze({
   SHADOW_MODES,
   BUILD_MODES,
   RECONCILE_STATUSES,
+  SAFE_EXPORT_MIME_TYPES,
 });
 
   },
@@ -524,7 +539,15 @@ const _getTypedArrayLength = Function.prototype.call.bind(Object.getOwnPropertyD
 
 const SECRET_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
-const HEADER_CTRL_RE = /[\r\n\0]/;
+const HEADER_CTRL_RE = /[\x00-\x08\x0a-\x1f\x7f]/;
+
+function hasInvalidHeaderValueChars(str) {
+  if (_RegExpExec(HEADER_CTRL_RE, str) !== null) return true;
+  for (let i = 0; i < str.length; i += 1) {
+    if (_StringCharCodeAt(str, i) > 0xff) return true;
+  }
+  return false;
+}
 const FORBIDDEN_SECRET_KEY_LIST = _ObjectFreeze(['__proto__', 'constructor', 'prototype']);
 const FORBIDDEN_SECRET_KEYS = new _Set(FORBIDDEN_SECRET_KEY_LIST);
 const MAX_SECRET_SCAN_NODES = 131072;
@@ -541,6 +564,15 @@ const FORBIDDEN_SECRET_REQUEST_HEADERS = _ObjectFreeze([
   'x-forwarded-for',
   'x-forwarded-host',
   'x-real-ip',
+  'transfer-encoding',
+  'content-length',
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'upgrade',
+  'expect',
 ]);
 const FORBIDDEN_SECRET_REQUEST_HEADER_SET = new _Set(FORBIDDEN_SECRET_REQUEST_HEADERS);
 
@@ -602,7 +634,7 @@ const PLAINTEXT_PEM_RE = /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/;
 const PLAINTEXT_KNOWN_TOKEN_RE =
   /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])|AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])|gh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])|github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])|xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])|(?:AKIA|ASIA)[0-9A-Z]{16}\b)/;
 const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])/;
-const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\][^\s"',;}\])]*|[^\s"',;}\])]{8,})/gi;
+const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED][^\s"',;}\])]*|[^\s"',;}\])]{8,})/gi;
 const PLAINTEXT_QUERY_SECRET_RE =
   /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:[^&#\s"'<>%]|%(?!26)){4,})/gi;
 
@@ -637,8 +669,19 @@ function isSentinelMaskValue(raw) {
   return false;
 }
 
+function safePrimitiveText(val) {
+  if (typeof val === 'string') return val;
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '';
+  }
+}
+
 function normalizeFieldNameForSecretCheck(rawKey) {
-  const lower = _StringToLowerCase(_String(rawKey || ''));
+  const lower = _StringToLowerCase(safePrimitiveText(rawKey));
   let out = '';
   for (let i = 0; i < lower.length; i += 1) {
     const c = _StringCharCodeAt(lower, i);
@@ -693,8 +736,7 @@ function containsPlaintextSecretSignature(str) {
   if (_RegExpExec(PLAINTEXT_JWT_RE, trimmed) !== null) return true;
   if (hasNonSentinelRegexMatch(PLAINTEXT_AUTH_SCHEME_RE, trimmed)) return true;
   if (hasEmbeddedUrlUserinfo(trimmed)) return true;
-  if (hasNonSentinelRegexMatch(PLAINTEXT_QUERY_SECRET_RE, trimmed)) return true;
-  return false;
+  return hasNonSentinelRegexMatch(PLAINTEXT_QUERY_SECRET_RE, trimmed);
 }
 
 /**
@@ -781,7 +823,7 @@ function findPlaintextSecretInObject(data, options) {
  * @returns {number}
  */
 function utf8ByteLength(str) {
-  const s = _String(str || '');
+  const s = safePrimitiveText(str);
   return _getTypedArrayLength(_TextEncoderEncode(_sharedTextEncoder, s));
 }
 
@@ -923,14 +965,11 @@ function isForbiddenSecretHeaderName(lowerName) {
   if (!lowerName) return true;
   if (_SetHas(FORBIDDEN_SECRET_KEYS, lowerName)) return true;
   if (_SetHas(FORBIDDEN_SECRET_REQUEST_HEADER_SET, lowerName)) return true;
-  if (
+  return (
     _StringStartsWith(lowerName, 'sec-fetch-') ||
     _StringStartsWith(lowerName, 'proxy-') ||
     _StringStartsWith(lowerName, 'x-addon-host-')
-  ) {
-    return true;
-  }
-  return false;
+  );
 }
 
 /**
@@ -975,14 +1014,14 @@ function normalizeSecretHeadersSpec(rawSecretHeaders) {
       secretKeyRaw = _ObjectHasOwn(spec, 'secretKey') ? spec.secretKey : undefined;
       const rawPrefix = _ObjectHasOwn(spec, 'prefix') ? spec.prefix : undefined;
       if (rawPrefix !== undefined) {
-        if (typeof rawPrefix !== 'string' || rawPrefix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpExec(HEADER_CTRL_RE, rawPrefix) !== null) {
+        if (typeof rawPrefix !== 'string' || rawPrefix.length > MAX_SECRET_HEADER_AFFIX_LEN || hasInvalidHeaderValueChars(rawPrefix)) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_PREFIX' };
         }
         prefix = rawPrefix;
       }
       const rawSuffix = _ObjectHasOwn(spec, 'suffix') ? spec.suffix : undefined;
       if (rawSuffix !== undefined) {
-        if (typeof rawSuffix !== 'string' || rawSuffix.length > MAX_SECRET_HEADER_AFFIX_LEN || _RegExpExec(HEADER_CTRL_RE, rawSuffix) !== null) {
+        if (typeof rawSuffix !== 'string' || rawSuffix.length > MAX_SECRET_HEADER_AFFIX_LEN || hasInvalidHeaderValueChars(rawSuffix)) {
           return { ok: false, reason: 'ERR_NET_INVALID_SECRET_HEADER_SUFFIX' };
         }
         suffix = rawSuffix;
@@ -1046,7 +1085,7 @@ function resolveSecretHeaders(rawSecretHeaders, lookupFn) {
         injectedHeaderNames: [],
       };
     }
-    if (_RegExpExec(HEADER_CTRL_RE, lookupVal) !== null) {
+    if (hasInvalidHeaderValueChars(lookupVal)) {
       return {
         ok: false,
         reason: 'ERR_SECRET_INVALID_HEADER_VALUE',
@@ -1100,7 +1139,7 @@ module.exports = secretsPolicyExports;
   };
   const __cache = Object.create(null);
   function __req(id) {
-    const key = id.endsWith('.js') || id.endsWith('.json') ? id : id + '.js';
+    const key = id.endsWith('.js') || id.endsWith('.json') || id.endsWith('.cjs') ? id : id + '.js';
     if (__cache[key]) return __cache[key].exports;
     const fn = __mods[key];
     if (!fn) throw new Error('ERR_SDK_DIST_MISSING_MOD:' + key);

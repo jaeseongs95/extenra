@@ -19,7 +19,56 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
+const Module = require('node:module');
+
+function withInterceptedRequire(modulePath, interceptFn, runFn, { hideBundledAcornFile = false } = {}) {
+  const resolved = require.resolve(modulePath);
+  const sinkAnalyzerResolved = require.resolve(path.join(REPO_ROOT, 'packages', 'sdk', 'src', 'js-sink-analyzer.js'));
+  const bundledAcornPath = path.resolve(REPO_ROOT, 'packages', 'sdk', 'dist', 'acorn.cjs');
+  const savedCache = new Map();
+  for (const key of [resolved, sinkAnalyzerResolved, bundledAcornPath]) {
+    if (require.cache[key]) savedCache.set(key, require.cache[key]);
+    delete require.cache[key];
+  }
+  const origLoad = Module._load;
+  const origLstat = fs.lstatSync;
+  const origResolveFilename = Module._resolveFilename;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    const handled = interceptFn(request, parent, isMain);
+    if (handled && handled.override) return handled.value;
+    return origLoad.call(this, request, parent, isMain);
+  };
+  if (hideBundledAcornFile) {
+    Reflect.set(fs, 'lstatSync', function patchedLstat(p, opts) {
+      if (typeof p === 'string' && path.resolve(p).toLowerCase().includes('acorn')) {
+        const err = new Error(`ENOENT: ${p}`);
+        err.code = 'ENOENT';
+        throw err;
+      }
+      return origLstat.call(this, p, opts);
+    });
+    Module._resolveFilename = function patchedResolve(request, parent, isMain, options) {
+      if (String(request).toLowerCase().includes('acorn')) {
+        const err = new Error(`Cannot find module '${request}'`);
+        err.code = 'MODULE_NOT_FOUND';
+        throw err;
+      }
+      return origResolveFilename.call(this, request, parent, isMain, options);
+    };
+  }
+  try {
+    const modExports = require(resolved);
+    return runFn(modExports);
+  } finally {
+    Module._load = origLoad;
+    Reflect.set(fs, 'lstatSync', origLstat);
+    Module._resolveFilename = origResolveFilename;
+    for (const key of [resolved, sinkAnalyzerResolved, bundledAcornPath]) {
+      if (savedCache.has(key)) require.cache[key] = savedCache.get(key);
+      else delete require.cache[key];
+    }
+  }
+}
 
 const manifestNormalizer = require('../../src/core/manifest-normalizer');
 const { validateAddonManifest } = require('../../src/core/manifest-validator');
@@ -380,30 +429,20 @@ test('TC-V500-06: SDK bundles Acorn AST parser with zero fallback parser and fai
   );
 
   // Bundled dist/acorn.cjs MUST be preferred over an ambient/broken 'acorn' package in node_modules
-  const agAddonSrc = fs
-    .readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'bin', 'ag-addon.js'), 'utf8')
-    .replace(/^#!.*\r?\n/, '');
+  const agAddonFile = path.join(REPO_ROOT, 'packages', 'sdk', 'bin', 'ag-addon.js');
   let ambientAcornRequested = false;
-  const preferMod = { exports: {} };
-  const preferRequire = (spec) => {
-    if (spec === 'acorn') {
-      ambientAcornRequested = true;
-      return { parse() { throw new Error('AMBIENT_ACORN_MUST_NOT_WIN'); } };
-    }
-    if (spec.startsWith('node:')) return require(spec);
-    if (spec.startsWith('../') || path.isAbsolute(spec)) return require(path.resolve(REPO_ROOT, 'packages', 'sdk', 'bin', spec));
-    return require(spec);
-  };
-  new vm.Script(`(function(require, module, exports, __filename, __dirname) {\n${agAddonSrc}\n})`, {
-    filename: 'ag-addon-prefer-bundled.js',
-  }).runInThisContext()(
-    preferRequire,
-    preferMod,
-    preferMod.exports,
-    path.join(REPO_ROOT, 'packages', 'sdk', 'bin', 'ag-addon.js'),
-    path.join(REPO_ROOT, 'packages', 'sdk', 'bin')
+  const preferRes = withInterceptedRequire(
+    agAddonFile,
+    (spec) => {
+      if (spec === 'acorn') {
+        ambientAcornRequested = true;
+        return { override: true, value: { parse() { throw new Error('AMBIENT_ACORN_MUST_NOT_WIN'); } } };
+      }
+      return null;
+    },
+    (exp) => exp.scanUnsafeSinksAst('const ok = 1;')
   );
-  assert.equal(preferMod.exports.scanUnsafeSinksAst('const ok = 1;').ok, true);
+  assert.equal(preferRes.ok, true);
   assert.equal(ambientAcornRequested, false, 'tryLoadAcorn must prefer bundled dist/acorn.cjs over ambient acorn');
 
   // Direct Acorn AST verification catches unsafe sinks & syntax errors cleanly
@@ -415,29 +454,19 @@ test('TC-V500-06: SDK bundles Acorn AST parser with zero fallback parser and fai
   assert.ok(syntaxBad.violations.some((v) => v.includes('Syntax error')));
 
   // Fail-closed ERR_SDK_ACORN_UNAVAILABLE when neither dist/acorn.cjs nor acorn package can be resolved
-  const mod = { exports: {} };
-  const fakeRequire = (spec) => {
-    if (String(spec).toLowerCase().includes('acorn')) {
-      const err = new Error(`Cannot find module '${spec}'`);
-      err.code = 'MODULE_NOT_FOUND';
-      throw err;
-    }
-    if (spec.startsWith('node:')) return require(spec);
-    if (spec.startsWith('../')) return require(path.resolve(REPO_ROOT, 'packages', 'sdk', 'bin', spec));
-    return require(spec);
-  };
-  const agAddonFile = path.join(REPO_ROOT, 'packages', 'sdk', 'bin', 'ag-addon.js');
-  const fn = new vm.Script(`(function(require, module, exports, __filename, __dirname) {\n${agAddonSrc}\n})`, {
-    filename: 'ag-addon-no-acorn.js',
-  }).runInThisContext();
-  fn(
-    fakeRequire,
-    mod,
-    mod.exports,
+  const noAcornRes = withInterceptedRequire(
     agAddonFile,
-    path.join(REPO_ROOT, 'packages', 'sdk', 'bin')
+    (spec) => {
+      if (String(spec).toLowerCase().includes('acorn')) {
+        const err = new Error(`Cannot find module '${spec}'`);
+        err.code = 'MODULE_NOT_FOUND';
+        throw err;
+      }
+      return null;
+    },
+    (exp) => exp.scanUnsafeSinksAst('const ok = 1;'),
+    { hideBundledAcornFile: true }
   );
-  const noAcornRes = mod.exports.scanUnsafeSinksAst('const ok = 1;');
   assert.equal(noAcornRes.ok, false);
   assert.deepEqual(noAcornRes.violations, ['ERR_SDK_ACORN_UNAVAILABLE']);
 });
@@ -456,7 +485,7 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
 
   // 2. Retired exports & CLI bins
   const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.match(rootPkg.version, /^6\.0\.\d+$/);
+  assert.match(rootPkg.version, /^6\.\d+\.\d+$/);
   assert.equal('antigravity-addons' in rootPkg.bin, false, 'antigravity-addons bin alias must be removed');
   assert.equal(rootPkg.bin.extenra, 'bin/addon-host.js');
   assert.equal(rootPkg.bin['addon-host'], 'bin/addon-host.js');
@@ -511,8 +540,6 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
       nodeType: 1,
       tagName: String(tag).toUpperCase(),
       style: {},
-      children: [],
-      parentNode: null,
       isConnected: true,
       open: false,
       setAttribute(k, v) {
@@ -563,6 +590,12 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
         return c;
       },
     };
+    Object.defineProperties(el, {
+      children: { value: [], writable: true, configurable: true, enumerable: false },
+      parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+      shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+      host: { value: null, writable: true, configurable: true, enumerable: false },
+    });
     return el;
   };
   const body = makeEl('body');
@@ -619,47 +652,74 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
   const ctxA = kernel.createPluginHandle({ pluginId: 'r2-ui-a', version: '1.0.0', trustLevel: 'restricted' }, hostToken);
   const ctxB = kernel.createPluginHandle({ pluginId: 'r2-ui-b', version: '1.0.0', trustLevel: 'restricted' }, hostToken);
 
+  // Helper to locate mounted overlay nodes without relying on restricted handle.element
+  const findOverlays = (root, kind, owner) =>
+    root.children.filter(
+      (c) =>
+        c &&
+        c.getAttribute &&
+        c.getAttribute('data-addon-host-v3-overlay') === kind &&
+        (!owner || c.getAttribute('data-addon-host-owner') === owner)
+    );
+
   // Spoofed DOM dialog MUST NEVER hijack popups
-  const standalonePopup = ctxA.ui.openPopup({ title: 'Standalone Popup' });
-  assert.equal(standalonePopup.element.parentNode, body, 'Spoofed <dialog> must not hijack popup');
+  const standalonePopup = ctxA.ui.openPopup({ title: 'Standalone Popup', tree: { type: 'text', text: 'Standalone' } });
+  assert.equal(standalonePopup.element, null, 'Restricted popup must keep handle.element null');
+  const standalonePopupEl = findOverlays(body, 'popup', 'r2-ui-a')[0];
+  assert.equal(Boolean(standalonePopupEl && standalonePopupEl.parentNode === body), true, 'Spoofed <dialog> must not hijack popup');
   standalonePopup.close();
 
   // Host-owned modal of ctxA accepts same-plugin popup, rejects cross-plugin popup and persistent panel
-  const modal = ctxA.ui.openModal({ title: 'Outer Modal' });
+  const modal = ctxA.ui.openModal({ title: 'Outer Modal', tree: { type: 'text', text: 'Outer' } });
+  assert.equal(modal.element, null, 'Restricted modal must keep handle.element null');
+  const modalEl = findOverlays(body, 'modal', 'r2-ui-a')[0];
+  assert.ok(modalEl, 'Mounted modal dialog must exist in body');
   let childPopClosed = 0;
   let spawnedDuringTeardown = null;
   const childPopup = ctxA.ui.openPopup({
     title: 'Inner Popup',
+    tree: { type: 'text', text: 'Inner' },
     onClose() {
       childPopClosed += 1;
-      spawnedDuringTeardown = ctxA.ui.openPopup({ title: 'Post-Teardown Popup' });
+      spawnedDuringTeardown = ctxA.ui.openPopup({ title: 'Post-Teardown Popup', tree: { type: 'text', text: 'Post' } });
     },
   });
-  const persistentPanel = ctxA.ui.openPanel({ title: 'Side Panel' });
-  const peerPopup = ctxB.ui.openPopup({ title: 'Peer Popup' });
+  const persistentPanel = ctxA.ui.openPanel({ title: 'Side Panel', tree: { type: 'text', text: 'Panel' } });
+  const peerPopup = ctxB.ui.openPopup({ title: 'Peer Popup', tree: { type: 'text', text: 'Peer' } });
 
-  assert.equal(childPopup.element.parentNode, modal.element, 'Same-plugin popup mounts inside active host modal');
-  assert.equal(persistentPanel.element.parentNode, body, 'Persistent panel must mount on body, not transient modal');
-  assert.equal(peerPopup.element.parentNode, body, 'Cross-plugin popup must mount on body, not another plugin modal');
+  assert.equal(childPopup.element, null);
+  assert.equal(persistentPanel.element, null);
+  assert.equal(peerPopup.element, null);
+  const childPopupEl = findOverlays(modalEl, 'popup', 'r2-ui-a')[0];
+  const persistentPanelEl = findOverlays(body, 'panel', 'r2-ui-a')[0];
+  const peerPopupEl = findOverlays(body, 'popup', 'r2-ui-b')[0];
+  assert.equal(Boolean(childPopupEl && childPopupEl.parentNode === modalEl), true, 'Same-plugin popup mounts inside active host modal');
+  assert.equal(Boolean(persistentPanelEl && persistentPanelEl.parentNode === body), true, 'Persistent panel must mount on body, not transient modal');
+  assert.equal(Boolean(peerPopupEl && peerPopupEl.parentNode === body), true, 'Cross-plugin popup must mount on body, not another plugin modal');
 
   // Closing parent modal cascade-closes childPopup, fires onClose, and mounts post-teardown popup onto body
   modal.close();
   assert.equal(childPopClosed, 1, 'Parent modal close must cascade-close nested child popup');
   assert.ok(spawnedDuringTeardown, 'Popup opened during child onClose must succeed');
-  assert.equal(spawnedDuringTeardown.element.parentNode, body, 'Popup opened during teardown must mount on body');
+  const spawnedEl = findOverlays(body, 'popup', 'r2-ui-a')[0];
+  assert.equal(Boolean(spawnedEl && spawnedEl.parentNode === body), true, 'Popup opened during teardown must mount on body');
 
   spawnedDuringTeardown.close();
   persistentPanel.close();
   peerPopup.close();
 
   // Out-of-order stacked modals: closing bottom modal preserves top modal in trusted active modal stack
-  const m1 = ctxA.ui.openModal({ title: 'Modal 1' });
-  const m2 = ctxA.ui.openModal({ title: 'Modal 2' });
+  const m1 = ctxA.ui.openModal({ title: 'Modal 1', tree: { type: 'text', text: 'M1' } });
+  const m2 = ctxA.ui.openModal({ title: 'Modal 2', tree: { type: 'text', text: 'M2' } });
+  const m2El = findOverlays(body, 'modal', 'r2-ui-a')[1];
+  assert.ok(m2El);
   m1.close();
-  const topModalPopup = ctxA.ui.openPopup({ title: 'Popup on Remaining Modal 2' });
-  assert.equal(topModalPopup.element.parentNode, m2.element, 'Remaining top modal must still host same-plugin popup after bottom modal closes');
+  const topModalPopup = ctxA.ui.openPopup({ title: 'Popup on Remaining Modal 2', tree: { type: 'text', text: 'Top' } });
+  const topModalPopupEl = findOverlays(m2El, 'popup', 'r2-ui-a')[0];
+  assert.equal(Boolean(topModalPopupEl && topModalPopupEl.parentNode === m2El), true, 'Remaining top modal must still host same-plugin popup after bottom modal closes');
   m2.close();
-  assert.equal(topModalPopup.element.parentNode, null, 'Closing remaining modal must cascade-close its child popup');
+  assert.equal(topModalPopupEl.parentNode === null, true, 'Closing remaining modal must cascade-close its child popup');
+  assert.equal(topModalPopup.close(), false);
 
   assert.equal(activePortalClaims.size, 0, 'All PortalArbiter claims must be released cleanly with zero leaks');
   assert.equal((winListeners.get('keydown') || new Set()).size, 0, 'All keydown Escape listeners must be detached');

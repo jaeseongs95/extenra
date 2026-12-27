@@ -115,10 +115,11 @@ test('TC-V340-01: plugin-storage-store enforces validation, atomic write, quota,
     assert.equal(store.readBucket('../evil').reason, 'ERR_INVALID_PLUGIN_ID');
     assert.equal(store.writeBucket('../evil', '{}').reason, 'ERR_INVALID_PLUGIN_ID');
 
-    // Missing bucket returns empty ok object
+    // Missing bucket returns empty ok null-prototype object (immune to Object.prototype pollution)
     const initRead = store.readBucket('my-plugin');
     assert.equal(initRead.ok, true);
-    assert.deepEqual(initRead.data, {});
+    assert.equal(Object.getPrototypeOf(initRead.data), null);
+    assert.deepEqual({ ...initRead.data }, {});
 
     // Write valid entries (one live, one already expired)
     const past = Date.now() - 5000;
@@ -350,7 +351,9 @@ test('TC-V340-03: ctx.storage persists to host file and survives Desktop random-
       },
       'index.js'
     );
-    assert.deepEqual(store.readBucket(pluginId, { maxBytes: 16384 }).data, {});
+    const emptyBucketData = store.readBucket(pluginId, { maxBytes: 16384 }).data;
+    assert.equal(Object.getPrototypeOf(emptyBucketData), null);
+    assert.deepEqual({ ...emptyBucketData }, {});
 
     // Host write failure propagates fail-closed instead of silently pretending success
     const failingStorage = createStorageV3(dom2.win, {

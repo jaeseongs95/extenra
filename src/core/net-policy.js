@@ -43,7 +43,6 @@ const _urlGetters = _URL
 const _ObjectCreate = Object.create;
 const _ObjectDefineProperty = Object.defineProperty;
 const _ObjectFreeze = Object.freeze;
-const _ObjectEntries = Object.entries;
 const _ObjectKeys = Object.keys;
 const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 const _ArrayIsArray = Array.isArray;
@@ -77,7 +76,7 @@ const MAX_NET_HEADER_ENTRIES = 256;
 const PUBLIC_FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const NAMED_LOOPBACK_TARGET_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const HEADER_NAME_RE = /^[a-z0-9-]+$/i;
-const HEADER_CTRL_RE = /[\r\n\0]/;
+const HEADER_CTRL_RE = /[\x00-\x08\x0a-\x1f\x7f]/;
 const MAX_HTTPS_REDIRECTS = 3;
 const MAX_LOOPBACK_REDIRECTS = 0;
 
@@ -95,12 +94,21 @@ const FORBIDDEN_INTERNAL_SUFFIXES = _ObjectFreeze([
 ]);
 
 const FORBIDDEN_REQUEST_HEADERS = _ObjectFreeze([
+  'connection',
+  'content-length',
   'cookie',
   'cookie2',
   'host',
+  'keep-alive',
   'origin',
-  'referer',
+  'proxy-authenticate',
   'proxy-authorization',
+  'proxy-connection',
+  'referer',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
   'x-forwarded-for',
   'x-forwarded-host',
   'x-real-ip',
@@ -274,8 +282,7 @@ function isPublicFqdnHost(rawHost, opts) {
     return false;
   }
   if (!_RegExpExec(PUBLIC_FQDN_RE, host)) return false;
-  if (isForbiddenHostMatch(host, forbiddenHosts)) return false;
-  return true;
+  return !isForbiddenHostMatch(host, forbiddenHosts);
 }
 
 function pushOwnSlot(arr, value) {
@@ -438,8 +445,7 @@ function isPrivateOrReservedIp(rawIp) {
   if ((v6[0] & 0xff00) === 0xff00) return true;
   // Documentation 2001:db8::/32 (RFC 3849) & 3fff::/20 (RFC 9637)
   if (v6[0] === 0x2001 && v6[1] === 0x0db8) return true;
-  if (v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000) return true;
-  return false;
+  return v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000;
 }
 
 /**
@@ -459,6 +465,18 @@ function normalizeLoopbackTarget(entry) {
     }
   }
   return null;
+}
+
+function safeToString(val) {
+  if (typeof val === 'string') return val;
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '[object Object]';
+  }
 }
 
 /**
@@ -494,7 +512,7 @@ function validateNetPermissions(netPerm, opts) {
       for (let i = 0; i < rawHttpsHosts.length; i += 1) {
         const raw = _ObjectHasOwn(rawHttpsHosts, i) ? rawHttpsHosts[i] : undefined;
         if (!isPublicFqdnHost(raw, { forbiddenHosts })) {
-          pushOwnSlot(errors, `Invalid or forbidden httpsHost "${_String(raw)}"`);
+          pushOwnSlot(errors, `Invalid or forbidden httpsHost "${safeToString(raw)}"`);
         } else {
           const norm = normalizeHostName(raw);
           if (!_SetHas(seenHosts, norm)) {
@@ -537,7 +555,7 @@ function validateNetPermissions(netPerm, opts) {
           const item = _ObjectHasOwn(rawLocalLoopback, i) ? rawLocalLoopback[i] : undefined;
           const parsed = normalizeLoopbackTarget(item);
           if (!parsed) {
-            pushOwnSlot(errors, `Invalid localLoopback target "${_String(item)}" (must be port 1024..65535 or named target)`);
+            pushOwnSlot(errors, `Invalid localLoopback target "${safeToString(item)}" (must be port 1024..65535 or named target)`);
           } else {
             const key = parsed.kind === 'port' ? `port:${parsed.port}` : `named:${parsed.name}`;
             if (!_SetHas(seenLoopback, key)) {
@@ -569,7 +587,7 @@ function sanitizeNetHeaders(rawHeaders) {
   let entries = null;
   if (_HeadersForEach) {
     const headerPairs = [];
-    let isHeadersInstance = false;
+    let isHeadersInstance;
     try {
       _HeadersForEach(rawHeaders, (val, key) => {
         pushOwnSlot(headerPairs, [key, val]);
@@ -606,7 +624,9 @@ function sanitizeNetHeaders(rawHeaders) {
     if (!_ObjectHasOwn(entries, i)) continue;
     const pair = entries[i];
     if (!_ArrayIsArray(pair) || pair.length < 2) continue;
-    const rawName = _StringTrim(_String((_ObjectHasOwn(pair, 0) ? pair[0] : '') || ''));
+    const rawNameField = _ObjectHasOwn(pair, 0) ? pair[0] : '';
+    if (typeof rawNameField !== 'string') continue;
+    const rawName = _StringTrim(rawNameField);
     const lower = _StringToLowerCase(rawName);
     if (!rawName || !_RegExpExec(HEADER_NAME_RE, rawName)) continue;
     if (
@@ -618,8 +638,27 @@ function sanitizeNetHeaders(rawHeaders) {
       continue;
     }
     const valField = _ObjectHasOwn(pair, 1) ? pair[1] : undefined;
-    const rawVal = _String(valField === undefined || valField === null ? '' : valField);
+    let rawVal;
+    if (valField === undefined || valField === null) {
+      rawVal = '';
+    } else if (typeof valField === 'string' || typeof valField === 'number' || typeof valField === 'boolean' || typeof valField === 'bigint') {
+      rawVal = _String(valField);
+    } else {
+      try {
+        rawVal = _String(valField);
+      } catch (_err) {
+        continue;
+      }
+    }
     if (_RegExpExec(HEADER_CTRL_RE, rawVal)) continue;
+    let hasNonByteChar = false;
+    for (let ci = 0; ci < rawVal.length; ci += 1) {
+      if (_StringCharCodeAt(rawVal, ci) > 0xff) {
+        hasNonByteChar = true;
+        break;
+      }
+    }
+    if (hasNonByteChar) continue;
     const desc = _ObjectCreate(null);
     desc.value = rawVal;
     desc.enumerable = true;
@@ -662,7 +701,10 @@ function evaluateNetRequest(rawUrl, init = {}, policy = {}) {
   const rawInit = init && typeof init === 'object' ? init : null;
   const rawPolicy = policy && typeof policy === 'object' ? policy : null;
   const initMethod = rawInit && _ObjectHasOwn(rawInit, 'method') ? rawInit.method : null;
-  const method = _StringToUpperCase(_StringTrim(_String(initMethod || 'GET')));
+  if (initMethod !== null && initMethod !== undefined && typeof initMethod !== 'string') {
+    return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:INVALID` };
+  }
+  const method = _StringToUpperCase(_StringTrim(initMethod || 'GET'));
   if (!_SetHas(ALLOWED_METHODS, method)) {
     return { ok: false, reason: `${CORE_ERROR_CODES.NET_METHOD_FORBIDDEN}:${method}` };
   }

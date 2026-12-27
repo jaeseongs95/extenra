@@ -83,7 +83,6 @@ function normalizeSlot(slot) {
 
 function normalizePortablePosixRel(raw) {
   const parts = String(raw || '')
-    .trim()
     .replace(/\\/g, '/')
     .split('/')
     .filter((seg) => seg && seg !== '.');
@@ -223,10 +222,37 @@ function normalizeSettingsBridgeBlock(raw) {
   };
 }
 
+function normalizeConfigScopesArray(rawScopes) {
+  return rawScopes
+    .filter((s) => s && typeof s === 'object' && typeof s.scopeId === 'string' && s.scopeId.length > 0)
+    .map((s) => ({
+      scopeId: s.scopeId,
+      access: s.access === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY,
+      maxBytes:
+        Number.isInteger(s.maxBytes) && s.maxBytes >= 1024 && s.maxBytes <= 262144 ? s.maxBytes : 262144,
+    }));
+}
+
+function sortConfigScopes(scopes) {
+  return scopes.slice().sort((a, b) => (a.scopeId < b.scopeId ? -1 : Number(a.scopeId > b.scopeId)));
+}
+
 function normalizeConfigBridgeBlock(manifest) {
-  const rawConfigSource =
-    manifest.configBridge ||
-    (manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions.configBridge : null);
+  const topConfig = manifest.configBridge && typeof manifest.configBridge === 'object' ? manifest.configBridge : null;
+  const permsConfig =
+    manifest.permissions && typeof manifest.permissions === 'object' && manifest.permissions.configBridge && typeof manifest.permissions.configBridge === 'object'
+      ? manifest.permissions.configBridge
+      : null;
+  const hasTopScopes = Boolean(topConfig && Array.isArray(topConfig.scopes));
+  const hasPermsScopes = Boolean(permsConfig && Array.isArray(permsConfig.scopes));
+  if (hasTopScopes && hasPermsScopes) {
+    const topCanon = sortConfigScopes(normalizeConfigScopesArray(topConfig.scopes));
+    const permsCanon = sortConfigScopes(normalizeConfigScopesArray(permsConfig.scopes));
+    if (JSON.stringify(topCanon) !== JSON.stringify(permsCanon)) {
+      throw new Error(CORE_ERROR_CODES.MANIFEST_SCHEMA_INVALID);
+    }
+  }
+  const rawConfigSource = hasTopScopes ? topConfig : hasPermsScopes ? permsConfig : topConfig || permsConfig;
   if (
     !rawConfigSource ||
     typeof rawConfigSource !== 'object' ||
@@ -235,14 +261,7 @@ function normalizeConfigBridgeBlock(manifest) {
   ) {
     return null;
   }
-  const scopes = rawConfigSource.scopes
-    .filter((s) => s && typeof s === 'object' && typeof s.scopeId === 'string' && s.scopeId.length > 0)
-    .map((s) => ({
-      scopeId: s.scopeId,
-      access: s.access === ACCESS_MODES.READ_WRITE ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY,
-      maxBytes:
-        Number.isInteger(s.maxBytes) && s.maxBytes >= 1024 && s.maxBytes <= 262144 ? s.maxBytes : 262144,
-    }));
+  const scopes = normalizeConfigScopesArray(rawConfigSource.scopes);
   return scopes.length > 0 ? { scopes } : null;
 }
 
@@ -271,8 +290,8 @@ function normalizeManifest(manifest) {
   const rawEntry = manifest.entry && typeof manifest.entry === 'object' && !Array.isArray(manifest.entry) ? manifest.entry : {};
   const normalizedRendererBundle = normalizeRendererBundleSpec(rawEntry.rendererBundle);
   const mainHookScript =
-    typeof rawEntry.mainHookScript === 'string' && rawEntry.mainHookScript.trim().length > 0
-      ? rawEntry.mainHookScript.trim()
+    typeof rawEntry.mainHookScript === 'string' && rawEntry.mainHookScript.length > 0
+      ? rawEntry.mainHookScript
       : null;
   const rendererMode = normalizedRendererBundle ? RENDERER_ENTRY_MODES.BUNDLE : RENDERER_ENTRY_MODES.NONE;
 

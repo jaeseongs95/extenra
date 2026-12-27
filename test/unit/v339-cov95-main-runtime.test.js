@@ -81,7 +81,7 @@ function makeTmpDir(prefix) {
 function rmDirSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function createFakeHttpServerModule() {
@@ -420,16 +420,24 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const loopOrigin = await fake.dispatch({
       method: 'GET',
       url: '/v1/ping',
-      headers: { origin: 'http://localhost:5173', authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', origin: 'http://localhost:5173', authorization: `Bearer ${token}` },
     });
     assert.equal(loopOrigin.statusCode, 200);
     assert.equal(loopOrigin.headers['Access-Control-Allow-Origin'], 'http://localhost:5173');
+
+    // Missing Host header rejected fail-closed with 403
+    const noHost = await fake.dispatch({
+      method: 'GET',
+      url: '/v1/ping',
+      headers: { origin: 'http://localhost:5173', authorization: `Bearer ${token}` },
+    });
+    assert.equal(noHost.statusCode, 403);
 
     // Wrong token length -> 401
     const shortAuth = await fake.dispatch({
       method: 'GET',
       url: '/v1/ping',
-      headers: { authorization: 'Bearer short' },
+      headers: { host: '127.0.0.1:19384', authorization: 'Bearer short' },
     });
     assert.equal(shortAuth.statusCode, 401);
 
@@ -438,7 +446,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const defaultMethodPing = await fake.dispatch({
       method: undefined,
       url: '/v1/ping',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
     });
     assert.equal(defaultMethodPing.statusCode, 200);
     assert.deepEqual(JSON.parse(defaultMethodPing.body).activePlugins, []);
@@ -447,7 +455,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const badUrlRes = await fake.dispatch({
       method: 'GET',
       url: 'http://[bad',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
     });
     assert.equal(badUrlRes.statusCode, 400);
     assert.equal(JSON.parse(badUrlRes.body).reason, 'ERR_REMOTE_BRIDGE_BAD_URL');
@@ -456,7 +464,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const emptyBodyRes = await fake.dispatch({
       method: 'POST',
       url: '/v1/settings/read',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       chunks: [],
     });
     assert.equal(emptyBodyRes.statusCode, 403);
@@ -465,7 +473,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const stringChunkRes = await fake.dispatch({
       method: 'POST',
       url: '/v1/settings/read',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       chunks: ['{"pluginId":"bad id!!"}'],
     });
     assert.equal(stringChunkRes.statusCode, 403);
@@ -474,7 +482,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const hugeRes = await fake.dispatch({
       method: 'POST',
       url: '/v1/settings/read',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       chunks: [Buffer.alloc(512 * 1024 + 10, 97)],
     });
     assert.equal(hugeRes.statusCode, 413);
@@ -483,7 +491,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const errReadRes = await fake.dispatch({
       method: 'POST',
       url: '/v1/settings/read',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       emitError: true,
     });
     assert.equal(errReadRes.statusCode, 400);
@@ -526,7 +534,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const missRend = await fake.dispatch({
       method: 'POST',
       url: '/v1/settings/read',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       chunks: [JSON.stringify({ pluginId: 'missing-renderer' })],
     });
     assert.equal(missRend.statusCode, 403);
@@ -535,7 +543,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const unappRes = await fake.dispatch({
       method: 'POST',
       url: '/v1/settings/read',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       chunks: [JSON.stringify({ pluginId: 'unapproved-trusted' })],
     });
     assert.equal(unappRes.statusCode, 403);
@@ -546,7 +554,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const netOk = await fake.dispatch({
       method: 'POST',
       url: '/v1/net/fetch',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       chunks: [JSON.stringify({ pluginId: 'trusted-plugin', url: 'https://api.example.com' })],
     });
     assert.equal(netOk.statusCode, 200);
@@ -558,7 +566,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const internal500 = await fake.dispatch({
       method: 'GET',
       url: '/v1/ping',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
     });
     assert.equal(internal500.statusCode, 500);
     assert.equal(JSON.parse(internal500.body).reason, 'ERR_REMOTE_BRIDGE_INTERNAL');
@@ -566,7 +574,7 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     const internalPreSent = await fake.dispatch({
       method: 'GET',
       url: '/v1/ping',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { host: '127.0.0.1:19384', authorization: `Bearer ${token}` },
       preSentHeaders: true,
     });
     assert.equal(internalPreSent.body, '');
@@ -723,18 +731,37 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
     };
     assert.equal(readFileScopeSnapshot('s1', { path: dataFile }, 4096, { fsImpl: fstatNonFileFs }).reason, 'ERR_CONFIG_NOT_REGULAR_FILE');
 
+    const realDataFd = fs.openSync(dataFile, 'r');
+    let realDataStat;
+    try {
+      realDataStat = fs.fstatSync(realDataFd, { bigint: true });
+    } finally {
+      fs.closeSync(realDataFd);
+    }
     const fstatTooLargeFs = {
       ...fs,
-      fstatSync() {
-        return { isFile: () => true, size: 999999 };
+      fstatSync(_fd, opts) {
+        return {
+          isFile: () => true,
+          dev: opts && opts.bigint ? realDataStat.dev : Number(realDataStat.dev),
+          ino: opts && opts.bigint ? realDataStat.ino : Number(realDataStat.ino),
+          nlink: opts && opts.bigint ? 1n : 1,
+          size: opts && opts.bigint ? 999999n : 999999,
+        };
       },
     };
     assert.equal(readFileScopeSnapshot('s1', { path: dataFile }, 1024, { fsImpl: fstatTooLargeFs }).reason, 'ERR_CONFIG_FILE_TOO_LARGE');
 
     const readOverflowFs = {
       ...fs,
-      fstatSync() {
-        return { isFile: () => true, size: 10 };
+      fstatSync(_fd, opts) {
+        return {
+          isFile: () => true,
+          dev: opts && opts.bigint ? realDataStat.dev : Number(realDataStat.dev),
+          ino: opts && opts.bigint ? realDataStat.ino : Number(realDataStat.ino),
+          nlink: opts && opts.bigint ? 1n : 1,
+          size: opts && opts.bigint ? 10n : 10,
+        };
       },
       readSync(_fd, buf, offset, len) {
         buf.fill(65, offset, offset + len);
@@ -794,7 +821,9 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
       fsImpl: pluginScanFs,
     });
     assert.equal(scanRes.ok, true);
-    assert.equal(scanRes.items.length, 0);
+    assert.equal(scanRes.items.length, 2);
+    assert.equal(scanRes.items.some((it) => it.pluginId === 'p-err-lstat' && it.reason === 'ERR_CONFIG_STAT_FAILED'), true);
+    assert.equal(scanRes.items.some((it) => it.pluginId === 'p-err-rp' && it.reason === 'ERR_CONFIG_REALPATH_FAILED'), true);
 
     // writeFileScopeSnapshot edge & error branches
     assert.equal(writeFileScopeSnapshot('s1', { path: dataFile }, 4096, 123).reason, 'ERR_CONFIG_INVALID_JSON');
@@ -976,7 +1005,7 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
       const retryWriteFs = {
         ...fs,
         fsyncSync() {
-          throw new Error('FSYNC_UNSUPPORTED');
+          throw Object.assign(new Error('FSYNC_UNSUPPORTED'), { code: 'ENOSYS' });
         },
         renameSync(src, dst) {
           renameAttempt += 1;
@@ -1184,6 +1213,20 @@ test('TC-COV95-SV-01: secrets-vault encryption errors, FS faults, retry/cleanup,
           p1: {
             'bad key!': { enc: 'abc' },
             empty_enc: { enc: '' },
+            ok_key: { enc: Buffer.from('ENC:hi').toString('base64'), byteLen: 'bad', updatedAt: 123 },
+          },
+        },
+      }),
+      'utf8'
+    );
+    assert.equal(vault.getSecret('p1', binding, 'ok_key').reason, 'ERR_SECRETS_VAULT_CORRUPTED');
+
+    fs.writeFileSync(
+      vaultPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        plugins: {
+          p1: {
             ok_key: { enc: Buffer.from('ENC:hi').toString('base64'), byteLen: 'bad', updatedAt: 123 },
           },
         },
@@ -1573,8 +1616,20 @@ test('TC-COV95-IM-01: init-main IPC guards, dynamic net extractors, lifecycle ev
 
     // Trigger kernel boot & plugin inject using a controller with kernelBundleSource
     // First test missing kernel source on ctrl (covers line 103!)
+    const waitForCondition = async (predicate, { timeoutMs = 5000, intervalMs = 5, label = 'condition' } = {}) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return;
+        await new Promise((r) => setTimeout(r, intervalMs));
+      }
+      const detail = typeof label === 'function' ? label() : label;
+      assert.fail(`Timed out after ${timeoutMs}ms waiting for ${detail}`);
+    };
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 25));
+    await waitForCondition(
+      () => ctrl.getDiagnostics().some((d) => d.code === 'KERNEL_BOOT_SKIPPED'),
+      { label: 'ctrl KERNEL_BOOT_SKIPPED diagnostic' }
+    );
 
     // Unclaimed IPC checks across all channels
     ipcOnHandlers.get(IPC_CHANNELS.REPORT_ERROR)(frameEv, null);
@@ -1643,8 +1698,21 @@ test('TC-COV95-IM-01: init-main IPC guards, dynamic net extractors, lifecycle ev
     capturedNonce = null;
     ctrl2.attachWebContents(wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 30));
-    assert.ok(capturedNonce);
+    await waitForCondition(
+      () => {
+        const states = ctrl2.getAddonLifecycleStates();
+        if (states['p-net'] === 'FAILED') {
+          assert.fail(`p-net entered FAILED state unexpectedly; diagnostics=${JSON.stringify(ctrl2.getDiagnostics())}`);
+        }
+        return Boolean(capturedNonce) && states['p-net'] === 'ACTIVE';
+      },
+      {
+        label: () =>
+          `ctrl2 nonce & p-net ACTIVE binding (capturedNonce=${Boolean(capturedNonce)}, states=${JSON.stringify(
+            ctrl2.getAddonLifecycleStates()
+          )}, diagnostics=${JSON.stringify(ctrl2.getDiagnostics())})`,
+      }
+    );
 
     const claimEv = { sender: wc, senderFrame: wc.mainFrame, returnValue: null };
     ipcOn2.get(IPC_CHANNELS.CLAIM_NONCE)(claimEv, capturedNonce);
@@ -1780,7 +1848,8 @@ test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cas
     fs.mkdirSync(path.join(binDir, 'dir-as-cmd.cmd'), { recursive: true });
 
     if (process.platform === 'win32') {
-      assert.equal(isCommandOnPath('package.json', { pathEnv: '.', platform: 'linux' }), true);
+      assert.equal(isCommandOnPath('package.json', { pathEnv: '.', platform: 'linux' }), false);
+      assert.equal(isCommandOnPath('my-cli', { pathEnv: binDir, platform: 'linux' }), true);
     } else {
       fs.chmodSync(fakeLinuxBin, 0o755);
       assert.equal(isCommandOnPath('my-cli', { pathEnv: binDir, platform: 'linux' }), true);
@@ -2137,9 +2206,19 @@ test('TC-COV95-SB-01: settings-bridge FS/TOCTOU faults, rename retry, debounce, 
       }).reason,
       'ERR_SETTINGS_NOT_REGULAR_FILE'
     );
+    const realAppStat = fs.lstatSync(filePath, { bigint: true });
     assert.equal(
       readSettingsFileSnapshot(tmpDir, { fileName: 'app-settings.json', maxBytes: 1024 }, {
-        fsImpl: { ...fs, fstatSync: () => ({ isFile: () => true, size: 2048 }) },
+        fsImpl: {
+          ...fs,
+          fstatSync: (_fd, opts) => ({
+            isFile: () => true,
+            dev: opts && opts.bigint ? realAppStat.dev : Number(realAppStat.dev),
+            ino: opts && opts.bigint ? realAppStat.ino : Number(realAppStat.ino),
+            nlink: opts && opts.bigint ? 1n : 1,
+            size: opts && opts.bigint ? 2048n : 2048,
+          }),
+        },
       }).reason,
       'ERR_SETTINGS_FILE_TOO_LARGE'
     );
@@ -2147,7 +2226,13 @@ test('TC-COV95-SB-01: settings-bridge FS/TOCTOU faults, rename retry, debounce, 
       readSettingsFileSnapshot(tmpDir, { fileName: 'app-settings.json', maxBytes: 1024 }, {
         fsImpl: {
           ...fs,
-          fstatSync: () => ({ isFile: () => true, size: 10 }),
+          fstatSync: (_fd, opts) => ({
+            isFile: () => true,
+            dev: opts && opts.bigint ? realAppStat.dev : Number(realAppStat.dev),
+            ino: opts && opts.bigint ? realAppStat.ino : Number(realAppStat.ino),
+            nlink: opts && opts.bigint ? 1n : 1,
+            size: opts && opts.bigint ? 10n : 10,
+          }),
           readSync(_fd, buf, off, len) {
             buf.fill(65, off, off + len);
             return len;
@@ -2459,7 +2544,7 @@ test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, r
     });
     hooksToDispose.push(hSpawnNullErr);
     assert.equal(hSpawnNullErr.trySpawnHandoffHelper(), false);
-    assert.ok(hSpawnNullErr.getStatus().lastHandoff.reason.includes('SPAWN_ERROR'));
+    assert.equal(hSpawnNullErr.getStatus().lastHandoff.reason, 'ERR_RECONCILE_SPAWN_FAILED');
 
     const hTimeout = createUpdateSurvivalHook({
       updateSurvival: { ...validCfg, ackTimeoutMs: 10 },
@@ -2535,7 +2620,7 @@ test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, r
   } finally {
     for (const h of hooksToDispose) h.dispose();
     for (const f of trackedAckArtifacts) {
-      try { fs.rmSync(f, { force: true }); } catch (_e) {}
+      try { fs.rmSync(f, { force: true }); } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
     }
     rmDirSafe(tmpDir);
   }
@@ -2680,7 +2765,8 @@ test('TC-COV95-RI-01: renderer-injector timeout, kernel errors, settings/locale 
     await inj2.scheduleSync(wc2);
     allowUrlThrow = false;
     assert.equal(wc2ExecCalls - beforeAllowThrow, 0);
-    assert.ok(diags.some((d) => d.c === 'RENDERER_INJECT_QUEUE_ERR' && d.d.includes('ALLOW_URL_BOOM')));
+    assert.ok(diags.some((d) => d.c === 'RENDERER_INJECT_QUEUE_ERR' && d.d === 'ERR_RENDERER_INJECT_QUEUE_FAILED'));
+    assert.equal(diags.some((d) => d.d.includes('ALLOW_URL_BOOM')), false);
 
     // Boot & inject cleanly
     execBehavior = 'ok';
@@ -2788,8 +2874,8 @@ test('TC-COV95-TV-01: trust-verifier bundle limits, in-memory CJS require edge c
     const exp = executeInMemoryMainHookBundle(snap, 'sub/entry.js');
     assert.equal(exp.answer, 42);
     assert.equal(exp.joined, 'a/b');
-    assert.throws(() => exp.badSpec(), /ERR_INVALID_REQUIRE_SPEC/);
-    assert.throws(() => exp.missingMod(), /ERR_BUNDLE_MODULE_NOT_FOUND/);
+    assert.throws(() => exp.badSpec(), { code: 'ERR_INVALID_ARG_VALUE' });
+    assert.throws(() => exp.missingMod(), { code: 'MODULE_NOT_FOUND' });
 
     // MAX_BUNDLE_FILES (>256) limit
     const manyFilesDir = path.join(tmpDir, 'many-files');
@@ -3143,24 +3229,27 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
     // Configure without changing host/port -> needsRestart === false branch
     const noRestartConf = await rbs.configure({ enabled: true, publicUrl: 'https://demo.example.com' });
     assert.equal(noRestartConf.ok, true);
-    // req with null headers & undefined url
+    // req with null headers & undefined url (missing Host header -> 403)
     const nullHdrRes = await fakeHttp.dispatch({ method: 'GET', url: undefined, headers: null });
-    assert.equal(nullHdrRes.statusCode, 401);
+    assert.equal(nullHdrRes.statusCode, 403);
+    // req with valid Host but missing auth -> 401
+    const noAuthRes = await fakeHttp.dispatch({ method: 'GET', url: undefined, headers: { host: '127.0.0.1:19384' } });
+    assert.equal(noAuthRes.statusCode, 401);
     // https loopback origin allowed, non-loopback origin rejected
     const httpsLoop = await fakeHttp.dispatch({
       method: 'GET',
       url: '/v1/ping',
-      headers: { origin: 'https://127.0.0.1:8443', authorization: `Bearer ${tok}` },
+      headers: { host: '127.0.0.1:19384', origin: 'https://127.0.0.1:8443', authorization: `Bearer ${tok}` },
     });
     assert.equal(httpsLoop.statusCode, 200);
     const nonLoop = await fakeHttp.dispatch({
       method: 'GET',
       url: '/v1/ping',
-      headers: { origin: 'https://other.example.com', authorization: `Bearer ${tok}` },
+      headers: { host: '127.0.0.1:19384', origin: 'https://other.example.com', authorization: `Bearer ${tok}` },
     });
     assert.equal(nonLoop.statusCode, 403);
     // OPTIONS without Origin header
-    const optNoOrigin = await fakeHttp.dispatch({ method: 'OPTIONS', url: '/v1/ping', headers: {} });
+    const optNoOrigin = await fakeHttp.dispatch({ method: 'OPTIONS', url: '/v1/ping', headers: { host: '127.0.0.1:19384' } });
     assert.equal(optNoOrigin.statusCode, 204);
 
     // --- config-bridge extra branches (762-763, 776, 823, 843, 718, 721, 433-434, 59-62) ---
@@ -3218,10 +3307,10 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
     assert.equal(bakAncNonDir.ok, false);
     assert.equal(bakAncNonDir.reason, 'ERR_CONFIG_NOT_DIRECTORY');
 
-    // Trigger closeSync/unlinkSync throws during backup rotation & lock release (718, 721, 823, 843)
+    // Trigger closeSync throw during advisory lock acquire -> fail closed with ERR_CONFIG_LOCK_FAILED
     fs.writeFileSync(path.join(cbBakDir, 'cb-extra.json.2020-01-01.11111111.bak'), '{}', 'utf8');
     fs.writeFileSync(path.join(cbBakDir, 'cb-extra.json.2020-01-02.22222222.bak'), '{}', 'utf8');
-    const cbNoisyClose = writeFileScopeSnapshot(
+    const cbLockCloseFail = writeFileScopeSnapshot(
       's1',
       { path: cbFile, backupDir: cbBakDir, maxBackups: 1 },
       4096,
@@ -3234,6 +3323,28 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
             fs.closeSync(fd);
             throw new Error('CLOSE_NOISE');
           },
+        },
+      }
+    );
+    assert.equal(cbLockCloseFail.ok, false);
+    assert.equal(cbLockCloseFail.reason, 'ERR_CONFIG_LOCK_FAILED');
+
+    // Trigger closeSync/unlinkSync throws AFTER lock acquire during backup write/rotation -> ERR_CONFIG_BACKUP_FAILED
+    let closeCalls = 0;
+    const cbNoisyClose = writeFileScopeSnapshot(
+      's1',
+      { path: cbFile, backupDir: cbBakDir, maxBackups: 1 },
+      4096,
+      '{"v":3}',
+      {},
+      {
+        fsImpl: {
+          ...fs,
+          closeSync(fd) {
+            closeCalls += 1;
+            fs.closeSync(fd);
+            if (closeCalls > 1) throw new Error('CLOSE_NOISE');
+          },
           unlinkSync(p) {
             fs.unlinkSync(p);
             throw new Error('UNLINK_NOISE');
@@ -3241,7 +3352,8 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
         },
       }
     );
-    assert.equal(cbNoisyClose.ok, true);
+    assert.equal(cbNoisyClose.ok, false);
+    assert.equal(cbNoisyClose.reason, 'ERR_CONFIG_BACKUP_FAILED');
 
     // clampMaxBytes non-int ceiling & > maxAllowed via createConfigBridge
     const cbClamp = createConfigBridge({

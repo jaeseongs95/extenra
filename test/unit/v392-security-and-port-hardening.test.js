@@ -26,7 +26,83 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
+
+function extractHostCfgFromShimAst(shimSrc, shimDir = '') {
+  const acorn = require('acorn');
+  const ast = acorn.parse(shimSrc, { ecmaVersion: 'latest', sourceType: 'script' });
+  const env = new Map();
+  const evalNode = (node) => {
+    if (!node) return undefined;
+    switch (node.type) {
+      case 'Literal':
+        return node.value;
+      case 'Identifier':
+        if (node.name === 'undefined') return undefined;
+        if (node.name === '__dirname') return shimDir;
+        if (env.has(node.name)) return env.get(node.name);
+        throw new Error(`Unexpected identifier in shim AST: ${node.name}`);
+      case 'CallExpression':
+        if (
+          node.callee &&
+          node.callee.type === 'MemberExpression' &&
+          node.callee.property &&
+          (node.callee.property.name === 'join' || node.callee.property.name === 'resolve')
+        ) {
+          const fn = node.callee.property.name === 'resolve' ? path.resolve : path.join;
+          return fn(...node.arguments.map((a) => String(evalNode(a))));
+        }
+        if (node.callee && node.callee.type === 'Identifier' && node.callee.name === 'require') {
+          return null;
+        }
+        throw new Error(`Unexpected call expression in shim AST`);
+      case 'UnaryExpression':
+        if (node.operator === '!') return !evalNode(node.argument);
+        if (node.operator === '-') return -evalNode(node.argument);
+        if (node.operator === '+') return +evalNode(node.argument);
+        if (node.operator === 'void') {
+          evalNode(node.argument);
+          return undefined;
+        }
+        throw new Error(`Unexpected unary op in shim AST: ${node.operator}`);
+      case 'BinaryExpression':
+        if (node.operator === '+') return evalNode(node.left) + evalNode(node.right);
+        throw new Error(`Unexpected binary op in shim AST: ${node.operator}`);
+      case 'ArrayExpression':
+        return node.elements.map((el) => (el && el.type === 'SpreadElement' ? evalNode(el.argument) : evalNode(el))).flat();
+      case 'ObjectExpression': {
+        const obj = {};
+        for (const prop of node.properties) {
+          if (prop.type === 'SpreadElement') {
+            Object.assign(obj, evalNode(prop.argument));
+          } else {
+            const key = prop.computed
+              ? String(evalNode(prop.key))
+              : prop.key.type === 'Identifier'
+                ? prop.key.name
+                : String(prop.key.value);
+            obj[key] = evalNode(prop.value);
+          }
+        }
+        return obj;
+      }
+      default:
+        throw new Error(`Unexpected node type in shim AST: ${node.type}`);
+    }
+  };
+  for (const stmt of ast.body) {
+    if (stmt.type === 'VariableDeclaration') {
+      for (const decl of stmt.declarations) {
+        if (decl.id && decl.id.type === 'Identifier') {
+          if (decl.id.name === 'R') continue;
+          const val = evalNode(decl.init);
+          env.set(decl.id.name, val);
+          if (decl.id.name === 'H') return val;
+        }
+      }
+    }
+  }
+  return env.get('H');
+}
 
 const {
   isUnsafePlatformPath,
@@ -691,16 +767,11 @@ test('TC-V392-07 (REMOTE-WORLD998-SHIM): bootRemoteWebHost port routing, externa
     ANTIGRAVITY_HOST_PROFILE,
     { hostVersion: '3.9.2', buildSha8: 'abcd1234', runtimeEntryDir: path.join(tmpData, 'runtime', 'abcd1234') }
   );
-  const mod = { exports: {} };
-  vm.runInNewContext(shimSrc, {
-    module: mod,
-    exports: mod.exports,
-    __dirname: tmpData,
-    require: (spec) => (spec.includes('init-main') ? { initMain: () => {}, createHostRuntimeController } : require(spec)),
-  });
-  assert.equal(mod.exports.HOST_CFG.addonsDir, undefined);
-  assert.equal(mod.exports.HOST_CFG.trustPolicyPath, undefined);
-  const ctrl = mod.exports.createHostRuntimeController({
+  const hostCfg = extractHostCfgFromShimAst(shimSrc, tmpData);
+  assert.equal(hostCfg.addonsDir, undefined);
+  assert.equal(hostCfg.trustPolicyPath, undefined);
+  assert.match(shimSrc, /createHostRuntimeController:d=>R\.createHostRuntimeController\(H,d\)/);
+  const ctrl = createHostRuntimeController(hostCfg, {
     electron: { app: { isReady: () => false, on() {} }, session: {}, ipcMain: { handle() {} } },
     disableUpdateScheduler: true,
   });
@@ -748,7 +819,7 @@ test('TC-V392-08 (SDK-AST-DOCS): ag-addon AST+fallback parity, index.d.ts initia
   const [maj, min] = String(pkg.version || '').split('.');
   const activeLineEsc = `${maj}\\.${min}`;
   const prevMaj = Number(maj) - 1;
-  const unsupportedFloorEsc = min === '0' && prevMaj >= 1 ? `(?:${activeLineEsc}|${prevMaj}\\.0)` : activeLineEsc;
+  const unsupportedFloorEsc = prevMaj >= 1 ? `(?:${activeLineEsc}|${maj}\\.0|${prevMaj}\\.0)` : activeLineEsc;
   const secEn = fs.readFileSync(path.resolve(__dirname, '../../SECURITY.md'), 'utf8');
   const secKo = fs.readFileSync(path.resolve(__dirname, '../../SECURITY.ko.md'), 'utf8');
   assert.match(secEn, new RegExp(`\\|\\s*\`(?:${activeLineEsc}|${maj})\\.x\`(?:\\s*\\(\`v${pkg.version.replace(/\./g, '\\.')}\`\\))?\\s*\\|\\s*(?:Yes|End of Life \\(critical security fixes only\\))\\s*\\|`));

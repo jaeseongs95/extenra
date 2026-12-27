@@ -1,7 +1,5 @@
 'use strict';
 
-const _Boolean = Boolean;
-
 /**
  * UI Slot Manager — Shadow DOM Contract.
  *
@@ -15,22 +13,27 @@ const _Boolean = Boolean;
  */
 
 const { TRUST_LEVELS, SLOT_KINDS, SHADOW_MODES } = require('../../core/domain-enums');
-const { reportSafeWarn } = require('./primordials');
-
-const _Error = Error;
-const _Map = Map;
-const _MapGet = Function.prototype.call.bind(Map.prototype.get);
-const _MapSet = Function.prototype.call.bind(Map.prototype.set);
-const _MapDelete = Function.prototype.call.bind(Map.prototype.delete);
-const _MapForEach = Function.prototype.call.bind(Map.prototype.forEach);
-const _ArrayIsArray = Array.isArray;
-const _ObjectCreate = Object.create;
-const _ObjectDefineProperty = Object.defineProperty;
-const _ObjectFreeze = Object.freeze;
-const _ObjectHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
-const _StringToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
-const _StringStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
-const _StringEndsWith = Function.prototype.call.bind(String.prototype.endsWith);
+const {
+  _Boolean,
+  _Error,
+  _Map,
+  _MapGet,
+  _MapHas,
+  _MapForEach,
+  _ArrayIsArray,
+  _ObjectCreate,
+  _ObjectFreeze,
+  _ObjectHasOwn,
+  _StringToLowerCase,
+  reportSafeWarn,
+  getOwn,
+  pushSafeOwn: pushOwnSafe,
+  getNestedMap,
+  setNestedMap,
+  deleteNestedMap,
+  captureDomPrimordials,
+  MODULE_DOM_PRIMORDIALS,
+} = require('./primordials');
 
 const ALLOWED_SLOT_TAG_MAP = _ObjectFreeze(
   (() => {
@@ -46,20 +49,6 @@ const ALLOWED_SLOT_TAG_MAP = _ObjectFreeze(
   })()
 );
 
-function getOwn(obj, key) {
-  if (!obj || typeof obj !== 'object') return undefined;
-  return _ObjectHasOwn(obj, key) ? obj[key] : undefined;
-}
-
-function pushOwnSafe(arr, value) {
-  const desc = _ObjectCreate(null);
-  desc.value = value;
-  desc.enumerable = true;
-  desc.writable = true;
-  desc.configurable = true;
-  _ObjectDefineProperty(arr, arr.length, desc);
-}
-
 /**
  * Creates and returns a configured slot manager instance.
  *
@@ -67,8 +56,15 @@ function pushOwnSafe(arr, value) {
  * @param {{ uiAnchors?: Record<string, unknown>, extraNoTranslateAttributes?: unknown[], styleManager?: unknown | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [], styleManager = null } = {}) {
-  const mountedByKey = new _Map(); // `${pluginId}:${slotId}` -> { hostEl, rootEl, shadowRoot, slotDef }
+function createSlotManager(doc, options) {
+  const rawUiAnchors = getOwn(options, 'uiAnchors');
+  const uiAnchors = rawUiAnchors && typeof rawUiAnchors === 'object' ? rawUiAnchors : {};
+  const rawExtraAttrs = getOwn(options, 'extraNoTranslateAttributes');
+  const extraNoTranslateAttributes = _ArrayIsArray(rawExtraAttrs) ? rawExtraAttrs : [];
+  const styleManager = getOwn(options, 'styleManager') || null;
+  const win = getOwn(options, 'win') || (doc && doc.defaultView ? doc.defaultView : null);
+  const domPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(win);
+  const mountedByPlugin = new _Map(); // pluginId -> Map<slotId, { hostEl, rootEl, shadowRoot, slotDef }>
 
   function findSlotDef(pluginMeta, slotId) {
     const rawSlots = getOwn(pluginMeta, 'uiSlots');
@@ -123,8 +119,7 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
       throw new _Error(`ERR_UNDECLARED_SLOT:${pluginId}:${slotId}`);
     }
 
-    const key = `${pluginId}:${slotId}`;
-    const existing = _MapGet(mountedByKey, key);
+    const existing = getNestedMap(mountedByPlugin, pluginId, slotId);
     if (existing && existing.hostEl) {
       // Check isConnected (fallback to parentNode for lightweight mocks) so React anchor unmount triggers clean remount
       const stillConnected =
@@ -137,7 +132,7 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
       if (existing.shadowRoot && styleManager) {
         styleManager.unregisterShadowRoot(pluginId, slotId, existing.shadowRoot);
       }
-      _MapDelete(mountedByKey, key);
+      deleteNestedMap(mountedByPlugin, pluginId, slotId);
     }
 
     const container = resolveAnchorContainer(slotDef, opts);
@@ -172,19 +167,33 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
     const requestedTag = typeof rawTag === 'string' ? _StringToLowerCase(rawTag) : 'div';
     const safeTag = _ObjectHasOwn(ALLOWED_SLOT_TAG_MAP, requestedTag) ? requestedTag : 'div';
     const hostEl = doc.createElement(safeTag);
+    if (!isTrusted && useShadow && !domPrims.attachShadow && typeof hostEl.attachShadow !== 'function') {
+      throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
+    }
     hostEl.setAttribute('data-addon-host-owner', pluginId);
     hostEl.setAttribute('data-addon-host-slot', slotId);
     hostEl.setAttribute('data-addon-host-slot-kind', slotKind);
     applyNoTranslateAttrs(hostEl, pluginMeta);
-    container.appendChild(hostEl);
 
     let rootEl = hostEl;
     let shadowRoot = null;
 
-    if (useShadow && typeof hostEl.attachShadow === 'function') {
+    if (useShadow && (domPrims.hasNativeDom || domPrims.attachShadow || typeof hostEl.attachShadow === 'function')) {
       const shadowInit = _ObjectCreate(null);
       shadowInit.mode = SHADOW_MODES.OPEN;
-      shadowRoot = hostEl.attachShadow(shadowInit);
+      try {
+        shadowRoot = domPrims.attachShadow
+          ? domPrims.attachShadow(hostEl, shadowInit)
+          : hostEl.attachShadow(shadowInit);
+      } catch (_shErr) {
+        if (!isTrusted || domPrims.hasNativeDom) {
+          throw new _Error(`ERR_RESTRICTED_SHADOW_ISOLATION_FAILED:${pluginId}:${slotId}`);
+        }
+        shadowRoot = null;
+      }
+      if (!shadowRoot) {
+        throw new _Error(`ERR_RESTRICTED_LIGHT_DOM_FORBIDDEN:${pluginId}:${slotId}`);
+      }
       const inner = doc.createElement('div');
       inner.className = 'addon-host-slot-root';
       inner.setAttribute('data-addon-host-owner', pluginId);
@@ -197,25 +206,30 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
         styleManager.registerShadowRoot(pluginId, slotId, shadowRoot);
       }
     }
+    try {
+      container.appendChild(hostEl);
+    } catch (appendErr) {
+      if (shadowRoot && styleManager) {
+        styleManager.unregisterShadowRoot(pluginId, slotId, shadowRoot);
+      }
+      throw appendErr;
+    }
 
     const rec = _ObjectCreate(null);
     rec.hostEl = hostEl;
     rec.rootEl = rootEl;
     rec.shadowRoot = shadowRoot;
     rec.slotDef = slotDef;
-    _MapSet(mountedByKey, key, rec);
+    setNestedMap(mountedByPlugin, pluginId, slotId, rec);
     return rootEl;
   }
 
   function unmountSlot(pluginId, slotId) {
-    const key = `${pluginId}:${slotId}`;
-    const rec = _MapGet(mountedByKey, key);
+    const rec = getNestedMap(mountedByPlugin, pluginId, slotId);
     if (!rec) {
       let crossOwner = false;
-      const suffix = `:${slotId}`;
-      const prefix = `${pluginId}:`;
-      _MapForEach(mountedByKey, (_v, existingKey) => {
-        if (!crossOwner && _StringEndsWith(existingKey, suffix) && !_StringStartsWith(existingKey, prefix)) {
+      _MapForEach(mountedByPlugin, (slotMap, existingPluginId) => {
+        if (!crossOwner && existingPluginId !== pluginId && _MapHas(slotMap, slotId)) {
           crossOwner = true;
         }
       });
@@ -231,20 +245,19 @@ function createSlotManager(doc, { uiAnchors = {}, extraNoTranslateAttributes = [
       try {
         rec.hostEl.parentNode.removeChild(rec.hostEl);
       } catch (err) {
-        reportSafeWarn(`slot-manager:unmountSlot(${key})`, err);
+        reportSafeWarn(`slot-manager:unmountSlot(${pluginId}:${slotId})`, err);
       }
     }
-    _MapDelete(mountedByKey, key);
+    deleteNestedMap(mountedByPlugin, pluginId, slotId);
     return true;
   }
 
   function disposePluginSlots(pluginId) {
+    const slotMap = _MapGet(mountedByPlugin, pluginId);
+    if (!slotMap) return;
     const ownedSlotIds = [];
-    const prefix = `${pluginId}:`;
-    _MapForEach(mountedByKey, (rec, key) => {
-      if (_StringStartsWith(key, prefix)) {
-        pushOwnSafe(ownedSlotIds, getOwn(rec.slotDef, 'slotId'));
-      }
+    _MapForEach(slotMap, (rec, slotId) => {
+      pushOwnSafe(ownedSlotIds, getOwn(rec.slotDef, 'slotId') || slotId);
     });
     for (let i = 0; i < ownedSlotIds.length; i += 1) {
       unmountSlot(pluginId, ownedSlotIds[i]);

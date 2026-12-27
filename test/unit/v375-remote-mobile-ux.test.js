@@ -115,6 +115,9 @@ function makeRemoteUiHarness({
       hasAttribute(k) {
         return attrs.has(String(k));
       },
+      get attributes() {
+        return Array.from(attrs.entries(), ([name, value]) => ({ name, value }));
+      },
       appendChild(child) {
         if (!child) return child;
         if (child.parentNode && typeof child.parentNode.removeChild === 'function') {
@@ -712,7 +715,7 @@ test('TC-V375-RUX-04: pointer drag repositions pill vertically, backdrop dismiss
     // pointercancel reverts active drag
     pill.dispatchEvent({ type: 'pointerdown', isTrusted: true, clientY: 500, pointerId: 3 });
     win.dispatchEvent({ type: 'pointermove', isTrusted: true, clientY: 420 });
-    win.dispatchEvent({ type: 'pointercancel' });
+    win.dispatchEvent({ type: 'pointercancel', isTrusted: true });
     assert.equal(shell.style['--rah-pill-bottom'], '258px');
 
     // Clamps extreme upward drag to vh - 120
@@ -1059,13 +1062,31 @@ test('TC-V380-SETTINGS-01: native Settings host hides floating pill, injects Set
   assert.equal(shell.getAttribute('data-open'), 'false');
   assert.equal(injectedBtn.focusedCount, 1);
 
-  // User enables floating pill manually, re-render reuses existingBtn, Escape focuses pillBtn now
+  // User enables floating pill manually; Escape still restores focus to prior opener (injectedBtn),
+  // and falls back to visible pillBtn when opened without a prior activeElement
   pillToggleBtn.click({ isTrusted: true });
   assert.equal(pillBtn.hasAttribute('hidden'), false);
   assert.equal(pillToggleBtn.textContent, '플로팅 버튼 숨김');
   boot.controller.drawerUi.setOpen(true);
   win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
-  assert.equal(pillBtn.focusedCount >= 1, true);
+  assert.equal(injectedBtn.focusedCount, 2);
+  doc.activeElement = doc.body;
+  const prevPillFocusCount = pillBtn.focusedCount;
+  boot.controller.drawerUi.setOpen(true);
+  win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
+  assert.equal(pillBtn.focusedCount, prevPillFocusCount + 1, 'Escape must fall back to visible pillBtn when prior activeElement is document.body');
+
+  // Hidden/disabled prior trigger must also fall back to visible pillBtn
+  const tempHiddenTrigger = doc.createElement('button');
+  doc.body.appendChild(tempHiddenTrigger);
+  doc.activeElement = tempHiddenTrigger;
+  boot.controller.drawerUi.setOpen(true);
+  tempHiddenTrigger.setAttribute('hidden', 'true');
+  tempHiddenTrigger.hidden = true;
+  win.dispatchEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
+  assert.equal(pillBtn.focusedCount, prevPillFocusCount + 2, 'Escape must skip hidden prior opener and fall back to visible pillBtn');
+  assert.equal(tempHiddenTrigger.focusedCount || 0, 0);
+  doc.body.removeChild(tempHiddenTrigger);
 
   // Switch back to hidden
   pillToggleBtn.click({ isTrusted: true });
@@ -1294,6 +1315,7 @@ test('TC-V380-MOBILE-POLISH-02: mobile Settings nav fallback branches (append ta
   onlyBtn.setAttribute('data-testid', 'settings-nav-item-General');
   const svgIcon = doc.createElement('svg');
   svgIcon.setAttribute('data-fallback-svg', '1');
+  svgIcon.setAttribute('viewBox', '0 0 16 16');
   onlyBtn.appendChild(svgIcon);
   onlyBtn.querySelector = null;
   tailSheet.appendChild(onlyBtn);
@@ -1310,7 +1332,10 @@ test('TC-V380-MOBILE-POLISH-02: mobile Settings nav fallback branches (append ta
     const inserted = tailSheet.querySelector('[data-rah-settings-nav="1"]');
     assert.ok(inserted, 'Direct sibling template at tail (no nextSibling) appends via appendChild');
     assert.equal(tailSheet.children[1], inserted);
-    assert.ok(inserted.querySelector('[data-fallback-svg="1"]'), 'Falls back to children scan when template.querySelector is absent');
+    assert.equal(inserted.querySelector('[data-fallback-svg="1"]'), null, 'cloneSafeSvgIcon must strip non-allowlisted attributes');
+    const clonedSvg = inserted.querySelector('[viewBox="0 0 16 16"]');
+    assert.ok(clonedSvg, 'Falls back to children scan and preserves allowlisted SVG attributes');
+    assert.equal(clonedSvg.getAttribute('aria-hidden'), 'true');
   } finally {
     b1.controller.dispose();
   }

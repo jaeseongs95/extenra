@@ -42,10 +42,19 @@ function makeTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+async function waitForCondition(predicate, label = 'condition', timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.fail(`Timed out after ${timeoutMs}ms waiting for ${label}`);
+}
+
 function rmSafe(targetPath) {
   try {
     fs.rmSync(targetPath, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function createDirLink(targetDir, linkPath) {
@@ -1180,7 +1189,7 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
     };
     app.emit('web-contents-created', {}, wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 40));
+    await waitForCondition(() => Boolean(capturedNonce), 'claimNonce on dom-ready');
     assert.ok(capturedNonce, 'Renderer injector must issue a claimNonce on dom-ready');
 
     const ev = { sender: wc, senderFrame: wc.mainFrame, returnValue: null };
@@ -1378,7 +1387,8 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
     assert.equal(writeSt.ok, true);
     const readSt = await ipcHandle.get(IPC_CHANNELS.STORAGE_READ)(ev, { docGenId, pluginId: 'active-ui' });
     assert.equal(readSt.ok, true);
-    assert.deepEqual(readSt.data, { counter: { v: 7, exp: null } });
+    assert.equal(Object.getPrototypeOf(readSt.data), null);
+    assert.deepEqual({ ...readSt.data }, { counter: { v: 7, exp: null } });
 
     // 7. CLIPBOARD_WRITE, OPEN_EXTERNAL, NET_FETCH_ABORT, CONFIG_REFRESH/ACTION/LIST_BACKUPS/RESTORE_BACKUP, PING, REPORT_ERROR
     assert.equal((await ipcHandle.get(IPC_CHANNELS.CLIPBOARD_WRITE)(ev, null)).reason, 'ERR_INVALID_PAYLOAD');
@@ -1564,7 +1574,7 @@ test('TC-V372-INIT-02: init-main.js clipboard/openExternal unavailable & throw p
     };
     app.emit('web-contents-created', {}, wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 30));
+    await waitForCondition(() => Boolean(capturedNonce), 'claimNonce (ctrl1)');
     const ev = { sender: wc, senderFrame: wc.mainFrame, returnValue: null };
     ipcOn.get(IPC_CHANNELS.CLAIM_NONCE)(ev, capturedNonce);
     const docGenId = ev.returnValue.docGenId;
@@ -1606,7 +1616,7 @@ test('TC-V372-INIT-02: init-main.js clipboard/openExternal unavailable & throw p
     capturedNonce = null;
     app2.emit('web-contents-created', {}, wc);
     wc.emit('dom-ready');
-    await new Promise((r) => setTimeout(r, 30));
+    await waitForCondition(() => Boolean(capturedNonce), 'claimNonce (ctrl2)');
     const ev2 = { sender: wc, senderFrame: wc.mainFrame, returnValue: null };
     ipcOn2.get(IPC_CHANNELS.CLAIM_NONCE)(ev2, capturedNonce);
     const docGenId2 = ev2.returnValue.docGenId;
@@ -1740,7 +1750,9 @@ test('TC-V372-UI-01: buildTrustReviewStrip renders liveMainHookBundleSha256 & bi
       nextApproveOutcome = 'THROW';
       findByAttr(shadow, 'data-ah-approve-confirm', 'mh-ui-plugin').click();
       await new Promise((r) => setTimeout(r, 20));
-      assert.ok(collectText(findByAttr(shadow, 'role', 'alert')).includes('APPROVE_RPC_CRASH'));
+      const rawCrashAlert = collectText(findByAttr(shadow, 'role', 'alert'));
+      assert.ok(rawCrashAlert.length > 0);
+      assert.equal(rawCrashAlert.includes('APPROVE_RPC_CRASH'), false);
     } finally {
       harness.hs.dispose();
     }
@@ -2016,7 +2028,9 @@ test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bi
     nextCheckOutcome = 'THROW';
     findByAttr(shadow, 'data-ah-check-updates', '1').click();
     await new Promise((r) => setTimeout(r, 15));
-    assert.ok(collectText(findByAttr(shadow, 'role', 'alert')).includes('CHK_CRASH'));
+    const chkCrashAlert = collectText(findByAttr(shadow, 'role', 'alert'));
+    assert.ok(chkCrashAlert.length > 0);
+    assert.equal(chkCrashAlert.includes('CHK_CRASH'), false);
 
     findByAttr(shadow, 'data-ah-apply-host-update', '1').click();
     await new Promise((r) => setTimeout(r, 15));
@@ -2030,7 +2044,9 @@ test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bi
     nextHostUpdOutcome = 'THROW';
     findByAttr(shadow, 'data-ah-apply-host-update', '1').click();
     await new Promise((r) => setTimeout(r, 15));
-    assert.ok(collectText(findByAttr(shadow, 'role', 'alert')).includes('HOST_UPD_CRASH'));
+    const hostUpdCrashAlert = collectText(findByAttr(shadow, 'role', 'alert'));
+    assert.ok(hostUpdCrashAlert.length > 0);
+    assert.equal(hostUpdCrashAlert.includes('HOST_UPD_CRASH'), false);
 
     // 2. Trusted Sources Panel: expand, add/remove owner, add/remove repo (with & without PEM), error/throw
     findByAttr(shadow, 'data-ah-trusted-sources-toggle', '1').click();
@@ -2080,7 +2096,9 @@ test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bi
     findByAttr(shadow, 'data-ah-add-owner-input', '1').dispatchEvent({ type: 'input', isTrusted: true });
     findByAttr(shadow, 'data-ah-add-owner-btn', '1').click();
     await new Promise((r) => setTimeout(r, 15));
-    assert.ok(collectText(findByAttr(shadow, 'role', 'alert')).includes('TS_CRASH'));
+    const tsCrashAlert = collectText(findByAttr(shadow, 'role', 'alert'));
+    assert.ok(tsCrashAlert.length > 0);
+    assert.equal(tsCrashAlert.includes('TS_CRASH'), false);
 
     // 3. Plugin Update button: success, requiresTrustApproval, error, throw
     findByAttr(shadow, 'data-ah-update-plugin', 'updatable-addon').click();
@@ -2100,7 +2118,9 @@ test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bi
     nextPluginUpdOutcome = 'THROW';
     findByAttr(shadow, 'data-ah-update-plugin', 'updatable-addon').click();
     await new Promise((r) => setTimeout(r, 15));
-    assert.ok(collectText(findByAttr(shadow, 'role', 'alert')).includes('PLUG_UPD_CRASH'));
+    const plugUpdCrashAlert = collectText(findByAttr(shadow, 'role', 'alert'));
+    assert.ok(plugUpdCrashAlert.length > 0);
+    assert.equal(plugUpdCrashAlert.includes('PLUG_UPD_CRASH'), false);
 
     // 4. Bind Plugin Source strip: open, empty error, save ok, error, throw, cancel
     findByAttr(shadow, 'data-ah-bind-source', 'unbound-addon').click();
@@ -2126,7 +2146,9 @@ test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bi
     nextBindOutcome = 'THROW';
     findByAttr(shadow, 'data-ah-bind-save', 'unbound-addon').click();
     await new Promise((r) => setTimeout(r, 15));
-    assert.ok(collectText(findByAttr(shadow, 'role', 'alert')).includes('BIND_CRASH'));
+    const bindCrashAlert = collectText(findByAttr(shadow, 'role', 'alert'));
+    assert.ok(bindCrashAlert.length > 0);
+    assert.equal(bindCrashAlert.includes('BIND_CRASH'), false);
 
     findByAttr(shadow, 'data-ah-bind-cancel', 'unbound-addon').click();
     assert.equal(findByAttr(shadow, 'data-ah-bind-strip', 'unbound-addon'), null);
@@ -2157,7 +2179,9 @@ test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bi
     nextBridgeOutcome = 'THROW';
     findByAttr(shadow, 'data-ah-bridge-toggle', '1').click();
     await new Promise((r) => setTimeout(r, 15));
-    assert.ok(collectText(findByAttr(shadow, 'role', 'alert')).includes('BRIDGE_CRASH'));
+    const bridgeCrashAlert = collectText(findByAttr(shadow, 'role', 'alert'));
+    assert.ok(bridgeCrashAlert.length > 0);
+    assert.equal(bridgeCrashAlert.includes('BRIDGE_CRASH'), false);
 
     const rotateBtn = findByAttr(shadow, 'data-ah-bridge-rotate-token', '1');
     assert.ok(rotateBtn);
@@ -2189,7 +2213,9 @@ test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bi
     nextRebuildOutcome = 'THROW';
     findByAttr(shadow, 'data-ah-action', 'rebuild-bundle').click();
     await new Promise((r) => setTimeout(r, 15));
-    assert.ok(collectText(findByAttr(shadow, 'role', 'alert')).includes('REBUILD_CRASH'));
+    const rebuildCrashAlert = collectText(findByAttr(shadow, 'role', 'alert'));
+    assert.ok(rebuildCrashAlert.length > 0);
+    assert.equal(rebuildCrashAlert.includes('REBUILD_CRASH'), false);
 
     // Remote addon toggle failure banner
     findByAttr(shadow, 'data-remote-toggle', 'updatable-addon').click();
@@ -2283,12 +2309,16 @@ test('TC-V372-UI-04: Native DOM primordial isNativeTrustedEvent rejects forged e
     constructor(nodeType, ownerDocument) {
       super();
       this.nodeType = nodeType;
-      this.ownerDocument = ownerDocument;
-      this.parentNode = null;
-      this.parentElement = null;
-      this.childNodes = [];
-      this.children = [];
       this.style = {};
+      Object.defineProperties(this, {
+        ownerDocument: { value: ownerDocument, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
+        childNodes: { value: [], writable: true, configurable: true, enumerable: false },
+        children: { value: [], writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get isConnected() {
       let cur = this;
@@ -2498,7 +2528,7 @@ test('TC-V372-UI-04: Native DOM primordial isNativeTrustedEvent rejects forged e
     assert.equal(hs.openPanel(), true);
     await new Promise((r) => setTimeout(r, 25));
 
-    const sr = hs.getElements().shadowRoot;
+    const sr = hs.getClosedShadowRoots()[0];
     const checkBtn = findByAttr(sr, 'data-ah-check-updates', '1');
     assert.ok(checkBtn);
 
@@ -2575,7 +2605,7 @@ test('TC-V372-UI-04: Native DOM primordial isNativeTrustedEvent rejects forged e
       hs2.start();
       hs2.openPanel();
       await new Promise((r) => setTimeout(r, 25));
-      const btn2 = findByAttr(hs2.getElements().shadowRoot, 'data-ah-check-updates', '1');
+      const btn2 = findByAttr(hs2.getClosedShadowRoots()[0], 'data-ah-check-updates', '1');
       assert.ok(btn2);
       btn2.dispatchRaw('click', new OwnPropEvent('click', 'configurable'));
       btn2.dispatchRaw('click', new OwnPropEvent('click', 'writable'));
@@ -2585,7 +2615,7 @@ test('TC-V372-UI-04: Native DOM primordial isNativeTrustedEvent rejects forged e
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(checkCalls2, 1);
 
-      const btn2Again = findByAttr(hs2.getElements().shadowRoot, 'data-ah-check-updates', '1');
+      const btn2Again = findByAttr(hs2.getClosedShadowRoots()[0], 'data-ah-check-updates', '1');
       btn2Again.dispatchRaw('click', new OwnPropEvent('click', 'getter-nonconfig'));
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(checkCalls2, 2);

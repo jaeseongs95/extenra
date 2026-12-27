@@ -20,6 +20,8 @@ const {
   _StringToLowerCase,
   _StringEndsWith,
   _RegExpExec,
+  _ObjectHasOwn,
+  getOwn,
   reportSafeWarn,
   _Boolean,
 } = require('./primordials');
@@ -43,6 +45,7 @@ function isSingleNodeIgnored(cur, extraAttrs, ignoreSet) {
       return true;
     }
     for (let i = 0; i < extraAttrs.length; i += 1) {
+      if (!_ObjectHasOwn(extraAttrs, i)) continue;
       const attrVal = cur.getAttribute(extraAttrs[i]);
       if (attrVal !== null && attrVal !== 'false') return true;
     }
@@ -74,7 +77,9 @@ function walkAncestorsIgnored(node, extraAttrs, ignoreSet, visited) {
 
 function buildSetFromArray(arr) {
   const s = new _Set();
-  for (let i = 0; i < arr.length; i += 1) _SetAdd(s, arr[i]);
+  for (let i = 0; i < arr.length; i += 1) {
+    if (_ObjectHasOwn(arr, i)) _SetAdd(s, arr[i]);
+  }
   return s;
 }
 
@@ -99,22 +104,29 @@ function isNodeIgnored(node, extraNoTranslateAttributes = [], ignoreElements = [
  * @param {{ extraNoTranslateAttributes?: unknown[], ignoreElements?: unknown[] }} [options]
  * @returns {boolean}
  */
-function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], ignoreElements = [] } = {}) {
+function isElementInsideIgnored(nodeOrEvent, options) {
   if (!nodeOrEvent) return false;
+  const extraNoTranslateAttributes = getOwn(options, 'extraNoTranslateAttributes');
+  const ignoreElements = getOwn(options, 'ignoreElements');
   const ignoreSet = _ArrayIsArray(ignoreElements) && ignoreElements.length > 0 ? buildSetFromArray(ignoreElements) : null;
   const extraAttrs = _ArrayIsArray(extraNoTranslateAttributes) ? extraNoTranslateAttributes : [];
 
   // Distinguish DOM nodes (e.g. <a>, <form>, <area>, <base> which have a `.target` property) from Events
   const isDomNode = typeof nodeOrEvent.nodeType === 'number';
-  if (!isDomNode && typeof nodeOrEvent === 'object' && ('target' in nodeOrEvent || typeof nodeOrEvent.composedPath === 'function')) {
+  if (!isDomNode && typeof nodeOrEvent === 'object' && (_ObjectHasOwn(nodeOrEvent, 'target') || typeof nodeOrEvent.composedPath === 'function')) {
     let pathNodes = [];
     if (typeof nodeOrEvent.composedPath === 'function') {
-      pathNodes = nodeOrEvent.composedPath();
-    } else if (nodeOrEvent.target) {
+      const rawPath = nodeOrEvent.composedPath();
+      pathNodes =
+        _ArrayIsArray(rawPath) || (rawPath && typeof rawPath === 'object' && typeof rawPath.length === 'number')
+          ? rawPath
+          : [];
+    } else if (_ObjectHasOwn(nodeOrEvent, 'target') && nodeOrEvent.target) {
       pathNodes = [nodeOrEvent.target];
     }
     const visited = new _Set();
     for (let i = 0; i < pathNodes.length; i += 1) {
+      if (!_ObjectHasOwn(pathNodes, i)) continue;
       const n = pathNodes[i];
       if (!n) continue;
       if (walkAncestorsIgnored(n, extraAttrs, ignoreSet, visited)) return true;
@@ -125,14 +137,14 @@ function isElementInsideIgnored(nodeOrEvent, { extraNoTranslateAttributes = [], 
   return walkAncestorsIgnored(nodeOrEvent, extraAttrs, ignoreSet, null);
 }
 
-const SIMPLE_ATTR_SELECTOR_RE = /^([a-zA-Z0-9_-]+)?\[([^=\]$]+)(?:(\$=|=)"([^"]*)")?\]$/;
+const SIMPLE_ATTR_SELECTOR_RE = /^([a-zA-Z0-9_-]+)?\[([^=\]$]+)(?:(\$=|=)"([^"]*)")?]$/;
 
 /**
  * Returns whether dom selector.
  *
  * @param {Record<string, unknown>} el
  * @param {Record<string, unknown>} sel
- * @param {string | null} [getAttr]
+ * @param {((el: unknown, attr: string) => unknown) | null} [getAttr]
  * @returns {boolean}
  */
 function matchesDomSelector(el, sel, getAttr = null) {
@@ -172,13 +184,18 @@ function matchesDomSelector(el, sel, getAttr = null) {
  * @param {{ getAttr?: unknown | null, maxHops?: number }} [options]
  * @returns {boolean}
  */
-function isInsideSelectorList(node, selectors, { getAttr = null, maxHops = 128 } = {}) {
+function isInsideSelectorList(node, selectors, options) {
   if (!node || !_ArrayIsArray(selectors) || selectors.length === 0) return false;
+  const rawGetAttr = getOwn(options, 'getAttr');
+  const getAttr = typeof rawGetAttr === 'function' ? rawGetAttr : null;
+  const rawMaxHops = getOwn(options, 'maxHops');
+  const maxHops = typeof rawMaxHops === 'number' ? rawMaxHops : 128;
   let cur = node.nodeType === 1 ? node : node.parentElement || node.parentNode;
   let hops = 0;
   while (cur && cur.nodeType === 1 && hops < maxHops) {
     hops += 1;
     for (let i = 0; i < selectors.length; i += 1) {
+      if (!_ObjectHasOwn(selectors, i)) continue;
       if (matchesDomSelector(cur, selectors[i], getAttr)) return true;
     }
     cur = cur.parentElement || cur.parentNode;

@@ -9,7 +9,8 @@ const { BOUNDED_READ_FAILURE_KINDS } = require('../../core/domain-enums');
  * - Strict exact-path allowlist (`/<token>/`, `/<token>/install`, `/<token>/<userscript>`,
  *   `/<token>/<meta>`, `/<token>/<hostLib>`), rejecting wrong tokens, non-GET/HEAD methods,
  *   and path traversal with 404/405.
- * - Sends `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
+ * - Sends `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+ *   `X-Frame-Options: DENY`, and `frame-ancestors 'none'` CSP on the install landing page.
  * - Auto-shuts down after `ttlSec` (default 300s) or immediately after the first `.user.js`
  *   download when `once: true`.
  */
@@ -31,6 +32,36 @@ const MIN_TTL_SEC = 5;
 const MAX_TTL_SEC = 3600;
 const MAX_ASSET_BYTES = 8 * 1024 * 1024;
 const SAFE_FILENAME_RE = /^[a-zA-Z0-9._-]+$/;
+const BASELINE_CSP = "frame-ancestors 'none'";
+
+const _FunctionCall = Function.prototype.call;
+const _ObjectEntries = Object.entries;
+const _ObjectFreeze = Object.freeze;
+const _ObjectKeys = Object.keys;
+const _ObjectHasOwn = _FunctionCall.bind(Object.prototype.hasOwnProperty);
+const _ArrayIsArray = Array.isArray;
+const _ArraySort = _FunctionCall.bind(Array.prototype.sort);
+const _Set = Set;
+const _SetAdd = _FunctionCall.bind(Set.prototype.add);
+const _SetHas = _FunctionCall.bind(Set.prototype.has);
+const _Boolean = Boolean;
+const _Number = Number;
+const _NumberIsFinite = Number.isFinite;
+const _NumberIsInteger = Number.isInteger;
+const _MathMax = Math.max;
+const _MathMin = Math.min;
+const _MathFloor = Math.floor;
+const _String = String;
+const _StringTrim = _FunctionCall.bind(String.prototype.trim);
+const _StringToLowerCase = _FunctionCall.bind(String.prototype.toLowerCase);
+const _StringIncludes = _FunctionCall.bind(String.prototype.includes);
+const _StringEndsWith = _FunctionCall.bind(String.prototype.endsWith);
+const _RegExpExec = _FunctionCall.bind(RegExp.prototype.exec);
+
+function readOwn(obj, key, defaultVal) {
+  if (!obj || typeof obj !== 'object') return defaultVal;
+  return _ObjectHasOwn(obj, key) && obj[key] !== undefined ? obj[key] : defaultVal;
+}
 
 function escapeHtmlText(value) {
   return String(value || '')
@@ -82,9 +113,9 @@ function pickLanIpv4Address(networkInterfaces = null) {
   const privateCandidates = [];
   const otherCandidates = [];
 
-  for (const [name, entries] of Object.entries(ifaces || {})) {
-    if (!Array.isArray(entries)) continue;
-    const lowerName = String(name || '').toLowerCase();
+  for (const [name, entries] of _ObjectEntries(ifaces || {})) {
+    if (!_ArrayIsArray(entries)) continue;
+    const lowerName = _StringToLowerCase(_String(name || ''));
     const isVirtual =
       lowerName.includes('vethernet') ||
       lowerName.includes('wsl') ||
@@ -94,13 +125,17 @@ function pickLanIpv4Address(networkInterfaces = null) {
       lowerName.includes('tailscale') ||
       lowerName.includes('loopback');
 
-    for (const ent of entries) {
-      if (!ent || ent.internal) continue;
-      const isV4 = ent.family === 'IPv4' || ent.family === 4;
-      if (!isV4 || typeof ent.address !== 'string' || !ent.address) continue;
-      if (ent.address.startsWith('169.254.')) continue; // link-local APIPA
-      const item = { address: ent.address, isVirtual, name };
-      if (isPrivateLanIpv4(ent.address)) {
+    for (let i = 0; i < entries.length; i += 1) {
+      if (!_ObjectHasOwn(entries, i)) continue;
+      const ent = entries[i];
+      if (!ent || typeof ent !== 'object' || readOwn(ent, 'internal', false)) continue;
+      const family = readOwn(ent, 'family', null);
+      const addr = readOwn(ent, 'address', null);
+      const isV4 = family === 'IPv4' || family === 4;
+      if (!isV4 || typeof addr !== 'string' || !addr) continue;
+      if (addr.startsWith('169.254.')) continue; // link-local APIPA
+      const item = { address: addr, isVirtual, name };
+      if (isPrivateLanIpv4(addr)) {
         privateCandidates.push(item);
       } else {
         otherCandidates.push(item);
@@ -108,8 +143,8 @@ function pickLanIpv4Address(networkInterfaces = null) {
     }
   }
 
-  privateCandidates.sort((a, b) => Number(a.isVirtual) - Number(b.isVirtual));
-  otherCandidates.sort((a, b) => Number(a.isVirtual) - Number(b.isVirtual));
+  _ArraySort(privateCandidates, (a, b) => _Number(a.isVirtual) - _Number(b.isVirtual));
+  _ArraySort(otherCandidates, (a, b) => _Number(a.isVirtual) - _Number(b.isVirtual));
 
   if (privateCandidates.length > 0) return privateCandidates[0].address;
   if (otherCandidates.length > 0) return otherCandidates[0].address;
@@ -143,23 +178,49 @@ function resolveDistAssets(distDir) {
     maxBytes: MAX_ASSET_BYTES,
     encoding: 'utf8',
   });
-  if (manifestRead.ok && typeof manifestRead.text === 'string') {
+  const manifestText = readOwn(manifestRead, 'text', null);
+  if (readOwn(manifestRead, 'ok', false) === true && typeof manifestText === 'string') {
     try {
-      manifest = JSON.parse(manifestRead.text);
+      manifest = JSON.parse(manifestText);
     } catch (_err) {
       manifest = null;
     }
   }
 
+  const manifestFilesObj = readOwn(manifest, 'files', null);
   const manifestFiles =
-    manifest && manifest.files && typeof manifest.files === 'object' ? Object.keys(manifest.files) : [];
+    manifestFilesObj && typeof manifestFilesObj === 'object' ? _ObjectKeys(manifestFilesObj) : [];
   const dirEntries = fs.readdirSync(absDir);
-  const candidatePool = Array.from(new Set([...manifestFiles, ...dirEntries])).filter(
-    (name) => typeof name === 'string' && !name.includes('/') && !name.includes('\\') && SAFE_FILENAME_RE.test(name)
-  );
+  const seenCandidates = new _Set();
+  const candidatePool = [];
+  const appendCandidates = (list) => {
+    for (let i = 0; i < list.length; i += 1) {
+      if (!_ObjectHasOwn(list, i)) continue;
+      const name = list[i];
+      if (
+        typeof name !== 'string' ||
+        _StringIncludes(name, '/') ||
+        _StringIncludes(name, '\\') ||
+        _RegExpExec(SAFE_FILENAME_RE, name) === null ||
+        _SetHas(seenCandidates, name)
+      ) {
+        continue;
+      }
+      _SetAdd(seenCandidates, name);
+      candidatePool.push(name);
+    }
+  };
+  appendCandidates(manifestFiles);
+  appendCandidates(dirEntries);
 
   function findValidBySuffix(suffix) {
-    const name = candidatePool.find((n) => n.endsWith(suffix));
+    let name = null;
+    for (let i = 0; i < candidatePool.length; i += 1) {
+      if (_StringEndsWith(candidatePool[i], suffix)) {
+        name = candidatePool[i];
+        break;
+      }
+    }
     if (!name) return null;
     const full = path.join(absDir, name);
     if (!isRegularNonSymlinkFile(full)) return null;
@@ -173,17 +234,24 @@ function resolveDistAssets(distDir) {
   const meta = findValidBySuffix('.meta.js');
   const hostLib = findValidBySuffix('.lib.js');
 
+  const rawBuildSha8 = readOwn(manifest, 'buildSha8', null);
+  const rawAddonCount = readOwn(manifest, 'addonCount', null);
   return {
     distDir: absDir,
-    buildSha8: manifest && typeof manifest.buildSha8 === 'string' ? manifest.buildSha8 : null,
-    addonCount: manifest && Number.isInteger(manifest.addonCount) ? manifest.addonCount : null,
+    buildSha8: typeof rawBuildSha8 === 'string' ? rawBuildSha8 : null,
+    addonCount: _NumberIsInteger(rawAddonCount) ? rawAddonCount : null,
     userscript,
     meta,
     hostLib,
   };
 }
 
-function buildInstallLandingHtml({ userscriptUrl, userscriptFileName, metaUrl, buildSha8, addonCount }) {
+function buildInstallLandingHtml(rawOptions = null) {
+  const userscriptUrl = readOwn(rawOptions, 'userscriptUrl', '');
+  const userscriptFileName = readOwn(rawOptions, 'userscriptFileName', '');
+  const metaUrl = readOwn(rawOptions, 'metaUrl', null);
+  const buildSha8 = readOwn(rawOptions, 'buildSha8', null);
+  const addonCount = readOwn(rawOptions, 'addonCount', null);
   const safeUrl = escapeHtmlText(userscriptUrl);
   const safeName = escapeHtmlText(userscriptFileName);
   const safeMeta = metaUrl ? escapeHtmlText(metaUrl) : '';
@@ -198,16 +266,18 @@ function buildInstallLandingHtml({ userscriptUrl, userscriptFileName, metaUrl, b
     '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">',
     '<title>Remote Web Userscript Install</title>',
     '<style>',
-    'body{margin:0;padding:24px 16px;font-family:system-ui,-apple-system,sans-serif;background:#0d1117;color:#e6edf3;line-height:1.5;}',
+    'body{margin:0;padding:24px 16px;font-family:system-ui,-apple-system,sans-serif;background:#0d1117;color:#e6edf3;line-height:1.5;word-break:keep-all;overflow-wrap:break-word;}',
     '.card{max-width:460px;margin:0 auto;background:#161b22;border:1px solid #30363d;border-radius:14px;padding:20px;}',
     'h1{margin:0 0 8px;font-size:18px;}',
     'p{margin:0 0 14px;color:#8b949e;font-size:14px;}',
     '.meta{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;font-size:12px;color:#a5d6ff;}',
     '.pill{background:rgba(121,192,255,.14);border-radius:999px;padding:3px 10px;}',
     'a.btn{display:block;text-align:center;min-height:44px;line-height:44px;border-radius:10px;background:#238636;color:#fff;font-weight:600;text-decoration:none;font-size:15px;}',
-    'a.sub{display:block;text-align:center;margin-top:10px;color:#79c0ff;font-size:13px;}',
+    'a.sub{display:flex;align-items:center;justify-content:center;min-height:28px;margin-top:10px;padding:4px 8px;color:#79c0ff;font-size:13px;}',
+    'a.btn:focus-visible,a.sub:focus-visible{outline:2px solid #79c0ff;outline-offset:2px;}',
     'ol{margin:16px 0 0;padding-left:20px;color:#c9d1d9;font-size:13px;}',
     'li{margin-bottom:6px;}',
+    '@media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:0.01ms!important;transition-duration:0.01ms!important;scroll-behavior:auto!important;}}',
     '</style>',
     '</head>',
     '<body>',
@@ -231,32 +301,31 @@ function buildInstallLandingHtml({ userscriptUrl, userscriptFileName, metaUrl, b
 /**
  * Starts an ephemeral, token-gated same-Wi-Fi LAN HTTP helper serving one-time Remote Web Userscript downloads.
  *
- * @param {Record<string, unknown>} options
+ * @param {Record<string, unknown> | null} [rawOptions=null]
  * @returns {Promise<Record<string, unknown>>}
  */
-function startRemoteLanServer({
-  distDir,
-  bindHost = '0.0.0.0',
-  advertiseHost = null,
-  port = 0,
-  ttlSec = DEFAULT_TTL_SEC,
-  once = false,
-  token = null,
-  onDownload = null,
-  onClose = null,
-} = {}) {
+function startRemoteLanServer(rawOptions = null) {
+  const distDir = readOwn(rawOptions, 'distDir', undefined);
+  const bindHost = readOwn(rawOptions, 'bindHost', '0.0.0.0');
+  const advertiseHost = readOwn(rawOptions, 'advertiseHost', null);
+  const port = readOwn(rawOptions, 'port', 0);
+  const ttlSec = readOwn(rawOptions, 'ttlSec', DEFAULT_TTL_SEC);
+  const once = readOwn(rawOptions, 'once', false) === true;
+  const token = readOwn(rawOptions, 'token', null);
+  const onDownload = readOwn(rawOptions, 'onDownload', null);
+  const onClose = readOwn(rawOptions, 'onClose', null);
   const assets = resolveDistAssets(distDir);
   const effectiveToken =
     typeof token === 'string' && /^[a-f0-9]{32,64}$/i.test(token)
-      ? token.toLowerCase()
+      ? _StringToLowerCase(token)
       : crypto.randomBytes(16).toString('hex');
-  const effectiveTtlSec = Number.isFinite(Number(ttlSec))
-    ? Math.max(MIN_TTL_SEC, Math.min(MAX_TTL_SEC, Math.floor(Number(ttlSec))))
+  const effectiveTtlSec = _NumberIsFinite(_Number(ttlSec))
+    ? _MathMax(MIN_TTL_SEC, _MathMin(MAX_TTL_SEC, _MathFloor(_Number(ttlSec))))
     : DEFAULT_TTL_SEC;
 
   let displayHost;
-  if (typeof advertiseHost === 'string' && advertiseHost.trim()) {
-    displayHost = advertiseHost.trim();
+  if (typeof advertiseHost === 'string' && _StringTrim(advertiseHost)) {
+    displayHost = _StringTrim(advertiseHost);
   } else if (bindHost && bindHost !== '0.0.0.0' && bindHost !== '::') {
     displayHost = bindHost;
   } else {
@@ -267,7 +336,6 @@ function startRemoteLanServer({
   const metaRoute = assets.meta ? `/${effectiveToken}/${assets.meta.fileName}` : null;
   const hostLibRoute = assets.hostLib ? `/${effectiveToken}/${assets.hostLib.fileName}` : null;
   const rootRoute = `/${effectiveToken}/`;
-  const installRoute = `/${effectiveToken}/install`;
 
   const expectedTokenDigest = crypto.hash('sha256', effectiveToken, 'buffer');
   function isMatchingSessionToken(candidateToken) {
@@ -307,13 +375,17 @@ function startRemoteLanServer({
   let downloadCount = 0;
   let lastCallbackError = null;
 
-  function setSecurityHeaders(res, contentType, extra = {}) {
+  function setSecurityHeaders(res, contentType, extra = null) {
     res.setHeader('Content-Type', contentType);
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    for (const [k, v] of Object.entries(extra)) {
-      res.setHeader(k, v);
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', BASELINE_CSP);
+    if (extra && typeof extra === 'object') {
+      for (const [k, v] of _ObjectEntries(extra)) {
+        res.setHeader(k, v);
+      }
     }
   }
 
@@ -356,7 +428,8 @@ function startRemoteLanServer({
         addonCount: assets.addonCount,
       });
       setSecurityHeaders(res, 'text/html; charset=utf-8', {
-        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+        'Content-Security-Policy':
+          "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       });
       res.statusCode = 200;
       if (method === 'HEAD') res.end();
@@ -400,23 +473,27 @@ function startRemoteLanServer({
           releaseOnceSlotOnReadError();
           return;
         }
-        if (!readRes.ok || !readRes.stat || readRes.stat.size <= 0) {
+        const readOk = readOwn(readRes, 'ok', false) === true;
+        const readStat = readOwn(readRes, 'stat', null);
+        const readKind = readOwn(readRes, 'kind', null);
+        const readBuf = readOwn(readRes, 'buffer', null);
+        if (!readOk || !readStat || readStat.size <= 0) {
           releaseOnceSlotOnReadError();
           setSecurityHeaders(res, 'text/plain; charset=utf-8');
           const notFound =
-            readRes.kind === BOUNDED_READ_FAILURE_KINDS.ENOENT ||
-            readRes.kind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
-            readRes.kind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
-            readRes.kind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
-            readRes.kind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE ||
-            readRes.kind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH ||
-            (readRes.stat && readRes.stat.size <= 0);
+            readKind === BOUNDED_READ_FAILURE_KINDS.ENOENT ||
+            readKind === BOUNDED_READ_FAILURE_KINDS.SYMLINK ||
+            readKind === BOUNDED_READ_FAILURE_KINDS.HARDLINK ||
+            readKind === BOUNDED_READ_FAILURE_KINDS.NOT_REGULAR ||
+            readKind === BOUNDED_READ_FAILURE_KINDS.TOO_LARGE ||
+            readKind === BOUNDED_READ_FAILURE_KINDS.UNSAFE_PATH ||
+            (readStat && readStat.size <= 0);
           res.statusCode = notFound ? 404 : 500;
           res.end(notFound ? 'Not Found\n' : 'Internal Server Error\n');
           return;
         }
 
-        const contentLength = method === 'HEAD' ? readRes.stat.size : readRes.buffer.length;
+        const contentLength = method === 'HEAD' ? readStat.size : readBuf.length;
         setSecurityHeaders(res, assetEntry.contentType, {
           'Content-Length': String(contentLength),
         });
@@ -443,7 +520,7 @@ function startRemoteLanServer({
         }
 
         if (method === 'HEAD') res.end();
-        else res.end(readRes.buffer);
+        else res.end(readBuf);
       })
       .catch(() => {
         releaseOnceSlotOnReadError();
@@ -454,6 +531,8 @@ function startRemoteLanServer({
       });
   });
 
+  server.headersTimeout = 10000;
+  server.requestTimeout = 15000;
   let closePromise = null;
 
   function close(reason = 'manual') {
@@ -468,8 +547,16 @@ function startRemoteLanServer({
       onceTimer = null;
     }
     closePromise = new Promise((resolve) => {
+      let forceTimer = null;
+      const clearForceTimer = () => {
+        if (forceTimer) {
+          clearTimeout(forceTimer);
+          forceTimer = null;
+        }
+      };
       try {
         server.close((closeErr) => {
+          clearForceTimer();
           if (typeof onClose === 'function') {
             try {
               onClose({ reason, downloadCount });
@@ -488,7 +575,18 @@ function startRemoteLanServer({
           }
           resolve({ ok: true, reason, downloadCount });
         });
+        if (typeof server.closeIdleConnections === 'function') {
+          server.closeIdleConnections();
+        }
+        if (typeof server.closeAllConnections === 'function') {
+          forceTimer = setTimeout(() => {
+            forceTimer = null;
+            server.closeAllConnections();
+          }, 250);
+          if (typeof forceTimer.unref === 'function') forceTimer.unref();
+        }
       } catch (err) {
+        clearForceTimer();
         resolve({
           ok: false,
           reason,
@@ -512,21 +610,21 @@ function startRemoteLanServer({
         const userscriptUrl = `${baseOrigin}${userscriptRoute}`;
         const metaUrl = metaRoute ? `${baseOrigin}${metaRoute}` : null;
         const hostLibUrl = hostLibRoute ? `${baseOrigin}${hostLibRoute}` : null;
-        const qrAscii = renderQrAscii(userscriptUrl, { quietZone: 2 });
+        const qrAscii = renderQrAscii(userscriptUrl, { quietZone: 4 });
 
         ttlTimer = setTimeout(() => {
           void close('ttl_expired');
         }, effectiveTtlSec * 1000);
 
         resolve(
-          Object.freeze({
+          _ObjectFreeze({
             ok: true,
             bindHost,
             advertiseHost: displayHost,
             port: actualPort,
             token: effectiveToken,
             ttlSec: effectiveTtlSec,
-            once: Boolean(once),
+            once: _Boolean(once),
             installUrl,
             userscriptUrl,
             metaUrl,

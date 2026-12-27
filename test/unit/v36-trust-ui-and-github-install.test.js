@@ -7,7 +7,6 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
-const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 
 const {
@@ -576,7 +575,7 @@ test('TC-V36-ADM-01: hostAdminService approveAddonTrust, revokeAddonTrust, insta
     assert.equal(bridgeCalls.length, 3);
 
     // IPC wiring via initMain + controller
-    fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 1, approved: {} }), 'utf8');
+    fs.writeFileSync(trustPolicyPath, JSON.stringify({ schemaVersion: 2, approved: {} }), 'utf8');
     const ipcHandlers = new Map();
     const wcExecs = [];
     const mockApp = {
@@ -935,8 +934,10 @@ test('TC-V36-CLI-01: CLI --install-github delegates to AddonStorePort.installFro
       assert.equal(cliOk.ok, true);
       assert.equal(cliOk.ref, 'v1.0.0');
 
-      const cliMissing = await fakeCli.runCli(['--install-github'], { addonsDir, pluginsRootDir });
-      assert.equal(cliMissing.reason, 'ERR_MISSING_GITHUB_URL');
+      await assert.rejects(
+        () => fakeCli.runCli(['--install-github'], { addonsDir, pluginsRootDir }),
+        /ERR_INVALID_CLI_OPTION:missing value for --install-github/
+      );
       process.exitCode = 0;
     } finally {
       process.stdout.write = stdoutOrig;

@@ -25,6 +25,7 @@ const {
   _StringSplit,
   _StringIncludes,
   _NumberIsFinite,
+  _NumberNaN,
   _MathMax,
   _MathMin,
   _MathRound,
@@ -32,6 +33,10 @@ const {
   _MathCeil,
   _MathAbs,
   _Number,
+  getOwn,
+  PASSIVE_LISTENER_OPTIONS,
+  CAPTURE_PASSIVE_LISTENER_OPTIONS,
+  FALSE_CAPTURE_OPTIONS,
   reportSafeWarn,
 } = require('./primordials');
 const _NativeResizeObserver =
@@ -63,6 +68,9 @@ const VALID_ALIGNS = (() => {
 })();
 
 function toFiniteNumber(value, fallback) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return fallback;
+  }
   const n = _Number(value);
   return _NumberIsFinite(n) ? n : fallback;
 }
@@ -82,7 +90,14 @@ function parsePrefer(rawPrefer) {
   return { side, align };
 }
 
-function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, prefer, offset, margin }) {
+function computeAnchoredPosition(params) {
+  const anchorRect = getOwn(params, 'anchorRect');
+  const boxWidth = getOwn(params, 'boxWidth');
+  const boxHeight = getOwn(params, 'boxHeight');
+  const bounds = getOwn(params, 'bounds');
+  const prefer = getOwn(params, 'prefer');
+  const offset = getOwn(params, 'offset');
+  const margin = getOwn(params, 'margin');
   const { side, align } = parsePrefer(prefer);
   const minLeft = bounds.left + margin;
   const maxLeft = _MathMax(minLeft, bounds.right - margin - boxWidth);
@@ -111,8 +126,8 @@ function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, pref
     flipped = true;
   }
 
-  let rawLeft = minLeft;
-  let rawTop = minTop;
+  let rawLeft;
+  let rawTop;
 
   if (resolvedSide === PLACEMENT_SIDES.BOTTOM || resolvedSide === PLACEMENT_SIDES.TOP) {
     rawTop = resolvedSide === PLACEMENT_SIDES.BOTTOM ? anchorRect.bottom + offset : anchorRect.top - offset - boxHeight;
@@ -155,15 +170,21 @@ function computeAnchoredPosition({ anchorRect, boxWidth, boxHeight, bounds, pref
  * @param {{ surfaceGeometry?: unknown | null, uiAnchors?: Record<string, unknown> }} [options]
  * @returns {Record<string, unknown>}
  */
-function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {} } = {}) {
+function createPlacementEngine(doc, win, options) {
+  const surfaceGeometry = getOwn(options, 'surfaceGeometry') || null;
+  const rawUiAnchors = getOwn(options, 'uiAnchors');
+  const uiAnchors = rawUiAnchors && typeof rawUiAnchors === 'object' ? rawUiAnchors : {};
   function resolveAnchorElement(spec) {
     if (!spec || typeof spec !== 'object') return null;
-    if (spec.anchorEl && typeof spec.anchorEl.getBoundingClientRect === 'function') {
-      return spec.anchorEl;
+    const anchorEl = getOwn(spec, 'anchorEl');
+    if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
+      return anchorEl;
     }
-    if (typeof spec.anchorKey === 'string' && spec.anchorKey && uiAnchors && _ObjectHasOwn(uiAnchors, spec.anchorKey) && _ArrayIsArray(uiAnchors[spec.anchorKey])) {
-      const sels = uiAnchors[spec.anchorKey];
+    const anchorKey = getOwn(spec, 'anchorKey');
+    if (typeof anchorKey === 'string' && anchorKey && uiAnchors && _ObjectHasOwn(uiAnchors, anchorKey) && _ArrayIsArray(uiAnchors[anchorKey])) {
+      const sels = uiAnchors[anchorKey];
       for (let i = 0; i < sels.length; i += 1) {
+        if (!_ObjectHasOwn(sels, i)) continue;
         try {
           const el = doc && typeof doc.querySelector === 'function' ? doc.querySelector(sels[i]) : null;
           if (el && typeof el.getBoundingClientRect === 'function') return el;
@@ -177,7 +198,8 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
 
   function getSurfaceRect(spec, anchorEl) {
     if (surfaceGeometry && typeof surfaceGeometry.getSurfaceBounds === 'function') {
-      const surfaceArg = spec && typeof spec.surface === 'string' && spec.surface ? spec.surface : RESERVED_SURFACE_IDS.AUTO;
+      const rawSurface = getOwn(spec, 'surface');
+      const surfaceArg = typeof rawSurface === 'string' && rawSurface ? rawSurface : RESERVED_SURFACE_IDS.AUTO;
       const b = surfaceGeometry.getSurfaceBounds(anchorEl ? { surface: surfaceArg, anchorEl } : surfaceArg);
       if (b && b.viewport && b.viewport.width > 0 && b.viewport.height > 0) {
         return b;
@@ -199,11 +221,12 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     };
   }
 
-  function computePlacement(spec = {}, overlaySize = {}) {
-    const requestedZone = typeof spec.zone === 'string' ? _StringToLowerCase(_StringTrim(spec.zone)) : PLACEMENT_ZONES.SURFACE_CENTER;
-    const margin = _MathMax(0, toFiniteNumber(spec.margin, DEFAULT_VIEWPORT_MARGIN_PX));
-    const offset = _MathMax(0, toFiniteNumber(spec.offset, DEFAULT_OFFSET_PX));
-    const mobileBp = _MathMax(0, toFiniteNumber(spec.mobileBreakpointPx, DEFAULT_MOBILE_BREAKPOINT_PX));
+  function computePlacement(spec, overlaySize) {
+    const rawZone = getOwn(spec, 'zone');
+    const requestedZone = typeof rawZone === 'string' ? _StringToLowerCase(_StringTrim(rawZone)) : PLACEMENT_ZONES.SURFACE_CENTER;
+    const margin = _MathMax(0, toFiniteNumber(getOwn(spec, 'margin'), DEFAULT_VIEWPORT_MARGIN_PX));
+    const offset = _MathMax(0, toFiniteNumber(getOwn(spec, 'offset'), DEFAULT_OFFSET_PX));
+    const mobileBp = _MathMax(0, toFiniteNumber(getOwn(spec, 'mobileBreakpointPx'), DEFAULT_MOBILE_BREAKPOINT_PX));
     const anchorEl = resolveAnchorElement(spec);
     const bounds = getSurfaceRect(spec, anchorEl);
     const vw = bounds.viewport.width;
@@ -223,15 +246,19 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     const maxSafeBottom = _MathFloor(safeBottom - margin);
     const surfaceSpanH = _MathMax(120, maxSafeBottom - minSafeTop);
 
-    const maxW = _MathMax(200, _MathMin(toFiniteNumber(spec.maxWidth, vw - margin * 2), vw - margin * 2));
-    const maxH = _MathMax(120, _MathMin(toFiniteNumber(spec.maxHeight, surfaceSpanH), surfaceSpanH));
-    const explicitW = _NumberIsFinite(_Number(spec.width)) && _Number(spec.width) > 0 ? _Number(spec.width) : null;
-    const explicitH = _NumberIsFinite(_Number(spec.height)) && _Number(spec.height) > 0 ? _Number(spec.height) : null;
-    const boxWidth = _MathMin(maxW, _MathMax(160, explicitW || toFiniteNumber(overlaySize.width, 320)));
-    const boxHeight = _MathMin(maxH, _MathMax(80, explicitH || toFiniteNumber(overlaySize.height, 220)));
+    const maxW = _MathMax(200, _MathMin(toFiniteNumber(getOwn(spec, 'maxWidth'), vw - margin * 2), vw - margin * 2));
+    const maxH = _MathMax(120, _MathMin(toFiniteNumber(getOwn(spec, 'maxHeight'), surfaceSpanH), surfaceSpanH));
+    const specW = getOwn(spec, 'width');
+    const specH = getOwn(spec, 'height');
+    const coercedW = typeof specW === 'number' ? specW : typeof specW === 'string' && _StringTrim(specW) !== '' ? _Number(specW) : _NumberNaN;
+    const coercedH = typeof specH === 'number' ? specH : typeof specH === 'string' && _StringTrim(specH) !== '' ? _Number(specH) : _NumberNaN;
+    const explicitW = _NumberIsFinite(coercedW) && coercedW > 0 ? coercedW : null;
+    const explicitH = _NumberIsFinite(coercedH) && coercedH > 0 ? coercedH : null;
+    const boxWidth = _MathMin(maxW, _MathMax(160, explicitW || toFiniteNumber(getOwn(overlaySize, 'width'), 320)));
+    const boxHeight = _MathMin(maxH, _MathMax(80, explicitH || toFiniteNumber(getOwn(overlaySize, 'height'), 220)));
 
     // Responsive mobile bottom-sheet auto-switch
-    const isMobileViewport = vw > 0 && vw <= mobileBp && spec.disableMobileSheet !== true;
+    const isMobileViewport = vw > 0 && vw <= mobileBp && getOwn(spec, 'disableMobileSheet') !== true;
     if (
       requestedZone === PLACEMENT_ZONES.SHEET ||
       (isMobileViewport &&
@@ -257,8 +284,8 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     }
 
     if (requestedZone === PLACEMENT_ZONES.DRAWER) {
-      const side = spec.side === PLACEMENT_SIDES.LEFT ? PLACEMENT_SIDES.LEFT : PLACEMENT_SIDES.RIGHT;
-      const drawerWidth = _MathMin(_MathMax(260, toFiniteNumber(spec.width, 380)), _MathMax(260, vw - 24));
+      const side = getOwn(spec, 'side') === PLACEMENT_SIDES.LEFT ? PLACEMENT_SIDES.LEFT : PLACEMENT_SIDES.RIGHT;
+      const drawerWidth = _MathMin(_MathMax(260, toFiniteNumber(specW, 380)), _MathMax(260, vw - 24));
       return _ObjectFreeze({
         zone: PLACEMENT_ZONES.DRAWER,
         requestedZone,
@@ -277,7 +304,8 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     }
 
     if (requestedZone === PLACEMENT_ZONES.CORNER) {
-      const corner = typeof spec.corner === 'string' ? _StringToLowerCase(spec.corner) : 'bottom-right';
+      const rawCorner = getOwn(spec, 'corner');
+      const corner = typeof rawCorner === 'string' ? _StringToLowerCase(rawCorner) : 'bottom-right';
       const isLeft = _StringIncludes(corner, PLACEMENT_SIDES.LEFT);
       const isTop = _StringIncludes(corner, PLACEMENT_SIDES.TOP);
       const left = isLeft ? bounds.left + margin : bounds.right - margin - boxWidth;
@@ -299,34 +327,44 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
 
     if (requestedZone === PLACEMENT_ZONES.ANCHOR) {
       let rect = null;
+      let isHostRect = false;
       if (anchorEl) {
         try {
           rect = anchorEl.getBoundingClientRect();
+          isHostRect = true;
         } catch (err) {
           reportSafeWarn('placement-engine:anchorRect', err);
         }
-      } else if (spec.anchorRect && typeof spec.anchorRect === 'object') {
-        rect = spec.anchorRect;
+      } else {
+        const rawAnchorRect = getOwn(spec, 'anchorRect');
+        if (rawAnchorRect && typeof rawAnchorRect === 'object') {
+          rect = rawAnchorRect;
+        }
       }
-      if (
-        rect &&
-        _NumberIsFinite(_Number(rect.left)) &&
-        _NumberIsFinite(_Number(rect.top))
-      ) {
+      const readRectField = (obj, prop) => (isHostRect ? obj[prop] : getOwn(obj, prop));
+      const rawLeft = rect ? _Number(readRectField(rect, 'left')) : _NumberNaN;
+      const rawTop = rect ? _Number(readRectField(rect, 'top')) : _NumberNaN;
+      if (rect && _NumberIsFinite(rawLeft) && _NumberIsFinite(rawTop)) {
+        const rawWidth = _Number(readRectField(rect, 'width'));
+        const rawHeight = _Number(readRectField(rect, 'height'));
+        const width = _MathMax(0, _NumberIsFinite(rawWidth) ? rawWidth : 0);
+        const height = _MathMax(0, _NumberIsFinite(rawHeight) ? rawHeight : 0);
+        const rawRight = _Number(readRectField(rect, 'right'));
+        const rawBottom = _Number(readRectField(rect, 'bottom'));
         const anchorRect = {
-          left: _Number(rect.left),
-          top: _Number(rect.top),
-          width: _MathMax(0, _Number(rect.width) || 0),
-          height: _MathMax(0, _Number(rect.height) || 0),
-          right: _NumberIsFinite(_Number(rect.right)) ? _Number(rect.right) : _Number(rect.left) + (_MathMax(0, _Number(rect.width) || 0)),
-          bottom: _NumberIsFinite(_Number(rect.bottom)) ? _Number(rect.bottom) : _Number(rect.top) + (_MathMax(0, _Number(rect.height) || 0)),
+          left: rawLeft,
+          top: rawTop,
+          width,
+          height,
+          right: _NumberIsFinite(rawRight) ? rawRight : rawLeft + width,
+          bottom: _NumberIsFinite(rawBottom) ? rawBottom : rawTop + height,
         };
         const pos = computeAnchoredPosition({
           anchorRect,
           boxWidth,
           boxHeight,
           bounds,
-          prefer: spec.prefer,
+          prefer: getOwn(spec, 'prefer'),
           offset,
           margin,
         });
@@ -382,6 +420,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       el.style.bottom = '0px';
       el.style.top = 'auto';
       el.style.width = '100vw';
+      el.style.height = '';
       el.style.maxWidth = '100vw';
       el.style.maxHeight = `${placement.maxHeight}px`;
     } else {
@@ -391,9 +430,13 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
       el.style.bottom = 'auto';
       if (placement.width) {
         el.style.width = `${placement.width}px`;
+      } else {
+        el.style.width = '';
       }
       if (placement.zone === PLACEMENT_ZONES.DRAWER && placement.height) {
         el.style.height = `${placement.height}px`;
+      } else {
+        el.style.height = '';
       }
       el.style.maxWidth = `${placement.maxWidth}px`;
       el.style.maxHeight = `${placement.maxHeight}px`;
@@ -409,6 +452,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
     let syncing = false;
     let resizeObserver = null;
     let rafId = null;
+    let lastPlacement = null;
 
     const sync = () => {
       if (disposed || syncing) return null;
@@ -441,6 +485,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
             reportSafeWarn('placement-engine:recheckCenterRect', err);
           }
         }
+        lastPlacement = placement;
         if (typeof onUpdate === 'function') {
           try {
             onUpdate(placement);
@@ -465,14 +510,15 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
           });
           return;
         } catch (_e) {
+          reportSafeWarn('placement-engine:requestAnimationFrame', _e);
           rafId = null;
         }
       }
       sync();
     };
 
-    const scrollListenerOpts = { capture: true, passive: true };
-    const resizeListenerOpts = { passive: true };
+    const scrollListenerOpts = CAPTURE_PASSIVE_LISTENER_OPTIONS;
+    const resizeListenerOpts = PASSIVE_LISTENER_OPTIONS;
 
     const initial = sync();
     if (win && typeof win.addEventListener === 'function') {
@@ -499,6 +545,14 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
           resizeObserver.observe(inner);
         }
       } catch (_e) {
+        reportSafeWarn('placement-engine:resizeObserver', _e);
+        if (resizeObserver && typeof resizeObserver.disconnect === 'function') {
+          try {
+            resizeObserver.disconnect();
+          } catch (_discErr) {
+            reportSafeWarn('placement-engine:resizeObserver:disconnect', _discErr);
+          }
+        }
         resizeObserver = null;
       }
     }
@@ -509,6 +563,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
 
     return _ObjectFreeze({
       initial,
+      getLastPlacement: () => lastPlacement,
       reposition: sync,
       dispose() {
         if (disposed) return;
@@ -531,7 +586,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         }
         if (win && typeof win.removeEventListener === 'function') {
           try {
-            win.removeEventListener('resize', scheduleSync, resizeListenerOpts);
+            win.removeEventListener('resize', scheduleSync, FALSE_CAPTURE_OPTIONS);
             win.removeEventListener('scroll', scheduleSync, scrollListenerOpts);
           } catch (err) {
             reportSafeWarn('placement-engine:removeWindowListeners', err);
@@ -539,7 +594,7 @@ function createPlacementEngine(doc, win, { surfaceGeometry = null, uiAnchors = {
         }
         if (win && win.visualViewport && typeof win.visualViewport.removeEventListener === 'function') {
           try {
-            win.visualViewport.removeEventListener('resize', scheduleSync, resizeListenerOpts);
+            win.visualViewport.removeEventListener('resize', scheduleSync, FALSE_CAPTURE_OPTIONS);
           } catch (err) {
             reportSafeWarn('placement-engine:removeVisualViewportListener', err);
           }

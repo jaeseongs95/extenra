@@ -63,4 +63,5 @@ flowchart LR
 - [Security Model & Trust Boundaries](security-model.md)
 - [AddonManifest.v4 & `AddonContextV3` API Reference](API_V3.md)
 - [ADR-0002: Multi-File Modular Renderer Addons](architecture/decisions/0002-multi-file-modular-renderer-addons.md)
+- [ADR-0003: Runtime Boundary and Governance Exceptions](architecture/decisions/0003-runtime-boundary-and-governance-exceptions.md)
 - [Remote Web Delivery Guide](REMOTE_WEB.md)

@@ -34,6 +34,7 @@ const {
 const { createSecretsVault } = require('../../src/runtime/main/secrets-vault');
 const {
   createSettingsBridge,
+  normalizePathKey,
   writeSettingsFileSnapshot,
 } = require('../../src/runtime/main/settings-bridge');
 const { createElectronHostLifecyclePort } = require('../../src/adapters/electron/electron-host-lifecycle-port');
@@ -80,10 +81,7 @@ test('TC-COV90-M01: config-bridge readFileScopeSnapshot, readPluginFilesScopeSna
     fs.mkdirSync(subDir, { recursive: true });
     fs.writeFileSync(reservedFile, '{"secret":1}', 'utf8');
 
-    const reservedKey =
-      process.platform === 'win32' || process.platform === 'darwin'
-        ? path.resolve(reservedFile).toLowerCase()
-        : path.resolve(reservedFile);
+    const reservedKey = normalizePathKey(reservedFile);
     const reservedKeys = new Set([reservedKey]);
 
     // readFileScopeSnapshot error & edge branches
@@ -214,12 +212,9 @@ test('TC-COV90-M01: config-bridge readFileScopeSnapshot, readPluginFilesScopeSna
       'ERR_CONFIG_READ_FAILED'
     );
     const mockEntries = ['sym-dir', 'esc-dir', 'res-dir', 'stat-err', 'sym-file', 'dir-as-file', 'rp-fail', 'rp-esc', 'big-file'];
-    const reservedPfKey = (process.platform === 'win32' || process.platform === 'darwin'
-      ? path.join(pfRootRes, 'res-dir', 'mcp.json').toLowerCase()
-      : path.join(pfRootRes, 'res-dir', 'mcp.json'));
-    const fakeDirStat = { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false };
-    const fakeSymStat = { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
-    const fakeFileStat = (size = 10) => ({ isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true, size });
+    const fakeDirStat = { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false, dev: 1n, ino: 10n };
+    const fakeSymStat = { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false, dev: 1n, ino: 11n };
+    const fakeFileStat = (size = 10) => ({ isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true, size, dev: 1n, ino: 42n });
     const mockFs = {
       lstatSync(p) {
         if (p === pfRootRes) return fakeDirStat;
@@ -246,6 +241,7 @@ test('TC-COV90-M01: config-bridge readFileScopeSnapshot, readPluginFilesScopeSna
       readSync: () => 0,
       closeSync: () => {},
     };
+    const reservedPfKey = normalizePathKey(path.join(pfRootRes, 'res-dir', 'mcp.json'), mockFs);
     const mockSnap = readPluginFilesScopeSnapshot('pf', { rootDir: pluginsRoot, fileName: 'mcp.json', maxPlugins: 20 }, 1024, {
       fsImpl: mockFs,
       reservedKeys: new Set([reservedPfKey]),
@@ -1055,10 +1051,10 @@ test('TC-COV90-M03: remote-bridge-server, host-admin-service, secrets-vault, and
       assert.equal(hTimeout.getStatus().lastHandoff.reason, 'ERR_RECONCILE_ACK_TIMEOUT');
       const hThrow = makeHook(() => { throw new Error('SYNC_SPAWN_BOOM'); });
       assert.equal(hThrow.trySpawnHandoffHelper(), false);
-      assert.ok(hThrow.getStatus().lastHandoff.reason.includes('SYNC_SPAWN_BOOM'));
+      assert.equal(hThrow.getStatus().lastHandoff.reason, 'ERR_RECONCILE_SPAWN_FAILED');
     } finally {
       for (const f of trackedAckFiles) {
-        try { fs.rmSync(f, { force: true }); } catch (_e) {}
+        try { fs.rmSync(f, { force: true }); } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
       }
     }
 
@@ -1578,6 +1574,24 @@ test('TC-COV90-M07: trust-policy-store, portal-arbiter, host-origin-resolver, an
         tpCtx,
         { schemaVersion: 4, pluginId: 'tp-plug', version: '1.0.0', trustLevel: 'trusted', entry: { rendererBundle: tpBundleSpec } },
         { rendererBundleSha256: appRes.record.rendererBundleSha256 }
+      ).reason,
+      'ERR_TRUST_POLICY_MAIN_HOOK_MODE_MISMATCH'
+    );
+    assert.equal(
+      tp.verifyPluginTrust(
+        tpCtx,
+        {
+          schemaVersion: 4,
+          pluginId: 'tp-plug',
+          version: '1.0.0',
+          trustLevel: 'trusted',
+          capabilities: ['renderer', 'mainHook'],
+          entry: { rendererBundle: tpBundleSpec, mainHookScript: 'mh.js' },
+        },
+        {
+          rendererBundleSha256: appRes.record.rendererBundleSha256,
+          mainHookBundleSha256: appRes.record.mainHookBundleSha256,
+        }
       ).ok,
       true
     );

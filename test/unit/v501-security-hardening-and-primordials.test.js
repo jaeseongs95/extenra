@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const vm = require('node:vm');
+const { execFile } = require('node:child_process');
 
 const acorn = require('../../packages/sdk/dist/acorn.cjs');
 const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
@@ -60,7 +60,37 @@ function makeTempDir(prefix) {
 function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
+}
+
+function runIsolatedNodeCjs(scriptSource, payload = {}) {
+  return new Promise((resolve, reject) => {
+    const tmpDir = makeTempDir('extenra-t-');
+    const scriptPath = path.join(tmpDir, 'run.cjs');
+    const payloadPath = path.join(tmpDir, 'payload.json');
+    fs.writeFileSync(payloadPath, JSON.stringify(payload), 'utf8');
+    fs.writeFileSync(scriptPath, scriptSource, 'utf8');
+    execFile(
+      process.execPath,
+      [scriptPath, payloadPath],
+      { encoding: 'utf8', shell: false, timeout: 30000, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        rmSafe(tmpDir);
+        if (err) {
+          err.stdout = stdout;
+          err.stderr = stderr;
+          reject(err);
+          return;
+        }
+        const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
+        try {
+          resolve(JSON.parse(lines[lines.length - 1] || '{}'));
+        } catch (parseErr) {
+          reject(new Error(`Failed to parse isolated output: ${parseErr.message}\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`));
+        }
+      }
+    );
+  });
 }
 
 function scanJs(src) {
@@ -238,48 +268,40 @@ test('js-sink-analyzer blocks callback propagation, throw/catch, ES2024/2025 bui
 // 2. Shared-Realm (World 998) Live VM Primordial Immunity on Built Kernel Bundle
 // ============================================================================
 test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototype and global tampering across all shared-realm modules', async () => {
-  const bundleCode = fs.readFileSync(path.join(ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs'), 'utf8');
-
-  const outerHostBridge = {
-    docGenId: 1,
-    profileId: 'test-profile',
-    saveSettings: async () => ({ ok: true }),
-    ping: async () => ({ ok: true }),
-    getHostAdminState: async () => ({
-      ok: true,
-      host: { version: '5.0.1', buildSha8: 'abcd1234' },
-      summary: { totalCount: 1, desktopActiveCount: 1, remoteEligibleCount: 0, remoteEnabledCount: 0 },
-      addons: [],
-    }),
-    getUpdateStatus: async () => ({ ok: true, host: Object.freeze({ currentVersion: '5.0.1', updateAvailable: false }) }),
-    getPluginUpdateStatus: async () => ({ ok: true, host: Object.freeze({ currentVersion: '5.0.1', updateAvailable: false }) }),
-    netFetch: async () => ({ ok: true, status: 200, headers: {}, bodyText: '{}' }),
-    setPortalClaim: () => ({ ok: true }),
-    reportError: () => {},
-  };
-
-  const ctxObj = {
-    module: { exports: {} },
-    exports: {},
-    console,
-    setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (t && t.unref) t.unref(); return t; },
-    clearTimeout,
-    setInterval: (fn, ms) => { const t = setInterval(fn, ms); if (t && t.unref) t.unref(); return t; },
-    clearInterval,
-    AbortController,
-    URL,
-    TextEncoder,
-    TextDecoder,
-    outerHostBridge,
-  };
-  ctxObj.exports = ctxObj.module.exports;
-  ctxObj.globalThis = ctxObj;
-  const vmCtx = vm.createContext(ctxObj);
-  vm.runInContext(bundleCode, vmCtx, { filename: 'kernel-bundle.cjs' });
-
-  const result = await vm.runInContext(
-    `(async () => {
-      const kMod = module.exports;
+  const kernelBundlePath = path.join(ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
+  const result = await runIsolatedNodeCjs(
+    `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const origJsonStringify = JSON.stringify;
+const writeOut = process.stdout.write.bind(process.stdout);
+const origSetTimeout = globalThis.setTimeout;
+const origSetInterval = globalThis.setInterval;
+const origClearInterval = globalThis.clearInterval;
+const origPromiseResolve = Promise.resolve.bind(Promise);
+const mkBridgeVal = (obj) => origPromiseResolve(Object.assign(Object.create(null), obj));
+const keepAlive = origSetInterval(() => {}, 1000);
+globalThis.setTimeout = (fn, ms) => { const t = origSetTimeout(fn, ms); if (t && t.unref) t.unref(); return t; };
+globalThis.setInterval = (fn, ms) => { const t = origSetInterval(fn, ms); if (t && t.unref) t.unref(); return t; };
+const outerHostBridge = {
+  docGenId: 1,
+  profileId: 'test-profile',
+  saveSettings: () => mkBridgeVal({ ok: true }),
+  ping: () => mkBridgeVal({ ok: true }),
+  getHostAdminState: () => mkBridgeVal({
+    ok: true,
+    host: { version: '5.0.1', buildSha8: 'abcd1234' },
+    summary: { totalCount: 1, desktopActiveCount: 1, remoteEligibleCount: 0, remoteEnabledCount: 0 },
+    addons: [],
+  }),
+  getUpdateStatus: () => mkBridgeVal({ ok: true, host: Object.freeze(Object.assign(Object.create(null), { currentVersion: '5.0.1', updateAvailable: false })) }),
+  getPluginUpdateStatus: () => mkBridgeVal({ ok: true, host: Object.freeze(Object.assign(Object.create(null), { currentVersion: '5.0.1', updateAvailable: false })) }),
+  netFetch: () => mkBridgeVal({ ok: true, status: 200, headers: Object.create(null), bodyText: '{}' }),
+  setPortalClaim: () => ({ ok: true }),
+  reportError: () => {},
+};
+const kMod = require(payload.kernelBundlePath);
+(async () => {
       const _origPush = Array.prototype.push;
       const _origIndexOf = Array.prototype.indexOf;
       const _origHasOwn = Object.hasOwn;
@@ -431,7 +453,7 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
       let thenHijacked = false;
       let abortForged = false;
 
-      const hostToken = 'host-tok-vm';
+      const hostToken = 'host-tok-vm-0123456789abcdef';
       // Pre-mount a Settings modal DOM so host-settings-ui activates during kernel.boot()
       const modalEl = doc.createElement('div');
       const asideEl = doc.createElement('aside');
@@ -641,9 +663,9 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
       const fetchRes = await ctxV3.net.fetch('https://example.com/data', { timeoutMs: 25 });
       const updRes = await ctxV3.updates.getStatus();
       const resolvedHost = await Promise.resolve(updRes && updRes.host);
-      const pages = kernel.listSettingsPages();
-      const items = kernel.listStatusItems();
-      const actions = kernel.listSectionActions();
+      const pages = kernel.listSettingsPages(hostToken);
+      const items = kernel.listStatusItems(hostToken);
+      const actions = kernel.listSectionActions(hostToken);
       toastHandle.dismiss();
       kernel.disposePlugin('victim.addon', hostToken);
       if (typeof kernel.dispose === 'function') kernel.dispose(hostToken);
@@ -677,8 +699,12 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
         itemCount: items.length,
         actionCount: actions.length,
       };
-    })()`,
-    vmCtx
+})().then(
+  (res) => { origClearInterval(keepAlive); writeOut(origJsonStringify(res) + '\\n'); },
+  (err) => { origClearInterval(keepAlive); process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n'); process.exit(1); }
+);
+`,
+    { kernelBundlePath }
   );
 
   assert.equal(result.exfilCount, 0, 'JSON.stringify pollution must not intercept renderer');
@@ -706,39 +732,32 @@ test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototyp
 
 test('Remote Web runtime bundle resists post-boot Array/Map/Set/String/Promise tampering and preserves drawer addon counts', async () => {
   const remoteBundleSrc = buildRemoteRuntimeBundleSource();
-  const kernelBundleSrc = fs.readFileSync(path.join(ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs'), 'utf8');
-  const ctxObj = {
-    module: { exports: {} },
-    exports: {},
-    console,
-    setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (t && t.unref) t.unref(); return t; },
-    clearTimeout,
-    setInterval: (fn, ms) => { const t = setInterval(fn, ms); if (t && t.unref) t.unref(); return t; },
-    clearInterval,
-    AbortController,
-    URL,
-    TextEncoder,
-    TextDecoder,
-    crypto: globalThis.crypto,
-    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
-  };
-  ctxObj.exports = ctxObj.module.exports;
-  ctxObj.globalThis = ctxObj;
-  ctxObj.window = ctxObj;
-  const vmCtx = vm.createContext(ctxObj);
-  vm.runInContext(kernelBundleSrc, vmCtx, { filename: 'kernel-bundle.cjs' });
-  vmCtx.__kernelExports = vmCtx.module.exports;
-  vmCtx.module = { exports: {} };
-  vmCtx.exports = vmCtx.module.exports;
-  vm.runInContext(remoteBundleSrc, vmCtx, {
-    filename: 'remote-runtime-bundle.js',
-  });
-  const exportsObj = vmCtx.module.exports;
-  assert.ok(exportsObj && typeof exportsObj.bootRemoteWebHost === 'function');
-
-  const result = await vm.runInContext(
-    `(async () => {
-      const __remoteHostExports = module.exports;
+  const kernelBundlePath = path.join(ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
+  const bundleDir = makeTempDir('extenra-t-');
+  let result;
+  try {
+    const remoteBundlePath = path.join(bundleDir, 'remote-runtime-bundle.cjs');
+    fs.writeFileSync(remoteBundlePath, remoteBundleSrc, 'utf8');
+    result = await runIsolatedNodeCjs(
+      `'use strict';
+const fs = require('node:fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const origPromThen = Promise.prototype.then;
+const origJsonStringify = JSON.stringify;
+const origArrayPush = Array.prototype.push;
+const writeOut = process.stdout.write.bind(process.stdout);
+const origSetTimeout = globalThis.setTimeout;
+const origSetInterval = globalThis.setInterval;
+globalThis.setTimeout = (fn, ms) => { const t = origSetTimeout(fn, ms); if (t && t.unref) t.unref(); return t; };
+globalThis.setInterval = (fn, ms) => { const t = origSetInterval(fn, ms); if (t && t.unref) t.unref(); return t; };
+globalThis.window = globalThis;
+const __kernelExports = require(payload.kernelBundlePath);
+const __remoteHostExports = require(payload.remoteBundlePath);
+const profile = payload.profile;
+if (!__remoteHostExports || typeof __remoteHostExports.bootRemoteWebHost !== 'function') {
+  throw new Error('MISSING_BOOT_REMOTE_WEB_HOST');
+}
+const _run = (async () => {
       const _bootSetTimeout = setTimeout;
       const _bootClearTimeout = clearTimeout;
       const _origPush = Array.prototype.push;
@@ -889,9 +908,22 @@ test('Remote Web runtime bundle resists post-boot Array/Map/Set/String/Promise t
         arrayPushHits,
         arrayIsArrayHits,
       };
-    })()`,
-    vmCtx
-  );
+})();
+origPromThen.call(
+  _run,
+  (res) => writeOut(origJsonStringify(res) + '\\n'),
+  (err) => {
+    Array.prototype.push = origArrayPush;
+    process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n');
+    process.exit(1);
+  }
+);
+`,
+      { kernelBundlePath, remoteBundlePath, profile: ANTIGRAVITY_REMOTE_WEB_PROFILE }
+    );
+  } finally {
+    rmSafe(bundleDir);
+  }
 
   assert.equal(result.badgeText, '2/2', 'Remote drawer badge must remain 2/2 under Array.prototype.filter tampering');
   assert.equal(result.stateCount, 2);
@@ -977,12 +1009,21 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
   const th = createTestHost({ surface: 'desktop', hostVersion: '5.0.1', locale: 'ko' });
   const { doc, win } = th;
   let focusedEl = null;
+  const shadowMap = new WeakMap();
   const origCreate = doc.createElement.bind(doc);
   doc.createElement = (tag) => {
     const el = origCreate(tag);
     el.focus = () => {
       focusedEl = el;
     };
+    if (typeof el.attachShadow === 'function') {
+      const origAttachShadow = el.attachShadow.bind(el);
+      el.attachShadow = (init) => {
+        const sr = origAttachShadow(init);
+        if (sr) shadowMap.set(el, sr);
+        return sr;
+      };
+    }
     return el;
   };
   win.navigator = { ...(win.navigator || {}), language: 'ko-KR' };
@@ -991,7 +1032,8 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
     if (!n) return out;
     if (typeof n.getAttribute === 'function' && n.getAttribute('aria-label')) out.push(n.getAttribute('aria-label'));
     for (const c of n.childNodes || n.children || []) collectAria(c, out);
-    if (n.shadowRoot) collectAria(n.shadowRoot, out);
+    const sr = n.shadowRoot || n._shadow || shadowMap.get(n);
+    if (sr) collectAria(sr, out);
     return out;
   };
 
@@ -1082,8 +1124,8 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
   assert.equal(tabs[1].getAttribute('tabindex'), '-1');
   assert.equal(tabs[2].getAttribute('tabindex'), '-1');
 
-  tabs[0].dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {} });
-  assert.equal(focusedEl, tabs[1], 'ArrowRight must focus next tab');
+  tabs[0].dispatchEvent({ type: 'keydown', key: 'ArrowRight', isTrusted: true, preventDefault() {} });
+  assert.ok(focusedEl === tabs[1], 'ArrowRight must focus next tab');
   assert.equal(tabs[1].getAttribute('tabindex'), '0', 'Focused active tab must have tabindex=0');
   assert.equal(tabs[0].getAttribute('tabindex'), '-1', 'Previous tab must revert to tabindex=-1');
 
@@ -1091,17 +1133,17 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
   const tab1RefBeforeUpdate = tabs[1];
   ctrl.update(tabsTree, { activeTab: 't2' });
   const tabsAfterUpdate = tabHost.querySelectorAll('[role="tab"]');
-  assert.equal(tabsAfterUpdate[1], tab1RefBeforeUpdate, 'Controlled update() must preserve tab button DOM node identity and focus');
+  assert.ok(tabsAfterUpdate[1] === tab1RefBeforeUpdate, 'Controlled update() must preserve tab button DOM node identity and focus');
   assert.equal(tabsAfterUpdate[1].getAttribute('aria-selected'), 'true');
   assert.equal(tabsAfterUpdate[1].getAttribute('tabindex'), '0');
   assert.equal(tabsAfterUpdate[0].getAttribute('tabindex'), '-1');
 
-  tabsAfterUpdate[1].dispatchEvent({ type: 'keydown', key: 'End', preventDefault() {} });
-  assert.equal(focusedEl, tabsAfterUpdate[2], 'End must focus last tab');
-  tabsAfterUpdate[2].dispatchEvent({ type: 'keydown', key: 'Home', preventDefault() {} });
-  assert.equal(focusedEl, tabsAfterUpdate[0], 'Home must focus first tab');
-  tabsAfterUpdate[0].dispatchEvent({ type: 'keydown', key: 'ArrowLeft', preventDefault() {} });
-  assert.equal(focusedEl, tabsAfterUpdate[2], 'ArrowLeft from first tab must wrap to last tab');
+  tabsAfterUpdate[1].dispatchEvent({ type: 'keydown', key: 'End', isTrusted: true, preventDefault() {} });
+  assert.ok(focusedEl === tabsAfterUpdate[2], 'End must focus last tab');
+  tabsAfterUpdate[2].dispatchEvent({ type: 'keydown', key: 'Home', isTrusted: true, preventDefault() {} });
+  assert.ok(focusedEl === tabsAfterUpdate[0], 'Home must focus first tab');
+  tabsAfterUpdate[0].dispatchEvent({ type: 'keydown', key: 'ArrowLeft', isTrusted: true, preventDefault() {} });
+  assert.ok(focusedEl === tabsAfterUpdate[2], 'ArrowLeft from first tab must wrap to last tab');
   assert.ok(tabChanges.length >= 4);
 
   // 3. toast-manager destructive confirm dialog focuses cancelBtn first (both destructive: true and variant: 'danger')
@@ -1150,18 +1192,21 @@ test('dangling junctions fail closed across addon-collector, preload-registrar, 
     const missingTarget = path.join(tmpDir, 'nonexistent-target-dir');
     const danglingDir = path.join(tmpDir, 'dangling-link');
     let created = false;
-    let errCode = null;
+    let createErr = null;
     try {
       fs.symlinkSync(missingTarget, danglingDir, process.platform === 'win32' ? 'junction' : 'dir');
       created = true;
     } catch (err) {
-      errCode = err && err.code;
+      createErr = err;
     }
 
     await t.test('real dangling junction/symlink is rejected without existsSync fail-open', (sub) => {
       if (!created) {
-        sub.skip(`OS denied dangling junction/symlink creation (${errCode || 'unknown'})`);
-        return;
+        if (createErr && (createErr.code === 'EPERM' || createErr.code === 'EACCES')) {
+          sub.skip(`OS denied dangling junction/symlink creation (${createErr.code})`);
+          return;
+        }
+        throw createErr || new Error('Failed to create test dangling junction/symlink');
       }
 
       // 1. addon-collector: configPath inside dangling junction must fail closed (0 active addons)
@@ -1445,7 +1490,7 @@ test('asar-patcher, electron-host-lifecycle-port, and manifest-loader enforce TO
       },
     });
     assert.equal(resHlDist.ok, false);
-    assert.equal(resHlDist.phase, 'RUNTIME_STAGE_FAILED');
+    assert.equal(resHlDist.phase, 'DIST_RUNTIME_MISSING');
     fs.unlinkSync(hlDistPeer);
     fs.unlinkSync(hlExtraFile);
 
@@ -2040,7 +2085,7 @@ test('SDK ag-addon CLI enforces hardlink overwrite rejection, nested manifest + 
     assert.equal(distIsJuncRes.ok, false);
     fs.rmSync(path.join(projDir, 'dist'), { recursive: true, force: true });
 
-    // 6. Validator fallback handles throwing candidate cleanly and falls through to valid validator
+    // 6. Throwing workspace validator fails closed instead of silently falling through
     const throwingValidator = path.join(tmpDir, 'bad-validator.js');
     fs.writeFileSync(throwingValidator, 'throw new Error("broken validator");\n', 'utf8');
     const fallbackCheck = agAddonCli.cmdCheck(projDir, {
@@ -2050,7 +2095,8 @@ test('SDK ag-addon CLI enforces hardlink overwrite rejection, nested manifest + 
         path.join(ROOT, 'src', 'core', 'manifest-validator.js'),
       ],
     });
-    assert.equal(fallbackCheck.ok, true);
+    assert.equal(fallbackCheck.ok, false);
+    assert.equal(fallbackCheck.reason, 'ERR_SDK_MANIFEST_VALIDATOR_UNAVAILABLE');
 
     // 7. Source hardlink, ADS/colon paths, init/check/dev/build CLI modes, ESM AST fallback, and subprocess exit code
     assert.equal(agAddonCli.isUnsafeSdkPath('foo:ads'), true);
@@ -2287,19 +2333,31 @@ test('ag-addon CLI enforces reserved pluginId rejection, non-dir ancestor checks
     }
 
     // 6. scanUnsafeSinksAst fails closed with ERR_SDK_ACORN_UNAVAILABLE if Acorn cannot be loaded
-    const origLoad = Module._load;
+    const origResolveFilename = Module._resolveFilename;
+    const origLstat = fs.lstatSync;
     try {
-      Module._load = function patchedLoad(request, parent, isMain) {
-        if (request === 'acorn' || String(request).endsWith('acorn.cjs') || String(request).endsWith(`${path.sep}acorn`)) {
+      Reflect.set(fs, 'lstatSync', function patchedLstat(p, opts) {
+        if (String(p).endsWith('acorn.cjs')) {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        }
+        return origLstat.call(fs, p, opts);
+      });
+      Module._resolveFilename = function patchedResolve(request, parent, isMain, options) {
+        if (
+          request === 'acorn' ||
+          String(request).endsWith('acorn.cjs') ||
+          String(request).endsWith(`${path.sep}acorn`)
+        ) {
           throw Object.assign(new Error('SIMULATED_MISSING_ACORN'), { code: 'MODULE_NOT_FOUND' });
         }
-        return origLoad.apply(this, arguments);
+        return origResolveFilename.call(this, request, parent, isMain, options);
       };
       const noAcorn = agAddonCli.scanUnsafeSinksAst('const x = 1;');
       assert.equal(noAcorn.ok, false);
       assert.deepEqual(noAcorn.violations, [agAddonCli.SDK_CLI_ERROR.ACORN_UNAVAILABLE]);
     } finally {
-      Module._load = origLoad;
+      Module._resolveFilename = origResolveFilename;
+      Reflect.set(fs, 'lstatSync', origLstat);
     }
   } finally {
     rmSafe(tmp);
@@ -2313,6 +2371,7 @@ test('SDK test-host enforces settings JSON validation, read-only config scopes, 
     updateState: null,
     configScopes: {
       'cfg.ro': { data: { k: 1 }, sha256: 'sha-ro-1', supportsRefresh: false, supportsBackups: true, actions: ['reload'] },
+      'cfg.fresh': { data: {}, sha256: 'sha-fresh-0', supportsRefresh: false, supportsBackups: true, actions: [] },
     },
   });
 
@@ -2356,7 +2415,7 @@ test('SDK test-host enforces settings JSON validation, read-only config scopes, 
   await assert.rejects(() => ctxRo.configBridge.write('cfg.ro', { k: 2 }), /ERR_CONFIG_SCOPE_READ_ONLY/);
   await assert.rejects(() => ctxRo.configBridge.restoreBackup('cfg.ro'), /ERR_CONFIG_SCOPE_READ_ONLY/);
 
-  // Fresh rw scope (not pre-seeded in configScopes) creates state and reports empty backups cleanly
+  // Declared empty rw scope reports empty backups cleanly and accepts valid writes
   const emptyBackups = await ctxRo.configBridge.listBackups('cfg.fresh');
   assert.equal(emptyBackups.ok, true);
   assert.deepEqual(emptyBackups.backups, []);

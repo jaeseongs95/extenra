@@ -48,6 +48,7 @@ function makeMockDom(urlStr) {
       shadowRoot: null,
       isConnected: true,
       disabled: false,
+      open: false,
       _text: '',
       get id() {
         return attrs.get('id') || '';
@@ -116,13 +117,21 @@ function makeMockDom(urlStr) {
       },
       click() {
         if (this.disabled) return;
-        this.dispatchEvent({ type: 'click', target: this, preventDefault() {}, stopPropagation() {} });
+        this.dispatchEvent({ type: 'click', target: this, currentTarget: this, isTrusted: true, preventDefault() {}, stopPropagation() {} });
       },
       focus() {},
-      attachShadow() {
+      showModal() {
+        this.open = true;
+      },
+      close() {
+        this.open = false;
+      },
+      attachShadow(init) {
+        const mode = init && init.mode === 'closed' ? 'closed' : 'open';
         const sr = makeNode('#shadow-root');
+        sr.mode = mode;
         sr.host = this;
-        this.shadowRoot = sr;
+        this.shadowRoot = mode === 'open' ? sr : null;
         return sr;
       },
       matches(sel) {
@@ -196,6 +205,8 @@ function makeMockDom(urlStr) {
 
   function makeSandboxWin() {
     return {
+      innerWidth: 1280,
+      innerHeight: 800,
       location: new URL(urlStr),
       document: doc,
       addEventListener() {},
@@ -372,8 +383,9 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
         addonHost.ui.registerSettingsPage({
           id: 'alpha-tab',
           title: 'Alpha Settings',
-          render() {
+          getSchema() {
             alphaTabs += 1;
+            return { type: 'stack', id: 'alpha-root', children: [{ type: 'text', id: 'alpha-txt', text: 'Alpha' }] };
           },
         });
       }
@@ -415,8 +427,9 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
         addonHost.ui.registerSettingsPage({
           id: 'beta-tab',
           title: 'Beta Settings',
-          render() {
+          getSchema() {
             betaTabs += 1;
+            return { type: 'stack', id: 'beta-root', children: [{ type: 'text', id: 'beta-txt', text: 'Beta' }] };
           },
         });
       }
@@ -460,7 +473,7 @@ test('TC-U7b: Multi-sandbox @require Userscript coexistence shares one drawer, i
   });
   assert.equal(bootDup.ok, true);
   assert.equal(bootDup.alreadyBooted, true);
-  assert.equal(bootDup.crossWorld, true);
+  assert.equal(bootDup.crossWorld, false);
   assert.equal(bootDup.controller, null);
 
   // Open single shared drawer and invoke Quick Actions & Settings Tabs for BOTH sandboxes

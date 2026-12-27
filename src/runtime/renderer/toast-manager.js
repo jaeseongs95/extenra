@@ -9,7 +9,7 @@
  *   LIFO Escape / cancel handling, focus return, IME-safe Enter, and `ev.isTrusted` click check.
  */
 
-const { buildOverlayChrome } = require('./ui-schema-renderer');
+const { buildOverlayChrome, readElementViewportBox } = require('./ui-schema-renderer');
 const { _Promise, hardenReturnedPromise } = require('./promise-safe');
 const { DIALOG_MODES, UI_BUTTON_VARIANTS, THEME_MODES, SHADOW_MODES } = require('../../core/domain-enums');
 const {
@@ -22,18 +22,38 @@ const {
   _SetAdd,
   _SetDelete,
   _SetForEach,
+  _SetSize,
   _ArrayIsArray,
+  _ObjectCreate,
   _ObjectFreeze,
   _ObjectHasOwn,
+  _Error,
   _String,
   _StringTrim,
+  _StringToLowerCase,
   _NumberIsFinite,
+  _Boolean,
+  _DateNow,
+  _MathMax,
+  _MathMin,
   freezeNullDict,
+  defineSafeDataProp,
   pushSafeOwn,
+  getOwn,
+  isTrustedUiEvent,
+  readEventModifierSafe,
+  readEventPropSafe,
+  safePreventDefault,
+  captureDomPrimordials,
+  MODULE_DOM_PRIMORDIALS,
   captureSafeTimers,
+  safeFormatErrorMessage,
   reportSafeWarn,
-  _Number,
 } = require('./primordials');
+
+const MAX_TIMEOUT_MS = 2147483647;
+const MAX_VISIBLE_TOASTS = 5;
+const MAX_OPEN_DIALOGS = 5;
 
 const TOAST_CSS = `
 @keyframes ag-toast-in {
@@ -56,6 +76,8 @@ const TOAST_CSS = `
 }
 .ag-toast {
   pointer-events: auto;
+  min-width: 0;
+  overflow: hidden;
   background: var(--ag-surface, #161b24);
   color: var(--ag-text, #f1f5f9);
   border: 1px solid var(--ag-border-strong, rgba(255, 255, 255, 0.14));
@@ -131,8 +153,10 @@ const TOAST_CSS = `
   background: transparent;
   color: var(--ag-text-muted, #94a3b8);
   border-radius: 6px;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
   font-size: 14px;
   line-height: 1;
@@ -144,22 +168,27 @@ const TOAST_CSS = `
   color: var(--ag-text, #f1f5f9);
 }
 .ag-toast-close:focus-visible {
-  outline: 2px solid var(--ag-primary, #2563eb);
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
   outline-offset: 1px;
 }
 .ag-toast-msg {
   font-size: 12.5px;
-  line-height: 1.45;
+  line-height: 1.5;
+  min-width: 0;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
   color: var(--ag-text, #f1f5f9);
   padding-left: 13px;
 }
 .ag-toast-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 3px; }
 .ag-toast-btn {
   appearance: none;
-  border: 1px solid var(--ag-border-strong, rgba(255, 255, 255, 0.16));
+  border: 1px solid var(--ag-border-strong, #64748b);
   background: var(--ag-surface-elevated, rgba(255, 255, 255, 0.06));
   color: var(--ag-text, #f1f5f9);
   border-radius: 7px;
+  min-width: 24px;
+  min-height: 24px;
   padding: 4px 10px;
   font-size: 11.5px;
   font-weight: 500;
@@ -168,6 +197,10 @@ const TOAST_CSS = `
 }
 .ag-toast-btn:hover {
   background: var(--ag-surface-hover, rgba(255, 255, 255, 0.11));
+}
+.ag-toast-btn:focus-visible {
+  outline: 2px solid var(--ag-focus-ring-solid, #60a5fa);
+  outline-offset: 2px;
 }
 .ag-dialog-details {
   margin: 0;
@@ -225,11 +258,15 @@ const FOCUSABLE_SELECTOR =
  * @param {{ themeAndI18n?: unknown | null, extraNoTranslateAttributes?: unknown[], onPortalClaimChange?: unknown | null, onError?: Function | null }} [options]
  * @returns {Record<string, unknown>}
  */
-function createToastAndDialogManager(
-  doc,
-  win,
-  { themeAndI18n = null, extraNoTranslateAttributes = [], onPortalClaimChange = null, onError = null } = {}
-) {
+function createToastAndDialogManager(doc, win, options) {
+  const themeAndI18n = getOwn(options, 'themeAndI18n') || null;
+  const rawExtraAttrs = getOwn(options, 'extraNoTranslateAttributes');
+  const extraNoTranslateAttributes = _ArrayIsArray(rawExtraAttrs) ? rawExtraAttrs : [];
+  const rawOnPortalClaim = getOwn(options, 'onPortalClaimChange');
+  const onPortalClaimChange = typeof rawOnPortalClaim === 'function' ? rawOnPortalClaim : null;
+  const rawOnError = getOwn(options, 'onError');
+  const domPrims = MODULE_DOM_PRIMORDIALS.hasNativeDom ? MODULE_DOM_PRIMORDIALS : captureDomPrimordials(win);
+  const onError = typeof rawOnError === 'function' ? rawOnError : null;
   let toastHostEl = null;
   let toastShadowRoot = null;
   let toastStyleEl = null;
@@ -237,6 +274,9 @@ function createToastAndDialogManager(
   let unsubToastTheme = null;
   const toastsByPlugin = new _Map(); // pluginId -> Set<{ dismiss }>
   const dialogsByPlugin = new _Map(); // pluginId -> Set<{ close }>
+  const activeToastMeta = new _Map(); // toastId -> record
+  const activeDialogMeta = new _Map(); // dialogId -> record
+  const activeToastHandles = [];
   const timers = captureSafeTimers(win);
   const scheduleTimer = (fn, ms) => (timers.setTimeout ? timers.setTimeout(fn, ms) : null);
   const cancelTimer = (id) => {
@@ -257,6 +297,7 @@ function createToastAndDialogManager(
     el.setAttribute('data-addon-host-no-translate', 'true');
     el.setAttribute('data-addon-host-ignore', 'true');
     for (let i = 0; i < extraNoTranslateAttributes.length; i += 1) {
+      if (!_ObjectHasOwn(extraNoTranslateAttributes, i)) continue;
       el.setAttribute(extraNoTranslateAttributes[i], 'true');
     }
   }
@@ -274,7 +315,7 @@ function createToastAndDialogManager(
       const th = themeAndI18n.createThemeHandle();
       if (th && typeof th.onDidChange === 'function') {
         unsubToastTheme = th.onDidChange((snap) => {
-          updateToastThemeCss(snap && snap.mode ? snap.mode : null);
+          updateToastThemeCss(getOwn(snap, 'mode') || null);
         });
       }
     } catch (err) {
@@ -287,8 +328,18 @@ function createToastAndDialogManager(
     toastHostEl = doc.createElement('div');
     toastHostEl.setAttribute('data-addon-host-toast-root', '1');
     applyNoTranslate(toastHostEl);
-    if (typeof toastHostEl.attachShadow === 'function') {
-      toastShadowRoot = toastHostEl.attachShadow({ mode: SHADOW_MODES.OPEN });
+    if (domPrims.hasNativeDom || typeof toastHostEl.attachShadow === 'function') {
+      const srInit = _ObjectCreate(null);
+      defineSafeDataProp(srInit, 'mode', SHADOW_MODES.CLOSED);
+      toastShadowRoot = domPrims.hasNativeDom
+        ? domPrims.attachShadow
+          ? domPrims.attachShadow(toastHostEl, srInit)
+          : null
+        : toastHostEl.attachShadow(srInit);
+      if (!toastShadowRoot) {
+        toastHostEl = null;
+        throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+      }
       toastStyleEl = doc.createElement('style');
       updateToastThemeCss();
       ensureToastThemeSubscription();
@@ -308,18 +359,39 @@ function createToastAndDialogManager(
     return toastListEl;
   }
 
-  function showToast(pluginMeta, opts = {}) {
-    const spec = typeof opts === 'string' ? { message: opts } : opts || {};
+  function showToast(pluginMeta, opts) {
+    const ownerPluginId = _String(getOwn(pluginMeta, 'pluginId') || '');
+    const ownerDisplayName = _String(getOwn(pluginMeta, 'displayName') || ownerPluginId);
+    const spec = _ObjectCreate(null);
+    if (typeof opts === 'string') {
+      defineSafeDataProp(spec, 'message', opts);
+    } else if (opts && typeof opts === 'object') {
+      const rawVariant = getOwn(opts, 'variant');
+      if (rawVariant !== undefined) defineSafeDataProp(spec, 'variant', rawVariant);
+      const rawTitle = getOwn(opts, 'title');
+      if (rawTitle !== undefined) defineSafeDataProp(spec, 'title', rawTitle);
+      const rawMsg = getOwn(opts, 'message');
+      if (rawMsg !== undefined) defineSafeDataProp(spec, 'message', rawMsg);
+      const rawDur = getOwn(opts, 'durationMs');
+      if (rawDur !== undefined) defineSafeDataProp(spec, 'durationMs', rawDur);
+      const rawAct = getOwn(opts, 'action');
+      if (rawAct && typeof rawAct === 'object') {
+        const actSnap = _ObjectCreate(null);
+        defineSafeDataProp(actSnap, 'label', getOwn(rawAct, 'label'));
+        defineSafeDataProp(actSnap, 'onClick', getOwn(rawAct, 'onClick'));
+        defineSafeDataProp(spec, 'action', actSnap);
+      }
+    }
     const list = ensureToastContainer();
     const id = `toast-${++seq}`;
     const variant = typeof spec.variant === 'string' && _ObjectHasOwn(VARIANT_LABELS, spec.variant) ? spec.variant : 'info';
 
     const card = doc.createElement('div');
     card.className = 'ag-toast';
-    card.setAttribute('role', 'status');
+    card.setAttribute('role', variant === 'error' ? 'alert' : 'status');
     card.setAttribute('aria-live', variant === 'error' ? 'assertive' : 'polite');
     card.setAttribute('data-variant', variant);
-    card.setAttribute('data-addon-host-owner', pluginMeta.pluginId);
+    card.setAttribute('data-addon-host-owner', ownerPluginId);
     card.setAttribute('data-toast-id', id);
 
     const resolveDefaultToastTitle = (v) => {
@@ -340,12 +412,17 @@ function createToastAndDialogManager(
     dotEl.setAttribute('aria-hidden', 'true');
     const titleEl = doc.createElement('span');
     titleEl.className = 'ag-toast-title';
-    titleEl.textContent = _String(spec.title || resolveDefaultToastTitle(variant));
+    const resolvedTitleText = _String(spec.title || resolveDefaultToastTitle(variant));
+    titleEl.textContent = resolvedTitleText;
+    titleEl.setAttribute('title', resolvedTitleText);
     headLeft.appendChild(dotEl);
     headLeft.appendChild(titleEl);
 
     let timer = null;
     let dismissed = false;
+    let remainingMs = 0;
+    let timerStartedAt = 0;
+    let paused = false;
     const dismiss = () => {
       if (dismissed) return;
       dismissed = true;
@@ -353,11 +430,34 @@ function createToastAndDialogManager(
         cancelTimer(timer);
         timer = null;
       }
-      if (card.parentNode && typeof card.parentNode.removeChild === 'function') {
-        card.parentNode.removeChild(card);
+      try {
+        if (card.parentNode && typeof card.parentNode.removeChild === 'function') {
+          card.parentNode.removeChild(card);
+        }
+      } catch (removeErr) {
+        reportSafeWarn(`toast-manager:removeCard:${ownerPluginId}`, removeErr);
+      } finally {
+        _MapDelete(activeToastMeta, id);
+        if (toastMetaRec) {
+          toastMetaRec.card = null;
+          toastMetaRec.closeBtn = null;
+          toastMetaRec.actBtn = null;
+          toastMetaRec.titleEl = null;
+          toastMetaRec.msgEl = null;
+          toastMetaRec = null;
+        }
+        for (let i = activeToastHandles.length - 1; i >= 0; i -= 1) {
+          if (activeToastHandles[i] === handle) {
+            for (let j = i; j < activeToastHandles.length - 1; j += 1) {
+              defineSafeDataProp(activeToastHandles, j, activeToastHandles[j + 1]);
+            }
+            activeToastHandles.length -= 1;
+            break;
+          }
+        }
+        const set = _MapGet(toastsByPlugin, ownerPluginId);
+        if (set) _SetDelete(set, handle);
       }
-      const set = _MapGet(toastsByPlugin, pluginMeta.pluginId);
-      if (set) _SetDelete(set, handle);
     };
 
     const headRight = doc.createElement('div');
@@ -365,14 +465,14 @@ function createToastAndDialogManager(
     const badgeEl = doc.createElement('span');
     badgeEl.className = 'ag-toast-badge';
     badgeEl.setAttribute('data-addon-host-attribution', '1');
-    badgeEl.textContent = `Addon: ${_String(pluginMeta.displayName || pluginMeta.pluginId)}`;
+    badgeEl.textContent = `Addon: ${ownerDisplayName}`;
     const closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'ag-toast-close';
     closeBtn.setAttribute('aria-label', localize(DIALOG_STRINGS.close));
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', (ev) => {
-      if (ev && ev.isTrusted === false) return;
+      if (!isTrustedUiEvent(ev, closeBtn, domPrims)) return;
       dismiss();
     });
     headRight.appendChild(badgeEl);
@@ -387,29 +487,31 @@ function createToastAndDialogManager(
     msgEl.textContent = _String(spec.message || '');
     card.appendChild(msgEl);
 
+    let actBtnRef = null;
     if (spec.action && typeof spec.action.label === 'string' && typeof spec.action.onClick === 'function') {
       const actionsRow = doc.createElement('div');
       actionsRow.className = 'ag-toast-actions';
       const actBtn = doc.createElement('button');
+      actBtnRef = actBtn;
       actBtn.type = 'button';
       actBtn.className = 'ag-toast-btn';
       actBtn.textContent = spec.action.label;
       actBtn.addEventListener('click', (ev) => {
-        if (ev && ev.isTrusted === false) return;
+        if (dismissed || !isTrustedUiEvent(ev, actBtn, domPrims)) return;
+        dismiss();
         try {
           spec.action.onClick();
         } catch (err) {
           if (typeof onError === 'function') {
             try {
-              onError(pluginMeta.pluginId, `toast_action_failed: ${err && err.message ? err.message : _String(err)}`);
+              onError(ownerPluginId, `toast_action_failed: ${safeFormatErrorMessage(err)}`);
             } catch (reportErr) {
               reportSafeWarn('toast-manager:onErrorCallback', reportErr);
             }
           } else {
-            reportSafeWarn(`toast-manager:toastAction:${pluginMeta.pluginId}`, err);
+            reportSafeWarn(`toast-manager:toastAction:${ownerPluginId}`, err);
           }
         }
-        dismiss();
       });
       actionsRow.appendChild(actBtn);
       card.appendChild(actionsRow);
@@ -417,31 +519,128 @@ function createToastAndDialogManager(
 
     list.appendChild(card);
 
-    const durationMs = _NumberIsFinite(_Number(spec.durationMs)) ? _Number(spec.durationMs) : 4000;
+    const rawDuration = spec.durationMs;
+    let durationMs = 4000;
+    if (typeof rawDuration === 'number' && _NumberIsFinite(rawDuration) && rawDuration >= 0) {
+      durationMs = rawDuration === 0 ? 0 : _MathMin(MAX_TIMEOUT_MS, rawDuration);
+    }
+    remainingMs = durationMs;
+    const startAutoDismiss = () => {
+      if (dismissed || paused || remainingMs <= 0) return;
+      if (timer) cancelTimer(timer);
+      timerStartedAt = _DateNow();
+      timer = scheduleTimer(dismiss, remainingMs);
+    };
+    const pauseAutoDismiss = () => {
+      if (dismissed || paused || remainingMs <= 0) return;
+      paused = true;
+      if (timer) {
+        cancelTimer(timer);
+        timer = null;
+        const elapsed = _MathMax(0, _DateNow() - timerStartedAt);
+        remainingMs = _MathMax(50, remainingMs - elapsed);
+      }
+    };
+    const resumeAutoDismiss = () => {
+      if (dismissed || !paused) return;
+      paused = false;
+      startAutoDismiss();
+    };
     if (durationMs > 0) {
-      timer = scheduleTimer(dismiss, durationMs);
+      startAutoDismiss();
+      if (typeof card.addEventListener === 'function') {
+        card.addEventListener('mouseenter', pauseAutoDismiss);
+        card.addEventListener('mouseleave', resumeAutoDismiss);
+        card.addEventListener('focusin', pauseAutoDismiss);
+        card.addEventListener('focusout', resumeAutoDismiss);
+      }
     }
 
     const handle = _ObjectFreeze({ id, dismiss });
-    let set = _MapGet(toastsByPlugin, pluginMeta.pluginId);
+    let toastMetaRec = {
+      id,
+      pluginId: ownerPluginId,
+      variant,
+      title: resolvedTitleText,
+      message: _String(spec.message || ''),
+      role: variant === 'error' ? 'alert' : 'status',
+      ariaLive: variant === 'error' ? 'assertive' : 'polite',
+      attributionText: `Addon: ${ownerDisplayName}`,
+      durationMs,
+      getPaused: () => paused,
+      hasAction: _Boolean(actBtnRef),
+      actionLabel: actBtnRef ? _String(spec.action.label) : null,
+      card,
+      closeBtn,
+      actBtn: actBtnRef,
+      titleEl,
+      msgEl,
+    };
+    _MapSet(activeToastMeta, id, toastMetaRec);
+    let set = _MapGet(toastsByPlugin, ownerPluginId);
     if (!set) {
       set = new _Set();
-      _MapSet(toastsByPlugin, pluginMeta.pluginId, set);
+      _MapSet(toastsByPlugin, ownerPluginId, set);
     }
     _SetAdd(set, handle);
+    pushSafeOwn(activeToastHandles, handle);
+    while (activeToastHandles.length > MAX_VISIBLE_TOASTS) {
+      const prevLen = activeToastHandles.length;
+      const oldest = activeToastHandles[0];
+      if (oldest && typeof oldest.dismiss === 'function') {
+        try {
+          oldest.dismiss();
+        } catch (evictErr) {
+          reportSafeWarn('toast-manager:evictToast', evictErr);
+        }
+      }
+      if (activeToastHandles.length >= prevLen) {
+        for (let j = 0; j < activeToastHandles.length - 1; j += 1) {
+          defineSafeDataProp(activeToastHandles, j, activeToastHandles[j + 1]);
+        }
+        activeToastHandles.length -= 1;
+      }
+    }
     return handle;
   }
 
-  function openSimpleDialog(pluginMeta, mode, opts = {}) {
+  function countOpenDialogs() {
+    let total = 0;
+    _MapForEach(dialogsByPlugin, (dSet) => {
+      total += _SetSize(dSet);
+    });
+    return total;
+  }
+
+  function openSimpleDialog(pluginMeta, mode, rawOpts) {
+    if (countOpenDialogs() >= MAX_OPEN_DIALOGS) {
+      return new _Promise((resolve) => resolve(mode === DIALOG_MODES.PROMPT ? null : false));
+    }
+    const ownerPluginId = _String(getOwn(pluginMeta, 'pluginId') || '');
+    const ownerDisplayName = _String(getOwn(pluginMeta, 'displayName') || ownerPluginId);
+    const opts = _ObjectCreate(null);
+    if (typeof rawOpts === 'string') {
+      defineSafeDataProp(opts, 'message', rawOpts);
+    } else if (rawOpts && typeof rawOpts === 'object') {
+      const dlgKeys = ['title', 'message', 'details', 'codeBlock', 'inputType', 'defaultValue', 'placeholder', 'cancelLabel', 'confirmLabel', 'destructive', 'variant'];
+      for (let i = 0; i < dlgKeys.length; i += 1) {
+        const dk = dlgKeys[i];
+        const dv = getOwn(rawOpts, dk);
+        if (dv !== undefined) defineSafeDataProp(opts, dk, dv);
+      }
+    }
     return new _Promise((resolve) => {
       const prevFocus = doc.activeElement || null;
       const defaultTitle =
         mode === DIALOG_MODES.PROMPT ? localize(DIALOG_STRINGS.promptTitle) : localize(DIALOG_STRINGS.confirmTitle);
       const resolvedTitle = _String(opts.title || defaultTitle);
+      const isDangerDialog = opts.destructive === true || opts.variant === UI_BUTTON_VARIANTS.DANGER;
+      const dialogId = `dialog-${++seq}`;
       const dlg = doc.createElement('dialog');
       dlg.setAttribute('data-addon-host-modal-dialog', '1');
-      dlg.setAttribute('data-addon-host-owner', pluginMeta.pluginId);
-      dlg.setAttribute('role', 'dialog');
+      dlg.setAttribute('data-addon-host-owner', ownerPluginId);
+      dlg.setAttribute('data-ag-dialog-id', dialogId);
+      dlg.setAttribute('role', isDangerDialog ? 'alertdialog' : 'dialog');
       dlg.setAttribute('aria-modal', 'true');
       dlg.setAttribute('aria-label', resolvedTitle);
       applyNoTranslate(dlg);
@@ -458,13 +657,25 @@ function createToastAndDialogManager(
 
       const wrap = doc.createElement('div');
       dlg.appendChild(wrap);
-      const sr = typeof wrap.attachShadow === 'function' ? wrap.attachShadow({ mode: SHADOW_MODES.OPEN }) : wrap;
+      let sr = wrap;
+      if (domPrims.hasNativeDom || typeof wrap.attachShadow === 'function') {
+        const dlgSrInit = _ObjectCreate(null);
+        defineSafeDataProp(dlgSrInit, 'mode', SHADOW_MODES.CLOSED);
+        sr = domPrims.hasNativeDom
+          ? domPrims.attachShadow
+            ? domPrims.attachShadow(wrap, dlgSrInit)
+            : null
+          : wrap.attachShadow(dlgSrInit);
+        if (!sr) {
+          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        }
+      }
       const tokenCss = themeAndI18n ? themeAndI18n.buildTokenCss(themeAndI18n.getSnapshot().mode) : '';
 
       let settled = false;
       let unsubDialogTheme = null;
       seq += 1;
-      const claimId = `v3:dialog:${pluginMeta.pluginId}:${seq}`;
+      const claimId = `v3:dialog:${ownerPluginId}:${seq}`;
       const notifyPortalClaim = (active) => {
         if (typeof onPortalClaimChange === 'function') {
           try {
@@ -486,29 +697,42 @@ function createToastAndDialogManager(
           unsubDialogTheme = null;
         }
         notifyPortalClaim(false);
-        const set = _MapGet(dialogsByPlugin, pluginMeta.pluginId);
+        const set = _MapGet(dialogsByPlugin, ownerPluginId);
         if (set) _SetDelete(set, tracker);
         try {
           if (typeof dlg.close === 'function' && dlg.open) dlg.close();
         } catch (err) {
           reportSafeWarn('toast-manager:dialogClose', err);
         }
-        if (dlg.parentNode && typeof dlg.parentNode.removeChild === 'function') {
-          dlg.parentNode.removeChild(dlg);
-        }
-        if (prevFocus && typeof prevFocus.focus === 'function') {
-          try {
-            prevFocus.focus();
-          } catch (err) {
-            reportSafeWarn('toast-manager:restoreFocus', err);
+        try {
+          if (dlg.parentNode && typeof dlg.parentNode.removeChild === 'function') {
+            dlg.parentNode.removeChild(dlg);
           }
+        } catch (err) {
+          reportSafeWarn('toast-manager:removeDialog', err);
+        } finally {
+          if (prevFocus && typeof prevFocus.focus === 'function') {
+            try {
+              prevFocus.focus();
+            } catch (err) {
+              reportSafeWarn('toast-manager:restoreFocus', err);
+            }
+          }
+          _MapDelete(activeDialogMeta, dialogId);
+          if (dialogMetaRec) {
+            dialogMetaRec.confirmBtn = null;
+            dialogMetaRec.cancelBtn = null;
+            dialogMetaRec.inputEl = null;
+            dialogMetaRec.sr = null;
+            dialogMetaRec = null;
+          }
+          resolve(value);
         }
-        resolve(value);
       };
 
       const chrome = buildOverlayChrome(doc, sr, {
         title: resolvedTitle,
-        displayName: pluginMeta.displayName || pluginMeta.pluginId,
+        displayName: ownerDisplayName,
         tokenCss,
         closable: true,
         closeLabel: localize(DIALOG_STRINGS.close),
@@ -522,7 +746,8 @@ function createToastAndDialogManager(
           if (th && typeof th.onDidChange === 'function') {
             unsubDialogTheme = th.onDidChange((snap) => {
               if (settled || !chrome.styleEl) return;
-              const nextTokenCss = themeAndI18n.buildTokenCss(snap && snap.mode ? snap.mode : themeAndI18n.getSnapshot().mode);
+              const snapMode = getOwn(snap, 'mode');
+              const nextTokenCss = themeAndI18n.buildTokenCss(snapMode || themeAndI18n.getSnapshot().mode);
               if (typeof chrome.updateTokenCss === 'function') {
                 chrome.updateTokenCss(nextTokenCss);
               }
@@ -544,6 +769,7 @@ function createToastAndDialogManager(
         const detailItems = _ArrayIsArray(opts.details) ? opts.details : [_String(opts.details)];
         const filtered = [];
         for (let i = 0; i < detailItems.length; i += 1) {
+          if (!_ObjectHasOwn(detailItems, i)) continue;
           const item = _StringTrim(_String(detailItems[i] || ''));
           if (item) pushSafeOwn(filtered, item);
         }
@@ -571,14 +797,38 @@ function createToastAndDialogManager(
       let inputEl = null;
       if (mode === DIALOG_MODES.PROMPT) {
         inputEl = doc.createElement('input');
-        inputEl.type = opts.inputType === 'password' ? 'password' : 'text';
+        inputEl.type =
+          typeof opts.inputType === 'string' && _StringToLowerCase(_StringTrim(opts.inputType)) === 'password'
+            ? 'password'
+            : 'text';
         inputEl.className = 'ag-input';
         inputEl.setAttribute('aria-label', resolvedTitle);
+        inputEl.setAttribute('spellcheck', 'false');
         inputEl.value = opts.defaultValue !== undefined && opts.defaultValue !== null ? _String(opts.defaultValue) : '';
         if (opts.placeholder) inputEl.setAttribute('placeholder', _String(opts.placeholder));
+        let isPromptComposing = false;
+        let promptCompositionEndAt = 0;
+        inputEl.addEventListener('compositionstart', () => {
+          isPromptComposing = true;
+        });
+        inputEl.addEventListener('compositionend', () => {
+          isPromptComposing = false;
+          promptCompositionEndAt = _DateNow();
+        });
         inputEl.addEventListener('keydown', (ev) => {
-          if (!ev || ev.key !== 'Enter') return;
-          if (ev.isComposing || ev.keyCode === 229 || ev.isTrusted === false) return;
+          const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+          if (evKey !== 'Enter') return;
+          const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
+          const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
+          if (
+            isPromptComposing ||
+            evComposing ||
+            evKeyCode === 229 ||
+            _DateNow() - promptCompositionEndAt < 50 ||
+            !isTrustedUiEvent(ev, inputEl, domPrims)
+          ) {
+            return;
+          }
           finish(inputEl.value);
         });
         body.appendChild(inputEl);
@@ -594,7 +844,7 @@ function createToastAndDialogManager(
       cancelBtn.setAttribute('data-ag-dialog-cancel', '1');
       cancelBtn.textContent = _String(opts.cancelLabel || localize(DIALOG_STRINGS.cancel));
       cancelBtn.addEventListener('click', (ev) => {
-        if (ev && ev.isTrusted === false) return;
+        if (!isTrustedUiEvent(ev, cancelBtn, domPrims)) return;
         finish(mode === DIALOG_MODES.PROMPT ? null : false);
       });
 
@@ -611,7 +861,7 @@ function createToastAndDialogManager(
       confirmBtn.setAttribute('data-variant', confirmVariant);
       confirmBtn.textContent = _String(opts.confirmLabel || localize(DIALOG_STRINGS.ok));
       confirmBtn.addEventListener('click', (ev) => {
-        if (ev && ev.isTrusted === false) return;
+        if (!isTrustedUiEvent(ev, confirmBtn, domPrims)) return;
         const promptValue = inputEl ? inputEl.value : '';
         finish(mode === DIALOG_MODES.PROMPT ? promptValue : true);
       });
@@ -622,31 +872,73 @@ function createToastAndDialogManager(
 
       if (typeof dlg.addEventListener === 'function') {
         dlg.addEventListener('cancel', (ev) => {
-          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          safePreventDefault(ev, domPrims);
+          if (!isTrustedUiEvent(ev, dlg, domPrims)) return;
+          finish(mode === DIALOG_MODES.PROMPT ? null : false);
+        });
+        dlg.addEventListener('close', () => {
+          if (dlg.open === true) return;
           finish(mode === DIALOG_MODES.PROMPT ? null : false);
         });
         dlg.addEventListener('keydown', (ev) => {
-          if (!ev || ev.key !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
+          const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+          if (evKey !== 'Tab' || typeof sr.querySelectorAll !== 'function') return;
           const focusables = sr.querySelectorAll(FOCUSABLE_SELECTOR);
           if (!focusables || focusables.length === 0) return;
           const first = focusables[0];
           const last = focusables[focusables.length - 1];
           const active = sr.activeElement || doc.activeElement;
-          if (ev.shiftKey && active === first) {
-            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          const shiftKey = readEventModifierSafe(ev, 'shiftKey', domPrims.keyShiftKeyGet);
+          if (shiftKey && active === first) {
+            safePreventDefault(ev, domPrims);
             if (typeof last.focus === 'function') last.focus();
-          } else if (!ev.shiftKey && active === last) {
-            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          } else if (!shiftKey && active === last) {
+            safePreventDefault(ev, domPrims);
             if (typeof first.focus === 'function') first.focus();
           }
         });
       }
 
+      const detailsSnap = [];
+      if (mode === DIALOG_MODES.CONFIRM && opts.details !== undefined && opts.details !== null) {
+        const detailItems = _ArrayIsArray(opts.details) ? opts.details : [_String(opts.details)];
+        for (let i = 0; i < detailItems.length; i += 1) {
+          if (!_ObjectHasOwn(detailItems, i)) continue;
+          const item = _StringTrim(_String(detailItems[i] || ''));
+          if (item) pushSafeOwn(detailsSnap, item);
+        }
+      }
+      const isPasswordPrompt = mode === DIALOG_MODES.PROMPT && inputEl && inputEl.type === 'password';
+      let dialogMetaRec = {
+        id: dialogId,
+        pluginId: ownerPluginId,
+        mode: mode === DIALOG_MODES.PROMPT ? 'prompt' : 'confirm',
+        role: isDangerDialog ? 'alertdialog' : 'dialog',
+        title: resolvedTitle,
+        message: _String(opts.message || ''),
+        details: _ObjectFreeze(detailsSnap),
+        codeBlock: mode === DIALOG_MODES.CONFIRM && typeof opts.codeBlock === 'string' && opts.codeBlock ? opts.codeBlock : null,
+        confirmVariant,
+        destructive: _Boolean(opts.destructive === true),
+        confirmLabel: _String(opts.confirmLabel || localize(DIALOG_STRINGS.ok)),
+        cancelLabel: _String(opts.cancelLabel || localize(DIALOG_STRINGS.cancel)),
+        inputType: mode === DIALOG_MODES.PROMPT ? (isPasswordPrompt ? 'password' : 'text') : null,
+        defaultValue:
+          mode === DIALOG_MODES.PROMPT && !isPasswordPrompt
+            ? _String(opts.defaultValue !== undefined && opts.defaultValue !== null ? opts.defaultValue : '')
+            : null,
+        placeholder: mode === DIALOG_MODES.PROMPT && opts.placeholder ? _String(opts.placeholder) : null,
+        confirmBtn,
+        cancelBtn,
+        inputEl,
+        sr,
+      };
+      _MapSet(activeDialogMeta, dialogId, dialogMetaRec);
       const tracker = { close: () => finish(mode === DIALOG_MODES.PROMPT ? null : false) };
-      let set = _MapGet(dialogsByPlugin, pluginMeta.pluginId);
+      let set = _MapGet(dialogsByPlugin, ownerPluginId);
       if (!set) {
         set = new _Set();
-        _MapSet(dialogsByPlugin, pluginMeta.pluginId, set);
+        _MapSet(dialogsByPlugin, ownerPluginId, set);
       }
       _SetAdd(set, tracker);
 
@@ -676,13 +968,13 @@ function createToastAndDialogManager(
 
   function confirm(pluginMeta, opts) {
     return hardenReturnedPromise(
-      openSimpleDialog(pluginMeta, DIALOG_MODES.CONFIRM, typeof opts === 'string' ? { message: opts } : opts || {})
+      openSimpleDialog(pluginMeta, DIALOG_MODES.CONFIRM, opts)
     );
   }
 
   function prompt(pluginMeta, opts) {
     return hardenReturnedPromise(
-      openSimpleDialog(pluginMeta, DIALOG_MODES.PROMPT, typeof opts === 'string' ? { message: opts } : opts || {})
+      openSimpleDialog(pluginMeta, DIALOG_MODES.PROMPT, opts)
     );
   }
 
@@ -691,14 +983,26 @@ function createToastAndDialogManager(
     if (tSet) {
       const toasts = [];
       _SetForEach(tSet, (h) => { pushSafeOwn(toasts, h); });
-      for (let i = 0; i < toasts.length; i += 1) toasts[i].dismiss();
+      for (let i = 0; i < toasts.length; i += 1) {
+        try {
+          toasts[i].dismiss();
+        } catch (err) {
+          reportSafeWarn(`toast-manager:disposePlugin:toast:${pluginId}`, err);
+        }
+      }
       _MapDelete(toastsByPlugin, pluginId);
     }
     const dSet = _MapGet(dialogsByPlugin, pluginId);
     if (dSet) {
       const dialogs = [];
       _SetForEach(dSet, (d) => { pushSafeOwn(dialogs, d); });
-      for (let i = 0; i < dialogs.length; i += 1) dialogs[i].close();
+      for (let i = 0; i < dialogs.length; i += 1) {
+        try {
+          dialogs[i].close();
+        } catch (err) {
+          reportSafeWarn(`toast-manager:disposePlugin:dialog:${pluginId}`, err);
+        }
+      }
       _MapDelete(dialogsByPlugin, pluginId);
     }
   }
@@ -735,10 +1039,102 @@ function createToastAndDialogManager(
     toastListEl = null;
   }
 
+  function listToastSnapshots(filter) {
+    const fPluginId = filter && typeof filter === 'object' ? getOwn(filter, 'pluginId') : undefined;
+    const fVariant = filter && typeof filter === 'object' ? getOwn(filter, 'variant') : undefined;
+    const out = [];
+    _MapForEach(activeToastMeta, (rec) => {
+      if (typeof fPluginId === 'string' && fPluginId && rec.pluginId !== fPluginId) return;
+      if (typeof fVariant === 'string' && fVariant && rec.variant !== fVariant) return;
+      pushSafeOwn(out, _ObjectFreeze({
+        id: rec.id,
+        pluginId: rec.pluginId,
+        variant: rec.variant,
+        title: rec.title,
+        message: rec.message,
+        role: rec.role,
+        ariaLive: rec.ariaLive,
+        attributionText: rec.attributionText,
+        durationMs: rec.durationMs,
+        paused: _Boolean(rec.getPaused()),
+        hasAction: rec.hasAction,
+        actionLabel: rec.actionLabel,
+      }));
+    });
+    return _ObjectFreeze(out);
+  }
+
+  function listDialogSnapshots(filter) {
+    const fPluginId = filter && typeof filter === 'object' ? getOwn(filter, 'pluginId') : undefined;
+    const fMode = filter && typeof filter === 'object' ? getOwn(filter, 'mode') : undefined;
+    const out = [];
+    _MapForEach(activeDialogMeta, (rec) => {
+      if (typeof fPluginId === 'string' && fPluginId && rec.pluginId !== fPluginId) return;
+      if (typeof fMode === 'string' && fMode && rec.mode !== fMode) return;
+      const active = (rec.sr && rec.sr.activeElement) || doc.activeElement || null;
+      let focusedControl = 'other';
+      if (active && active === rec.confirmBtn) focusedControl = 'confirm';
+      else if (active && active === rec.cancelBtn) focusedControl = 'cancel';
+      else if (active && active === rec.inputEl) focusedControl = 'input';
+      const maskValue = rec.mode !== 'prompt' || rec.inputType === 'password';
+      pushSafeOwn(out, _ObjectFreeze({
+        id: rec.id,
+        pluginId: rec.pluginId,
+        mode: rec.mode,
+        role: rec.role,
+        title: rec.title,
+        message: rec.message,
+        details: rec.details,
+        codeBlock: rec.codeBlock,
+        confirmVariant: rec.confirmVariant,
+        destructive: rec.destructive,
+        confirmLabel: rec.confirmLabel,
+        cancelLabel: rec.cancelLabel,
+        inputType: rec.inputType,
+        defaultValue: rec.defaultValue,
+        value: maskValue ? null : _String(rec.inputEl ? rec.inputEl.value : ''),
+        placeholder: rec.placeholder,
+        focusedControl,
+      }));
+    });
+    return _ObjectFreeze(out);
+  }
+
+  function getToastViewportBox(toastId, kind) {
+    const rec = _MapGet(activeToastMeta, toastId);
+    if (!rec) return null;
+    if (kind === 'toast-close') return readElementViewportBox(rec.closeBtn);
+    if (kind === 'toast-action') return readElementViewportBox(rec.actBtn);
+    return null;
+  }
+
+  function getDialogViewportBox(dialogId, kind) {
+    const rec = _MapGet(activeDialogMeta, dialogId);
+    if (!rec) return null;
+    if (kind === 'dialog-confirm') return readElementViewportBox(rec.confirmBtn);
+    if (kind === 'dialog-cancel') return readElementViewportBox(rec.cancelBtn);
+    if (kind === 'dialog-input') return readElementViewportBox(rec.inputEl);
+    return null;
+  }
+
+  function getClosedShadowRoots() {
+    const roots = [];
+    if (toastShadowRoot) pushSafeOwn(roots, toastShadowRoot);
+    _MapForEach(activeDialogMeta, (rec) => {
+      if (rec && rec.sr) pushSafeOwn(roots, rec.sr);
+    });
+    return _ObjectFreeze(roots);
+  }
+
   return _ObjectFreeze({
     showToast,
     confirm,
     prompt,
+    listToastSnapshots,
+    listDialogSnapshots,
+    getToastViewportBox,
+    getDialogViewportBox,
+    getClosedShadowRoots,
     disposePlugin,
     dispose,
   });

@@ -6,7 +6,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
-const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
 const {
@@ -303,6 +302,9 @@ test('TC-V603-03: Zero-node_modules staged dist/runtime bundled Remote Web build
   );
 
   // 1. Direct zero-node_modules execution of dist/runtime/tools/build-remote-cli.cjs
+  // Strip inherited NODE_V8_COVERAGE for the bundled dist/ artifact (excluded from coverage) so V8 does not instrument 1.5MB of dist/.
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_V8_COVERAGE;
   const run = spawnSync(
     process.execPath,
     [
@@ -321,7 +323,7 @@ test('TC-V603-03: Zero-node_modules staged dist/runtime bundled Remote Web build
       '--remote-prefs',
       remotePrefsPath,
     ],
-    { encoding: 'utf8', timeout: 60000 }
+    { encoding: 'utf8', timeout: 120000, env: childEnv }
   );
   assert.equal(run.status, 0, `Bundled zero-dep builder failed: stdout=${run.stdout} stderr=${run.stderr}`);
   const summary = JSON.parse(run.stdout.trim());

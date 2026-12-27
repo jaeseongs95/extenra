@@ -18,7 +18,7 @@ const {
   classifyRawRuntimeError,
   normalizeHostDiagnostic,
 } = require('../../core/diagnostic-normalizer');
-const { ACCESS_MODES, CONFIG_ACTION_KINDS, freezeEnum } = require('../../core/domain-enums');
+const { ACCESS_MODES, CONFIG_ACTION_KINDS, DIAGNOSTIC_LOG_LEVELS, freezeEnum } = require('../../core/domain-enums');
 
 const ALLOWED_OAUTH_MODES = new Set([
   'PLUGIN_AUTH_SIGN_IN_MODE_REDIRECT',
@@ -55,14 +55,15 @@ function isSafeOAuthUrl(rawUrl) {
   const parsed = URL.parse(trimmed);
   if (!parsed || parsed.username || parsed.password) return false;
   if (parsed.protocol === 'https:') return true;
-  if (parsed.protocol === 'http:' && ALLOWED_HTTP_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
-    return true;
-  }
-  return false;
+  return parsed.protocol === 'http:' && ALLOWED_HTTP_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+}
+
+function ownKey(obj, key) {
+  return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
 function normalizeServerName(payload) {
-  const raw = payload && typeof payload === 'object' ? payload.serverName : '';
+  const raw = ownKey(payload, 'serverName');
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_SERVER_NAME_LEN || hasControlChar(trimmed) || UNSAFE_KEYS.has(trimmed)) {
@@ -110,7 +111,7 @@ function projectStateMap(rawData) {
   }
   return {
     isLoading: Boolean(rawData && rawData.isLoading),
-    servers: { ...servers },
+    servers,
   };
 }
 
@@ -119,7 +120,8 @@ function extractFallbackAuthUrl(rawData, serverName) {
   for (const entry of states) {
     if (!entry || typeof entry !== 'object') continue;
     const spec = entry.spec && typeof entry.spec === 'object' ? entry.spec : null;
-    if (spec && spec.serverName === serverName && typeof entry.authUrl === 'string' && entry.authUrl.trim()) {
+    const entryName = spec && typeof spec.serverName === 'string' ? spec.serverName.trim() : '';
+    if (entryName === serverName && typeof entry.authUrl === 'string' && entry.authUrl.trim()) {
       return entry.authUrl.trim();
     }
   }
@@ -172,6 +174,7 @@ async function runOAuthStartAction({
   allowOpenExternal,
   openExternalUrl,
   rpcJsonRunner,
+  recordDiag,
 }) {
   const serverName = normalizeServerName(payload);
   if (!serverName) {
@@ -259,14 +262,34 @@ async function runOAuthStartAction({
   }
 
   let opened = false;
-  const wantsOpen = !payload || payload.openBrowser !== false;
+  let openExternalFailed = false;
+  const wantsOpen = ownKey(payload, 'openBrowser') !== false;
   if (allowOpenExternal && wantsOpen && typeof openExternalUrl === 'function') {
     try {
       await openExternalUrl(authUrl);
       opened = true;
-    } catch (_err) {
+    } catch (err) {
       opened = false;
+      openExternalFailed = true;
+      const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_OPEN_EXTERNAL_FAILED';
+      if (typeof recordDiag === 'function') {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SCOPE_ACTION_OPEN_EXTERNAL_ERR', code);
+      }
     }
+  }
+
+  if (openExternalFailed) {
+    return {
+      ok: false,
+      scopeId,
+      actionId,
+      serverName,
+      mode: resolvedMode,
+      authUrl,
+      opened: false,
+      reason: 'ERR_OPEN_EXTERNAL_FAILED',
+      diagnostic: normalizeHostDiagnostic('ERR_OPEN_EXTERNAL_FAILED'),
+    };
   }
 
   return {
@@ -281,7 +304,7 @@ async function runOAuthStartAction({
   };
 }
 
-async function runPostActionRefresh(baseRpcSpec, serverName, postWriteRpcRunner) {
+async function runPostActionRefresh(baseRpcSpec, serverName, postWriteRpcRunner, recordDiag) {
   const refreshBody = { ...(baseRpcSpec && baseRpcSpec.body ? baseRpcSpec.body : { shallow: false }), serverName };
   const refreshSpec = { ...baseRpcSpec, body: refreshBody };
   try {
@@ -293,7 +316,11 @@ async function runPostActionRefresh(baseRpcSpec, serverName, postWriteRpcRunner)
       hostRefreshReason: reason,
       ...(refreshed ? {} : { hostRefreshDiagnostic: normalizeHostDiagnostic(reason, { fallbackCode: 'ERR_HOST_REFRESH_REQUEST_FAILED' }) }),
     };
-  } catch (_err) {
+  } catch (err) {
+    const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_HOST_REFRESH_REQUEST_FAILED';
+    if (typeof recordDiag === 'function') {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SCOPE_ACTION_REFRESH_ERR', code);
+    }
     return {
       hostRefreshed: false,
       hostRefreshReason: 'ERR_HOST_REFRESH_REQUEST_FAILED',
@@ -311,6 +338,7 @@ async function runOAuthMutationAction({
   rpcBody,
   rpcJsonRunner,
   postWriteRpcRunner,
+  recordDiag,
 }) {
   const spec = deriveSiblingRpcSpec(baseRpcSpec, actionSpec.method, rpcBody);
   if (!spec) {
@@ -340,7 +368,7 @@ async function runOAuthMutationAction({
     };
   }
   const ref = actionSpec.refresh
-    ? await runPostActionRefresh(baseRpcSpec, serverName, postWriteRpcRunner)
+    ? await runPostActionRefresh(baseRpcSpec, serverName, postWriteRpcRunner, recordDiag)
     : { hostRefreshed: false, hostRefreshReason: null };
   return {
     ok: true,
@@ -400,7 +428,8 @@ async function runOAuthDisconnectAction(ctx) {
       diagnostic: normalizeHostDiagnostic('ERR_INVALID_SERVER_NAME'),
     };
   }
-  const rawAccount = payload && typeof payload.account === 'string' ? payload.account.trim() : '';
+  const ownAccount = ownKey(payload, 'account');
+  const rawAccount = typeof ownAccount === 'string' ? ownAccount.trim() : '';
   if (rawAccount.length > MAX_ACCOUNT_LEN || hasControlChar(rawAccount)) {
     return {
       ok: false,
@@ -422,7 +451,7 @@ function extractRpcMethodName(baseRpcSpec) {
   return slash > 0 ? baseRpcSpec.rpcPath.slice(slash + 1) : '';
 }
 
-async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSpec, payload, postWriteRpcRunner }) {
+async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSpec, payload, postWriteRpcRunner, recordDiag }) {
   const serverName = normalizeServerName(payload);
   if (!serverName) {
     return {
@@ -470,7 +499,11 @@ async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSp
       ...(diag ? { hostRefreshDiagnostic: diag, diagnostic: diag } : {}),
       reason: hostRefreshed ? null : hostRefreshReason,
     };
-  } catch (_err) {
+  } catch (err) {
+    const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_HOST_REFRESH_REQUEST_FAILED';
+    if (typeof recordDiag === 'function') {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SCOPE_ACTION_REFRESH_ERR', code);
+    }
     const diag = normalizeHostDiagnostic('ERR_HOST_REFRESH_REQUEST_FAILED');
     return {
       ok: false,
@@ -485,6 +518,8 @@ async function runServerRefreshAction({ scopeId, actionId, actionSpec, baseRpcSp
     };
   }
 }
+
+const ALLOWED_ACTION_KINDS = new Set(Object.values(CONFIG_ACTION_KINDS));
 
 const COMPACT_ACTION_KIND_MAP = freezeEnum({
   s: CONFIG_ACTION_KINDS.STATE_MAP,
@@ -508,12 +543,14 @@ function normalizeScopeActionSpec(raw) {
     if (parts[0] === ACCESS_MODES.READ_ONLY || parts[0] === ACCESS_MODES.READ_WRITE) {
       access = parts[0];
       idx = 1;
+    } else if (parts.length >= 3 && parts[0] && !Object.hasOwn(COMPACT_ACTION_KIND_MAP, parts[0]) && !ALLOWED_ACTION_KINDS.has(parts[0])) {
+      return null;
     }
     const rawKind = parts[idx] || '';
-    const kind = COMPACT_ACTION_KIND_MAP[rawKind] || rawKind;
+    const kind = Object.hasOwn(COMPACT_ACTION_KIND_MAP, rawKind) ? COMPACT_ACTION_KIND_MAP[rawKind] : rawKind;
     const method = parts[idx + 1] || '';
     const fallback = parts[idx + 2] || '';
-    if (!kind || (!method && kind !== CONFIG_ACTION_KINDS.SERVER_REFRESH)) return null;
+    if (!ALLOWED_ACTION_KINDS.has(kind) || (!method && kind !== CONFIG_ACTION_KINDS.SERVER_REFRESH)) return null;
     return {
       access,
       kind,
@@ -523,36 +560,50 @@ function normalizeScopeActionSpec(raw) {
     };
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  if (typeof raw.kind !== 'string' || !raw.kind) return null;
-  const method = typeof raw.method === 'string' ? raw.method : '';
-  if (!method && raw.kind !== CONFIG_ACTION_KINDS.SERVER_REFRESH) return null;
-  const defaultRefresh = raw.kind === CONFIG_ACTION_KINDS.OAUTH_COMPLETE || raw.kind === CONFIG_ACTION_KINDS.OAUTH_DISCONNECT;
+  const rawKind = ownKey(raw, 'kind');
+  if (typeof rawKind !== 'string' || !ALLOWED_ACTION_KINDS.has(rawKind)) return null;
+  const rawMethod = ownKey(raw, 'method');
+  const method = typeof rawMethod === 'string' ? rawMethod : '';
+  if (!method && rawKind !== CONFIG_ACTION_KINDS.SERVER_REFRESH) return null;
+  let access = ACCESS_MODES.READ_WRITE;
+  const rawAccess = ownKey(raw, 'access');
+  if (rawAccess !== undefined) {
+    if (rawAccess === ACCESS_MODES.READ_ONLY || rawAccess === ACCESS_MODES.READ_WRITE) {
+      access = rawAccess;
+    } else {
+      return null;
+    }
+  }
+  const defaultRefresh = rawKind === CONFIG_ACTION_KINDS.OAUTH_COMPLETE || rawKind === CONFIG_ACTION_KINDS.OAUTH_DISCONNECT;
+  const rawFallback = ownKey(raw, 'fallback');
+  const rawRefresh = ownKey(raw, 'refresh');
   return {
-    access: raw.access === ACCESS_MODES.READ_ONLY ? ACCESS_MODES.READ_ONLY : ACCESS_MODES.READ_WRITE,
-    kind: raw.kind,
+    access,
+    kind: rawKind,
     method,
-    fallback: typeof raw.fallback === 'string' ? raw.fallback : '',
-    refresh: raw.refresh === undefined ? defaultRefresh : Boolean(raw.refresh),
+    fallback: typeof rawFallback === 'string' ? rawFallback : '',
+    refresh: rawRefresh === undefined ? defaultRefresh : Boolean(rawRefresh),
   };
 }
 
 /**
  * Executes scope action.
  *
- * @param {{ scopeId?: unknown, actionId?: unknown, actionSpec?: unknown, baseRpcSpec?: unknown, payload?: Record<string, unknown>, allowOpenExternal?: boolean, openExternalUrl?: unknown | null, rpcJsonRunner?: unknown, postWriteRpcRunner?: unknown }} options
+ * @param {{ scopeId?: unknown, actionId?: unknown, actionSpec?: unknown, baseRpcSpec?: unknown, payload?: Record<string, unknown>, allowOpenExternal?: boolean, openExternalUrl?: unknown | null, rpcJsonRunner?: unknown, postWriteRpcRunner?: unknown, recordDiag?: unknown }} options
  * @returns {Promise<Record<string, unknown>>}
  */
-async function executeScopeAction({
-  scopeId,
-  actionId,
-  actionSpec,
-  baseRpcSpec,
-  payload = {},
-  allowOpenExternal = false,
-  openExternalUrl = null,
-  rpcJsonRunner = invokeLoopbackConnectRpcJson,
-  postWriteRpcRunner = invokePostWriteRpc,
-}) {
+async function executeScopeAction(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const scopeId = ownKey(opts, 'scopeId');
+  const actionId = ownKey(opts, 'actionId');
+  const actionSpec = ownKey(opts, 'actionSpec');
+  const baseRpcSpec = ownKey(opts, 'baseRpcSpec');
+  const payload = ownKey(opts, 'payload') || {};
+  const allowOpenExternal = Boolean(ownKey(opts, 'allowOpenExternal') === true);
+  const openExternalUrl = ownKey(opts, 'openExternalUrl') || null;
+  const rpcJsonRunner = ownKey(opts, 'rpcJsonRunner') || invokeLoopbackConnectRpcJson;
+  const postWriteRpcRunner = ownKey(opts, 'postWriteRpcRunner') || invokePostWriteRpc;
+  const recordDiag = ownKey(opts, 'recordDiag') || (() => {});
   const normalizedSpec = normalizeScopeActionSpec(actionSpec);
   if (!normalizedSpec || !baseRpcSpec) {
     return {
@@ -573,6 +624,7 @@ async function executeScopeAction({
     openExternalUrl,
     rpcJsonRunner,
     postWriteRpcRunner,
+    recordDiag,
   };
   if (normalizedSpec.kind === CONFIG_ACTION_KINDS.STATE_MAP) return runStateMapAction(ctx);
   if (normalizedSpec.kind === CONFIG_ACTION_KINDS.OAUTH_START) return runOAuthStartAction(ctx);

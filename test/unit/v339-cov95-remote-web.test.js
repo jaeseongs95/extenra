@@ -1227,7 +1227,7 @@ test('TRANSPORT: fetch timeout/AbortController, GM_xmlhttpRequest detection, and
     });
     const pRes = await tNoAc.ping({ baseUrl: 'https://ok.example.com', token: validToken });
     assert.equal(pRes.ok, false);
-    assert.equal(pRes.reason, 'ERR_REMOTE_BRIDGE_PING_FAILED');
+    assert.equal(pRes.reason, 'ERR_REMOTE_BRIDGE_INVALID_JSON');
   } finally {
     globalThis.AbortController = origAC;
   }
@@ -1246,7 +1246,7 @@ test('TRANSPORT: fetch timeout/AbortController, GM_xmlhttpRequest detection, and
     const tGlobGm = remoteTransportMod.createRemoteHostTransport({});
     assert.equal((await tGlobGm.ping({ baseUrl: 'https://gm.example.com', token: validToken })).reason, 'ERR_REMOTE_BRIDGE_HTTP_500');
     xhrMode = '200-empty';
-    assert.equal((await tGlobGm.ping({ baseUrl: 'https://gm.example.com', token: validToken })).reason, 'ERR_REMOTE_BRIDGE_PING_FAILED');
+    assert.equal((await tGlobGm.ping({ baseUrl: 'https://gm.example.com', token: validToken })).reason, 'ERR_REMOTE_BRIDGE_INVALID_JSON');
     xhrMode = 'err';
     assert.equal((await tGlobGm.ping({ baseUrl: 'https://gm.example.com', token: validToken })).reason, 'ERR_REMOTE_BRIDGE_UNREACHABLE');
     xhrMode = 'timeout';
@@ -1387,7 +1387,7 @@ test('BRIDGE: helpers, utf8ByteLength fallbacks, storage adapters, Map bindings,
   await gmAsyncBridge.hydrateSettings('p-1');
   await gmAsyncBridge.hydrateUserAllowedHttpsHosts();
   gmAsyncBridge.bindSettingsPlugin('p-1', { revision: 2 });
-  assert.equal((await gmAsyncBridge.port.saveSettings('p-1', '{"x":1}')).ok, true); // cache kept coherent
+  assert.equal((await gmAsyncBridge.port.saveSettings('p-1', '{"x":1}')).ok, false); // failClosedWrite: sync throw fails closed
 
   const memBridge = remoteBridgeMod.createRemoteHostBridge({
     win: {
@@ -1929,8 +1929,8 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
       if (failTabSelect) return { ok: false, reason: 'ERR_TAB_FAIL' };
       return baseKernel.selectSettingsTab(pid, tabId, token);
     },
-    listSettingsTabs() {
-      const base = baseKernel.listSettingsTabs();
+    listSettingsTabs(token) {
+      const base = baseKernel.listSettingsTabs(token);
       if (!includeDisabledTab) return base;
       return [
         ...base,
@@ -2005,9 +2005,20 @@ test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approv
   externalOpener.focus();
   ctrl.drawerUi.setOpen(true);
   const drawerEl = sr.querySelector('#rah-drawer-panel');
-  const focusables = drawerEl.querySelectorAll(
-    'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), summary, a[href], [tabindex]:not([tabindex="-1"])'
-  );
+  const focusables = drawerEl
+    .querySelectorAll(
+      'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), summary, a[href], [tabindex]:not([tabindex="-1"])'
+    )
+    .filter((el) => {
+      let cur = el;
+      while (cur && cur !== drawerEl) {
+        if (cur.getAttribute && (cur.getAttribute('hidden') !== null || cur.getAttribute('aria-hidden') === 'true')) {
+          return false;
+        }
+        cur = cur.parentNode;
+      }
+      return true;
+    });
   assert.ok(focusables.length >= 2);
   let tabPrevented = 0;
   sr.activeElement = focusables[0];
@@ -2416,10 +2427,11 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
     }
     await t.test('directory junction escape outside pluginDir is rejected', (sub) => {
       if (!junctionCreated) {
-        sub.skip(
-          `OS denied symlink/junction creation (${junctionErr && junctionErr.code ? junctionErr.code : 'unknown'})`
-        );
-        return;
+        if (junctionErr && (junctionErr.code === 'EPERM' || junctionErr.code === 'EACCES')) {
+          sub.skip(`OS denied symlink/junction creation (${junctionErr.code})`);
+          return;
+        }
+        throw junctionErr || new Error('Failed to create test junction');
       }
       const escManifest = path.join(pluginDir, 'escape.json');
       fs.writeFileSync(
@@ -2872,16 +2884,23 @@ test('GAP-PASS: bootstrap disallowed origin, webcrypto unavailable, active contr
   const { doc: dCry, win: wCry } = makeFakeDom();
   try {
     Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true, writable: true });
-    await assert.rejects(
-      () =>
-        remoteBootstrapMod.bootRemoteWebHost({
-          doc: dCry,
-          win: wCry,
-          profile: makeValidProfile(),
-          kernel: createRendererKernel(dCry, wCry),
-        }),
-      /ERR_WEBCRYPTO_UNAVAILABLE/
-    );
+    const bootPath = require.resolve('../../src/adapters/remote-web/remote-bootstrap');
+    delete require.cache[bootPath];
+    const { bootRemoteWebHost: bootRemoteNoCrypto } = require(bootPath);
+    try {
+      await assert.rejects(
+        () =>
+          bootRemoteNoCrypto({
+            doc: dCry,
+            win: wCry,
+            profile: makeValidProfile(),
+            kernel: createRendererKernel(dCry, wCry),
+          }),
+        /ERR_WEBCRYPTO_UNAVAILABLE/
+      );
+    } finally {
+      delete require.cache[bootPath];
+    }
   } finally {
     if (origCryptoDesc) Object.defineProperty(globalThis, 'crypto', origCryptoDesc);
   }

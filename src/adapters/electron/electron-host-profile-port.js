@@ -50,7 +50,7 @@ function validateElectronHostProfile(profile) {
   if (!profile.mainAnchorReplacement.includes(profile.patchMarker)) {
     return { ok: false, reason: 'INVALID_MAIN_ANCHOR_REPLACEMENT_MISSING_MARKER' };
   }
-  if (/\bprocess\s*(?:\.\s*env\b|\[\s*['"`]env['"`]\s*\])/.test(profile.mainAnchorReplacement)) {
+  if (/\bprocess\s*(?:\.\s*env\b|\[\s*['"`]env['"`]\s*])/.test(profile.mainAnchorReplacement)) {
     return { ok: false, reason: 'ERR_ANCHOR_ENV_OVERRIDE_FORBIDDEN' };
   }
   if (profile.isolatedWorldId !== undefined) {
@@ -69,11 +69,29 @@ function validateElectronHostProfile(profile) {
       return { ok: false, reason: 'INVALID_PRIOR_HOST_MARKERS' };
     }
   }
-  if (profile.legacyPatchMarkers !== undefined && !Array.isArray(profile.legacyPatchMarkers)) {
-    return { ok: false, reason: 'INVALID_LEGACY_PATCH_MARKERS' };
+  if (profile.legacyPatchMarkers !== undefined) {
+    if (
+      !Array.isArray(profile.legacyPatchMarkers) ||
+      profile.legacyPatchMarkers.some((m) => typeof m !== 'string' || !m.trim() || /[\r\n\u2028\u2029]/.test(m))
+    ) {
+      return { ok: false, reason: 'INVALID_LEGACY_PATCH_MARKERS' };
+    }
   }
   if (profile.windowOrigin !== undefined) {
-    if (typeof profile.windowOrigin !== 'string' || !/^https?:\/\/[^/\s]+$/i.test(profile.windowOrigin)) {
+    const parsedOrigin =
+      typeof profile.windowOrigin === 'string' && !/[\r\n\t]/.test(profile.windowOrigin)
+        ? URL.parse(profile.windowOrigin)
+        : null;
+    if (
+      !parsedOrigin ||
+      (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') ||
+      parsedOrigin.username ||
+      parsedOrigin.password ||
+      parsedOrigin.search ||
+      parsedOrigin.hash ||
+      (parsedOrigin.pathname && parsedOrigin.pathname !== '/') ||
+      parsedOrigin.origin !== profile.windowOrigin
+    ) {
       return { ok: false, reason: 'INVALID_WINDOW_ORIGIN' };
     }
   }

@@ -82,10 +82,13 @@ function createSimpleDom() {
           this.parentNode.removeChild(this);
         }
       },
-      attachShadow() {
+      attachShadow(init) {
+        const mode = init && init.mode === 'closed' ? 'closed' : 'open';
         const sr = makeNode('#shadow-root');
+        sr.mode = mode;
         sr.host = this;
-        this.shadowRoot = sr;
+        this.shadowRoot = mode === 'open' ? sr : null;
+        closedShadowRoots.set(this, sr);
         return sr;
       },
       showModal() {
@@ -142,6 +145,7 @@ function createSimpleDom() {
     return node;
   }
 
+  const closedShadowRoots = new WeakMap();
   const body = makeNode('body');
   const head = makeNode('head');
   const docEl = makeNode('html');
@@ -154,6 +158,7 @@ function createSimpleDom() {
     documentElement: docEl,
     activeElement: null,
     createElement: makeNode,
+    _getShadowRoot: (el) => closedShadowRoots.get(el) || null,
     createTextNode: (t) => ({ nodeType: 3, textContent: String(t), parentNode: null }),
     getElementById(id) {
       const find = (n) => {
@@ -209,13 +214,14 @@ test('TC-BR-02: direct kernel.js, remote-bootstrap WebCrypto/ping failure paths,
     removeEventListener() {},
   };
   const kernel = createRendererKernel(doc, win);
-  assert.equal(kernel.boot({ hostToken: 'ht-1', docGenId: 1 }).ok, true);
+  const tok1 = 'ht-1-unit-test-token-0123456789';
+  assert.equal(kernel.boot({ hostToken: tok1, docGenId: 1 }).ok, true);
   const staged = kernel.stagePluginHandle(
     { pluginId: 'p1', trustLevel: 'restricted', capabilities: ['renderer'] },
-    'ht-1'
+    tok1
   );
   assert.ok(staged && staged.runNonce && staged.runNonce.startsWith('rn-1-'));
-  kernel.disposePlugin('p1', 'ht-1');
+  kernel.disposePlugin('p1', tok1);
 
   // 2. kernel.js win.crypto fallback & fail-closed + remote-bootstrap generateHostToken fail-closed when WebCrypto is absent
   const origCrypto = globalThis.crypto;
@@ -233,21 +239,23 @@ test('TC-BR-02: direct kernel.js, remote-bootstrap WebCrypto/ping failure paths,
       removeEventListener() {},
     };
     const kFallback = createKernelNoGlobalCrypto(kDomFallback.doc, kWinFallback);
-    kFallback.boot({ hostToken: 'ht-fb', docGenId: 1 });
+    const tokFb = 'ht-fb-unit-test-token-012345678';
+    kFallback.boot({ hostToken: tokFb, docGenId: 1 });
     const fbStaged = kFallback.stagePluginHandle(
       { pluginId: 'p-fb', trustLevel: 'restricted', capabilities: ['renderer'] },
-      'ht-fb'
+      tokFb
     );
     assert.ok(fbStaged.runNonce.startsWith('rn-1-'));
-    kFallback.disposePlugin('p-fb', 'ht-fb');
+    kFallback.disposePlugin('p-fb', tokFb);
 
     // 2b. kernel.js fails closed when BOTH globalThis.crypto and win.crypto are absent
     const kDomNone = createSimpleDom();
     const kWinNone = { document: kDomNone.doc, addEventListener() {}, removeEventListener() {} };
     const kNone = createKernelNoGlobalCrypto(kDomNone.doc, kWinNone);
-    kNone.boot({ hostToken: 'ht-none', docGenId: 1 });
+    const tokNone = 'ht-none-unit-test-token-0123456';
+    kNone.boot({ hostToken: tokNone, docGenId: 1 });
     assert.throws(
-      () => kNone.stagePluginHandle({ pluginId: 'p-none', trustLevel: 'restricted', capabilities: ['renderer'] }, 'ht-none'),
+      () => kNone.stagePluginHandle({ pluginId: 'p-none', trustLevel: 'restricted', capabilities: ['renderer'] }, tokNone),
       /ERR_WEBCRYPTO_UNAVAILABLE/
     );
 
@@ -264,18 +272,25 @@ test('TC-BR-02: direct kernel.js, remote-bootstrap WebCrypto/ping failure paths,
       addEventListener() {},
       removeEventListener() {},
     };
-    await assert.rejects(
-      () =>
-        bootRemoteWebHost({
-          doc: bareDom.doc,
-          win: bareWin,
-          profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
-          kernel: createKernelNoGlobalCrypto(bareDom.doc, bareWin),
-          allowedOrigins: ['https://antigravity.google.com'],
-          packedAddons: [],
-        }),
-      /ERR_WEBCRYPTO_UNAVAILABLE/
-    );
+    const bootPath = require.resolve('../../src/adapters/remote-web/remote-bootstrap');
+    delete require.cache[bootPath];
+    const { bootRemoteWebHost: bootRemoteNoGlobalCrypto } = require(bootPath);
+    try {
+      await assert.rejects(
+        () =>
+          bootRemoteNoGlobalCrypto({
+            doc: bareDom.doc,
+            win: bareWin,
+            profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
+            kernel: createKernelNoGlobalCrypto(bareDom.doc, bareWin),
+            allowedOrigins: ['https://antigravity.google.com'],
+            packedAddons: [],
+          }),
+        /ERR_WEBCRYPTO_UNAVAILABLE/
+      );
+    } finally {
+      delete require.cache[bootPath];
+    }
   } finally {
     Object.defineProperty(globalThis, 'crypto', { value: origCrypto, configurable: true, writable: true });
     delete require.cache[kernelPath];
@@ -351,14 +366,17 @@ test('TC-BR-02: direct kernel.js, remote-bootstrap WebCrypto/ping failure paths,
   });
   assert.equal(boot.ok, true);
   // Open drawer via pill button, switch to Host Bridge tab, click Test Connection (rejecting + resolving ping)
-  const pillBtn = rDom.doc.querySelector('[aria-controls="rah-drawer-panel"]');
+  const drawerSr = boot.controller.drawerUi.shadowRoot;
+  assert.ok(drawerSr, 'Closed drawer ShadowRoot handle must be available on controller');
+  assert.equal(boot.controller.drawerUi.hostEl.shadowRoot, null, 'Closed drawer hostEl must not expose shadowRoot');
+  const pillBtn = drawerSr.querySelector('[aria-controls="rah-drawer-panel"]');
   assert.ok(pillBtn, 'Drawer pill button must be mounted');
   pillBtn.dispatch('click', { isTrusted: true });
-  const tabs = rDom.doc.querySelectorAll('[role="tab"]');
+  const tabs = drawerSr.querySelectorAll('[role="tab"]');
   const bridgeTab = tabs.find((t) => t.textContent === 'Host Bridge');
   assert.ok(bridgeTab, 'Host Bridge tab must exist');
   bridgeTab.dispatch('click', { isTrusted: true });
-  const testBtn = rDom.doc.querySelector('[data-rah-bridge-test="1"]');
+  const testBtn = drawerSr.querySelector('[data-rah-bridge-test="1"]');
   assert.ok(testBtn, 'Test Connection button must be rendered when bridge is configured');
   testBtn.dispatch('click', { isTrusted: true });
   await new Promise((r) => setTimeout(r, 40));
@@ -367,8 +385,8 @@ test('TC-BR-02: direct kernel.js, remote-bootstrap WebCrypto/ping failure paths,
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(pingCount, 2);
   // Language switcher buttons
-  const koBtn = rDom.doc.querySelector('[data-rah-lang="ko"]');
-  const enBtn = rDom.doc.querySelector('[data-rah-lang="en"]');
+  const koBtn = drawerSr.querySelector('[data-rah-lang="ko"]');
+  const enBtn = drawerSr.querySelector('[data-rah-lang="en"]');
   if (koBtn) koBtn.dispatch('click', { isTrusted: true });
   if (enBtn) enBtn.dispatch('click', { isTrusted: true });
   boot.controller.dispose();
@@ -533,7 +551,7 @@ test('TC-BR-03: host-settings-ui exercises all action buttons and toast-manager 
   ui.openPanel();
   await new Promise((r) => setTimeout(r, 30));
 
-  const paneShadow = ui.getElements().shadowRoot;
+  const paneShadow = ui.getClosedShadowRoots()[0];
   assert.ok(paneShadow);
   const clickSel = (sel) => {
     const el = paneShadow.querySelector(sel);
@@ -592,7 +610,11 @@ test('TC-BR-03: host-settings-ui exercises all action buttons and toast-manager 
       danger: true,
     }
   );
-  const confirmBtns = tDom.doc.querySelectorAll('button');
+  const confirmDlg = tDom.doc.querySelector('dialog');
+  assert.ok(confirmDlg && confirmDlg.firstChild);
+  assert.equal(confirmDlg.firstChild.shadowRoot, null, 'Confirm dialog shadowRoot must be closed');
+  const confirmSr = tDom.doc._getShadowRoot(confirmDlg.firstChild);
+  const confirmBtns = confirmSr.querySelectorAll('button');
   const confirmBtn = confirmBtns.find((b) => b.className && b.className.includes('primary')) || confirmBtns[confirmBtns.length - 1];
   assert.ok(confirmBtn);
   confirmBtn.dispatch('click', { isTrusted: true });
@@ -606,10 +628,14 @@ test('TC-BR-03: host-settings-ui exercises all action buttons and toast-manager 
       placeholder: 'name',
     }
   );
-  const promptInput = tDom.doc.querySelector('input');
+  const promptDlg = tDom.doc.querySelector('dialog');
+  assert.ok(promptDlg && promptDlg.firstChild);
+  assert.equal(promptDlg.firstChild.shadowRoot, null, 'Prompt dialog shadowRoot must be closed');
+  const promptSr = tDom.doc._getShadowRoot(promptDlg.firstChild);
+  const promptInput = promptSr.querySelector('input');
   assert.ok(promptInput);
   promptInput.value = 'world';
-  const promptBtns = tDom.doc.querySelectorAll('button');
+  const promptBtns = promptSr.querySelectorAll('button');
   const promptOkBtn = promptBtns.find((b) => b.className && b.className.includes('primary')) || promptBtns[promptBtns.length - 1];
   promptOkBtn.dispatch('click', { isTrusted: true });
   assert.equal(await promptP, 'world');

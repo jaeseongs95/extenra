@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * `@extenra/sdk/browser` Entry (v6.0.0 — Zero Node built-ins, pure browser-safe CommonJS).
+ * `@extenra/sdk/browser` Entry (v6.1.0 — Zero Node built-ins, pure browser-safe CommonJS).
  *
  * Exports:
  * - `defineAddon(def)`: ergonomic plugin definition wrapper with runtime contract check.
@@ -36,7 +36,8 @@ function h(type, props = {}, children = undefined) {
   if (typeof type !== 'string' || !type.trim()) {
     throw new Error('ERR_SDK_INVALID_UI_NODE_TYPE');
   }
-  const node = { type: type.trim() };
+  /** @type {import('../index').UiNode} */
+  const node = { type: /** @type {import('../index').UiNodeType} */ (type.trim()) };
   if (props && typeof props === 'object' && !Array.isArray(props)) {
     for (const [k, v] of Object.entries(props)) {
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;

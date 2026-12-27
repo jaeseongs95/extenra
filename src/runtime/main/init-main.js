@@ -50,7 +50,6 @@ const {
   hasUnsafeAncestorDirectory,
   lstatSafeNoFollow,
   statNlinkExceedsOne,
-  readFileBoundedNoFollowSync,
   readFileBoundedNoFollowAsync,
 } = require('./fs-safety');
 
@@ -84,8 +83,9 @@ function createHostRuntimeController(cfg, deps = {}) {
     if (diagnostics.length > 200) diagnostics.shift();
   }
 
-  const profile = cfg.profile || {};
-  const strictTrustPolicy = cfg.strictTrustPolicy !== false;
+  const ownProp = (obj, key) => (obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined);
+  const profile = ownProp(cfg, 'profile') || {};
+  const strictTrustPolicy = ownProp(cfg, 'strictTrustPolicy') !== false;
   const worldId =
     Number.isInteger(cfg.isolatedWorldId) && cfg.isolatedWorldId > 0 && cfg.isolatedWorldId !== 999
       ? cfg.isolatedWorldId
@@ -109,19 +109,6 @@ function createHostRuntimeController(cfg, deps = {}) {
     cfg.kernelBundlePath || resolveDefaultAsset('renderer/kernel-bundle.cjs', '../renderer/kernel-bundle.cjs');
 
   let cachedKernelSource = typeof cfg.kernelBundleSource === 'string' ? cfg.kernelBundleSource : null;
-  function readKernelSource() {
-    if (cachedKernelSource !== null) return cachedKernelSource;
-    const readRes = readFileBoundedNoFollowSync(kernelBundlePath, {
-      maxBytes: 10 * 1024 * 1024,
-      encoding: 'utf8',
-    });
-    if (readRes.ok && typeof readRes.text === 'string') {
-      cachedKernelSource = readRes.text;
-      return cachedKernelSource;
-    }
-    return '';
-  }
-
   async function readKernelSourceAsync() {
     if (cachedKernelSource !== null) return cachedKernelSource;
     const readRes = await readFileBoundedNoFollowAsync(kernelBundlePath, {
@@ -132,6 +119,11 @@ function createHostRuntimeController(cfg, deps = {}) {
       cachedKernelSource = readRes.text;
       return cachedKernelSource;
     }
+    recordDiag(
+      DIAGNOSTIC_LOG_LEVELS.WARN,
+      'KERNEL_BUNDLE_READ_ERR',
+      typeof readRes.kind === 'string' && readRes.kind ? readRes.kind : 'ERR_KERNEL_BUNDLE_READ_FAILED'
+    );
     return '';
   }
 
@@ -154,8 +146,8 @@ function createHostRuntimeController(cfg, deps = {}) {
     return res.policy;
   }
 
-  function planCurrentAddons() {
-    const rawEntries = loadRawManifestsFromDir(addonsDir);
+  function planCurrentAddons(providedEntries) {
+    const rawEntries = Array.isArray(providedEntries) ? providedEntries : loadRawManifestsFromDir(addonsDir);
     return planAddonExecution(rawEntries, {
       pluginsRootDir: cfg.pluginsRootDir,
       checkFilesExist: true,
@@ -170,8 +162,8 @@ function createHostRuntimeController(cfg, deps = {}) {
     });
   }
 
-  async function planCurrentAddonsAsync() {
-    const rawEntries = await loadRawManifestsFromDirAsync(addonsDir);
+  async function planCurrentAddonsAsync(providedEntries) {
+    const rawEntries = Array.isArray(providedEntries) ? providedEntries : await loadRawManifestsFromDirAsync(addonsDir);
     return planAddonExecutionAsync(rawEntries, {
       pluginsRootDir: cfg.pluginsRootDir,
       checkFilesExist: true,
@@ -292,24 +284,49 @@ function createHostRuntimeController(cfg, deps = {}) {
     cfg.pluginStorageDir || (settingsDataDir ? path.join(settingsDataDir, 'plugin-storage') : null);
   const pluginStorageStore = createPluginStorageStore({
     storageDir: pluginStorageDir,
+    recordDiag,
   });
 
   let rendererInjectorRef = null;
 
-  const triggerPolicyOrAddonsChanged = async () => {
+  const triggerPolicyOrAddonsChanged = async (info = null) => {
+    if (info && typeof info === 'object' && typeof info.revokedPluginId === 'string' && info.revokedPluginId) {
+      const revokedId = info.revokedPluginId;
+      try {
+        if (typeof netFetchBroker.abortAllForPlugin === 'function') {
+          netFetchBroker.abortAllForPlugin(revokedId);
+        }
+      } catch (abortErr) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_REVOKE_ABORT_ERR', abortErr && abortErr.code ? String(abortErr.code) : 'ERR_ABORT_FAILED');
+      }
+      if (rendererInjectorRef && typeof rendererInjectorRef.revokePluginImmediately === 'function') {
+        try {
+          rendererInjectorRef.revokePluginImmediately(revokedId);
+        } catch (revErr) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_REVOKE_RENDERER_ERR', revErr && revErr.code ? String(revErr.code) : 'ERR_REVOKE_FAILED');
+        }
+      }
+      if (typeof mainHookRunner.revokePluginImmediately === 'function') {
+        try {
+          mainHookRunner.revokePluginImmediately(revokedId);
+        } catch (revErr) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_REVOKE_MAIN_HOOK_ERR', revErr && revErr.code ? String(revErr.code) : 'ERR_REVOKE_FAILED');
+        }
+      }
+    }
     if (remoteBridgeServerRef && typeof remoteBridgeServerRef.invalidatePluginCache === 'function') {
       remoteBridgeServerRef.invalidatePluginCache();
     }
     try {
       await runMainHookReconcile();
     } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_RECONCILE_MAIN_HOOK_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_RECONCILE_MAIN_HOOK_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_POLICY_RECONCILE_MAIN_HOOK_FAILED');
     }
     if (rendererInjectorRef && typeof rendererInjectorRef.reconcileAllWindows === 'function') {
       try {
         await rendererInjectorRef.reconcileAllWindows();
       } catch (err) {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_RECONCILE_RENDERER_ERR', err && err.message ? err.message : String(err));
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_RECONCILE_RENDERER_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_POLICY_RECONCILE_RENDERER_FAILED');
       }
     }
   };
@@ -332,7 +349,9 @@ function createHostRuntimeController(cfg, deps = {}) {
     onPolicyOrAddonsChanged: triggerPolicyOrAddonsChanged,
     onUpdateAvailable: (payload) => {
       if (rendererInjectorRef && typeof rendererInjectorRef.pushUpdateStatus === 'function') {
-        Promise.resolve(rendererInjectorRef.pushUpdateStatus(payload)).catch(() => {});
+        Promise.resolve(rendererInjectorRef.pushUpdateStatus(payload)).catch((err) => {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATUS_PUSH_ERR', err && err.code ? String(err.code) : 'ERR_UPDATE_STATUS_PUSH_FAILED');
+        });
       }
     },
     trustedSourcesPolicy: deps.trustedSourcesPolicy || null,
@@ -441,8 +460,8 @@ function createHostRuntimeController(cfg, deps = {}) {
     addonsDir,
     trustPolicyPath,
     configJsonPath: cfg.configJsonPath || null,
-    allowedOrigins: Array.isArray(profile.remoteAllowedOrigins) ? profile.remoteAllowedOrigins : [],
-    allowLoopbackOrigin: Boolean(cfg.allowLoopbackBridgeOrigin),
+    allowedOrigins: Array.isArray(ownProp(profile, 'remoteAllowedOrigins')) ? ownProp(profile, 'remoteAllowedOrigins') : [],
+    allowLoopbackOrigin: Boolean(ownProp(cfg, 'allowLoopbackBridgeOrigin')),
     strictTrustPolicy,
     planCurrentAddons,
     planCurrentAddonsAsync,
@@ -516,35 +535,46 @@ function createHostRuntimeController(cfg, deps = {}) {
         : hostAdminService.getHostLocale(),
     settingsBridge,
     pluginStorageStore,
+    onPluginDeactivated: (pluginId) => {
+      if (typeof netFetchBroker.abortAllForPlugin === 'function') {
+        netFetchBroker.abortAllForPlugin(pluginId);
+      }
+    },
     recordDiag,
     lifecycleStates,
   });
   rendererInjectorRef = rendererInjector;
 
   let ipcRegistered = false;
+  const registeredHandleChannels = [];
+  const registeredSyncListeners = [];
 
   function registerSyncIpcListeners() {
     if (typeof ipcMain.on !== 'function') return;
-    ipcMain.on(IPC_CHANNELS.VERIFY_FRAME, (ev) => {
+    const registerOn = (channel, listener) => {
+      ipcMain.on(channel, listener);
+      registeredSyncListeners.push([channel, listener]);
+    };
+    registerOn(IPC_CHANNELS.VERIFY_FRAME, (ev) => {
       try {
         const decision = originResolver.verifyFrameEvent(ev);
         ev.returnValue = decision && decision.ok ? { ...decision, worldId } : decision;
       } catch (err) {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'VERIFY_FRAME_ERR', err && err.message ? err.message : String(err));
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'VERIFY_FRAME_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_VERIFY_FRAME_INTERNAL');
         ev.returnValue = { ok: false, reason: 'ERR_VERIFY_FRAME_INTERNAL' };
       }
     });
 
-    ipcMain.on(IPC_CHANNELS.CLAIM_NONCE, (ev, nonce) => {
+    registerOn(IPC_CHANNELS.CLAIM_NONCE, (ev, nonce) => {
       try {
         ev.returnValue = originResolver.consumeClaimNonce(ev, nonce);
       } catch (err) {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CLAIM_NONCE_ERR', err && err.message ? err.message : String(err));
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CLAIM_NONCE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_CLAIM_NONCE_INTERNAL');
         ev.returnValue = { ok: false, reason: 'ERR_CLAIM_NONCE_INTERNAL' };
       }
     });
 
-    ipcMain.on(IPC_CHANNELS.REPORT_ERROR, (ev, payload) => {
+    registerOn(IPC_CHANNELS.REPORT_ERROR, (ev, payload) => {
       if (!payload || typeof payload !== 'object') return;
       const check = originResolver.verifyClaimedEvent(ev, payload.docGenId);
       if (!check.ok) return;
@@ -580,6 +610,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         }
         return withFailDiag(res);
       });
+      registeredHandleChannels.push(channel);
     };
     const verifyClaimedIpcPayload = (ev, payload, extraFailure = {}) => {
       if (!payload || typeof payload !== 'object') {
@@ -773,7 +804,9 @@ function createHostRuntimeController(cfg, deps = {}) {
           const senderWcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
           void Promise.resolve(
             rendererInjector.pushHostLocaleUpdate(res.hostLocale, { excludeWcId: senderWcId })
-          ).catch(() => {});
+          ).catch((err) => {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_LOCALE_PUSH_ERR', err && err.code ? String(err.code) : 'ERR_HOST_LOCALE_PUSH_FAILED');
+          });
         }
         return res;
       },
@@ -854,7 +887,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       if (!pluginId || wcId === null || !rendererInjector.isPluginActiveInWindow(wcId, pluginId)) {
         return { ok: false, error: { ok: false, supported: true, reason: 'ERR_PLUGIN_UPDATES_NOT_BOUND' } };
       }
-      let pendingTrustApproval = false;
+      let pendingTrustApproval;
       if (typeof hostAdminService.isPluginPendingTrustApprovalAsync === 'function') {
         pendingTrustApproval = Boolean(await hostAdminService.isPluginPendingTrustApprovalAsync(pluginId));
       } else if (typeof hostAdminService.isPluginPendingTrustApproval === 'function') {
@@ -929,6 +962,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       if (!binding) return { ok: false, reason: 'ERR_NET_NOT_DECLARED' };
       const secretsBinding = wcId !== null ? rendererInjector.getTrustedSecretsBinding(wcId, pluginId) : null;
       const rawReqId = typeof payload.requestId === 'string' && payload.requestId ? payload.requestId : null;
+      if (rawReqId && rawReqId.length > 128) return { ok: false, reason: 'ERR_INVALID_PAYLOAD' };
       const scopedRequestId = wcId !== null && rawReqId ? `${wcId}:${binding.pluginId}:${rawReqId}` : rawReqId || undefined;
       return netFetchBroker.fetchForPlugin(
         { ...binding, secretsBinding },
@@ -950,7 +984,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       const wcId = ev && ev.sender && typeof ev.sender.id === 'number' ? ev.sender.id : null;
       const pluginId = typeof payload.pluginId === 'string' ? payload.pluginId : '';
       const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
-      if (wcId === null || !pluginId || !requestId) {
+      if (wcId === null || !pluginId || !requestId || requestId.length > 128) {
         return { ok: false, aborted: false, reason: 'ERR_INVALID_PAYLOAD' };
       }
       const binding = rendererInjector.getPluginNetBinding(wcId, pluginId);
@@ -969,7 +1003,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       if (!ctx.ok) return ctx.error;
       const opts = payload.options && typeof payload.options === 'object' ? payload.options : {};
       return portAllocator.allocateForPlugin(ctx.binding, payload.target, {
-        forceRotate: Boolean(payload.forceRotate || opts.forceRotate),
+        forceRotate: Boolean(ownProp(payload, 'forceRotate') || ownProp(opts, 'forceRotate')),
         includeToken: false,
       });
     });
@@ -998,7 +1032,9 @@ function createHostRuntimeController(cfg, deps = {}) {
       try {
         writeClipboardText(payload.text);
         return { ok: true, reason: null };
-      } catch (_err) {
+      } catch (err) {
+        const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_CLIPBOARD_WRITE_FAILED';
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CLIPBOARD_WRITE_ERR', code);
         return { ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' };
       }
     });
@@ -1018,7 +1054,9 @@ function createHostRuntimeController(cfg, deps = {}) {
       try {
         await Promise.resolve(openExternalUrl(`${parsed.origin}${parsed.pathname}${parsed.search}`));
         return { ok: true, reason: null };
-      } catch (_err) {
+      } catch (err) {
+        const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_OPEN_EXTERNAL_FAILED';
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'OPEN_EXTERNAL_ERR', code);
         return { ok: false, reason: 'ERR_OPEN_EXTERNAL_FAILED' };
       }
     });
@@ -1120,30 +1158,39 @@ function createHostRuntimeController(cfg, deps = {}) {
   }
 
   function attachWebContents(contents) {
-    if (!contents) return;
+    if (disposed || !contents) return;
     portalArbiter.attachWebContentsLifecycle(contents);
     rendererInjector.attachWebContents(contents);
   }
 
   let started = false;
   let disposed = false;
+  let disposePromise = null;
   let initialMainHookReconcileScheduled = false;
+  let onWebContentsCreated = null;
+  let onWillQuit = null;
 
   let mainHookReconcileQueue = Promise.resolve();
 
   function runMainHookReconcile() {
+    if (disposed) return Promise.resolve();
     initialMainHookReconcileScheduled = true;
     const run = mainHookReconcileQueue.then(async () => {
+      if (disposed) return;
       const [plan, policy] = await Promise.all([planCurrentAddonsAsync(), readCurrentPolicyAsync()]);
+      if (disposed) return;
       const active = plan.active;
       try {
         await portAllocator.reconcileActiveAddons(active, policy, { strictTrustPolicy });
       } catch (err) {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_ALLOC_RECONCILE_ERR', err && err.message ? err.message : String(err));
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_ALLOC_RECONCILE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_PORT_ALLOC_RECONCILE_FAILED');
       }
+      if (disposed) return;
       return mainHookRunner.reconcile(active, policy);
     });
-    mainHookReconcileQueue = run.catch(() => {});
+    mainHookReconcileQueue = run.catch((err) => {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_QUEUE_ERR', err && err.code ? String(err.code) : 'ERR_MAIN_HOOK_QUEUE_FAILED');
+    });
     return run;
   }
 
@@ -1159,49 +1206,41 @@ function createHostRuntimeController(cfg, deps = {}) {
     registerIpcHandlers();
     // 3. Schedule defaultSession preload registration strictly AFTER app.whenReady()
     preloadRegistrar.ensureRegistered().catch((err) => {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_SCHEDULE_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_SCHEDULE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_PRELOAD_SCHEDULE_FAILED');
     });
     // 4. Observe web-contents-created for eligible defaultSession webContents
     if (app && typeof app.on === 'function') {
-      app.on('web-contents-created', (_ev, contents) => {
+      onWebContentsCreated = (_ev, contents) => {
         attachWebContents(contents);
-      });
+      };
+      onWillQuit = () => {
+        Promise.resolve(controller.dispose()).catch((err) => {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'WILL_QUIT_DISPOSE_ERR', err && err.code ? String(err.code) : 'ERR_DISPOSE_FAILED');
+        });
+      };
+      app.on('web-contents-created', onWebContentsCreated);
       app.whenReady().then(async () => {
         if (disposed) return;
         if (!initialMainHookReconcileScheduled) {
           try {
             await runMainHookReconcile();
           } catch (err) {
-            recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'MAIN_READY_RECONCILE_ERR', err && err.message ? err.message : String(err));
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'MAIN_READY_RECONCILE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_MAIN_READY_RECONCILE_FAILED');
           }
         }
         if (disposed) return;
         remoteBridgeServer.startIfEnabled().catch((err) => {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_AUTOSTART_ERR', err && err.message ? err.message : String(err));
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_AUTOSTART_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_REMOTE_BRIDGE_AUTOSTART_FAILED');
         });
         updateManager.startScheduler();
+      }).catch((readyErr) => {
+        recordDiag(
+          DIAGNOSTIC_LOG_LEVELS.ERROR,
+          'APP_WHEN_READY_ERR',
+          readyErr && typeof readyErr.code === 'string' ? readyErr.code : 'ERR_APP_WHEN_READY_FAILED'
+        );
       });
-      app.on('will-quit', () => {
-        disposed = true;
-        Promise.resolve(updateManager.dispose()).catch((err) => {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANAGER_DISPOSE_ERR', err && err.message ? err.message : String(err));
-        });
-        Promise.resolve(remoteBridgeServer.dispose()).catch((err) => {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_DISPOSE_ERR', err && err.message ? err.message : String(err));
-        });
-        updateSurvivalHook.dispose();
-        settingsBridge.dispose();
-        portalArbiter.dispose();
-        Promise.resolve(mainHookRunner.disposeAll())
-          .catch((err) => {
-            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_DISPOSE_ERR', err && err.message ? err.message : String(err));
-          })
-          .finally(() =>
-            Promise.resolve(portAllocator.dispose()).catch((err) => {
-              recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_ALLOC_DISPOSE_ERR', err && err.message ? err.message : String(err));
-            })
-          );
-      });
+      app.on('will-quit', onWillQuit);
     }
 
     return controller;
@@ -1242,21 +1281,75 @@ function createHostRuntimeController(cfg, deps = {}) {
     updateTrustedSources: (patch) => hostAdminService.updateTrustedSources(patch),
     refreshSettingsBridge: () => settingsBridge.refreshNow(),
     dispose: () => {
+      if (disposePromise) return disposePromise;
       disposed = true;
-      const updateDone = Promise.resolve(updateManager.dispose()).catch((err) => {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANAGER_DISPOSE_ERR', err && err.message ? err.message : String(err));
-      });
-      const bridgeDone = Promise.resolve(remoteBridgeServer.dispose()).catch((err) => {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_DISPOSE_ERR', err && err.message ? err.message : String(err));
-      });
-      updateSurvivalHook.dispose();
-      settingsBridge.dispose();
-      portalArbiter.dispose();
-      const hooksDone = Promise.resolve(mainHookRunner.disposeAll());
-      return Promise.all([updateDone, bridgeDone, hooksDone]).then(async ([, , hookResult]) => {
-        await portAllocator.dispose();
+      const runSyncCleanup = (diagCode, fn) => {
+        try {
+          fn();
+        } catch (err) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagCode, err && err.code ? String(err.code) : 'ERR_DISPOSE_FAILED');
+        }
+      };
+      if (app && typeof app.removeListener === 'function') {
+        if (onWebContentsCreated) {
+          const listener = onWebContentsCreated;
+          onWebContentsCreated = null;
+          runSyncCleanup('APP_REMOVE_WC_LISTENER_ERR', () => app.removeListener('web-contents-created', listener));
+        }
+        if (onWillQuit) {
+          const listener = onWillQuit;
+          onWillQuit = null;
+          runSyncCleanup('APP_REMOVE_QUIT_LISTENER_ERR', () => app.removeListener('will-quit', listener));
+        }
+      }
+      if (ipcMain) {
+        if (typeof ipcMain.removeHandler === 'function') {
+          while (registeredHandleChannels.length > 0) {
+            const ch = registeredHandleChannels.pop();
+            runSyncCleanup('IPC_REMOVE_HANDLER_ERR', () => ipcMain.removeHandler(ch));
+          }
+        } else {
+          registeredHandleChannels.length = 0;
+        }
+        if (typeof ipcMain.removeListener === 'function') {
+          while (registeredSyncListeners.length > 0) {
+            const [ch, listener] = registeredSyncListeners.pop();
+            runSyncCleanup('IPC_REMOVE_LISTENER_ERR', () => ipcMain.removeListener(ch, listener));
+          }
+        } else {
+          registeredSyncListeners.length = 0;
+        }
+      }
+      ipcRegistered = false;
+      runSyncCleanup('RENDERER_INJECTOR_DISPOSE_ERR', () => rendererInjector.dispose());
+      runSyncCleanup('PRELOAD_UNREGISTER_ERR', () => preloadRegistrar.unregister());
+      const updateDone = Promise.resolve()
+        .then(() => updateManager.dispose())
+        .catch((err) => {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANAGER_DISPOSE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_UPDATE_MANAGER_DISPOSE_FAILED');
+        });
+      const bridgeDone = Promise.resolve()
+        .then(() => remoteBridgeServer.dispose())
+        .catch((err) => {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_DISPOSE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_REMOTE_BRIDGE_DISPOSE_FAILED');
+        });
+      runSyncCleanup('UPDATE_SURVIVAL_DISPOSE_ERR', () => updateSurvivalHook.dispose());
+      runSyncCleanup('SETTINGS_BRIDGE_DISPOSE_ERR', () => settingsBridge.dispose());
+      runSyncCleanup('PORTAL_ARBITER_DISPOSE_ERR', () => portalArbiter.dispose());
+      const hooksDone = Promise.resolve()
+        .then(() => mainHookRunner.disposeAll())
+        .catch((err) => {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_DISPOSE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_MAIN_HOOK_DISPOSE_FAILED');
+        });
+      disposePromise = Promise.all([updateDone, bridgeDone, hooksDone]).then(async ([, , hookResult]) => {
+        try {
+          await portAllocator.dispose();
+        } catch (err) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_ALLOC_DISPOSE_ERR', err && err.code ? String(err.code) : 'ERR_PORT_ALLOC_DISPOSE_FAILED');
+        }
         return hookResult;
       });
+      return disposePromise;
     },
   });
 

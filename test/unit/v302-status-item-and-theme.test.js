@@ -12,13 +12,16 @@ function createFakeDom({ bodyBg = 'rgb(15, 19, 26)', docElBg = '', lightOs = tru
     constructor(tag) {
       this.tagName = String(tag || 'div').toUpperCase();
       this.attributes = new Map();
-      this.childNodes = [];
-      this.children = [];
-      this.parentNode = null;
-      this.shadowRoot = null;
       this.textContent = '';
       this.className = '';
-      this.listeners = new Map();
+      Object.defineProperties(this, {
+        childNodes: { value: [], writable: true, configurable: true, enumerable: false },
+        children: { value: [], writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        listeners: { value: new Map(), writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get firstChild() {
       return this.childNodes[0] || null;

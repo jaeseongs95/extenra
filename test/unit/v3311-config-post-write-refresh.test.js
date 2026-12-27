@@ -165,7 +165,7 @@ test('TC-V3311-01: config-post-write-rpc validates specs, resolves cached host m
       body: '{"shallow":false}',
     });
 
-    // Basename fallback works when mainFilename is in a different dir
+    // Different-directory basename fallback is confined when mainFilename is set; resolves only without mainFilename or matching dir
     const fallbackCache = {
       [otherFile]: {
         exports: {
@@ -174,9 +174,13 @@ test('TC-V3311-01: config-post-write-rpc validates specs, resolves cached host m
         },
       },
     };
-    const fbRes = await invokePostWriteRpc(baseSpec, { requireCache: fallbackCache, mainFilename: mainFile });
+    const deniedCrossDir = await invokePostWriteRpc(baseSpec, { requireCache: fallbackCache, mainFilename: mainFile });
+    assert.equal(deniedCrossDir.ok, false);
+    const fbRes = await invokePostWriteRpc(baseSpec, { requireCache: fallbackCache, mainFilename: path.join(os.tmpdir(), 'other-dir', 'main.js') });
     assert.deepEqual(fbRes, { ok: true, hostRefreshed: true, hostRefreshReason: null });
     assert.equal(seen[1].csrf, 'fallback-csrf-token');
+    const fbNoMain = await invokePostWriteRpc(baseSpec, { requireCache: fallbackCache, mainFilename: '' });
+    assert.deepEqual(fbNoMain, { ok: true, hostRefreshed: true, hostRefreshReason: null });
 
     // Non-200 HTTP
     mode = 'http401';

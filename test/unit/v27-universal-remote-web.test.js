@@ -59,18 +59,21 @@ function makeMockDom(url = 'https://antigravity.google.com/workspace') {
     constructor(tagName, ownerDocument, nodeType = 1) {
       this.tagName = tagName ? String(tagName).toUpperCase() : '';
       this.nodeType = nodeType;
-      this.ownerDocument = ownerDocument;
-      this.parentNode = null;
-      this.parentElement = null;
-      this.childNodes = [];
-      this.children = [];
       this.attributes = new Map();
       this.style = {};
-      this.listeners = new Map();
-      this.shadowRoot = null;
       this._text = '';
       this.className = '';
       this.id = '';
+      Object.defineProperties(this, {
+        ownerDocument: { value: ownerDocument, writable: true, configurable: true, enumerable: false },
+        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
+        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
+        childNodes: { value: [], writable: true, configurable: true, enumerable: false },
+        children: { value: [], writable: true, configurable: true, enumerable: false },
+        listeners: { value: new Map(), writable: true, configurable: true, enumerable: false },
+        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
+        host: { value: null, writable: true, configurable: true, enumerable: false },
+      });
     }
     get firstChild() {
       return this.childNodes[0] || null;
@@ -149,6 +152,20 @@ function makeMockDom(url = 'https://antigravity.google.com/workspace') {
     click() {
       const arr = (this.listeners.get('click') || []).slice();
       for (const fn of arr) fn({ target: this, preventDefault() {}, stopPropagation() {} });
+    }
+    dispatchEvent(ev) {
+      const type = ev && typeof ev.type === 'string' ? ev.type : '';
+      const arr = (this.listeners.get(type) || []).slice();
+      for (const fn of arr) {
+        fn({
+          preventDefault() {},
+          stopPropagation() {},
+          ...ev,
+          target: (ev && ev.target) || this,
+          currentTarget: (ev && ev.currentTarget) || this,
+        });
+      }
+      return true;
     }
     focus() {}
     matches(sel) {
@@ -537,8 +554,9 @@ test('TC-U3: interactive Shadow-DOM Settings Tab & Quick Action clicks work, hos
           addonHost.ui.registerSettingsPage({
             id: 'prefs',
             title: 'Open Preferences',
-            render() {
+            getSchema() {
               settingsSelected += 1;
+              return { type: 'text', text: 'Preferences' };
             },
           });
           addonHost.ui.registerCommand('toggle-mode', {
@@ -568,20 +586,20 @@ test('TC-U3: interactive Shadow-DOM Settings Tab & Quick Action clicks work, hos
   const sr = boot.controller.drawerUi.shadowRoot;
   const pill = sr.querySelector('.rah-pill');
   const panel = sr.querySelector('#rah-drawer-panel');
-  pill.click();
+  pill.dispatchEvent({ type: 'click', isTrusted: true, target: pill, currentTarget: pill });
   assert.equal(panel.hasAttribute('hidden'), false);
 
   const actionBtn = sr.querySelector('[data-host-action-plugin="interactive-addon"][data-host-action-id="toggle-mode"]');
   assert.ok(actionBtn, 'Quick Action button should render inside addon card');
-  actionBtn.click();
+  actionBtn.dispatchEvent({ type: 'click', isTrusted: true, target: actionBtn, currentTarget: actionBtn });
   assert.equal(actionInvoked, 1);
 
   // Switch to Settings Tabs view and click Settings Tab button -> invokes onSelect & auto-closes drawer
   const navTabs = sr.querySelectorAll('.rah-tab');
-  navTabs[1].click();
+  navTabs[1].dispatchEvent({ type: 'click', isTrusted: true, target: navTabs[1], currentTarget: navTabs[1] });
   const settingsBtn = sr.querySelector('[data-settings-tab-action="select"]');
   assert.ok(settingsBtn, 'Clickable Settings Tab button should render');
-  settingsBtn.click();
+  settingsBtn.dispatchEvent({ type: 'click', isTrusted: true, target: settingsBtn, currentTarget: settingsBtn });
   assert.equal(settingsSelected, 1);
   assert.equal(panel.hasAttribute('hidden'), true, 'Drawer should auto-close after opening plugin settings tab');
 

@@ -49,6 +49,10 @@ function assertPortMethods(port, requiredMethods, errorPrefix) {
  * @property {(ctx: object) => object} diagnoseHost
  * @property {(ctx: object, opts?: object) => Record<string, unknown>} installHost
  * @property {(ctx: object, opts?: object) => Record<string, unknown>} rollbackHost
+ * @property {(ctx: object, opts?: object) => Record<string, unknown> | Promise<Record<string, unknown>>} [updateHost]
+ * @property {(ctx: object, opts?: object) => Record<string, unknown> | Promise<Record<string, unknown>>} [reconcileHost]
+ * @property {(ctx: object, opts?: object) => Record<string, unknown>} [upgradeHost]
+ * @property {(ctx: object, opts?: object) => Record<string, unknown> | Promise<Record<string, unknown>>} [launchHost]
  */
 
 /**
@@ -57,6 +61,11 @@ function assertPortMethods(port, requiredMethods, errorPrefix) {
  * @property {(ctx: object, manifest: Record<string, unknown>, opts?: object) => object} validateManifest
  * @property {(ctx: object, manifest: Record<string, unknown>, opts?: object) => object} registerManifest
  * @property {(ctx: object, pluginId: string, opts?: object) => object} unregisterManifest
+ * @property {(ctx: object, pluginId: string, opts?: object) => Record<string, unknown> | Promise<Record<string, unknown>>} [updatePlugin]
+ * @property {(ctx: object, pluginId: string, repoUrl: string, opts?: object) => Record<string, unknown> | Promise<Record<string, unknown>>} [bindPluginSource]
+ * @property {(ctx: object, opts?: object) => Record<string, unknown> | Promise<Record<string, unknown>>} [checkUpdates]
+ * @property {(ctx: object, payload?: object | null, opts?: object) => Record<string, unknown> | Promise<Record<string, unknown>>} [manageTrustedSources]
+ * @property {(ctx: object, repoUrl: string, opts?: object) => Record<string, unknown> | Promise<Record<string, unknown>>} [installFromGitHub]
  */
 
 /**

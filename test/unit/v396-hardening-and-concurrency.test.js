@@ -48,7 +48,7 @@ function makeTmp(prefix) {
 function rmDirSafe(dirPath) {
   try {
     fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
 }
 
 function sha256(bufOrStr) {
@@ -152,7 +152,7 @@ test('TC-V396-01: writeAtomicUtf8FileSafe and loopback-port-allocator return fai
       fs.promises.lstat = origLstatAsync;
     }
     assert.equal(statFailRes.ok, false);
-    assert.equal(statFailRes.reason, 'ERR_PORT_LEASE_NON_REGULAR_OR_SYMLINK');
+    assert.equal(statFailRes.reason, 'ERR_PORT_ALLOC_STAT_FAILED');
     assert.equal(allocator.getStatus().leaseCount, 0);
     await allocator.dispose();
   } finally {
@@ -586,12 +586,12 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
           capturedAckPath = ackPath;
           capturedCancelPath = `${ackPath}.cancel`;
           fs.writeFileSync(ackPath, 'READY:evil\n', 'utf8');
-          fs.lstatSync = (p, ...rest) => {
+          Reflect.set(fs, 'lstatSync', (p, ...rest) => {
             if (typeof p === 'string' && path.resolve(p).toLowerCase() === path.resolve(ackPath).toLowerCase()) {
               return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false };
             }
             return origLstatSync.call(fs, p, ...rest);
-          };
+          });
           return {
             pid: 99999,
             on() {},
@@ -605,7 +605,7 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
       assert.equal(hook.install(), true);
       const loaded = fakeModuleApi._load('electron-updater', null, false);
       loaded.autoUpdater.quitAndInstall(true, true);
-      fs.lstatSync = origLstatSync;
+      Reflect.set(fs, 'lstatSync', origLstatSync);
       assert.equal(quitCalls.length, 1);
       assert.equal(quitCalls[0].isForceRunAfter, true, 'must reject symlinked READY ACK and fail open on timeout');
       assert.equal(hook.getStatus().lastHandoff.reason, 'ERR_RECONCILE_ACK_TIMEOUT');
@@ -692,7 +692,7 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
       hook.dispose();
       hook2.dispose();
     } finally {
-      fs.lstatSync = origLstatSync;
+      Reflect.set(fs, 'lstatSync', origLstatSync);
       for (const tmpArtifact of [
         capturedAckPath,
         capturedCancelPath,
@@ -709,12 +709,12 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
           } else {
             fs.rmSync(tmpArtifact, { recursive: true, force: true });
           }
-        } catch (_e) {}
+        } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
       }
       for (const pCheck of [capturedAckPath, capturedCancelPath, symAckPath, symCancelPath]) {
         if (!pCheck) continue;
         let stillExists = false;
-        try { fs.lstatSync(pCheck); stillExists = true; } catch (_e) {}
+        try { fs.lstatSync(pCheck); stillExists = true; } catch (stErr) { if (stErr && stErr.code !== 'ENOENT') throw stErr; }
         assert.equal(stillExists, false, `${pCheck} must be cleaned from shared os.tmpdir()`);
       }
     }
@@ -728,7 +728,7 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
 // ============================================================================
 test('TC-V396-08: addon-release.yml rejects empty string addon-dir, pins Node 24 upload-artifact, and uses lockfile-installed SDK CLI', () => {
   const wf = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'templates', 'addon-release.yml'), 'utf8');
-  assert.ok(wf.includes('""|-*|*..*|/*'));
+  assert.ok(wf.includes('""|-*|/*|..|../*|*/..|*/../*'));
   assert.ok(wf.includes('timeout-minutes:'));
   assert.ok(wf.includes('npm ci'));
   assert.ok(wf.includes('npm exec --no -- extenra-addon check -- "$ADDON_DIR"'));

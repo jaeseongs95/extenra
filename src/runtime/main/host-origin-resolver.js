@@ -20,7 +20,7 @@ const DEFAULT_ALLOWED_HOSTS = Object.freeze(['127.0.0.1', 'localhost', '::1', '[
 const DEFAULT_EXCLUDED_PROTOCOLS = Object.freeze(['data:', 'about:', 'javascript:', 'devtools:', 'file:', 'chrome:', 'chrome-extension:']);
 
 function normalizeHostEntry(h) {
-  return String(h || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return String(h || '').trim().toLowerCase().replace(/^\[|]$/g, '');
 }
 
 /**
@@ -33,27 +33,31 @@ function normalizeHostEntry(h) {
 function isAllowedRendererUrl(rawUrl, opts = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
   const parsed = URL.parse(rawUrl);
-  if (!parsed) return false;
+  if (!parsed || parsed.username || parsed.password) return false;
 
+  const own = (o, k) => (o && typeof o === 'object' && Object.hasOwn(o, k) ? o[k] : undefined);
+  const rawExcluded = own(opts, 'excludedUrlProtocols');
   const excluded = new Set(
-    (Array.isArray(opts.excludedUrlProtocols) ? opts.excludedUrlProtocols : DEFAULT_EXCLUDED_PROTOCOLS).map((p) =>
+    (Array.isArray(rawExcluded) ? rawExcluded : DEFAULT_EXCLUDED_PROTOCOLS).map((p) =>
       String(p || '').toLowerCase()
     )
   );
   const proto = String(parsed.protocol || '').toLowerCase();
   if (excluded.has(proto)) return false;
 
+  const rawAllowedProtocols = own(opts, 'allowedUrlProtocols');
   const allowedProtocols = new Set(
-    (Array.isArray(opts.allowedUrlProtocols) && opts.allowedUrlProtocols.length > 0
-      ? opts.allowedUrlProtocols
+    (Array.isArray(rawAllowedProtocols) && rawAllowedProtocols.length > 0
+      ? rawAllowedProtocols
       : DEFAULT_ALLOWED_PROTOCOLS
     ).map((p) => String(p || '').toLowerCase())
   );
   if (!allowedProtocols.has(proto)) return false;
 
+  const rawAllowedHosts = own(opts, 'allowedUrlHosts');
   const allowedHosts = new Set(
-    (Array.isArray(opts.allowedUrlHosts) && opts.allowedUrlHosts.length > 0
-      ? opts.allowedUrlHosts
+    (Array.isArray(rawAllowedHosts) && rawAllowedHosts.length > 0
+      ? rawAllowedHosts
       : DEFAULT_ALLOWED_HOSTS
     ).map(normalizeHostEntry)
   );
@@ -61,12 +65,15 @@ function isAllowedRendererUrl(rawUrl, opts = {}) {
   if (!host || !allowedHosts.has(host)) return false;
 
   // Optional strict windowOrigin scheme+hostname check (allows dynamic loopback port when windowOrigin has no port)
-  if (opts.strictWindowOrigin && typeof opts.windowOrigin === 'string' && opts.windowOrigin) {
-    const expected = URL.parse(opts.windowOrigin);
+  const strictWindowOrigin = own(opts, 'strictWindowOrigin');
+  const windowOrigin = own(opts, 'windowOrigin');
+  const devUrlOrigin = own(opts, 'devUrlOrigin');
+  if (strictWindowOrigin && typeof windowOrigin === 'string' && windowOrigin) {
+    const expected = URL.parse(windowOrigin);
     if (!expected) return false;
     let allowDevOrigin = null;
-    if (opts.devUrlOrigin) {
-      const parsedDev = URL.parse(opts.devUrlOrigin);
+    if (devUrlOrigin) {
+      const parsedDev = URL.parse(devUrlOrigin);
       if (!parsedDev) return false;
       allowDevOrigin = parsedDev.origin;
     }
@@ -101,12 +108,13 @@ function createHostOriginResolver({
     devUrlOrigin = parsedDev ? parsedDev.origin : null;
   }
 
+  const ownProf = (k) => (profile && typeof profile === 'object' && Object.hasOwn(profile, k) ? profile[k] : undefined);
   const urlOpts = {
-    allowedUrlProtocols: profile.allowedUrlProtocols || DEFAULT_ALLOWED_PROTOCOLS,
-    allowedUrlHosts: profile.allowedUrlHosts || DEFAULT_ALLOWED_HOSTS,
-    excludedUrlProtocols: profile.excludedUrlProtocols || DEFAULT_EXCLUDED_PROTOCOLS,
-    windowOrigin: profile.windowOrigin || null,
-    strictWindowOrigin: Boolean(profile.strictWindowOrigin),
+    allowedUrlProtocols: ownProf('allowedUrlProtocols') || DEFAULT_ALLOWED_PROTOCOLS,
+    allowedUrlHosts: ownProf('allowedUrlHosts') || DEFAULT_ALLOWED_HOSTS,
+    excludedUrlProtocols: ownProf('excludedUrlProtocols') || DEFAULT_EXCLUDED_PROTOCOLS,
+    windowOrigin: ownProf('windowOrigin') || null,
+    strictWindowOrigin: Boolean(ownProf('strictWindowOrigin')),
     devUrlOrigin,
   };
 
@@ -127,10 +135,8 @@ function createHostOriginResolver({
 
   function isSessionAllowed(contents) {
     if (!contents) return false;
-    if (profile.defaultSessionOnly === false) return true;
+    if (ownProf('defaultSessionOnly') === false) return true;
     const defaultSes = getDefaultSession();
-    // Narrow mock bypass strictly to unit-test mocks that lack BOTH defaultSes and contents.session
-    if (!defaultSes && !contents.session) return true;
     if (!defaultSes) return false;
     return contents.session === defaultSes;
   }
@@ -179,7 +185,7 @@ function createHostOriginResolver({
 
     const frameUrl = typeof frame.url === 'string' ? frame.url : '';
     if (!frameUrl || !isAllowedRendererUrl(frameUrl, urlOpts)) {
-      return { ok: false, reason: 'ERR_DISALLOWED_FRAME_URL', url: frameUrl };
+      return { ok: false, reason: 'ERR_DISALLOWED_FRAME_URL' };
     }
 
     const parsedFrame = URL.parse(frameUrl);
@@ -190,13 +196,16 @@ function createHostOriginResolver({
     // Reject opaque 'null' frameOrigin on standard HTTP/HTTPS documents (sandboxed/opaque origin guard)
     const frameOrigin = typeof frame.origin === 'string' ? frame.origin : '';
     const isStandardHttp = parsedFrame.protocol === 'http:' || parsedFrame.protocol === 'https:';
-    if (frameOrigin === 'null' && isStandardHttp) {
+    if (isStandardHttp && (frameOrigin === 'null' || (typeof frame.origin === 'string' && !frameOrigin.trim()))) {
       return { ok: false, reason: 'ERR_OPAQUE_FRAME_ORIGIN' };
     }
     if (frameOrigin && frameOrigin !== 'null' && parsedFrame.origin !== 'null' && frameOrigin !== parsedFrame.origin) {
       return { ok: false, reason: 'ERR_FRAME_ORIGIN_MISMATCH' };
     }
 
+    if (!Number.isInteger(sender.id)) {
+      return { ok: false, reason: 'ERR_INVALID_SENDER_ID' };
+    }
     const st = getOrCreateState(sender.id);
     if (st.pinnedOrigin && st.pinnedOrigin !== 'null' && parsedFrame.origin !== 'null' && st.pinnedOrigin !== parsedFrame.origin) {
       // Origin rotated (e.g., LS port rotation before did-navigate finished): rotate generation immediately.

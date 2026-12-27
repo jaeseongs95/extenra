@@ -29,6 +29,7 @@ function makeGeometryMockDom({
   function makeEl(tag, rect = null, { display = 'block', visibility = 'visible', opacity = '1', attrs = {} } = {}) {
     const attrMap = new Map(Object.entries(attrs));
     const elChildren = [];
+    let shadowRoot = null;
     const el = {
       tagName: String(tag || 'DIV').toUpperCase(),
       style: {},
@@ -36,6 +37,9 @@ function makeGeometryMockDom({
       isConnected: true,
       open: false,
       _computedStyle: { display, visibility, opacity },
+      get shadowRoot() {
+        return shadowRoot;
+      },
       get children() {
         return elChildren;
       },
@@ -44,6 +48,12 @@ function makeGeometryMockDom({
       },
       getAttribute(k) {
         return attrMap.has(String(k)) ? attrMap.get(String(k)) : null;
+      },
+      hasAttribute(k) {
+        return attrMap.has(String(k));
+      },
+      removeAttribute(k) {
+        attrMap.delete(String(k));
       },
       appendChild(c) {
         c.parentNode = this;
@@ -56,6 +66,15 @@ function makeGeometryMockDom({
         c.parentNode = null;
         return c;
       },
+      attachShadow(init) {
+        const mode = init && init.mode === 'closed' ? 'closed' : 'open';
+        const sr = makeEl('#shadow-root');
+        sr.mode = mode;
+        sr.host = el;
+        if (mode === 'open') shadowRoot = sr;
+        return sr;
+      },
+      focus() {},
       addEventListener() {},
       removeEventListener() {},
       showModal() {
@@ -296,6 +315,7 @@ test('TC-SG-006: Kernel addonHost exposes getSurfaceBounds/getActiveSurface/list
   // 2. openModal({ placement: { zone: 'surface-center', surface: 'customizations-page' } }) aligns dialog to surface & tracks resize
   const modal = handle.ui.openModal({
     title: 'Surface Modal',
+    tree: { type: 'text', text: 'Surface Modal' },
     placement: { zone: 'surface-center', surface: 'customizations-page', width: 400, height: 300 },
   });
   const initPlace = modal.getPlacement();
@@ -555,7 +575,7 @@ test('TC-GM-001: Declarative uiGridMerges validation, selector sanitization, pur
     { hostVersion: '2.5.3', buildSha8: 'testsha8', runtimeEntryDir: `${longWinBase}\\runtime\\testsha8` }
   );
   assert.equal(winShim.length < 4096, true, `Windows long-path shim exceeded 4096B: ${winShim.length}`);
-  assert.match(winShim, /const _B = /);
+  assert.match(winShim, /const _B\s*=\s*/);
   assert.match(winShim, /uiGridMerges/);
 
   const linuxRunnerHome = '/home/runner/work/antigravity-addons/antigravity-addons/.tmp-e2e-runner';
@@ -581,6 +601,6 @@ test('TC-GM-001: Declarative uiGridMerges validation, selector sanitization, pur
     }
   );
   assert.equal(linuxShim.length < 4096, true, `Linux long-path shim exceeded 4096B: ${linuxShim.length}`);
-  assert.match(linuxShim, /const _B = /);
+  assert.match(linuxShim, /const _B\s*=\s*/);
   assert.match(linuxShim, /uiGridMerges/);
 });
