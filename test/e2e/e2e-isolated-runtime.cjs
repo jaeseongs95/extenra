@@ -342,7 +342,7 @@ function waitFor(fn, timeoutMs = 8000) {
         lastErr = pollErr;
       }
       if (Date.now() - start > timeoutMs) {
-        return reject(new Error(`WAIT_TIMEOUT${lastErr ? `: ${lastErr.message}` : ''}`));
+        return reject(new Error('WAIT_TIMEOUT' + (lastErr ? ': ' + lastErr.message : '')));
       }
       setTimeout(tick, 50);
     };

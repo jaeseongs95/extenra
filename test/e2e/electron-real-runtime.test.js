@@ -97,11 +97,11 @@ test(
           '[data-addon-host-owner="e2e-first"]:is(a;, *) ~ * { background: rgb(255, 0, 0) !important; }',
           'body { ~ * { color: red } }',
           '[data-addon-host-owner="e2e-first"] { + * { color: red } }',
+          '.a { x: //**/* "*/ } body { background: rgb(255, 0, 0) !important; } /* "; }',
         ]) {
           try { addonHost.ui.injectStyle('bad', badCss); } catch (e) { blockedErrors.push(e.message); }
         }
-        // Live Chromium proof: inject into Light DOM head; owner scoping & space-replaced comment keep body rgb(255,255,255)
-        addonHost.ui.injectStyle('f8-neutralized', '.a { x: //**/* "*/ } body { background: rgb(255, 0, 0) !important; } /* "; }');
+        // Live Chromium proof: inject into Light DOM head; owner scoping keeps body rgb(255,255,255)
         addonHost.ui.injectStyle('f11-is-semi', ':is(body, a;) { background: rgb(255, 0, 0) !important; }');
         addonHost.ui.injectStyle('f11-where-bracket', ':where(*, [x=;]) { background: rgb(255, 0, 0) !important; }');
         addonHost.ui.injectStyle('f11-media-is', '@media all { :is(body, a;) { background: rgb(255, 0, 0) !important; } }');
@@ -457,7 +457,7 @@ test(
       assert.equal(res.initial.autoInShadow, true);
       assert.equal(res.initial.autoColor, 'rgb(10, 120, 40)');
       assert.equal(res.initial.bodyBg, 'rgb(255, 255, 255)');
-      assert.equal(res.initial.f1BlockedCount, '18');
+      assert.equal(res.initial.f1BlockedCount, '19');
       assert.equal(res.initial.actionFired, 'yes');
       assert.equal(res.initial.secondText, 'E2E_SECOND_READY');
       assert.equal(res.initial.dlgOpen, true);
