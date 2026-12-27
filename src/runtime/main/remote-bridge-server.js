@@ -885,8 +885,7 @@ function createRemoteBridgeServer(options = null) {
         const defaultPort = pubScheme === 'https:' ? '443' : '80';
         const pubPort = pubParsed.port || defaultPort;
         const reqPort = parsedForPub.port || defaultPort;
-        if (reqPort !== pubPort) return false;
-        return true;
+        return reqPort === pubPort;
       }
     }
     return false;

@@ -751,6 +751,29 @@ function hasSameStatIdentity(preStat, openStat) {
   return preStat.dev === openStat.dev && preStat.ino === openStat.ino;
 }
 
+function readEsmFdBounded(fd, preStat, relPosix) {
+  const st = fs.fstatSync(fd, { bigint: true });
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n || !hasSameStatIdentity(preStat, st)) {
+    throw createEsmError(`non-regular-or-hardlink:${relPosix}`);
+  }
+  if (st.size > BigInt(MAX_ESM_FILE_BYTES)) {
+    throw createEsmError(`file-too-large:${relPosix}`);
+  }
+  const chunks = [];
+  let total = 0;
+  const scratch = Buffer.allocUnsafe(16384);
+  while (true) {
+    const bytesRead = fs.readSync(fd, scratch, 0, scratch.length, null);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+    if (total > MAX_ESM_FILE_BYTES) {
+      throw createEsmError(`file-too-large:${relPosix}`);
+    }
+    chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+  }
+  return Buffer.concat(chunks, total);
+}
+
 function readEsmInputBoundedNoFollow(filePath, relPosix) {
   const preStat = lstatOrNull(filePath);
   if (!preStat || preStat.isSymbolicLink() || !preStat.isFile() || preStat.nlink !== 1n) {
@@ -762,26 +785,7 @@ function readEsmInputBoundedNoFollow(filePath, relPosix) {
   let closeErr = null;
   let outBuf = null;
   try {
-    const st = fs.fstatSync(fd, { bigint: true });
-    if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n || !hasSameStatIdentity(preStat, st)) {
-      throw createEsmError(`non-regular-or-hardlink:${relPosix}`);
-    }
-    if (st.size > BigInt(MAX_ESM_FILE_BYTES)) {
-      throw createEsmError(`file-too-large:${relPosix}`);
-    }
-    const chunks = [];
-    let total = 0;
-    const scratch = Buffer.allocUnsafe(16384);
-    while (true) {
-      const bytesRead = fs.readSync(fd, scratch, 0, scratch.length, null);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-      if (total > MAX_ESM_FILE_BYTES) {
-        throw createEsmError(`file-too-large:${relPosix}`);
-      }
-      chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
-    }
-    outBuf = Buffer.concat(chunks, total);
+    outBuf = readEsmFdBounded(fd, preStat, relPosix);
   } catch (err) {
     primaryErr = err;
     throw err;
@@ -814,6 +818,13 @@ function ensureSafeOutputDirSegments(baseDir, relDirSegments) {
   return cursor;
 }
 
+function assertSafePreSwapDest(dest, outRel) {
+  const preSwap = lstatOrNull(dest);
+  if (preSwap && (preSwap.isSymbolicLink() || !preSwap.isFile() || preSwap.nlink > 1n)) {
+    throw createEsmError(`unsafe-output-file:${outRel}`);
+  }
+}
+
 function writeOutputFileNoFollowAtomic(outCjsDir, outRel, buf) {
   const parts = outRel.split('/');
   const parentDir = ensureSafeOutputDirSegments(outCjsDir, parts.slice(0, -1));
@@ -832,10 +843,7 @@ function writeOutputFileNoFollowAtomic(outCjsDir, outRel, buf) {
     fs.writeFileSync(fd, buf);
     fs.closeSync(fd);
     closed = true;
-    const preSwap = lstatOrNull(dest);
-    if (preSwap && (preSwap.isSymbolicLink() || !preSwap.isFile() || preSwap.nlink > 1n)) {
-      throw createEsmError(`unsafe-output-file:${outRel}`);
-    }
+    assertSafePreSwapDest(dest, outRel);
     fs.renameSync(tmpPath, dest);
     committed = true;
   } catch (err) {
@@ -846,7 +854,7 @@ function writeOutputFileNoFollowAtomic(outCjsDir, outRel, buf) {
       try {
         fs.closeSync(fd);
       } catch (closeErr) {
-        if (!cleanupErr) cleanupErr = closeErr;
+        cleanupErr = closeErr;
       }
     }
     if (!committed) {

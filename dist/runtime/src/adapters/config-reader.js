@@ -23,8 +23,7 @@ function parseEnabledFromConfigRead(readRes, pluginId) {
     plugins && typeof plugins === 'object' && !Array.isArray(plugins) && Object.hasOwn(plugins, pluginId)
       ? plugins[pluginId]
       : null;
-  if (entry && typeof entry === 'object' && entry.enabled === false) return false;
-  return true;
+  return !(entry && typeof entry === 'object' && entry.enabled === false);
 }
 
 /**

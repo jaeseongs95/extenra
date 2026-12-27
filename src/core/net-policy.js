@@ -282,8 +282,7 @@ function isPublicFqdnHost(rawHost, opts) {
     return false;
   }
   if (!_RegExpExec(PUBLIC_FQDN_RE, host)) return false;
-  if (isForbiddenHostMatch(host, forbiddenHosts)) return false;
-  return true;
+  return !isForbiddenHostMatch(host, forbiddenHosts);
 }
 
 function pushOwnSlot(arr, value) {
@@ -446,8 +445,7 @@ function isPrivateOrReservedIp(rawIp) {
   if ((v6[0] & 0xff00) === 0xff00) return true;
   // Documentation 2001:db8::/32 (RFC 3849) & 3fff::/20 (RFC 9637)
   if (v6[0] === 0x2001 && v6[1] === 0x0db8) return true;
-  if (v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000) return true;
-  return false;
+  return v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000;
 }
 
 /**

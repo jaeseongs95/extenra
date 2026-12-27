@@ -507,7 +507,7 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000, options = {}) {
   const effectiveStaleMs = Math.max(Number(staleMs) || 60000, 2000);
   const retryDelaysMs = normalizeRetryDelaysMs(options && options.retryDelaysMs, DEFAULT_SYNC_LOCK_RETRIES_MS);
   try {
-    if (isUnsafePlatformPath(lockPath)) throw new Error('ERR_UNSAFE_PLATFORM_PATH');
+    if (isUnsafePlatformPath(lockPath)) return buildAcquireFsError(new Error('ERR_UNSAFE_PLATFORM_PATH'));
     if (hasUnsafeAncestorDirectory(lockPath)) {
       return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Unsafe lock ancestor symlink or non-directory' };
     }
@@ -525,7 +525,7 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000, options = {}) {
       try {
         fs.unlinkSync(lockPath);
       } catch (unlinkErr) {
-        if (!unlinkErr || unlinkErr.code !== 'ENOENT') throw unlinkErr;
+        if (!unlinkErr || unlinkErr.code !== 'ENOENT') return buildAcquireFsError(unlinkErr);
       }
     }
 
@@ -537,7 +537,7 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000, options = {}) {
         acquired = true;
         break;
       } catch (mkErr) {
-        if (!mkErr || mkErr.code !== 'EEXIST') throw mkErr;
+        if (!mkErr || mkErr.code !== 'EEXIST') return buildAcquireFsError(mkErr);
         const outcome = tryAtomicReclaimStaleDir(lockPath, effectiveStaleMs);
         if (outcome === BOUNDED_READ_FAILURE_KINDS.SYMLINK) {
           return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Symlink lockPath forbidden' };
@@ -576,7 +576,7 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000, options = {}) {
       } catch (rmErr) {
         recordLockWarning('LOCK_ROLLBACK_RMDIR_FAILED', rmErr);
       }
-      throw ownerErr;
+      return buildAcquireFsError(ownerErr);
     }
     const ownerIdentity = extractStatIdentity(lstatSafeNoFollow(ownerFile, fs, { bigint: true }));
     return registerAcquiredLockHandle(lockPath, token, effectiveStaleMs, { dir: dirIdentity, owner: ownerIdentity });
@@ -774,7 +774,7 @@ async function acquireExclusiveLockDetailedAsync(lockPath, staleMs = 60000, opti
   const retryDelaysMs = normalizeRetryDelaysMs(options && options.retryDelaysMs, [15, 30, 60, 120, 200]);
   const effectiveStaleMs = Math.max(Number(staleMs) || 60000, 2000);
   try {
-    if (isUnsafePlatformPath(lockPath)) throw new Error('ERR_UNSAFE_PLATFORM_PATH');
+    if (isUnsafePlatformPath(lockPath)) return buildAcquireFsError(new Error('ERR_UNSAFE_PLATFORM_PATH'));
     if (await hasUnsafeAncestorDirectoryAsync(lockPath, { fsPromises: fsp })) {
       return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Unsafe lock ancestor symlink or non-directory' };
     }
@@ -795,7 +795,7 @@ async function acquireExclusiveLockDetailedAsync(lockPath, staleMs = 60000, opti
       try {
         await fsp.unlink(lockPath);
       } catch (unlinkErr) {
-        if (!unlinkErr || unlinkErr.code !== 'ENOENT') throw unlinkErr;
+        if (!unlinkErr || unlinkErr.code !== 'ENOENT') return buildAcquireFsError(unlinkErr);
       }
     }
 
@@ -807,7 +807,7 @@ async function acquireExclusiveLockDetailedAsync(lockPath, staleMs = 60000, opti
         acquired = true;
         break;
       } catch (mkErr) {
-        if (!mkErr || mkErr.code !== 'EEXIST') throw mkErr;
+        if (!mkErr || mkErr.code !== 'EEXIST') return buildAcquireFsError(mkErr);
         const outcome = await tryAtomicReclaimStaleDirAsync(lockPath, effectiveStaleMs, fsp);
         if (outcome === BOUNDED_READ_FAILURE_KINDS.SYMLINK) {
           return { ok: false, code: LOCK_ERROR_CODES.SYMLINK_REJECTED, error: 'Symlink lockPath forbidden' };
@@ -846,7 +846,7 @@ async function acquireExclusiveLockDetailedAsync(lockPath, staleMs = 60000, opti
       } catch (rmErr) {
         recordLockWarning('LOCK_ROLLBACK_RMDIR_FAILED', rmErr);
       }
-      throw ownerErr;
+      return buildAcquireFsError(ownerErr);
     }
     const ownerIdentity = extractStatIdentity(await lstatSafeNoFollowAsync(ownerFile, fsp, { bigint: true }));
     return registerAcquiredLockHandle(lockPath, token, effectiveStaleMs, { dir: dirIdentity, owner: ownerIdentity }, fsp);

@@ -591,6 +591,18 @@ function normalizeAndValidateTarEntryPath(rawEntryPath, stripPrefix) {
   return { skip: false, relPath: rel, segments };
 }
 
+function resolveRelPathPartsUnderBase(resolvedBase, realBase, candidatePath) {
+  const resolved = path.resolve(candidatePath);
+  let rel = path.relative(realBase, resolved);
+  if ((!rel || rel.startsWith('..') || path.isAbsolute(rel)) && resolvedBase !== realBase) {
+    rel = path.relative(resolvedBase, resolved);
+  }
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('ERR_PATH_ESCAPES_BASE_DIR');
+  }
+  return rel.split(path.sep).filter(Boolean);
+}
+
 /**
  * Asserts that path tree no symlink.
  *
@@ -601,15 +613,7 @@ function normalizeAndValidateTarEntryPath(rawEntryPath, stripPrefix) {
 function assertPathTreeNoSymlink(baseDir, candidatePath) {
   const resolvedBase = path.resolve(baseDir);
   const realBase = fs.realpathSync(resolvedBase);
-  const resolved = path.resolve(candidatePath);
-  let rel = path.relative(realBase, resolved);
-  if ((!rel || rel.startsWith('..') || path.isAbsolute(rel)) && resolvedBase !== realBase) {
-    rel = path.relative(resolvedBase, resolved);
-  }
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new Error('ERR_PATH_ESCAPES_BASE_DIR');
-  }
-  const parts = rel.split(path.sep).filter(Boolean);
+  const parts = resolveRelPathPartsUnderBase(resolvedBase, realBase, candidatePath);
   let cur = realBase;
   for (let i = 0; i < parts.length; i += 1) {
     cur = path.join(cur, parts[i]);
@@ -624,15 +628,7 @@ function assertPathTreeNoSymlink(baseDir, candidatePath) {
 async function assertPathTreeNoSymlinkAsync(baseDir, candidatePath, fsPromises = fs.promises) {
   const resolvedBase = path.resolve(baseDir);
   const realBase = await fsPromises.realpath(resolvedBase);
-  const resolved = path.resolve(candidatePath);
-  let rel = path.relative(realBase, resolved);
-  if ((!rel || rel.startsWith('..') || path.isAbsolute(rel)) && resolvedBase !== realBase) {
-    rel = path.relative(resolvedBase, resolved);
-  }
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new Error('ERR_PATH_ESCAPES_BASE_DIR');
-  }
-  const parts = rel.split(path.sep).filter(Boolean);
+  const parts = resolveRelPathPartsUnderBase(resolvedBase, realBase, candidatePath);
   let cur = realBase;
   for (let i = 0; i < parts.length; i += 1) {
     cur = path.join(cur, parts[i]);
@@ -1097,6 +1093,112 @@ function isSameSyncLockSnapshot(initialStat, initialMeta, currentStat, currentMe
   return isSyncLockMetaReclaimable(currentMeta, staleMs, isPidAliveFn, nowFn);
 }
 
+function writeFullLockBufferSync(fd, buf, fsSync) {
+  let off = 0;
+  while (off < buf.length) {
+    const w = fsSync.writeSync(fd, buf, off, buf.length - off, off);
+    if (typeof w !== 'number' || !Number.isFinite(w) || w <= 0) {
+      throw new Error('ERR_PLUGIN_SYNC_LOCK_SHORT_WRITE');
+    }
+    off += w;
+  }
+}
+
+function writePluginLockPayloadSync(lockPath, payload, fsSync, recordDiag) {
+  let ownIno = null;
+  if (typeof fsSync.openSync === 'function' && typeof fsSync.writeSync === 'function' && typeof fsSync.closeSync === 'function') {
+    const buf = Buffer.from(payload, 'utf8');
+    let created = false;
+    let closeErrCaptured = null;
+    try {
+      const fd = fsSync.openSync(lockPath, 'wx', 0o600);
+      created = true;
+      try {
+        writeFullLockBufferSync(fd, buf, fsSync);
+        if (typeof fsSync.fstatSync === 'function') {
+          const fSt = fsSync.fstatSync(fd, { bigint: true });
+          if (fSt && typeof fSt.ino === 'bigint' && fSt.ino !== 0n) ownIno = Number(fSt.ino);
+          else if (fSt && typeof fSt.ino === 'number' && fSt.ino !== 0) ownIno = fSt.ino;
+        }
+      } finally {
+        try {
+          fsSync.closeSync(fd);
+        } catch (closeErr) {
+          closeErrCaptured = closeErr;
+          if (closeErr && closeErr.code !== 'EBADF') {
+            emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_CLOSE_ERR', closeErr, 'ERR_CLOSE_FAILED');
+          }
+        }
+      }
+    } catch (openWriteErr) {
+      if (created) {
+        unlinkTempNoFollowSafe(lockPath, fsSync);
+      }
+      throw openWriteErr;
+    }
+    if (closeErrCaptured) {
+      unlinkTempNoFollowSafe(lockPath, fsSync);
+      throw closeErrCaptured;
+    }
+    return ownIno;
+  }
+  try {
+    fsSync.writeFileSync(lockPath, payload, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
+  } catch (wfErr) {
+    if (!wfErr || wfErr.code !== 'EEXIST') {
+      unlinkTempNoFollowSafe(lockPath, fsSync);
+    }
+    throw wfErr;
+  }
+  return ownIno;
+}
+
+function throwPluginLockBusyError(causeErr) {
+  throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: causeErr });
+}
+
+async function writePluginLockPayloadAsync(lockPath, payload, fsPromises, fsSync, recordDiag) {
+  if (typeof fsPromises.open === 'function') {
+    let created = false;
+    try {
+      const openFh = await fsPromises.open(lockPath, 'wx', 0o600);
+      created = true;
+      let closeFailed = false;
+      try {
+        await openFh.writeFile(payload, 'utf8');
+      } finally {
+        try {
+          await openFh.close();
+        } catch (closeErr) {
+          closeFailed = true;
+          if (closeErr && closeErr.code !== 'EBADF') {
+            emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_CLOSE_ERR', closeErr, 'ERR_CLOSE_FAILED');
+          }
+        }
+      }
+      if (closeFailed) {
+        await unlinkTempNoFollowSafeAsync(lockPath, fsSync);
+        return false;
+      }
+      return true;
+    } catch (openWriteErr) {
+      if (created) {
+        await unlinkTempNoFollowSafeAsync(lockPath, fsSync);
+      }
+      throw openWriteErr;
+    }
+  }
+  try {
+    await fsPromises.writeFile(lockPath, payload, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
+  } catch (wfErr) {
+    if (!wfErr || wfErr.code !== 'EEXIST') {
+      await unlinkTempNoFollowSafeAsync(lockPath, fsSync);
+    }
+    throw wfErr;
+  }
+  return true;
+}
+
 /**
  * Acquires an exclusive advisory sync lock file for plugin upgrades/installs.
  *
@@ -1140,56 +1242,7 @@ function acquirePluginSyncLock(parentDir, baseName, options = null) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const payload = JSON.stringify({ pid: process.pid, token, acquiredAt: nowFn() });
     try {
-      let ownIno = null;
-      if (typeof fsSync.openSync === 'function' && typeof fsSync.writeSync === 'function' && typeof fsSync.closeSync === 'function') {
-        const buf = Buffer.from(payload, 'utf8');
-        let fd = null;
-        let created = false;
-        try {
-          fd = fsSync.openSync(lockPath, 'wx', 0o600);
-          created = true;
-          let off = 0;
-          while (off < buf.length) {
-            const w = fsSync.writeSync(fd, buf, off, buf.length - off, off);
-            if (typeof w !== 'number' || !Number.isFinite(w) || w <= 0) {
-              throw new Error('ERR_PLUGIN_SYNC_LOCK_SHORT_WRITE');
-            }
-            off += w;
-          }
-          if (typeof fsSync.fstatSync === 'function') {
-            const fSt = fsSync.fstatSync(fd, { bigint: true });
-            if (fSt && typeof fSt.ino === 'bigint' && fSt.ino !== 0n) ownIno = Number(fSt.ino);
-            else if (fSt && typeof fSt.ino === 'number' && fSt.ino !== 0) ownIno = fSt.ino;
-          }
-          const fdToClose = fd;
-          fd = null;
-          fsSync.closeSync(fdToClose);
-        } catch (openWriteErr) {
-          if (fd !== null) {
-            try {
-              fsSync.closeSync(fd);
-            } catch (closeErr) {
-              if (closeErr && closeErr.code !== 'EBADF') {
-                emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_CLOSE_ERR', closeErr, 'ERR_CLOSE_FAILED');
-              }
-            }
-            fd = null;
-          }
-          if (created) {
-            unlinkTempNoFollowSafe(lockPath, fsSync);
-          }
-          throw openWriteErr;
-        }
-      } else {
-        try {
-          fsSync.writeFileSync(lockPath, payload, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
-        } catch (wfErr) {
-          if (!wfErr || wfErr.code !== 'EEXIST') {
-            unlinkTempNoFollowSafe(lockPath, fsSync);
-          }
-          throw wfErr;
-        }
-      }
+      let ownIno = writePluginLockPayloadSync(lockPath, payload, fsSync, recordDiag);
       if (ownIno === null) {
         const createdStat = lstatWithFsSync(fsSync, lockPath);
         if (createdStat) {
@@ -1280,7 +1333,7 @@ function acquirePluginSyncLock(parentDir, baseName, options = null) {
                   }
                 }
               }
-              throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
+              throwPluginLockBusyError(err);
             }
             try {
               fsSync.unlinkSync(staleTmp);
@@ -1411,41 +1464,8 @@ async function acquirePluginSyncLockAsync(parentDir, baseName, options = null) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const payload = JSON.stringify({ pid: process.pid, token, acquiredAt: nowFn() });
     try {
-      if (typeof fsPromises.open === 'function') {
-        let fh = null;
-        let created = false;
-        try {
-          fh = await fsPromises.open(lockPath, 'wx', 0o600);
-          created = true;
-          await fh.writeFile(payload, 'utf8');
-          const fhToClose = fh;
-          fh = null;
-          await fhToClose.close();
-        } catch (openWriteErr) {
-          if (fh !== null) {
-            try {
-              await fh.close();
-            } catch (closeErr) {
-              if (closeErr && closeErr.code !== 'EBADF') {
-                emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_CLOSE_ERR', closeErr, 'ERR_CLOSE_FAILED');
-              }
-            }
-            fh = null;
-          }
-          if (created) {
-            await unlinkTempNoFollowSafeAsync(lockPath, fsSync);
-          }
-          throw openWriteErr;
-        }
-      } else {
-        try {
-          await fsPromises.writeFile(lockPath, payload, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
-        } catch (wfErr) {
-          if (!wfErr || wfErr.code !== 'EEXIST') {
-            await unlinkTempNoFollowSafeAsync(lockPath, fsSync);
-          }
-          throw wfErr;
-        }
+      if (!(await writePluginLockPayloadAsync(lockPath, payload, fsPromises, fsSync, recordDiag))) {
+        continue;
       }
       const createdStat = await lstatSafeNoFollowAsync(lockPath, fsPromises, { bigint: true });
       let ownIno = null;
@@ -1530,7 +1550,7 @@ async function acquirePluginSyncLockAsync(parentDir, baseName, options = null) {
                 }
               }
             }
-            throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
+            throwPluginLockBusyError(err);
           }
           try {
             await fsPromises.unlink(staleTmp);

@@ -86,7 +86,7 @@ const SENSITIVE_KEY_MAP = (() => {
 // Linear O(N) non-backtracking patterns (bounded overall by MAX_REDACT_INPUT_CHARS = 65536)
 // without artificial 512/160-char truncation caps so long OIDC JWTs, cookies, and API keys
 // are fully redacted with zero trailing plaintext leakage.
-const BEARER_SCHEME_RE = /\b(Bearer|Basic|Token|ApiKey)[ \t]+(\[REDACTED\][^\s"',;}\])]*|[^\s"',;}\])]{4,})/gi;
+const BEARER_SCHEME_RE = /\b(Bearer|Basic|Token|ApiKey)[ \t]+(\[REDACTED][^\s"',;}\])]*|[^\s"',;}\])]{4,})/gi;
 const HEADER_SECRET_RE =
   /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-csrf-token|x-statusbar-token|x-addon-host-token|x-addon-host-lease-token)[ \t]*:[ \t]*([^\r\n]+)/gi;
 const QUERY_SECRET_RE =
@@ -94,7 +94,7 @@ const QUERY_SECRET_RE =
 const KV_QUOTED_KEY_PREFIX_RE =
   /("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)"|'(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)'|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token))([ \t]*[:=][ \t]*)(["'])/gi;
 const KV_UNQUOTED_RE =
-  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token)[ \t]*=[ \t]*(\[REDACTED\][^\s&;,"'<>}\])]*|[^\s&;,"'<>}\])]{4,})/gi;
+  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token)[ \t]*=[ \t]*(\[REDACTED][^\s&;,"'<>}\])]*|[^\s&;,"'<>}\])]{4,})/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])/g;
 const KNOWN_TOKEN_PREFIX_RE =
   /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])|AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])|gh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])|github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])|xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])|(?:AKIA|ASIA)[0-9A-Z]{16}\b)/g;

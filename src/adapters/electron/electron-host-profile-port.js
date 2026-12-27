@@ -50,7 +50,7 @@ function validateElectronHostProfile(profile) {
   if (!profile.mainAnchorReplacement.includes(profile.patchMarker)) {
     return { ok: false, reason: 'INVALID_MAIN_ANCHOR_REPLACEMENT_MISSING_MARKER' };
   }
-  if (/\bprocess\s*(?:\.\s*env\b|\[\s*['"`]env['"`]\s*\])/.test(profile.mainAnchorReplacement)) {
+  if (/\bprocess\s*(?:\.\s*env\b|\[\s*['"`]env['"`]\s*])/.test(profile.mainAnchorReplacement)) {
     return { ok: false, reason: 'ERR_ANCHOR_ENV_OVERRIDE_FORBIDDEN' };
   }
   if (profile.isolatedWorldId !== undefined) {

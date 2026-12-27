@@ -663,29 +663,12 @@ function extractUrlCallTarget(str, openParenIdx) {
   if (i >= str.length) return { valid: false, target: '', endIdx: str.length };
   const first = str[i];
   if (first === '"' || first === "'") {
-    const quote = first;
-    i += 1;
-    let raw = '';
-    let closed = false;
-    while (i < str.length) {
-      const ch = str[i];
-      if (ch === '\\' && i + 1 < str.length) {
-        raw += str[i] + str[i + 1];
-        i += 2;
-        continue;
-      }
-      if (ch === quote) {
-        closed = true;
-        i += 1;
-        break;
-      }
-      raw += ch;
-      i += 1;
-    }
-    if (!closed) return { valid: false, target: '', endIdx: str.length };
+    const tok = readQuotedStringToken(str, i);
+    if (!tok.valid) return { valid: false, target: '', endIdx: str.length };
+    i = tok.endIdx + 1;
     while (i < str.length && isWhitespaceChar(str[i])) i += 1;
     if (i >= str.length || str[i] !== ')') return { valid: false, target: '', endIdx: i };
-    return { valid: true, target: raw, endIdx: i };
+    return { valid: true, target: tok.raw, endIdx: i };
   }
   let raw = '';
   while (i < str.length && str[i] !== ')') {

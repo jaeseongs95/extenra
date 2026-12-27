@@ -5168,9 +5168,13 @@ function createHostSettingsUi(doc, win, opts) {
         headerHost.style.flexShrink = '0';
       }
       if (domPrims.hasNativeDom || typeof headerHost.attachShadow === 'function') {
+        const requireShadow = (el, mode) => {
+          const attached = safeAttachShadow(el, mode);
+          if (!attached) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          return attached;
+        };
         try {
-          const headerShadow = safeAttachShadow(headerHost, SHADOW_MODES.CLOSED);
-          if (!headerShadow) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          const headerShadow = requireShadow(headerHost, SHADOW_MODES.CLOSED);
           headerShadowRef = headerShadow;
           const hStyle = safeCreateElement('style');
           hStyle.textContent = `${combinedInlineCss}\n${INLINE_HEADER_HOST_CSS}`;
@@ -5222,10 +5226,14 @@ function createHostSettingsUi(doc, win, opts) {
       canvasHost.style.contain = 'layout paint';
       safeSetAttribute(canvasHost, 'data-addon-host-canvas-host', '1');
       if (domPrims.hasNativeDom || typeof canvasHost.attachShadow === 'function') {
+        const requireCanvasShadow = (el, mode) => {
+          const attached = safeAttachShadow(el, mode);
+          if (!attached) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          return attached;
+        };
         let canvasShadow;
         try {
-          canvasShadow = safeAttachShadow(canvasHost, SHADOW_MODES.OPEN);
-          if (!canvasShadow) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          canvasShadow = requireCanvasShadow(canvasHost, SHADOW_MODES.OPEN);
         } catch (cErr) {
           reportSafeWarn('host-settings-ui:inlineCanvasShadow', cErr);
           closePluginPane({ restoreNative: true });
@@ -5454,9 +5462,13 @@ function createHostSettingsUi(doc, win, opts) {
       nextHost.style.width = '100%';
       nextHost.style.height = '100%';
       nextHost.style.overflow = 'hidden';
+      const requirePanelShadow = (el, mode) => {
+        const attached = safeAttachShadow(el, mode);
+        if (!attached) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        return attached;
+      };
       try {
-        const nextShadow = safeAttachShadow(nextHost, SHADOW_MODES.CLOSED);
-        if (!nextShadow) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        const nextShadow = requirePanelShadow(nextHost, SHADOW_MODES.CLOSED);
         paneHostElement = nextHost;
         shadowRoot = nextShadow;
         safeAppendChild(mountedContentPane, paneHostElement);
@@ -6014,7 +6026,9 @@ function createHostSettingsUi(doc, win, opts) {
       });
     }
     if (settingsPageCoordinator && typeof settingsPageCoordinator.onChange === 'function') {
-      unsubSettingsPages = settingsPageCoordinator.onChange(() => {
+      /** @type {(listener: () => void) => (() => void)} */
+      const onSettingsPagesChange = settingsPageCoordinator.onChange;
+      unsubSettingsPages = onSettingsPagesChange(() => {
         if (disposed) return;
         syncPluginNavItems();
         if (isOpen) renderPanel();

@@ -785,8 +785,7 @@ function isPublicFqdnHost(rawHost, opts) {
     return false;
   }
   if (!_RegExpExec(PUBLIC_FQDN_RE, host)) return false;
-  if (isForbiddenHostMatch(host, forbiddenHosts)) return false;
-  return true;
+  return !isForbiddenHostMatch(host, forbiddenHosts);
 }
 
 function pushOwnSlot(arr, value) {
@@ -949,8 +948,7 @@ function isPrivateOrReservedIp(rawIp) {
   if ((v6[0] & 0xff00) === 0xff00) return true;
   // Documentation 2001:db8::/32 (RFC 3849) & 3fff::/20 (RFC 9637)
   if (v6[0] === 0x2001 && v6[1] === 0x0db8) return true;
-  if (v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000) return true;
-  return false;
+  return v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000;
 }
 
 /**
@@ -1414,7 +1412,7 @@ const FORBIDDEN_TARGET_NAMES = new Set(['__proto__', 'constructor', 'prototype']
 const FORBIDDEN_PLUGIN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'host']);
 const RESERVED_DENY_PORT_SET = new Set(DEFAULT_RESERVED_DENY_PORTS);
 const PORT_PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
-const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
+const WINDOWS_RESERVED_PLUGIN_ID_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)\s*(?:\.|$)/i;
 
 /**
  * Validates whether a numeric TCP port lies within the unprivileged loopback allocation range.

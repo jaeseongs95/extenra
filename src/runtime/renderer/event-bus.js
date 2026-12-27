@@ -9,7 +9,6 @@ const { observeAsyncValue, shadowThenableOnResolvedValue, shadowThenablePlainJso
 const {
   _Error,
   _Boolean,
-  _String,
   _StringTrim: _strTrim,
   _StringToLowerCase: _strToLowerCase,
   _StringStartsWith: _strStartsWith,

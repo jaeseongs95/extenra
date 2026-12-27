@@ -131,7 +131,7 @@ const PLAINTEXT_PEM_RE = /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/;
 const PLAINTEXT_KNOWN_TOKEN_RE =
   /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])|AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])|gh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])|github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])|xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])|(?:AKIA|ASIA)[0-9A-Z]{16}\b)/;
 const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])/;
-const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\][^\s"',;}\])]*|[^\s"',;}\])]{8,})/gi;
+const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED][^\s"',;}\])]*|[^\s"',;}\])]{8,})/gi;
 const PLAINTEXT_QUERY_SECRET_RE =
   /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:[^&#\s"'<>%]|%(?!26)){4,})/gi;
 
@@ -233,8 +233,7 @@ function containsPlaintextSecretSignature(str) {
   if (_RegExpExec(PLAINTEXT_JWT_RE, trimmed) !== null) return true;
   if (hasNonSentinelRegexMatch(PLAINTEXT_AUTH_SCHEME_RE, trimmed)) return true;
   if (hasEmbeddedUrlUserinfo(trimmed)) return true;
-  if (hasNonSentinelRegexMatch(PLAINTEXT_QUERY_SECRET_RE, trimmed)) return true;
-  return false;
+  return hasNonSentinelRegexMatch(PLAINTEXT_QUERY_SECRET_RE, trimmed);
 }
 
 /**
@@ -463,14 +462,11 @@ function isForbiddenSecretHeaderName(lowerName) {
   if (!lowerName) return true;
   if (_SetHas(FORBIDDEN_SECRET_KEYS, lowerName)) return true;
   if (_SetHas(FORBIDDEN_SECRET_REQUEST_HEADER_SET, lowerName)) return true;
-  if (
+  return (
     _StringStartsWith(lowerName, 'sec-fetch-') ||
     _StringStartsWith(lowerName, 'proxy-') ||
     _StringStartsWith(lowerName, 'x-addon-host-')
-  ) {
-    return true;
-  }
-  return false;
+  );
 }
 
 /**

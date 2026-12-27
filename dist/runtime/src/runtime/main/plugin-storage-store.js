@@ -389,19 +389,21 @@ function createPluginStorageStore(options = {}) {
       resolved.realDir,
       `.${pluginId}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`
     );
-    try {
-      fsImpl.writeFileSync(tmpPath, formattedBuf, { mode: 0o600, flag: 'wx' });
-      let renamed = false;
+    const renameWithTransientRetry = () => {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           fsImpl.renameSync(tmpPath, resolved.filePath);
-          renamed = true;
-          break;
+          return true;
         } catch (renErr) {
           if (attempt === 2 || !isTransientRenameError(renErr)) throw renErr;
           sleepSyncMs(20 * (attempt + 1), recordDiag);
         }
       }
+      return false;
+    };
+    try {
+      fsImpl.writeFileSync(tmpPath, formattedBuf, { mode: 0o600, flag: 'wx' });
+      const renamed = renameWithTransientRetry();
       if (!renamed) {
         return { ok: false, data: null, sha256: null, reason: 'ERR_STORAGE_WRITE_FAILED' };
       }

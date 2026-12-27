@@ -30,7 +30,6 @@ const {
   _NumberIsFinite,
   _Error,
   _JSONParse,
-  _String,
   _Map,
   _MapGet,
   _MapSet,

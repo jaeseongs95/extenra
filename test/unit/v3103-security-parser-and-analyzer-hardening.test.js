@@ -315,7 +315,7 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     fs.mkdirSync(stubManifestDir, { recursive: true });
     const targetManifest = path.join(stubManifestDir, 'addon-manifest.json');
     const realTargetManifest = path.join(fs.realpathSync(stubManifestDir), 'addon-manifest.json');
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (
         typeof p === 'string' &&
         (path.resolve(p).toLowerCase() === targetManifest.toLowerCase() ||
@@ -324,9 +324,9 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
         return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
       }
       return origLstat.call(fs, p, ...rest);
-    };
+    });
     const resStubManifest = cmdInit(stubManifestDir, 'stub-m');
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(resStubManifest.ok, false);
     assert.match(resStubManifest.errors[0], /Symlink forbidden/i);
 
@@ -334,7 +334,7 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     fs.mkdirSync(path.join(stubIndexDir, 'src'), { recursive: true });
     const targetIndex = path.join(stubIndexDir, 'src', 'index.js');
     const realTargetIndex = path.join(fs.realpathSync(stubIndexDir), 'src', 'index.js');
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (
         typeof p === 'string' &&
         (path.resolve(p).toLowerCase() === targetIndex.toLowerCase() ||
@@ -343,9 +343,9 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
         return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
       }
       return origLstat.call(fs, p, ...rest);
-    };
+    });
     const resStubIndex = cmdInit(stubIndexDir, 'stub-i');
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(resStubIndex.ok, false);
     assert.match(resStubIndex.errors[0], /Symlink forbidden/i);
 
@@ -382,7 +382,7 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     const realEaccesSubDir = fs.realpathSync(eaccesSubDir);
     const srcTarget = path.join(eaccesSubDir, 'src');
     const realSrcTarget = path.join(realEaccesSubDir, 'src');
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (
         typeof p === 'string' &&
         (path.resolve(p).toLowerCase() === srcTarget.toLowerCase() ||
@@ -393,14 +393,14 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
         throw err;
       }
       return origLstat.call(fs, p, ...rest);
-    };
+    });
     const resSubErr = cmdInit(eaccesSubDir, 'sub-err');
     assert.equal(resSubErr.ok, false);
     assert.match(resSubErr.errors[0], /Cannot prepare init src directory/i);
 
     const manifestTarget = path.join(eaccesSubDir, 'addon-manifest.json');
     const realManifestTarget = path.join(realEaccesSubDir, 'addon-manifest.json');
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (
         typeof p === 'string' &&
         (path.resolve(p).toLowerCase() === manifestTarget.toLowerCase() ||
@@ -411,9 +411,9 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
         throw err;
       }
       return origLstat.call(fs, p, ...rest);
-    };
+    });
     const resManErr = cmdInit(eaccesSubDir, 'man-err');
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(resManErr.ok, false);
     assert.match(resManErr.errors[0], /Cannot inspect addon-manifest\.json path/i);
 
@@ -451,7 +451,7 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     assert.equal(initOut.ok, true);
     assert.equal(checkOut.ok, true);
   } finally {
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     rmSafe(root);
     rmSafe(outside);
   }

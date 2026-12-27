@@ -26,7 +26,7 @@ const GF_LOG = new Uint8Array(256);
     GF_EXP[i] = x;
     GF_LOG[x] = i;
     x <<= 1;
-    if (x & 0x100) {
+    if ((x & 0x100) !== 0) {
       x ^= 0x11d;
     }
   }
@@ -173,7 +173,7 @@ function computeFormatBits(ecLevelBits, maskIndex) {
   let rem = data << 10;
   const poly = 0b10100110111;
   for (let i = 14; i >= 10; i -= 1) {
-    if ((rem >>> i) & 1) {
+    if (((rem >>> i) & 1) !== 0) {
       rem ^= poly << (i - 10);
     }
   }
@@ -184,7 +184,7 @@ function computeVersionBits(version) {
   let rem = version << 12;
   const poly = 0b1111100100101;
   for (let i = 17; i >= 12; i -= 1) {
-    if ((rem >>> i) & 1) {
+    if (((rem >>> i) & 1) !== 0) {
       rem ^= poly << (i - 12);
     }
   }

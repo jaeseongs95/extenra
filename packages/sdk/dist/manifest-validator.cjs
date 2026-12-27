@@ -1987,8 +1987,7 @@ function isPublicFqdnHost(rawHost, opts) {
     return false;
   }
   if (!_RegExpExec(PUBLIC_FQDN_RE, host)) return false;
-  if (isForbiddenHostMatch(host, forbiddenHosts)) return false;
-  return true;
+  return !isForbiddenHostMatch(host, forbiddenHosts);
 }
 
 function pushOwnSlot(arr, value) {
@@ -2151,8 +2150,7 @@ function isPrivateOrReservedIp(rawIp) {
   if ((v6[0] & 0xff00) === 0xff00) return true;
   // Documentation 2001:db8::/32 (RFC 3849) & 3fff::/20 (RFC 9637)
   if (v6[0] === 0x2001 && v6[1] === 0x0db8) return true;
-  if (v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000) return true;
-  return false;
+  return v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000;
 }
 
 /**
@@ -2626,7 +2624,7 @@ const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const WELL_KNOWN_HOST_SERVICES = _ObjectFreeze(['host.statusbar']);
 const WELL_KNOWN_HOST_SERVICE_SET = new _Set(WELL_KNOWN_HOST_SERVICES);
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
-const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
+const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)\s*(?:\.|$)/i;
 const SERVICE_SEGMENT_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const SERVICE_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.[a-z0-9][a-z0-9_-]{1,63}$/;
 const ALLOWED_CALLER_RE = /^(?:\*|[a-z0-9][a-z0-9._-]{1,63})$/;
@@ -3113,7 +3111,7 @@ const PLAINTEXT_PEM_RE = /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/;
 const PLAINTEXT_KNOWN_TOKEN_RE =
   /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])|AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])|gh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])|github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])|xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])|(?:AKIA|ASIA)[0-9A-Z]{16}\b)/;
 const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])/;
-const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\][^\s"',;}\])]*|[^\s"',;}\])]{8,})/gi;
+const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED][^\s"',;}\])]*|[^\s"',;}\])]{8,})/gi;
 const PLAINTEXT_QUERY_SECRET_RE =
   /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:[^&#\s"'<>%]|%(?!26)){4,})/gi;
 
@@ -3215,8 +3213,7 @@ function containsPlaintextSecretSignature(str) {
   if (_RegExpExec(PLAINTEXT_JWT_RE, trimmed) !== null) return true;
   if (hasNonSentinelRegexMatch(PLAINTEXT_AUTH_SCHEME_RE, trimmed)) return true;
   if (hasEmbeddedUrlUserinfo(trimmed)) return true;
-  if (hasNonSentinelRegexMatch(PLAINTEXT_QUERY_SECRET_RE, trimmed)) return true;
-  return false;
+  return hasNonSentinelRegexMatch(PLAINTEXT_QUERY_SECRET_RE, trimmed);
 }
 
 /**
@@ -3445,14 +3442,11 @@ function isForbiddenSecretHeaderName(lowerName) {
   if (!lowerName) return true;
   if (_SetHas(FORBIDDEN_SECRET_KEYS, lowerName)) return true;
   if (_SetHas(FORBIDDEN_SECRET_REQUEST_HEADER_SET, lowerName)) return true;
-  if (
+  return (
     _StringStartsWith(lowerName, 'sec-fetch-') ||
     _StringStartsWith(lowerName, 'proxy-') ||
     _StringStartsWith(lowerName, 'x-addon-host-')
-  ) {
-    return true;
-  }
-  return false;
+  );
 }
 
 /**
@@ -3686,7 +3680,7 @@ const RESERVED_SETTINGS_BRIDGE_FILE_LIST = Object.freeze([
 ]);
 const RESERVED_SETTINGS_BRIDGE_FILES = new Set(RESERVED_SETTINGS_BRIDGE_FILE_LIST);
 const SETTINGS_FILE_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.json$/;
-const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
+const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)\s*(?:\.|$)/i;
 const WINDOWS_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)$/i;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const DIGITS_ONLY_RE = /^\d+$/;
@@ -3704,8 +3698,7 @@ function isReservedSettingsFileName(fileName) {
   const lower = fileName.toLowerCase();
   if (RESERVED_SETTINGS_BRIDGE_FILES.has(lower)) return true;
   if (lower.endsWith('.orig.json')) return true;
-  if (WINDOWS_DOS_DEVICE_RE.test(lower)) return true;
-  return false;
+  return WINDOWS_DOS_DEVICE_RE.test(lower);
 }
 
 function validatePluginId(pluginId) {
@@ -3856,16 +3849,14 @@ function stripTrailingPathSeparators(rawPath) {
 function isEscapingRelativePath(rel, sep) {
   if (rel === '..') return true;
   if (rel.startsWith('../') || rel.startsWith('..\\')) return true;
-  if (sep && rel.startsWith(`..${sep}`)) return true;
-  return false;
+  return Boolean(sep && rel.startsWith(`..${sep}`));
 }
 
 function isUnsafeCoreRelPath(raw) {
   if (typeof raw !== 'string') return true;
   if (!raw || raw !== raw.trim() || hasControlChar(raw)) return true;
   if (raw.startsWith('/') || raw.startsWith('\\') || raw.includes('\\') || raw.includes(':')) return true;
-  if (hasTrailingDotOrSpaceSegment(raw) || hasDisallowedEntrySegmentOrColon(raw)) return true;
-  return false;
+  return hasTrailingDotOrSpaceSegment(raw) || hasDisallowedEntrySegmentOrColon(raw);
 }
 
 function parseSafePosixSubpath(raw, { allowEscapeReason = 'ERR_BUNDLE_UNSAFE_PATH' } = {}) {

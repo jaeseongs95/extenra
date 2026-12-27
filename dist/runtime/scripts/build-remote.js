@@ -205,28 +205,12 @@ function writeFileLf(filePath, content) {
     parentDir,
     `.${path.basename(resolved)}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`
   );
-  let fd = null;
   try {
     const flags = (fs.constants.O_WRONLY || 0) | (fs.constants.O_CREAT || 0) | (fs.constants.O_EXCL || 0);
-    fd = fs.openSync(tmpPath, flags, 0o644);
-    fs.writeFileSync(fd, data, 'utf8');
-    fs.closeSync(fd);
-    fd = null;
-    let lastErr = null;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      try {
-        fs.renameSync(tmpPath, resolved);
-        return;
-      } catch (err) {
-        lastErr = err;
-        if (!err || (err.code !== 'EBUSY' && err.code !== 'EPERM' && err.code !== 'EACCES')) {
-          throw err;
-        }
-      }
-    }
-    if (lastErr) throw lastErr;
-  } catch (err) {
-    if (fd !== null) {
+    const fd = fs.openSync(tmpPath, flags, 0o644);
+    try {
+      fs.writeFileSync(fd, data, 'utf8');
+    } finally {
       try {
         fs.closeSync(fd);
       } catch (closeErr) {
@@ -235,6 +219,8 @@ function writeFileLf(filePath, content) {
         }
       }
     }
+    renameWithTransientRetry(tmpPath, resolved);
+  } catch (err) {
     try {
       fs.unlinkSync(tmpPath);
     } catch (unlinkErr) {
@@ -244,6 +230,22 @@ function writeFileLf(filePath, content) {
     }
     throw err;
   }
+}
+
+function renameWithTransientRetry(tmpPath, resolved) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      fs.renameSync(tmpPath, resolved);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!err || (err.code !== 'EBUSY' && err.code !== 'EPERM' && err.code !== 'EACCES')) {
+        throw err;
+      }
+    }
+  }
+  if (lastErr) throw lastErr;
 }
 
 function syncRemoteDistInPlace(targetDir, fileMap) {
@@ -2724,27 +2726,26 @@ function isAllowedBootWarnArg(argNode, paramName) {
   ) {
     return true;
   }
-  if (
+  const altArgs = argNode.alternate?.['arguments'];
+  return Boolean(
     argNode.type === 'ConditionalExpression' &&
-    argNode.test?.type === 'LogicalExpression' &&
-    argNode.test.operator === '&&' &&
-    argNode.test.left?.name === paramName &&
-    argNode.test.right?.type === 'MemberExpression' &&
-    !argNode.test.right.computed &&
-    argNode.test.right.object?.name === paramName &&
-    argNode.test.right.property?.name === 'message' &&
-    argNode.consequent?.type === 'MemberExpression' &&
-    !argNode.consequent.computed &&
-    argNode.consequent.object?.name === paramName &&
-    argNode.consequent.property?.name === 'message' &&
-    argNode.alternate?.type === 'CallExpression' &&
-    argNode.alternate.callee?.name === 'String' &&
-    argNode.alternate.arguments.length === 1 &&
-    argNode.alternate.arguments[0]?.name === paramName
-  ) {
-    return true;
-  }
-  return false;
+      argNode.test?.type === 'LogicalExpression' &&
+      argNode.test.operator === '&&' &&
+      argNode.test.left?.name === paramName &&
+      argNode.test.right?.type === 'MemberExpression' &&
+      !argNode.test.right.computed &&
+      argNode.test.right.object?.name === paramName &&
+      argNode.test.right.property?.name === 'message' &&
+      argNode.consequent?.type === 'MemberExpression' &&
+      !argNode.consequent.computed &&
+      argNode.consequent.object?.name === paramName &&
+      argNode.consequent.property?.name === 'message' &&
+      argNode.alternate?.type === 'CallExpression' &&
+      argNode.alternate.callee?.name === 'String' &&
+      Array.isArray(altArgs) &&
+      altArgs.length === 1 &&
+      altArgs[0]?.name === paramName
+  );
 }
 
 function flattenLogicalAnd(expr, out = []) {

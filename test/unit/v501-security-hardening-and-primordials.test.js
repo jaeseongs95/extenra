@@ -2336,12 +2336,12 @@ test('ag-addon CLI enforces reserved pluginId rejection, non-dir ancestor checks
     const origResolveFilename = Module._resolveFilename;
     const origLstat = fs.lstatSync;
     try {
-      fs.lstatSync = function patchedLstat(p, opts) {
+      Reflect.set(fs, 'lstatSync', function patchedLstat(p, opts) {
         if (String(p).endsWith('acorn.cjs')) {
           throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         }
         return origLstat.call(fs, p, opts);
-      };
+      });
       Module._resolveFilename = function patchedResolve(request, parent, isMain, options) {
         if (
           request === 'acorn' ||
@@ -2357,7 +2357,7 @@ test('ag-addon CLI enforces reserved pluginId rejection, non-dir ancestor checks
       assert.deepEqual(noAcorn.violations, [agAddonCli.SDK_CLI_ERROR.ACORN_UNAVAILABLE]);
     } finally {
       Module._resolveFilename = origResolveFilename;
-      fs.lstatSync = origLstat;
+      Reflect.set(fs, 'lstatSync', origLstat);
     }
   } finally {
     rmSafe(tmp);

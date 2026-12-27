@@ -279,6 +279,11 @@ function buildSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
   const siblingStageDir = path.join(parentDir, `.sdk-dist-stage-${suffix}`);
   const backupDir = path.join(parentDir, `.sdk-dist-bak-${suffix}`);
   const files = Object.keys(fileMap).sort((a, b) => (a < b ? -1 : 1));
+  const assertSafeSdkTargetDir = (st) => {
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error('ERR_SDK_DIST_UNSAFE_TARGET');
+    }
+  };
   let backedUp = false;
   try {
     fs.mkdirSync(siblingStageDir, { recursive: true });
@@ -288,9 +293,7 @@ function buildSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
     }
     const existingStat = lstatOrNull(resolvedTargetDir);
     if (existingStat) {
-      if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
-        throw new Error('ERR_SDK_DIST_UNSAFE_TARGET');
-      }
+      assertSafeSdkTargetDir(existingStat);
       fs.renameSync(resolvedTargetDir, backupDir);
       backedUp = true;
     }

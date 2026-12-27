@@ -138,6 +138,48 @@ function makeCodedError(code, message, cause) {
   return err;
 }
 
+function readVerifiedFdBounded(fd, preStat, maxBytes, label, tooLargeCode, readFailedCode) {
+  let st;
+  try {
+    st = fs.fstatSync(fd, { bigint: true });
+  } catch (statErr) {
+    throw makeCodedError(readFailedCode, `${readFailedCode}:${label}: ${statErr.message}`, statErr);
+  }
+  if (st.isSymbolicLink() || !st.isFile() || !hasSameStatIdentity(preStat, st)) {
+    throw makeCodedError(
+      SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
+      `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:non-regular:${label}`
+    );
+  }
+  if (isHardlinkedStat(st)) {
+    throw makeCodedError(
+      SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
+      `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:hardlink:${label}`
+    );
+  }
+  if (st.size > BigInt(maxBytes)) {
+    throw makeCodedError(SDK_CLI_ERROR.INVALID_MANIFEST_PATH, tooLargeCode);
+  }
+  const chunks = [];
+  let totalBytes = 0;
+  const scratch = Buffer.allocUnsafe(16384);
+  while (true) {
+    let bytesRead;
+    try {
+      bytesRead = fs.readSync(fd, scratch, 0, scratch.length, null);
+    } catch (readErr) {
+      throw makeCodedError(readFailedCode, `${readFailedCode}:${label}: ${readErr.message}`, readErr);
+    }
+    if (bytesRead === 0) break;
+    totalBytes += bytesRead;
+    if (totalBytes > maxBytes) {
+      throw makeCodedError(SDK_CLI_ERROR.INVALID_MANIFEST_PATH, tooLargeCode);
+    }
+    chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+  }
+  return Buffer.concat(chunks, totalBytes);
+}
+
 /**
  * Reads a regular non-symlink, non-hardlinked file strictly bounded to `maxBytes` via a single `O_NOFOLLOW` descriptor
  * with ancestor symlink inspection and pre-open `lstat` / `fstat` BigInt `(dev, ino)` parity.
@@ -151,18 +193,21 @@ function makeCodedError(code, message, cause) {
 function readBoundedRegularFileNoFollow(resolvedPath, maxBytes, label, opts = {}) {
   const tooLargeCode = opts.tooLargeCode || `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:manifest-too-large:${label}`;
   const readFailedCode = opts.readFailedCode || SDK_CLI_ERROR.MANIFEST_READ_FAILED;
+  let unsafeAncestor = false;
   let preStat;
   try {
-    if (hasUnsafeSdkAncestorDirectory(resolvedPath)) {
-      throw makeCodedError(
-        SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
-        `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:non-regular:${label}`
-      );
+    unsafeAncestor = hasUnsafeSdkAncestorDirectory(resolvedPath);
+    if (!unsafeAncestor) {
+      preStat = lstatOrNull(resolvedPath);
     }
-    preStat = lstatOrNull(resolvedPath);
   } catch (statErr) {
-    if (statErr && statErr.code === SDK_CLI_ERROR.INVALID_MANIFEST_PATH) throw statErr;
     throw makeCodedError(readFailedCode, `${readFailedCode}:${label}: ${statErr.message}`, statErr);
+  }
+  if (unsafeAncestor) {
+    throw makeCodedError(
+      SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
+      `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:non-regular:${label}`
+    );
   }
   if (!preStat) {
     throw makeCodedError(readFailedCode, `${readFailedCode}:${label}: ENOENT`);
@@ -190,45 +235,7 @@ function readBoundedRegularFileNoFollow(resolvedPath, maxBytes, label, opts = {}
   let closeErr = null;
   let outBuf = null;
   try {
-    let st;
-    try {
-      st = fs.fstatSync(fd, { bigint: true });
-    } catch (statErr) {
-      throw makeCodedError(readFailedCode, `${readFailedCode}:${label}: ${statErr.message}`, statErr);
-    }
-    if (st.isSymbolicLink() || !st.isFile() || !hasSameStatIdentity(preStat, st)) {
-      throw makeCodedError(
-        SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
-        `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:non-regular:${label}`
-      );
-    }
-    if (isHardlinkedStat(st)) {
-      throw makeCodedError(
-        SDK_CLI_ERROR.INVALID_MANIFEST_PATH,
-        `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:hardlink:${label}`
-      );
-    }
-    if (st.size > BigInt(maxBytes)) {
-      throw makeCodedError(SDK_CLI_ERROR.INVALID_MANIFEST_PATH, tooLargeCode);
-    }
-    const chunks = [];
-    let totalBytes = 0;
-    const scratch = Buffer.allocUnsafe(16384);
-    while (true) {
-      let bytesRead;
-      try {
-        bytesRead = fs.readSync(fd, scratch, 0, scratch.length, null);
-      } catch (readErr) {
-        throw makeCodedError(readFailedCode, `${readFailedCode}:${label}: ${readErr.message}`, readErr);
-      }
-      if (bytesRead === 0) break;
-      totalBytes += bytesRead;
-      if (totalBytes > maxBytes) {
-        throw makeCodedError(SDK_CLI_ERROR.INVALID_MANIFEST_PATH, tooLargeCode);
-      }
-      chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
-    }
-    outBuf = Buffer.concat(chunks, totalBytes);
+    outBuf = readVerifiedFdBounded(fd, preStat, maxBytes, label, tooLargeCode, readFailedCode);
   } catch (err) {
     primaryErr = err;
     throw err;

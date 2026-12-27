@@ -214,17 +214,17 @@ test('fs-safety blocks control characters and env-launcher performs zero lstatSy
   const safeTargetLower = path.resolve(safeTarget).toLowerCase();
   const origLstatSync = fs.lstatSync;
   const probedPaths = [];
-  fs.lstatSync = (p, ...rest) => {
+  Reflect.set(fs, 'lstatSync', (p, ...rest) => {
     probedPaths.push(String(p));
     return origLstatSync.call(fs, p, ...rest);
-  };
+  });
   try {
     for (const variant of unsafeVariants) {
       scrubOwnRequireFromNodeOptions(`--require "${variant}"`, safeTarget);
       scrubOwnRequireFromNodeOptions(`--require "${variant}"`, variant);
     }
   } finally {
-    fs.lstatSync = origLstatSync;
+    Reflect.set(fs, 'lstatSync', origLstatSync);
   }
   const unsafeProbes = probedPaths.filter((p) => {
     const norm = path.resolve(p).toLowerCase();

@@ -2405,7 +2405,7 @@ const _StringSlice = Function.prototype.call.bind(String.prototype.slice);
 const WELL_KNOWN_HOST_SERVICES = _ObjectFreeze(['host.statusbar']);
 const WELL_KNOWN_HOST_SERVICE_SET = new _Set(WELL_KNOWN_HOST_SERVICES);
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
-const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
+const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)\s*(?:\.|$)/i;
 const SERVICE_SEGMENT_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const SERVICE_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.[a-z0-9][a-z0-9_-]{1,63}$/;
 const ALLOWED_CALLER_RE = /^(?:\*|[a-z0-9][a-z0-9._-]{1,63})$/;
@@ -3043,8 +3043,7 @@ function isPublicFqdnHost(rawHost, opts) {
     return false;
   }
   if (!_RegExpExec(PUBLIC_FQDN_RE, host)) return false;
-  if (isForbiddenHostMatch(host, forbiddenHosts)) return false;
-  return true;
+  return !isForbiddenHostMatch(host, forbiddenHosts);
 }
 
 function pushOwnSlot(arr, value) {
@@ -3207,8 +3206,7 @@ function isPrivateOrReservedIp(rawIp) {
   if ((v6[0] & 0xff00) === 0xff00) return true;
   // Documentation 2001:db8::/32 (RFC 3849) & 3fff::/20 (RFC 9637)
   if (v6[0] === 0x2001 && v6[1] === 0x0db8) return true;
-  if (v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000) return true;
-  return false;
+  return v6[0] === 0x3fff && (v6[1] & 0xf000) === 0x0000;
 }
 
 /**
@@ -3753,7 +3751,7 @@ const PLAINTEXT_PEM_RE = /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----/;
 const PLAINTEXT_KNOWN_TOKEN_RE =
   /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])|AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])|gh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])|github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])|xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])|(?:AKIA|ASIA)[0-9A-Z]{16}\b)/;
 const PLAINTEXT_JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])/;
-const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED\][^\s"',;}\])]*|[^\s"',;}\])]{8,})/gi;
+const PLAINTEXT_AUTH_SCHEME_RE = /\b(?:Bearer|Basic)[ \t]+(\[REDACTED][^\s"',;}\])]*|[^\s"',;}\])]{8,})/gi;
 const PLAINTEXT_QUERY_SECRET_RE =
   /(?:[?&]|%3[fF]|%26)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|authorization|auth)(?:=|%3[dD])((?:[^&#\s"'<>%]|%(?!26)){4,})/gi;
 
@@ -3855,8 +3853,7 @@ function containsPlaintextSecretSignature(str) {
   if (_RegExpExec(PLAINTEXT_JWT_RE, trimmed) !== null) return true;
   if (hasNonSentinelRegexMatch(PLAINTEXT_AUTH_SCHEME_RE, trimmed)) return true;
   if (hasEmbeddedUrlUserinfo(trimmed)) return true;
-  if (hasNonSentinelRegexMatch(PLAINTEXT_QUERY_SECRET_RE, trimmed)) return true;
-  return false;
+  return hasNonSentinelRegexMatch(PLAINTEXT_QUERY_SECRET_RE, trimmed);
 }
 
 /**
@@ -4085,14 +4082,11 @@ function isForbiddenSecretHeaderName(lowerName) {
   if (!lowerName) return true;
   if (_SetHas(FORBIDDEN_SECRET_KEYS, lowerName)) return true;
   if (_SetHas(FORBIDDEN_SECRET_REQUEST_HEADER_SET, lowerName)) return true;
-  if (
+  return (
     _StringStartsWith(lowerName, 'sec-fetch-') ||
     _StringStartsWith(lowerName, 'proxy-') ||
     _StringStartsWith(lowerName, 'x-addon-host-')
-  ) {
-    return true;
-  }
-  return false;
+  );
 }
 
 /**
@@ -5146,7 +5140,7 @@ const SENSITIVE_KEY_MAP = (() => {
 // Linear O(N) non-backtracking patterns (bounded overall by MAX_REDACT_INPUT_CHARS = 65536)
 // without artificial 512/160-char truncation caps so long OIDC JWTs, cookies, and API keys
 // are fully redacted with zero trailing plaintext leakage.
-const BEARER_SCHEME_RE = /\b(Bearer|Basic|Token|ApiKey)[ \t]+(\[REDACTED\][^\s"',;}\])]*|[^\s"',;}\])]{4,})/gi;
+const BEARER_SCHEME_RE = /\b(Bearer|Basic|Token|ApiKey)[ \t]+(\[REDACTED][^\s"',;}\])]*|[^\s"',;}\])]{4,})/gi;
 const HEADER_SECRET_RE =
   /\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-csrf-token|x-statusbar-token|x-addon-host-token|x-addon-host-lease-token)[ \t]*:[ \t]*([^\r\n]+)/gi;
 const QUERY_SECRET_RE =
@@ -5154,7 +5148,7 @@ const QUERY_SECRET_RE =
 const KV_QUOTED_KEY_PREFIX_RE =
   /("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)"|'(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token)'|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token|authorization|x-api-key|x-auth-token|x-access-token))([ \t]*[:=][ \t]*)(["'])/gi;
 const KV_UNQUOTED_RE =
-  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token)[ \t]*=[ \t]*(\[REDACTED\][^\s&;,"'<>}\])]*|[^\s&;,"'<>}\])]{4,})/gi;
+  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|token)[ \t]*=[ \t]*(\[REDACTED][^\s&;,"'<>}\])]*|[^\s&;,"'<>}\])]{4,})/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_-])/g;
 const KNOWN_TOKEN_PREFIX_RE =
   /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])|AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])|gh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])|github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])|xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])|(?:AKIA|ASIA)[0-9A-Z]{16}\b)/g;
@@ -9323,29 +9317,12 @@ function extractUrlCallTarget(str, openParenIdx) {
   if (i >= str.length) return { valid: false, target: '', endIdx: str.length };
   const first = str[i];
   if (first === '"' || first === "'") {
-    const quote = first;
-    i += 1;
-    let raw = '';
-    let closed = false;
-    while (i < str.length) {
-      const ch = str[i];
-      if (ch === '\\' && i + 1 < str.length) {
-        raw += str[i] + str[i + 1];
-        i += 2;
-        continue;
-      }
-      if (ch === quote) {
-        closed = true;
-        i += 1;
-        break;
-      }
-      raw += ch;
-      i += 1;
-    }
-    if (!closed) return { valid: false, target: '', endIdx: str.length };
+    const tok = readQuotedStringToken(str, i);
+    if (!tok.valid) return { valid: false, target: '', endIdx: str.length };
+    i = tok.endIdx + 1;
     while (i < str.length && isWhitespaceChar(str[i])) i += 1;
     if (i >= str.length || str[i] !== ')') return { valid: false, target: '', endIdx: i };
-    return { valid: true, target: raw, endIdx: i };
+    return { valid: true, target: tok.raw, endIdx: i };
   }
   let raw = '';
   while (i < str.length && str[i] !== ')') {
@@ -10383,7 +10360,6 @@ const {
   _Error,
   _Map,
   _MapGet,
-  _MapSet,
   _MapHas,
   _MapForEach,
   _ArrayIsArray,
@@ -16795,11 +16771,10 @@ function createToastAndDialogManager(doc, win, options) {
       let inputEl = null;
       if (mode === DIALOG_MODES.PROMPT) {
         inputEl = doc.createElement('input');
-        const normalizedPromptType =
+        inputEl.type =
           typeof opts.inputType === 'string' && _StringToLowerCase(_StringTrim(opts.inputType)) === 'password'
             ? 'password'
             : 'text';
-        inputEl.type = normalizedPromptType;
         inputEl.className = 'ag-input';
         inputEl.setAttribute('aria-label', resolvedTitle);
         inputEl.setAttribute('spellcheck', 'false');
@@ -17609,7 +17584,6 @@ const { observeAsyncValue, shadowThenableOnResolvedValue, shadowThenablePlainJso
 const {
   _Error,
   _Boolean,
-  _String,
   _StringTrim: _strTrim,
   _StringToLowerCase: _strToLowerCase,
   _StringStartsWith: _strStartsWith,
@@ -17805,7 +17779,6 @@ const {
   _NumberIsFinite,
   _Error,
   _JSONParse,
-  _String,
   _Map,
   _MapGet,
   _MapSet,
@@ -22692,18 +22665,26 @@ function createAddonContextV3(rawOptions) {
           canvasHost.style.contain = 'layout paint';
           canvasHost.style.isolation = 'isolate';
         }
-        const cInit = _ObjectCreate(null);
-        defineSafeDataProp(cInit, 'mode', SHADOW_MODES.CLOSED);
-        try {
-          canvasSr = domPrims.attachShadow
-            ? domPrims.attachShadow(canvasHost, cInit)
-            : canvasHost.attachShadow(cInit);
-        } catch (_cErr) {
-          if (isRestrictedPlugin || domPrims.hasNativeDom) {
+        const attachCanvasShadowOrFail = () => {
+          const cInit = _ObjectCreate(null);
+          defineSafeDataProp(cInit, 'mode', SHADOW_MODES.CLOSED);
+          let attached = null;
+          try {
+            attached = domPrims.attachShadow
+              ? domPrims.attachShadow(canvasHost, cInit)
+              : canvasHost.attachShadow(cInit);
+          } catch (_cErr) {
+            if (isRestrictedPlugin || domPrims.hasNativeDom) {
+              throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+            }
+            attached = null;
+          }
+          if (!attached && (isRestrictedPlugin || domPrims.hasNativeDom)) {
             throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
           }
-          canvasSr = null;
-        }
+          return attached;
+        };
+        canvasSr = attachCanvasShadowOrFail();
         if (canvasSr) {
           const cStyle = doc.createElement('style');
           cStyle.textContent = tokenCss;
@@ -22734,8 +22715,6 @@ function createAddonContextV3(rawOptions) {
           } else {
             body.appendChild(canvasHost);
           }
-        } else if (isRestrictedPlugin || domPrims.hasNativeDom) {
-          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
         }
       }
       if (canvasThemeUnsub) {
@@ -29681,9 +29660,13 @@ function createHostSettingsUi(doc, win, opts) {
         headerHost.style.flexShrink = '0';
       }
       if (domPrims.hasNativeDom || typeof headerHost.attachShadow === 'function') {
+        const requireShadow = (el, mode) => {
+          const attached = safeAttachShadow(el, mode);
+          if (!attached) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          return attached;
+        };
         try {
-          const headerShadow = safeAttachShadow(headerHost, SHADOW_MODES.CLOSED);
-          if (!headerShadow) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          const headerShadow = requireShadow(headerHost, SHADOW_MODES.CLOSED);
           headerShadowRef = headerShadow;
           const hStyle = safeCreateElement('style');
           hStyle.textContent = `${combinedInlineCss}\n${INLINE_HEADER_HOST_CSS}`;
@@ -29735,10 +29718,14 @@ function createHostSettingsUi(doc, win, opts) {
       canvasHost.style.contain = 'layout paint';
       safeSetAttribute(canvasHost, 'data-addon-host-canvas-host', '1');
       if (domPrims.hasNativeDom || typeof canvasHost.attachShadow === 'function') {
+        const requireCanvasShadow = (el, mode) => {
+          const attached = safeAttachShadow(el, mode);
+          if (!attached) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          return attached;
+        };
         let canvasShadow;
         try {
-          canvasShadow = safeAttachShadow(canvasHost, SHADOW_MODES.OPEN);
-          if (!canvasShadow) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+          canvasShadow = requireCanvasShadow(canvasHost, SHADOW_MODES.OPEN);
         } catch (cErr) {
           reportSafeWarn('host-settings-ui:inlineCanvasShadow', cErr);
           closePluginPane({ restoreNative: true });
@@ -29967,9 +29954,13 @@ function createHostSettingsUi(doc, win, opts) {
       nextHost.style.width = '100%';
       nextHost.style.height = '100%';
       nextHost.style.overflow = 'hidden';
+      const requirePanelShadow = (el, mode) => {
+        const attached = safeAttachShadow(el, mode);
+        if (!attached) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        return attached;
+      };
       try {
-        const nextShadow = safeAttachShadow(nextHost, SHADOW_MODES.CLOSED);
-        if (!nextShadow) throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+        const nextShadow = requirePanelShadow(nextHost, SHADOW_MODES.CLOSED);
         paneHostElement = nextHost;
         shadowRoot = nextShadow;
         safeAppendChild(mountedContentPane, paneHostElement);
@@ -30527,7 +30518,9 @@ function createHostSettingsUi(doc, win, opts) {
       });
     }
     if (settingsPageCoordinator && typeof settingsPageCoordinator.onChange === 'function') {
-      unsubSettingsPages = settingsPageCoordinator.onChange(() => {
+      /** @type {(listener: () => void) => (() => void)} */
+      const onSettingsPagesChange = settingsPageCoordinator.onChange;
+      unsubSettingsPages = onSettingsPagesChange(() => {
         if (disposed) return;
         syncPluginNavItems();
         if (isOpen) renderPanel();

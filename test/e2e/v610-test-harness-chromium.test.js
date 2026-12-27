@@ -223,7 +223,8 @@ app.whenReady().then(async () => {
       show: false,
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
-    await win.loadURL('data:text/html;charset=utf-8,<!doctype html><html><body style="background:%23111;color:%23eee"><h1>Isolation</h1></body></html>');
+    const htmlDoc = '<!doctype html><html lang="en"><body style="background:#111;color:#eee"><h1>Isolation</h1></body></html>';
+    await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(htmlDoc));
     const kernelSrc = fs.readFileSync(${JSON.stringify(kernelPath)}, 'utf8');
     const iifeSrc = fs.readFileSync(${JSON.stringify(iifePath)}, 'utf8');
     const tok = 'chromium-e2e-0014-token-0123456789abcdef';

@@ -484,14 +484,17 @@ function createElectronHostLifecyclePort({
         if (!existingCheck.ok) {
           const tmpStage = `${stagedRuntimeDir}.tmp-${process.pid}-${Date.now()}`;
           let displacedCorruptDir = null;
+          const assertNotSymlinkStage = (st) => {
+            if (st.isSymbolicLink()) {
+              throw new Error('ERR_RUNTIME_STAGE_UNSAFE_PATH');
+            }
+          };
           try {
             copyDirRecursive(buildInfo.distRuntimeDir, tmpStage);
             assertSafeDirPathNoFollow(paths.RUNTIME_DIR, { mustExist: true });
             const existingStaged = lstatSafeNoFollow(stagedRuntimeDir);
             if (existingStaged) {
-              if (existingStaged.isSymbolicLink()) {
-                throw new Error('ERR_RUNTIME_STAGE_UNSAFE_PATH');
-              }
+              assertNotSymlinkStage(existingStaged);
               displacedCorruptDir = `${stagedRuntimeDir}.corrupt-${process.pid}-${Date.now()}`;
               fs.renameSync(stagedRuntimeDir, displacedCorruptDir);
             }

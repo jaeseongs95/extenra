@@ -78,6 +78,28 @@ function isLockPidAlive(pid) {
   }
 }
 
+function fsyncBestEffortSync(fd, fsImpl) {
+  if (typeof fsImpl.fsyncSync !== 'function') return;
+  try {
+    fsImpl.fsyncSync(fd);
+  } catch (fsyncErr) {
+    if (fsyncErr && !UNSUPPORTED_CHMOD_CODES.has(fsyncErr.code) && fsyncErr.code !== 'EROFS') {
+      throw fsyncErr;
+    }
+  }
+}
+
+async function fsyncBestEffortAsync(fh) {
+  if (!fh || typeof fh.sync !== 'function') return;
+  try {
+    await fh.sync();
+  } catch (fsyncErr) {
+    if (fsyncErr && !UNSUPPORTED_CHMOD_CODES.has(fsyncErr.code) && fsyncErr.code !== 'EROFS') {
+      throw fsyncErr;
+    }
+  }
+}
+
 function writeFullBufferSync(fd, buf, fsImpl, shortWriteErrCode) {
   let offset = 0;
   while (offset < buf.length) {
@@ -181,10 +203,7 @@ function ownProp(obj, key) {
   return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
-function shortenHomePath(rawPath, fsImpl = fs) {
-  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
-  if (!trimmed) return null;
-  const resolved = path.resolve(trimmed);
+function collectUniqueHomeCandidates() {
   const candidates = [];
   for (const h of [os.homedir(), process.env.USERPROFILE, process.env.HOME]) {
     if (typeof h === 'string' && h.trim()) {
@@ -192,20 +211,33 @@ function shortenHomePath(rawPath, fsImpl = fs) {
       if (!candidates.includes(rh)) candidates.push(rh);
     }
   }
-  for (const home of candidates) {
+  return candidates;
+}
+
+function tryFormatShortenedHomePath(resolved, home, caseInsensitive) {
+  const cmpResolved = caseInsensitive ? resolved.toLowerCase() : resolved;
+  const cmpHome = caseInsensitive ? home.toLowerCase() : home;
+  if (cmpResolved === cmpHome) return '~';
+  const prefix = cmpHome.endsWith(path.sep) ? cmpHome : `${cmpHome}${path.sep}`;
+  if (cmpResolved.startsWith(prefix)) {
+    return `~/${resolved.slice(prefix.length).replace(/\\/g, '/')}`;
+  }
+  return null;
+}
+
+function shortenHomePath(rawPath, fsImpl = fs) {
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!trimmed) return null;
+  const resolved = path.resolve(trimmed);
+  for (const home of collectUniqueHomeCandidates()) {
     let caseInsensitive = false;
     try {
       caseInsensitive = isFilesystemCaseInsensitiveAtPath(home, fsImpl);
     } catch (_err) {
       caseInsensitive = false;
     }
-    const cmpResolved = caseInsensitive ? resolved.toLowerCase() : resolved;
-    const cmpHome = caseInsensitive ? home.toLowerCase() : home;
-    if (cmpResolved === cmpHome) return '~';
-    const prefix = cmpHome.endsWith(path.sep) ? cmpHome : `${cmpHome}${path.sep}`;
-    if (cmpResolved.startsWith(prefix)) {
-      return `~/${resolved.slice(prefix.length).replace(/\\/g, '/')}`;
-    }
+    const formatted = tryFormatShortenedHomePath(resolved, home, caseInsensitive);
+    if (formatted !== null) return formatted;
   }
   return resolved.replace(/\\/g, '/');
 }
@@ -214,27 +246,15 @@ async function shortenHomePathAsync(rawPath, fsImpl = fs) {
   const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
   if (!trimmed) return null;
   const resolved = path.resolve(trimmed);
-  const candidates = [];
-  for (const h of [os.homedir(), process.env.USERPROFILE, process.env.HOME]) {
-    if (typeof h === 'string' && h.trim()) {
-      const rh = path.resolve(h.trim());
-      if (!candidates.includes(rh)) candidates.push(rh);
-    }
-  }
-  for (const home of candidates) {
+  for (const home of collectUniqueHomeCandidates()) {
     let caseInsensitive = false;
     try {
       caseInsensitive = await isFilesystemCaseInsensitiveAtPathAsync(home, fsImpl);
     } catch (_err) {
       caseInsensitive = false;
     }
-    const cmpResolved = caseInsensitive ? resolved.toLowerCase() : resolved;
-    const cmpHome = caseInsensitive ? home.toLowerCase() : home;
-    if (cmpResolved === cmpHome) return '~';
-    const prefix = cmpHome.endsWith(path.sep) ? cmpHome : `${cmpHome}${path.sep}`;
-    if (cmpResolved.startsWith(prefix)) {
-      return `~/${resolved.slice(prefix.length).replace(/\\/g, '/')}`;
-    }
+    const formatted = tryFormatShortenedHomePath(resolved, home, caseInsensitive);
+    if (formatted !== null) return formatted;
   }
   return resolved.replace(/\\/g, '/');
 }
@@ -1277,7 +1297,7 @@ function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl, recordDiag = 
               const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
               if (typeof fsImpl.renameSync === 'function') {
                 fsImpl.renameSync(lockPath, staleTmp);
-                let restoreNeeded = false;
+                let restoreNeeded;
                 try {
                   const movedSt = fsImpl.lstatSync(staleTmp, { bigint: true });
                   const movedReadRes = readFileBoundedNoFollowSync(staleTmp, { maxBytes: 4096, encoding: 'utf8', fsImpl });
@@ -1428,7 +1448,7 @@ async function tryAcquireAdvisoryLockOnceAsync(lockPath, staleLockMs, fsImpl, re
               const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
               if (typeof fsp.rename === 'function') {
                 await fsp.rename(lockPath, staleTmp);
-                let restoreNeeded = false;
+                let restoreNeeded;
                 try {
                   const movedSt = await fsp.lstat(staleTmp, { bigint: true });
                   const movedReadRes = await readFileBoundedNoFollowAsync(staleTmp, { maxBytes: 4096, encoding: 'utf8', fsPromises: fsp });
@@ -1586,13 +1606,7 @@ function writePrivateBackup(
   try {
     fd = fsImpl.openSync(backupFullPath, 'wx', 0o600);
     writeFullBufferSync(fd, existingRead.buf, fsImpl, 'ERR_CONFIG_BACKUP_SHORT_WRITE');
-    try {
-      fsImpl.fsyncSync(fd);
-    } catch (fsyncErr) {
-      if (fsyncErr && !UNSUPPORTED_CHMOD_CODES.has(fsyncErr.code) && fsyncErr.code !== 'EROFS') {
-        throw fsyncErr;
-      }
-    }
+    fsyncBestEffortSync(fd, fsImpl);
   } catch (wErr) {
     emitConfigDiag(recordDiag, 'CONFIG_BACKUP_WRITE_ERR', wErr, 'ERR_CONFIG_BACKUP_FAILED');
     writeFailed = true;
@@ -1782,15 +1796,7 @@ async function writePrivateBackupAsync(
   try {
     fh = await fsp.open(backupFullPath, 'wx', 0o600);
     await fh.writeFile(existingRead.buf);
-    if (typeof fh.sync === 'function') {
-      try {
-        await fh.sync();
-      } catch (fsyncErr) {
-        if (fsyncErr && !UNSUPPORTED_CHMOD_CODES.has(fsyncErr.code) && fsyncErr.code !== 'EROFS') {
-          throw fsyncErr;
-        }
-      }
-    }
+    await fsyncBestEffortAsync(fh);
   } catch (wErr) {
     emitConfigDiag(recordDiag, 'CONFIG_BACKUP_WRITE_ERR', wErr, 'ERR_CONFIG_BACKUP_FAILED');
     writeFailed = true;
@@ -1996,15 +2002,7 @@ function writeTempConfigBufferSync(tmpPath, formattedBuf, fsImpl, recordDiag = n
   try {
     tmpFd = fsImpl.openSync(tmpPath, 'wx', 0o600);
     writeFullBufferSync(tmpFd, formattedBuf, fsImpl, 'ERR_CONFIG_SHORT_WRITE');
-    if (typeof fsImpl.fsyncSync === 'function') {
-      try {
-        fsImpl.fsyncSync(tmpFd);
-      } catch (fsyncErr) {
-        if (fsyncErr && !UNSUPPORTED_CHMOD_CODES.has(fsyncErr.code) && fsyncErr.code !== 'EROFS') {
-          throw fsyncErr;
-        }
-      }
-    }
+    fsyncBestEffortSync(tmpFd, fsImpl);
   } catch (err) {
     primaryErr = err;
     throw err;
@@ -2068,18 +2066,20 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
   const lock = acquireAdvisoryLock(prep.lockPath, { staleLockMs: hostScope.staleLockMs, fsImpl, recordDiag });
   if (!lock.ok) return makeWriteFailureResult(lock.reason);
 
-  let currentSnap = null;
   try {
     const staged = stageConfigWriteInsideLock(scopeId, hostScope, effectiveMaxBytes, prep, opts, { reservedKeys, fsImpl, recordDiag });
-    currentSnap = staged.currentSnap;
     if (!staged.ok) return staged.result;
-    renameWithTransientRetrySync(prep.tmpPath, prep.finalTarget, {
-      fsImpl,
-      retryCount: WRITE_RENAME_RETRY_DELAYS_MS.length,
-    });
-    return buildConfigWriteSuccess(scopeId, hostScope, prep, staged.backupFileName, fsImpl);
+    try {
+      renameWithTransientRetrySync(prep.tmpPath, prep.finalTarget, {
+        fsImpl,
+        retryCount: WRITE_RENAME_RETRY_DELAYS_MS.length,
+      });
+      return buildConfigWriteSuccess(scopeId, hostScope, prep, staged.backupFileName, fsImpl);
+    } catch (_commitErr) {
+      return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED', staged.currentSnap);
+    }
   } catch (_writeErr) {
-    return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED', currentSnap);
+    return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED', null);
   } finally {
     unlinkTempNoFollowSafe(prep.tmpPath, fsImpl);
     lock.release();
@@ -2099,15 +2099,7 @@ async function writeTempConfigBufferAsync(tmpPath, formattedBuf, fsImpl, recordD
     try {
       fh = await fsp.open(tmpPath, 'wx', 0o600);
       await fh.writeFile(formattedBuf);
-      if (typeof fh.sync === 'function') {
-        try {
-          await fh.sync();
-        } catch (syncErr) {
-          if (syncErr && !UNSUPPORTED_CHMOD_CODES.has(syncErr.code) && syncErr.code !== 'EROFS') {
-            throw syncErr;
-          }
-        }
-      }
+      await fsyncBestEffortAsync(fh);
     } catch (err) {
       primaryErr = err;
       throw err;
@@ -2173,18 +2165,20 @@ async function writeFileScopeSnapshotAsync(scopeId, hostScope, effectiveMaxBytes
   const lock = await acquireAdvisoryLockAsync(prep.lockPath, { staleLockMs: hostScope.staleLockMs, fsImpl, recordDiag });
   if (!lock.ok) return makeWriteFailureResult(lock.reason);
 
-  let currentSnap = null;
   try {
     const staged = await stageConfigWriteInsideLockAsync(scopeId, hostScope, effectiveMaxBytes, prep, opts, { reservedKeys, fsImpl, recordDiag });
-    currentSnap = staged.currentSnap;
     if (!staged.ok) return staged.result;
-    await renameWithTransientRetryAsync(prep.tmpPath, prep.finalTarget, {
-      fsImpl,
-      retryDelaysMs: WRITE_RENAME_RETRY_DELAYS_MS,
-    });
-    return await buildConfigWriteSuccessAsync(scopeId, hostScope, prep, staged.backupFileName, fsImpl);
+    try {
+      await renameWithTransientRetryAsync(prep.tmpPath, prep.finalTarget, {
+        fsImpl,
+        retryDelaysMs: WRITE_RENAME_RETRY_DELAYS_MS,
+      });
+      return await buildConfigWriteSuccessAsync(scopeId, hostScope, prep, staged.backupFileName, fsImpl);
+    } catch (_commitErr) {
+      return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED', staged.currentSnap);
+    }
   } catch (_writeErr) {
-    return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED', currentSnap);
+    return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED', null);
   } finally {
     await unlinkTempNoFollowSafeAsync(prep.tmpPath, fsImpl);
     await lock.release();

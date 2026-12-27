@@ -164,7 +164,12 @@ function readBackupIndex(backupsDir) {
       return createEmptyBackupIndex({ corrupted: true, error: 'ERR_BACKUP_INDEX_NON_REGULAR' });
     }
     const readRes = readFileBoundedNoFollowSync(idxPath, { maxBytes: MAX_BACKUP_META_BYTES, encoding: 'utf8' });
-    if (!readRes.ok || typeof readRes.text !== 'string') throw new Error(`ERR_BACKUP_INDEX_${readRes.kind || BOUNDED_READ_FAILURE_KINDS.READ_FAILED}`);
+    if (!readRes.ok || typeof readRes.text !== 'string') {
+      return createEmptyBackupIndex({
+        corrupted: true,
+        error: `ERR_BACKUP_INDEX_${readRes.kind || BOUNDED_READ_FAILURE_KINDS.READ_FAILED}`,
+      });
+    }
     const parsed = parseSafeJson(readRes.text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return createEmptyBackupIndex({ corrupted: true, error: 'ERR_BACKUP_INDEX_INVALID_JSON' });
@@ -197,7 +202,7 @@ function readBackupIndex(backupsDir) {
       activeVersion: parsed.activeVersion || null,
       activeBackupPath: parsed.activeBackupPath || null,
       rolledBackAt: parsed.rolledBackAt || null,
-      pinnedShas: Array.isArray(parsed.pinnedShas) ? parsed.pinnedShas.slice() : [],
+      pinnedShas: Array.isArray(parsed.pinnedShas) ? /** @type {string[]} */ (parsed.pinnedShas).slice() : [],
     };
   } catch (err) {
     return createEmptyBackupIndex({

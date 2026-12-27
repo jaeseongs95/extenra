@@ -1430,12 +1430,12 @@ test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String pri
       // Even when OS forbids creating real symlinks, verify resolveContainedRelativePath uses lstatSync (not existsSync)
       const origLstat = fs.lstatSync;
       try {
-        fs.lstatSync = (p, ...rest) => {
+        Reflect.set(fs, 'lstatSync', (p, ...rest) => {
           if (String(p).endsWith(path.join('dist', 'src', 'index.js'))) {
             return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
           }
           return origLstat.call(fs, p, ...rest);
-        };
+        });
         const res = resolveContainedRelativePath(path.join(addonDir, 'dist'), 'src/index.js', {
           mustExist: false,
           label: 'dist rendererScript',
@@ -1443,7 +1443,7 @@ test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String pri
         assert.equal(res.ok, false, 'REG: Dangling symlink must fail via lstatSync even when fs.existsSync is false');
         assert.match(res.error, /symlink/i);
       } finally {
-        fs.lstatSync = origLstat;
+        Reflect.set(fs, 'lstatSync', origLstat);
       }
     }
   } finally {

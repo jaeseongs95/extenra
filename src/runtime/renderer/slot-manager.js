@@ -18,7 +18,6 @@ const {
   _Error,
   _Map,
   _MapGet,
-  _MapSet,
   _MapHas,
   _MapForEach,
   _ArrayIsArray,

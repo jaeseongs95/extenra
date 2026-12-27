@@ -169,15 +169,13 @@ function hasForbiddenTokenByPredicate(raw, isSep) {
       start = i;
     }
   }
-  if (start !== -1 && hasForbiddenUrlScheme(_StringSlice(raw, start))) return true;
-  return false;
+  return start !== -1 && hasForbiddenUrlScheme(_StringSlice(raw, start));
 }
 
 function hasForbiddenToken(raw) {
   if (hasForbiddenUrlScheme(raw)) return true;
   if (hasForbiddenTokenByPredicate(raw, isUrlWhitespaceOrControlCode)) return true;
-  if (hasForbiddenTokenByPredicate(raw, isTokenSeparatorExcludingAsciiCtrl)) return true;
-  return false;
+  return hasForbiddenTokenByPredicate(raw, isTokenSeparatorExcludingAsciiCtrl);
 }
 
 function hasForbiddenUrlInSrcset(value) {

@@ -842,16 +842,16 @@ test('host-self-updater reports lstat errors in sync/async tree integrity checks
     // 1. Sync verifyDistRuntimeTreeIntegrity lstatSync error catch
     const rtCheckDir = path.join(tmp, 'rt-sync-err');
     fs.mkdirSync(rtCheckDir, { recursive: true });
-    fs.lstatSync = (p, opts) => {
+    Reflect.set(fs, 'lstatSync', (p, opts) => {
       if (path.resolve(String(p)) === path.resolve(rtCheckDir)) {
         throw makeCodedError('EACCES', 'sync-lstat-denied');
       }
       return origLstatSync.call(fs, p, opts);
-    };
+    });
     const syncErr = verifyDistRuntimeTreeIntegrity(rtCheckDir);
     assert.equal(syncErr.ok, false);
     assert.equal(syncErr.reason, 'EACCES');
-    fs.lstatSync = origLstatSync;
+    Reflect.set(fs, 'lstatSync', origLstatSync);
 
     // 2. Invalid currentHostVersion rejected before archive swap
     for (const badVer of ['', 'not-a-semver', null]) {
@@ -924,7 +924,7 @@ test('host-self-updater reports lstat errors in sync/async tree integrity checks
     // When existing target dir fails lstat during verification, updater treats it as corrupted and replaces it cleanly
     assert.equal(asyncErr.ok, true, asyncErr.reason || 'expected self-healing replacement of unreadable target dir');
   } finally {
-    fs.lstatSync = origLstatSync;
+    Reflect.set(fs, 'lstatSync', origLstatSync);
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

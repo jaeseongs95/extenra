@@ -1066,10 +1066,7 @@ function isNonReferenceIdentifier(parent, parentKey) {
   }
   if ((parent.type === 'ClassDeclaration' || parent.type === 'ClassExpression') && parentKey === 'id') return true;
   if (parent.type === 'CatchClause' && parentKey === 'param') return true;
-  if ((parent.type === 'LabeledStatement' || parent.type === 'BreakStatement' || parent.type === 'ContinueStatement') && parentKey === 'label') {
-    return true;
-  }
-  return false;
+  return Boolean((parent.type === 'LabeledStatement' || parent.type === 'BreakStatement' || parent.type === 'ContinueStatement') && parentKey === 'label');
 }
 
 function inspectRelativeRequireSpec(spec, ctx, violations) {
@@ -1225,10 +1222,7 @@ function isAllowedRequireMetaParent(propName, node, parent, parentKey, ctx) {
     if (parent?.type === 'LogicalExpression' && parentKey === 'left') return true;
     if (parent?.type === 'ConditionalExpression' && parentKey === 'test') return true;
     if (parent?.type === 'IfStatement' && parentKey === 'test') return true;
-    if (parent?.type === 'MemberExpression' && parentKey === 'object' && !parent.computed && parent.property?.type === 'Identifier' && parent.property.name === 'filename') {
-      return true;
-    }
-    return false;
+    return Boolean(parent?.type === 'MemberExpression' && parentKey === 'object' && !parent.computed && parent.property?.type === 'Identifier' && parent.property.name === 'filename');
   }
   if (propName === 'cache') {
     if (parent?.type === 'UnaryExpression' && (parent.operator === 'typeof' || parent.operator === '!')) return true;
@@ -1438,8 +1432,7 @@ function isAllowedTimerCallbackArg(argNode, bindings, promiseResolveParams = nul
     if (allScopeParams && allScopeParams.has(argNode.name)) return false;
     if (bindings.stringValues.has(argNode.name)) return false;
     if (bindings.nonFnBindings.has(argNode.name)) return false;
-    if (bindings.fnBindings.has(argNode.name)) return true;
-    return false;
+    return bindings.fnBindings.has(argNode.name);
   }
   return false;
 }
@@ -1465,10 +1458,7 @@ function isAllowedPrivilegedIdentifierContext(name, parent, parentKey, ctx) {
   if (parent?.type === 'UnaryExpression' && parent.operator === 'typeof') return true;
   if (parent?.type === 'BinaryExpression' && (parent.operator === '===' || parent.operator === '!==')) return true;
   if (name === 'globalThis' || name === 'global') {
-    if (isPrimordialsOrKernelBundleFile(ctx) || isPromiseSafeOrKernelBundleFile(ctx) || isRemoteWebAdapterFile(ctx) || isVendoredAcornFile(ctx)) {
-      return true;
-    }
-    return false;
+    return Boolean(isPrimordialsOrKernelBundleFile(ctx) || isPromiseSafeOrKernelBundleFile(ctx) || isRemoteWebAdapterFile(ctx) || isVendoredAcornFile(ctx));
   }
   return false;
 }
@@ -1930,14 +1920,17 @@ function main() {
     const suffix = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
     const siblingStageDir = path.join(parentDir, `.runtime-stage-${suffix}`);
     const backupDir = path.join(parentDir, `.runtime-bak-${suffix}`);
+    const assertSafeTargetDir = (st) => {
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new Error('ERR_DIST_RUNTIME_UNSAFE_TARGET');
+      }
+    };
     let backedUp = false;
     try {
       copyTreeFiltered(tmpDistDir, siblingStageDir);
       const existingStat = lstatOrNull(DIST_RUNTIME_DIR);
       if (existingStat) {
-        if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
-          throw new Error('ERR_DIST_RUNTIME_UNSAFE_TARGET');
-        }
+        assertSafeTargetDir(existingStat);
         fs.renameSync(DIST_RUNTIME_DIR, backupDir);
         backedUp = true;
       }

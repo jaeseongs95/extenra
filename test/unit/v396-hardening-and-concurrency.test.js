@@ -586,12 +586,12 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
           capturedAckPath = ackPath;
           capturedCancelPath = `${ackPath}.cancel`;
           fs.writeFileSync(ackPath, 'READY:evil\n', 'utf8');
-          fs.lstatSync = (p, ...rest) => {
+          Reflect.set(fs, 'lstatSync', (p, ...rest) => {
             if (typeof p === 'string' && path.resolve(p).toLowerCase() === path.resolve(ackPath).toLowerCase()) {
               return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false };
             }
             return origLstatSync.call(fs, p, ...rest);
-          };
+          });
           return {
             pid: 99999,
             on() {},
@@ -605,7 +605,7 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
       assert.equal(hook.install(), true);
       const loaded = fakeModuleApi._load('electron-updater', null, false);
       loaded.autoUpdater.quitAndInstall(true, true);
-      fs.lstatSync = origLstatSync;
+      Reflect.set(fs, 'lstatSync', origLstatSync);
       assert.equal(quitCalls.length, 1);
       assert.equal(quitCalls[0].isForceRunAfter, true, 'must reject symlinked READY ACK and fail open on timeout');
       assert.equal(hook.getStatus().lastHandoff.reason, 'ERR_RECONCILE_ACK_TIMEOUT');
@@ -692,7 +692,7 @@ test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-ho
       hook.dispose();
       hook2.dispose();
     } finally {
-      fs.lstatSync = origLstatSync;
+      Reflect.set(fs, 'lstatSync', origLstatSync);
       for (const tmpArtifact of [
         capturedAckPath,
         capturedCancelPath,

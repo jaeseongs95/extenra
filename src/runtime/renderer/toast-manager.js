@@ -797,11 +797,10 @@ function createToastAndDialogManager(doc, win, options) {
       let inputEl = null;
       if (mode === DIALOG_MODES.PROMPT) {
         inputEl = doc.createElement('input');
-        const normalizedPromptType =
+        inputEl.type =
           typeof opts.inputType === 'string' && _StringToLowerCase(_StringTrim(opts.inputType)) === 'password'
             ? 'password'
             : 'text';
-        inputEl.type = normalizedPromptType;
         inputEl.className = 'ag-input';
         inputEl.setAttribute('aria-label', resolvedTitle);
         inputEl.setAttribute('spellcheck', 'false');

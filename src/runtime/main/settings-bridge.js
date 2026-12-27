@@ -123,8 +123,7 @@ function toSafeSettingsErrCode(err, fallback) {
 
 const UNSUPPORTED_CHMOD_CODES = new Set(['ENOSYS', 'EOPNOTSUPP', 'EINVAL']);
 
-function buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl = fs, recordDiag = null) {
-  const out = new Set();
+function collectReservedResolvedPaths(settingsDataDir, reservedFilePaths) {
   const candidates = Array.isArray(reservedFilePaths) ? reservedFilePaths.slice() : [];
   if (settingsDataDir) {
     const base = path.resolve(settingsDataDir);
@@ -136,16 +135,29 @@ function buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl = fs, recor
       path.join(base, 'package.json')
     );
   }
+  const resolvedList = [];
   for (const candidate of candidates) {
     if (typeof candidate !== 'string' || !candidate.trim() || isUnsafePlatformPath(candidate)) continue;
-    const resolved = path.resolve(candidate);
+    resolvedList.push(path.resolve(candidate));
+  }
+  return resolvedList;
+}
+
+function reportReservedStatErr(err, recordDiag, ignoreMissing = false) {
+  if (ignoreMissing && err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return;
+  if (typeof recordDiag === 'function') {
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_RESERVED_STAT_ERR', toSafeSettingsErrCode(err, 'ERR_RESERVED_STAT_FAILED'));
+  }
+}
+
+function buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl = fs, recordDiag = null) {
+  const out = new Set();
+  for (const resolved of collectReservedResolvedPaths(settingsDataDir, reservedFilePaths)) {
     let key;
     try {
       key = normalizePathKey(resolved, fsImpl);
     } catch (normErr) {
-      if (typeof recordDiag === 'function') {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_RESERVED_STAT_ERR', toSafeSettingsErrCode(normErr, 'ERR_RESERVED_STAT_FAILED'));
-      }
+      reportReservedStatErr(normErr, recordDiag, false);
       key = normalizePathKey(resolved);
     }
     out.add(key);
@@ -154,9 +166,7 @@ function buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl = fs, recor
         out.add(normalizePathKey(fsImpl.realpathSync(resolved), fsImpl));
       }
     } catch (err) {
-      if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR' && typeof recordDiag === 'function') {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_RESERVED_STAT_ERR', toSafeSettingsErrCode(err, 'ERR_RESERVED_STAT_FAILED'));
-      }
+      reportReservedStatErr(err, recordDiag, true);
     }
   }
   return out;
@@ -166,29 +176,14 @@ async function buildReservedSetAsync(settingsDataDir, reservedFilePaths, fsImpl 
   const fsp = resolveAsyncFsPromises(fsImpl);
   if (!fsp) return buildReservedSet(settingsDataDir, reservedFilePaths, fsImpl);
   const out = new Set();
-  const candidates = Array.isArray(reservedFilePaths) ? reservedFilePaths.slice() : [];
-  if (settingsDataDir) {
-    const base = path.resolve(settingsDataDir);
-    candidates.push(
-      path.join(base, 'trust-policy.json'),
-      path.join(base, 'config.json'),
-      path.join(base, 'index.json'),
-      path.join(base, 'build-manifest.json'),
-      path.join(base, 'package.json')
-    );
-  }
-  for (const candidate of candidates) {
-    if (typeof candidate !== 'string' || !candidate.trim() || isUnsafePlatformPath(candidate)) continue;
-    const resolved = path.resolve(candidate);
+  for (const resolved of collectReservedResolvedPaths(settingsDataDir, reservedFilePaths)) {
     out.add(await normalizePathKeyAsync(resolved, fsImpl));
     try {
       if (await lstatSafeNoFollowAsync(resolved, fsp)) {
         out.add(await normalizePathKeyAsync(await fsp.realpath(resolved), fsImpl));
       }
     } catch (err) {
-      if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR' && typeof recordDiag === 'function') {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_RESERVED_STAT_ERR', toSafeSettingsErrCode(err, 'ERR_RESERVED_STAT_FAILED'));
-      }
+      reportReservedStatErr(err, recordDiag, true);
     }
   }
   return out;

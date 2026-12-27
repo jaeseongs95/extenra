@@ -156,6 +156,26 @@ async function readSafeJsonStoreAsync(filePath, emptyFactory) {
   return parseSafeJsonStoreReadRes(readRes, emptyFactory);
 }
 
+function reportManifestIoErr(err, event, fallback, recordDiag) {
+  if (err && err.code !== 'ENOENT' && typeof recordDiag === 'function') {
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, event, normalizeSafeReasonCode(String(err.code || ''), fallback));
+  }
+}
+
+function appendParsedManifestFallbackEntry(out, full, readRes, recordDiag) {
+  if (!readRes.ok || typeof readRes.text !== 'string') return;
+  try {
+    const manifest = parseSafeJson(readRes.text);
+    if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
+      out.push({ source: full, manifest });
+    }
+  } catch (err) {
+    if (typeof recordDiag === 'function') {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANIFEST_PARSE_ERR', normalizeSafeReasonCode(String(err && err.code ? err.code : ''), 'ERR_MANIFEST_INVALID_JSON'));
+    }
+  }
+}
+
 async function readRegisteredManifestsFallbackAsync(addonsDir, recordDiag = null) {
   if (!addonsDir || typeof addonsDir !== 'string' || isUnsafePlatformPath(addonsDir)) return [];
   let dirStat;
@@ -163,9 +183,7 @@ async function readRegisteredManifestsFallbackAsync(addonsDir, recordDiag = null
     if (await hasUnsafeAncestorDirectoryAsync(addonsDir)) return [];
     dirStat = await lstatSafeNoFollowAsync(addonsDir, fs.promises, { bigint: true });
   } catch (err) {
-    if (err && err.code !== 'ENOENT' && typeof recordDiag === 'function') {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANIFEST_STAT_ERR', normalizeSafeReasonCode(String(err.code || ''), 'ERR_MANIFEST_STAT_FAILED'));
-    }
+    reportManifestIoErr(err, 'UPDATE_MANIFEST_STAT_ERR', 'ERR_MANIFEST_STAT_FAILED', recordDiag);
     return [];
   }
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return [];
@@ -173,26 +191,14 @@ async function readRegisteredManifestsFallbackAsync(addonsDir, recordDiag = null
   try {
     files = (await fs.promises.readdir(addonsDir)).filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
   } catch (err) {
-    if (err && err.code !== 'ENOENT' && typeof recordDiag === 'function') {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANIFEST_READDIR_ERR', normalizeSafeReasonCode(String(err.code || ''), 'ERR_MANIFEST_READDIR_FAILED'));
-    }
+    reportManifestIoErr(err, 'UPDATE_MANIFEST_READDIR_ERR', 'ERR_MANIFEST_READDIR_FAILED', recordDiag);
     return [];
   }
   const out = [];
   for (let i = 0; i < files.length; i += 1) {
     const full = path.join(addonsDir, files[i]);
     const readRes = await readFileBoundedNoFollowAsync(full, { maxBytes: MAX_JSON_STORE_BYTES, encoding: 'utf8' });
-    if (!readRes.ok || typeof readRes.text !== 'string') continue;
-    try {
-      const manifest = parseSafeJson(readRes.text);
-      if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
-        out.push({ source: full, manifest });
-      }
-    } catch (err) {
-      if (typeof recordDiag === 'function') {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANIFEST_PARSE_ERR', normalizeSafeReasonCode(String(err && err.code ? err.code : ''), 'ERR_MANIFEST_INVALID_JSON'));
-      }
-    }
+    appendParsedManifestFallbackEntry(out, full, readRes, recordDiag);
   }
   return out;
 }
@@ -205,9 +211,7 @@ function readRegisteredManifestsFallback(addonsDir, recordDiag = null) {
     if (hasUnsafeAncestorDirectory(addonsDir)) return out;
     dirStat = lstatSafeNoFollow(addonsDir);
   } catch (err) {
-    if (err && err.code !== 'ENOENT' && typeof recordDiag === 'function') {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANIFEST_STAT_ERR', normalizeSafeReasonCode(String(err.code || ''), 'ERR_MANIFEST_STAT_FAILED'));
-    }
+    reportManifestIoErr(err, 'UPDATE_MANIFEST_STAT_ERR', 'ERR_MANIFEST_STAT_FAILED', recordDiag);
     return out;
   }
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return out;
@@ -215,9 +219,7 @@ function readRegisteredManifestsFallback(addonsDir, recordDiag = null) {
   try {
     files = fs.readdirSync(addonsDir).filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
   } catch (err) {
-    if (err && err.code !== 'ENOENT' && typeof recordDiag === 'function') {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANIFEST_READDIR_ERR', normalizeSafeReasonCode(String(err.code || ''), 'ERR_MANIFEST_READDIR_FAILED'));
-    }
+    reportManifestIoErr(err, 'UPDATE_MANIFEST_READDIR_ERR', 'ERR_MANIFEST_READDIR_FAILED', recordDiag);
     return out;
   }
   for (let i = 0; i < files.length; i += 1) {
@@ -226,17 +228,7 @@ function readRegisteredManifestsFallback(addonsDir, recordDiag = null) {
       maxBytes: MAX_JSON_STORE_BYTES,
       encoding: 'utf8',
     });
-    if (!readRes.ok || typeof readRes.text !== 'string') continue;
-    try {
-      const manifest = parseSafeJson(readRes.text);
-      if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
-        out.push({ source: full, manifest });
-      }
-    } catch (err) {
-      if (typeof recordDiag === 'function') {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANIFEST_PARSE_ERR', normalizeSafeReasonCode(String(err && err.code ? err.code : ''), 'ERR_MANIFEST_INVALID_JSON'));
-      }
-    }
+    appendParsedManifestFallbackEntry(out, full, readRes, recordDiag);
   }
   return out;
 }

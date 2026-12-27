@@ -64,7 +64,7 @@ const RESERVED_SETTINGS_BRIDGE_FILE_LIST = Object.freeze([
 ]);
 const RESERVED_SETTINGS_BRIDGE_FILES = new Set(RESERVED_SETTINGS_BRIDGE_FILE_LIST);
 const SETTINGS_FILE_RE = /^[a-z0-9][a-z0-9._-]{1,63}\.json$/;
-const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
+const WINDOWS_DOS_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)\s*(?:\.|$)/i;
 const WINDOWS_RESERVED_ENTRY_BASE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)$/i;
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const DIGITS_ONLY_RE = /^\d+$/;
@@ -82,8 +82,7 @@ function isReservedSettingsFileName(fileName) {
   const lower = fileName.toLowerCase();
   if (RESERVED_SETTINGS_BRIDGE_FILES.has(lower)) return true;
   if (lower.endsWith('.orig.json')) return true;
-  if (WINDOWS_DOS_DEVICE_RE.test(lower)) return true;
-  return false;
+  return WINDOWS_DOS_DEVICE_RE.test(lower);
 }
 
 function validatePluginId(pluginId) {
@@ -234,16 +233,14 @@ function stripTrailingPathSeparators(rawPath) {
 function isEscapingRelativePath(rel, sep) {
   if (rel === '..') return true;
   if (rel.startsWith('../') || rel.startsWith('..\\')) return true;
-  if (sep && rel.startsWith(`..${sep}`)) return true;
-  return false;
+  return Boolean(sep && rel.startsWith(`..${sep}`));
 }
 
 function isUnsafeCoreRelPath(raw) {
   if (typeof raw !== 'string') return true;
   if (!raw || raw !== raw.trim() || hasControlChar(raw)) return true;
   if (raw.startsWith('/') || raw.startsWith('\\') || raw.includes('\\') || raw.includes(':')) return true;
-  if (hasTrailingDotOrSpaceSegment(raw) || hasDisallowedEntrySegmentOrColon(raw)) return true;
-  return false;
+  return hasTrailingDotOrSpaceSegment(raw) || hasDisallowedEntrySegmentOrColon(raw);
 }
 
 function parseSafePosixSubpath(raw, { allowEscapeReason = 'ERR_BUNDLE_UNSAFE_PATH' } = {}) {

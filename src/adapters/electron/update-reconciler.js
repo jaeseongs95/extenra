@@ -83,8 +83,7 @@ function isValidReconcileStateSchema(parsed) {
       return false;
     }
   }
-  if (!isValidNullableStringField(parsed, 'lastRunAt')) return false;
-  return true;
+  return isValidNullableStringField(parsed, 'lastRunAt');
 }
 const ASAR_WAIT_REASONS = Object.freeze({
   WAITING_FOR_ASAR_CHANGE: 'WAITING_FOR_ASAR_CHANGE',

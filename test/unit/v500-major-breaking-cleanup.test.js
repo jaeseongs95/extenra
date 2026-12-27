@@ -39,14 +39,14 @@ function withInterceptedRequire(modulePath, interceptFn, runFn, { hideBundledAco
     return origLoad.call(this, request, parent, isMain);
   };
   if (hideBundledAcornFile) {
-    fs.lstatSync = function patchedLstat(p, opts) {
+    Reflect.set(fs, 'lstatSync', function patchedLstat(p, opts) {
       if (typeof p === 'string' && path.resolve(p).toLowerCase().includes('acorn')) {
         const err = new Error(`ENOENT: ${p}`);
         err.code = 'ENOENT';
         throw err;
       }
       return origLstat.call(this, p, opts);
-    };
+    });
     Module._resolveFilename = function patchedResolve(request, parent, isMain, options) {
       if (String(request).toLowerCase().includes('acorn')) {
         const err = new Error(`Cannot find module '${request}'`);
@@ -61,7 +61,7 @@ function withInterceptedRequire(modulePath, interceptFn, runFn, { hideBundledAco
     return runFn(modExports);
   } finally {
     Module._load = origLoad;
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     Module._resolveFilename = origResolveFilename;
     for (const key of [resolved, sinkAnalyzerResolved, bundledAcornPath]) {
       if (savedCache.has(key)) require.cache[key] = savedCache.get(key);

@@ -177,6 +177,28 @@ function resolveEffectivePathExt(pathExtEnv) {
   return typeof pathExtEnv === 'string' ? pathExtEnv : getEnvCaseInsensitive(process.env, 'PATHEXT');
 }
 
+function parseCmdShimJsCandidate(cmdFilePath, readRes) {
+  if (!readRes.ok || typeof readRes.text !== 'string') return null;
+  const m = NPM_CMD_JS_TARGET_RE.exec(readRes.text);
+  if (!m || !m[1]) return null;
+  const relTarget = m[1].trim();
+  if (!relTarget || relTarget.includes('\0') || UNSAFE_SHELL_PATH_RE.test(relTarget) || path.isAbsolute(relTarget)) {
+    return null;
+  }
+  const shimDir = path.dirname(path.resolve(cmdFilePath));
+  const candidate = path.resolve(shimDir, relTarget);
+  const relFromShim = path.relative(shimDir, candidate);
+  if (!relFromShim || relFromShim === '..' || relFromShim.startsWith(`..${path.sep}`) || path.isAbsolute(relFromShim)) {
+    return null;
+  }
+  if (isUnsafePlatformPath(candidate) || !isSafeShellQuotedPath(candidate)) return null;
+  return candidate;
+}
+
+function isValidRegularSingleLinkFileStat(st) {
+  return Boolean(st && !st.isSymbolicLink() && st.isFile() && !statNlinkExceedsOne(st));
+}
+
 function resolveJsEntryFromWindowsCmdShim(cmdFilePath) {
   if (typeof cmdFilePath !== 'string' || !cmdFilePath.trim() || isUnsafePlatformPath(cmdFilePath)) {
     return null;
@@ -185,35 +207,9 @@ function resolveJsEntryFromWindowsCmdShim(cmdFilePath) {
     maxBytes: MAX_CMD_SHIM_BYTES,
     encoding: 'utf8',
   });
-  if (!readRes.ok || typeof readRes.text !== 'string') {
-    return null;
-  }
-  const m = NPM_CMD_JS_TARGET_RE.exec(readRes.text);
-  if (!m || !m[1]) return null;
-  const relTarget = m[1].trim();
-  if (!relTarget || relTarget.includes('\0') || UNSAFE_SHELL_PATH_RE.test(relTarget)) {
-    return null;
-  }
-  if (path.isAbsolute(relTarget)) return null;
-  const shimDir = path.dirname(path.resolve(cmdFilePath));
-  const candidate = path.resolve(shimDir, relTarget);
-  const relFromShim = path.relative(shimDir, candidate);
-  if (!relFromShim || relFromShim === '..' || relFromShim.startsWith(`..${path.sep}`) || path.isAbsolute(relFromShim)) {
-    return null;
-  }
-  const candStat = lstatSafeNoFollow(candidate);
-  if (
-    isUnsafePlatformPath(candidate) ||
-    !isSafeShellQuotedPath(candidate) ||
-    hasUnsafeAncestorDirectory(candidate) ||
-    !candStat ||
-    candStat.isSymbolicLink() ||
-    !candStat.isFile() ||
-    statNlinkExceedsOne(candStat)
-  ) {
-    return null;
-  }
-  return candidate;
+  const candidate = parseCmdShimJsCandidate(cmdFilePath, readRes);
+  if (!candidate || hasUnsafeAncestorDirectory(candidate)) return null;
+  return isValidRegularSingleLinkFileStat(lstatSafeNoFollow(candidate)) ? candidate : null;
 }
 
 function parsePathExtensionCandidates(commandName, pathExtEnv) {
@@ -278,25 +274,34 @@ function ownProp(obj, key) {
   return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
-function resolveCommandOnPath(commandName = DEFAULT_CLI_COMMAND_NAME, options = null) {
+function preparePathCommandLookup(commandName, options) {
   const pathEnv = ownProp(options, 'pathEnv');
   const pathExtEnv = ownProp(options, 'pathExtEnv');
   const rawRecordDiag = ownProp(options, 'recordDiag');
   const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
   const miss = { found: false, command: null, resolvedPath: null, directlyExecutable: false, jsEntryPath: null };
   if (typeof commandName !== 'string' || !commandName.trim() || UNSAFE_SHELL_PATH_RE.test(commandName)) {
-    return miss;
+    return { miss, dirs: null, exts: null, pathExtEnv, recordDiag };
   }
   const rawPath = typeof pathEnv === 'string' ? pathEnv : getEnvCaseInsensitive(process.env, 'PATH');
-  if (!rawPath) return miss;
-
+  if (!rawPath) return { miss, dirs: null, exts: null, pathExtEnv, recordDiag };
   const dirs = rawPath
     .split(path.delimiter)
     .map((entry) => entry.trim().replace(/^"(.*)"$/, '$1'))
     .filter(Boolean);
-  if (dirs.length === 0) return miss;
+  if (dirs.length === 0) return { miss, dirs: null, exts: null, pathExtEnv, recordDiag };
+  return { miss, dirs, exts: parsePathExtensionCandidates(commandName, pathExtEnv), pathExtEnv, recordDiag };
+}
 
-  const exts = parsePathExtensionCandidates(commandName, pathExtEnv);
+function reportPathLookupError(err, recordDiag) {
+  if ((!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) && recordDiag) {
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PATH_LOOKUP_ERR', toSafeClosedCode(err && err.code, 'ERR_PATH_LOOKUP'));
+  }
+}
+
+function resolveCommandOnPath(commandName = DEFAULT_CLI_COMMAND_NAME, options = null) {
+  const { miss, dirs, exts, pathExtEnv, recordDiag } = preparePathCommandLookup(commandName, options);
+  if (!dirs) return miss;
   for (const dir of dirs) {
     if (!dir || !path.isAbsolute(dir) || isUnsafePlatformPath(dir)) continue;
     for (const ext of exts) {
@@ -306,11 +311,7 @@ function resolveCommandOnPath(commandName = DEFAULT_CLI_COMMAND_NAME, options = 
         const matched = classifyFoundCommandCandidate(commandName, candidate, pathExtEnv);
         if (matched) return matched;
       } catch (err) {
-        if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) {
-          if (recordDiag) {
-            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PATH_LOOKUP_ERR', toSafeClosedCode(err && err.code, 'ERR_PATH_LOOKUP'));
-          }
-        }
+        reportPathLookupError(err, recordDiag);
       }
     }
   }
@@ -339,39 +340,16 @@ async function resolveJsEntryFromWindowsCmdShimAsync(cmdFilePath) {
     maxBytes: MAX_CMD_SHIM_BYTES,
     encoding: 'utf8',
   });
-  if (!readRes.ok || typeof readRes.text !== 'string') return null;
-  const m = NPM_CMD_JS_TARGET_RE.exec(readRes.text);
-  if (!m || !m[1]) return null;
-  const relTarget = m[1].trim();
-  if (!relTarget || relTarget.includes('\0') || UNSAFE_SHELL_PATH_RE.test(relTarget)) return null;
-  if (path.isAbsolute(relTarget)) return null;
-  const shimDir = path.dirname(path.resolve(cmdFilePath));
-  const candidate = path.resolve(shimDir, relTarget);
-  const relFromShim = path.relative(shimDir, candidate);
-  if (!relFromShim || relFromShim === '..' || relFromShim.startsWith(`..${path.sep}`) || path.isAbsolute(relFromShim)) {
-    return null;
-  }
-  const candStat = await lstatSafeNoFollowAsync(candidate);
-  if (
-    isUnsafePlatformPath(candidate) ||
-    !isSafeShellQuotedPath(candidate) ||
-    (await hasUnsafeAncestorDirectoryAsync(candidate)) ||
-    !candStat ||
-    candStat.isSymbolicLink() ||
-    !candStat.isFile() ||
-    statNlinkExceedsOne(candStat)
-  ) {
-    return null;
-  }
-  return candidate;
+  const candidate = parseCmdShimJsCandidate(cmdFilePath, readRes);
+  if (!candidate || (await hasUnsafeAncestorDirectoryAsync(candidate))) return null;
+  return isValidRegularSingleLinkFileStat(await lstatSafeNoFollowAsync(candidate)) ? candidate : null;
 }
 
 async function classifyFoundCommandCandidateAsync(commandName, candidate, pathExtEnv) {
   if (isUnsafePlatformPath(candidate)) return null;
   const resolvedCand = path.resolve(candidate);
   if (isUnsafePlatformPath(resolvedCand) || (await hasUnsafeAncestorDirectoryAsync(resolvedCand))) return null;
-  const st = await lstatSafeNoFollowAsync(resolvedCand);
-  if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) return null;
+  if (!isValidRegularSingleLinkFileStat(await lstatSafeNoFollowAsync(resolvedCand))) return null;
   const lowerExt = path.extname(resolvedCand).toLowerCase();
   if (WINDOWS_DIRECT_EXEC_EXTS.has(lowerExt)) {
     return { found: true, command: commandName, resolvedPath: resolvedCand, directlyExecutable: true, jsEntryPath: null };
@@ -393,23 +371,8 @@ async function classifyFoundCommandCandidateAsync(commandName, candidate, pathEx
 }
 
 async function resolveCommandOnPathAsync(commandName = DEFAULT_CLI_COMMAND_NAME, options = null) {
-  const pathEnv = ownProp(options, 'pathEnv');
-  const pathExtEnv = ownProp(options, 'pathExtEnv');
-  const rawRecordDiag = ownProp(options, 'recordDiag');
-  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
-  const miss = { found: false, command: null, resolvedPath: null, directlyExecutable: false, jsEntryPath: null };
-  if (typeof commandName !== 'string' || !commandName.trim() || UNSAFE_SHELL_PATH_RE.test(commandName)) {
-    return miss;
-  }
-  const rawPath = typeof pathEnv === 'string' ? pathEnv : getEnvCaseInsensitive(process.env, 'PATH');
-  if (!rawPath) return miss;
-  const dirs = rawPath
-    .split(path.delimiter)
-    .map((entry) => entry.trim().replace(/^"(.*)"$/, '$1'))
-    .filter(Boolean);
-  if (dirs.length === 0) return miss;
-
-  const exts = parsePathExtensionCandidates(commandName, pathExtEnv);
+  const { miss, dirs, exts, pathExtEnv, recordDiag } = preparePathCommandLookup(commandName, options);
+  if (!dirs) return miss;
   for (const dir of dirs) {
     if (!dir || !path.isAbsolute(dir) || isUnsafePlatformPath(dir)) continue;
     for (const ext of exts) {
@@ -419,11 +382,7 @@ async function resolveCommandOnPathAsync(commandName = DEFAULT_CLI_COMMAND_NAME,
         const matched = await classifyFoundCommandCandidateAsync(commandName, candidate, pathExtEnv);
         if (matched) return matched;
       } catch (err) {
-        if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) {
-          if (recordDiag) {
-            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PATH_LOOKUP_ERR', toSafeClosedCode(err && err.code, 'ERR_PATH_LOOKUP'));
-          }
-        }
+        reportPathLookupError(err, recordDiag);
       }
     }
   }

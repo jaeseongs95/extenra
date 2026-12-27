@@ -373,7 +373,7 @@ function chmodBestEffort(targetPath, mode) {
   }
 }
 
-const WINDOWS_RESERVED_SNAPSHOT_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)(?:\s*(?:\.|$))/i;
+const WINDOWS_RESERVED_SNAPSHOT_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$|clock\$)\s*(?:\.|$)/i;
 
 function validateSnapshotRelativePosixKey(posixKey) {
   if (typeof posixKey !== 'string' || !posixKey) {
@@ -486,8 +486,8 @@ function createMaterializedCleanupFn(tempDirReal, writtenFiles, createdDirs, onC
         } catch (rmDirErr) {
           if (rmDirErr && rmDirErr.code === 'ENOTEMPTY' && typeof fs.rmSync === 'function') {
             fs.rmSync(tempDirReal, { recursive: true, force: true });
-          } else if (rmDirErr && rmDirErr.code !== 'ENOENT') {
-            throw rmDirErr;
+          } else if (rmDirErr && rmDirErr.code !== 'ENOENT' && typeof onCleanupError === 'function') {
+            onCleanupError(toSafeErrorCode(rmDirErr, 'ERR_MAIN_HOOK_CLEANUP_ROOT'));
           }
         }
       }
@@ -564,13 +564,20 @@ function executeVerifiedMainHookBundle(snapshot, entryRelPosix, { onCleanupError
   let cleanup = createMaterializedCleanupFn(tempDir, writtenFiles, createdDirs, onCleanupError);
   activeMaterializedCleanups.add(cleanup);
   ensureExitCleanupRegistered();
+  const assertValidRootTempDir = (st) => {
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error('ERR_MAIN_HOOK_TEMP_DIR_INVALID');
+    }
+  };
+  const requireEntryRealPath = (map, key) => {
+    const val = map.get(key);
+    if (!val) throw new Error(`ERR_MAIN_HOOK_ENTRY_MISSING_IN_SNAPSHOT:${key}`);
+    return val;
+  };
 
   try {
     chmodBestEffort(tempDir, 0o700);
-    const rootStat = lstatSafeNoFollow(tempDir, fs, { bigint: true });
-    if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-      throw new Error('ERR_MAIN_HOOK_TEMP_DIR_INVALID');
-    }
+    assertValidRootTempDir(lstatSafeNoFollow(tempDir, fs, { bigint: true }));
     const tempDirReal = fs.realpathSync(tempDir);
     if (tempDirReal !== tempDir) {
       activeMaterializedCleanups.delete(cleanup);
@@ -578,10 +585,7 @@ function executeVerifiedMainHookBundle(snapshot, entryRelPosix, { onCleanupError
       activeMaterializedCleanups.add(cleanup);
     }
     const materializedByKey = materializeVerifiedSnapshotFiles(tempDirReal, snapshot.files, writtenFiles, createdDirs);
-    const entryRealPath = materializedByKey.get(entryRelPosix);
-    if (!entryRealPath) {
-      throw new Error(`ERR_MAIN_HOOK_ENTRY_MISSING_IN_SNAPSHOT:${entryRelPosix}`);
-    }
+    const entryRealPath = requireEntryRealPath(materializedByKey, entryRelPosix);
     if (entryRelPosix.toLowerCase().endsWith('.json')) {
       const rec = snapshot.files.get(entryRelPosix);
       return { exports: parseSafeJson(rec.buf.toString('utf8')), cleanup, tempDir: tempDirReal };

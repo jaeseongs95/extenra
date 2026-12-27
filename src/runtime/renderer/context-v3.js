@@ -956,18 +956,26 @@ function createAddonContextV3(rawOptions) {
           canvasHost.style.contain = 'layout paint';
           canvasHost.style.isolation = 'isolate';
         }
-        const cInit = _ObjectCreate(null);
-        defineSafeDataProp(cInit, 'mode', SHADOW_MODES.CLOSED);
-        try {
-          canvasSr = domPrims.attachShadow
-            ? domPrims.attachShadow(canvasHost, cInit)
-            : canvasHost.attachShadow(cInit);
-        } catch (_cErr) {
-          if (isRestrictedPlugin || domPrims.hasNativeDom) {
+        const attachCanvasShadowOrFail = () => {
+          const cInit = _ObjectCreate(null);
+          defineSafeDataProp(cInit, 'mode', SHADOW_MODES.CLOSED);
+          let attached = null;
+          try {
+            attached = domPrims.attachShadow
+              ? domPrims.attachShadow(canvasHost, cInit)
+              : canvasHost.attachShadow(cInit);
+          } catch (_cErr) {
+            if (isRestrictedPlugin || domPrims.hasNativeDom) {
+              throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
+            }
+            attached = null;
+          }
+          if (!attached && (isRestrictedPlugin || domPrims.hasNativeDom)) {
             throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
           }
-          canvasSr = null;
-        }
+          return attached;
+        };
+        canvasSr = attachCanvasShadowOrFail();
         if (canvasSr) {
           const cStyle = doc.createElement('style');
           cStyle.textContent = tokenCss;
@@ -998,8 +1006,6 @@ function createAddonContextV3(rawOptions) {
           } else {
             body.appendChild(canvasHost);
           }
-        } else if (isRestrictedPlugin || domPrims.hasNativeDom) {
-          throw new _Error('ERR_RESTRICTED_SHADOW_ISOLATION_FAILED');
         }
       }
       if (canvasThemeUnsub) {

@@ -201,16 +201,12 @@ function writeFileAtomicLf(filePath, content) {
     parentDir,
     `.${path.basename(resolved)}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`
   );
-  let fd = null;
   try {
     const flags = (fs.constants.O_WRONLY || 0) | (fs.constants.O_CREAT || 0) | (fs.constants.O_EXCL || 0);
-    fd = fs.openSync(tmpPath, flags, 0o644);
-    fs.writeFileSync(fd, data, 'utf8');
-    fs.closeSync(fd);
-    fd = null;
-    fs.renameSync(tmpPath, resolved);
-  } catch (err) {
-    if (fd !== null) {
+    const fd = fs.openSync(tmpPath, flags, 0o644);
+    try {
+      fs.writeFileSync(fd, data, 'utf8');
+    } finally {
       try {
         fs.closeSync(fd);
       } catch (closeErr) {
@@ -219,6 +215,8 @@ function writeFileAtomicLf(filePath, content) {
         }
       }
     }
+    fs.renameSync(tmpPath, resolved);
+  } catch (err) {
     try {
       fs.unlinkSync(tmpPath);
     } catch (unlinkErr) {

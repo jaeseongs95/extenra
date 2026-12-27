@@ -1308,10 +1308,10 @@ test('TC-V600-17: stubbed cross-OS FS invariants enforce case collision, non-reg
       }
       return origReaddir.call(fs, dir, opts);
     };
-    fs.lstatSync = (p, opts) => {
+    Reflect.set(fs, 'lstatSync', (p, opts) => {
       if (path.basename(String(p)) === 'INDEX.js') return origLstat.call(fs, realIndexPath, opts);
       return origLstat.call(fs, p, opts);
-    };
+    });
     fs.realpathSync = (p, opts) => {
       if (path.basename(String(p)) === 'INDEX.js') return realIndexPath;
       return origRealpath.call(fs, p, opts);
@@ -1320,7 +1320,7 @@ test('TC-V600-17: stubbed cross-OS FS invariants enforce case collision, non-reg
       assert.throws(() => snapshotRendererBundleInMemory(pluginDir, spec), /ERR_RENDERER_BUNDLE_CASE_COLLISION/);
       assert.equal(computeBundleStatVector(pluginDir, spec), null);
     } finally {
-      fs.lstatSync = origLstat;
+      Reflect.set(fs, 'lstatSync', origLstat);
       fs.realpathSync = origRealpath;
     }
 
@@ -1348,7 +1348,7 @@ test('TC-V600-17: stubbed cross-OS FS invariants enforce case collision, non-reg
 
     // 4. Simulated non-regular FIFO/socket entry fails closed in both snapshot and statVector
     const realIndex = fs.realpathSync(path.join(srcDir, 'index.js'));
-    fs.lstatSync = (p, opts) => {
+    Reflect.set(fs, 'lstatSync', (p, opts) => {
       if (path.resolve(String(p)).toLowerCase() === realIndex.toLowerCase()) {
         return {
           dev: 1n,
@@ -1363,13 +1363,13 @@ test('TC-V600-17: stubbed cross-OS FS invariants enforce case collision, non-reg
         };
       }
       return origLstat.call(fs, p, opts);
-    };
+    });
     assert.throws(() => snapshotRendererBundleInMemory(pluginDir, spec), /ERR_BUNDLE_SYMLINK_ESCAPE/);
     assert.equal(computeBundleStatVector(pluginDir, spec), null);
 
     // 5. Simulated TOCTOU inode swap between initial lstat and verifyEntryConfinement lstat fails closed
     let idxStatCalls = 0;
-    fs.lstatSync = (p, opts) => {
+    Reflect.set(fs, 'lstatSync', (p, opts) => {
       const st = origLstat.call(fs, p, opts);
       if (path.resolve(String(p)).toLowerCase() === realIndex.toLowerCase()) {
         idxStatCalls += 1;
@@ -1387,9 +1387,9 @@ test('TC-V600-17: stubbed cross-OS FS invariants enforce case collision, non-reg
         }
       }
       return st;
-    };
+    });
     assert.throws(() => snapshotRendererBundleInMemory(pluginDir, spec), /ERR_BUNDLE_SYMLINK_ESCAPE/);
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
 
     // 6. manifest-validator fsPort DI stubs: realpath failure, entry escape, data overlap, mainHook overlap
     const basePort = createNodeFileSystemPort();
@@ -1493,7 +1493,7 @@ test('TC-V600-17: stubbed cross-OS FS invariants enforce case collision, non-reg
     assert.equal(fs.readFileSync(path.join(swapProj, 'dist', 'src', 'index.js'), 'utf8'), prevDistContent);
 
     const distIdx = fs.realpathSync(path.join(swapProj, 'dist', 'src', 'index.js'));
-    fs.lstatSync = (p, opts) => {
+    Reflect.set(fs, 'lstatSync', (p, opts) => {
       if (path.resolve(String(p)).toLowerCase() === distIdx.toLowerCase()) {
         return {
           nlink: 1n,
@@ -1503,14 +1503,14 @@ test('TC-V600-17: stubbed cross-OS FS invariants enforce case collision, non-reg
         };
       }
       return origLstat.call(fs, p, opts);
-    };
+    });
     const nonRegDist = agAddonCli.cmdBuildOrPack(swapProj, 'build');
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(nonRegDist.ok, false);
     assert.ok(nonRegDist.errors.some((e) => /non-regular/i.test(e)));
   } finally {
     fs.readdirSync = origReaddir;
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     fs.renameSync = origRename;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1754,14 +1754,14 @@ test('TC-V600-20: ag-addon malformed/array/invalid-schema manifests and esm-cjs-
       }
       return origReaddir.call(fs, dir, opts);
     };
-    fs.lstatSync = (p, opts) => {
+    Reflect.set(fs, 'lstatSync', (p, opts) => {
       if (path.basename(String(p)) === 'INDEX.mjs') return origLstatEsm.call(fs, realStubIndex, opts);
       return origLstatEsm.call(fs, p, opts);
-    };
+    });
     try {
       assert.throws(() => transpileEsmTreeToCjsDir(stubEsmDir, stubOutDir, { acorn }), /case-collision/);
     } finally {
-      fs.lstatSync = origLstatEsm;
+      Reflect.set(fs, 'lstatSync', origLstatEsm);
       fs.readdirSync = origReaddir;
     }
   } finally {
@@ -1954,15 +1954,15 @@ test('TC-V600-23: ag-addon oversized dist guard & --from-esm edges, snapshot uns
       if (path.resolve(String(dir)).toLowerCase() === realDist.toLowerCase()) return fake4097;
       return origReaddir.call(fs, dir, opts);
     };
-    fs.lstatSync = (p, opts) => {
+    Reflect.set(fs, 'lstatSync', (p, opts) => {
       if (/^f\d+\.js$/.test(path.basename(String(p)))) {
         return { nlink: 1n, isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true };
       }
       return origLstat.call(fs, p, opts);
-    };
+    });
     const oversizeRes = agAddonCli.cmdBuildOrPack(projDir, 'build');
     fs.readdirSync = origReaddir;
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(oversizeRes.ok, false);
     assert.ok(oversizeRes.errors.some((e) => /oversized/i.test(e)));
 
@@ -2007,7 +2007,7 @@ test('TC-V600-23: ag-addon oversized dist guard & --from-esm edges, snapshot uns
     fs.writeFileSync(path.join(exPlug, 'src', 'index.js'), 'module.exports = () => {};', 'utf8');
     fs.writeFileSync(path.join(exPlug, 'src', 'skip', 'deep', 'bad.json'), '{broken', 'utf8');
     const realExSrc = fs.realpathSync(path.join(exPlug, 'src'));
-    fs.lstatSync = (p, opts) => {
+    Reflect.set(fs, 'lstatSync', (p, opts) => {
       const st = origLstat.call(fs, p, opts);
       if (path.resolve(String(p)).toLowerCase() === realExSrc.toLowerCase()) {
         return {
@@ -2023,14 +2023,14 @@ test('TC-V600-23: ag-addon oversized dist guard & --from-esm edges, snapshot uns
         };
       }
       return st;
-    };
+    });
     const snapIno0 = snapshotRendererBundleInMemory(exPlug, {
       rootDir: 'src',
       entryFile: 'index.js',
       format: 'cjs',
       excludeDirs: ['skip'],
     });
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(snapIno0.fileCount, 1);
 
     // 4. esm-cjs-transpiler: class decl, block-scoped fn/class/catch/for shadowing, class field `this`, top-level `this` & Update/ForOf export mutation rejections
@@ -2053,7 +2053,7 @@ test('TC-V600-23: ag-addon oversized dist guard & --from-esm edges, snapshot uns
     assert.throws(() => transpileSingleEsmModule('function f() {} for (f of [1]) {} export { f };', 't3.mjs', new Map(), acorn), /mutated-export-binding/);
   } finally {
     fs.readdirSync = origReaddir;
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
@@ -3550,18 +3550,18 @@ test('TC-V600-39: SDK TS contract v4, strict diagnostic ERR_MANIFEST_FILE_NOT_FO
     await assert.rejects(() => host.mountPluginDir(emptyDir), /ERR_MANIFEST_FILE_NOT_FOUND/);
 
     const origLstat = fs.lstatSync;
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (String(p).includes('empty-plug') && String(p).endsWith('.json')) {
         const e = new Error('Simulated EACCES');
         e.code = 'EACCES';
         throw e;
       }
       return origLstat.call(fs, p, ...rest);
-    };
+    });
     try {
       await assert.rejects(() => host.mountPluginDir(emptyDir), /Simulated EACCES/);
     } finally {
-      fs.lstatSync = origLstat;
+      Reflect.set(fs, 'lstatSync', origLstat);
     }
 
     // 3. esm-cjs-transpiler preserves { cause } on parse error
@@ -7112,18 +7112,18 @@ test('TC-V600-58: host-admin trust-policy lock/mode guards, snapshot/stat-vector
     // computeBundleStatVector / Async: lstat returning null fails closed (returns null)
     const spec = { format: 'cjs', rootDir: 'src', entryFile: 'index.js' };
     const origLstatSync = fs.lstatSync;
-    fs.lstatSync = (p, opts) => {
+    Reflect.set(fs, 'lstatSync', (p, opts) => {
       if (path.basename(String(p)) === 'index.js') {
         const e = new Error('ENOENT');
         e.code = 'ENOENT';
         throw e;
       }
       return origLstatSync.call(fs, p, opts);
-    };
+    });
     try {
       assert.equal(computeBundleStatVector(plugDir, spec), null);
     } finally {
-      fs.lstatSync = origLstatSync;
+      Reflect.set(fs, 'lstatSync', origLstatSync);
     }
 
     const origLstatAsync = fs.promises.lstat;
@@ -7797,7 +7797,7 @@ test('TC-V600-62: stat-vector file-limit/cycle/case-collision bounds, host-admin
     const rootReal = fs.realpathSync(srcDir);
     const rootStat = fs.lstatSync(rootReal, { bigint: true });
     const origLstatSync = fs.lstatSync;
-    fs.lstatSync = (p, opts) => {
+    Reflect.set(fs, 'lstatSync', (p, opts) => {
       if (path.basename(String(p)) === 'sub') {
         return {
           dev: rootStat.dev,
@@ -7812,11 +7812,11 @@ test('TC-V600-62: stat-vector file-limit/cycle/case-collision bounds, host-admin
         };
       }
       return origLstatSync.call(fs, p, opts);
-    };
+    });
     try {
       assert.equal(computeBundleStatVector(plugDir, spec), null);
     } finally {
-      fs.lstatSync = origLstatSync;
+      Reflect.set(fs, 'lstatSync', origLstatSync);
     }
 
     const origLstatAsync = fs.promises.lstat;
@@ -8241,19 +8241,19 @@ test('TC-V600-65: lifecycle exclusive-slot rejection, mainHook missing/stat fail
     }
 
     let lstatSyncHits = 0;
-    fs.lstatSync = (p, opts) => {
+    Reflect.set(fs, 'lstatSync', (p, opts) => {
       if (path.basename(String(p)) === 'hook.js') {
         lstatSyncHits += 1;
         if (lstatSyncHits >= 4) throw new Error('EIO_STAT');
       }
       return origLstatSync.call(fs, p, opts);
-    };
+    });
     try {
       const statFail = loadVerifiedMainHookModule(realHookPath, mhRoot, mhManifest, null, { strictTrustPolicy: false });
       assert.equal(statFail.ok, false);
       assert.equal(statFail.reason, 'ERR_MAIN_HOOK_ENTRY_STAT_FAILED');
     } finally {
-      fs.lstatSync = origLstatSync;
+      Reflect.set(fs, 'lstatSync', origLstatSync);
     }
 
     // 3. host-admin-service: lockless mode, rendererMode=none with expectedRendererBundleSha256 mismatch, and busy lock failure
@@ -8417,7 +8417,7 @@ test('TC-V600-66: snapshot/stat-vector boundary rejections and status-item-regis
     }
 
     const origLstatSync = fs.lstatSync;
-    fs.lstatSync = (p, opts) => {
+    Reflect.set(fs, 'lstatSync', (p, opts) => {
       if (path.basename(String(p)) === 'index.js') {
         return {
           dev: 1n,
@@ -8432,11 +8432,11 @@ test('TC-V600-66: snapshot/stat-vector boundary rejections and status-item-regis
         };
       }
       return origLstatSync.call(fs, p, opts);
-    };
+    });
     try {
       assert.equal(computeBundleStatVector(plugDir, spec), null);
     } finally {
-      fs.lstatSync = origLstatSync;
+      Reflect.set(fs, 'lstatSync', origLstatSync);
     }
 
     // 2. status-item-registry: locale getLabel/unsubLocale throw, delegated removeItem throw, and throwing onError/console.warn isolation

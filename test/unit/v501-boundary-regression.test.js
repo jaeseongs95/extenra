@@ -2866,14 +2866,14 @@ test('cross-platform path & lifecycle safety: assertPathTreeNoSymlink canonical 
     // 2. Simulate POSIX ENOTDIR from lstatSync(LOADER_SCRIPT_PATH) and verify lock is released cleanly
     const lockPath = path.join(tmp, 'addons.lock');
     const loaderPath = path.join(tmp, 'blocker', 'addon-host-loader.js');
-    fs.lstatSync = (p, ...rest) => {
+    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
       if (typeof p === 'string' && path.resolve(p) === path.resolve(loaderPath)) {
         const err = new Error('ENOTDIR: not a directory');
         err.code = 'ENOTDIR';
         throw err;
       }
       return origLstat.call(fs, p, ...rest);
-    };
+    });
     const port = createElectronHostLifecyclePort({
       transport: { patchAsar: () => ({ ok: true }) },
       distRuntimeDir: path.join(tmp, 'dist-rt'),
@@ -2891,14 +2891,14 @@ test('cross-platform path & lifecycle safety: assertPathTreeNoSymlink canonical 
         ASAR_PATH: null,
       },
     });
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     assert.equal(installRes.ok, false);
     assert.equal(installRes.phase, 'LOADER_STAGE_FAILED');
     assert.equal(installRes.reason, 'ENOTDIR');
     assert.equal(fs.existsSync(lockPath), false, 'lock must be released after ENOTDIR');
   } finally {
     fs.realpathSync = origRealpath;
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     cleanupDir(tmp);
   }
 });
@@ -3074,7 +3074,7 @@ test('cli/main, secrets-vault, remote-bridge-server, github-addon-installer, and
     assert.equal(writeEscape.ok, false);
     assert.equal(Object.isFrozen(writeEscape.diagnostic), true);
   } finally {
-    fs.lstatSync = origLstat;
+    Reflect.set(fs, 'lstatSync', origLstat);
     cleanupDir(tmp);
   }
 });

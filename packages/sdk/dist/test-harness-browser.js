@@ -111,8 +111,7 @@ function createKernelTestHarness(kernel, hostToken) {
         items.filter((it) => {
           if (!it) return false;
           if (pid && it.pluginId !== pid) return false;
-          if (target && it.target !== target) return false;
-          return true;
+          return !target || it.target === target;
         })
       );
     },

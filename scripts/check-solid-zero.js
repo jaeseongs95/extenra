@@ -94,8 +94,8 @@ function scanSolidZero(rootDir = REPO_ROOT) {
 
 if (require.main === module) {
   const cliArgs = process.argv.slice(2);
-  for (let i = 0; i < cliArgs.length; i += 1) {
-    throw new Error(`ERR_UNKNOWN_CLI_FLAG:${cliArgs[i]}`);
+  if (cliArgs.length > 0) {
+    throw new Error(`ERR_UNKNOWN_CLI_FLAG:${cliArgs[0]}`);
   }
   const res = scanSolidZero();
   if (!res.ok) {
