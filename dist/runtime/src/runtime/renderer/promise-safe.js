@@ -1264,41 +1264,27 @@ function cloneAndShadowFunction(val, seenMap, depth, freezeResult) {
   return freezeResult ? _ObjectFreeze(wrapper) : wrapper;
 }
 
-function shadowOwnPropertiesInPlace(val, seenMap, depth, skipKey) {
-  let needsClone = false;
-  const keys = getAllOwnKeys(val);
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i];
-    if (k === 'then' || (skipKey !== null && k === skipKey)) continue;
-    const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
-    if (!propDesc) continue;
-    if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
-      if (typeof propDesc.get === 'function' && !_WeakSetHas(_SHADOWED_GETTERS, propDesc.get)) {
-        if (propDesc.configurable) {
-          const wrappedAcc = wrapOwnGetterAccessorSafe(propDesc);
-          if (wrappedAcc) {
-            _ObjectDefineProperty(val, k, wrappedAcc);
-          }
-        } else {
-          needsClone = true;
-        }
-      }
-      continue;
-    }
-    const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
-    if (nextVal !== propDesc.value) {
-      if (propDesc.configurable) {
-        _ObjectDefineProperty(
-          val,
-          k,
-          makeDataDesc(nextVal, _Boolean(propDesc.writable), _Boolean(propDesc.enumerable), true)
-        );
-      } else {
-        needsClone = true;
-      }
-    }
+function shadowOwnAccessorProp(val, k, propDesc) {
+  if (typeof propDesc.get !== 'function' || _WeakSetHas(_SHADOWED_GETTERS, propDesc.get)) {
+    return false;
   }
-  return needsClone;
+  if (!propDesc.configurable) return true;
+  const wrappedAcc = wrapOwnGetterAccessorSafe(propDesc);
+  if (wrappedAcc) {
+    _ObjectDefineProperty(val, k, wrappedAcc);
+  }
+  return false;
+}
+
+function applyShadowedDataProp(val, k, propDesc, nextVal) {
+  if (nextVal === propDesc.value) return false;
+  if (!propDesc.configurable) return true;
+  _ObjectDefineProperty(
+    val,
+    k,
+    makeDataDesc(nextVal, _Boolean(propDesc.writable), _Boolean(propDesc.enumerable), true)
+  );
+  return false;
 }
 
 function shadowThenableDeepInner(val, seenMap, depth) {
@@ -1331,7 +1317,20 @@ function shadowThenableDeepInner(val, seenMap, depth) {
     }
     defineSafeThenShadowIfMissing(val);
     _WeakMapSet(seenMap, val, val);
-    const needsFnClone = shadowOwnPropertiesInPlace(val, seenMap, depth, 'prototype');
+    let needsFnClone = false;
+    const fnKeys = getAllOwnKeys(val);
+    for (let i = 0; i < fnKeys.length; i += 1) {
+      const k = fnKeys[i];
+      if (k === 'then' || k === 'prototype') continue;
+      const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
+      if (!propDesc) continue;
+      if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
+        if (shadowOwnAccessorProp(val, k, propDesc)) needsFnClone = true;
+        continue;
+      }
+      const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
+      if (applyShadowedDataProp(val, k, propDesc, nextVal)) needsFnClone = true;
+    }
     if (needsFnClone) {
       return cloneAndShadowFunction(val, seenMap, depth, false);
     }
@@ -1387,7 +1386,20 @@ function shadowThenableDeepInner(val, seenMap, depth) {
       }
     }
   }
-  const needsPlainClone = shadowOwnPropertiesInPlace(val, seenMap, depth, isArr ? 'length' : null);
+  let needsPlainClone = false;
+  const keys = getAllOwnKeys(val);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === 'then' || (isArr && k === 'length')) continue;
+    const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
+    if (!propDesc) continue;
+    if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
+      if (shadowOwnAccessorProp(val, k, propDesc)) needsPlainClone = true;
+      continue;
+    }
+    const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
+    if (applyShadowedDataProp(val, k, propDesc, nextVal)) needsPlainClone = true;
+  }
   if (needsPlainClone) {
     if (!isArr) {
       const slotKind = collectionKind !== null ? collectionKind : getBuiltinInternalSlotKind(val);

@@ -4,8 +4,8 @@
 
 - **Version**: `6.1.0`
 - **Release Date**: `2026-12-27`
-- **Runtime `buildSha8`**: `fa60bb4a` (`78` files)
-- **Host Library (`antigravity-remote-host.lib.js`) SHA-256**: `47f2b760e410eb72e0062355260c9be074a12a2a38e07dff247b11503fe5ad20`
+- **Runtime `buildSha8`**: `d889d812` (`78` files)
+- **Host Library (`antigravity-remote-host.lib.js`) SHA-256**: `5ae561fcc73a8e09ac5b8e0307d59f648c54e0865bd7c4740b04bd549d3d7a44`
 - **Type**: Minor release (Full Interface Contracts `TestHarnessV1` & `AnalyzerPolicyV1`, defense-in-depth security & isolation hardening, live Chromium UI/UX & accessibility polish)
 
 ## Summary
@@ -69,8 +69,8 @@ Extenra `v6.1.0` closes the remaining contract boundaries between the host frame
 
 - **버전**: `6.1.0`
 - **배포일**: `2026-12-27`
-- **런타임 `buildSha8`**: `fa60bb4a` (`78`개 파일)
-- **호스트 라이브러리 (`antigravity-remote-host.lib.js`) SHA-256**: `47f2b760e410eb72e0062355260c9be074a12a2a38e07dff247b11503fe5ad20`
+- **런타임 `buildSha8`**: `d889d812` (`78`개 파일)
+- **호스트 라이브러리 (`antigravity-remote-host.lib.js`) SHA-256**: `5ae561fcc73a8e09ac5b8e0307d59f648c54e0865bd7c4740b04bd549d3d7a44`
 - **유형**: 마이너 릴리즈 (`TestHarnessV1`·`AnalyzerPolicyV1` 완전 인터페이스 계약 도입, 심층 보안·격리 강화, 실브라우저 Chromium UI/UX 및 접근성 개선)
 
 ## 핵심 요약

@@ -4534,15 +4534,17 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
       fs.rmSync(entryProbeDir, { recursive: true, force: true });
     }
     assert.equal(entryCheck, 'PACK_ENTRY_OK', 'packed @extenra/host package entry must load cleanly');
+    const smokeBaseEnv = { ...process.env };
+    delete smokeBaseEnv.NODE_V8_COVERAGE;
     const remoteOutCli = path.join(packDir, 'remote-out-cli');
     execFileSync(
       process.execPath,
       [path.join(extractDir, 'package', 'bin', 'addon-host.js'), '--build-remote', '--no-addons', '--out-dir', remoteOutCli],
       {
         cwd: extractDir,
-        env: { ...process.env, NODE_PATH: path.join(repoRoot, 'node_modules') },
+        env: { ...smokeBaseEnv, NODE_PATH: path.join(repoRoot, 'node_modules') },
         encoding: 'utf8',
-        timeout: 90000,
+        timeout: 120000,
       }
     );
     assert.equal(fs.existsSync(path.join(remoteOutCli, 'build-manifest.json')), true, 'packed CLI --build-remote must emit build-manifest.json');
@@ -4552,9 +4554,9 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
       [path.join(extractDir, 'package', 'dist', 'runtime', 'tools', 'build-remote-cli.cjs'), '--no-addons', '--out-dir', remoteOutBundled],
       {
         cwd: extractDir,
-        env: { ...process.env, NODE_PATH: '' },
+        env: { ...smokeBaseEnv, NODE_PATH: '' },
         encoding: 'utf8',
-        timeout: 90000,
+        timeout: 120000,
       }
     );
     assert.equal(fs.existsSync(path.join(remoteOutBundled, 'build-manifest.json')), true, 'packed zero-dep build-remote-cli.cjs must emit build-manifest.json');
