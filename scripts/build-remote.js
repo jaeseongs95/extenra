@@ -3100,6 +3100,85 @@ function checkModuleFreeOuterLexicalCapture(fnNode, outerDeclaredNames, violatio
   if (fnNode.body) walk(fnNode.body, fnNode, 'body');
 }
 
+const HOST_MODULE_AST_CACHE = new Map();
+const MAX_HOST_MODULE_AST_CACHE_ENTRIES = 128;
+
+function isHostCjsModuleFn(node) {
+  if (!node || node.type !== 'FunctionExpression' || !node.body || node.body.type !== 'BlockStatement') {
+    return false;
+  }
+  const params = Array.isArray(node.params) ? node.params : [];
+  if (params.length !== 3) return false;
+  return (
+    params[0]?.type === 'Identifier' &&
+    params[0].name === 'module' &&
+    params[1]?.type === 'Identifier' &&
+    params[1].name === 'exports' &&
+    params[2]?.type === 'Identifier' &&
+    params[2].name === 'require'
+  );
+}
+
+function collectHostCjsModuleFunctions(programAst) {
+  const out = [];
+  const walk = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 18) return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) walk(node[i], depth);
+      return;
+    }
+    if (
+      node.type === 'VariableDeclarator' &&
+      node.id?.type === 'Identifier' &&
+      (node.id.name === '__mods' || node.id.name === '__remoteMods' || node.id.name === '__modules') &&
+      node.init?.type === 'ObjectExpression' &&
+      Array.isArray(node.init.properties)
+    ) {
+      for (let i = 0; i < node.init.properties.length; i += 1) {
+        const prop = node.init.properties[i];
+        if (prop && prop.type === 'Property' && isHostCjsModuleFn(prop.value)) {
+          out.push(prop.value);
+        }
+      }
+      return;
+    }
+    for (const k of Object.keys(node)) {
+      if (k === 'loc' || k === 'start' || k === 'end' || k === 'range') continue;
+      const v = node[k];
+      if (v && typeof v === 'object') walk(v, depth + 1);
+    }
+  };
+  walk(programAst, 0);
+  return out;
+}
+
+function analyzeHostModuleFunctionCached(fullCode, modFn) {
+  const rawSrc =
+    typeof fullCode === 'string' && typeof modFn.start === 'number' && typeof modFn.end === 'number'
+      ? fullCode.slice(modFn.start, modFn.end)
+      : null;
+  const cacheKey = rawSrc ? sha256Hex(rawSrc) : null;
+  if (cacheKey && HOST_MODULE_AST_CACHE.has(cacheKey)) {
+    return HOST_MODULE_AST_CACHE.get(cacheKey);
+  }
+  const modProgAst = {
+    type: 'Program',
+    start: modFn.body.start,
+    end: modFn.body.end,
+    body: Array.isArray(modFn.body.body) ? modFn.body.body : [],
+    sourceType: 'script',
+  };
+  const res = analyzeEstreeProgram(modProgAst, { hostBundleMode: true });
+  const modViolations = res && Array.isArray(res.violations) ? res.violations.slice() : [];
+  if (cacheKey) {
+    if (HOST_MODULE_AST_CACHE.size >= MAX_HOST_MODULE_AST_CACHE_ENTRIES) {
+      HOST_MODULE_AST_CACHE.clear();
+    }
+    HOST_MODULE_AST_CACHE.set(cacheKey, modViolations);
+  }
+  return modViolations;
+}
+
 /**
  * Runs Acorn AST security verification over a generated Remote Web bundle, blocking HTML sinks,
  * indirect eval/constructor escapes, dynamic code execution, unmodeled DOM sinks, and cross-module smuggling.
@@ -3222,6 +3301,26 @@ function verifyRemoteBundleAst(
       } else {
         ctx.verifiedBundleSubtrees.add(ext.registerModulesNode);
       }
+    }
+    // Unified static sink analysis over host bundle code via js-sink-analyzer.js (hostBundleMode: true),
+    // eliminating split-brain drift between isHostBundle: true and isHostBundle: false.
+    const hostAnalyzerPruned = new WeakSet();
+    for (const ext of ctx.extractedDescriptors) {
+      hostAnalyzerPruned.add(ext.registerModulesNode);
+    }
+    const hostModuleFns = collectHostCjsModuleFunctions(parsed.ast);
+    for (let i = 0; i < hostModuleFns.length; i += 1) {
+      const modFn = hostModuleFns[i];
+      hostAnalyzerPruned.add(modFn);
+      const modViolations = analyzeHostModuleFunctionCached(code, modFn);
+      if (modViolations.length > 0) violations.push(...modViolations);
+    }
+    const hostOuterRes = analyzeEstreeProgram(parsed.ast, {
+      hostBundleMode: true,
+      prunedSubtrees: hostAnalyzerPruned,
+    });
+    if (hostOuterRes && Array.isArray(hostOuterRes.violations) && hostOuterRes.violations.length > 0) {
+      violations.push(...hostOuterRes.violations);
     }
   } else {
     if (requireCanonicalWrapper || ctx.sawAddonHostRuntimeRef) {

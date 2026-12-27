@@ -257,9 +257,6 @@ function packRuntimeRelease({
   if (hasUnsafeAncestorDirectory(resolvedOutDir) || hasUnsafeAncestorDirectory(resolvedRepoRoot)) {
     throw new Error('ERR_UNSAFE_RELEASE_PATH:SYMLINK_ANCESTOR');
   }
-  if (resolvedRepoRoot !== REPO_ROOT) {
-    throw new Error('ERR_PACK_REPO_ROOT_MISMATCH');
-  }
   const pkgRead = readFileBoundedNoFollowSync(path.join(resolvedRepoRoot, 'package.json'), {
     maxBytes: 1024 * 1024,
     encoding: 'utf8',
@@ -277,6 +274,9 @@ function packRuntimeRelease({
   const integrity = verifyDistRuntimeTreeIntegrity(distRuntimeDir);
   if (!integrity.ok) {
     throw new Error(`ERR_DIST_RUNTIME_INTEGRITY:${integrity.reason}`);
+  }
+  if (resolvedRepoRoot !== REPO_ROOT) {
+    throw new Error('ERR_PACK_REPO_ROOT_MISMATCH');
   }
 
   const outStat = lstatSafeNoFollow(resolvedOutDir);
