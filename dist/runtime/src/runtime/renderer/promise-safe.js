@@ -1264,6 +1264,43 @@ function cloneAndShadowFunction(val, seenMap, depth, freezeResult) {
   return freezeResult ? _ObjectFreeze(wrapper) : wrapper;
 }
 
+function shadowOwnPropertiesInPlace(val, seenMap, depth, skipKey) {
+  let needsClone = false;
+  const keys = getAllOwnKeys(val);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === 'then' || (skipKey !== null && k === skipKey)) continue;
+    const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
+    if (!propDesc) continue;
+    if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
+      if (typeof propDesc.get === 'function' && !_WeakSetHas(_SHADOWED_GETTERS, propDesc.get)) {
+        if (propDesc.configurable) {
+          const wrappedAcc = wrapOwnGetterAccessorSafe(propDesc);
+          if (wrappedAcc) {
+            _ObjectDefineProperty(val, k, wrappedAcc);
+          }
+        } else {
+          needsClone = true;
+        }
+      }
+      continue;
+    }
+    const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
+    if (nextVal !== propDesc.value) {
+      if (propDesc.configurable) {
+        _ObjectDefineProperty(
+          val,
+          k,
+          makeDataDesc(nextVal, _Boolean(propDesc.writable), _Boolean(propDesc.enumerable), true)
+        );
+      } else {
+        needsClone = true;
+      }
+    }
+  }
+  return needsClone;
+}
+
 function shadowThenableDeepInner(val, seenMap, depth) {
   if (val === null || (typeof val !== 'object' && typeof val !== 'function')) {
     return val;
@@ -1294,39 +1331,7 @@ function shadowThenableDeepInner(val, seenMap, depth) {
     }
     defineSafeThenShadowIfMissing(val);
     _WeakMapSet(seenMap, val, val);
-    let needsFnClone = false;
-    const fnKeys = getAllOwnKeys(val);
-    for (let i = 0; i < fnKeys.length; i += 1) {
-      const k = fnKeys[i];
-      if (k === 'then' || k === 'prototype') continue;
-      const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
-      if (!propDesc) continue;
-      if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
-        if (typeof propDesc.get === 'function' && !_WeakSetHas(_SHADOWED_GETTERS, propDesc.get)) {
-          if (propDesc.configurable) {
-            const wrappedAcc = wrapOwnGetterAccessorSafe(propDesc);
-            if (wrappedAcc) {
-              _ObjectDefineProperty(val, k, wrappedAcc);
-            }
-          } else {
-            needsFnClone = true;
-          }
-        }
-        continue;
-      }
-      const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
-      if (nextVal !== propDesc.value) {
-        if (propDesc.configurable) {
-          _ObjectDefineProperty(
-            val,
-            k,
-            makeDataDesc(nextVal, _Boolean(propDesc.writable), _Boolean(propDesc.enumerable), true)
-          );
-        } else {
-          needsFnClone = true;
-        }
-      }
-    }
+    const needsFnClone = shadowOwnPropertiesInPlace(val, seenMap, depth, 'prototype');
     if (needsFnClone) {
       return cloneAndShadowFunction(val, seenMap, depth, false);
     }
@@ -1382,39 +1387,7 @@ function shadowThenableDeepInner(val, seenMap, depth) {
       }
     }
   }
-  let needsPlainClone = false;
-  const keys = getAllOwnKeys(val);
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i];
-    if (k === 'then' || (isArr && k === 'length')) continue;
-    const propDesc = _ObjectGetOwnPropertyDescriptor(val, k);
-    if (!propDesc) continue;
-    if (_ObjectHasOwn(propDesc, 'get') || _ObjectHasOwn(propDesc, 'set')) {
-      if (typeof propDesc.get === 'function' && !_WeakSetHas(_SHADOWED_GETTERS, propDesc.get)) {
-        if (propDesc.configurable) {
-          const wrappedAcc = wrapOwnGetterAccessorSafe(propDesc);
-          if (wrappedAcc) {
-            _ObjectDefineProperty(val, k, wrappedAcc);
-          }
-        } else {
-          needsPlainClone = true;
-        }
-      }
-      continue;
-    }
-    const nextVal = shadowThenableDeepInner(propDesc.value, seenMap, depth + 1);
-    if (nextVal !== propDesc.value) {
-      if (propDesc.configurable) {
-        _ObjectDefineProperty(
-          val,
-          k,
-          makeDataDesc(nextVal, _Boolean(propDesc.writable), _Boolean(propDesc.enumerable), true)
-        );
-      } else {
-        needsPlainClone = true;
-      }
-    }
-  }
+  const needsPlainClone = shadowOwnPropertiesInPlace(val, seenMap, depth, isArr ? 'length' : null);
   if (needsPlainClone) {
     if (!isArr) {
       const slotKind = collectionKind !== null ? collectionKind : getBuiltinInternalSlotKind(val);

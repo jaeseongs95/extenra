@@ -1264,14 +1264,52 @@ function createSettingsBridge({
     attachSettingsDirWatcher(dirStat);
   }
 
+  function makeSettingsWriteFailure(reason) {
+    return {
+      ok: false,
+      reason,
+      diagnostic: normalizeHostDiagnostic(reason),
+      snapshot: null,
+    };
+  }
+
+  function checkPostAsyncWriteBinding(pluginId, entry) {
+    if (disposed) {
+      bindings.delete(pluginId);
+      return makeSettingsWriteFailure('ERR_SETTINGS_BRIDGE_DISPOSED');
+    }
+    if (bindings.get(pluginId) !== entry) {
+      return makeSettingsWriteFailure('ERR_SETTINGS_BRIDGE_NOT_BOUND');
+    }
+    return null;
+  }
+
+  function makeSettingsErrorSnapshot(reason) {
+    return {
+      status: CONFIG_SNAPSHOT_STATUSES.ERROR,
+      data: null,
+      sha256: null,
+      reason,
+      diagnostic: normalizeHostDiagnostic(reason),
+      revision: 0,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  function checkPostAsyncReadBinding(pluginId, entry) {
+    if (disposed) {
+      bindings.delete(pluginId);
+      return makeSettingsErrorSnapshot('ERR_SETTINGS_BRIDGE_DISPOSED');
+    }
+    if (bindings.get(pluginId) !== entry) {
+      return makeSettingsErrorSnapshot('ERR_SETTINGS_BRIDGE_NOT_BOUND');
+    }
+    return null;
+  }
+
   async function finalizePluginWriteAsync(pluginId, fileName, maxBytes, rejectSecrets, writeRes) {
     if (disposed) {
-      return {
-        ok: false,
-        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
-        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
-        snapshot: null,
-      };
+      return makeSettingsWriteFailure('ERR_SETTINGS_BRIDGE_DISPOSED');
     }
     if (!writeRes.ok) {
       return {
@@ -1288,51 +1326,17 @@ function createSettingsBridge({
       bindings.set(pluginId, entry);
     }
     const evalRes = await evaluateBindingAsync(pluginId, entry, { emitIfChanged: true });
-    if (disposed) {
-      bindings.delete(pluginId);
-      return {
-        ok: false,
-        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
-        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
-        snapshot: null,
-      };
-    }
-    if (bindings.get(pluginId) !== entry) {
-      return {
-        ok: false,
-        reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND',
-        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'),
-        snapshot: null,
-      };
-    }
+    const postEvalErr = checkPostAsyncWriteBinding(pluginId, entry);
+    if (postEvalErr) return postEvalErr;
     await ensureWatcherAsync();
-    if (disposed) {
-      bindings.delete(pluginId);
-      return {
-        ok: false,
-        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
-        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
-        snapshot: null,
-      };
-    }
-    if (bindings.get(pluginId) !== entry) {
-      return {
-        ok: false,
-        reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND',
-        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'),
-        snapshot: null,
-      };
-    }
+    const postWatchErr = checkPostAsyncWriteBinding(pluginId, entry);
+    if (postWatchErr) return postWatchErr;
     return { ok: true, reason: null, snapshot: evalRes.snapshot };
   }
 
   async function writeSnapshotForPluginAsync(pluginId, spec, rawJson) {
-    if (disposed) {
-      return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_DISPOSED', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'), snapshot: null };
-    }
-    if (!pluginId || typeof pluginId !== 'string') {
-      return { ok: false, reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND', diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'), snapshot: null };
-    }
+    if (disposed) return makeSettingsWriteFailure('ERR_SETTINGS_BRIDGE_DISPOSED');
+    if (!pluginId || typeof pluginId !== 'string') return makeSettingsWriteFailure('ERR_SETTINGS_BRIDGE_NOT_BOUND');
     const rawFileName = ownProp(spec, 'fileName');
     const fileName = typeof rawFileName === 'string' ? rawFileName.trim() : '';
     const maxBytes = clampMaxBytes(ownProp(spec, 'maxBytes'));
@@ -1428,15 +1432,7 @@ function createSettingsBridge({
 
   async function readSnapshotForPluginAsync(pluginId, spec) {
     if (disposed) {
-      return {
-        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
-        data: null,
-        sha256: null,
-        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
-        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
-        revision: 0,
-        updatedAt: new Date().toISOString(),
-      };
+      return makeSettingsErrorSnapshot('ERR_SETTINGS_BRIDGE_DISPOSED');
     }
     const existing = bindings.get(pluginId);
     const rawFileName = ownProp(spec, 'fileName');
@@ -1453,53 +1449,11 @@ function createSettingsBridge({
       bindings.set(pluginId, entry);
     }
     const res = await evaluateBindingAsync(pluginId, entry, { emitIfChanged: shouldEmit });
-    if (disposed) {
-      bindings.delete(pluginId);
-      return {
-        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
-        data: null,
-        sha256: null,
-        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
-        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
-        revision: 0,
-        updatedAt: new Date().toISOString(),
-      };
-    }
-    if (bindings.get(pluginId) !== entry) {
-      return {
-        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
-        data: null,
-        sha256: null,
-        reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND',
-        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'),
-        revision: 0,
-        updatedAt: new Date().toISOString(),
-      };
-    }
+    const postEvalErr = checkPostAsyncReadBinding(pluginId, entry);
+    if (postEvalErr) return postEvalErr;
     await ensureWatcherAsync();
-    if (disposed) {
-      bindings.delete(pluginId);
-      return {
-        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
-        data: null,
-        sha256: null,
-        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
-        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
-        revision: 0,
-        updatedAt: new Date().toISOString(),
-      };
-    }
-    if (bindings.get(pluginId) !== entry) {
-      return {
-        status: CONFIG_SNAPSHOT_STATUSES.ERROR,
-        data: null,
-        sha256: null,
-        reason: 'ERR_SETTINGS_BRIDGE_NOT_BOUND',
-        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_NOT_BOUND'),
-        revision: 0,
-        updatedAt: new Date().toISOString(),
-      };
-    }
+    const postWatchErr = checkPostAsyncReadBinding(pluginId, entry);
+    if (postWatchErr) return postWatchErr;
     return res.snapshot;
   }
 

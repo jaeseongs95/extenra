@@ -16628,44 +16628,33 @@ function getHelperParamContainerMutations(callNode, safeArgs, state) {
     if (!argNode) continue;
     const argRec = extractAstRhsRec(argNode, state, 1);
     if (!isMutableContainerRec(argRec)) continue;
-    let wholeMutate = hasCallableOv;
-    let receiverCallableRisk = hasCallableOv;
-    let mutatedProps = null;
-    if (!wholeMutate || !receiverCallableRisk) {
-      for (const fnNode of fnNodes) {
-        const info = inspectAstFnParamMutation(fnNode, i, state);
-        if (info.whole) {
-          wholeMutate = true;
-          if (info.receiverCallableRisk) {
-            receiverCallableRisk = true;
-            break;
-          }
-        }
-        if (info.props) {
-          const propSet = mutatedProps || new Set();
-          mutatedProps = propSet;
-          for (const p of info.props) propSet.add(p);
+    const acc = { wholeMutate: hasCallableOv, receiverCallableRisk: hasCallableOv, mutatedProps: null };
+    const mergeMutInfo = (info) => {
+      if (info.whole) {
+        acc.wholeMutate = true;
+        if (info.receiverCallableRisk) {
+          acc.receiverCallableRisk = true;
+          return true;
         }
       }
+      if (info.props) {
+        if (!acc.mutatedProps) acc.mutatedProps = new Set();
+        for (const p of info.props) acc.mutatedProps.add(p);
+      }
+      return false;
+    };
+    if (!acc.wholeMutate || !acc.receiverCallableRisk) {
+      for (const fnNode of fnNodes) {
+        if (mergeMutInfo(inspectAstFnParamMutation(fnNode, i, state))) break;
+      }
     }
-    if (!wholeMutate || !receiverCallableRisk) {
+    if (!acc.wholeMutate || !acc.receiverCallableRisk) {
       for (const bf of boundFns) {
         const mappedIdx = (Array.isArray(bf.args) ? bf.args.length : 0) + i;
-        const info = inspectAstFnParamMutation(bf.fnNode, mappedIdx, state);
-        if (info.whole) {
-          wholeMutate = true;
-          if (info.receiverCallableRisk) {
-            receiverCallableRisk = true;
-            break;
-          }
-        }
-        if (info.props) {
-          const propSet = mutatedProps || new Set();
-          mutatedProps = propSet;
-          for (const p of info.props) propSet.add(p);
-        }
+        if (mergeMutInfo(inspectAstFnParamMutation(bf.fnNode, mappedIdx, state))) break;
       }
     }
+    const { wholeMutate, receiverCallableRisk, mutatedProps } = acc;
     if (!wholeMutate && (!mutatedProps || mutatedProps.size === 0)) continue;
     const pathInfo = extractContainerAccessPath(argNode, state);
     if (!pathInfo) continue;

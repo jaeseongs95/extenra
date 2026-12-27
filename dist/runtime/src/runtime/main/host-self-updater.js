@@ -276,7 +276,7 @@ function parseAndValidateRuntimeBuildManifest(manifestRead) {
   return { ok: true, buildManifest };
 }
 
-async function validateRuntimeManifestEntryAsync(realRuntimeDir, rel, expectedHash, fsPromises = fs.promises) {
+function resolveRuntimeManifestEntryPath(realRuntimeDir, rel, expectedHash) {
   if (
     typeof rel !== 'string' ||
     !rel ||
@@ -289,21 +289,39 @@ async function validateRuntimeManifestEntryAsync(realRuntimeDir, rel, expectedHa
     return { ok: false, reason: 'ERR_RUNTIME_BUILD_MANIFEST_INVALID' };
   }
   const full = path.join(realRuntimeDir, ...rel.split('/'));
-  if (isUnsafePlatformPath(full) || (await hasUnsafeAncestorDirectoryAsync(full, { fsPromises }))) {
+  if (isUnsafePlatformPath(full)) {
     return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
   }
   const checkRel = path.relative(realRuntimeDir, path.resolve(full));
   if (!checkRel || checkRel.startsWith('..') || path.isAbsolute(checkRel)) {
     return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
   }
+  return { ok: true, full };
+}
+
+function isSafeRuntimeManifestFileStat(st) {
+  return Boolean(st && !st.isSymbolicLink() && st.isFile() && !statNlinkExceedsOne(st));
+}
+
+function isRealPathInsideRuntimeDir(realRuntimeDir, realFull) {
+  const realCheckRel = path.relative(realRuntimeDir, realFull);
+  return Boolean(realCheckRel && realCheckRel !== '..' && !realCheckRel.startsWith(`..${path.sep}`) && !path.isAbsolute(realCheckRel));
+}
+
+async function validateRuntimeManifestEntryAsync(realRuntimeDir, rel, expectedHash, fsPromises = fs.promises) {
+  const pre = resolveRuntimeManifestEntryPath(realRuntimeDir, rel, expectedHash);
+  if (!pre.ok) return pre;
+  const full = pre.full;
+  if (await hasUnsafeAncestorDirectoryAsync(full, { fsPromises })) {
+    return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+  }
   try {
     const st = await lstatSafeNoFollowAsync(full, fsPromises, { bigint: true });
-    if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
+    if (!isSafeRuntimeManifestFileStat(st)) {
       return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
     }
     const realFull = await fsPromises.realpath(full);
-    const realCheckRel = path.relative(realRuntimeDir, realFull);
-    if (!realCheckRel || realCheckRel === '..' || realCheckRel.startsWith(`..${path.sep}`) || path.isAbsolute(realCheckRel)) {
+    if (!isRealPathInsideRuntimeDir(realRuntimeDir, realFull)) {
       return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
     }
   } catch (_err) {
@@ -313,33 +331,19 @@ async function validateRuntimeManifestEntryAsync(realRuntimeDir, rel, expectedHa
 }
 
 function validateRuntimeManifestEntry(realRuntimeDir, rel, expectedHash) {
-  if (
-    typeof rel !== 'string' ||
-    !rel ||
-    rel.includes('\\') ||
-    rel.includes('..') ||
-    rel.startsWith('/') ||
-    typeof expectedHash !== 'string' ||
-    !SHA256_HEX_RE.test(expectedHash)
-  ) {
-    return { ok: false, reason: 'ERR_RUNTIME_BUILD_MANIFEST_INVALID' };
-  }
-  const full = path.join(realRuntimeDir, ...rel.split('/'));
-  if (isUnsafePlatformPath(full) || hasUnsafeAncestorDirectory(full)) {
-    return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
-  }
-  const checkRel = path.relative(realRuntimeDir, path.resolve(full));
-  if (!checkRel || checkRel.startsWith('..') || path.isAbsolute(checkRel)) {
+  const pre = resolveRuntimeManifestEntryPath(realRuntimeDir, rel, expectedHash);
+  if (!pre.ok) return pre;
+  const full = pre.full;
+  if (hasUnsafeAncestorDirectory(full)) {
     return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
   }
   try {
     const st = lstatSafeNoFollow(full, fs, { bigint: true });
-    if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
+    if (!isSafeRuntimeManifestFileStat(st)) {
       return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
     }
     const realFull = fs.realpathSync(full);
-    const realCheckRel = path.relative(realRuntimeDir, realFull);
-    if (!realCheckRel || realCheckRel === '..' || realCheckRel.startsWith(`..${path.sep}`) || path.isAbsolute(realCheckRel)) {
+    if (!isRealPathInsideRuntimeDir(realRuntimeDir, realFull)) {
       return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
     }
   } catch (_err) {

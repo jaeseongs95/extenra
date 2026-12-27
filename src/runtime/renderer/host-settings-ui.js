@@ -5576,6 +5576,20 @@ function createHostSettingsUi(doc, win, opts) {
     stripClonedIds(btn);
   }
 
+  function bindEnterSpaceActivation(el, onActivate) {
+    onTrusted(el, 'keydown', (ev) => {
+      const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
+      const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
+      const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
+      if (!ev || evComposing || evKeyCode === 229) return;
+      if (evKey === 'Enter' || evKey === ' ') {
+        safePreventDefault(ev, domPrims);
+        safeStopPropagation(ev, domPrims);
+        onActivate();
+      }
+    });
+  }
+
   function ensureKeyboardActivatable(el, onActivate) {
     if (!el) return;
     if (isNativeFocusableButtonOrLink(el)) {
@@ -5589,17 +5603,7 @@ function createHostSettingsUi(doc, win, opts) {
       if (existingTabIndex === null || existingTabIndex === undefined) {
         safeSetAttribute(el, 'tabindex', '0');
       }
-      onTrusted(el, 'keydown', (ev) => {
-        const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
-        const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
-        const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
-        if (!ev || evComposing || evKeyCode === 229) return;
-        if (evKey === 'Enter' || evKey === ' ') {
-          safePreventDefault(ev, domPrims);
-          safeStopPropagation(ev, domPrims);
-          onActivate();
-        }
-      });
+      bindEnterSpaceActivation(el, onActivate);
       return;
     }
     const existingRole = safeGetAttribute(el, 'role');
@@ -5610,17 +5614,7 @@ function createHostSettingsUi(doc, win, opts) {
     if (existingTabIndex === null || existingTabIndex === undefined || _StringTrim(_String(existingTabIndex)) === '-1') {
       safeSetAttribute(el, 'tabindex', '0');
     }
-    onTrusted(el, 'keydown', (ev) => {
-      const evComposing = readEventPropSafe(ev, 'isComposing', domPrims.keyIsComposingGet, false) === true;
-      const evKeyCode = readEventPropSafe(ev, 'keyCode', domPrims.keyKeyCodeGet, 0);
-      const evKey = readEventPropSafe(ev, 'key', domPrims.keyKeyGet);
-      if (!ev || evComposing || evKeyCode === 229) return;
-      if (evKey === 'Enter' || evKey === ' ') {
-        safePreventDefault(ev, domPrims);
-        safeStopPropagation(ev, domPrims);
-        onActivate();
-      }
-    });
+    bindEnterSpaceActivation(el, onActivate);
   }
 
   function buildNavItem(referenceItem, lang, listParent) {

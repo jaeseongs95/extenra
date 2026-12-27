@@ -650,7 +650,7 @@ function selectCliSubcommandResolution(safeCmd, argsSuffix, { explicitCli, bundl
   return finalizeCliSubcommandResult(safeCmd, argsSuffix, pathRes, null, metaRes.cliMetaError);
 }
 
-function resolveCliSubcommandTargetSync(options = null) {
+function parseCliSubcommandTargetOptions(options) {
   const rawSub = ownProp(options, 'subcommandFlag');
   const subcommandFlag = rawSub !== undefined ? rawSub : CLI_FLAG_BUILD_REMOTE;
   const rawDist = ownProp(options, 'remoteDistDir');
@@ -667,55 +667,63 @@ function resolveCliSubcommandTargetSync(options = null) {
   const pathExtEnv = ownProp(options, 'pathExtEnv');
   const recordDiag = ownProp(options, 'recordDiag') || null;
   const { safeCmd, argsSuffix } = parseCliSubcommandInputs(subcommandFlag, remoteDistDir, cliCommandName);
-  const explicitCli = resolveSafeCliFileSync(cliEntryPath);
+  return {
+    subcommandFlag,
+    cliEntryPath,
+    hostCliMetaPath,
+    bundledBuildRemoteCliPath,
+    pathEnv,
+    pathExtEnv,
+    recordDiag,
+    safeCmd,
+    argsSuffix,
+  };
+}
+
+function resolveCliSubcommandTargetSync(options = null) {
+  const parsed = parseCliSubcommandTargetOptions(options);
+  const explicitCli = resolveSafeCliFileSync(parsed.cliEntryPath);
   const bundledCli =
-    !explicitCli && subcommandFlag === CLI_FLAG_BUILD_REMOTE
-      ? resolveSafeCliFileSync(bundledBuildRemoteCliPath)
+    !explicitCli && parsed.subcommandFlag === CLI_FLAG_BUILD_REMOTE
+      ? resolveSafeCliFileSync(parsed.bundledBuildRemoteCliPath)
       : null;
-  const cliMeta = !explicitCli && !bundledCli && hostCliMetaPath ? readHostCliMetaFile(hostCliMetaPath) : null;
+  const cliMeta = !explicitCli && !bundledCli && parsed.hostCliMetaPath ? readHostCliMetaFile(parsed.hostCliMetaPath) : null;
   const hasMetaCli = Boolean(cliMeta && cliMeta.ok && cliMeta.cliEntryPath);
   const pathRes =
     !explicitCli && !bundledCli && !hasMetaCli
-      ? findCliCommandResolutionOnPath(safeCmd, { pathEnv, pathExtEnv, recordDiag })
+      ? findCliCommandResolutionOnPath(parsed.safeCmd, {
+          pathEnv: parsed.pathEnv,
+          pathExtEnv: parsed.pathExtEnv,
+          recordDiag: parsed.recordDiag,
+        })
       : null;
   return {
-    result: selectCliSubcommandResolution(safeCmd, argsSuffix, { explicitCli, bundledCli, cliMeta, pathRes }),
+    result: selectCliSubcommandResolution(parsed.safeCmd, parsed.argsSuffix, { explicitCli, bundledCli, cliMeta, pathRes }),
     cliMeta,
     pathRes,
   };
 }
 
 async function resolveCliSubcommandTargetAsync(options = null) {
-  const rawSub = ownProp(options, 'subcommandFlag');
-  const subcommandFlag = rawSub !== undefined ? rawSub : CLI_FLAG_BUILD_REMOTE;
-  const rawDist = ownProp(options, 'remoteDistDir');
-  const remoteDistDir = rawDist !== undefined ? rawDist : null;
-  const rawCmd = ownProp(options, 'cliCommandName');
-  const cliCommandName = rawCmd !== undefined ? rawCmd : DEFAULT_CLI_COMMAND_NAME;
-  const rawCliEntry = ownProp(options, 'cliEntryPath');
-  const cliEntryPath = rawCliEntry !== undefined ? rawCliEntry : null;
-  const rawMeta = ownProp(options, 'hostCliMetaPath');
-  const hostCliMetaPath = rawMeta !== undefined ? rawMeta : null;
-  const rawBundled = ownProp(options, 'bundledBuildRemoteCliPath');
-  const bundledBuildRemoteCliPath = rawBundled !== undefined ? rawBundled : DEFAULT_BUNDLED_BUILD_REMOTE_CLI;
-  const pathEnv = ownProp(options, 'pathEnv');
-  const pathExtEnv = ownProp(options, 'pathExtEnv');
-  const recordDiag = ownProp(options, 'recordDiag') || null;
-  const { safeCmd, argsSuffix } = parseCliSubcommandInputs(subcommandFlag, remoteDistDir, cliCommandName);
-  const explicitCli = await resolveSafeCliFileAsync(cliEntryPath);
+  const parsed = parseCliSubcommandTargetOptions(options);
+  const explicitCli = await resolveSafeCliFileAsync(parsed.cliEntryPath);
   const bundledCli =
-    !explicitCli && subcommandFlag === CLI_FLAG_BUILD_REMOTE
-      ? await resolveSafeCliFileAsync(bundledBuildRemoteCliPath)
+    !explicitCli && parsed.subcommandFlag === CLI_FLAG_BUILD_REMOTE
+      ? await resolveSafeCliFileAsync(parsed.bundledBuildRemoteCliPath)
       : null;
-  const shouldReadMeta = Boolean(hostCliMetaPath && !explicitCli && !bundledCli);
-  const cliMeta = shouldReadMeta ? await readHostCliMetaFileAsync(hostCliMetaPath) : null;
+  const shouldReadMeta = Boolean(parsed.hostCliMetaPath && !explicitCli && !bundledCli);
+  const cliMeta = shouldReadMeta ? await readHostCliMetaFileAsync(parsed.hostCliMetaPath) : null;
   const hasMetaCli = Boolean(cliMeta && cliMeta.ok && cliMeta.cliEntryPath);
   const pathRes =
     !explicitCli && !bundledCli && !hasMetaCli
-      ? await findCliCommandResolutionOnPathAsync(safeCmd, { pathEnv, pathExtEnv, recordDiag })
+      ? await findCliCommandResolutionOnPathAsync(parsed.safeCmd, {
+          pathEnv: parsed.pathEnv,
+          pathExtEnv: parsed.pathExtEnv,
+          recordDiag: parsed.recordDiag,
+        })
       : null;
   return {
-    result: selectCliSubcommandResolution(safeCmd, argsSuffix, { explicitCli, bundledCli, cliMeta, pathRes }),
+    result: selectCliSubcommandResolution(parsed.safeCmd, parsed.argsSuffix, { explicitCli, bundledCli, cliMeta, pathRes }),
     cliMeta,
     pathRes,
   };

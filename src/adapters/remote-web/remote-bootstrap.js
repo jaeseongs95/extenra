@@ -250,8 +250,8 @@ function copyOwnArray(src) {
   return out;
 }
 
-function makeDisposedError(extra = null) {
-  const diagnostic = normalizeHostDiagnostic({ code: 'ERR_REMOTE_HOST_DISPOSED' });
+function makeRemoteHostError(code, extra = null) {
+  const diagnostic = normalizeHostDiagnostic({ code });
   const base = _ObjectCreate(null);
   defineSafeDataProp(base, 'ok', false);
   if (extra && typeof extra === 'object') {
@@ -261,8 +261,13 @@ function makeDisposedError(extra = null) {
       if (_ObjectHasOwn(extra, k)) defineSafeDataProp(base, k, extra[k]);
     }
   }
-  defineSafeDataProp(base, 'reason', 'ERR_REMOTE_HOST_DISPOSED');
+  defineSafeDataProp(base, 'reason', code);
   defineSafeDataProp(base, 'diagnostic', diagnostic);
+  return base;
+}
+
+function makeDisposedError(extra = null) {
+  const base = makeRemoteHostError('ERR_REMOTE_HOST_DISPOSED', extra);
   if (getOwn(base, 'hostRefreshed') === false && getOwn(base, 'hostRefreshReason')) {
     defineSafeDataProp(base, 'hostRefreshDiagnostic', normalizeHostDiagnostic({ code: getOwn(base, 'hostRefreshReason') }));
   }
@@ -270,19 +275,7 @@ function makeDisposedError(extra = null) {
 }
 
 function makePortUnavailableError(extra = null) {
-  const diagnostic = normalizeHostDiagnostic({ code: 'ERR_PORT_ALLOCATOR_UNAVAILABLE' });
-  const base = _ObjectCreate(null);
-  defineSafeDataProp(base, 'ok', false);
-  if (extra && typeof extra === 'object') {
-    const keys = _ObjectKeys(extra);
-    for (let i = 0; i < keys.length; i += 1) {
-      const k = keys[i];
-      if (_ObjectHasOwn(extra, k)) defineSafeDataProp(base, k, extra[k]);
-    }
-  }
-  defineSafeDataProp(base, 'reason', 'ERR_PORT_ALLOCATOR_UNAVAILABLE');
-  defineSafeDataProp(base, 'diagnostic', diagnostic);
-  return base;
+  return makeRemoteHostError('ERR_PORT_ALLOCATOR_UNAVAILABLE', extra);
 }
 
 const KERNEL_BOOT_STATE = new _WeakMap();

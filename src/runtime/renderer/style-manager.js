@@ -850,36 +850,43 @@ function hasDisallowedOwnerImageFunction(str) {
   return false;
 }
 
-function hasDisallowedOwnerUrl(str) {
-  let quote = null;
-  let i = 0;
-  while (i < str.length) {
-    const ch = str[i];
-    if (quote) {
-      if (ch === '\\') {
-        i += 2;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      i += 1;
-      continue;
-    }
-    if (ch === '/' && i + 1 < str.length && str[i + 1] === '*') {
-      const endComment = _StringIndexOf(str, '*/', i + 2);
-      if (endComment === -1) return true;
-      i = endComment + 2;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      i += 1;
-      continue;
-    }
+function advanceCssQuoteOrComment(str, st) {
+  const ch = str[st.i];
+  if (st.quote) {
     if (ch === '\\') {
-      i += 2;
-      continue;
+      st.i += 2;
+      return 'skipped';
     }
-    const c0 = _StringToLowerCase(ch);
+    if (ch === st.quote) st.quote = null;
+    st.i += 1;
+    return 'skipped';
+  }
+  if (ch === '/' && st.i + 1 < str.length && str[st.i + 1] === '*') {
+    const endComment = _StringIndexOf(str, '*/', st.i + 2);
+    if (endComment === -1) return 'unclosed';
+    st.i = endComment + 2;
+    return 'skipped';
+  }
+  if (ch === '"' || ch === "'") {
+    st.quote = ch;
+    st.i += 1;
+    return 'skipped';
+  }
+  if (ch === '\\') {
+    st.i += 2;
+    return 'skipped';
+  }
+  return 'code';
+}
+
+function hasDisallowedOwnerUrl(str) {
+  const st = { i: 0, quote: null };
+  while (st.i < str.length) {
+    const step = advanceCssQuoteOrComment(str, st);
+    if (step === 'unclosed') return true;
+    if (step === 'skipped') continue;
+    const i = st.i;
+    const c0 = _StringToLowerCase(str[i]);
     if (
       c0 === 'u' &&
       i + 3 < str.length &&
@@ -894,11 +901,11 @@ function hasDisallowedOwnerUrl(str) {
         if (!testRegexSafe(SAFE_LOCAL_FRAGMENT_URL_RE, target)) {
           return true;
         }
-        i = parsed.endIdx + 1;
+        st.i = parsed.endIdx + 1;
         continue;
       }
     }
-    i += 1;
+    st.i += 1;
   }
   return false;
 }
@@ -976,36 +983,14 @@ function hasForbiddenOwnerNesting(cleanCss, inKeyframes = false) {
 }
 
 function hasDisallowedOwnerAtRule(decoded) {
-  let quote = null;
-  let i = 0;
-  while (i < decoded.length) {
-    const ch = decoded[i];
-    if (quote) {
-      if (ch === '\\') {
-        i += 2;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      i += 1;
-      continue;
-    }
-    if (ch === '/' && i + 1 < decoded.length && decoded[i + 1] === '*') {
-      const endComment = _StringIndexOf(decoded, '*/', i + 2);
-      if (endComment === -1) return true;
-      i = endComment + 2;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      i += 1;
-      continue;
-    }
-    if (ch === '\\') {
-      i += 2;
-      continue;
-    }
-    if (ch !== '@') {
-      i += 1;
+  const st = { i: 0, quote: null };
+  while (st.i < decoded.length) {
+    const step = advanceCssQuoteOrComment(decoded, st);
+    if (step === 'unclosed') return true;
+    if (step === 'skipped') continue;
+    const i = st.i;
+    if (decoded[i] !== '@') {
+      st.i += 1;
       continue;
     }
     let end = i + 1;
@@ -1017,9 +1002,9 @@ function hasDisallowedOwnerAtRule(decoded) {
       if (!_ObjectHasOwn(ALLOWED_OWNER_AT_RULE_MAP, ruleName)) {
         return true;
       }
-      i = end;
+      st.i = end;
     } else {
-      i += 1;
+      st.i += 1;
     }
   }
   return false;

@@ -689,6 +689,22 @@ function readOwnOnCleanupError(options) {
   return null;
 }
 
+function extractRendererBundleInputs(manifest, options) {
+  const strictTrustPolicy = readOwnStrictTrustPolicy(options);
+  const entry = manifest && Object.hasOwn(manifest, 'entry') && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : null;
+  const bundleSpec =
+    entry && Object.hasOwn(entry, 'rendererBundle') && entry.rendererBundle && typeof entry.rendererBundle === 'object'
+      ? entry.rendererBundle
+      : null;
+  const mainHookScript = entry && Object.hasOwn(entry, 'mainHookScript') && entry.mainHookScript ? entry.mainHookScript : null;
+  return { strictTrustPolicy, bundleSpec, mainHookScript };
+}
+
+function makeSnapshotReadFailure(err) {
+  const reason = extractSnapshotErrorReason(err);
+  return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
+}
+
 /**
  * Reads a modular CJS renderer bundle ONCE into memory, verifies manifest integrity and host
  * trust-policy SHA-256 pinning, and returns the verified snapshot for zero-TOCTOU execution.
@@ -700,24 +716,16 @@ function readOwnOnCleanupError(options) {
  * @returns {Record<string, unknown>}
  */
 function readVerifiedRendererBundle(pluginRootDir, manifest, policy, options = {}) {
-  const strictTrustPolicy = readOwnStrictTrustPolicy(options);
-  const entry = manifest && Object.hasOwn(manifest, 'entry') && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : null;
-  const bundleSpec =
-    entry && Object.hasOwn(entry, 'rendererBundle') && entry.rendererBundle && typeof entry.rendererBundle === 'object'
-      ? entry.rendererBundle
-      : null;
+  const { strictTrustPolicy, bundleSpec, mainHookScript } = extractRendererBundleInputs(manifest, options);
   if (!bundleSpec) {
     return { ok: false, reason: 'ERR_MISSING_RENDERER_ENTRY' };
   }
 
   let snapshot;
   try {
-    snapshot = snapshotRendererBundleInMemory(pluginRootDir, bundleSpec, {
-      mainHookScript: Object.hasOwn(entry, 'mainHookScript') && entry.mainHookScript ? entry.mainHookScript : null,
-    });
+    snapshot = snapshotRendererBundleInMemory(pluginRootDir, bundleSpec, { mainHookScript });
   } catch (err) {
-    const reason = extractSnapshotErrorReason(err);
-    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
+    return makeSnapshotReadFailure(err);
   }
 
   return finalizeVerifiedRendererBundle(snapshot, manifest, policy, strictTrustPolicy);
@@ -734,24 +742,16 @@ function readVerifiedRendererBundle(pluginRootDir, manifest, policy, options = {
  * @returns {Promise<Record<string, unknown>>}
  */
 async function readVerifiedRendererBundleAsync(pluginRootDir, manifest, policy, options = {}) {
-  const strictTrustPolicy = readOwnStrictTrustPolicy(options);
-  const entry = manifest && Object.hasOwn(manifest, 'entry') && manifest.entry && typeof manifest.entry === 'object' ? manifest.entry : null;
-  const bundleSpec =
-    entry && Object.hasOwn(entry, 'rendererBundle') && entry.rendererBundle && typeof entry.rendererBundle === 'object'
-      ? entry.rendererBundle
-      : null;
+  const { strictTrustPolicy, bundleSpec, mainHookScript } = extractRendererBundleInputs(manifest, options);
   if (!bundleSpec) {
     return { ok: false, reason: 'ERR_MISSING_RENDERER_ENTRY' };
   }
 
   let snapshot;
   try {
-    snapshot = await snapshotRendererBundleInMemoryAsync(pluginRootDir, bundleSpec, {
-      mainHookScript: Object.hasOwn(entry, 'mainHookScript') && entry.mainHookScript ? entry.mainHookScript : null,
-    });
+    snapshot = await snapshotRendererBundleInMemoryAsync(pluginRootDir, bundleSpec, { mainHookScript });
   } catch (err) {
-    const reason = extractSnapshotErrorReason(err);
-    return { ok: false, reason, diagnostic: normalizeHostDiagnostic({ code: reason }) };
+    return makeSnapshotReadFailure(err);
   }
 
   return finalizeVerifiedRendererBundle(snapshot, manifest, policy, strictTrustPolicy);
