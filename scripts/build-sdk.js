@@ -291,7 +291,11 @@ function buildSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
     fs.renameSync(siblingStageDir, resolvedTargetDir);
   } catch (swapErr) {
     if (backedUp && !lstatOrNull(resolvedTargetDir) && lstatOrNull(backupDir)) {
-      fs.renameSync(backupDir, resolvedTargetDir);
+      try {
+        fs.renameSync(backupDir, resolvedTargetDir);
+      } catch (rbErr) {
+        process.stderr.write(`[build-sdk] rollback warning: ${rbErr.message || String(rbErr)}\n`);
+      }
     }
     try {
       fs.rmSync(siblingStageDir, { recursive: true, force: true });
@@ -334,7 +338,8 @@ function checkSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
     const rel = expectedFiles[i];
     hygieneViolations.push(...scanPublicHygiene(expectedMap[rel], rel));
     const abs = path.join(targetDir, ...rel.split('/'));
-    if (!fs.existsSync(abs)) {
+    const st = lstatOrNull(abs);
+    if (!st || st.isSymbolicLink() || !st.isFile()) {
       missing.push(rel);
       continue;
     }
@@ -353,7 +358,12 @@ function checkSdkDist(targetDir = DEFAULT_SDK_DIST_DIR) {
 }
 
 if (require.main === module) {
-  const isCheck = process.argv.includes('--check');
+  const cliArgs = process.argv.slice(2);
+  let isCheck = false;
+  for (const arg of cliArgs) {
+    if (arg === '--check') isCheck = true;
+    else throw new Error(`ERR_UNKNOWN_CLI_FLAG:${arg}`);
+  }
   if (isCheck) {
     const res = checkSdkDist();
     process.stdout.write(JSON.stringify(res, null, 2) + '\n');

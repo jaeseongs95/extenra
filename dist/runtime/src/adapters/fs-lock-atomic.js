@@ -562,6 +562,16 @@ function acquireExclusiveLockDetailed(lockPath, staleMs = 60000, options = {}) {
       fs.writeFileSync(ownerFile, buildLockOwnerJson(token, dirIdentity), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     } catch (ownerErr) {
       try {
+        const ownerSt = lstatSafeNoFollow(ownerFile, fs, { bigint: true });
+        if (ownerSt && !ownerSt.isSymbolicLink() && ownerSt.isFile() && !statNlinkExceedsOne(ownerSt)) {
+          fs.unlinkSync(ownerFile);
+        }
+      } catch (unlinkErr) {
+        if (!unlinkErr || unlinkErr.code !== 'ENOENT') {
+          recordLockWarning('LOCK_ROLLBACK_UNLINK_FAILED', unlinkErr);
+        }
+      }
+      try {
         fs.rmdirSync(lockPath);
       } catch (rmErr) {
         recordLockWarning('LOCK_ROLLBACK_RMDIR_FAILED', rmErr);
@@ -821,6 +831,16 @@ async function acquireExclusiveLockDetailedAsync(lockPath, staleMs = 60000, opti
     try {
       await fsp.writeFile(ownerFile, buildLockOwnerJson(token, dirIdentity), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     } catch (ownerErr) {
+      try {
+        const ownerSt = await lstatSafeNoFollowAsync(ownerFile, fsp, { bigint: true });
+        if (ownerSt && !ownerSt.isSymbolicLink() && ownerSt.isFile() && !statNlinkExceedsOne(ownerSt)) {
+          await fsp.unlink(ownerFile);
+        }
+      } catch (unlinkErr) {
+        if (!unlinkErr || unlinkErr.code !== 'ENOENT') {
+          recordLockWarning('LOCK_ROLLBACK_UNLINK_FAILED', unlinkErr);
+        }
+      }
       try {
         await fsp.rmdir(lockPath);
       } catch (rmErr) {

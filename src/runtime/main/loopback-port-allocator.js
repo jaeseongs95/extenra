@@ -745,36 +745,41 @@ function createLoopbackPortAllocator({
   }
 
   async function isTrustedAddonEligibleAsync(addon, policy, strictTrustPolicy) {
-    const manifest = addon && addon.manifest;
-    if (!manifest || manifest.trustLevel !== TRUST_LEVELS.TRUSTED) return false;
-    if (!isValidPortPluginId(addon.pluginId)) return false;
+    const own = (o, k) => (o && typeof o === 'object' && Object.hasOwn(o, k) ? o[k] : undefined);
+    const manifest = own(addon, 'manifest');
+    const addonPluginId = own(addon, 'pluginId');
+    if (!manifest || own(manifest, 'trustLevel') !== TRUST_LEVELS.TRUSTED) return false;
+    if (!isValidPortPluginId(addonPluginId)) return false;
     if (!strictTrustPolicy) return true;
-    const approved = policy && policy.approved && typeof policy.approved === 'object' ? policy.approved : null;
-    const rec = approved && Object.hasOwn(approved, addon.pluginId) ? approved[addon.pluginId] : null;
+    const approved = own(policy, 'approved');
+    const approvedMap = approved && typeof approved === 'object' ? approved : null;
+    const rec = approvedMap && Object.hasOwn(approvedMap, addonPluginId) ? approvedMap[addonPluginId] : null;
     if (!rec || typeof rec !== 'object') return false;
 
-    const entries = addon.resolvedEntries && typeof addon.resolvedEntries === 'object' ? addon.resolvedEntries : null;
-    const rendererBundleRoot =
-      entries && typeof entries.rendererBundleRoot === 'string' && entries.rendererBundleRoot
-        ? entries.rendererBundleRoot
-        : null;
-    const mainHookScript =
-      entries && typeof entries.mainHookScript === 'string' && entries.mainHookScript ? entries.mainHookScript : null;
+    const rawEntries = own(addon, 'resolvedEntries');
+    const entries = rawEntries && typeof rawEntries === 'object' ? rawEntries : null;
+    const rawRendererRoot = own(entries, 'rendererBundleRoot');
+    const rendererBundleRoot = typeof rawRendererRoot === 'string' && rawRendererRoot ? rawRendererRoot : null;
+    const rawMainHook = own(entries, 'mainHookScript');
+    const mainHookScript = typeof rawMainHook === 'string' && rawMainHook ? rawMainHook : null;
     if (!rendererBundleRoot && !mainHookScript) return false;
 
+    const rawPluginRootDir = own(entries, 'pluginRootDir');
+    const rawPluginDir = own(entries, 'pluginDir');
     const resolvedPluginDir =
-      (entries && typeof entries.pluginRootDir === 'string' && entries.pluginRootDir) ||
-      (entries && typeof entries.pluginDir === 'string' && entries.pluginDir) ||
-      (cleanPluginsRootDir ? path.join(cleanPluginsRootDir, addon.pluginId) : null);
+      (typeof rawPluginRootDir === 'string' && rawPluginRootDir) ||
+      (typeof rawPluginDir === 'string' && rawPluginDir) ||
+      (cleanPluginsRootDir ? path.join(cleanPluginsRootDir, addonPluginId) : null);
 
     if (rendererBundleRoot) {
-      if (!resolvedPluginDir || !manifest.entry || !manifest.entry.rendererBundle) return false;
-      const checkManifest = { ...manifest, pluginId: addon.pluginId };
+      const manifestEntry = own(manifest, 'entry');
+      if (!resolvedPluginDir || !manifestEntry || !own(manifestEntry, 'rendererBundle')) return false;
+      const checkManifest = { ...manifest, pluginId: addonPluginId };
       const rCheck = await readVerifiedRendererBundleAsync(resolvedPluginDir, checkManifest, policy, {
         strictTrustPolicy: true,
         mainHookScript,
       });
-      if (!rCheck || !rCheck.ok || rCheck.bundleSha256 !== rec.rendererBundleSha256) return false;
+      if (!rCheck || !rCheck.ok || rCheck.bundleSha256 !== own(rec, 'rendererBundleSha256')) return false;
     }
     if (mainHookScript) {
       const pluginDir = resolvedPluginDir || path.dirname(mainHookScript);
@@ -972,13 +977,23 @@ function createLoopbackPortAllocator({
   }
 
   function resolveLeaseForPort(pluginBinding, port) {
-    if (!pluginBinding || !pluginBinding.allowLoopback || typeof pluginBinding.pluginId !== 'string') {
+    if (
+      !pluginBinding ||
+      typeof pluginBinding !== 'object' ||
+      !Object.hasOwn(pluginBinding, 'allowLoopback') ||
+      pluginBinding.allowLoopback !== true ||
+      !Object.hasOwn(pluginBinding, 'pluginId') ||
+      typeof pluginBinding.pluginId !== 'string'
+    ) {
       return null;
     }
     if (!isValidPortNumber(port)) return null;
     const cleanId = pluginBinding.pluginId.trim();
     if (!isValidPortPluginId(cleanId)) return null;
-    const declared = Array.isArray(pluginBinding.localLoopback) ? pluginBinding.localLoopback : [];
+    const declared =
+      Object.hasOwn(pluginBinding, 'localLoopback') && Array.isArray(pluginBinding.localLoopback)
+        ? pluginBinding.localLoopback
+        : [];
     const declaredSet = new Set(declared.filter((e) => typeof e === 'string'));
     for (const lease of leasesByKey.values()) {
       if (lease.pluginId === cleanId && lease.port === port && declaredSet.has(lease.target)) {
@@ -1031,12 +1046,33 @@ function createLoopbackPortAllocator({
     return opChain;
   }
 
+  function revokePluginLeasesSync(pluginId) {
+    if (typeof pluginId !== 'string' || !pluginId) return 0;
+    let removed = 0;
+    for (const [k, lease] of Array.from(leasesByKey.entries())) {
+      if (lease && lease.pluginId === pluginId) {
+        leasesByKey.delete(k);
+        lastRotateAtByKey.delete(k);
+        removed += 1;
+      }
+    }
+    if (removed > 0) {
+      opChain = opChain
+        .then(() => persistSnapshotAsync())
+        .catch((err) => {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_ALLOC_REVOKE_ERR', err && err.code ? String(err.code) : 'ERR_PORT_ALLOC_PERSIST_FAILED');
+        });
+    }
+    return removed;
+  }
+
   return Object.freeze({
     allocateForPlugin,
     resolveForPlugin,
     peekForPlugin,
     releaseForPlugin,
     releaseAllForPlugin,
+    revokePluginLeasesSync,
     listForPlugin,
     reconcileActiveAddons,
     getNamedTargetPortMapForPlugin,

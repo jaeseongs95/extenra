@@ -115,8 +115,13 @@ function parseLoopbackBaseUrl(rawUrl) {
   return { protocol: parsed.protocol, hostname, port };
 }
 
+function ownProp(obj, key) {
+  return obj && (typeof obj === 'object' || typeof obj === 'function') && Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function resolveMainFilename(deps) {
-  if (deps.mainFilename !== undefined) return deps.mainFilename;
+  const mf = ownProp(deps, 'mainFilename');
+  if (mf !== undefined) return mf;
   if (require.main && typeof require.main.filename === 'string') return require.main.filename;
   return '';
 }
@@ -129,12 +134,17 @@ function resolveMainFilename(deps) {
  */
 function validatePostWriteRpcSpec(spec) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
-  if (spec.kind !== undefined && spec.kind !== 'loopback-connect-rpc') return null;
-  const protocol = normalizeRpcProtocol(spec.protocol);
-  const rawHost = spec.hostname === undefined ? '127.0.0.1' : spec.hostname;
+  const kind = ownProp(spec, 'kind');
+  if (kind !== undefined && kind !== 'loopback-connect-rpc') return null;
+  const rawProtocol = ownProp(spec, 'protocol');
+  const protocol = normalizeRpcProtocol(rawProtocol);
+  const rawHostVal = ownProp(spec, 'hostname');
+  const rawHost = rawHostVal === undefined ? '127.0.0.1' : rawHostVal;
   const hostname = normalizeLoopbackHost(rawHost);
-  const rpcPath = typeof spec.rpcPath === 'string' ? spec.rpcPath : '';
-  const csrfHeader = typeof spec.csrfHeader === 'string' ? spec.csrfHeader.trim().toLowerCase() : '';
+  const rawRpcPath = ownProp(spec, 'rpcPath');
+  const rpcPath = typeof rawRpcPath === 'string' ? rawRpcPath : '';
+  const rawCsrfHeader = ownProp(spec, 'csrfHeader');
+  const csrfHeader = typeof rawCsrfHeader === 'string' ? rawCsrfHeader.trim().toLowerCase() : '';
   if (!protocol || !ALLOWED_LOOPBACK_HOSTS.has(hostname)) return null;
   if (
     !SAFE_RPC_PATH_RE.test(rpcPath) ||
@@ -145,12 +155,16 @@ function validatePostWriteRpcSpec(spec) {
   ) {
     return null;
   }
-  const modules = spec.modules || spec.moduleSiblingNames;
-  const hasBaseUrlFns = spec.baseUrlFns !== undefined || spec.baseUrlGetters !== undefined;
-  const baseUrlFns = spec.baseUrlFns ?? spec.baseUrlGetters;
-  const hasPortFns = spec.portFns !== undefined || spec.portGetters !== undefined;
-  const portFns = spec.portFns ?? spec.portGetters;
-  const csrfFns = spec.csrfFns || spec.csrfGetters;
+  const modules = ownProp(spec, 'modules') || ownProp(spec, 'moduleSiblingNames');
+  const rawBaseUrlFns = ownProp(spec, 'baseUrlFns');
+  const rawBaseUrlGetters = ownProp(spec, 'baseUrlGetters');
+  const hasBaseUrlFns = rawBaseUrlFns !== undefined || rawBaseUrlGetters !== undefined;
+  const baseUrlFns = rawBaseUrlFns !== undefined ? rawBaseUrlFns : rawBaseUrlGetters;
+  const rawPortFns = ownProp(spec, 'portFns');
+  const rawPortGetters = ownProp(spec, 'portGetters');
+  const hasPortFns = rawPortFns !== undefined || rawPortGetters !== undefined;
+  const portFns = rawPortFns !== undefined ? rawPortFns : rawPortGetters;
+  const csrfFns = ownProp(spec, 'csrfFns') || ownProp(spec, 'csrfGetters');
   if (!isNonEmptyStringArray(modules) || !isNonEmptyStringArray(csrfFns)) return null;
   if (hasBaseUrlFns && !isNonEmptyStringArray(baseUrlFns)) return null;
   if (hasPortFns && !isNonEmptyStringArray(portFns)) return null;
@@ -158,9 +172,11 @@ function validatePostWriteRpcSpec(spec) {
   let resolvedBaseUrlGetters = [];
   if (hasBaseUrlFns) {
     resolvedBaseUrlGetters = baseUrlFns;
-  } else if (spec.protocol === undefined && hasPortFns) {
+  } else if (rawProtocol === undefined && hasPortFns) {
     resolvedBaseUrlGetters = deriveBaseUrlGettersFromPortFns(portFns);
   }
+  const rawBody = ownProp(spec, 'body');
+  const rawTimeout = ownProp(spec, 'timeoutMs');
   return {
     protocol,
     hostname,
@@ -170,8 +186,8 @@ function validatePostWriteRpcSpec(spec) {
     baseUrlGetters: resolvedBaseUrlGetters,
     portGetters: hasPortFns ? portFns : [],
     csrfGetters: csrfFns,
-    body: spec.body && typeof spec.body === 'object' && !Array.isArray(spec.body) ? spec.body : {},
-    timeoutMs: clampTimeoutMs(spec.timeoutMs),
+    body: rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) ? rawBody : {},
+    timeoutMs: clampTimeoutMs(rawTimeout),
     allowSelfSignedLoopback: !(Object.hasOwn(spec, 'allowSelfSignedLoopback') && spec.allowSelfSignedLoopback === false),
   };
 }
@@ -179,7 +195,7 @@ function validatePostWriteRpcSpec(spec) {
 function findExportFunction(exportsObj, names) {
   if (!exportsObj || (typeof exportsObj !== 'object' && typeof exportsObj !== 'function')) return null;
   for (const name of names) {
-    if (typeof exportsObj[name] === 'function') {
+    if (Object.hasOwn(exportsObj, name) && typeof exportsObj[name] === 'function') {
       return exportsObj[name];
     }
   }
@@ -321,7 +337,7 @@ function attachResponseHandlers(res, settle, destroyStreams, collectJson, record
   const statusCode = Number(res.statusCode) || 0;
   if (statusCode !== 200) {
     ended = true;
-    res.resume();
+    destroyStreams();
     settle(false, `ERR_HOST_REFRESH_HTTP_${statusCode}`, null);
     return;
   }
@@ -386,17 +402,26 @@ function sendLoopbackConnectRpc(validSpec, creds, deps = {}) {
       resolve(out);
     };
 
+    let bodyBuf;
+    try {
+      bodyBuf = Buffer.from(JSON.stringify(validSpec.body), 'utf8');
+    } catch (_serErr) {
+      settle(false, 'ERR_HOST_REFRESH_INVALID_SPEC', null);
+      return;
+    }
+
     timer = setTimeout(() => {
       destroyStreams();
       settle(false, 'ERR_HOST_REFRESH_TIMEOUT', null);
     }, validSpec.timeoutMs);
     if (typeof timer.unref === 'function') timer.unref();
 
-    const bodyBuf = Buffer.from(JSON.stringify(validSpec.body), 'utf8');
     const protocol = creds.protocol || validSpec.protocol;
-    const hostname = creds.hostname || validSpec.hostname;
+    const rawTargetHost = creds.hostname || validSpec.hostname;
+    const hostname = rawTargetHost === 'localhost' ? '127.0.0.1' : rawTargetHost;
+    const ownRequestImpl = ownProp(deps, 'requestImpl');
     const requestImpl =
-      deps.requestImpl || (protocol === 'http:' ? http.request : https.request);
+      ownRequestImpl || (protocol === 'http:' ? http.request : https.request);
     const reqOptions = {
       hostname,
       port: creds.port,
@@ -471,7 +496,8 @@ async function invokePostWriteRpc(spec, deps = {}) {
   if (!validSpec) {
     return { ok: false, hostRefreshed: false, hostRefreshReason: 'ERR_HOST_REFRESH_INVALID_SPEC' };
   }
-  const cache = deps.requireCache !== undefined ? deps.requireCache : require.cache;
+  const ownCache = ownProp(deps, 'requireCache');
+  const cache = ownCache !== undefined ? ownCache : require.cache;
   const mainFile = resolveMainFilename(deps);
   const resolved = resolveCachedHostModule(validSpec, cache, mainFile);
   if (!resolved) {

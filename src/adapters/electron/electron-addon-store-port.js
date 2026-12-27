@@ -315,7 +315,15 @@ function createElectronAddonStorePort({ fsPort = null } = {}) {
           loadRawManifestsAsync: loadRawManifestsFromDirAsync,
         });
         if (res && res.ok && res.pluginId) {
-          await cliUpdMgr.recordPluginSourceAsync(res.pluginId, res);
+          const recRes = await cliUpdMgr.recordPluginSourceAsync(res.pluginId, res);
+          if (!recRes || recRes.ok === false) {
+            return {
+              ...res,
+              sourceRecorded: false,
+              sourceRecordReason: (recRes && recRes.reason) || 'ERR_PLUGIN_SOURCES_WRITE_FAILED',
+            };
+          }
+          return { ...res, sourceRecorded: true };
         }
         return res;
       } finally {

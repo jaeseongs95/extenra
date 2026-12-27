@@ -1031,9 +1031,9 @@ test('config-bridge: readPluginFilesScopeSnapshotAsync enforces per-entry symlin
     assert.equal(snap.truncated, false);
 
     const byId = new Map(snap.items.map((item) => [item.pluginId, item]));
-    assert.equal(byId.has('01-lstat-err-dir'), false);
+    assert.equal(byId.get('01-lstat-err-dir').reason, 'ERR_CONFIG_STAT_FAILED');
     assert.equal(byId.get('02-sym-dir').reason, 'ERR_CONFIG_SYMLINK_FORBIDDEN');
-    assert.equal(byId.has('03-realpath-err-dir'), false);
+    assert.equal(byId.get('03-realpath-err-dir').reason, 'ERR_CONFIG_REALPATH_FAILED');
     assert.equal(byId.get('04-escape-dir').reason, 'ERR_CONFIG_REALPATH_ESCAPE');
     assert.equal(byId.get('05-reserved-file').reason, 'ERR_CONFIG_RESERVED_PATH');
     assert.equal(byId.has('06-missing-file'), false);

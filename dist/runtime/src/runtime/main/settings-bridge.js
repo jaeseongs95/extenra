@@ -372,7 +372,7 @@ function readSettingsFileSnapshot(settingsDataDir, spec, { reservedFilePaths = [
       } catch (closeErr) {
         if (closeErr && closeErr.code !== 'EBADF') {
           // Diagnostic-only note cannot alter completed read snapshot contract.
-          process.stderr.write(`[settings-bridge] fd close warning: ${toSafeSettingsErrCode(closeErr, 'ERR_CLOSE_FAILED')}\n`);
+          void toSafeSettingsErrCode(closeErr, 'ERR_CLOSE_FAILED');
         }
       }
     }
@@ -1245,6 +1245,14 @@ function createSettingsBridge({
   }
 
   async function finalizePluginWriteAsync(pluginId, fileName, maxBytes, rejectSecrets, writeRes) {
+    if (disposed) {
+      return {
+        ok: false,
+        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
+        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
+        snapshot: null,
+      };
+    }
     if (!writeRes.ok) {
       return {
         ok: false,
@@ -1260,6 +1268,15 @@ function createSettingsBridge({
       bindings.set(pluginId, entry);
     }
     const evalRes = await evaluateBindingAsync(pluginId, entry, { emitIfChanged: true });
+    if (disposed) {
+      bindings.delete(pluginId);
+      return {
+        ok: false,
+        reason: 'ERR_SETTINGS_BRIDGE_DISPOSED',
+        diagnostic: normalizeHostDiagnostic('ERR_SETTINGS_BRIDGE_DISPOSED'),
+        snapshot: null,
+      };
+    }
     await ensureWatcherAsync();
     return { ok: true, reason: null, snapshot: evalRes.snapshot };
   }

@@ -95,7 +95,7 @@ function sleepSyncMs(delayMs) {
   try {
     Atomics.wait(SYNC_SLEEP_BUFFER, 0, 0, ms);
   } catch (err) {
-    process.stderr.write(`[config-bridge] sync sleep fallback: ${toClosedConfigErrCode(err, 'ERR_SLEEP_UNSUPPORTED')}\n`);
+    void (toClosedConfigErrCode(err, 'ERR_SLEEP_UNSUPPORTED'));
   }
 }
 
@@ -171,7 +171,11 @@ function makeWriteFailureResult(reason, currentSnap = null) {
   };
 }
 
-function shortenHomePath(rawPath) {
+function ownProp(obj, key) {
+  return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function shortenHomePath(rawPath, fsImpl = fs) {
   const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
   if (!trimmed) return null;
   const resolved = path.resolve(trimmed);
@@ -183,7 +187,7 @@ function shortenHomePath(rawPath) {
     }
   }
   for (const home of candidates) {
-    const caseInsensitive = isFilesystemCaseInsensitiveAtPath(home);
+    const caseInsensitive = isFilesystemCaseInsensitiveAtPath(home, fsImpl);
     const cmpResolved = caseInsensitive ? resolved.toLowerCase() : resolved;
     const cmpHome = caseInsensitive ? home.toLowerCase() : home;
     if (cmpResolved === cmpHome) return '~';
@@ -252,22 +256,27 @@ async function deriveScopeDisplayPathAsync(spec, fsImpl = fs) {
  * @param {Record<string, unknown>} spec
  * @returns {string | null}
  */
-function deriveScopeDisplayPath(spec) {
+function deriveScopeDisplayPath(spec, fsImpl = fs) {
   if (!spec || typeof spec !== 'object') return null;
-  if (typeof spec.displayPath === 'string' && spec.displayPath.trim()) {
-    return spec.displayPath.trim();
+  const displayPath = ownProp(spec, 'displayPath');
+  if (typeof displayPath === 'string' && displayPath.trim()) {
+    return displayPath.trim();
   }
-  if (spec.kind === CONFIG_SCOPE_KINDS.FILE && typeof spec.path === 'string' && spec.path.trim()) {
-    return shortenHomePath(spec.path);
+  const kind = ownProp(spec, 'kind');
+  const filePath = ownProp(spec, 'path');
+  if (kind === CONFIG_SCOPE_KINDS.FILE && typeof filePath === 'string' && filePath.trim()) {
+    return shortenHomePath(filePath, fsImpl);
   }
+  const rootDir = ownProp(spec, 'rootDir');
+  const fileName = ownProp(spec, 'fileName');
   if (
-    spec.kind === CONFIG_SCOPE_KINDS.PLUGIN_FILES &&
-    typeof spec.rootDir === 'string' &&
-    spec.rootDir.trim() &&
-    typeof spec.fileName === 'string' &&
-    spec.fileName.trim()
+    kind === CONFIG_SCOPE_KINDS.PLUGIN_FILES &&
+    typeof rootDir === 'string' &&
+    rootDir.trim() &&
+    typeof fileName === 'string' &&
+    fileName.trim()
   ) {
-    return `${shortenHomePath(spec.rootDir)}/<plugin>/${spec.fileName.trim()}`;
+    return `${shortenHomePath(rootDir, fsImpl)}/<plugin>/${fileName.trim()}`;
   }
   return null;
 }
@@ -295,7 +304,7 @@ async function buildReservedSetAsync(reservedFilePaths, fsImpl = fs) {
       }
     } catch (_err) {
       if (_err && _err.code !== 'ENOENT' && _err.code !== 'ENOTDIR') {
-        process.stderr.write(`[config-bridge] reserved stat warning: ${toClosedConfigErrCode(_err, 'ERR_RESERVED_STAT')}\n`);
+        void (toClosedConfigErrCode(_err, 'ERR_RESERVED_STAT'));
       }
     }
   }
@@ -315,7 +324,7 @@ function buildReservedSet(reservedFilePaths, fsImpl = fs) {
       }
     } catch (err) {
       if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR') {
-        process.stderr.write(`[config-bridge] reserved stat warning: ${toClosedConfigErrCode(err, 'ERR_RESERVED_STAT')}\n`);
+        void (toClosedConfigErrCode(err, 'ERR_RESERVED_STAT'));
       }
     }
   }
@@ -493,7 +502,7 @@ function readRegularFileBounded(filePath, maxBytes, fsImpl = fs) {
         fsImpl.closeSync(fd);
       } catch (closeErr) {
         if (closeErr && closeErr.code !== 'EBADF') {
-          process.stderr.write(`[config-bridge] read fd close warning: ${toClosedConfigErrCode(closeErr, 'ERR_CLOSE_FAILED')}\n`);
+          void (toClosedConfigErrCode(closeErr, 'ERR_CLOSE_FAILED'));
         }
       }
     }
@@ -566,12 +575,12 @@ function finalizeFileScopeRead(scopeId, hostScope, readRes, updatedAt, displayPa
  */
 function readFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl = fs } = {}) {
   const updatedAt = new Date().toISOString();
-  const displayPath = deriveScopeDisplayPath(hostScope);
+  const displayPath = deriveScopeDisplayPath(hostScope, fsImpl);
   const targetCheck = validateFileScopeTarget(scopeId, hostScope, updatedAt, displayPath);
   if (!targetCheck.ok) return targetCheck.snapshot;
   const { resolvedTarget, resolvedParent } = targetCheck;
 
-  const ancestorCheck = checkAncestorSymlinks(resolvedTarget, hostScope.ancestorSymlinkDepth, fsImpl);
+  const ancestorCheck = checkAncestorSymlinks(resolvedTarget, ownProp(hostScope, 'ancestorSymlinkDepth'), fsImpl);
   if (!ancestorCheck.ok) return makeFileScopeSnapshot(scopeId, updatedAt, { reason: ancestorCheck.reason, displayPath });
   if (reservedKeys) {
     let targetKey;
@@ -716,7 +725,7 @@ function readConfinedSiblingMeta(realPluginDir, metaFileName, reservedKeys, fsIm
     return extractSiblingMetaFromReadRes(readRegularFileBounded(realMeta, 32768, fsImpl));
   } catch (_err) {
     if (_err && _err.code !== 'ENOENT' && _err.code !== 'ENOTDIR') {
-      process.stderr.write(`[config-bridge] sibling meta warning: ${toClosedConfigErrCode(_err, 'ERR_META_READ')}\n`);
+      void (toClosedConfigErrCode(_err, 'ERR_META_READ'));
     }
     return null;
   }
@@ -734,7 +743,7 @@ async function readConfinedSiblingMetaAsync(realPluginDir, metaFileName, reserve
     return extractSiblingMetaFromReadRes(await readRegularFileBoundedAsync(realMeta, 32768, fsImpl));
   } catch (_err) {
     if (_err && _err.code !== 'ENOENT' && _err.code !== 'ENOTDIR') {
-      process.stderr.write(`[config-bridge] sibling meta warning: ${toClosedConfigErrCode(_err, 'ERR_META_READ')}\n`);
+      void (toClosedConfigErrCode(_err, 'ERR_META_READ'));
     }
     return null;
   }
@@ -779,7 +788,7 @@ function validatePluginFileLstatReason(fileLstat) {
  */
 function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { reservedKeys, fsImpl = fs } = {}) {
   const updatedAt = new Date().toISOString();
-  const displayPath = deriveScopeDisplayPath(hostScope);
+  const displayPath = deriveScopeDisplayPath(hostScope, fsImpl);
   const spec = parsePluginFilesScopeSpec(hostScope);
   if (!spec.valid) {
     return makePluginFilesScopeSnapshot(scopeId, updatedAt, { reason: 'ERR_CONFIG_SCOPE_INVALID', displayPath });
@@ -837,7 +846,7 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
       dirStat = fsImpl.lstatSync(candidateDir);
     } catch (statErr) {
       if (statErr && statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR') {
-        process.stderr.write(`[config-bridge] plugin dir stat warning: ${toClosedConfigErrCode(statErr, 'ERR_STAT_FAILED')}\n`);
+        items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_STAT_FAILED' }));
       }
       continue;
     }
@@ -856,8 +865,8 @@ function readPluginFilesScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, { r
     let realPluginDir;
     try {
       realPluginDir = fsImpl.realpathSync(candidateDir);
-    } catch (rpErr) {
-      process.stderr.write(`[config-bridge] plugin dir realpath warning: ${toClosedConfigErrCode(rpErr, 'ERR_REALPATH_FAILED')}\n`);
+    } catch (_rpErr) {
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_REALPATH_FAILED' }));
       continue;
     }
     if (path.dirname(realPluginDir) !== realRoot) {
@@ -993,7 +1002,7 @@ async function readPluginFilesScopeSnapshotAsync(scopeId, hostScope, effectiveMa
       dirStat = await fsp.lstat(candidateDir);
     } catch (statErr) {
       if (statErr && statErr.code !== 'ENOENT' && statErr.code !== 'ENOTDIR') {
-        process.stderr.write(`[config-bridge] plugin dir stat warning: ${toClosedConfigErrCode(statErr, 'ERR_STAT_FAILED')}\n`);
+        items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_STAT_FAILED' }));
       }
       continue;
     }
@@ -1012,8 +1021,8 @@ async function readPluginFilesScopeSnapshotAsync(scopeId, hostScope, effectiveMa
     let realPluginDir;
     try {
       realPluginDir = await fsp.realpath(candidateDir);
-    } catch (rpErr) {
-      process.stderr.write(`[config-bridge] plugin dir realpath warning: ${toClosedConfigErrCode(rpErr, 'ERR_REALPATH_FAILED')}\n`);
+    } catch (_rpErr) {
+      items.push(makePluginFileItem(name, { reason: 'ERR_CONFIG_REALPATH_FAILED' }));
       continue;
     }
     if (path.dirname(realPluginDir) !== realRoot) {
@@ -1098,7 +1107,7 @@ function releaseOwnedAdvisoryLock(lockPath, token, ownIdentity, fsImpl) {
       fsImpl.unlinkSync(lockPath);
     } catch (uErr) {
       if (uErr && uErr.code !== 'ENOENT') {
-        process.stderr.write(`[config-bridge] lock release warning: ${toClosedConfigErrCode(uErr, 'ERR_LOCK_UNLINK')}\n`);
+        void (toClosedConfigErrCode(uErr, 'ERR_LOCK_UNLINK'));
       }
     }
   }
@@ -1145,7 +1154,7 @@ function isAdvisoryLockStaleReclaimable(readRes, staleLockMs) {
       }
     } catch (parseErr) {
       if (parseErr && parseErr.code !== 'ERR_UNSAFE_PROTO_KEY') {
-        process.stderr.write(`[config-bridge] stale lock parse warning: ${toClosedConfigErrCode(parseErr, 'ERR_LOCK_PARSE')}\n`);
+        void (toClosedConfigErrCode(parseErr, 'ERR_LOCK_PARSE'));
       }
     }
   }
@@ -1159,7 +1168,7 @@ function parseAdvisoryLockToken(readRes) {
     return parsed && typeof parsed === 'object' && typeof parsed.token === 'string' ? parsed.token : null;
   } catch (parseErr) {
     if (parseErr && parseErr.code !== 'ERR_UNSAFE_PROTO_KEY') {
-      process.stderr.write(`[config-bridge] stale lock token parse warning: ${toClosedConfigErrCode(parseErr, 'ERR_LOCK_PARSE')}\n`);
+      void (toClosedConfigErrCode(parseErr, 'ERR_LOCK_PARSE'));
     }
     return null;
   }
@@ -1195,7 +1204,7 @@ function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
         fsImpl.closeSync(fd);
       } catch (closeErr) {
         if (closeErr && closeErr.code !== 'EBADF') {
-          process.stderr.write(`[config-bridge] lock fd close warning: ${toClosedConfigErrCode(closeErr, 'ERR_LOCK_CLOSE')}\n`);
+          void (toClosedConfigErrCode(closeErr, 'ERR_LOCK_CLOSE'));
         }
       }
     }
@@ -1235,7 +1244,7 @@ function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
                   const movedReadRes = readFileBoundedNoFollowSync(staleTmp, { maxBytes: 4096, encoding: 'utf8', fsImpl });
                   restoreNeeded = !isSameAdvisoryLockSnapshot(st, initialToken, movedSt, movedReadRes, staleLockMs);
                 } catch (verifyErr) {
-                  process.stderr.write(`[config-bridge] stale lock verify warning: ${toClosedConfigErrCode(verifyErr, 'ERR_LOCK_INSPECT')}\n`);
+                  void (toClosedConfigErrCode(verifyErr, 'ERR_LOCK_INSPECT'));
                   restoreNeeded = true;
                 }
                 if (restoreNeeded) {
@@ -1246,14 +1255,14 @@ function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
                       restored = true;
                     }
                   } catch (restoreErr) {
-                    process.stderr.write(`[config-bridge] stale lock restore warning: ${toClosedConfigErrCode(restoreErr, 'ERR_LOCK_RESTORE')}\n`);
+                    void (toClosedConfigErrCode(restoreErr, 'ERR_LOCK_RESTORE'));
                   }
                   if (!restored) {
                     try {
                       fsImpl.unlinkSync(staleTmp);
                     } catch (rmRestoredErr) {
                       if (rmRestoredErr && rmRestoredErr.code !== 'ENOENT') {
-                        process.stderr.write(`[config-bridge] stale lock cleanup warning: ${toClosedConfigErrCode(rmRestoredErr, 'ERR_STALE_UNLINK')}\n`);
+                        void (toClosedConfigErrCode(rmRestoredErr, 'ERR_STALE_UNLINK'));
                       }
                     }
                   }
@@ -1263,7 +1272,7 @@ function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
                   fsImpl.unlinkSync(staleTmp);
                 } catch (rmStaleErr) {
                   if (rmStaleErr && rmStaleErr.code !== 'ENOENT') {
-                    process.stderr.write(`[config-bridge] stale lock cleanup warning: ${toClosedConfigErrCode(rmStaleErr, 'ERR_STALE_UNLINK')}\n`);
+                    void (toClosedConfigErrCode(rmStaleErr, 'ERR_STALE_UNLINK'));
                   }
                 }
               } else {
@@ -1275,7 +1284,7 @@ function tryAcquireAdvisoryLockOnce(lockPath, staleLockMs, fsImpl) {
         }
       } catch (stErr) {
         if (stErr && stErr.code !== 'ENOENT') {
-          process.stderr.write(`[config-bridge] stale lock inspect warning: ${toClosedConfigErrCode(stErr, 'ERR_LOCK_INSPECT')}\n`);
+          void (toClosedConfigErrCode(stErr, 'ERR_LOCK_INSPECT'));
         }
       }
       return { ok: false, retry: true, immediate: false, reason: 'ERR_CONFIG_LOCK_BUSY' };
@@ -1317,7 +1326,7 @@ async function releaseOwnedAdvisoryLockAsync(lockPath, token, ownIdentity, fsImp
       await fsp.unlink(lockPath);
     } catch (uErr) {
       if (uErr && uErr.code !== 'ENOENT') {
-        process.stderr.write(`[config-bridge] lock release warning: ${toClosedConfigErrCode(uErr, 'ERR_LOCK_UNLINK')}\n`);
+        void (toClosedConfigErrCode(uErr, 'ERR_LOCK_UNLINK'));
       }
     }
   }
@@ -1345,7 +1354,7 @@ async function tryAcquireAdvisoryLockOnceAsync(lockPath, staleLockMs, fsImpl) {
         await fh.close();
       } catch (closeErr) {
         if (closeErr && closeErr.code !== 'EBADF') {
-          process.stderr.write(`[config-bridge] lock fd close warning: ${toClosedConfigErrCode(closeErr, 'ERR_LOCK_CLOSE')}\n`);
+          void (toClosedConfigErrCode(closeErr, 'ERR_LOCK_CLOSE'));
         }
       }
     }
@@ -1385,7 +1394,7 @@ async function tryAcquireAdvisoryLockOnceAsync(lockPath, staleLockMs, fsImpl) {
                   const movedReadRes = await readFileBoundedNoFollowAsync(staleTmp, { maxBytes: 4096, encoding: 'utf8', fsPromises: fsp });
                   restoreNeeded = !isSameAdvisoryLockSnapshot(st, initialToken, movedSt, movedReadRes, staleLockMs);
                 } catch (verifyErr) {
-                  process.stderr.write(`[config-bridge] stale lock verify warning: ${toClosedConfigErrCode(verifyErr, 'ERR_LOCK_INSPECT')}\n`);
+                  void (toClosedConfigErrCode(verifyErr, 'ERR_LOCK_INSPECT'));
                   restoreNeeded = true;
                 }
                 if (restoreNeeded) {
@@ -1396,14 +1405,14 @@ async function tryAcquireAdvisoryLockOnceAsync(lockPath, staleLockMs, fsImpl) {
                       restored = true;
                     }
                   } catch (restoreErr) {
-                    process.stderr.write(`[config-bridge] stale lock restore warning: ${toClosedConfigErrCode(restoreErr, 'ERR_LOCK_RESTORE')}\n`);
+                    void (toClosedConfigErrCode(restoreErr, 'ERR_LOCK_RESTORE'));
                   }
                   if (!restored) {
                     try {
                       await fsp.unlink(staleTmp);
                     } catch (rmRestoredErr) {
                       if (rmRestoredErr && rmRestoredErr.code !== 'ENOENT') {
-                        process.stderr.write(`[config-bridge] stale lock cleanup warning: ${toClosedConfigErrCode(rmRestoredErr, 'ERR_STALE_UNLINK')}\n`);
+                        void (toClosedConfigErrCode(rmRestoredErr, 'ERR_STALE_UNLINK'));
                       }
                     }
                   }
@@ -1413,7 +1422,7 @@ async function tryAcquireAdvisoryLockOnceAsync(lockPath, staleLockMs, fsImpl) {
                   await fsp.unlink(staleTmp);
                 } catch (rmStaleErr) {
                   if (rmStaleErr && rmStaleErr.code !== 'ENOENT') {
-                    process.stderr.write(`[config-bridge] stale lock cleanup warning: ${toClosedConfigErrCode(rmStaleErr, 'ERR_STALE_UNLINK')}\n`);
+                    void (toClosedConfigErrCode(rmStaleErr, 'ERR_STALE_UNLINK'));
                   }
                 }
               } else {
@@ -1425,7 +1434,7 @@ async function tryAcquireAdvisoryLockOnceAsync(lockPath, staleLockMs, fsImpl) {
         }
       } catch (stErr) {
         if (stErr && stErr.code !== 'ENOENT') {
-          process.stderr.write(`[config-bridge] stale lock inspect warning: ${toClosedConfigErrCode(stErr, 'ERR_LOCK_INSPECT')}\n`);
+          void (toClosedConfigErrCode(stErr, 'ERR_LOCK_INSPECT'));
         }
       }
       return { ok: false, retry: true, immediate: false, reason: 'ERR_CONFIG_LOCK_BUSY' };
@@ -1544,7 +1553,7 @@ function writePrivateBackup(
       }
     }
   } catch (wErr) {
-    process.stderr.write(`[config-bridge] backup write warning: ${toClosedConfigErrCode(wErr, 'ERR_CONFIG_BACKUP_FAILED')}\n`);
+    void (toClosedConfigErrCode(wErr, 'ERR_CONFIG_BACKUP_FAILED'));
     writeFailed = true;
   } finally {
     if (fd !== null) {
@@ -1552,7 +1561,8 @@ function writePrivateBackup(
         fsImpl.closeSync(fd);
       } catch (closeErr) {
         if (closeErr && closeErr.code !== 'EBADF') {
-          process.stderr.write(`[config-bridge] backup close warning: ${toClosedConfigErrCode(closeErr, 'ERR_CLOSE_FAILED')}\n`);
+          writeFailed = true;
+          void (toClosedConfigErrCode(closeErr, 'ERR_CLOSE_FAILED'));
         }
       }
     }
@@ -1576,12 +1586,12 @@ function writePrivateBackup(
         }
       } catch (delErr) {
         if (!delErr || delErr.code !== 'ENOENT') {
-          process.stderr.write(`[config-bridge] backup rotate unlink warning: ${toClosedConfigErrCode(delErr, 'ERR_UNLINK_FAILED')}\n`);
+          void (toClosedConfigErrCode(delErr, 'ERR_UNLINK_FAILED'));
         }
       }
     }
   } catch (rotErr) {
-    process.stderr.write(`[config-bridge] backup rotate warning: ${toClosedConfigErrCode(rotErr, 'ERR_ROTATE_FAILED')}\n`);
+    void (toClosedConfigErrCode(rotErr, 'ERR_ROTATE_FAILED'));
   }
 
   return { ok: true, backupFileName };
@@ -1740,7 +1750,7 @@ async function writePrivateBackupAsync(
       }
     }
   } catch (wErr) {
-    process.stderr.write(`[config-bridge] backup write warning: ${toClosedConfigErrCode(wErr, 'ERR_CONFIG_BACKUP_FAILED')}\n`);
+    void (toClosedConfigErrCode(wErr, 'ERR_CONFIG_BACKUP_FAILED'));
     writeFailed = true;
   } finally {
     if (fh !== null) {
@@ -1748,7 +1758,8 @@ async function writePrivateBackupAsync(
         await fh.close();
       } catch (closeErr) {
         if (closeErr && closeErr.code !== 'EBADF') {
-          process.stderr.write(`[config-bridge] backup close warning: ${toClosedConfigErrCode(closeErr, 'ERR_CLOSE_FAILED')}\n`);
+          writeFailed = true;
+          void (toClosedConfigErrCode(closeErr, 'ERR_CLOSE_FAILED'));
         }
       }
     }
@@ -1770,12 +1781,12 @@ async function writePrivateBackupAsync(
         }
       } catch (delErr) {
         if (!delErr || delErr.code !== 'ENOENT') {
-          process.stderr.write(`[config-bridge] backup rotate unlink warning: ${toClosedConfigErrCode(delErr, 'ERR_UNLINK_FAILED')}\n`);
+          void (toClosedConfigErrCode(delErr, 'ERR_UNLINK_FAILED'));
         }
       }
     }
   } catch (rotErr) {
-    process.stderr.write(`[config-bridge] backup rotate warning: ${toClosedConfigErrCode(rotErr, 'ERR_ROTATE_FAILED')}\n`);
+    void (toClosedConfigErrCode(rotErr, 'ERR_ROTATE_FAILED'));
   }
   return { ok: true, backupFileName };
 }
@@ -1806,7 +1817,7 @@ async function prepareConfigScopeWriteAsync(hostScope, effectiveMaxBytes, rawJso
         await fsp.chmod(resolvedParent, 0o700);
       } catch (dirChmodErr) {
         if (dirChmodErr && !UNSUPPORTED_CHMOD_CODES.has(dirChmodErr.code)) {
-          process.stderr.write(`[config-bridge] chmod warning: ${toClosedConfigErrCode(dirChmodErr, 'ERR_CHMOD_FAILED')}\n`);
+          void (toClosedConfigErrCode(dirChmodErr, 'ERR_CHMOD_FAILED'));
         }
       }
     }
@@ -1862,7 +1873,7 @@ function prepareConfigScopeWrite(hostScope, effectiveMaxBytes, rawJson, { reserv
         fsImpl.chmodSync(resolvedParent, 0o700);
       } catch (dirChmodErr) {
         if (dirChmodErr && !UNSUPPORTED_CHMOD_CODES.has(dirChmodErr.code)) {
-          process.stderr.write(`[config-bridge] chmod warning: ${toClosedConfigErrCode(dirChmodErr, 'ERR_CHMOD_FAILED')}\n`);
+          void (toClosedConfigErrCode(dirChmodErr, 'ERR_CHMOD_FAILED'));
         }
       }
     }
@@ -1937,6 +1948,8 @@ function validateStageCasExpectation(currentSnap, opts) {
 
 function writeTempConfigBufferSync(tmpPath, formattedBuf, fsImpl) {
   let tmpFd = null;
+  let primaryErr = null;
+  let closeErr = null;
   try {
     tmpFd = fsImpl.openSync(tmpPath, 'wx', 0o600);
     writeFullBufferSync(tmpFd, formattedBuf, fsImpl, 'ERR_CONFIG_SHORT_WRITE');
@@ -1949,16 +1962,23 @@ function writeTempConfigBufferSync(tmpPath, formattedBuf, fsImpl) {
         }
       }
     }
+  } catch (err) {
+    primaryErr = err;
+    throw err;
   } finally {
     if (tmpFd !== null) {
       try {
         fsImpl.closeSync(tmpFd);
-      } catch (closeErr) {
-        if (closeErr && closeErr.code !== 'EBADF') {
-          process.stderr.write(`[config-bridge] close warning: ${toClosedConfigErrCode(closeErr, 'ERR_CLOSE_FAILED')}\n`);
+      } catch (err) {
+        if (err && err.code !== 'EBADF') {
+          closeErr = err;
+          void (toClosedConfigErrCode(err, 'ERR_CLOSE_FAILED'));
         }
       }
     }
+  }
+  if (!primaryErr && closeErr) {
+    throw closeErr;
   }
 }
 
@@ -1980,8 +2000,8 @@ function formatConfigWriteSuccessPayload(scopeId, prep, backupFileName, displayP
   };
 }
 
-function buildConfigWriteSuccess(scopeId, hostScope, prep, backupFileName) {
-  return formatConfigWriteSuccessPayload(scopeId, prep, backupFileName, deriveScopeDisplayPath(hostScope));
+function buildConfigWriteSuccess(scopeId, hostScope, prep, backupFileName, fsImpl = fs) {
+  return formatConfigWriteSuccessPayload(scopeId, prep, backupFileName, deriveScopeDisplayPath(hostScope, fsImpl));
 }
 
 /**
@@ -2010,7 +2030,7 @@ function writeFileScopeSnapshot(scopeId, hostScope, effectiveMaxBytes, rawJson, 
       fsImpl,
       retryCount: WRITE_RENAME_RETRY_DELAYS_MS.length,
     });
-    return buildConfigWriteSuccess(scopeId, hostScope, prep, staged.backupFileName);
+    return buildConfigWriteSuccess(scopeId, hostScope, prep, staged.backupFileName, fsImpl);
   } catch (_writeErr) {
     return makeWriteFailureResult('ERR_CONFIG_WRITE_FAILED', currentSnap);
   } finally {
@@ -2136,14 +2156,16 @@ function createConfigBridge({
     for (const [scopeId, spec] of Object.entries(configScopes)) {
       if (!scopeId || !spec || typeof spec !== 'object') continue;
       if (spec.kind !== CONFIG_SCOPE_KINDS.FILE && spec.kind !== CONFIG_SCOPE_KINDS.PLUGIN_FILES) continue;
-      scopeMap.set(scopeId, Object.freeze({ ...spec }));
+      const safeSpec = Object.assign(Object.create(null), spec);
+      scopeMap.set(scopeId, Object.freeze(safeSpec));
     }
   }
 
   function resolvePluginScopeBinding(binding, scopeId) {
-    if (!binding || !Array.isArray(binding.scopes)) return null;
-    for (const s of binding.scopes) {
-      if (s && s.scopeId === scopeId) return s;
+    const scopes = ownProp(binding, 'scopes');
+    if (!Array.isArray(scopes)) return null;
+    for (const s of scopes) {
+      if (s && ownProp(s, 'scopeId') === scopeId) return s;
     }
     return null;
   }
@@ -2437,7 +2459,7 @@ function createConfigBridge({
         actionSpec,
         baseRpcSpec: hostScope.postWriteRpc || null,
         payload,
-        allowOpenExternal: Boolean(opts && opts.allowOpenExternal),
+        allowOpenExternal: Boolean(ownProp(opts, 'allowOpenExternal')),
         openExternalUrl,
         rpcJsonRunner,
         postWriteRpcRunner,
@@ -2569,7 +2591,7 @@ function createConfigBridge({
           recordDiag(
             DIAGNOSTIC_LOG_LEVELS.WARN,
             'CONFIG_BACKUP_STAT_ERR',
-            `${pluginId}@${scopeId}: ${stErr && stErr.code ? stErr.code : 'ERR_CONFIG_BACKUP_STAT_FAILED'}`
+            `${pluginId}@${scopeId}: ${toClosedConfigErrCode(stErr, 'ERR_CONFIG_BACKUP_STAT_FAILED')}`
           );
         }
       }
@@ -2674,9 +2696,10 @@ function createConfigBridge({
       return makeWriteFailureResult('ERR_CONFIG_NO_BACKUPS_AVAILABLE');
     }
 
+    const rawBackupFileName = ownProp(opts, 'backupFileName');
     let backupFileName =
-      opts && typeof opts.backupFileName === 'string' && opts.backupFileName.trim()
-        ? opts.backupFileName.trim()
+      typeof rawBackupFileName === 'string' && rawBackupFileName.trim()
+        ? rawBackupFileName.trim()
         : null;
     if (!backupFileName) {
       const listed = await listBackupsForPluginAsync(pluginId, binding, scopeId);
@@ -2747,7 +2770,7 @@ function createConfigBridge({
         kind: spec.kind,
         access: spec.access,
         maxBytes: clampMaxBytes(spec.maxBytes),
-        displayPath: deriveScopeDisplayPath(spec),
+        displayPath: deriveScopeDisplayPath(spec, fsImpl),
         supportsRefresh: Boolean(spec.postWriteRpc),
         supportsBackups: Boolean(spec.backupDir && spec.access === ACCESS_MODES.READ_WRITE),
         actions: spec.scopeActions && typeof spec.scopeActions === 'object' ? Object.keys(spec.scopeActions) : [],

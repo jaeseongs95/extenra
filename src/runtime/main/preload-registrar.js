@@ -15,6 +15,7 @@
 const path = require('node:path');
 const { PRELOAD_SCRIPT_ID } = require('../shared/constants');
 const { DIAGNOSTIC_LOG_LEVELS } = require('../../core/domain-enums');
+const { normalizeHostDiagnostic } = require('../../core/diagnostic-normalizer');
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
@@ -103,8 +104,10 @@ function createPreloadRegistrar({ app, sessionModule, preloadPath, preloadId = P
       recordDiag(DIAGNOSTIC_LOG_LEVELS.INFO, 'PRELOAD_REGISTERED_DEFAULT_SESSION', registeredId);
       return { ok: true, id: registeredId, alreadyRegistered: false };
     } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_REGISTER_FAILED', err && err.message ? err.message : String(err));
-      return { ok: false, reason: 'ERR_PRELOAD_REGISTER_FAILED', error: err && err.message ? err.message : String(err) };
+      const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(err.code) ? err.code : 'ERR_PRELOAD_REGISTER_FAILED';
+      const diag = normalizeHostDiagnostic(code);
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_REGISTER_FAILED', diag.code);
+      return { ok: false, reason: 'ERR_PRELOAD_REGISTER_FAILED', error: diag.code };
     }
   }
 

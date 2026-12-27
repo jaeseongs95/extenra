@@ -1307,6 +1307,8 @@ const AST_TAG = Object.freeze({
   EVAL: 'EVAL',
   CONSTRUCTOR: 'CONSTRUCTOR',
   PROXY: 'PROXY',
+  WORKER: 'WORKER',
+  TIMER_FN: 'TIMER_FN',
   IMPORT_SCRIPTS: 'IMPORT_SCRIPTS',
   HTML_SINK_DESCRIPTOR: 'HTML_SINK_DESCRIPTOR',
   HTML_SINK_SETTER: 'HTML_SINK_SETTER',
@@ -1546,6 +1548,27 @@ function evalStaticString(node, ctx, depth = 0) {
     }
     return null;
   }
+  if (node.type === 'TaggedTemplateExpression') {
+    const tag = node.tag;
+    const isStringRaw =
+      tag &&
+      tag.type === 'MemberExpression' &&
+      tag.object?.type === 'Identifier' &&
+      tag.object.name === 'String' &&
+      getStaticMemberName(tag, ctx, depth + 1) === 'raw';
+    if (isStringRaw && node.quasi && Array.isArray(node.quasi.quasis)) {
+      let out = String(node.quasi.quasis[0]?.value?.raw || '');
+      const exprs = Array.isArray(node.quasi.expressions) ? node.quasi.expressions : [];
+      for (let i = 0; i < exprs.length; i += 1) {
+        const part = evalStaticString(exprs[i], ctx, depth + 1);
+        if (part === null) return null;
+        out += part + String(node.quasi.quasis[i + 1]?.value?.raw || '');
+        if (out.length > MAX_STATIC_STR_LEN) return null;
+      }
+      return out;
+    }
+    return null;
+  }
   if (node.type === 'CallExpression') {
     return evalStaticCallString(node, ctx, depth);
   }
@@ -1584,6 +1607,8 @@ function addGlobalMemberTag(prop, out) {
   else if (prop === 'Function') out.add(AST_TAG.FUNCTION);
   else if (prop === 'eval') out.add(AST_TAG.EVAL);
   else if (prop === 'Proxy') out.add(AST_TAG.PROXY);
+  else if (prop === 'Worker' || prop === 'SharedWorker') out.add(AST_TAG.WORKER);
+  else if (prop === 'setTimeout' || prop === 'setInterval') out.add(AST_TAG.TIMER_FN);
   else if (prop === 'importScripts') out.add(AST_TAG.IMPORT_SCRIPTS);
 }
 
@@ -1645,6 +1670,27 @@ function inferExprTags(node, ctx, depth = 0) {
   if (node.type === 'MemberExpression') {
     inferMemberExprTags(node, ctx, depth, out);
     return out;
+  }
+  if (node.type === 'TaggedTemplateExpression') {
+    const tag = node.tag;
+    const isStringRaw =
+      tag &&
+      tag.type === 'MemberExpression' &&
+      tag.object?.type === 'Identifier' &&
+      tag.object.name === 'String' &&
+      getStaticMemberName(tag, ctx, depth + 1) === 'raw';
+    if (isStringRaw && node.quasi && Array.isArray(node.quasi.quasis)) {
+      let out = String(node.quasi.quasis[0]?.value?.raw || '');
+      const exprs = Array.isArray(node.quasi.expressions) ? node.quasi.expressions : [];
+      for (let i = 0; i < exprs.length; i += 1) {
+        const part = evalStaticString(exprs[i], ctx, depth + 1);
+        if (part === null) return null;
+        out += part + String(node.quasi.quasis[i + 1]?.value?.raw || '');
+        if (out.length > MAX_STATIC_STR_LEN) return null;
+      }
+      return out;
+    }
+    return null;
   }
   if (node.type === 'CallExpression') {
     const calleeTags = inferExprTags(node.callee, ctx, depth + 1);
@@ -2197,6 +2243,9 @@ function inspectRemoteNewExpr(node, ctx) {
       ctx.violations.push('FORBIDDEN_PROXY_CODE_EXEC');
     }
   }
+  if (calleeTags.has(AST_TAG.WORKER)) {
+    ctx.violations.push('FORBIDDEN_WORKER_CONSTRUCTOR:Worker');
+  }
   const workerName = getWorkerConstructorName(node.callee, ctx);
   if (workerName) ctx.violations.push(`FORBIDDEN_WORKER_CONSTRUCTOR:${workerName}`);
 }
@@ -2208,6 +2257,21 @@ function inspectRemoteTaggedTemplate(node, ctx) {
   }
 }
 
+function isFunctionOrProtoTargetNode(node, ctx) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression') return true;
+  if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression') {
+    const method = getStaticMemberName(node.callee, ctx);
+    if (method === 'getPrototypeOf') {
+      const objTags = inferExprTags(node.callee.object, ctx);
+      if (objTags.has(AST_TAG.OBJECT) || objTags.has(AST_TAG.REFLECT)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function inspectRemoteMemberExpr(node, ctx) {
   const prop = getStaticMemberName(node, ctx);
   if (!prop) return;
@@ -2217,6 +2281,9 @@ function inspectRemoteMemberExpr(node, ctx) {
   if (FORBIDDEN_HTML_SINK_PROPERTIES.has(prop)) ctx.violations.push(`FORBIDDEN_HTML_SINK:${prop}`);
   if (prop === 'createRequire' || prop === 'dlopen' || prop === 'getBuiltinModule') {
     ctx.violations.push(`FORBIDDEN_NODE_CAPABILITY:${prop}`);
+  }
+  if (prop === 'constructor' && isFunctionOrProtoTargetNode(node.object, ctx)) {
+    ctx.violations.push('FORBIDDEN_CONSTRUCTOR_ESCAPE');
   }
 }
 
@@ -2313,12 +2380,17 @@ function checkRemoteReflectCall(methodName, args, ctx) {
     if (arg0Tags.has(AST_TAG.FUNCTION) || arg0Tags.has(AST_TAG.CONSTRUCTOR)) {
       ctx.violations.push('FORBIDDEN_REFLECT_CONSTRUCT_FUNCTION');
     }
+    if (arg0Tags.has(AST_TAG.WORKER)) {
+      ctx.violations.push('FORBIDDEN_WORKER_CONSTRUCTOR:Worker');
+    }
     if (arg0Tags.has(AST_TAG.PROXY) && args[1]?.type === 'ArrayExpression' && isCodeExecTagSet(inferExprTags(args[1].elements[0], ctx))) {
       ctx.violations.push('FORBIDDEN_PROXY_CODE_EXEC');
     }
   }
-  if (methodName === 'apply' && isCodeExecTagSet(inferExprTags(args[0], ctx))) {
-    ctx.violations.push('FORBIDDEN_REFLECT_APPLY_EVAL');
+  if (methodName === 'apply') {
+    const arg0Tags = inferExprTags(args[0], ctx);
+    if (isCodeExecTagSet(arg0Tags)) ctx.violations.push('FORBIDDEN_REFLECT_APPLY_EVAL');
+    if (arg0Tags.has(AST_TAG.TIMER_FN)) ctx.violations.push('FORBIDDEN_TIMER_STRING_EVAL');
   }
   if (methodName === 'set' || methodName === 'defineProperty') {
     inspectPropertySinkCall(args[0], args[1], methodName === 'set' ? 'FORBIDDEN_REFLECT_SET_SINK' : 'FORBIDDEN_DEFINE_PROPERTY_SINK', ctx);
@@ -2378,6 +2450,9 @@ function inspectRemoteCalleeTagCall(calleeTags, args, ctx) {
   if (calleeTags.has(AST_TAG.CONSTRUCTOR)) ctx.violations.push('FORBIDDEN_CONSTRUCTOR_CALL');
   if (calleeTags.has(AST_TAG.IMPORT_SCRIPTS)) ctx.violations.push('FORBIDDEN_IMPORT_SCRIPTS');
   if (calleeTags.has(AST_TAG.HTML_SINK_SETTER)) ctx.violations.push('FORBIDDEN_HTML_SINK_DESCRIPTOR_CALL');
+  if (calleeTags.has(AST_TAG.TIMER_FN) && args[0] && args[0].type !== 'ArrowFunctionExpression' && args[0].type !== 'FunctionExpression') {
+    ctx.violations.push('FORBIDDEN_TIMER_STRING_EVAL');
+  }
   if (calleeTags.has(AST_TAG.OBJECT_ASSIGN)) {
     for (let i = 1; i < args.length; i += 1) {
       inspectObjectSinkKeys(args[i], args[0], 'FORBIDDEN_OBJECT_ASSIGN_SINK', ctx);
@@ -2431,6 +2506,7 @@ function inspectRemoteCallExpr(node, ctx) {
     else if (recvTags.has(AST_TAG.FUNCTION)) ctx.violations.push('FORBIDDEN_FUNCTION_CONSTRUCTOR');
     else if (recvTags.has(AST_TAG.CONSTRUCTOR)) ctx.violations.push('FORBIDDEN_CONSTRUCTOR_CALL');
     else if (recvTags.has(AST_TAG.IMPORT_SCRIPTS)) ctx.violations.push('FORBIDDEN_IMPORT_SCRIPTS');
+    else if (recvTags.has(AST_TAG.TIMER_FN)) ctx.violations.push('FORBIDDEN_TIMER_STRING_EVAL');
   }
   if (methodName === 'registerAddon' && !isHostFacadeRegisterAddonDelegation(node, ctx)) {
     if (ctx.isHostBundle && ctx.fnStack.length > 0) {

@@ -4465,41 +4465,43 @@ function resolveManifestEntryPaths(manifest, entry, skippedCapabilities, { plugi
     }
   }
 
-  if (entry.rendererBundle && !skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
+  if (entry.rendererBundle) {
     const staticSpec = validateRendererBundleStaticSpec(entry.rendererBundle, entry.mainHookScript);
     if (!staticSpec.ok) {
       return { ok: false, reason: staticSpec.reason, errors: [`rendererBundle: ${staticSpec.reason}`] };
     }
-    if (!activeFsPort) {
-      if (mustCheckDisk) {
-        return { ok: false, reason: 'ERR_FS_PORT_REQUIRED', errors: ['rendererBundle: ERR_FS_PORT_REQUIRED'] };
+    if (!skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
+      if (!activeFsPort) {
+        if (mustCheckDisk) {
+          return { ok: false, reason: 'ERR_FS_PORT_REQUIRED', errors: ['rendererBundle: ERR_FS_PORT_REQUIRED'] };
+        }
+        const baseClean = stripTrailingPathSeparators(pluginDir);
+        const bundleRoot = baseClean ? `${baseClean}/${staticSpec.rootPosix}` : staticSpec.rootPosix;
+        resolvedEntries.rendererBundleRoot = bundleRoot;
+        resolvedEntries.rendererBundleEntry = `${bundleRoot}/${staticSpec.entryPosix}`;
+        resolvedEntries.rendererBundleEntryKey = staticSpec.entryPosix;
+        return { ok: true, resolvedEntries };
       }
-      const baseClean = stripTrailingPathSeparators(pluginDir);
-      const bundleRoot = baseClean ? `${baseClean}/${staticSpec.rootPosix}` : staticSpec.rootPosix;
-      resolvedEntries.rendererBundleRoot = bundleRoot;
-      resolvedEntries.rendererBundleEntry = `${bundleRoot}/${staticSpec.entryPosix}`;
-      resolvedEntries.rendererBundleEntryKey = staticSpec.entryPosix;
-      return { ok: true, resolvedEntries };
+      const io = assertFileSystemPort(activeFsPort);
+      if (!mustCheckDisk) {
+        const resolvedBase = io.resolve(pluginDir);
+        const bundleRoot = io.resolve(resolvedBase, ...staticSpec.rootSegments);
+        resolvedEntries.rendererBundleRoot = bundleRoot;
+        resolvedEntries.rendererBundleEntry = io.resolve(bundleRoot, ...staticSpec.entrySegments);
+        resolvedEntries.rendererBundleEntryKey = staticSpec.entryPosix;
+        return { ok: true, resolvedEntries };
+      }
+      const diskRes = resolveConfinedRendererBundleOnDisk(io, pluginDir, staticSpec, {
+        pluginsRootDir,
+        mainHookRealPath: resolvedEntries.mainHookScript,
+      });
+      if (!diskRes.ok) {
+        return { ok: false, reason: diskRes.reason, errors: [`rendererBundle: ${diskRes.reason}`] };
+      }
+      resolvedEntries.rendererBundleRoot = diskRes.rendererBundleRoot;
+      resolvedEntries.rendererBundleEntry = diskRes.rendererBundleEntry;
+      resolvedEntries.rendererBundleEntryKey = diskRes.rendererBundleEntryKey;
     }
-    const io = assertFileSystemPort(activeFsPort);
-    if (!mustCheckDisk) {
-      const resolvedBase = io.resolve(pluginDir);
-      const bundleRoot = io.resolve(resolvedBase, ...staticSpec.rootSegments);
-      resolvedEntries.rendererBundleRoot = bundleRoot;
-      resolvedEntries.rendererBundleEntry = io.resolve(bundleRoot, ...staticSpec.entrySegments);
-      resolvedEntries.rendererBundleEntryKey = staticSpec.entryPosix;
-      return { ok: true, resolvedEntries };
-    }
-    const diskRes = resolveConfinedRendererBundleOnDisk(io, pluginDir, staticSpec, {
-      pluginsRootDir,
-      mainHookRealPath: resolvedEntries.mainHookScript,
-    });
-    if (!diskRes.ok) {
-      return { ok: false, reason: diskRes.reason, errors: [`rendererBundle: ${diskRes.reason}`] };
-    }
-    resolvedEntries.rendererBundleRoot = diskRes.rendererBundleRoot;
-    resolvedEntries.rendererBundleEntry = diskRes.rendererBundleEntry;
-    resolvedEntries.rendererBundleEntryKey = diskRes.rendererBundleEntryKey;
   }
 
   return { ok: true, resolvedEntries };
@@ -4575,22 +4577,24 @@ async function resolveManifestEntryPathsAsync(manifest, entry, skippedCapabiliti
     }
   }
 
-  if (entry.rendererBundle && !skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
+  if (entry.rendererBundle) {
     const staticSpec = validateRendererBundleStaticSpec(entry.rendererBundle, entry.mainHookScript);
     if (!staticSpec.ok) {
       return { ok: false, reason: staticSpec.reason, errors: [`rendererBundle: ${staticSpec.reason}`] };
     }
-    const io = assertFileSystemPort(activeFsPort);
-    const diskRes = await resolveConfinedRendererBundleOnDiskAsync(io, pluginDir, staticSpec, {
-      pluginsRootDir,
-      mainHookRealPath: resolvedEntries.mainHookScript,
-    });
-    if (!diskRes.ok) {
-      return { ok: false, reason: diskRes.reason, errors: [`rendererBundle: ${diskRes.reason}`] };
+    if (!skippedCapabilities.includes(CAPABILITIES.RENDERER)) {
+      const io = assertFileSystemPort(activeFsPort);
+      const diskRes = await resolveConfinedRendererBundleOnDiskAsync(io, pluginDir, staticSpec, {
+        pluginsRootDir,
+        mainHookRealPath: resolvedEntries.mainHookScript,
+      });
+      if (!diskRes.ok) {
+        return { ok: false, reason: diskRes.reason, errors: [`rendererBundle: ${diskRes.reason}`] };
+      }
+      resolvedEntries.rendererBundleRoot = diskRes.rendererBundleRoot;
+      resolvedEntries.rendererBundleEntry = diskRes.rendererBundleEntry;
+      resolvedEntries.rendererBundleEntryKey = diskRes.rendererBundleEntryKey;
     }
-    resolvedEntries.rendererBundleRoot = diskRes.rendererBundleRoot;
-    resolvedEntries.rendererBundleEntry = diskRes.rendererBundleEntry;
-    resolvedEntries.rendererBundleEntryKey = diskRes.rendererBundleEntryKey;
   }
 
   return { ok: true, resolvedEntries };

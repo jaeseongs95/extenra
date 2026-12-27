@@ -123,7 +123,11 @@ function createPortalArbiter({ ipcMain, portalBridge = null, recordDiag = () => 
           capturedNativeHandler = null;
           mode = PORTAL_ARBITER_MODES.DEGRADED_LOCAL;
         }
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, PORTAL_ARBITER_MODES.DEGRADED_LOCAL, toClosedPortalErrCode(err, 'ERR_PORTAL_HANDLE_REGISTER_FAILED'));
+        const diagEvent =
+          prevMode === PORTAL_ARBITER_MODES.ACTIVE_ARBITER && prevHandler
+            ? 'PORTAL_ARBITER_DUPLICATE_HANDLE_REJECTED'
+            : PORTAL_ARBITER_MODES.DEGRADED_LOCAL;
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, diagEvent, toClosedPortalErrCode(err, 'ERR_PORTAL_HANDLE_REGISTER_FAILED'));
         throw err;
       }
     };

@@ -42,16 +42,25 @@ const acorn = loadAcorn();
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DIST_RUNTIME_DIR = path.join(REPO_ROOT, 'dist', 'runtime');
 
-const FORBIDDEN_BUILTINS = new Set(['vm', 'node:vm']);
+const FORBIDDEN_BUILTINS = new Set(['vm', 'node:vm', 'worker_threads', 'node:worker_threads', 'inspector', 'node:inspector', 'repl', 'node:repl', 'process', 'node:process', 'v8', 'node:v8']);
 
-const NODE_BUILTINS = new Set(
-  moduleBuiltin.builtinModules
-    .flatMap((m) => {
-      const bare = m.replace(/^node:/, '');
-      return m.startsWith('node:') ? [m] : [bare, `node:${bare}`];
-    })
-    .filter((m) => !FORBIDDEN_BUILTINS.has(m))
-);
+const ALLOWED_RUNTIME_BUILTINS = new Set([
+  'electron',
+  'fs',
+  'os',
+  'path',
+  'node:child_process',
+  'node:crypto',
+  'node:dns',
+  'node:fs',
+  'node:http',
+  'node:https',
+  'node:net',
+  'node:os',
+  'node:path',
+  'node:util',
+  'node:zlib',
+]);
 
 const BANNED_CAPABILITY_NAMES = new Set([
   'createRequire',
@@ -661,6 +670,27 @@ function foldStaticStrings(node, stringValues) {
   if (node.type === 'SequenceExpression' && node.expressions.length > 0) {
     return foldStaticStrings(node.expressions[node.expressions.length - 1], stringValues);
   }
+  if (node.type === 'TaggedTemplateExpression') {
+    const tag = node.tag;
+    const isStringRaw =
+      tag &&
+      tag.type === 'MemberExpression' &&
+      tag.object?.type === 'Identifier' &&
+      tag.object.name === 'String' &&
+      extractStaticMemberPropertyName(tag, stringValues) === 'raw';
+    if (isStringRaw && node.quasi && Array.isArray(node.quasi.quasis)) {
+      let acc = [node.quasi.quasis[0]?.value?.raw ?? ''];
+      for (let i = 0; i < node.quasi.expressions.length; i += 1) {
+        const exprVals = foldStaticStrings(node.quasi.expressions[i], stringValues);
+        if (exprVals.length === 0) return [];
+        const tail = node.quasi.quasis[i + 1]?.value?.raw ?? '';
+        acc = foldConcatStrings(foldConcatStrings(acc, exprVals), [tail]);
+        if (acc.length === 0) return [];
+      }
+      return acc;
+    }
+    return [];
+  }
   if (node.type === 'CallExpression') {
     const joined = foldArrayJoinCall(node, stringValues);
     if (joined.length > 0) return joined;
@@ -1002,11 +1032,12 @@ function inspectRequireCallNode(node, ctx, violations) {
     return;
   }
   if (
-    (spec === 'module' || spec === 'node:module') &&
-    !isTrustVerifierFile(ctx) &&
-    !isUpdateSurvivalHookFile(ctx)
+    spec === 'module' ||
+    spec === 'node:module'
   ) {
-    violations.push(`FORBIDDEN_BUILTIN_MODULE:${spec}`);
+    if (!isTrustVerifierFile(ctx) && !isUpdateSurvivalHookFile(ctx)) {
+      violations.push(`FORBIDDEN_BUILTIN_MODULE:${spec}`);
+    }
     return;
   }
   const isRel = spec.startsWith('./') || spec.startsWith('../');
@@ -1014,18 +1045,32 @@ function inspectRequireCallNode(node, ctx, violations) {
     inspectRelativeRequireSpec(spec, ctx, violations);
     return;
   }
-  if (!NODE_BUILTINS.has(spec) && spec !== 'electron') {
-    violations.push(`FORBIDDEN_EXTERNAL_REQUIRE:${spec}`);
+  if (!ALLOWED_RUNTIME_BUILTINS.has(spec)) {
+    violations.push(`FORBIDDEN_BUILTIN_MODULE:${spec}`);
   }
 }
 
 function isFunctionOrPrototypeNode(node) {
   if (!node) return false;
   if (node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression') return true;
+  if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression') {
+    const calleeObj = node.callee.object;
+    const prop = extractStaticMemberPropertyName(node.callee);
+    if (
+      prop === 'getPrototypeOf' &&
+      calleeObj?.type === 'Identifier' &&
+      (calleeObj.name === 'Object' || calleeObj.name === 'Reflect')
+    ) {
+      return true;
+    }
+  }
   if (
     node.type === 'MemberExpression' &&
     node.object?.type === 'Identifier' &&
-    (node.object.name === 'Function' || node.object.name === 'AsyncFunction' || node.object.name === 'GeneratorFunction') &&
+    (node.object.name === 'Object' ||
+      node.object.name === 'Function' ||
+      node.object.name === 'AsyncFunction' ||
+      node.object.name === 'GeneratorFunction') &&
     extractStaticMemberPropertyName(node) === 'prototype'
   ) {
     return true;
@@ -1060,19 +1105,75 @@ function isPromiseSafeOrKernelBundleFile(ctx) {
   );
 }
 
+function isRemoteWebAdapterFile(ctx) {
+  if (!ctx.rootDir) return false;
+  const relPosix = path.relative(path.resolve(ctx.rootDir), path.resolve(ctx.filePath)).replace(/\\/g, '/');
+  return (
+    relPosix === 'src/adapters/remote-web/remote-bootstrap.js' ||
+    relPosix === 'src/adapters/remote-web/remote-host-bridge.js' ||
+    relPosix === 'src/adapters/remote-web/remote-host-transport.js'
+  );
+}
+
+function isAllowedRequireMetaParent(propName, node, parent, parentKey, ctx) {
+  if (propName === 'main') {
+    if (parent?.type === 'BinaryExpression' && (parent.operator === '===' || parent.operator === '!==')) return true;
+    if (parent?.type === 'UnaryExpression' && (parent.operator === 'typeof' || parent.operator === '!')) return true;
+    if (parent?.type === 'LogicalExpression' && parentKey === 'left') return true;
+    if (parent?.type === 'ConditionalExpression' && parentKey === 'test') return true;
+    if (parent?.type === 'IfStatement' && parentKey === 'test') return true;
+    if (parent?.type === 'MemberExpression' && parentKey === 'object' && !parent.computed && parent.property?.type === 'Identifier' && parent.property.name === 'filename') {
+      return true;
+    }
+    return false;
+  }
+  if (propName === 'cache') {
+    if (parent?.type === 'UnaryExpression' && (parent.operator === 'typeof' || parent.operator === '!')) return true;
+    if (parent?.type === 'LogicalExpression' && parentKey === 'left') return true;
+    if (parent?.type === 'ConditionalExpression' && parentKey === 'test') return true;
+    if (parent?.type === 'CallExpression' && parentKey === 'arguments' && parent.callee?.type === 'MemberExpression') {
+      const mObj = parent.callee.object;
+      const mProp = extractStaticMemberPropertyName(parent.callee, ctx.bindings.stringValues);
+      if (mObj?.type === 'Identifier' && mObj.name === 'Object' && (mProp === 'keys' || mProp === 'hasOwn')) return true;
+      if (mObj?.type === 'Identifier' && mObj.name === 'Reflect' && mProp === 'deleteProperty') return true;
+    }
+    if (parent?.type === 'MemberExpression' && parentKey === 'object') {
+      const relPosix = ctx.rootDir ? path.relative(path.resolve(ctx.rootDir), path.resolve(ctx.filePath)).replace(/\\/g, '/') : '';
+      if (relPosix === 'src/runtime/main/config-post-write-rpc.js' || relPosix === 'src/runtime/main/trust-verifier.js') {
+        return true;
+      }
+    }
+    if (parent?.type === 'ConditionalExpression' && parentKey === 'alternate') {
+      const relPosix = ctx.rootDir ? path.relative(path.resolve(ctx.rootDir), path.resolve(ctx.filePath)).replace(/\\/g, '/') : '';
+      if (relPosix === 'src/runtime/main/config-post-write-rpc.js') return true;
+    }
+    return false;
+  }
+  return true;
+}
+
 function inspectZeroDepMemberExpr(node, parent, parentKey, ctx, violations) {
   const propNames = extractMemberPropertyNames(node, ctx.bindings.stringValues);
   const isSafeSymbolKey = isSafeGlobalSymbolKey(node, ctx);
-  if (node.computed && !isSafeSymbolKey && propNames.length === 0 && isPrivilegedModuleRoot(node.object, ctx.bindings)) {
-    if (
-      !(
-        node.object?.type === 'Identifier' &&
-        (node.object.name === 'Object' || node.object.name === 'Reflect')
-      )
-    ) {
-      violations.push('FORBIDDEN_UNRESOLVED_PRIVILEGED_MEMBER');
-      return;
+  if (
+    node.object?.type === 'Identifier' &&
+    node.object.name === 'require' &&
+    (propNames.includes('main') || propNames.includes('cache'))
+  ) {
+    for (const rp of propNames) {
+      if ((rp === 'main' || rp === 'cache') && !isAllowedRequireMetaParent(rp, node, parent, parentKey, ctx)) {
+        violations.push(`FORBIDDEN_REQUIRE_META_ESCAPE:require.${rp}`);
+        return;
+      }
     }
+  }
+  if (node.computed && !isSafeSymbolKey && propNames.length === 0 && isFunctionOrPrototypeNode(node.object)) {
+    violations.push('FORBIDDEN_UNRESOLVED_PROTO_MEMBER');
+    return;
+  }
+  if (node.computed && !isSafeSymbolKey && propNames.length === 0 && isPrivilegedModuleRoot(node.object, ctx.bindings)) {
+    violations.push('FORBIDDEN_UNRESOLVED_PRIVILEGED_MEMBER');
+    return;
   }
   if (isGlobalThisIdentifier(node.object)) {
     if (node.computed && !isSafeSymbolKey && propNames.length === 0) {
@@ -1132,6 +1233,8 @@ function inspectZeroDepMemberExpr(node, parent, parentKey, ctx, violations) {
       violations.push(`FORBIDDEN_REFLECTIVE_EXTRACTOR_METHOD:${propName}`);
     } else if (BANNED_PROP_ACCESS_NAMES.has(propName)) {
       violations.push(`FORBIDDEN_MEMBER:${propName}`);
+    } else if (node.computed && CAPABILITY_EXTRACTOR_PROPS.has(propName)) {
+      violations.push(`FORBIDDEN_REFLECTIVE_ACCESS:${propName}`);
     }
   }
 }
@@ -1139,11 +1242,7 @@ function inspectZeroDepMemberExpr(node, parent, parentKey, ctx, violations) {
 function checkReflectiveKeys(targetNode, keyNode, ctx, violations, allowPromiseSafeCtorRead = false) {
   const keyNames = keyNode ? foldStaticStrings(keyNode, ctx.bindings.stringValues) : [];
   if (keyNames.length === 0) {
-    if (
-      targetNode &&
-      isPrivilegedModuleRoot(targetNode, ctx.bindings) &&
-      !(targetNode.type === 'Identifier' && (targetNode.name === 'Object' || targetNode.name === 'Reflect'))
-    ) {
+    if (targetNode && isPrivilegedModuleRoot(targetNode, ctx.bindings)) {
       violations.push('FORBIDDEN_REFLECTIVE_ACCESS:unresolved');
     }
     return;
@@ -1206,18 +1305,17 @@ function inspectReflectiveExtractorCall(node, ctx, violations) {
   return false;
 }
 
-function isAllowedTimerCallbackArg(argNode, bindings) {
+function isAllowedTimerCallbackArg(argNode, bindings, promiseResolveParams = null) {
   if (!argNode) return false;
   if (argNode.type === 'ArrowFunctionExpression' || argNode.type === 'FunctionExpression') {
     return true;
   }
   if (argNode.type === 'Identifier') {
     if (bindings.stringValues.has(argNode.name)) return false;
+    if (bindings.nonFnBindings.has(argNode.name)) return false;
     if (bindings.fnBindings.has(argNode.name)) return true;
-    // Allow function parameters (not declared as var/let/const) unless known non-function
-    if (!bindings.declaredVarNames.has(argNode.name) && !bindings.nonFnBindings.has(argNode.name)) {
-      return true;
-    }
+    if (promiseResolveParams && promiseResolveParams.has(argNode.name)) return true;
+    return false;
   }
   return false;
 }
@@ -1232,27 +1330,21 @@ function isPrimordialsOrKernelBundleFile(ctx) {
   );
 }
 
+function isVendoredAcornFile(ctx) {
+  if (!ctx.rootDir) return false;
+  const relPosix = path.relative(path.resolve(ctx.rootDir), path.resolve(ctx.filePath)).replace(/\\/g, '/');
+  return relPosix === 'packages/sdk/dist/acorn.cjs';
+}
+
 function isAllowedPrivilegedIdentifierContext(name, parent, parentKey, ctx) {
   if (parent?.type === 'MemberExpression' && parentKey === 'object') return true;
   if (parent?.type === 'UnaryExpression' && parent.operator === 'typeof') return true;
   if (parent?.type === 'BinaryExpression' && (parent.operator === '===' || parent.operator === '!==')) return true;
   if (name === 'globalThis' || name === 'global') {
-    if (
-      parent?.type === 'VariableDeclarator' &&
-      parentKey === 'init' &&
-      parent.id?.type === 'Identifier' &&
-      parent.id.name === '_rootGlobal' &&
-      isPrimordialsOrKernelBundleFile(ctx)
-    ) {
+    if (isPrimordialsOrKernelBundleFile(ctx) || isPromiseSafeOrKernelBundleFile(ctx) || isRemoteWebAdapterFile(ctx) || isVendoredAcornFile(ctx)) {
       return true;
     }
-    if (parent?.type === 'ArrayExpression' || parent?.type === 'ObjectExpression' || parent?.type === 'Property') {
-      return false;
-    }
-    if (parent?.type === 'ObjectPattern' || parent?.type === 'VariableDeclarator' || parent?.type === 'AssignmentExpression') {
-      return false;
-    }
-    return true;
+    return false;
   }
   return false;
 }
@@ -1273,7 +1365,11 @@ function exprContainsGlobalThis(node, bindings) {
   return false;
 }
 
-function inspectZeroDepAstNode(node, parent, parentKey, ctx, violations, shadowedParams = null) {
+function inspectZeroDepAstNode(node, parent, parentKey, ctx, violations, shadowedParams = null, fnDepth = 0, promiseResolveParams = null) {
+  if (node.type === 'WithStatement') {
+    violations.push('FORBIDDEN_WITH_STATEMENT');
+    return;
+  }
   if (node.type === 'ImportExpression') {
     violations.push('FORBIDDEN_DYNAMIC_IMPORT');
     return;
@@ -1298,6 +1394,27 @@ function inspectZeroDepAstNode(node, parent, parentKey, ctx, violations, shadowe
   }
   if (node.type === 'Identifier') {
     if (isNonReferenceIdentifier(parent, parentKey)) return;
+    if (node.name === 'arguments' && fnDepth === 0) {
+      violations.push('FORBIDDEN_CJS_TOP_LEVEL_ARGUMENTS');
+      return;
+    }
+    if (node.name === 'setTimeout' || node.name === 'setInterval') {
+      if (shadowedParams && shadowedParams.has(node.name)) return;
+      const isDirectCallee = parent?.type === 'CallExpression' && parentKey === 'callee';
+      const isTypeof = parent?.type === 'UnaryExpression' && parent.operator === 'typeof';
+      const isPrimordialFile = isPrimordialsOrKernelBundleFile(ctx) || isRemoteWebAdapterFile(ctx);
+      if (!isDirectCallee && !isTypeof && !isPrimordialFile) {
+        violations.push(`FORBIDDEN_DYNAMIC_EVAL:${node.name}_escape`);
+      }
+      return;
+    }
+    if (node.name === 'Reflect') {
+      if (shadowedParams && shadowedParams.has('Reflect')) return;
+      if (!isAllowedPrivilegedIdentifierContext(node.name, parent, parentKey, ctx)) {
+        violations.push('FORBIDDEN_PRIVILEGED_ESCAPE:Reflect');
+      }
+      return;
+    }
     if (node.name === 'require') {
       const isDirectCall = parent?.type === 'CallExpression' && parentKey === 'callee';
       const isTypeofCheck = parent?.type === 'UnaryExpression' && parent.operator === 'typeof';
@@ -1344,7 +1461,7 @@ function inspectZeroDepAstNode(node, parent, parentKey, ctx, violations, shadowe
     if (node.callee?.type === 'Identifier' && BANNED_GLOBAL_CALL_NAMES.has(node.callee.name)) {
       if (node.callee.name === 'getBuiltinModule') {
         violations.push('FORBIDDEN_CALL:getBuiltinModule');
-      } else if (!isAllowedTimerCallbackArg(node.arguments[0], ctx.bindings)) {
+      } else if (!isAllowedTimerCallbackArg(node.arguments[0], ctx.bindings, promiseResolveParams)) {
         violations.push(`FORBIDDEN_DYNAMIC_EVAL:${node.callee.name}`);
       }
       return;
@@ -1379,10 +1496,28 @@ function inspectZeroDepAstNode(node, parent, parentKey, ctx, violations, shadowe
   }
 }
 
-function walkZeroDepAst(node, parent, parentKey, ctx, violations, shadowedParams = null) {
+function walkZeroDepAst(node, parent, parentKey, ctx, violations, shadowedParams = null, fnDepth = 0, promiseResolveParams = null) {
   if (!node || typeof node !== 'object') return;
-  inspectZeroDepAstNode(node, parent, parentKey, ctx, violations, shadowedParams);
+  inspectZeroDepAstNode(node, parent, parentKey, ctx, violations, shadowedParams, fnDepth, promiseResolveParams);
   let nextShadowed = shadowedParams;
+  let nextFnDepth = fnDepth;
+  let nextPromiseResolves = promiseResolveParams;
+  if (
+    parent?.type === 'NewExpression' &&
+    parentKey === 'arguments' &&
+    parent.callee?.type === 'Identifier' &&
+    parent.callee.name === 'Promise' &&
+    (node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression') &&
+    parent.arguments[0] === node &&
+    Array.isArray(node.params) &&
+    node.params[0]?.type === 'Identifier'
+  ) {
+    nextPromiseResolves = new Set(promiseResolveParams || []);
+    nextPromiseResolves.add(node.params[0].name);
+  }
+  if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression') {
+    nextFnDepth += 1;
+  }
   if (
     (node.type === 'FunctionDeclaration' ||
       node.type === 'FunctionExpression' ||
@@ -1393,17 +1528,19 @@ function walkZeroDepAst(node, parent, parentKey, ctx, violations, shadowedParams
     for (let i = 0; i < node.params.length; i += 1) {
       recordPatternAssignedNames(node.params[i], paramNames);
     }
-    if (paramNames.has('global')) {
-      nextShadowed = new Set(shadowedParams || []);
-      nextShadowed.add('global');
+    for (const restricted of ['global', 'Reflect', 'setTimeout', 'setInterval']) {
+      if (paramNames.has(restricted)) {
+        if (!nextShadowed || nextShadowed === shadowedParams) nextShadowed = new Set(shadowedParams || []);
+        nextShadowed.add(restricted);
+      }
     }
   }
   for (const key of Object.keys(node)) {
     const val = node[key];
     if (Array.isArray(val)) {
-      for (let i = 0; i < val.length; i += 1) walkZeroDepAst(val[i], node, key, ctx, violations, nextShadowed);
+      for (let i = 0; i < val.length; i += 1) walkZeroDepAst(val[i], node, key, ctx, violations, nextShadowed, nextFnDepth, nextPromiseResolves);
     } else if (val && typeof val.type === 'string') {
-      walkZeroDepAst(val, node, key, ctx, violations, nextShadowed);
+      walkZeroDepAst(val, node, key, ctx, violations, nextShadowed, nextFnDepth, nextPromiseResolves);
     }
   }
 }
@@ -1524,7 +1661,12 @@ function verifyPublicHygieneTree(rootDir) {
 }
 
 function main() {
-  const checkOnly = process.argv.includes('--check');
+  const cliArgs = process.argv.slice(2);
+  let checkOnly = false;
+  for (const arg of cliArgs) {
+    if (arg === '--check') checkOnly = true;
+    else throw new Error(`ERR_UNKNOWN_CLI_FLAG:${arg}`);
+  }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-build-runtime-'));
   const tmpDistDir = path.join(tmpDir, 'dist-runtime');
 
@@ -1579,7 +1721,11 @@ function main() {
       fs.renameSync(siblingStageDir, DIST_RUNTIME_DIR);
     } catch (swapErr) {
       if (backedUp && !lstatOrNull(DIST_RUNTIME_DIR) && lstatOrNull(backupDir)) {
-        fs.renameSync(backupDir, DIST_RUNTIME_DIR);
+        try {
+          fs.renameSync(backupDir, DIST_RUNTIME_DIR);
+        } catch (rbErr) {
+          process.stderr.write(`[build-runtime] rollback warning: ${rbErr.message || String(rbErr)}\n`);
+        }
       }
       try {
         fs.rmSync(siblingStageDir, { recursive: true, force: true });

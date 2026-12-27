@@ -298,6 +298,9 @@ function packRuntimeRelease({
 
   const remoteLibName = 'antigravity-remote-host.lib.js';
   const remoteLibPath = path.join(resolvedOutDir, remoteLibName);
+  if (path.resolve(repoRoot || REPO_ROOT) !== REPO_ROOT) {
+    throw new Error('ERR_PACK_REPO_ROOT_MISMATCH');
+  }
   const remoteLibSrc = buildHostLibrarySource();
   writeReleaseFileSafe(remoteLibPath, Buffer.from(remoteLibSrc, 'utf8'));
 

@@ -1132,26 +1132,28 @@ function createRemoteBridgeServer({
       };
     }
     const isTrusted = verified.effectiveTrustLevel === TRUST_LEVELS.TRUSTED;
+    const rawSettingsBridge = Object.hasOwn(manifest, 'settingsBridge') ? manifest.settingsBridge : null;
     const settingsSpec =
       isTrusted &&
-      manifest.settingsBridge &&
-      typeof manifest.settingsBridge === 'object' &&
-      typeof manifest.settingsBridge.fileName === 'string' &&
-      manifest.settingsBridge.fileName.trim()
+      rawSettingsBridge &&
+      typeof rawSettingsBridge === 'object' &&
+      Object.hasOwn(rawSettingsBridge, 'fileName') &&
+      typeof rawSettingsBridge.fileName === 'string' &&
+      rawSettingsBridge.fileName.trim()
         ? {
             pluginId: cleanId,
-            fileName: manifest.settingsBridge.fileName.trim(),
-            maxBytes: manifest.settingsBridge.maxBytes,
-            rejectSecrets: !(Object.hasOwn(manifest.settingsBridge, 'rejectSecrets') && manifest.settingsBridge.rejectSecrets === false),
+            fileName: rawSettingsBridge.fileName.trim(),
+            maxBytes: Object.hasOwn(rawSettingsBridge, 'maxBytes') ? rawSettingsBridge.maxBytes : undefined,
+            rejectSecrets: !(Object.hasOwn(rawSettingsBridge, 'rejectSecrets') && rawSettingsBridge.rejectSecrets === false),
           }
         : null;
+    const rawConfigBridge = Object.hasOwn(manifest, 'configBridge') ? manifest.configBridge : null;
+    const rawConfigScopes = rawConfigBridge && typeof rawConfigBridge === 'object' && Object.hasOwn(rawConfigBridge, 'scopes') ? rawConfigBridge.scopes : null;
     const configScopes =
       isTrusted &&
-      manifest.configBridge &&
-      typeof manifest.configBridge === 'object' &&
-      Array.isArray(manifest.configBridge.scopes) &&
-      manifest.configBridge.scopes.length > 0
-        ? manifest.configBridge.scopes
+      Array.isArray(rawConfigScopes) &&
+      rawConfigScopes.length > 0
+        ? rawConfigScopes
         : null;
     const configBinding = configScopes
       ? {
@@ -1159,13 +1161,14 @@ function createRemoteBridgeServer({
           scopes: configScopes,
         }
       : null;
+    const rawPermissions = Object.hasOwn(manifest, 'permissions') && manifest.permissions && typeof manifest.permissions === 'object' ? manifest.permissions : null;
     const secretsPerm =
       isTrusted &&
-      manifest.permissions &&
-      typeof manifest.permissions === 'object' &&
-      manifest.permissions.secrets &&
-      typeof manifest.permissions.secrets === 'object'
-        ? manifest.permissions.secrets
+      rawPermissions &&
+      Object.hasOwn(rawPermissions, 'secrets') &&
+      rawPermissions.secrets &&
+      typeof rawPermissions.secrets === 'object'
+        ? rawPermissions.secrets
         : null;
     const secretsBinding = secretsPerm
       ? {
@@ -1176,8 +1179,8 @@ function createRemoteBridgeServer({
         }
       : null;
     const netPerm =
-      manifest.permissions &&
-      typeof manifest.permissions === 'object' &&
+      rawPermissions &&
+      Object.hasOwn(rawPermissions, 'net') &&
       Object.hasOwn(manifest.permissions, 'net') &&
       manifest.permissions.net &&
       typeof manifest.permissions.net === 'object'
@@ -2211,11 +2214,11 @@ function createRemoteBridgeServer({
   }
 
   async function rotateTokenAsync() {
+    const startEpoch = tokenEpoch;
     return enqueueConfigOp(async () => {
       if (disposed) {
         return { ok: false, reason: 'ERR_REMOTE_BRIDGE_DISPOSED', status: await getStatusAsync({ includeSecrets: true }) };
       }
-      const startEpoch = tokenEpoch;
       const nextToken = generateBridgeToken();
       const nextBundleToken = generateBridgeToken();
       const saveRes = await persistConfigLockedAsync((baseCfg, activeTokens) => {

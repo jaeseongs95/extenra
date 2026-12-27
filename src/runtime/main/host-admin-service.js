@@ -18,7 +18,7 @@ const childProcess = require('node:child_process');
 const { parseSafeJson } = require('../shared/safe-json');
 const { validatePluginId } = require('../../core/manifest-validator');
 const { planAddonExecution, planAddonExecutionAsync } = require('../../core/lifecycle-coordinator');
-const { loadRawManifestsFromDirAsync } = require('../../adapters/manifest-loader');
+const { loadRawManifestsFromDir, loadRawManifestsFromDirAsync } = require('../../adapters/manifest-loader');
 const {
   acquireExclusiveLockDetailedAsync,
   releaseExclusiveLockAsync,
@@ -54,6 +54,7 @@ const {
   TRUST_POLICY_SCHEMA_VERSION,
   readVerifiedRendererBundle,
   readVerifiedRendererBundleAsync,
+  loadTrustPolicyFile,
   loadTrustPolicyFileAsync,
   snapshotPluginBundleInMemory,
   snapshotPluginBundleInMemoryAsync,
@@ -301,7 +302,9 @@ function resolveCommandOnPath(
         if (matched) return matched;
       } catch (err) {
         if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) {
-          process.stderr.write(`[host-admin-service] path lookup warning: ${toSafeClosedCode(err && err.code, 'ERR_PATH_LOOKUP')}\n`);
+          if (typeof recordDiag === 'function') {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PATH_LOOKUP_ERR', toSafeClosedCode(err && err.code, 'ERR_PATH_LOOKUP'));
+          }
         }
       }
     }
@@ -411,7 +414,9 @@ async function resolveCommandOnPathAsync(
         if (matched) return matched;
       } catch (err) {
         if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) {
-          process.stderr.write(`[host-admin-service] path lookup warning: ${toSafeClosedCode(err && err.code, 'ERR_PATH_LOOKUP')}\n`);
+          if (typeof recordDiag === 'function') {
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PATH_LOOKUP_ERR', toSafeClosedCode(err && err.code, 'ERR_PATH_LOOKUP'));
+          }
         }
       }
     }
@@ -1350,45 +1355,47 @@ function isOfflineConfigBridgeManifest(manifest, remoteProfileId) {
  * @param {Record<string, unknown>} options
  * @returns {Record<string, Function>}
  */
-function createHostAdminService({
-  hostVersion = HOST_VERSION,
-  buildSha8 = 'dev',
-  profile = {},
-  addonsDir = null,
-  pluginsRootDir = null,
-  trustPolicyPath = null,
-  addonsLockPath = null,
-  remotePrefsPath = null,
-  hostPrefsPath = null,
-  remoteDistDir = null,
-  hostCliMetaPath = null,
-  cliEntryPath = null,
-  bundledBuildRemoteCliPath = DEFAULT_BUNDLED_BUILD_REMOTE_CLI,
-  cliCommandName = DEFAULT_CLI_COMMAND_NAME,
-  pathEnv = undefined,
-  pathExtEnv = undefined,
-  strictTrustPolicy = true,
-  fsPort = null,
-  isEnabledInDesktopConfig = () => true,
-  isEnabledInDesktopConfigAsync = null,
-  loadRawManifests = null,
-  loadRawManifestsAsync = null,
-  planDesktopAddons = null,
-  planDesktopAddonsAsync = null,
-  readCurrentPolicy = null,
-  readCurrentPolicyAsync = null,
-  getLifecycleStates = () => ({}),
-  onPolicyOrAddonsChanged = null,
-  githubInstaller = null,
-  httpsModule = null,
-  lookupFn = null,
-  trustedSourcesPath = null,
-  updateManager = null,
-  remoteBridgeServer = null,
-  runBuildRemote = null,
-  writeClipboardText = null,
-  recordDiag = () => {},
-} = {}) {
+function createHostAdminService(rawOpts = {}) {
+  const opts = rawOpts && typeof rawOpts === 'object' ? Object.assign(Object.create(null), rawOpts) : Object.create(null);
+  const {
+    hostVersion = HOST_VERSION,
+    buildSha8 = 'dev',
+    profile = {},
+    addonsDir = null,
+    pluginsRootDir = null,
+    trustPolicyPath = null,
+    addonsLockPath = null,
+    remotePrefsPath = null,
+    hostPrefsPath = null,
+    remoteDistDir = null,
+    hostCliMetaPath = null,
+    cliEntryPath = null,
+    bundledBuildRemoteCliPath = DEFAULT_BUNDLED_BUILD_REMOTE_CLI,
+    cliCommandName = DEFAULT_CLI_COMMAND_NAME,
+    pathEnv = undefined,
+    pathExtEnv = undefined,
+    strictTrustPolicy = true,
+    fsPort = null,
+    isEnabledInDesktopConfig = () => true,
+    isEnabledInDesktopConfigAsync = null,
+    loadRawManifests = null,
+    loadRawManifestsAsync = null,
+    planDesktopAddons = null,
+    planDesktopAddonsAsync = null,
+    readCurrentPolicy = null,
+    readCurrentPolicyAsync = null,
+    getLifecycleStates = () => ({}),
+    onPolicyOrAddonsChanged = null,
+    githubInstaller = null,
+    httpsModule = null,
+    lookupFn = null,
+    trustedSourcesPath = null,
+    updateManager = null,
+    remoteBridgeServer = null,
+    runBuildRemote = null,
+    writeClipboardText = null,
+    recordDiag = () => {},
+  } = opts;
   const effectiveHostDataDir = addonsDir ? path.dirname(path.resolve(addonsDir)) : null;
   const effectiveTrustPolicyPath =
     trustPolicyPath ||
@@ -1396,13 +1403,22 @@ function createHostAdminService({
   const effectiveAddonsLockPath =
     addonsLockPath ||
     (effectiveHostDataDir ? path.join(effectiveHostDataDir, 'addon-host-addons.lock') : null);
-  const effectiveLoadRawManifestsSync = typeof loadRawManifests === 'function' ? loadRawManifests : () => [];
+  const effectiveLoadRawManifestsSync =
+    typeof loadRawManifests === 'function'
+      ? loadRawManifests
+      : (targetDir = addonsDir) => (targetDir ? loadRawManifestsFromDir(targetDir) : []);
   const effectivePlanDesktopAddonsSync =
     typeof planDesktopAddons === 'function' ? planDesktopAddons : () => ({ active: [], disabled: [], rejected: [] });
   const effectiveReadCurrentPolicySync =
     typeof readCurrentPolicy === 'function'
       ? readCurrentPolicy
-      : () => ({ schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} });
+      : () => {
+          if (effectiveTrustPolicyPath) {
+            const loaded = loadTrustPolicyFile(effectiveTrustPolicyPath);
+            if (loaded && loaded.ok && loaded.policy) return loaded.policy;
+          }
+          return { schemaVersion: TRUST_POLICY_SCHEMA_VERSION, approved: {} };
+        };
   const effectiveLoadRawManifestsAsync = async (targetDir = addonsDir) => {
     if (typeof loadRawManifestsAsync === 'function') return await loadRawManifestsAsync(targetDir);
     if (typeof loadRawManifests === 'function') return await loadRawManifests(targetDir);
@@ -2879,15 +2895,25 @@ function createHostAdminService({
     return !pinned.trustApproved;
   }
 
-  async function notifyPolicyOrAddonsChanged(info = null) {
-    if (typeof onPolicyOrAddonsChanged !== 'function') return false;
-    try {
-      await (info !== null ? onPolicyOrAddonsChanged(info) : onPolicyOrAddonsChanged());
-      return true;
-    } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_CHANGE_NOTIFY_ERR', toSafeClosedCode(err && err.code, 'ERR_POLICY_CHANGE_NOTIFY_FAILED'));
-      return false;
-    }
+  let policyNotifyQueue = Promise.resolve();
+
+  function notifyPolicyOrAddonsChanged(info = null) {
+    if (typeof onPolicyOrAddonsChanged !== 'function') return Promise.resolve(false);
+    const run = async () => {
+      try {
+        await (info !== null ? onPolicyOrAddonsChanged(info) : onPolicyOrAddonsChanged());
+        return true;
+      } catch (err) {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_CHANGE_NOTIFY_ERR', toSafeClosedCode(err && err.code, 'ERR_POLICY_CHANGE_NOTIFY_FAILED'));
+        return false;
+      }
+    };
+    const next = policyNotifyQueue.then(run, run);
+    policyNotifyQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
   }
 
   let trustPolicyWriteQueue = Promise.resolve();
@@ -2950,14 +2976,35 @@ function createHostAdminService({
           }
         }
         const rendererMode = entry.rendererBundle ? RENDERER_ENTRY_MODES.BUNDLE : RENDERER_ENTRY_MODES.NONE;
-        const requireExpectedHashes = Boolean(opts && opts.requireExpectedHashes);
+        const requireExpectedHashes = Boolean(
+          opts && typeof opts === 'object' && Object.hasOwn(opts, 'requireExpectedHashes') && opts.requireExpectedHashes
+        );
         const expectedBundleSha =
-          opts && typeof opts.expectedRendererBundleSha256 === 'string' ? opts.expectedRendererBundleSha256.trim() : '';
+          opts &&
+          typeof opts === 'object' &&
+          Object.hasOwn(opts, 'expectedRendererBundleSha256') &&
+          typeof opts.expectedRendererBundleSha256 === 'string'
+            ? opts.expectedRendererBundleSha256.trim()
+            : '';
+        const expectedMainHookSha =
+          opts &&
+          typeof opts === 'object' &&
+          Object.hasOwn(opts, 'expectedMainHookBundleSha256') &&
+          typeof opts.expectedMainHookBundleSha256 === 'string'
+            ? opts.expectedMainHookBundleSha256.trim()
+            : '';
 
         if (rendererMode === RENDERER_ENTRY_MODES.NONE && expectedBundleSha) {
           return {
             ok: false,
             reason: 'ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH',
+            extra: { pluginId: cleanId },
+          };
+        }
+        if (!entry.mainHookScript && expectedMainHookSha) {
+          return {
+            ok: false,
+            reason: 'ERR_TRUST_POLICY_MAIN_HOOK_MODE_MISMATCH',
             extra: { pluginId: cleanId },
           };
         }
@@ -3006,10 +3053,6 @@ function createHostAdminService({
               fallbackCode: 'ERR_MAIN_HOOK_SNAPSHOT_FAILED',
             };
           }
-          const expectedMainHookSha =
-            opts && typeof opts.expectedMainHookBundleSha256 === 'string'
-              ? opts.expectedMainHookBundleSha256.trim()
-              : '';
           if (requireExpectedHashes && !expectedMainHookSha) {
             return {
               ok: false,

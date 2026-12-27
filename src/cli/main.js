@@ -396,6 +396,9 @@ function createCliApp({
     const sub = args[1];
     if (sub === 'check') {
       validateCliAllowedArgs(args, new Set(['--host', '--plugins', '--plugin']), 0, 2);
+      if (hasCliFlag(args, '--host') && hasCliFlag(args, '--plugins')) {
+        throw new Error('ERR_INVALID_CLI_OPTION:conflicting --host and --plugins');
+      }
       if (typeof store.checkUpdates !== 'function') return { ok: false, reason: 'ERR_UPDATE_CHECK_UNSUPPORTED' };
       return store.checkUpdates(ctx, { hostVersion, target: resolveUpdateTarget(args), pluginId: readCliFlagVal(args, '--plugin') });
     }
@@ -616,6 +619,7 @@ function createCliApp({
 
   async function runCli(argv = process.argv.slice(2), overrides = null, profile = baseProfile) {
     const args = Array.isArray(argv) ? argv.slice() : [];
+    const effectiveProfile = hasCliFlag(args, '--profile') ? extractProfileFromArgs(args, profile) : profile;
     if (hasCliFlag(args, '--help') || hasCliFlag(args, '-h')) {
       if (args.length !== 1 || (args[0] !== '--help' && args[0] !== '-h')) {
         throw new Error(`ERR_INVALID_CLI_OPTION:${args.join(' ')}`);
@@ -632,7 +636,6 @@ function createCliApp({
       return { ok: true, version: hostVersion };
     }
 
-    const effectiveProfile = extractProfileFromArgs(args, profile);
     // Resolve opaque host context strictly ONCE per CLI invocation
     const ctx = resolveContext(overrides, effectiveProfile);
 

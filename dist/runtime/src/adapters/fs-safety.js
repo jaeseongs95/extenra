@@ -127,7 +127,7 @@ function hasWindowsReservedDeviceSegment(trimmed) {
  */
 function isUnsafePlatformPath(rawPath) {
   if (typeof rawPath !== 'string') return true;
-  if (rawPath.includes('\0')) return true;
+  if (/[\x00-\x1f\x7f]/.test(rawPath)) return true;
   const trimmed = rawPath.trim();
   if (!trimmed) return true;
   if (UNSAFE_PLATFORM_PATH_PREFIX_RE.test(rawPath) || UNSAFE_PLATFORM_PATH_PREFIX_RE.test(trimmed)) {
@@ -1156,6 +1156,34 @@ function unlinkTempNoFollowSafe(tmpPath, fsImpl = fs) {
   }
 }
 
+/**
+ * Returns a self-contained JS source snippet exposing the canonical `isUnsafePlatformPath` and
+ * `hasUnsafeAncestorDirectory` helpers for standalone bootstrap scripts that run before the host tree is loaded.
+ *
+ * @returns {string}
+ */
+function buildStandaloneFsSafetyBootstrapSnippet() {
+  return [
+    `const UNSAFE_PLATFORM_PATH_PREFIX_RE = ${UNSAFE_PLATFORM_PATH_PREFIX_RE.toString()};`,
+    `const WINDOWS_DRIVE_RELATIVE_RE = ${WINDOWS_DRIVE_RELATIVE_RE.toString()};`,
+    `const WINDOWS_RESERVED_BASE_RE = ${WINDOWS_RESERVED_BASE_RE.toString()};`,
+    `const SYSTEM_ALIAS_SYMLINK_DIRS = new Set(${JSON.stringify(Array.from(SYSTEM_ALIAS_SYMLINK_DIRS))});`,
+    `const MAX_ANCESTOR_HOPS = ${MAX_ANCESTOR_HOPS};`,
+    trimTrailingDotsAndSpaces.toString(),
+    isWindowsReservedDeviceSegment.toString(),
+    hasDisallowedColon.toString(),
+    hasWindowsReservedDeviceSegment.toString(),
+    hasTrailingDotOrSpaceSegment.toString(),
+    isUnsafePlatformPath.toString(),
+    lstatSafeNoFollow.toString(),
+    collectAncestorDirsToCheck.toString(),
+    isAllowedSystemAliasTarget.toString(),
+    isAllowedSystemAliasSymlinkSync.toString(),
+    isUnsafeAncestorStat.toString(),
+    hasUnsafeAncestorDirectory.toString(),
+  ].join('\n');
+}
+
 module.exports = {
   WINDOWS_RESERVED_BASE_RE,
   isUnsafePlatformPath,
@@ -1183,4 +1211,5 @@ module.exports = {
   isFilesystemCaseInsensitiveAtPath,
   isFilesystemCaseInsensitiveAtPathAsync,
   arePathsEquivalentOnFs,
+  buildStandaloneFsSafetyBootstrapSnippet,
 };

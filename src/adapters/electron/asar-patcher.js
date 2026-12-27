@@ -322,8 +322,12 @@ function inspectBackupEntryForPrune(backupsDir, name, protectedShas, activeBacku
 function pruneBackups(backupsDir, indexObj, maxKeep = DEFAULT_BACKUP_RETENTION) {
   if (!isRegularDirNoFollow(backupsDir)) return;
   if (indexObj && indexObj.corrupted) return;
-  const protectedShas = new Set(indexObj.pinnedShas || []);
-  if (indexObj.activeOrigSha256) protectedShas.add(indexObj.activeOrigSha256);
+  const protectedShas = new Set(
+    (indexObj.pinnedShas || []).filter((s) => typeof s === 'string').map((s) => s.toLowerCase())
+  );
+  if (typeof indexObj.activeOrigSha256 === 'string' && indexObj.activeOrigSha256) {
+    protectedShas.add(indexObj.activeOrigSha256.toLowerCase());
+  }
 
   const items = [];
   for (const name of fs.readdirSync(backupsDir)) {

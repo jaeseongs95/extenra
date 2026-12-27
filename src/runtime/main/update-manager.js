@@ -189,7 +189,15 @@ function readRegisteredManifestsFallback(addonsDir, recordDiag = null) {
     return out;
   }
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return out;
-  const files = fs.readdirSync(addonsDir).filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
+  let files;
+  try {
+    files = fs.readdirSync(addonsDir).filter((f) => f.endsWith('.json')).sort((a, b) => (a < b ? -1 : 1));
+  } catch (err) {
+    if (err && err.code !== 'ENOENT' && typeof recordDiag === 'function') {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANIFEST_READDIR_ERR', normalizeSafeReasonCode(String(err.code || ''), 'ERR_MANIFEST_READDIR_FAILED'));
+    }
+    return out;
+  }
   for (let i = 0; i < files.length; i += 1) {
     const full = path.join(addonsDir, files[i]);
     const readRes = readFileBoundedNoFollowSync(full, {
@@ -393,9 +401,11 @@ function createUpdateManager({
   let stateCache = (() => {
     const res = readSafeJsonStore(effectiveUpdateStatePath, emptyUpdateState);
     if (!res.ok || !res.data) {
-      if (res.kind && res.kind !== BOUNDED_READ_FAILURE_KINDS.ENOENT) {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_LOAD_ERR', String(res.kind));
-      }
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'UPDATE_STATE_LOAD_ERR',
+        normalizeSafeReasonCode(res && res.reason, 'ERR_STORE_READ_FAILED')
+      );
       return emptyUpdateState();
     }
     return {
@@ -454,7 +464,7 @@ function createUpdateManager({
         }
       );
     } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', normalizeSafeReasonCode(String((err && err.code) || ''), 'ERR_UPDATE_STATE_WRITE_FAILED'));
       return false;
     }
   }
@@ -489,7 +499,7 @@ function createUpdateManager({
         }
       );
     } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATE_WRITE_ERR', normalizeSafeReasonCode(String((err && err.code) || ''), 'ERR_UPDATE_STATE_WRITE_FAILED'));
       return false;
     }
   }
@@ -1434,7 +1444,7 @@ function createUpdateManager({
           try {
             await onPolicyOrAddonsChanged();
           } catch (cbErr) {
-            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PLUGIN_UPDATE_RECONCILE_ERR', cbErr && cbErr.message ? cbErr.message : String(cbErr));
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PLUGIN_UPDATE_RECONCILE_ERR', normalizeSafeReasonCode(String((cbErr && cbErr.code) || ''), 'ERR_PLUGIN_UPDATE_RECONCILE_FAILED'));
           }
         }
 

@@ -146,13 +146,19 @@ export interface OverlayOptions {
   onClose?: () => void;
 }
 
+export interface AttributionBadgeFacade {
+  readonly textContent: string;
+  readonly tagName: 'SPAN';
+  readonly role: 'note';
+}
+
 export interface OverlayHandle {
   readonly overlayId?: string;
   readonly kind: 'popup' | 'modal' | 'panel' | 'inline-settings';
   readonly surfaceMode?: 'popup' | 'modal' | 'panel' | 'inline-settings';
-  readonly element: Element;
+  readonly element: Element | null;
   readonly bodyEl: Element | null;
-  readonly attributionBadge: Element;
+  readonly attributionBadge: AttributionBadgeFacade;
   pushEscapeHandler?(fn: () => boolean | void): () => void;
   getPlacement(): Record<string, unknown> | null;
   reposition(): Record<string, unknown> | null;
@@ -360,11 +366,18 @@ export interface PluginUpdateRequestResult {
   readonly diagnostic?: HostDiagnostic;
 }
 
+export interface PluginUpdateStatusChangeEvent {
+  readonly kind: string;
+  readonly pluginId: string;
+  readonly plugin: PluginUpdateStatus | null;
+  readonly host: HostUpdateSummary | null;
+}
+
 export interface AddonUpdatesApi {
   getStatus(): Promise<PluginUpdateStatus>;
   check(): Promise<PluginUpdateStatus>;
   requestUpdate(): Promise<PluginUpdateRequestResult>;
-  onStatusChange(cb: (status: PluginUpdateStatus) => void): () => void;
+  onStatusChange(cb: (event: PluginUpdateStatusChangeEvent) => void): () => void;
 }
 
 export interface AddonContextV3 {
@@ -784,7 +797,10 @@ export interface MountedBundleResult {
   readonly execRes: Record<string, unknown>;
 }
 
-export interface MountedPluginDirResult extends MountedBundleResult {
+export interface MountedPluginDirResult {
+  readonly ok: boolean;
+  readonly pluginId: string;
+  readonly entryKey: string;
   readonly manifest: AddonManifestV4;
   readonly rendererBundleSha256: string;
   readonly fileCount: number;

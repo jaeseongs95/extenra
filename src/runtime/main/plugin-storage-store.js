@@ -35,13 +35,16 @@ const { validatePluginId } = require('../../core/manifest-validator');
 const FORBIDDEN_KEYS = new Set(DANGEROUS_KEYS);
 const SYNC_SLEEP_BUFFER = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
 
-function sleepSyncMs(delayMs) {
+function sleepSyncMs(delayMs, recordDiag = null) {
   const ms = Math.max(0, Math.floor(Number(delayMs) || 0));
   if (ms <= 0 || !SYNC_SLEEP_BUFFER || typeof Atomics === 'undefined' || typeof Atomics.wait !== 'function') return;
   try {
     Atomics.wait(SYNC_SLEEP_BUFFER, 0, 0, ms);
   } catch (err) {
-    process.stderr.write(`[plugin-storage-store] sync sleep fallback: ${safeStorageErrCode(err, 'ERR_SLEEP_UNSUPPORTED')}\n`);
+    const code = safeStorageErrCode(err, 'ERR_SLEEP_UNSUPPORTED');
+    if (typeof recordDiag === 'function') {
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'STORAGE_SYNC_SLEEP_FALLBACK', code);
+    }
   }
 }
 const {

@@ -61,6 +61,7 @@ const {
   readFileBoundedNoFollowAsync,
   writeAtomicUtf8FileSafe,
   writeAtomicUtf8FileSafeAsync,
+  unlinkTempNoFollowSafe,
   unlinkTempNoFollowSafeAsync,
   renameWithTransientRetryAsync,
   isFilesystemCaseInsensitiveAtPath,
@@ -93,7 +94,7 @@ async function readManifestsInDirAsync(addonsDir) {
         out.push({ source: full, manifest });
       }
     } catch (err) {
-      process.stderr.write(`[github-addon-installer] skip invalid manifest: ${toSafeClosedErrorCode(err, 'ERR_MANIFEST_INVALID_JSON')}\n`);
+      void (toSafeClosedErrorCode(err, 'ERR_MANIFEST_INVALID_JSON'));
     }
   }
   return out;
@@ -1055,7 +1056,7 @@ function parseSyncLockMeta(lockText, fallbackMtimeMs) {
         }
       }
     } catch (parseErr) {
-      process.stderr.write(`[github-addon-installer] lock metadata parse warning: ${toSafeClosedErrorCode(parseErr, 'ERR_LOCK_PARSE')}\n`);
+      void (toSafeClosedErrorCode(parseErr, 'ERR_LOCK_PARSE'));
     }
   }
   return { lockPid, lockToken, acquiredAt };
@@ -1116,13 +1117,63 @@ function acquirePluginSyncLock(
     const payload = JSON.stringify({ pid: process.pid, token, acquiredAt: nowFn() });
     try {
       let ownIno = null;
-      fsSync.writeFileSync(lockPath, payload, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
-      const createdStat = lstatWithFsSync(fsSync, lockPath);
-      if (createdStat) {
-        if (typeof createdStat.ino === 'bigint' && createdStat.ino !== 0n) {
-          ownIno = Number(createdStat.ino);
-        } else if (typeof createdStat.ino === 'number' && createdStat.ino !== 0) {
-          ownIno = createdStat.ino;
+      if (typeof fsSync.openSync === 'function' && typeof fsSync.writeSync === 'function' && typeof fsSync.closeSync === 'function') {
+        const buf = Buffer.from(payload, 'utf8');
+        let fd = null;
+        let created = false;
+        try {
+          fd = fsSync.openSync(lockPath, 'wx', 0o600);
+          created = true;
+          let off = 0;
+          while (off < buf.length) {
+            const w = fsSync.writeSync(fd, buf, off, buf.length - off, off);
+            if (typeof w !== 'number' || !Number.isFinite(w) || w <= 0) {
+              throw new Error('ERR_PLUGIN_SYNC_LOCK_SHORT_WRITE');
+            }
+            off += w;
+          }
+          if (typeof fsSync.fstatSync === 'function') {
+            const fSt = fsSync.fstatSync(fd, { bigint: true });
+            if (fSt && typeof fSt.ino === 'bigint' && fSt.ino !== 0n) ownIno = Number(fSt.ino);
+            else if (fSt && typeof fSt.ino === 'number' && fSt.ino !== 0) ownIno = fSt.ino;
+          }
+        } catch (openWriteErr) {
+          if (fd !== null) {
+            try {
+              fsSync.closeSync(fd);
+            } catch (closeErr) {
+              if (closeErr && closeErr.code !== 'EBADF') {
+                void (toSafeClosedErrorCode(closeErr, 'ERR_CLOSE_FAILED'));
+              }
+            }
+            fd = null;
+          }
+          if (created) {
+            unlinkTempNoFollowSafe(lockPath, fsSync);
+          }
+          throw openWriteErr;
+        }
+        if (fd !== null) {
+          fsSync.closeSync(fd);
+        }
+      } else {
+        try {
+          fsSync.writeFileSync(lockPath, payload, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
+        } catch (wfErr) {
+          if (!wfErr || wfErr.code !== 'EEXIST') {
+            unlinkTempNoFollowSafe(lockPath, fsSync);
+          }
+          throw wfErr;
+        }
+      }
+      if (ownIno === null) {
+        const createdStat = lstatWithFsSync(fsSync, lockPath);
+        if (createdStat) {
+          if (typeof createdStat.ino === 'bigint' && createdStat.ino !== 0n) {
+            ownIno = Number(createdStat.ino);
+          } else if (typeof createdStat.ino === 'number' && createdStat.ino !== 0) {
+            ownIno = createdStat.ino;
+          }
         }
       }
       const ownInoExact = readBigIntInoSafe(fsSync, lockPath);
@@ -1143,7 +1194,7 @@ function acquirePluginSyncLock(
             : fsSync.readFileSync(lockPath, 'utf8');
       } catch (readErr) {
         if (readErr && readErr.code !== 'ENOENT') {
-          process.stderr.write(`[github-addon-installer] lock inspect warning: ${toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT')}\n`);
+          void (toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT'));
         }
       }
       const meta = parseSyncLockMeta(lockText, st.mtimeMs);
@@ -1161,7 +1212,7 @@ function acquirePluginSyncLock(
                 : fsSync.readFileSync(lockPath, 'utf8');
           } catch (readErr) {
             if (readErr && readErr.code !== 'ENOENT') {
-              process.stderr.write(`[github-addon-installer] lock recheck warning: ${toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT')}\n`);
+              void (toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT'));
             }
           }
         }
@@ -1183,7 +1234,7 @@ function acquirePluginSyncLock(
               const movedMeta = parseSyncLockMeta(movedText, movedStat ? movedStat.mtimeMs : 0);
               restoreNeeded = !isSameSyncLockSnapshot(st, meta, movedStat, movedMeta, staleMs, isPidAliveFn, nowFn);
             } catch (verifyErr) {
-              process.stderr.write(`[github-addon-installer] stale lock verify warning: ${toSafeClosedErrorCode(verifyErr, 'ERR_LOCK_INSPECT')}\n`);
+              void (toSafeClosedErrorCode(verifyErr, 'ERR_LOCK_INSPECT'));
               restoreNeeded = true;
             }
             if (restoreNeeded) {
@@ -1194,14 +1245,14 @@ function acquirePluginSyncLock(
                   restored = true;
                 }
               } catch (restoreErr) {
-                process.stderr.write(`[github-addon-installer] stale lock restore warning: ${toSafeClosedErrorCode(restoreErr, 'ERR_LOCK_RESTORE')}\n`);
+                void (toSafeClosedErrorCode(restoreErr, 'ERR_LOCK_RESTORE'));
               }
               if (!restored) {
                 try {
                   fsSync.unlinkSync(staleTmp);
                 } catch (rmRestoredErr) {
                   if (rmRestoredErr && rmRestoredErr.code !== 'ENOENT') {
-                    process.stderr.write(`[github-addon-installer] stale lock cleanup warning: ${toSafeClosedErrorCode(rmRestoredErr, 'ERR_STALE_UNLINK')}\n`);
+                    void (toSafeClosedErrorCode(rmRestoredErr, 'ERR_STALE_UNLINK'));
                   }
                 }
               }
@@ -1211,7 +1262,7 @@ function acquirePluginSyncLock(
               fsSync.unlinkSync(staleTmp);
             } catch (rmStaleErr) {
               if (rmStaleErr && rmStaleErr.code !== 'ENOENT') {
-                process.stderr.write(`[github-addon-installer] stale lock cleanup warning: ${toSafeClosedErrorCode(rmStaleErr, 'ERR_STALE_UNLINK')}\n`);
+                void (toSafeClosedErrorCode(rmStaleErr, 'ERR_STALE_UNLINK'));
               }
             }
           } else {
@@ -1220,7 +1271,7 @@ function acquirePluginSyncLock(
         } catch (reclaimErr) {
           if (reclaimErr && reclaimErr.message === 'ERR_PLUGIN_SYNC_LOCK_BUSY') throw reclaimErr;
           if (reclaimErr && reclaimErr.code !== 'ENOENT') {
-            process.stderr.write(`[github-addon-installer] stale lock reclaim warning: ${toSafeClosedErrorCode(reclaimErr, 'ERR_LOCK_RECLAIM')}\n`);
+            void (toSafeClosedErrorCode(reclaimErr, 'ERR_LOCK_RECLAIM'));
           }
         }
         continue;
@@ -1327,7 +1378,42 @@ async function acquirePluginSyncLockAsync(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const payload = JSON.stringify({ pid: process.pid, token, acquiredAt: nowFn() });
     try {
-      await fsPromises.writeFile(lockPath, payload, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
+      if (typeof fsPromises.open === 'function') {
+        let fh = null;
+        let created = false;
+        try {
+          fh = await fsPromises.open(lockPath, 'wx', 0o600);
+          created = true;
+          await fh.writeFile(payload, 'utf8');
+        } catch (openWriteErr) {
+          if (fh !== null) {
+            try {
+              await fh.close();
+            } catch (closeErr) {
+              if (closeErr && closeErr.code !== 'EBADF') {
+                void (toSafeClosedErrorCode(closeErr, 'ERR_CLOSE_FAILED'));
+              }
+            }
+            fh = null;
+          }
+          if (created) {
+            await unlinkTempNoFollowSafeAsync(lockPath, fsSync);
+          }
+          throw openWriteErr;
+        }
+        if (fh !== null) {
+          await fh.close();
+        }
+      } else {
+        try {
+          await fsPromises.writeFile(lockPath, payload, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
+        } catch (wfErr) {
+          if (!wfErr || wfErr.code !== 'EEXIST') {
+            await unlinkTempNoFollowSafeAsync(lockPath, fsSync);
+          }
+          throw wfErr;
+        }
+      }
       const createdStat = await lstatSafeNoFollowAsync(lockPath, fsPromises, { bigint: true });
       let ownIno = null;
       let ownInoExact = null;
@@ -1352,7 +1438,7 @@ async function acquirePluginSyncLockAsync(
         if (readRes.ok && typeof readRes.text === 'string') lockText = readRes.text;
       } catch (readErr) {
         if (readErr && readErr.code !== 'ENOENT') {
-          process.stderr.write(`[github-addon-installer] lock inspect warning: ${toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT')}\n`);
+          void (toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT'));
         }
       }
       const meta = parseSyncLockMeta(lockText, st.mtimeMs);
@@ -1368,7 +1454,7 @@ async function acquirePluginSyncLockAsync(
             if (readRes.ok && typeof readRes.text === 'string') recheckText = readRes.text;
           } catch (readErr) {
             if (readErr && readErr.code !== 'ENOENT') {
-              process.stderr.write(`[github-addon-installer] lock recheck warning: ${toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT')}\n`);
+              void (toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT'));
             }
           }
         }
@@ -1389,7 +1475,7 @@ async function acquirePluginSyncLockAsync(
             const movedMeta = parseSyncLockMeta(movedText, movedStat ? movedStat.mtimeMs : 0);
             restoreNeeded = !isSameSyncLockSnapshot(st, meta, movedStat, movedMeta, staleMs, isPidAliveFn, nowFn);
           } catch (verifyErr) {
-            process.stderr.write(`[github-addon-installer] stale lock verify warning: ${toSafeClosedErrorCode(verifyErr, 'ERR_LOCK_INSPECT')}\n`);
+            void (toSafeClosedErrorCode(verifyErr, 'ERR_LOCK_INSPECT'));
             restoreNeeded = true;
           }
           if (restoreNeeded) {
@@ -1400,14 +1486,14 @@ async function acquirePluginSyncLockAsync(
                 restored = true;
               }
             } catch (restoreErr) {
-              process.stderr.write(`[github-addon-installer] stale lock restore warning: ${toSafeClosedErrorCode(restoreErr, 'ERR_LOCK_RESTORE')}\n`);
+              void (toSafeClosedErrorCode(restoreErr, 'ERR_LOCK_RESTORE'));
             }
             if (!restored) {
               try {
                 await fsPromises.unlink(staleTmp);
               } catch (rmRestoredErr) {
                 if (rmRestoredErr && rmRestoredErr.code !== 'ENOENT') {
-                  process.stderr.write(`[github-addon-installer] stale lock cleanup warning: ${toSafeClosedErrorCode(rmRestoredErr, 'ERR_STALE_UNLINK')}\n`);
+                  void (toSafeClosedErrorCode(rmRestoredErr, 'ERR_STALE_UNLINK'));
                 }
               }
             }
@@ -1417,13 +1503,13 @@ async function acquirePluginSyncLockAsync(
             await fsPromises.unlink(staleTmp);
           } catch (rmStaleErr) {
             if (rmStaleErr && rmStaleErr.code !== 'ENOENT') {
-              process.stderr.write(`[github-addon-installer] stale lock cleanup warning: ${toSafeClosedErrorCode(rmStaleErr, 'ERR_STALE_UNLINK')}\n`);
+              void (toSafeClosedErrorCode(rmStaleErr, 'ERR_STALE_UNLINK'));
             }
           }
         } catch (reclaimErr) {
           if (reclaimErr && reclaimErr.message === 'ERR_PLUGIN_SYNC_LOCK_BUSY') throw reclaimErr;
           if (reclaimErr && reclaimErr.code !== 'ENOENT') {
-            process.stderr.write(`[github-addon-installer] stale lock reclaim warning: ${toSafeClosedErrorCode(reclaimErr, 'ERR_LOCK_RECLAIM')}\n`);
+            void (toSafeClosedErrorCode(reclaimErr, 'ERR_LOCK_RECLAIM'));
           }
         }
         continue;
@@ -1453,7 +1539,7 @@ async function releasePluginSyncLockAsync(handle) {
     }
   } catch (err) {
     if (err && err.code !== 'ENOENT') {
-      process.stderr.write(`[github-addon-installer] lock release warning: ${toSafeClosedErrorCode(err, 'ERR_LOCK_RELEASE_FAILED')}\n`);
+      void (toSafeClosedErrorCode(err, 'ERR_LOCK_RELEASE_FAILED'));
     }
   }
 }
@@ -1489,7 +1575,7 @@ async function unlinkEntryWithRetries(fsPromises, targetPath, stat, retryDelaysM
       await fsPromises.chmod(targetPath, 0o600);
     } catch (chmodErr) {
       if (chmodErr && chmodErr.code !== 'ENOENT' && chmodErr.code !== 'EPERM' && chmodErr.code !== 'ENOTSUP') {
-        process.stderr.write(`[github-addon-installer] chmod before unlink warning: ${toSafeClosedErrorCode(chmodErr, 'ERR_CHMOD_FAILED')}\n`);
+        void (toSafeClosedErrorCode(chmodErr, 'ERR_CHMOD_FAILED'));
       }
     }
   }
@@ -1618,7 +1704,7 @@ async function prepareAtomicCopyDestinationAsync(dstPath, fsPromises) {
       await fsPromises.chmod(dstPath, 0o600);
     } catch (chmodErr) {
       if (chmodErr && chmodErr.code !== 'ENOENT' && chmodErr.code !== 'EPERM' && chmodErr.code !== 'ENOTSUP') {
-        process.stderr.write(`[github-addon-installer] chmod before replace warning: ${toSafeClosedErrorCode(chmodErr, 'ERR_CHMOD_FAILED')}\n`);
+        void (toSafeClosedErrorCode(chmodErr, 'ERR_CHMOD_FAILED'));
       }
     }
   }
@@ -1836,7 +1922,7 @@ async function sweepStalePluginTempDirs(parentDir, baseName, options = {}) {
       });
     } catch (sweepErr) {
       if ((!sweepErr || sweepErr.code !== 'ENOENT') && onError) {
-        onError('WARN', 'PLUGIN_TEMP_SWEEP_ERR', sweepErr && sweepErr.code ? String(sweepErr.code) : 'ERR_TEMP_SWEEP_FAILED');
+        onError(DIAGNOSTIC_LOG_LEVELS.WARN, 'PLUGIN_TEMP_SWEEP_ERR', toSafeClosedErrorCode(sweepErr, 'ERR_TEMP_SWEEP_FAILED'));
       }
     }
   }
@@ -1935,7 +2021,7 @@ function resolvePluginSyncTempRoot(parentDir, { fsSync = fs, tempRootDir = null 
         fsSync.rmdirSync(candidateRoot);
       } catch (rmErr) {
         if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
-          process.stderr.write(`[github-addon-installer] work root cleanup warning: ${toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED')}\n`);
+          void (toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED'));
         }
       }
     }
@@ -1950,7 +2036,7 @@ function cleanupEmptySyncTempRoot(tempRootDir, parentDir, fsSync) {
     fsSync.rmdirSync(tempRootDir);
   } catch (rmErr) {
     if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
-      process.stderr.write(`[github-addon-installer] staging root cleanup warning: ${toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED')}\n`);
+      void (toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED'));
     }
   }
 }
@@ -2028,7 +2114,7 @@ async function resolvePluginSyncTempRootAsync(parentDir, { fsPromises = fs.promi
       await fsPromises.rmdir(candidateRoot);
     } catch (rmErr) {
       if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
-        process.stderr.write(`[github-addon-installer] work root cleanup warning: ${toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED')}\n`);
+        void (toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED'));
       }
     }
     return resolvedParent;
@@ -2046,7 +2132,7 @@ async function cleanupEmptySyncTempRootAsync(tempRootDir, parentDir, { fsPromise
     await fsPromises.rmdir(tempRootDir);
   } catch (rmErr) {
     if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
-      process.stderr.write(`[github-addon-installer] staging root cleanup warning: ${toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED')}\n`);
+      void (toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED'));
     }
   }
 }
@@ -2138,7 +2224,7 @@ async function executeExistingPluginSync(
   const logCleanupErr = (tag) => (cleanupErr) => {
     const code = toSafeClosedErrorCode(cleanupErr, 'ERR_CLEANUP_FAILED');
     if (typeof recordDiag === 'function') recordDiag('warn', tag, code);
-    else process.stderr.write(`[github-addon-installer] ${tag}: ${code}\n`);
+    else void (code);
   };
   try {
     await copyDirectoryContentsNoSymlinkAsync(stagedDir, stageDir, { fsPromises, fsSync });
@@ -2478,28 +2564,50 @@ function collectAddedEntries(prevArr, nextArr, prefix, details, opts = {}) {
   }
 }
 
+function ownProp(obj, key) {
+  return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function ownObj(obj, key) {
+  const val = ownProp(obj, key);
+  return val && typeof val === 'object' && !Array.isArray(val) ? val : null;
+}
+
+function hasConfigBridgeRules(cb) {
+  if (!cb || typeof cb !== 'object' || Array.isArray(cb)) return false;
+  return Array.isArray(ownProp(cb, 'scopes')) || Array.isArray(ownProp(cb, 'actions'));
+}
+
 function collectConfigBridgeExpansions(prevCb, nextCb, details) {
   const prevScopes = new Map();
-  if (prevCb && Array.isArray(prevCb.scopes)) {
-    for (const s of prevCb.scopes) {
+  const prevRawScopes = ownProp(prevCb, 'scopes');
+  if (Array.isArray(prevRawScopes)) {
+    for (const s of prevRawScopes) {
       if (!s || typeof s !== 'object') continue;
-      const fallbackScopeId = typeof s.id === 'string' ? s.id : '';
-      const scopeKey = typeof s.scopeId === 'string' ? s.scopeId : fallbackScopeId;
+      const idVal = ownProp(s, 'id');
+      const scopeIdVal = ownProp(s, 'scopeId');
+      const fallbackScopeId = typeof idVal === 'string' ? idVal : '';
+      const scopeKey = typeof scopeIdVal === 'string' ? scopeIdVal : fallbackScopeId;
       if (!scopeKey) continue;
-      const isRw = s.access === ACCESS_MODES.READ_WRITE || s.mode === ACCESS_MODES.READ_WRITE;
-      const maxBytes = Number.isInteger(s.maxBytes) ? s.maxBytes : 262144;
+      const isRw = ownProp(s, 'access') === ACCESS_MODES.READ_WRITE || ownProp(s, 'mode') === ACCESS_MODES.READ_WRITE;
+      const rawMaxBytes = ownProp(s, 'maxBytes');
+      const maxBytes = Number.isInteger(rawMaxBytes) ? rawMaxBytes : 262144;
       prevScopes.set(scopeKey, { mode: isRw ? ACCESS_MODES.READ_WRITE : ACCESS_MODES.READ_ONLY, maxBytes });
     }
   }
-  if (nextCb && Array.isArray(nextCb.scopes)) {
-    for (const s of nextCb.scopes) {
+  const nextRawScopes = ownProp(nextCb, 'scopes');
+  if (Array.isArray(nextRawScopes)) {
+    for (const s of nextRawScopes) {
       if (!s || typeof s !== 'object') continue;
-      const fallbackScopeId = typeof s.id === 'string' ? s.id : '';
-      const scopeKey = typeof s.scopeId === 'string' ? s.scopeId : fallbackScopeId;
+      const idVal = ownProp(s, 'id');
+      const scopeIdVal = ownProp(s, 'scopeId');
+      const fallbackScopeId = typeof idVal === 'string' ? idVal : '';
+      const scopeKey = typeof scopeIdVal === 'string' ? scopeIdVal : fallbackScopeId;
       if (!scopeKey) continue;
       const prev = prevScopes.get(scopeKey);
-      const isRw = s.access === ACCESS_MODES.READ_WRITE || s.mode === ACCESS_MODES.READ_WRITE;
-      const nextMaxBytes = Number.isInteger(s.maxBytes) ? s.maxBytes : 262144;
+      const isRw = ownProp(s, 'access') === ACCESS_MODES.READ_WRITE || ownProp(s, 'mode') === ACCESS_MODES.READ_WRITE;
+      const rawMaxBytes = ownProp(s, 'maxBytes');
+      const nextMaxBytes = Number.isInteger(rawMaxBytes) ? rawMaxBytes : 262144;
       if (!prev) {
         details.push(`configBridge.scope:${scopeKey}`);
       } else {
@@ -2509,150 +2617,184 @@ function collectConfigBridgeExpansions(prevCb, nextCb, details) {
     }
   }
   const prevActions = new Map();
-  for (const a of prevCb && Array.isArray(prevCb.actions) ? prevCb.actions : []) {
-    if (a && typeof a.id === 'string' && a.id) {
-      prevActions.set(a.id, typeof a.scopeId === 'string' ? a.scopeId : '');
+  const prevRawActions = ownProp(prevCb, 'actions');
+  for (const a of Array.isArray(prevRawActions) ? prevRawActions : []) {
+    const aId = ownProp(a, 'id');
+    const aScopeId = ownProp(a, 'scopeId');
+    if (a && typeof aId === 'string' && aId) {
+      prevActions.set(aId, typeof aScopeId === 'string' ? aScopeId : '');
     }
   }
-  const nextActions = nextCb && Array.isArray(nextCb.actions) ? nextCb.actions : [];
-  for (const a of nextActions) {
-    if (!a || typeof a.id !== 'string' || !a.id) continue;
-    const nextScopeId = typeof a.scopeId === 'string' ? a.scopeId : '';
-    if (!prevActions.has(a.id)) {
-      details.push(`configBridge.action:${a.id}`);
-    } else if (prevActions.get(a.id) !== nextScopeId) {
-      details.push(`configBridge.actionScope:${a.id}`);
+  const nextRawActions = ownProp(nextCb, 'actions');
+  for (const a of Array.isArray(nextRawActions) ? nextRawActions : []) {
+    const aId = ownProp(a, 'id');
+    const aScopeId = ownProp(a, 'scopeId');
+    if (!a || typeof aId !== 'string' || !aId) continue;
+    const nextScopeId = typeof aScopeId === 'string' ? aScopeId : '';
+    if (!prevActions.has(aId)) {
+      details.push(`configBridge.action:${aId}`);
+    } else if (prevActions.get(aId) !== nextScopeId) {
+      details.push(`configBridge.actionScope:${aId}`);
     }
   }
 }
 
 function collectServiceExpansions(curPerms, nextPerms, details) {
-  const curSvc = curPerms.services && typeof curPerms.services === 'object' ? curPerms.services : {};
-  const nextSvc = nextPerms.services && typeof nextPerms.services === 'object' ? nextPerms.services : {};
-  const curProvides = Array.isArray(curSvc.provide) ? curSvc.provide : [];
-  const nextProvides = Array.isArray(nextSvc.provide) ? nextSvc.provide : [];
+  const curSvc = ownObj(curPerms, 'services') || Object.create(null);
+  const nextSvc = ownObj(nextPerms, 'services') || Object.create(null);
+  const curProvides = Array.isArray(ownProp(curSvc, 'provide')) ? ownProp(curSvc, 'provide') : [];
+  const nextProvides = Array.isArray(ownProp(nextSvc, 'provide')) ? ownProp(nextSvc, 'provide') : [];
   const prevProvideMap = new Map();
   for (const p of curProvides) {
-    if (p && typeof p === 'object' && typeof p.name === 'string' && p.name.trim()) {
-      prevProvideMap.set(p.name.trim(), toNormalizedEntrySet(p.allowedCallers));
+    const rawName = ownProp(p, 'name');
+    if (p && typeof p === 'object' && typeof rawName === 'string' && rawName.trim()) {
+      prevProvideMap.set(rawName.trim(), toNormalizedEntrySet(ownProp(p, 'allowedCallers')));
     }
   }
   for (const p of nextProvides) {
-    const pName = p && typeof p === 'object' && typeof p.name === 'string' ? p.name.trim() : '';
+    const rawName = ownProp(p, 'name');
+    const pName = p && typeof p === 'object' && typeof rawName === 'string' ? rawName.trim() : '';
     if (!pName) continue;
     if (!prevProvideMap.has(pName)) {
       details.push(`services.provide:${pName}`);
     } else {
       const prevCallers = prevProvideMap.get(pName);
-      for (const caller of toNormalizedEntrySet(p.allowedCallers)) {
+      for (const caller of toNormalizedEntrySet(ownProp(p, 'allowedCallers'))) {
         if (!prevCallers.has(caller)) details.push(`services.provide.caller:${pName}:${caller}`);
       }
     }
   }
-  collectAddedEntries(curSvc.consume, nextSvc.consume, 'services.consume', details);
+  collectAddedEntries(ownProp(curSvc, 'consume'), ownProp(nextSvc, 'consume'), 'services.consume', details);
 }
 
 function collectUiAndSlotExpansions(curPerms, nextPerms, cur, next, details) {
-  const curUi = curPerms.ui && typeof curPerms.ui === 'object' ? curPerms.ui : {};
-  const nextUi = nextPerms.ui && typeof nextPerms.ui === 'object' ? nextPerms.ui : {};
+  const curUi = ownObj(curPerms, 'ui') || Object.create(null);
+  const nextUi = ownObj(nextPerms, 'ui') || Object.create(null);
   for (const flag of ['toasts', 'dialogs', 'overlays', 'commands', 'statusItems', 'sectionActions', 'settingsPages', 'canvas']) {
-    if (curUi[flag] === false && nextUi[flag] !== false) details.push(`permissions.ui.${flag}`);
+    if (ownProp(curUi, flag) === false && ownProp(nextUi, flag) !== false) details.push(`permissions.ui.${flag}`);
   }
-  const curSlots = Array.isArray(cur.uiSlots) ? cur.uiSlots : [];
-  const nextSlots = Array.isArray(next.uiSlots) ? next.uiSlots : [];
+  const curSlots = Array.isArray(ownProp(cur, 'uiSlots')) ? ownProp(cur, 'uiSlots') : [];
+  const nextSlots = Array.isArray(ownProp(next, 'uiSlots')) ? ownProp(next, 'uiSlots') : [];
   const prevSlotMap = new Map();
   for (const s of curSlots) {
-    if (s && typeof s === 'object' && typeof s.slotId === 'string') {
-      prevSlotMap.set(`${s.slot || ''}:${s.slotId}`, s);
+    const slotId = ownProp(s, 'slotId');
+    if (s && typeof s === 'object' && typeof slotId === 'string') {
+      prevSlotMap.set(`${ownProp(s, 'slot') || ''}:${slotId}`, s);
     }
   }
   for (const s of nextSlots) {
-    if (!s || typeof s !== 'object' || typeof s.slotId !== 'string') continue;
-    const key = `${s.slot || ''}:${s.slotId}`;
+    const slotId = ownProp(s, 'slotId');
+    if (!s || typeof s !== 'object' || typeof slotId !== 'string') continue;
+    const slotVal = ownProp(s, 'slot') || '';
+    const key = `${slotVal}:${slotId}`;
     const prevSlot = prevSlotMap.get(key);
     if (!prevSlot) {
       details.push(`uiSlots:${key}`);
-      if (s.slot === SLOT_KINDS.DOCUMENT_TRANSFORM) details.push('uiSlots.document-transform');
+      if (slotVal === SLOT_KINDS.DOCUMENT_TRANSFORM) details.push('uiSlots.document-transform');
     } else {
-      if (prevSlot.shadow !== false && s.shadow === false) details.push(`uiSlots.shadowFalse:${s.slotId}`);
-      if (!prevSlot.exclusive && s.exclusive === true) details.push(`uiSlots.exclusive:${s.slotId}`);
-      if ((prevSlot.scope || SLOT_SCOPES.ADDON_OWNED) !== (s.scope || SLOT_SCOPES.ADDON_OWNED)) {
-        details.push(`uiSlots.scope:${s.slotId}:${s.scope || SLOT_SCOPES.ADDON_OWNED}`);
-      }
-      if ((prevSlot.anchor || '') !== (s.anchor || '')) {
-        details.push(`uiSlots.anchor:${s.slotId}:${s.anchor || ''}`);
-      }
+      if (ownProp(prevSlot, 'shadow') !== false && ownProp(s, 'shadow') === false) details.push(`uiSlots.shadowFalse:${slotId}`);
+      if (!ownProp(prevSlot, 'exclusive') && ownProp(s, 'exclusive') === true) details.push(`uiSlots.exclusive:${slotId}`);
+      const prevScope = ownProp(prevSlot, 'scope') || SLOT_SCOPES.ADDON_OWNED;
+      const nextScope = ownProp(s, 'scope') || SLOT_SCOPES.ADDON_OWNED;
+      if (prevScope !== nextScope) details.push(`uiSlots.scope:${slotId}:${nextScope}`);
+      const prevAnchor = ownProp(prevSlot, 'anchor') || '';
+      const nextAnchor = ownProp(s, 'anchor') || '';
+      if (prevAnchor !== nextAnchor) details.push(`uiSlots.anchor:${slotId}:${nextAnchor}`);
     }
   }
-  const curIso = cur.isolation && typeof cur.isolation === 'object' ? cur.isolation : {};
-  const nextIso = next.isolation && typeof next.isolation === 'object' ? next.isolation : {};
-  if (curIso.noTranslate !== false && nextIso.noTranslate === false) details.push('isolation.noTranslate:false');
-  if (curIso.respectsNoTranslate !== false && nextIso.respectsNoTranslate === false) details.push('isolation.respectsNoTranslate:false');
-  const curIsoNs = typeof curIso.storageNamespace === 'string' ? curIso.storageNamespace.trim() : '';
-  const nextIsoNs = typeof nextIso.storageNamespace === 'string' ? nextIso.storageNamespace.trim() : '';
+  const curIso = ownObj(cur, 'isolation') || Object.create(null);
+  const nextIso = ownObj(next, 'isolation') || Object.create(null);
+  if (ownProp(curIso, 'noTranslate') !== false && ownProp(nextIso, 'noTranslate') === false) details.push('isolation.noTranslate:false');
+  if (ownProp(curIso, 'respectsNoTranslate') !== false && ownProp(nextIso, 'respectsNoTranslate') === false) details.push('isolation.respectsNoTranslate:false');
+  const curIsoNsRaw = ownProp(curIso, 'storageNamespace');
+  const nextIsoNsRaw = ownProp(nextIso, 'storageNamespace');
+  const curIsoNs = typeof curIsoNsRaw === 'string' ? curIsoNsRaw.trim() : '';
+  const nextIsoNs = typeof nextIsoNsRaw === 'string' ? nextIsoNsRaw.trim() : '';
   if (curIsoNs !== nextIsoNs && nextIsoNs) details.push(`isolation.storageNamespace:${nextIsoNs}`);
-  const curIpc = typeof curIso.ipcChannelPrefix === 'string' ? curIso.ipcChannelPrefix.trim() : '';
-  const nextIpc = typeof nextIso.ipcChannelPrefix === 'string' ? nextIso.ipcChannelPrefix.trim() : '';
+  const curIpcRaw = ownProp(curIso, 'ipcChannelPrefix');
+  const nextIpcRaw = ownProp(nextIso, 'ipcChannelPrefix');
+  const curIpc = typeof curIpcRaw === 'string' ? curIpcRaw.trim() : '';
+  const nextIpc = typeof nextIpcRaw === 'string' ? nextIpcRaw.trim() : '';
   if (curIpc !== nextIpc && (nextIpc || curIpc)) details.push(`isolation.ipcChannelPrefix:${nextIpc}`);
 }
 
 function collectBridgeAndSecretsExpansions(curPerms, nextPerms, cur, next, details) {
-  const curSb = cur.settingsBridge || null;
-  const nextSb = next.settingsBridge || null;
-  if (nextSb && nextSb.fileName && (!curSb || curSb.fileName !== nextSb.fileName)) details.push(`settingsBridge:${nextSb.fileName}`);
-  if (nextSb && nextSb.rejectSecrets === false && (!curSb || curSb.rejectSecrets !== false)) {
+  const curSb = ownObj(cur, 'settingsBridge');
+  const nextSb = ownObj(next, 'settingsBridge');
+  const nextSbFile = ownProp(nextSb, 'fileName');
+  const curSbFile = ownProp(curSb, 'fileName');
+  if (nextSb && nextSbFile && (!curSb || curSbFile !== nextSbFile)) details.push(`settingsBridge:${nextSbFile}`);
+  if (nextSb && ownProp(nextSb, 'rejectSecrets') === false && (!curSb || ownProp(curSb, 'rejectSecrets') !== false)) {
     details.push('settingsBridge.rejectSecrets:false');
   }
-  const curSbBytes = curSb && Number.isInteger(curSb.maxBytes) ? curSb.maxBytes : 65536;
-  const nextSbBytes = nextSb && Number.isInteger(nextSb.maxBytes) ? nextSb.maxBytes : 65536;
+  const curSbRawBytes = ownProp(curSb, 'maxBytes');
+  const nextSbRawBytes = ownProp(nextSb, 'maxBytes');
+  const curSbBytes = curSb && Number.isInteger(curSbRawBytes) ? curSbRawBytes : 65536;
+  const nextSbBytes = nextSb && Number.isInteger(nextSbRawBytes) ? nextSbRawBytes : 65536;
   if (nextSb && nextSbBytes > curSbBytes) details.push('settingsBridge.maxBytes');
 
-  const curCb = cur.configBridge || curPerms.configBridge || null;
-  const nextCb = next.configBridge || nextPerms.configBridge || null;
+  const curCbTop = ownObj(cur, 'configBridge');
+  const curCbPerm = ownObj(curPerms, 'configBridge');
+  const curCb = hasConfigBridgeRules(curCbTop) ? curCbTop : curCbPerm || curCbTop;
+  const nextCbTop = ownObj(next, 'configBridge');
+  const nextCbPerm = ownObj(nextPerms, 'configBridge');
+  const nextCb = hasConfigBridgeRules(nextCbTop) ? nextCbTop : nextCbPerm || nextCbTop;
   collectConfigBridgeExpansions(curCb, nextCb, details);
 
-  const curSec = curPerms.secrets || null;
-  const nextSec = nextPerms.secrets || null;
-  if (!curSec && nextSec && typeof nextSec === 'object' && !Array.isArray(nextSec)) details.push('permissions.secrets');
-  if (nextSec && typeof nextSec === 'object') {
-    const cs = curSec || {};
-    if (nextSec.allowRead === true && cs.allowRead !== true) details.push('secrets.allowRead');
-    const cKeys = Number.isInteger(cs.maxKeys) ? cs.maxKeys : 32;
-    const nKeys = Number.isInteger(nextSec.maxKeys) ? nextSec.maxKeys : 32;
+  const curSec = ownObj(curPerms, 'secrets');
+  const nextSec = ownObj(nextPerms, 'secrets');
+  if (!curSec && nextSec) details.push('permissions.secrets');
+  if (nextSec) {
+    const cs = curSec || Object.create(null);
+    if (ownProp(nextSec, 'allowRead') === true && ownProp(cs, 'allowRead') !== true) details.push('secrets.allowRead');
+    const cRawKeys = ownProp(cs, 'maxKeys');
+    const nRawKeys = ownProp(nextSec, 'maxKeys');
+    const cKeys = Number.isInteger(cRawKeys) ? cRawKeys : 32;
+    const nKeys = Number.isInteger(nRawKeys) ? nRawKeys : 32;
     if (nKeys > cKeys) details.push('secrets.maxKeys');
-    const cBytes = Number.isInteger(cs.maxBytes) ? cs.maxBytes : 32768;
-    const nBytes = Number.isInteger(nextSec.maxBytes) ? nextSec.maxBytes : 32768;
+    const cRawBytes = ownProp(cs, 'maxBytes');
+    const nRawBytes = ownProp(nextSec, 'maxBytes');
+    const cBytes = Number.isInteger(cRawBytes) ? cRawBytes : 32768;
+    const nBytes = Number.isInteger(nRawBytes) ? nRawBytes : 32768;
     if (nBytes > cBytes) details.push('secrets.maxBytes');
   }
 }
 
 function collectRuntimeCapabilityExpansions(curPerms, nextPerms, cur, next, details) {
-  const curDom = curPerms.dom && typeof curPerms.dom === 'object' ? curPerms.dom : {};
-  const nextDom = nextPerms.dom && typeof nextPerms.dom === 'object' ? nextPerms.dom : {};
-  if (!curDom.documentTransform && nextDom.documentTransform === true) details.push('dom.documentTransform');
-  collectAddedEntries(curDom.anchors, nextDom.anchors, 'dom.anchors', details);
+  const curDom = ownObj(curPerms, 'dom') || Object.create(null);
+  const nextDom = ownObj(nextPerms, 'dom') || Object.create(null);
+  if (!ownProp(curDom, 'documentTransform') && ownProp(nextDom, 'documentTransform') === true) details.push('dom.documentTransform');
+  collectAddedEntries(ownProp(curDom, 'anchors'), ownProp(nextDom, 'anchors'), 'dom.anchors', details);
 
-  const curEv = curPerms.events && typeof curPerms.events === 'object' ? curPerms.events : {};
-  const nextEv = nextPerms.events && typeof nextPerms.events === 'object' ? nextPerms.events : {};
-  collectAddedEntries(curEv.subscribe, nextEv.subscribe, 'events.subscribe', details);
-  collectAddedEntries(curEv.emit, nextEv.emit, 'events.emit', details);
+  const curEv = ownObj(curPerms, 'events') || Object.create(null);
+  const nextEv = ownObj(nextPerms, 'events') || Object.create(null);
+  collectAddedEntries(ownProp(curEv, 'subscribe'), ownProp(nextEv, 'subscribe'), 'events.subscribe', details);
+  collectAddedEntries(ownProp(curEv, 'emit'), ownProp(nextEv, 'emit'), 'events.emit', details);
 
-  const curSt = curPerms.storage && typeof curPerms.storage === 'object' ? curPerms.storage : {};
-  const nextSt = nextPerms.storage && typeof nextPerms.storage === 'object' ? nextPerms.storage : {};
-  const cStBytes = Number.isInteger(curSt.maxBytes) ? curSt.maxBytes : 65536;
-  const nStBytes = Number.isInteger(nextSt.maxBytes) ? nextSt.maxBytes : 65536;
+  const curSt = ownObj(curPerms, 'storage') || Object.create(null);
+  const nextSt = ownObj(nextPerms, 'storage') || Object.create(null);
+  const cStRaw = ownProp(curSt, 'maxBytes');
+  const nStRaw = ownProp(nextSt, 'maxBytes');
+  const cStBytes = Number.isInteger(cStRaw) ? cStRaw : 65536;
+  const nStBytes = Number.isInteger(nStRaw) ? nStRaw : 65536;
   if (nStBytes > cStBytes) details.push('storage.maxBytes');
-  const curIso = cur.isolation && typeof cur.isolation === 'object' ? cur.isolation : {};
-  const nextIso = next.isolation && typeof next.isolation === 'object' ? next.isolation : {};
+  const curIso = ownObj(cur, 'isolation') || Object.create(null);
+  const nextIso = ownObj(next, 'isolation') || Object.create(null);
+  const cNsVal = ownProp(curSt, 'namespace');
+  const cIsoNsVal = ownProp(curIso, 'storageNamespace');
+  const cPidVal = ownProp(cur, 'pluginId');
   const cNs =
-    (typeof curSt.namespace === 'string' && curSt.namespace) ||
-    (typeof curIso.storageNamespace === 'string' && curIso.storageNamespace) ||
-    cur.pluginId ||
+    (typeof cNsVal === 'string' && cNsVal) ||
+    (typeof cIsoNsVal === 'string' && cIsoNsVal) ||
+    (typeof cPidVal === 'string' ? cPidVal : '') ||
     '';
+  const nNsVal = ownProp(nextSt, 'namespace');
+  const nIsoNsVal = ownProp(nextIso, 'storageNamespace');
+  const nPidVal = ownProp(next, 'pluginId');
   const nNs =
-    (typeof nextSt.namespace === 'string' && nextSt.namespace) ||
-    (typeof nextIso.storageNamespace === 'string' && nextIso.storageNamespace) ||
-    next.pluginId ||
+    (typeof nNsVal === 'string' && nNsVal) ||
+    (typeof nIsoNsVal === 'string' && nIsoNsVal) ||
+    (typeof nPidVal === 'string' ? nPidVal : '') ||
     '';
   if (nNs !== cNs) details.push('storage.namespace');
 }
@@ -2665,55 +2807,63 @@ function collectRuntimeCapabilityExpansions(curPerms, nextPerms, cur, next, deta
  * @returns {Record<string, unknown>}
  */
 function detectManifestPermissionExpansion(currentManifest, nextManifest) {
-  const cur = currentManifest && typeof currentManifest === 'object' ? currentManifest : {};
-  const next = nextManifest && typeof nextManifest === 'object' ? nextManifest : {};
-  const curPerms = cur.permissions && typeof cur.permissions === 'object' ? cur.permissions : {};
-  const nextPerms = next.permissions && typeof next.permissions === 'object' ? next.permissions : {};
+  const cur = currentManifest && typeof currentManifest === 'object' ? currentManifest : Object.create(null);
+  const next = nextManifest && typeof nextManifest === 'object' ? nextManifest : Object.create(null);
+  const curPerms = ownObj(cur, 'permissions') || Object.create(null);
+  const nextPerms = ownObj(next, 'permissions') || Object.create(null);
   const details = [];
 
-  if (cur.trustLevel !== TRUST_LEVELS.TRUSTED && next.trustLevel === TRUST_LEVELS.TRUSTED) {
+  if (ownProp(cur, 'trustLevel') !== TRUST_LEVELS.TRUSTED && ownProp(next, 'trustLevel') === TRUST_LEVELS.TRUSTED) {
     details.push('trustLevel:trusted');
   }
-  const curRenderer = Boolean(cur.entry && cur.entry.rendererBundle && typeof cur.entry.rendererBundle === 'object');
-  const nextRenderer = Boolean(next.entry && next.entry.rendererBundle && typeof next.entry.rendererBundle === 'object');
+  const curEntry = ownObj(cur, 'entry');
+  const nextEntry = ownObj(next, 'entry');
+  const curRenderer = Boolean(ownObj(curEntry, 'rendererBundle'));
+  const nextRenderer = Boolean(ownObj(nextEntry, 'rendererBundle'));
   if (!curRenderer && nextRenderer) details.push('entry.rendererBundle');
-  const curMain = cur.entry && typeof cur.entry.mainHookScript === 'string' ? cur.entry.mainHookScript.trim() : '';
-  const nextMain = next.entry && typeof next.entry.mainHookScript === 'string' ? next.entry.mainHookScript.trim() : '';
+  const curMainRaw = ownProp(curEntry, 'mainHookScript');
+  const nextMainRaw = ownProp(nextEntry, 'mainHookScript');
+  const curMain = typeof curMainRaw === 'string' ? curMainRaw.trim() : '';
+  const nextMain = typeof nextMainRaw === 'string' ? nextMainRaw.trim() : '';
   if (!curMain && nextMain) details.push('entry.mainHookScript');
 
-  collectAddedEntries(cur.capabilities, next.capabilities, 'capability', details);
-  const curCompat = cur.compatibility && typeof cur.compatibility === 'object' ? cur.compatibility : {};
-  const nextCompat = next.compatibility && typeof next.compatibility === 'object' ? next.compatibility : {};
-  const curProfiles = curCompat.hostProfiles || (curCompat.hostProfile ? [curCompat.hostProfile] : []);
-  const nextProfiles = nextCompat.hostProfiles || (nextCompat.hostProfile ? [nextCompat.hostProfile] : []);
+  collectAddedEntries(ownProp(cur, 'capabilities'), ownProp(next, 'capabilities'), 'capability', details);
+  const curCompat = ownObj(cur, 'compatibility') || Object.create(null);
+  const nextCompat = ownObj(next, 'compatibility') || Object.create(null);
+  const curHp = ownProp(curCompat, 'hostProfile');
+  const nextHp = ownProp(nextCompat, 'hostProfile');
+  const curProfiles = ownProp(curCompat, 'hostProfiles') || (curHp ? [curHp] : []);
+  const nextProfiles = ownProp(nextCompat, 'hostProfiles') || (nextHp ? [nextHp] : []);
   collectAddedEntries(curProfiles, nextProfiles, 'hostProfile', details);
   if (Array.isArray(curProfiles) && curProfiles.length > 0 && (!Array.isArray(nextProfiles) || nextProfiles.length === 0)) {
     details.push('compatibility.hostProfiles:unrestricted');
   }
   const ALL_SURFACES = [HOST_SURFACES.DESKTOP, HOST_SURFACES.REMOTE_WEB];
-  const curSurfaces = Array.isArray(curCompat.surfaces) && curCompat.surfaces.length > 0 ? curCompat.surfaces : ALL_SURFACES;
-  const nextSurfaces = Array.isArray(nextCompat.surfaces) && nextCompat.surfaces.length > 0 ? nextCompat.surfaces : ALL_SURFACES;
+  const curSurfRaw = ownProp(curCompat, 'surfaces');
+  const nextSurfRaw = ownProp(nextCompat, 'surfaces');
+  const curSurfaces = Array.isArray(curSurfRaw) && curSurfRaw.length > 0 ? curSurfRaw : ALL_SURFACES;
+  const nextSurfaces = Array.isArray(nextSurfRaw) && nextSurfRaw.length > 0 ? nextSurfRaw : ALL_SURFACES;
   collectAddedEntries(curSurfaces, nextSurfaces, 'compatibility.surfaces', details);
-  const curExcl = toNormalizedEntrySet(curCompat.excludeHostProfiles);
-  const nextExcl = toNormalizedEntrySet(nextCompat.excludeHostProfiles);
+  const curExcl = toNormalizedEntrySet(ownProp(curCompat, 'excludeHostProfiles'));
+  const nextExcl = toNormalizedEntrySet(ownProp(nextCompat, 'excludeHostProfiles'));
   for (const excluded of curExcl) {
     if (!nextExcl.has(excluded)) details.push(`compatibility.excludeHostProfiles.removed:${excluded}`);
   }
 
-  const curNet = curPerms.net || {};
-  const nextNet = nextPerms.net || {};
-  if (curNet.userApprovedHttps !== true && nextNet.userApprovedHttps === true) {
+  const curNet = ownObj(curPerms, 'net') || Object.create(null);
+  const nextNet = ownObj(nextPerms, 'net') || Object.create(null);
+  if (ownProp(curNet, 'userApprovedHttps') !== true && ownProp(nextNet, 'userApprovedHttps') === true) {
     details.push('net.userApprovedHttps');
   }
-  collectAddedEntries(curNet.httpsHosts, nextNet.httpsHosts, 'net.httpsHosts', details, { lowerCase: true });
-  collectAddedEntries(curNet.localLoopback, nextNet.localLoopback, 'net.localLoopback', details);
+  collectAddedEntries(ownProp(curNet, 'httpsHosts'), ownProp(nextNet, 'httpsHosts'), 'net.httpsHosts', details, { lowerCase: true });
+  collectAddedEntries(ownProp(curNet, 'localLoopback'), ownProp(nextNet, 'localLoopback'), 'net.localLoopback', details);
 
-  const curUpdate = cur.update && typeof cur.update === 'object' ? cur.update : {};
-  const nextUpdate = next.update && typeof next.update === 'object' ? next.update : {};
+  const curUpdate = ownObj(cur, 'update') || Object.create(null);
+  const nextUpdate = ownObj(next, 'update') || Object.create(null);
   const curChannel =
-    curUpdate.channel === UPDATE_CHANNELS.PRERELEASE ? UPDATE_CHANNELS.PRERELEASE : UPDATE_CHANNELS.STABLE;
+    ownProp(curUpdate, 'channel') === UPDATE_CHANNELS.PRERELEASE ? UPDATE_CHANNELS.PRERELEASE : UPDATE_CHANNELS.STABLE;
   const nextChannel =
-    nextUpdate.channel === UPDATE_CHANNELS.PRERELEASE ? UPDATE_CHANNELS.PRERELEASE : UPDATE_CHANNELS.STABLE;
+    ownProp(nextUpdate, 'channel') === UPDATE_CHANNELS.PRERELEASE ? UPDATE_CHANNELS.PRERELEASE : UPDATE_CHANNELS.STABLE;
   if (curChannel !== UPDATE_CHANNELS.PRERELEASE && nextChannel === UPDATE_CHANNELS.PRERELEASE) {
     details.push('update.channel:prerelease');
   }
@@ -2961,7 +3111,7 @@ async function pruneDuplicateManifestFilesAsync(addonsDir, lockedEntries, plugin
         if (dupStat && !dupStat.isSymbolicLink() && dupStat.isFile()) await fs.promises.unlink(existing.source);
       } catch (rmErr) {
         if (rmErr && rmErr.code !== 'ENOENT') {
-          process.stderr.write(`[github-addon-installer] duplicate manifest cleanup warning: ${toSafeClosedErrorCode(rmErr, 'ERR_MANIFEST_PRUNE_FAILED')}\n`);
+          void (toSafeClosedErrorCode(rmErr, 'ERR_MANIFEST_PRUNE_FAILED'));
         }
       }
     }
@@ -3023,9 +3173,14 @@ async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, man
     }
     const rollbackCommittedPlugin = async () => {
       if (wasFreshInstall) {
+        let rmFailedErr = null;
         await tryRemovePathQuietly(targetPluginDir, fs.promises, (rmErr) => {
-          process.stderr.write(`[github-addon-installer] fresh install rollback warning: ${toSafeClosedErrorCode(rmErr, 'ERR_ROLLBACK_FAILED')}\n`);
+          rmFailedErr = rmErr;
+          void (toSafeClosedErrorCode(rmErr, 'ERR_ROLLBACK_FAILED'));
         });
+        if (rmFailedErr) {
+          return { ok: false, rollbackErrorCode: toSafeClosedErrorCode(rmFailedErr, 'ERR_PLUGIN_ROLLBACK_FAILED') };
+        }
         return { ok: true, rollbackErrorCode: null };
       }
       if (syncRes && typeof syncRes.rollback === 'function') {
@@ -3086,7 +3241,7 @@ async function computeInstalledAddonEntryHashesAsync(targetPluginDir, entry) {
         })
       ).bundleSha256;
     } catch (snapErr) {
-      process.stderr.write(`[github-addon-installer] renderer hash warning: ${toSafeClosedErrorCode(snapErr, 'ERR_BUNDLE_HASH_FAILED')}\n`);
+      void (toSafeClosedErrorCode(snapErr, 'ERR_BUNDLE_HASH_FAILED'));
       liveRendererBundleSha256 = null;
     }
   }
@@ -3095,7 +3250,7 @@ async function computeInstalledAddonEntryHashesAsync(targetPluginDir, entry) {
     try {
       mainHookBundleSha256 = (await snapshotPluginBundleInMemoryAsync(targetPluginDir)).bundleSha256;
     } catch (snapErr) {
-      process.stderr.write(`[github-addon-installer] mainHook hash warning: ${toSafeClosedErrorCode(snapErr, 'ERR_BUNDLE_HASH_FAILED')}\n`);
+      void (toSafeClosedErrorCode(snapErr, 'ERR_BUNDLE_HASH_FAILED'));
       mainHookBundleSha256 = null;
     }
   }
@@ -3281,29 +3436,31 @@ async function buildGitHubInstallSuccessResultAsync({ parsed, fetched, prepared,
  * @param {{ repoUrl?: unknown, ref?: unknown | null, addonsDir?: unknown, pluginsRootDir?: unknown, profile?: Record<string, unknown>, hostVersion?: unknown, trustedSourcesPath?: unknown | null, trustedSourcesPolicy?: unknown | null, expectedPluginId?: unknown | null, minVersionExclusive?: unknown | null, allowDowngrade?: boolean, existingPluginSources?: unknown | null, disallowPermissionExpansionFrom?: unknown | null, fsPort?: unknown | null, httpsModule?: unknown | null, lookupFn?: unknown | null, fetchJson?: unknown | null, fetchBuffer?: unknown | null, loadRawManifests?: unknown | null, loadRawManifestsAsync?: unknown | null, recordDiag?: unknown }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function installAddonFromGitHub({
-  repoUrl,
-  ref = null,
-  addonsDir,
-  pluginsRootDir,
-  profile = {},
-  hostVersion = HOST_VERSION,
-  trustedSourcesPath = null,
-  trustedSourcesPolicy = null,
-  expectedPluginId = null,
-  minVersionExclusive = null,
-  allowDowngrade = false,
-  existingPluginSources = null,
-  disallowPermissionExpansionFrom = null,
-  fsPort = null,
-  httpsModule = null,
-  lookupFn = null,
-  fetchJson = null,
-  fetchBuffer = null,
-  loadRawManifests = null,
-  loadRawManifestsAsync = null,
-  recordDiag = () => {},
-} = {}) {
+async function installAddonFromGitHub(rawOpts = {}) {
+  const safeOpts = rawOpts && typeof rawOpts === 'object' ? Object.assign(Object.create(null), rawOpts) : Object.create(null);
+  const {
+    repoUrl,
+    ref = null,
+    addonsDir,
+    pluginsRootDir,
+    profile = {},
+    hostVersion = HOST_VERSION,
+    trustedSourcesPath = null,
+    trustedSourcesPolicy = null,
+    expectedPluginId = null,
+    minVersionExclusive = null,
+    allowDowngrade = false,
+    existingPluginSources = null,
+    disallowPermissionExpansionFrom = null,
+    fsPort = null,
+    httpsModule = null,
+    lookupFn = null,
+    fetchJson = null,
+    fetchBuffer = null,
+    loadRawManifests = null,
+    loadRawManifestsAsync = null,
+    recordDiag = () => {},
+  } = safeOpts;
   const parsed = parseGitHubRepoUrl(repoUrl, ref);
   if (!parsed.ok) return { ok: false, reason: parsed.reason };
   const dirCheck = await validateInstallTargetDirsAsync(addonsDir, pluginsRootDir);
@@ -3380,7 +3537,7 @@ async function installAddonFromGitHub({
       recordDiag(
         DIAGNOSTIC_LOG_LEVELS.WARN,
         'GITHUB_INSTALL_TMP_CLEANUP_ERR',
-        cleanupErr && cleanupErr.message ? cleanupErr.message : String(cleanupErr)
+        toSafeClosedErrorCode(cleanupErr, 'ERR_TMP_CLEANUP_FAILED')
       );
     }
   }

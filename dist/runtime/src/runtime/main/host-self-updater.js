@@ -286,8 +286,24 @@ function validateRuntimeManifestEntry(realRuntimeDir, rel, expectedHash) {
     return { ok: false, reason: 'ERR_RUNTIME_BUILD_MANIFEST_INVALID' };
   }
   const full = path.join(realRuntimeDir, ...rel.split('/'));
+  if (isUnsafePlatformPath(full) || hasUnsafeAncestorDirectory(full)) {
+    return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+  }
   const checkRel = path.relative(realRuntimeDir, path.resolve(full));
   if (!checkRel || checkRel.startsWith('..') || path.isAbsolute(checkRel)) {
+    return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+  }
+  try {
+    const st = lstatSafeNoFollow(full, fs, { bigint: true });
+    if (!st || st.isSymbolicLink() || !st.isFile() || statNlinkExceedsOne(st)) {
+      return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+    }
+    const realFull = fs.realpathSync(full);
+    const realCheckRel = path.relative(realRuntimeDir, realFull);
+    if (!realCheckRel || realCheckRel === '..' || realCheckRel.startsWith(`..${path.sep}`) || path.isAbsolute(realCheckRel)) {
+      return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
+    }
+  } catch (_err) {
     return { ok: false, reason: 'ERR_RUNTIME_INTEGRITY_MISMATCH' };
   }
   return { ok: true, full };
@@ -961,7 +977,7 @@ async function extractAndVerifyHostRuntimeAsync(archiveBuffer, extractDir, targe
   return { ok: true, extractedRuntimeDir, treeCheck };
 }
 
-async function ensureSafeRuntimeBaseDirectoryAsync(effectiveRuntimeBase, fsPromises = fs.promises) {
+async function ensureSafeRuntimeBaseDirectoryAsync(effectiveRuntimeBase, fsPromises = fs.promises, recordDiag = null) {
   if (await hasUnsafeAncestorDirectoryAsync(effectiveRuntimeBase, { fsPromises })) return false;
   await fsPromises.mkdir(effectiveRuntimeBase, { recursive: true, mode: 0o700 });
   if (await hasUnsafeAncestorDirectoryAsync(effectiveRuntimeBase, { fsPromises })) return false;
@@ -971,8 +987,8 @@ async function ensureSafeRuntimeBaseDirectoryAsync(effectiveRuntimeBase, fsPromi
     try {
       await fsPromises.chmod(effectiveRuntimeBase, 0o700);
     } catch (chmodErr) {
-      if (chmodErr && !UNSUPPORTED_CHMOD_CODES.has(chmodErr.code)) {
-        process.stderr.write(`[host-self-updater] chmod warning: ${toSafeUpdaterErrCode(chmodErr, 'ERR_CHMOD_FAILED')}\n`);
+      if (chmodErr && !UNSUPPORTED_CHMOD_CODES.has(chmodErr.code) && typeof recordDiag === 'function') {
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'RUNTIME_BASE_CHMOD_ERR', toSafeUpdaterErrCode(chmodErr, 'ERR_CHMOD_FAILED'));
       }
     }
   }
@@ -1195,7 +1211,8 @@ async function executeSelfUpdateSwap({ relInfo, effectiveLoaderPath, effectiveRu
       `${currentHostVersion || 'unknown'} -> ${relInfo.targetVersion} (buildSha8=${extracted.treeCheck.buildSha8}, ${relInfo.verifiedTier})`
     );
   } catch (diagErr) {
-    process.stderr.write(`[host-self-updater] post-commit diag warning: ${toSafeUpdaterErrCode(diagErr, 'ERR_DIAG_LOG_FAILED')}\n`);
+    // Diagnostic sink itself threw; retain closed code without re-throwing after committed self-update.
+    void toSafeUpdaterErrCode(diagErr, 'ERR_DIAG_LOG_FAILED');
   }
   return {
     ok: true,

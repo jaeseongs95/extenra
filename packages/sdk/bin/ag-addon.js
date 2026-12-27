@@ -1276,6 +1276,14 @@ function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel) 
     });
   } catch (esmErr) {
     const msg = esmErr && esmErr.message ? esmErr.message : String(esmErr);
+    if (esmErr && esmErr.code === 'ERR_BUNDLE_SYNTAX_INVALID') {
+      const policyMod = loadAnalyzerPolicyModule();
+      const diagnostics =
+        policyMod && typeof policyMod.buildDiagnosticsFromEntries === 'function'
+          ? policyMod.buildDiagnosticsFromEntries([msg])
+          : [];
+      return { ok: false, reason: 'ERR_BUNDLE_SYNTAX_INVALID', diagnostics, errors: [msg] };
+    }
     return { ok: false, reason: SDK_CLI_ERROR.ESM_UNSUPPORTED_SYNTAX, errors: [msg] };
   }
 
@@ -1734,7 +1742,10 @@ function runSdkCli(argv = process.argv.slice(2), options = {}) {
   };
   if (cmd === SDK_COMMAND.INIT) return cmdInit(arg1 || '.', arg2 || 'my-addon');
   if (cmd === SDK_COMMAND.CHECK) return cmdCheck(arg1 || '.', cmdOpts);
-  if (cmd === SDK_COMMAND.DEV) return { ...cmdCheck(arg1 || '.', cmdOpts), command: SDK_COMMAND.DEV, watchReady: true };
+  if (cmd === SDK_COMMAND.DEV) {
+    const checkRes = cmdCheck(arg1 || '.', cmdOpts);
+    return { ...checkRes, command: SDK_COMMAND.DEV, watchReady: Boolean(checkRes && checkRes.ok) };
+  }
   if (cmd === SDK_COMMAND.BUILD || cmd === SDK_COMMAND.PACK) return cmdBuildOrPack(arg1 || '.', cmd, cmdOpts);
   return { ok: false, errors: [`Unknown command: ${cmd}`] };
 }

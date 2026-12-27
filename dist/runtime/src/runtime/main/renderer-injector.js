@@ -85,6 +85,22 @@ function createRendererInjector({
   const deliveredSettingsKeyByWcId = new Map(); // wcId -> Map<pluginId, string> (per-window delivery dedup)
   const lifecycleStatesByWcId = new Map(); // wcId -> Map<pluginId, state> (multi-window state isolation)
   const navAttemptSeqByWcId = new Map(); // wcId -> incremented on did-start-navigation to abort in-flight loops without bricking live doc
+  const pendingRevokedPlugins = new Set(); // synchronously revoked plugins awaiting World 998 dispose
+  const revocationSeqByPlugin = new Map(); // per-plugin monotonic revocation counter to abort in-flight injections
+
+  function ownProp(obj, key) {
+    return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
+  }
+
+  function ownObj(obj, key) {
+    const val = ownProp(obj, key);
+    return val && typeof val === 'object' && !Array.isArray(val) ? val : null;
+  }
+
+  function toClosedRendererDiagCode(err, fallback) {
+    const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : '';
+    return code || fallback;
+  }
 
   function settingsDeliveryKey(snap) {
     if (!snap || typeof snap !== 'object') return 'null';
@@ -179,7 +195,7 @@ function createRendererInjector({
   function enqueue(wcId, task) {
     const prev = queuesByWcId.get(wcId) || Promise.resolve();
     const next = prev.then(task, task).catch((err) => {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'RENDERER_INJECT_QUEUE_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'RENDERER_INJECT_QUEUE_ERR', toClosedRendererDiagCode(err, 'ERR_RENDERER_INJECT_QUEUE_FAILED'));
     }).finally(() => {
       if (queuesByWcId.get(wcId) === next) {
         queuesByWcId.delete(wcId);
@@ -343,34 +359,29 @@ function createRendererInjector({
   }
 
   function extractAddonNetAndSecrets(manifest, effectiveTrustLevel, pluginId) {
-    const netSpec =
-      manifest.permissions && manifest.permissions.net && typeof manifest.permissions.net === 'object'
-        ? manifest.permissions.net
-        : null;
-    const httpsHosts = netSpec && Array.isArray(netSpec.httpsHosts) ? netSpec.httpsHosts.slice() : [];
+    const perms = ownObj(manifest, 'permissions');
+    const netSpec = ownObj(perms, 'net');
+    const rawHttpsHosts = ownProp(netSpec, 'httpsHosts');
+    const httpsHosts = Array.isArray(rawHttpsHosts) ? rawHttpsHosts.slice() : [];
     const userApprovedHttps = Boolean(
-      netSpec && netSpec.userApprovedHttps === true && effectiveTrustLevel === TRUST_LEVELS.TRUSTED
+      netSpec && ownProp(netSpec, 'userApprovedHttps') === true && effectiveTrustLevel === TRUST_LEVELS.TRUSTED
     );
     const allowLoopback = effectiveTrustLevel === TRUST_LEVELS.TRUSTED;
+    const rawLoopback = ownProp(netSpec, 'localLoopback');
     const localLoopback =
-      allowLoopback && netSpec && Array.isArray(netSpec.localLoopback) ? netSpec.localLoopback.slice() : [];
+      allowLoopback && Array.isArray(rawLoopback) ? rawLoopback.slice() : [];
     const netBinding =
       httpsHosts.length > 0 || userApprovedHttps || localLoopback.length > 0
         ? { pluginId, httpsHosts, userApprovedHttps, localLoopback, allowLoopback }
         : null;
 
     const rawSecrets =
-      effectiveTrustLevel === TRUST_LEVELS.TRUSTED &&
-      manifest.permissions &&
-      manifest.permissions.secrets &&
-      typeof manifest.permissions.secrets === 'object'
-        ? manifest.permissions.secrets
-        : null;
+      effectiveTrustLevel === TRUST_LEVELS.TRUSTED ? ownObj(perms, 'secrets') : null;
     const secretsSpec = rawSecrets
       ? {
-          maxKeys: rawSecrets.maxKeys,
-          maxBytes: rawSecrets.maxBytes,
-          allowRead: rawSecrets.allowRead === true,
+          maxKeys: ownProp(rawSecrets, 'maxKeys'),
+          maxBytes: ownProp(rawSecrets, 'maxBytes'),
+          allowRead: ownProp(rawSecrets, 'allowRead') === true,
         }
       : null;
     return { netBinding, secretsSpec };
@@ -388,20 +399,26 @@ function createRendererInjector({
   }
 
   async function extractAddonBridgeSpecsAsync(manifest, isTrusted, pluginId) {
-    const rawSettings = manifest.settingsBridge;
+    const rawSettings = ownObj(manifest, 'settingsBridge');
+    const rawFileName = ownProp(rawSettings, 'fileName');
     const settingsSpec =
-      rawSettings && typeof rawSettings === 'object' && typeof rawSettings.fileName === 'string' && rawSettings.fileName.length > 0
-        ? rawSettings
+      rawSettings && typeof rawFileName === 'string' && rawFileName.length > 0
+        ? {
+            fileName: rawFileName,
+            maxBytes: ownProp(rawSettings, 'maxBytes'),
+            rejectSecrets: ownProp(rawSettings, 'rejectSecrets') !== false,
+          }
         : null;
     const hasSettingsBridge = Boolean(settingsSpec && isTrusted);
     const initialSettingsSnapshot = hasSettingsBridge
       ? await readSettingsSnapshotForAddonAsync(pluginId, settingsSpec)
       : null;
 
-    const rawConfig = manifest.configBridge;
+    const rawConfig = ownObj(manifest, 'configBridge');
+    const rawScopes = ownProp(rawConfig, 'scopes');
     const configSpec =
-      rawConfig && typeof rawConfig === 'object' && Array.isArray(rawConfig.scopes) && rawConfig.scopes.length > 0
-        ? rawConfig
+      rawConfig && Array.isArray(rawScopes) && rawScopes.length > 0
+        ? { scopes: rawScopes }
         : null;
     const hasConfigBridge = Boolean(configSpec && isTrusted);
     const configScopes = hasConfigBridge ? await buildConfigScopesForAddonAsync(configSpec) : [];
@@ -409,8 +426,9 @@ function createRendererInjector({
   }
 
   async function extractAddonStorageSnapshotAsync(manifest, pluginId) {
-    const storagePerm = manifest.permissions && manifest.permissions.storage;
-    const rawMax = storagePerm && typeof storagePerm === 'object' ? Number(storagePerm.maxBytes) : 65536;
+    const perms = ownObj(manifest, 'permissions');
+    const storagePerm = ownObj(perms, 'storage');
+    const rawMax = storagePerm ? Number(ownProp(storagePerm, 'maxBytes')) : 65536;
     const storageMaxBytes = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 65536;
     let initialStorageRead = null;
     if (pluginStorageStore) {
@@ -621,13 +639,16 @@ function createRendererInjector({
     return { aborted: false, runNonce: stageRes.runNonce };
   }
 
-  async function executeStagedPluginInWorld(worldCtx, addon, spec, runNonce, emittedBundle) {
+  async function executeStagedPluginInWorld(worldCtx, addon, spec, runNonce, emittedBundle, startRevSeq) {
     const { contents, wcId, hostToken, injectedSet, maps, isStillCurrent } = worldCtx;
+    const isPluginStillValid = () =>
+      isStillCurrent() && (revocationSeqByPlugin.get(addon.pluginId) || 0) === startRevSeq;
+    if (!isPluginStillValid()) return false;
     const runCode = buildPluginPhase2Code(emittedBundle.registerModulesSource, emittedBundle.entryKey, runNonce);
     bindPreExecCapabilities(maps, addon.pluginId, spec);
     try {
       const execRes = await execInWorld(contents, runCode, `plugin:${addon.pluginId}`);
-      if (!isStillCurrent()) {
+      if (!isPluginStillValid()) {
         maps.clearPluginBindings(addon.pluginId);
         return false;
       }
@@ -646,9 +667,9 @@ function createRendererInjector({
           spec,
           hostToken,
           maps.trustedSettingsMap,
-          isStillCurrent
+          isPluginStillValid
         );
-        if (!stillValid || !isStillCurrent()) {
+        if (!stillValid || !isPluginStillValid()) {
           maps.clearPluginBindings(addon.pluginId);
           injectedSet.delete(addon.pluginId);
           shaMap.delete(addon.pluginId);
@@ -663,7 +684,7 @@ function createRendererInjector({
       await clearAndDisposeAfterFailure(contents, addon.pluginId, runNonce, hostToken, 'dispose-after-fail');
     } catch (err) {
       maps.clearPluginBindings(addon.pluginId);
-      if (!isStillCurrent()) {
+      if (!isPluginStillValid()) {
         injectedSet.delete(addon.pluginId);
         const failShaMap = injectedBundleShaByWcId.get(wcId);
         if (failShaMap) failShaMap.delete(addon.pluginId);
@@ -677,6 +698,9 @@ function createRendererInjector({
 
   async function injectSingleAddon(worldCtx, addon, policy) {
     const { contents, wcId, hostToken, injectedSet, isStillCurrent } = worldCtx;
+    const startRevSeq = revocationSeqByPlugin.get(addon.pluginId) || 0;
+    const isPluginStillValid = () =>
+      isStillCurrent() && (revocationSeqByPlugin.get(addon.pluginId) || 0) === startRevSeq;
     const pluginRootDir = addon.resolvedEntries && addon.resolvedEntries.pluginRootDir;
     const bundleRoot = addon.resolvedEntries && addon.resolvedEntries.rendererBundleRoot;
     if (!pluginRootDir || !bundleRoot) {
@@ -687,6 +711,7 @@ function createRendererInjector({
       strictTrustPolicy,
     });
     if (!isStillCurrent()) return false;
+    if (!isPluginStillValid()) return true;
     if (!verified.ok) {
       setWindowLifecycleState(wcId, addon.pluginId, LIFECYCLE_STATES.FAILED);
       const isMissing =
@@ -713,15 +738,17 @@ function createRendererInjector({
     }
     const spec = await buildAddonInjectionSpecAsync(addon, verified);
     if (!isStillCurrent()) return false;
-    const staged = await stagePluginInWorld(contents, wcId, addon, spec, hostToken, injectedSet, isStillCurrent);
-    if (staged.aborted) return false;
+    if (!isPluginStillValid()) return true;
+    const staged = await stagePluginInWorld(contents, wcId, addon, spec, hostToken, injectedSet, isPluginStillValid);
+    if (staged.aborted) return isStillCurrent();
     if (!staged.runNonce) return true;
     return executeStagedPluginInWorld(
       worldCtx,
       addon,
       spec,
       staged.runNonce,
-      { registerModulesSource, entryKey: verified.snapshot.entryKey, bundleSha256: verified.bundleSha256 || verified.snapshot.bundleSha256 || null }
+      { registerModulesSource, entryKey: verified.snapshot.entryKey, bundleSha256: verified.bundleSha256 || verified.snapshot.bundleSha256 || null },
+      startRevSeq
     );
   }
 
@@ -761,6 +788,7 @@ function createRendererInjector({
     const maps = ensureWcBindingMaps(wcId);
     const hostToken = hostTokensByWcId.get(wcId) || null;
     const activeIds = new Set();
+    const revSeqAtPlan = new Map(revocationSeqByPlugin);
 
     for (const addon of activeRendererAddons) {
       if (!isSameDocumentGen()) return;
@@ -793,6 +821,13 @@ function createRendererInjector({
         maps.clearPluginBindings
       );
       if (!keepGoing) return;
+
+      for (const revId of Array.from(pendingRevokedPlugins)) {
+        if ((revocationSeqByPlugin.get(revId) || 0) !== (revSeqAtPlan.get(revId) || 0)) continue;
+        if (!injectedSet.has(revId) || activeIds.has(revId)) {
+          pendingRevokedPlugins.delete(revId);
+        }
+      }
 
       const worldCtx = { contents, wcId, hostToken, injectedSet, maps, isStillCurrent };
       for (const addon of activeRendererAddons) {
@@ -839,7 +874,7 @@ function createRendererInjector({
             if (!isStillCurrent()) return;
             setDeliveredSettingsKey(wcId, pluginId, snapshot);
           } catch (err) {
-            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_PUSH_ERR', `${pluginId}@wc${wcId}: ${err && err.message ? err.message : String(err)}`);
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'SETTINGS_PUSH_ERR', `${pluginId}@wc${wcId}: ${toClosedRendererDiagCode(err, 'ERR_SETTINGS_PUSH_FAILED')}`);
           }
         })
       );
@@ -871,7 +906,7 @@ function createRendererInjector({
               `host-locale-push:${cleanLocale}`
             );
           } catch (err) {
-            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_LOCALE_PUSH_ERR', `wc${wcId}: ${err && err.message ? err.message : String(err)}`);
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'HOST_LOCALE_PUSH_ERR', `wc${wcId}: ${toClosedRendererDiagCode(err, 'ERR_HOST_LOCALE_PUSH_FAILED')}`);
           }
         })
       );
@@ -901,7 +936,7 @@ function createRendererInjector({
               'update-status-push'
             );
           } catch (err) {
-            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATUS_PUSH_ERR', `wc${wcId}: ${err && err.message ? err.message : String(err)}`);
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_STATUS_PUSH_ERR', `wc${wcId}: ${toClosedRendererDiagCode(err, 'ERR_UPDATE_STATUS_PUSH_FAILED')}`);
           }
         })
       );
@@ -911,6 +946,7 @@ function createRendererInjector({
 
   function isPluginActiveInWindow(wcId, pluginId) {
     if (typeof pluginId !== 'string' || !pluginId) return false;
+    if (pendingRevokedPlugins.has(pluginId)) return false;
     const set = injectedPluginsByWcId.get(wcId);
     return Boolean(set && set.has(pluginId));
   }
@@ -1161,6 +1197,8 @@ function createRendererInjector({
 
   function revokePluginImmediately(pluginId) {
     if (typeof pluginId !== 'string' || !pluginId) return;
+    pendingRevokedPlugins.add(pluginId);
+    revocationSeqByPlugin.set(pluginId, (revocationSeqByPlugin.get(pluginId) || 0) + 1);
     // Clear host-side privileged bindings & abort in-flight requests synchronously,
     // while keeping injectedPluginsByWcId/injectedBundleShaByWcId intact so the
     // follow-up reconcileAllWindows() still invokes execInWorld(disposePlugin) to tear down World 998 UI.

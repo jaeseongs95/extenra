@@ -113,10 +113,15 @@ function parseTrustPolicyReadRes(readRes) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { ok: false, reason: 'ERR_TRUST_POLICY_CORRUPTED', policy: { schemaVersion: 2, approved: {} } };
   }
-  if (parsed.schemaVersion !== 2) {
+  if (!Object.hasOwn(parsed, 'schemaVersion') || parsed.schemaVersion !== 2) {
     return { ok: false, reason: 'ERR_TRUST_POLICY_CORRUPTED', policy: { schemaVersion: 2, approved: {} } };
   }
-  const approved = parsed.approved && typeof parsed.approved === 'object' && !Array.isArray(parsed.approved) ? parsed.approved : {};
+  const approved = Object.create(null);
+  if (Object.hasOwn(parsed, 'approved') && parsed.approved && typeof parsed.approved === 'object' && !Array.isArray(parsed.approved)) {
+    for (const [k, v] of Object.entries(parsed.approved)) {
+      approved[k] = v;
+    }
+  }
   return { ok: true, policy: { schemaVersion: 2, approved }, missing: false };
 }
 
@@ -602,7 +607,7 @@ function executeVerifiedMainHookBundle(snapshot, entryRelPosix, { onCleanupError
  * @returns {unknown}
  */
 function executeInMemoryMainHookBundle(snapshot, entryRelPosix, opts = {}) {
-  const loaded = executeVerifiedMainHookBundle(snapshot, entryRelPosix);
+  const loaded = executeVerifiedMainHookBundle(snapshot, entryRelPosix, opts);
   try {
     return loaded.exports;
   } finally {
@@ -800,7 +805,7 @@ function finalizeAndExecuteMainHook(snapshot, realEntry, manifest, policy, stric
   try {
     const loaded = executeVerifiedMainHookBundle(snapshot, entryPosix, {
       onCleanupError: (code) => {
-        process.stderr.write(`[trust-verifier] mainHook cleanup warning: ${code}\n`);
+        void code;
       },
     });
     return {

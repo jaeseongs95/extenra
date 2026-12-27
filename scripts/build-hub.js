@@ -533,8 +533,22 @@ function buildHubToDir(targetDir = DEFAULT_HUB_DIR, opts = {}) {
   return { ok: true, targetDir, files: Object.keys(files).sort((a, b) => (a < b ? -1 : Number(a > b))) };
 }
 
+function lstatOrNull(targetPath) {
+  try {
+    return fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return null;
+    throw err;
+  }
+}
+
 function main() {
-  const checkOnly = process.argv.includes('--check');
+  const cliArgs = process.argv.slice(2);
+  let checkOnly = false;
+  for (const arg of cliArgs) {
+    if (arg === '--check') checkOnly = true;
+    else throw new Error(`ERR_UNKNOWN_CLI_FLAG:${arg}`);
+  }
   const files = buildHubFiles();
   const hygieneViolations = [];
   for (const [rel, content] of Object.entries(files)) {
@@ -549,7 +563,8 @@ function main() {
     const diffs = [];
     for (const [rel, expected] of Object.entries(files)) {
       const full = path.join(DEFAULT_HUB_DIR, rel);
-      if (!fs.existsSync(full)) {
+      const st = lstatOrNull(full);
+      if (!st || st.isSymbolicLink() || !st.isFile()) {
         diffs.push(`MISSING docs/hub/${rel}`);
       } else {
         const actual = toLf(fs.readFileSync(full, 'utf8'));

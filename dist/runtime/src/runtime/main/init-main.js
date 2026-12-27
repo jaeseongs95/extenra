@@ -305,6 +305,13 @@ function createHostRuntimeController(cfg, deps = {}) {
           recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_REVOKE_RENDERER_ERR', revErr && revErr.code ? String(revErr.code) : 'ERR_REVOKE_FAILED');
         }
       }
+      if (typeof mainHookRunner.revokePluginImmediately === 'function') {
+        try {
+          mainHookRunner.revokePluginImmediately(revokedId);
+        } catch (revErr) {
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_REVOKE_MAIN_HOOK_ERR', revErr && revErr.code ? String(revErr.code) : 'ERR_REVOKE_FAILED');
+        }
+      }
     }
     if (remoteBridgeServerRef && typeof remoteBridgeServerRef.invalidatePluginCache === 'function') {
       remoteBridgeServerRef.invalidatePluginCache();
@@ -312,13 +319,13 @@ function createHostRuntimeController(cfg, deps = {}) {
     try {
       await runMainHookReconcile();
     } catch (err) {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_RECONCILE_MAIN_HOOK_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_RECONCILE_MAIN_HOOK_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_POLICY_RECONCILE_MAIN_HOOK_FAILED');
     }
     if (rendererInjectorRef && typeof rendererInjectorRef.reconcileAllWindows === 'function') {
       try {
         await rendererInjectorRef.reconcileAllWindows();
       } catch (err) {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_RECONCILE_RENDERER_ERR', err && err.message ? err.message : String(err));
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'POLICY_RECONCILE_RENDERER_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_POLICY_RECONCILE_RENDERER_FAILED');
       }
     }
   };
@@ -552,7 +559,7 @@ function createHostRuntimeController(cfg, deps = {}) {
         const decision = originResolver.verifyFrameEvent(ev);
         ev.returnValue = decision && decision.ok ? { ...decision, worldId } : decision;
       } catch (err) {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'VERIFY_FRAME_ERR', err && err.message ? err.message : String(err));
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'VERIFY_FRAME_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_VERIFY_FRAME_INTERNAL');
         ev.returnValue = { ok: false, reason: 'ERR_VERIFY_FRAME_INTERNAL' };
       }
     });
@@ -561,7 +568,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       try {
         ev.returnValue = originResolver.consumeClaimNonce(ev, nonce);
       } catch (err) {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CLAIM_NONCE_ERR', err && err.message ? err.message : String(err));
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'CLAIM_NONCE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_CLAIM_NONCE_INTERNAL');
         ev.returnValue = { ok: false, reason: 'ERR_CLAIM_NONCE_INTERNAL' };
       }
     });
@@ -1175,7 +1182,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       try {
         await portAllocator.reconcileActiveAddons(active, policy, { strictTrustPolicy });
       } catch (err) {
-        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_ALLOC_RECONCILE_ERR', err && err.message ? err.message : String(err));
+        recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'PORT_ALLOC_RECONCILE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_PORT_ALLOC_RECONCILE_FAILED');
       }
       if (disposed) return;
       return mainHookRunner.reconcile(active, policy);
@@ -1198,7 +1205,7 @@ function createHostRuntimeController(cfg, deps = {}) {
     registerIpcHandlers();
     // 3. Schedule defaultSession preload registration strictly AFTER app.whenReady()
     preloadRegistrar.ensureRegistered().catch((err) => {
-      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_SCHEDULE_ERR', err && err.message ? err.message : String(err));
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'PRELOAD_SCHEDULE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_PRELOAD_SCHEDULE_FAILED');
     });
     // 4. Observe web-contents-created for eligible defaultSession webContents
     if (app && typeof app.on === 'function') {
@@ -1217,12 +1224,12 @@ function createHostRuntimeController(cfg, deps = {}) {
           try {
             await runMainHookReconcile();
           } catch (err) {
-            recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'MAIN_READY_RECONCILE_ERR', err && err.message ? err.message : String(err));
+            recordDiag(DIAGNOSTIC_LOG_LEVELS.ERROR, 'MAIN_READY_RECONCILE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_MAIN_READY_RECONCILE_FAILED');
           }
         }
         if (disposed) return;
         remoteBridgeServer.startIfEnabled().catch((err) => {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_AUTOSTART_ERR', err && err.message ? err.message : String(err));
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_AUTOSTART_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_REMOTE_BRIDGE_AUTOSTART_FAILED');
         });
         updateManager.startScheduler();
       }).catch((readyErr) => {
@@ -1318,12 +1325,12 @@ function createHostRuntimeController(cfg, deps = {}) {
       const updateDone = Promise.resolve()
         .then(() => updateManager.dispose())
         .catch((err) => {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANAGER_DISPOSE_ERR', err && err.message ? err.message : String(err));
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'UPDATE_MANAGER_DISPOSE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_UPDATE_MANAGER_DISPOSE_FAILED');
         });
       const bridgeDone = Promise.resolve()
         .then(() => remoteBridgeServer.dispose())
         .catch((err) => {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_DISPOSE_ERR', err && err.message ? err.message : String(err));
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'REMOTE_BRIDGE_DISPOSE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_REMOTE_BRIDGE_DISPOSE_FAILED');
         });
       runSyncCleanup('UPDATE_SURVIVAL_DISPOSE_ERR', () => updateSurvivalHook.dispose());
       runSyncCleanup('SETTINGS_BRIDGE_DISPOSE_ERR', () => settingsBridge.dispose());
@@ -1331,7 +1338,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       const hooksDone = Promise.resolve()
         .then(() => mainHookRunner.disposeAll())
         .catch((err) => {
-          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_DISPOSE_ERR', err && err.message ? err.message : String(err));
+          recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'MAIN_HOOK_DISPOSE_ERR', err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'ERR_MAIN_HOOK_DISPOSE_FAILED');
         });
       disposePromise = Promise.all([updateDone, bridgeDone, hooksDone]).then(async ([, , hookResult]) => {
         try {

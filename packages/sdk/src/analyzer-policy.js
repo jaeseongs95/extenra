@@ -411,6 +411,13 @@ function buildDiagnosticsFromEntries(rawViolations, locEntries = null) {
   return out;
 }
 
+function safePrimitiveString(val, fallback = '<invalid>') {
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return String(val);
+  if (val === null || val === undefined) return String(val);
+  return fallback;
+}
+
 function validatePolicyVersion(raw) {
   if (raw === undefined || raw === null) {
     return { ok: true, policyVersion: POLICY_VERSION, policyRevision: POLICY_REVISION };
@@ -420,7 +427,7 @@ function validatePolicyVersion(raw) {
       return {
         ok: false,
         reason: POLICY_ERROR_CODES.UNSUPPORTED_POLICY_VERSION,
-        error: `Unsupported analyzer policy version: ${String(raw)}. Supported versions: ${SUPPORTED_POLICY_VERSIONS.join(', ')}`,
+        error: `Unsupported analyzer policy version: ${safePrimitiveString(raw)}. Supported versions: ${SUPPORTED_POLICY_VERSIONS.join(', ')}`,
       };
     }
     return { ok: true, policyVersion: raw, policyRevision: POLICY_REVISION };
@@ -429,7 +436,7 @@ function validatePolicyVersion(raw) {
     return {
       ok: false,
       reason: POLICY_ERROR_CODES.UNSUPPORTED_POLICY_VERSION,
-      error: `Unsupported analyzer policy version: ${String(raw)}. Supported versions: ${SUPPORTED_POLICY_VERSIONS.join(', ')}`,
+      error: `Unsupported analyzer policy version: ${safePrimitiveString(raw)}. Supported versions: ${SUPPORTED_POLICY_VERSIONS.join(', ')}`,
     };
   }
   if (!raw || raw !== raw.trim() || /[\r\n]/.test(raw) || !/^[1-9]\d*$/.test(raw)) {
@@ -497,7 +504,7 @@ function formatDiagnosticsText(result) {
   }
   const rawReason = readOwnValue(result, 'reason');
   if (rawReason && !rawOk && errs.length === 0 && diags.length === 0) {
-    lines.push(`  [ERROR] ${String(rawReason)}`);
+    lines.push(`  [ERROR] ${safePrimitiveString(rawReason)}`);
   }
   return lines.join('\n');
 }
