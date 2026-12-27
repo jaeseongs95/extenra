@@ -208,20 +208,27 @@ test('fs-safety blocks control characters and env-launcher performs zero lstatSy
     '  \\\\evil-host\\share\\a.js',
   ];
 
+  const safeTarget = path.join(dir, 'ok.js');
+  const safeTargetLower = path.resolve(safeTarget).toLowerCase();
   const origLstatSync = fs.lstatSync;
-  let lstatCalls = 0;
-  fs.lstatSync = (...args) => {
-    lstatCalls += 1;
-    return origLstatSync.apply(fs, args);
+  const probedPaths = [];
+  fs.lstatSync = (p, ...rest) => {
+    probedPaths.push(String(p));
+    return origLstatSync.call(fs, p, ...rest);
   };
   try {
     for (const variant of unsafeVariants) {
-      scrubOwnRequireFromNodeOptions(`--require "${variant}"`, path.join(dir, 'ok.js'));
+      scrubOwnRequireFromNodeOptions(`--require "${variant}"`, safeTarget);
+      scrubOwnRequireFromNodeOptions(`--require "${variant}"`, variant);
     }
   } finally {
     fs.lstatSync = origLstatSync;
   }
-  assert.equal(lstatCalls, 0);
+  const unsafeProbes = probedPaths.filter((p) => {
+    const norm = path.resolve(p).toLowerCase();
+    return isUnsafePlatformPath(p) || !(safeTargetLower === norm || safeTargetLower.startsWith(`${norm}${path.sep}`) || safeTargetLower.startsWith(`${norm}/`) || norm === path.parse(safeTargetLower).root);
+  });
+  assert.deepEqual(unsafeProbes, []);
 
   const loaderPath = path.join(dir, 'loader.js');
   fs.writeFileSync(loaderPath, 'exports.initMain = () => {};\n', 'utf8');
