@@ -17,7 +17,7 @@
 
 const { LIFECYCLE_STATES, freezeEnum } = require('../../core/domain-enums');
 
-const HOST_VERSION = '6.0.4';
+const HOST_VERSION = '6.1.0';
 const ISOLATED_WORLD_ID = 998;
 const MAIN_INIT_SYMBOL = Symbol.for('antigravity.addonHost.v2.mainInitialized');
 const PRELOAD_SCRIPT_ID = 'antigravity-addon-host-v2-preload';
@@ -13040,24 +13040,28 @@ function createThemeAndI18n(doc, win, opts) {
     reportSafeWarn('theme-i18n:storageListen', err);
   }
 
-  function resolveLocaleDictKey(dict, rawLocale, lowerLocale, shortLocale) {
-    if (_ObjectHasOwn(dict, rawLocale) && typeof dict[rawLocale] === 'string') return rawLocale;
-    if (_ObjectHasOwn(dict, lowerLocale) && typeof dict[lowerLocale] === 'string') return lowerLocale;
+  function resolveLocaleDictKey(dict, rawLocale, lowerLocale, shortLocale, valueType = 'string') {
+    const matchesType = (val) =>
+      valueType === 'object'
+        ? Boolean(val && typeof val === 'object' && !_ArrayIsArray(val))
+        : typeof val === 'string';
+    if (_ObjectHasOwn(dict, rawLocale) && matchesType(dict[rawLocale])) return rawLocale;
+    if (_ObjectHasOwn(dict, lowerLocale) && matchesType(dict[lowerLocale])) return lowerLocale;
     const keys = _ObjectKeys(dict);
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];
-      if (typeof dict[k] === 'string' && _StringToLowerCase(k) === lowerLocale) {
+      if (matchesType(dict[k]) && _StringToLowerCase(k) === lowerLocale) {
         return k;
       }
     }
-    if (_ObjectHasOwn(dict, shortLocale) && typeof dict[shortLocale] === 'string') return shortLocale;
+    if (_ObjectHasOwn(dict, shortLocale) && matchesType(dict[shortLocale])) return shortLocale;
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];
-      if (typeof dict[k] === 'string' && _StringToLowerCase(k) === shortLocale) {
+      if (matchesType(dict[k]) && _StringToLowerCase(k) === shortLocale) {
         return k;
       }
     }
-    if (_ObjectHasOwn(dict, 'en') && typeof dict.en === 'string') return 'en';
+    if (_ObjectHasOwn(dict, 'en') && matchesType(dict.en)) return 'en';
     return null;
   }
 
@@ -13156,7 +13160,7 @@ function createThemeAndI18n(doc, win, opts) {
       const rawLocale = _String(getLocale() || 'en');
       const fullLoc = _StringToLowerCase(rawLocale);
       const lang = getLanguage();
-      const hitKey = resolveLocaleDictKey(safeBundles, rawLocale, fullLoc, lang);
+      const hitKey = resolveLocaleDictKey(safeBundles, rawLocale, fullLoc, lang, 'object');
       const langDict =
         hitKey !== null && safeBundles[hitKey] && typeof safeBundles[hitKey] === 'object'
           ? safeBundles[hitKey]

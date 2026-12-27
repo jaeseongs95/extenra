@@ -411,8 +411,12 @@ function createMainHookRunner(options = null) {
   function reconcile(activeAddons, policy) {
     const revEpochSnapshot = new Map();
     for (const addon of activeAddons || []) {
-      if (addon && typeof addon.pluginId === 'string') {
-        revEpochSnapshot.set(addon.pluginId, revocationEpochByPlugin.get(addon.pluginId) || 0);
+      try {
+        if (addon && typeof addon.pluginId === 'string') {
+          revEpochSnapshot.set(addon.pluginId, revocationEpochByPlugin.get(addon.pluginId) || 0);
+        }
+      } catch (_epochReadErr) {
+        // Defer invalid/throwing addon entry handling to serialized opChain try/catch below.
       }
     }
     opChain = opChain

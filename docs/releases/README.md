@@ -6,6 +6,7 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v6.1.0](RELEASE_NOTES_v6.1.0.md) | 2026-12-27 | Full interface contracts (`TestHarnessV1` public closed-Shadow test API & `AnalyzerPolicyV1` versioned `EXA-*` static verification contract), immediate trust-revocation cleanup, defense-in-depth filesystem/renderer/Remote Web isolation, and live Chromium UI/UX & WCAG AA accessibility verification |
 | [v6.0.4](RELEASE_NOTES_v6.0.4.md) | 2026-12-16 | In-app host self-update compatibility (`*Port`→`*BaseUrl` loopback HTTP/HTTPS auto-detection for legacy loader shims, self-contained zero-dependency `dist/runtime/tools/build-remote-cli.cjs`, 2.2× faster analyzer) and `@extenra/host` npm tarball `acorn.cjs` packaging fix (supersedes unreleased tag `v6.0.3`) |
 | [v6.0.3](RELEASE_NOTES_v6.0.3.md) | 2026-12-16 | Superseded prior to npm publishing by `v6.0.4` (`@extenra/host` tarball manifest fix) |
 | [v6.0.2](RELEASE_NOTES_v6.0.2.md) | 2026-12-16 | Dynamic HTTP/HTTPS loopback `baseUrlFns` support for host post-write ConnectRPC (Antigravity `v2.41.1+` HTTP Language Server compatibility), aligned `WINDOW_ORIGIN`, SemVer-verified stale plugin update cache reconciliation, and faster, reliable in-app Remote Web bundle rebuilds |
