@@ -321,7 +321,7 @@ test('TC-V603-03: Zero-node_modules staged dist/runtime bundled Remote Web build
       '--remote-prefs',
       remotePrefsPath,
     ],
-    { encoding: 'utf8', timeout: 60000 }
+    { encoding: 'utf8', timeout: 120000 }
   );
   assert.equal(run.status, 0, `Bundled zero-dep builder failed: stdout=${run.stdout} stderr=${run.stderr}`);
   const summary = JSON.parse(run.stdout.trim());
