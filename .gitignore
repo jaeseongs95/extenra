@@ -6,3 +6,4 @@ sonar-project.local.properties
 *.log
 .DS_Store
 Thumbs.db
+.idea/
