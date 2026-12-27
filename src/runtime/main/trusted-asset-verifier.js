@@ -31,6 +31,7 @@ const { normalizeSafeReasonCode, normalizeHostDiagnostic } = require('../../core
 const {
   ASSET_VERIFICATION_TIERS,
   BOUNDED_READ_FAILURE_KINDS,
+  DIAGNOSTIC_LOG_LEVELS,
   TRUST_VERIFICATION_MODES,
   LOCK_ERROR_CODES,
 } = require('../../core/domain-enums');
@@ -373,12 +374,15 @@ function parseTrustedSourcesPolicyReadRes(policyPath, readRes) {
       };
     }
     const readErr = readRes.err;
+    const rawReadErrCode = readErr && typeof readErr.code === 'string'
+      ? readErr.code
+      : String(readRes.kind || BOUNDED_READ_FAILURE_KINDS.READ_FAILED);
     return {
       ok: false,
       missing: false,
       path: policyPath,
       reason: 'ERR_TRUSTED_SOURCES_READ_FAILED',
-      error: readErr && readErr.message ? readErr.message : String(readRes.kind || BOUNDED_READ_FAILURE_KINDS.READ_FAILED),
+      error: normalizeSafeReasonCode(rawReadErrCode, 'ERR_TRUSTED_SOURCES_READ_FAILED'),
       policy: null,
     };
   }
@@ -405,7 +409,7 @@ function parseTrustedSourcesPolicyReadRes(policyPath, readRes) {
       missing: false,
       path: policyPath,
       reason,
-      error: msg,
+      error: reason,
       policy: null,
     };
   }
@@ -584,57 +588,72 @@ async function saveTrustedSourcesPolicyAtomicAsync(policyPath, policy) {
 }
 
 function applyPolicyPatchFields(next, patch) {
-  if (typeof patch.addOwner === 'string' && patch.addOwner.trim()) {
-    const owner = patch.addOwner.trim();
+  const addOwner = ownProp(patch, 'addOwner');
+  if (typeof addOwner === 'string' && addOwner.trim()) {
+    const owner = addOwner.trim();
     if (!isValidGitHubOwner(owner)) return { ok: false, reason: 'ERR_INVALID_GITHUB_OWNER' };
     if (!next.trustedOwners.some((o) => o.toLowerCase() === owner.toLowerCase())) {
       next.trustedOwners.push(owner);
     }
   }
-  if (typeof patch.removeOwner === 'string' && patch.removeOwner.trim()) {
-    const target = patch.removeOwner.trim().toLowerCase();
+  const removeOwner = ownProp(patch, 'removeOwner');
+  if (typeof removeOwner === 'string' && removeOwner.trim()) {
+    const target = removeOwner.trim().toLowerCase();
     next.trustedOwners = next.trustedOwners.filter((o) => o.toLowerCase() !== target);
   }
-  if (patch.addRepo) {
-    const entry = typeof patch.addRepo === 'string' ? { repo: patch.addRepo } : patch.addRepo;
+  const addRepo = ownProp(patch, 'addRepo');
+  if (addRepo) {
+    const entry = typeof addRepo === 'string' ? { repo: addRepo } : addRepo;
     let normalized;
     try {
       normalized = normalizeTrustedRepoEntry(entry);
     } catch (err) {
-      return { ok: false, reason: (err && err.message) || 'ERR_INVALID_ED25519_PUBLIC_KEY' };
+      return { ok: false, reason: normalizeSafeReasonCode((err && err.message) || '', 'ERR_INVALID_ED25519_PUBLIC_KEY') };
     }
     if (!normalized) return { ok: false, reason: 'ERR_INVALID_GITHUB_URL' };
     next.trustedRepos = next.trustedRepos.filter((r) => r.repo.toLowerCase() !== normalized.repo.toLowerCase());
     next.trustedRepos.push(normalized);
   }
-  if (typeof patch.removeRepo === 'string' && patch.removeRepo.trim()) {
-    const parsed = parseRepoSlug(patch.removeRepo);
-    const target = (parsed ? parsed.slug : patch.removeRepo.trim()).toLowerCase();
+  const removeRepo = ownProp(patch, 'removeRepo');
+  if (typeof removeRepo === 'string' && removeRepo.trim()) {
+    const parsed = parseRepoSlug(removeRepo);
+    const target = (parsed ? parsed.slug : removeRepo.trim()).toLowerCase();
     next.trustedRepos = next.trustedRepos.filter((r) => r.repo.toLowerCase() !== target);
   }
-  if (patch.autoUpdate && typeof patch.autoUpdate === 'object' && !Array.isArray(patch.autoUpdate)) {
-    const au = patch.autoUpdate;
-    if (au.enabled !== undefined) next.autoUpdate.enabled = Boolean(au.enabled);
-    if (au.checkIntervalHours !== undefined) next.autoUpdate.checkIntervalHours = clampCheckIntervalHours(au.checkIntervalHours);
-    if (au.autoApplyHost !== undefined) next.autoUpdate.autoApplyHost = Boolean(au.autoApplyHost);
-    if (au.autoApplyRestrictedPlugins !== undefined) {
-      next.autoUpdate.autoApplyRestrictedPlugins = Boolean(au.autoApplyRestrictedPlugins);
+  const au = ownObj(patch, 'autoUpdate');
+  if (au) {
+    const auEnabled = ownProp(au, 'enabled');
+    if (auEnabled !== undefined) next.autoUpdate.enabled = Boolean(auEnabled);
+    const auInterval = ownProp(au, 'checkIntervalHours');
+    if (auInterval !== undefined) next.autoUpdate.checkIntervalHours = clampCheckIntervalHours(auInterval);
+    const auHost = ownProp(au, 'autoApplyHost');
+    if (auHost !== undefined) next.autoUpdate.autoApplyHost = Boolean(auHost);
+    const auRestricted = ownProp(au, 'autoApplyRestrictedPlugins');
+    if (auRestricted !== undefined) {
+      next.autoUpdate.autoApplyRestrictedPlugins = Boolean(auRestricted);
     }
   }
-  if (patch.allowPrerelease !== undefined) next.allowPrerelease = Boolean(patch.allowPrerelease);
-  if (patch.requireImmutableRelease !== undefined) next.requireImmutableRelease = Boolean(patch.requireImmutableRelease);
-  if (patch.requireSignedRelease !== undefined) next.requireSignedRelease = Boolean(patch.requireSignedRelease);
-  if (patch.allowUnverifiedBranchTarball !== undefined) {
-    next.allowUnverifiedBranchTarball = Boolean(patch.allowUnverifiedBranchTarball);
+  const allowPrerelease = ownProp(patch, 'allowPrerelease');
+  if (allowPrerelease !== undefined) next.allowPrerelease = Boolean(allowPrerelease);
+  const requireImmutableRelease = ownProp(patch, 'requireImmutableRelease');
+  if (requireImmutableRelease !== undefined) next.requireImmutableRelease = Boolean(requireImmutableRelease);
+  const requireSignedRelease = ownProp(patch, 'requireSignedRelease');
+  if (requireSignedRelease !== undefined) next.requireSignedRelease = Boolean(requireSignedRelease);
+  const allowUnverifiedBranchTarball = ownProp(patch, 'allowUnverifiedBranchTarball');
+  if (allowUnverifiedBranchTarball !== undefined) {
+    next.allowUnverifiedBranchTarball = Boolean(allowUnverifiedBranchTarball);
   }
-  if (patch.hostSource && typeof patch.hostSource === 'object' && !Array.isArray(patch.hostSource)) {
-    if (patch.hostSource.publicKeyPem !== undefined) {
-      const keyCheck = parseEd25519PublicKey(patch.hostSource.publicKeyPem);
+  const hs = ownObj(patch, 'hostSource');
+  if (hs) {
+    const hsKey = ownProp(hs, 'publicKeyPem');
+    if (hsKey !== undefined) {
+      const keyCheck = parseEd25519PublicKey(hsKey);
       if (!keyCheck.ok) return { ok: false, reason: keyCheck.reason };
       next.hostSource.publicKeyPem = keyCheck.normalizedPem;
     }
-    if (patch.hostSource.requireSignature !== undefined) {
-      next.hostSource.requireSignature = Boolean(patch.hostSource.requireSignature);
+    const hsRequireSig = ownProp(hs, 'requireSignature');
+    if (hsRequireSig !== undefined) {
+      next.hostSource.requireSignature = Boolean(hsRequireSig);
     }
   }
   return { ok: true, reason: null };
@@ -689,7 +708,13 @@ async function updateTrustedSourcesPolicyAsync(policyPath, patch = {}) {
  * @param {Record<string, unknown> | null} [policy]
  * @returns {Record<string, unknown>}
  */
-function evaluateTrustedSource({ owner, repo, pluginId = null, isHost = false } = {}, policy = null) {
+function evaluateTrustedSource(options = null, policy = null) {
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const owner = ownProp(opts, 'owner');
+  const repo = ownProp(opts, 'repo');
+  const rawPluginId = ownProp(opts, 'pluginId');
+  const pluginId = rawPluginId === undefined ? null : rawPluginId;
+  const isHost = Boolean(ownProp(opts, 'isHost'));
   if (!policy || typeof policy !== 'object') {
     return { ok: false, reason: 'ERR_TRUSTED_SOURCES_UNCONFIGURED' };
   }
@@ -827,7 +852,7 @@ function isChecksumAssetName(name) {
  * Parses sha256 sums text.
  *
  * @param {string} text
- * @returns {Map<string, string>}
+ * @returns {{ map: Map<string, string>, conflictedCount: number }}
  */
 function parseSha256SumsTextDetailed(text) {
   const map = new Map();
@@ -890,9 +915,10 @@ function parseSha256SumsText(text) {
  * @param {Buffer | Uint8Array} payloadBuf
  * @param {Buffer | Uint8Array} signatureBuf
  * @param {string | Record<string, unknown>} publicKeyPem
+ * @param {((level: string, event: string, message: string) => void) | null} [recordDiag]
  * @returns {boolean}
  */
-function verifyEd25519Signature(payloadBuf, signatureBuf, publicKeyPem) {
+function verifyEd25519Signature(payloadBuf, signatureBuf, publicKeyPem, recordDiag = null) {
   const isPayloadView = Buffer.isBuffer(payloadBuf) || ArrayBuffer.isView(payloadBuf);
   const isSigView = Buffer.isBuffer(signatureBuf) || ArrayBuffer.isView(signatureBuf);
   if (!isPayloadView || !isSigView || !publicKeyPem) {
@@ -918,8 +944,12 @@ function verifyEd25519Signature(payloadBuf, signatureBuf, publicKeyPem) {
   try {
     return crypto.verify(null, payloadBytes, keyCheck.keyObj, sigBytes);
   } catch (err) {
-    if (err && err.code) {
-      void normalizeSafeReasonCode(String(err.code), 'ERR_SIG_VERIFY_FAILED');
+    if (typeof recordDiag === 'function') {
+      const code = normalizeSafeReasonCode(
+        err && typeof err.code === 'string' ? err.code : '',
+        'ERR_SIG_VERIFY_FAILED'
+      );
+      recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, 'ASSET_SIG_VERIFY_ERR', code);
     }
     return false;
   }
@@ -937,26 +967,29 @@ function findChecksumAndSigAssets(releaseAssets, preferredChecksumName = null) {
   let checksumAsset = null;
   if (preferredChecksumName) {
     checksumAsset = list.find(
-      (a) => a && a.name === preferredChecksumName && typeof a.browser_download_url === 'string'
+      (a) => ownProp(a, 'name') === preferredChecksumName && typeof ownProp(a, 'browser_download_url') === 'string'
     ) || null;
   }
   if (!checksumAsset) {
     checksumAsset = list.find(
-      (a) => a && typeof a.name === 'string' && isChecksumAssetName(a.name) && typeof a.browser_download_url === 'string'
+      (a) => typeof ownProp(a, 'name') === 'string' && isChecksumAssetName(ownProp(a, 'name')) && typeof ownProp(a, 'browser_download_url') === 'string'
     ) || null;
   }
   if (!checksumAsset) {
     return { checksumAsset: null, sigAsset: null };
   }
-  const exactSig = `${checksumAsset.name}.sig`;
+  const exactSig = `${ownProp(checksumAsset, 'name')}.sig`;
   const sigAsset =
-    list.find((a) => a && a.name === exactSig && typeof a.browser_download_url === 'string') ||
+    list.find((a) => ownProp(a, 'name') === exactSig && typeof ownProp(a, 'browser_download_url') === 'string') ||
     list.find(
-      (a) =>
-        a &&
-        typeof a.name === 'string' &&
-        (a.name.toLowerCase() === 'sha256sums.sig' || a.name.toLowerCase() === 'sha256sums.txt.sig') &&
-        typeof a.browser_download_url === 'string'
+      (a) => {
+        const aName = ownProp(a, 'name');
+        return (
+          typeof aName === 'string' &&
+          (aName.toLowerCase() === 'sha256sums.sig' || aName.toLowerCase() === 'sha256sums.txt.sig') &&
+          typeof ownProp(a, 'browser_download_url') === 'string'
+        );
+      }
     ) ||
     null;
   return { checksumAsset, sigAsset };
@@ -971,7 +1004,8 @@ function findChecksumAndSigAssets(releaseAssets, preferredChecksumName = null) {
  */
 function checkGitHubAssetDigest(buffer, releaseAsset) {
   const actualSha256 = sha256Hex(buffer);
-  const rawDigest = releaseAsset && typeof releaseAsset.digest === 'string' ? releaseAsset.digest.trim().toLowerCase() : '';
+  const rawDigestProp = ownProp(releaseAsset, 'digest');
+  const rawDigest = typeof rawDigestProp === 'string' ? rawDigestProp.trim().toLowerCase() : '';
   if (!rawDigest) {
     return { ok: true, checked: false, sha256: actualSha256 };
   }
@@ -988,25 +1022,31 @@ function checkGitHubAssetDigest(buffer, releaseAsset) {
 /**
  * Verifies release checksums and signature.
  *
- * @param {{ releaseAssets?: unknown[], sourceRule?: Record<string, unknown>, policy?: Record<string, unknown>, preferredChecksumName?: unknown | null, fetchBufferFn?: unknown }} [options]
+ * @param {{ releaseAssets?: unknown[], sourceRule?: Record<string, unknown>, policy?: Record<string, unknown>, preferredChecksumName?: unknown | null, fetchBufferFn?: unknown, recordDiag?: ((level: string, event: string, message: string) => void) | null }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function verifyReleaseChecksumsAndSignature({
-  releaseAssets = [],
-  sourceRule = {},
-  policy = {},
-  preferredChecksumName = null,
-  fetchBufferFn,
-} = {}) {
+async function verifyReleaseChecksumsAndSignature(options = null) {
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const rawAssets = ownProp(opts, 'releaseAssets');
+  const releaseAssets = Array.isArray(rawAssets) ? rawAssets : [];
+  const sourceRule = ownObj(opts, 'sourceRule') || Object.create(null);
+  const policy = ownObj(opts, 'policy') || Object.create(null);
+  const rawPreferred = ownProp(opts, 'preferredChecksumName');
+  const preferredChecksumName = typeof rawPreferred === 'string' ? rawPreferred : null;
+  const fetchBufferFn = ownProp(opts, 'fetchBufferFn');
+  const rawRecordDiag = ownProp(opts, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
+
+  const sourcePublicKeyPem = ownProp(sourceRule, 'publicKeyPem');
   const needsSignature = Boolean(
-    (policy && policy.requireSignedRelease) ||
-    (sourceRule && sourceRule.requireSignature) ||
-    (sourceRule && sourceRule.publicKeyPem)
+    ownProp(policy, 'requireSignedRelease') ||
+    ownProp(sourceRule, 'requireSignature') ||
+    sourcePublicKeyPem
   );
   const { checksumAsset, sigAsset } = findChecksumAndSigAssets(releaseAssets, preferredChecksumName);
 
   if (needsSignature) {
-    if (!sourceRule || !sourceRule.publicKeyPem) {
+    if (!sourcePublicKeyPem) {
       return { ok: false, reason: 'ERR_TRUSTED_PUBLIC_KEY_MISSING' };
     }
     if (!checksumAsset || !sigAsset) {
@@ -1024,10 +1064,10 @@ async function verifyReleaseChecksumsAndSignature({
     };
   }
 
-  const csRes = await fetchBufferFn(checksumAsset.browser_download_url);
-  const csBuf = csRes && csRes.ok ? toBufferView(csRes.buffer) : null;
+  const csRes = await fetchBufferFn(ownProp(checksumAsset, 'browser_download_url'));
+  const csBuf = ownProp(csRes, 'ok') ? toBufferView(ownProp(csRes, 'buffer')) : null;
   if (!csBuf || csBuf.length > MAX_CHECKSUM_ASSET_BYTES) {
-    return { ok: false, reason: (csRes && csRes.reason) || 'ERR_ASSET_CHECKSUM_MISSING' };
+    return { ok: false, reason: ownProp(csRes, 'reason') || 'ERR_ASSET_CHECKSUM_MISSING' };
   }
 
   const csDigestCheck = checkGitHubAssetDigest(csBuf, checksumAsset);
@@ -1041,13 +1081,13 @@ async function verifyReleaseChecksumsAndSignature({
   }
   const checksumsMap = checksumsParsed.map;
   let signatureVerified = false;
-  if (sigAsset && sourceRule && sourceRule.publicKeyPem) {
-    const sigRes = await fetchBufferFn(sigAsset.browser_download_url);
-    const sigBuf = sigRes && sigRes.ok ? toBufferView(sigRes.buffer) : null;
+  if (sigAsset && sourcePublicKeyPem) {
+    const sigRes = await fetchBufferFn(ownProp(sigAsset, 'browser_download_url'));
+    const sigBuf = ownProp(sigRes, 'ok') ? toBufferView(ownProp(sigRes, 'buffer')) : null;
     if (!sigBuf || sigBuf.length > MAX_SIG_ASSET_BYTES) {
       return { ok: false, reason: 'ERR_ASSET_SIGNATURE_MISSING' };
     }
-    if (!verifyEd25519Signature(csBuf, sigBuf, sourceRule.publicKeyPem)) {
+    if (!verifyEd25519Signature(csBuf, sigBuf, sourcePublicKeyPem, recordDiag)) {
       return { ok: false, reason: 'ERR_ASSET_SIGNATURE_INVALID' };
     }
     signatureVerified = true;
@@ -1066,7 +1106,7 @@ async function verifyReleaseChecksumsAndSignature({
   return {
     ok: true,
     checksumsMap,
-    checksumAssetName: checksumAsset.name,
+    checksumAssetName: ownProp(checksumAsset, 'name'),
     signatureVerified,
     verifiedTier,
   };
@@ -1078,13 +1118,15 @@ async function verifyReleaseChecksumsAndSignature({
  * @param {{ assetName?: unknown, buffer?: unknown, releaseAsset?: unknown | null, checksumsMap?: unknown | null, requireInChecksums?: boolean }} [options]
  * @returns {Record<string, unknown>}
  */
-function verifyDownloadedAssetIntegrity({
-  assetName,
-  buffer,
-  releaseAsset = null,
-  checksumsMap = null,
-  requireInChecksums = false,
-} = {}) {
+function verifyDownloadedAssetIntegrity(options = null) {
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const assetName = ownProp(opts, 'assetName');
+  const buffer = ownProp(opts, 'buffer');
+  const rawReleaseAsset = ownProp(opts, 'releaseAsset');
+  const releaseAsset = rawReleaseAsset === undefined ? null : rawReleaseAsset;
+  const rawChecksumsMap = ownProp(opts, 'checksumsMap');
+  const checksumsMap = rawChecksumsMap === undefined ? null : rawChecksumsMap;
+  const requireInChecksums = Boolean(ownProp(opts, 'requireInChecksums'));
   const assetBuf = toBufferView(buffer);
   if (!assetBuf) {
     return { ok: false, reason: 'ERR_ASSET_EMPTY' };

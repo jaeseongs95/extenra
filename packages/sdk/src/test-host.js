@@ -1265,7 +1265,13 @@ function createTestHost({
         if (typeof modVal === 'string') {
           rawJson = JSON.stringify(JSON.parse(modVal));
         } else if (Buffer.isBuffer(modVal)) {
-          rawJson = JSON.stringify(JSON.parse(modVal.toString('utf8')));
+          let decoded;
+          try {
+            decoded = new TextDecoder('utf-8', { fatal: true }).decode(modVal);
+          } catch (utf8Err) {
+            throw new Error(`ERR_BUNDLE_SYNTAX_INVALID:${modKey}:invalid-utf8`, { cause: utf8Err });
+          }
+          rawJson = JSON.stringify(JSON.parse(decoded));
         } else {
           rawJson = JSON.stringify(modVal);
         }

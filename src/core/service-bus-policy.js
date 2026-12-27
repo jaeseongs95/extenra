@@ -98,15 +98,31 @@ function isNativeDate(val) {
   }
 }
 
+function safeDiagString(val) {
+  if (typeof val === 'string') return val;
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return _String(val);
+  try {
+    return _String(val);
+  } catch (_err) {
+    return '[object Object]';
+  }
+}
+
+function readNativeNodeType(val) {
+  if (!_nodeTypeGetter) return null;
+  try {
+    const t = _nodeTypeGetter(val);
+    return typeof t === 'number' ? t : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
 function isDomNodeObject(val) {
-  if (_nodeTypeGetter) {
-    try {
-      if (typeof _nodeTypeGetter(val) === 'number') {
-        return true;
-      }
-    } catch (_e) {
-      // Not a genuine DOM Node instance
-    }
+  if (readNativeNodeType(val) !== null) {
+    return true;
   }
   // Reject own-property DOM node mocks (e.g., non-browser tests) without reading Object.prototype.
   return (
@@ -288,7 +304,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
   const rawProvide = getOwn(servicesPerm, 'provide');
   if (rawProvide !== undefined && !_ArrayIsArray(rawProvide)) {
     pushSafe(errors, 'permissions.services.provide must be an array');
-  } else if (_ArrayIsArray(rawProvide)) {
+  } else if (rawProvide !== undefined && _ArrayIsArray(rawProvide)) {
     if (rawProvide.length > MAX_PROVIDED_SERVICES) {
       pushSafe(errors, `permissions.services.provide exceeds maximum entries (${MAX_PROVIDED_SERVICES})`);
     } else {
@@ -303,7 +319,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
         nameOpts.allowWellKnownHostServices = true;
         const check = validateServiceName(pluginId, entryName, nameOpts);
         if (!check.ok) {
-          pushSafe(errors, `permissions.services.provide[${i}].name "${_String(entryName)}": ${check.reason}`);
+          pushSafe(errors, `permissions.services.provide[${i}].name "${safeDiagString(entryName)}": ${check.reason}`);
           continue;
         }
         if (_SetHas(seenProvide, entryName)) {
@@ -318,7 +334,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
           pushSafe(errors, `permissions.services.provide[${i}].allowedCallers must be an array`);
           continue;
         }
-        if (_ArrayIsArray(rawCallers)) {
+        if (rawCallers !== undefined && _ArrayIsArray(rawCallers)) {
           if (rawCallers.length > MAX_ALLOWED_CALLERS) {
             pushSafe(
               errors,
@@ -329,7 +345,7 @@ function validateServicePermissions(pluginId, servicesPerm) {
           for (let j = 0; j < rawCallers.length; j += 1) {
             const caller = _ObjectHasOwn(rawCallers, j) ? rawCallers[j] : undefined;
             if (typeof caller !== 'string' || _RegExpExec(ALLOWED_CALLER_RE, caller) === null) {
-              pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${_String(caller)}" is invalid`);
+              pushSafe(errors, `permissions.services.provide[${i}].allowedCallers[${j}] "${safeDiagString(caller)}" is invalid`);
             } else if (!_SetHas(seenCallers, caller)) {
               _SetAdd(seenCallers, caller);
               pushSafe(callersCopy, caller);
@@ -349,14 +365,14 @@ function validateServicePermissions(pluginId, servicesPerm) {
   const rawConsume = getOwn(servicesPerm, 'consume');
   if (rawConsume !== undefined && !_ArrayIsArray(rawConsume)) {
     pushSafe(errors, 'permissions.services.consume must be an array');
-  } else if (_ArrayIsArray(rawConsume)) {
+  } else if (rawConsume !== undefined && _ArrayIsArray(rawConsume)) {
     if (rawConsume.length > MAX_CONSUMED_SERVICES) {
       pushSafe(errors, `permissions.services.consume exceeds maximum entries (${MAX_CONSUMED_SERVICES})`);
     } else {
       for (let i = 0; i < rawConsume.length; i += 1) {
         const name = _ObjectHasOwn(rawConsume, i) ? rawConsume[i] : undefined;
         if (typeof name !== 'string' || _RegExpExec(SERVICE_NAME_RE, name) === null) {
-          pushSafe(errors, `Invalid consumed service name "${_String(name)}"`);
+          pushSafe(errors, `Invalid consumed service name "${safeDiagString(name)}"`);
         } else if (!_SetHas(seenConsume, name)) {
           _SetAdd(seenConsume, name);
           pushSafe(consume, name);

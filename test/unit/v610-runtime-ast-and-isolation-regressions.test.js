@@ -573,7 +573,7 @@ test('lock rollback, close failure, update-manager, preload-registrar, and setti
   assert.equal(regRes.error.includes('victim'), false);
   assert.equal(pDiags.some((d) => String(d.msg).includes('victim')), false);
 
-  // config-bridge closeSync EIO fails writeFileScopeSnapshot
+  // config-bridge closeSync EIO fails lock acquisition (no orphan lock) AND temp write closeSync EIO fails write
   const targetFile = path.join(dir, 'cfg.json');
   fs.writeFileSync(targetFile, '{"v":1}\n', 'utf8');
   const failingCloseFs = {
@@ -585,7 +585,30 @@ test('lock rollback, close failure, update-manager, preload-registrar, and setti
       throw e;
     },
   };
-  const writeRes = writeFileScopeSnapshot('s1', { kind: 'file', path: targetFile, access: 'rw' }, 65536, '{"v":2}', {}, { fsImpl: failingCloseFs });
+  const lockCloseRes = writeFileScopeSnapshot('s1', { kind: 'file', path: targetFile, access: 'rw' }, 65536, '{"v":2}', {}, { fsImpl: failingCloseFs });
+  assert.equal(lockCloseRes.ok, false);
+  assert.equal(lockCloseRes.reason, 'ERR_CONFIG_LOCK_FAILED');
+  assert.equal(fs.existsSync(path.join(dir, '.cfg.json.addon-host.lock')), false);
+
+  const tmpFds = new Set();
+  const failingTmpCloseFs = {
+    ...fs,
+    openSync(p, flags, mode) {
+      const fd = fs.openSync(p, flags, mode);
+      if (String(p).includes('.tmp.')) tmpFds.add(fd);
+      return fd;
+    },
+    closeSync(fd) {
+      const isTmp = tmpFds.delete(fd);
+      fs.closeSync(fd);
+      if (isTmp) {
+        const e = new Error('disk full');
+        e.code = 'EIO';
+        throw e;
+      }
+    },
+  };
+  const writeRes = writeFileScopeSnapshot('s1', { kind: 'file', path: targetFile, access: 'rw' }, 65536, '{"v":2}', {}, { fsImpl: failingTmpCloseFs });
   assert.equal(writeRes.ok, false);
   assert.equal(writeRes.reason, 'ERR_CONFIG_WRITE_FAILED');
 

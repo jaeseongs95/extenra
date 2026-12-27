@@ -51,18 +51,7 @@ function withTimeout(promiseOrVal, timeoutMs, label) {
  * @param {Record<string, unknown>} [options]
  * @returns {Record<string, Function>}
  */
-function createMainHookRunner({
-  pluginsRootDir,
-  strictTrustPolicy = true,
-  mainHookTimeoutMs = 5000,
-  portAllocator = null,
-  recordDiag = () => {},
-  lifecycleStates = new Map(),
-} = {}) {
-  const activeHooks = new Map(); // pluginId -> { dispose, disposers, disposed, state }
-  const revocationEpochByPlugin = new Map(); // monotonic counter incremented on revokePluginImmediately
-  let opChain = Promise.resolve();
-
+function createMainHookRunner(options = null) {
   function ownProp(obj, key) {
     return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
   }
@@ -71,6 +60,23 @@ function createMainHookRunner({
     const val = ownProp(obj, key);
     return val && typeof val === 'object' && !Array.isArray(val) ? val : null;
   }
+
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const pluginsRootDir = ownProp(opts, 'pluginsRootDir');
+  const rawStrict = ownProp(opts, 'strictTrustPolicy');
+  const strictTrustPolicy = rawStrict !== undefined ? rawStrict : true;
+  const rawTimeout = ownProp(opts, 'mainHookTimeoutMs');
+  const mainHookTimeoutMs = rawTimeout !== undefined ? rawTimeout : 5000;
+  const rawPortAlloc = ownProp(opts, 'portAllocator');
+  const portAllocator = rawPortAlloc !== undefined ? rawPortAlloc : null;
+  const rawRecordDiag = ownProp(opts, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : () => {};
+  const rawLifecycleStates = ownProp(opts, 'lifecycleStates');
+  const lifecycleStates = rawLifecycleStates !== undefined ? rawLifecycleStates : new Map();
+
+  const activeHooks = new Map(); // pluginId -> { dispose, disposers, disposed, state }
+  const revocationEpochByPlugin = new Map(); // monotonic counter incremented on revokePluginImmediately
+  let opChain = Promise.resolve();
 
   function toClosedHookDiagCode(err, fallback) {
     const code = err && typeof err.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : '';
@@ -173,10 +179,15 @@ function createMainHookRunner({
     lifecycleStates.set(pluginId, LIFECYCLE_STATES.DISPOSED);
   }
 
-  async function activatePluginHook(addon, policy) {
+  async function activatePluginHook(addon, policy, expectedRevEpoch = null) {
     const pluginId = addon.pluginId;
     if (activeHooks.has(pluginId)) return { ok: true, alreadyActive: true };
-    const startRevEpoch = revocationEpochByPlugin.get(pluginId) || 0;
+    const currentRevEpoch = revocationEpochByPlugin.get(pluginId) || 0;
+    const startRevEpoch = typeof expectedRevEpoch === 'number' ? expectedRevEpoch : currentRevEpoch;
+    if (currentRevEpoch !== startRevEpoch) {
+      lifecycleStates.set(pluginId, LIFECYCLE_STATES.DISPOSED);
+      return { ok: false, reason: 'ERR_MAIN_HOOK_REVOKED' };
+    }
     const entryPath = addon.resolvedEntries && addon.resolvedEntries.mainHookScript;
     if (!entryPath) return { ok: true, skipped: true };
 
@@ -246,8 +257,18 @@ function createMainHookRunner({
       if ((revocationEpochByPlugin.get(pluginId) || 0) !== startRevEpoch) {
         record.disposing = true;
         record.disposed = true;
-        if (typeof record.cleanup === 'function') record.cleanup();
-        record.cleanup = null;
+        if (typeof record.cleanup === 'function') {
+          try {
+            record.cleanup();
+          } catch (cleanErr) {
+            recordDiag(
+              DIAGNOSTIC_LOG_LEVELS.WARN,
+              'MAIN_HOOK_CLEANUP_ERR',
+              `${pluginId}: ${toClosedHookDiagCode(cleanErr, 'ERR_CLEANUP_FAILED')}`
+            );
+          }
+          record.cleanup = null;
+        }
         lifecycleStates.set(pluginId, LIFECYCLE_STATES.DISPOSED);
         return { ok: false, reason: 'ERR_MAIN_HOOK_REVOKED' };
       }
@@ -285,6 +306,14 @@ function createMainHookRunner({
         } else if (ret && typeof ret.dispose === 'function') {
           record.disposers.push(() => ret.dispose());
         }
+        if (
+          (revocationEpochByPlugin.get(pluginId) || 0) !== startRevEpoch ||
+          record.disposing ||
+          record.disposed
+        ) {
+          await disposePluginHook(pluginId);
+          return { ok: false, reason: 'ERR_MAIN_HOOK_REVOKED' };
+        }
       } catch (err) {
         timedOut = Boolean(err && typeof err === 'object' && timeoutErrorSet.has(err));
         if (timedOut && rawCallPromise !== null) {
@@ -320,6 +349,14 @@ function createMainHookRunner({
       }
     }
 
+    if (
+      (revocationEpochByPlugin.get(pluginId) || 0) !== startRevEpoch ||
+      record.disposing ||
+      record.disposed
+    ) {
+      await disposePluginHook(pluginId);
+      return { ok: false, reason: 'ERR_MAIN_HOOK_REVOKED' };
+    }
     lifecycleStates.set(pluginId, LIFECYCLE_STATES.ACTIVE);
     return { ok: true, bundleSha256: loaded.bundleSha256 };
   }
@@ -361,12 +398,23 @@ function createMainHookRunner({
         { strictTrustPolicy, checkTarget: CAPABILITIES.MAIN_HOOK }
       );
       return Boolean(decision && decision.ok);
-    } catch (_err) {
+    } catch (err) {
+      recordDiag(
+        DIAGNOSTIC_LOG_LEVELS.WARN,
+        'MAIN_HOOK_TRUST_CHECK_ERR',
+        `${addon.pluginId}: ${toClosedHookDiagCode(err, 'ERR_MAIN_HOOK_TRUST_CHECK_FAILED')}`
+      );
       return false;
     }
   }
 
   function reconcile(activeAddons, policy) {
+    const revEpochSnapshot = new Map();
+    for (const addon of activeAddons || []) {
+      if (addon && typeof addon.pluginId === 'string') {
+        revEpochSnapshot.set(addon.pluginId, revocationEpochByPlugin.get(addon.pluginId) || 0);
+      }
+    }
     opChain = opChain
       .then(async () => {
         const wantedById = new Map();
@@ -388,7 +436,10 @@ function createMainHookRunner({
         }
         for (const addon of activeAddons || []) {
           if (addon && addon.resolvedEntries && addon.resolvedEntries.mainHookScript) {
-            await activatePluginHook(addon, policy);
+            const expectedEpoch = revEpochSnapshot.has(addon.pluginId)
+              ? revEpochSnapshot.get(addon.pluginId)
+              : (revocationEpochByPlugin.get(addon.pluginId) || 0);
+            await activatePluginHook(addon, policy, expectedEpoch);
           }
         }
       })

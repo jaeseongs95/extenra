@@ -49,12 +49,6 @@ const { parseSafeJson } = require('../../runtime/shared/safe-json');
 const DIST_RUNTIME_DIR = path.resolve(__dirname, '..', '..', '..', 'dist', 'runtime');
 const DEFAULT_CLI_ENTRY_PATH = path.resolve(__dirname, '..', '..', '..', 'bin', 'addon-host.js');
 const HOST_CLI_META_FILENAME = 'host-cli.json';
-const REQUIRED_RUNTIME_FILES = Object.freeze([
-  'build-manifest.json',
-  'main/init-main.js',
-  'preload/preload-bridge.cjs',
-  'renderer/kernel-bundle.cjs',
-]);
 
 function writeHostCliMetaIfAvailable(hostDataDir, cliEntryPath, paths = null, asarResult = null) {
   if (!hostDataDir || typeof hostDataDir !== 'string' || !cliEntryPath || typeof cliEntryPath !== 'string') {

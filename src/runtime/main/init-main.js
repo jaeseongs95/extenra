@@ -83,8 +83,9 @@ function createHostRuntimeController(cfg, deps = {}) {
     if (diagnostics.length > 200) diagnostics.shift();
   }
 
-  const profile = cfg.profile || {};
-  const strictTrustPolicy = cfg.strictTrustPolicy !== false;
+  const ownProp = (obj, key) => (obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined);
+  const profile = ownProp(cfg, 'profile') || {};
+  const strictTrustPolicy = ownProp(cfg, 'strictTrustPolicy') !== false;
   const worldId =
     Number.isInteger(cfg.isolatedWorldId) && cfg.isolatedWorldId > 0 && cfg.isolatedWorldId !== 999
       ? cfg.isolatedWorldId
@@ -459,8 +460,8 @@ function createHostRuntimeController(cfg, deps = {}) {
     addonsDir,
     trustPolicyPath,
     configJsonPath: cfg.configJsonPath || null,
-    allowedOrigins: Array.isArray(profile.remoteAllowedOrigins) ? profile.remoteAllowedOrigins : [],
-    allowLoopbackOrigin: Boolean(cfg.allowLoopbackBridgeOrigin),
+    allowedOrigins: Array.isArray(ownProp(profile, 'remoteAllowedOrigins')) ? ownProp(profile, 'remoteAllowedOrigins') : [],
+    allowLoopbackOrigin: Boolean(ownProp(cfg, 'allowLoopbackBridgeOrigin')),
     strictTrustPolicy,
     planCurrentAddons,
     planCurrentAddonsAsync,
@@ -1002,7 +1003,7 @@ function createHostRuntimeController(cfg, deps = {}) {
       if (!ctx.ok) return ctx.error;
       const opts = payload.options && typeof payload.options === 'object' ? payload.options : {};
       return portAllocator.allocateForPlugin(ctx.binding, payload.target, {
-        forceRotate: Boolean(payload.forceRotate || opts.forceRotate),
+        forceRotate: Boolean(ownProp(payload, 'forceRotate') || ownProp(opts, 'forceRotate')),
         includeToken: false,
       });
     });

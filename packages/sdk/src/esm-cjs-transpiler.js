@@ -22,13 +22,14 @@ const MAX_ESM_DIRS = 256;
 const MAX_ESM_FILE_BYTES = 512 * 1024;
 const MAX_ESM_TOTAL_BYTES = 8 * 1024 * 1024;
 const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const BUNDLE_SYNTAX_INVALID_CODE = 'ERR_BUNDLE_SYNTAX_INVALID';
 
 function decodeStrictUtf8(buf, relPosix) {
   try {
     return STRICT_UTF8_DECODER.decode(buf);
-  } catch (_err) {
-    const err = new Error(`ERR_BUNDLE_SYNTAX_INVALID:${relPosix}:invalid-utf8`);
-    err.code = 'ERR_BUNDLE_SYNTAX_INVALID';
+  } catch (causeErr) {
+    const err = new Error(`${BUNDLE_SYNTAX_INVALID_CODE}:${relPosix}:invalid-utf8`, { cause: causeErr });
+    err.code = BUNDLE_SYNTAX_INVALID_CODE;
     throw err;
   }
 }
@@ -883,8 +884,9 @@ function transpileEsmTreeToCjsDir(esmRootDir, outCjsDir, { acorn: acornInst, exc
       throw createEsmError('total-size-limit-exceeded');
     }
     if (meta.ext === '.json') {
-      validateSafeEsmJson(decodeStrictUtf8(rawBuf, relPosix), relPosix);
-      outFiles.set(meta.outRel, rawBuf);
+      const decodedJson = decodeStrictUtf8(rawBuf, relPosix);
+      validateSafeEsmJson(decodedJson, relPosix);
+      outFiles.set(meta.outRel, Buffer.from(decodedJson, 'utf8'));
       continue;
     }
     const { cjsSource, deps } = transpileSingleEsmModule(decodeStrictUtf8(rawBuf, relPosix), relPosix, inputFiles, acornInst);
@@ -902,6 +904,7 @@ function transpileEsmTreeToCjsDir(esmRootDir, outCjsDir, { acorn: acornInst, exc
 }
 
 module.exports = {
+  BUNDLE_SYNTAX_INVALID_CODE,
   transpileSingleEsmModule,
   transpileEsmTreeToCjsDir,
 };

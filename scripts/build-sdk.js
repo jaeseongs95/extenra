@@ -235,14 +235,20 @@ ${readLf(path.join(REPO_ROOT, 'packages', 'sdk', 'src', 'test-harness-browser.js
 }
 
 function listFilesRecursive(dir, relPrefix = '') {
-  if (!fs.existsSync(dir)) return [];
+  const rootStat = lstatOrNull(dir);
+  if (!rootStat) return [];
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return [relPrefix || '<root-symlink>'];
+  }
   const out = [];
   const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
   for (let i = 0; i < entries.length; i += 1) {
     const ent = entries[i];
     const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
     const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) {
+    if (ent.isSymbolicLink()) {
+      out.push(`${rel} (symlink)`);
+    } else if (ent.isDirectory()) {
       out.push(...listFilesRecursive(full, rel));
     } else if (ent.isFile()) {
       out.push(rel);

@@ -2,6 +2,7 @@
 
 const { parseSafeJson } = require('../runtime/shared/safe-json');
 const { CORE_ERROR_CODES, UPDATE_TARGETS, BOUNDED_READ_FAILURE_KINDS } = require('../core/domain-enums');
+const { redactSensitiveText } = require('../core/text-redactor');
 const {
   isUnsafePlatformPath,
   hasUnsafeAncestorDirectory,
@@ -87,10 +88,23 @@ function getCliHelpText(hostVersion = pkg.version) {
 }
 
 /**
+ * @typedef {object} CliApp
+ * @property {(profilePath: string) => Record<string, unknown>} loadHostProfileFromFile
+ * @property {(overrides?: Record<string, unknown> | null, profile?: Record<string, unknown>) => Record<string, unknown>} resolveContext
+ * @property {(overrides?: Record<string, unknown> | null, profile?: Record<string, unknown>) => Record<string, unknown>} buildStatusReport
+ * @property {(overrides?: Record<string, unknown> | null, profile?: Record<string, unknown>) => Record<string, unknown>} buildDoctorReport
+ * @property {(manifestFilePath: string, overrides?: Record<string, unknown> | null, profile?: Record<string, unknown>) => Record<string, unknown>} validateAddonManifestFile
+ * @property {(manifestFilePath: string, overrides?: Record<string, unknown> | null, profile?: Record<string, unknown>) => Record<string, unknown>} registerAddonManifestFile
+ * @property {(pluginId: string, overrides?: Record<string, unknown> | null, profile?: Record<string, unknown>) => Record<string, unknown>} unregisterAddonManifest
+ * @property {() => string} getHelpText
+ * @property {(argv?: string[], overrides?: Record<string, unknown> | null, profile?: Record<string, unknown>) => Promise<Record<string, unknown>>} runCli
+ */
+
+/**
  * Creates a host-agnostic CLI controller bound to segregated lifecycle, addon-store, and optional trust-policy ports.
  *
  * @param {{ hostLifecycle: import('../core/host-ports').HostLifecyclePort, addonStore: import('../core/host-ports').AddonStorePort, trustPolicy?: object | null, defaultProfile: Record<string, unknown>, hostVersion?: string }} deps
- * @returns {{ loadHostProfileFromFile: (profilePath: string) => Record<string, unknown>, resolveContext: (overrides?: object | null, profile?: Record<string, unknown>) => object, buildStatusReport: Function, buildDoctorReport: Function, validateAddonManifestFile: Function, registerAddonManifestFile: Function, unregisterAddonManifest: Function, getHelpText: () => string, runCli: (argv?: string[]) => Promise<Record<string, unknown>> }}
+ * @returns {CliApp}
  */
 function createCliApp({
   hostLifecycle,
@@ -399,6 +413,9 @@ function createCliApp({
       if (hasCliFlag(args, '--host') && hasCliFlag(args, '--plugins')) {
         throw new Error('ERR_INVALID_CLI_OPTION:conflicting --host and --plugins');
       }
+      if (hasCliFlag(args, '--host') && hasCliFlag(args, '--plugin')) {
+        throw new Error('ERR_INVALID_CLI_OPTION:conflicting --host and --plugin');
+      }
       if (typeof store.checkUpdates !== 'function') return { ok: false, reason: 'ERR_UPDATE_CHECK_UNSUPPORTED' };
       return store.checkUpdates(ctx, { hostVersion, target: resolveUpdateTarget(args), pluginId: readCliFlagVal(args, '--plugin') });
     }
@@ -613,6 +630,9 @@ function createCliApp({
       }
       effectiveProfile = loadHostProfileFromFile(profileFile);
       args.splice(profIdx, 2);
+      if (findCliFlagIndex(args, '--profile') !== -1) {
+        throw new Error('ERR_INVALID_CLI_OPTION:duplicate --profile');
+      }
     }
     return effectiveProfile;
   }
@@ -622,7 +642,7 @@ function createCliApp({
     const effectiveProfile = hasCliFlag(args, '--profile') ? extractProfileFromArgs(args, profile) : (profile || baseProfile);
     if (hasCliFlag(args, '--help') || hasCliFlag(args, '-h')) {
       if (args.length !== 1 || (args[0] !== '--help' && args[0] !== '-h')) {
-        throw new Error(`ERR_INVALID_CLI_OPTION:${args.join(' ')}`);
+        throw new Error(`ERR_INVALID_CLI_OPTION:${redactSensitiveText(args.join(' '))}`);
       }
       const text = getHelpText();
       process.stdout.write(text + '\n');
@@ -630,7 +650,7 @@ function createCliApp({
     }
     if (hasCliFlag(args, '--version') || hasCliFlag(args, '-v')) {
       if (args.length !== 1 || (args[0] !== '--version' && args[0] !== '-v')) {
-        throw new Error(`ERR_INVALID_CLI_OPTION:${args.join(' ')}`);
+        throw new Error(`ERR_INVALID_CLI_OPTION:${redactSensitiveText(args.join(' '))}`);
       }
       process.stdout.write(hostVersion + '\n');
       return { ok: true, version: hostVersion };
@@ -660,7 +680,7 @@ function createCliApp({
     const lifeRes = await dispatchLifecycleFlags(ctx, args);
     if (lifeRes.handled) return emitCliJson(lifeRes.out);
 
-    throw new Error(`Unsupported CLI arguments: ${args.join(' ')}`);
+    throw new Error(`Unsupported CLI arguments: ${redactSensitiveText(args.join(' '))}`);
   }
 
   return Object.freeze({

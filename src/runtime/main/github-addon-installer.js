@@ -76,7 +76,17 @@ const {
   normalizeTrustedSourcesPolicy,
 } = require('./trusted-asset-verifier');
 
-async function readManifestsInDirAsync(addonsDir) {
+function ownProp(obj, key) {
+  return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function emitInstallerDiag(recordDiag, event, err, fallbackCode) {
+  if (typeof recordDiag === 'function') {
+    recordDiag(DIAGNOSTIC_LOG_LEVELS.WARN, event, toSafeClosedErrorCode(err, fallbackCode));
+  }
+}
+
+async function readManifestsInDirAsync(addonsDir, recordDiag = null) {
   const out = [];
   if (!addonsDir || typeof addonsDir !== 'string' || isUnsafePlatformPath(addonsDir)) return out;
   if (await hasUnsafeAncestorDirectoryAsync(addonsDir)) return out;
@@ -94,7 +104,7 @@ async function readManifestsInDirAsync(addonsDir) {
         out.push({ source: full, manifest });
       }
     } catch (err) {
-      void (toSafeClosedErrorCode(err, 'ERR_MANIFEST_INVALID_JSON'));
+      emitInstallerDiag(recordDiag, 'GITHUB_MANIFEST_PARSE_ERR', err, 'ERR_MANIFEST_INVALID_JSON');
     }
   }
   return out;
@@ -312,18 +322,22 @@ async function resolveAndValidateGitHubHost(hostname, lookupFn) {
  * @param {{ httpsModule?: unknown, lookupFn?: unknown | null, hostVersion?: unknown, accept?: string, maxBytes?: unknown, timeoutMs?: unknown, hops?: number }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function requestGitHubUrl(
-  rawUrl,
-  {
-    httpsModule = https,
-    lookupFn = null,
-    hostVersion = HOST_VERSION,
-    accept = '*/*',
-    maxBytes = DEFAULT_MAX_DOWNLOAD_BYTES,
-    timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
-    hops = 0,
-  } = {}
-) {
+async function requestGitHubUrl(rawUrl, options = null) {
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const rawHttps = ownProp(opts, 'httpsModule');
+  const httpsModule = rawHttps !== undefined ? rawHttps : https;
+  const rawLookup = ownProp(opts, 'lookupFn');
+  const lookupFn = rawLookup !== undefined ? rawLookup : null;
+  const rawHostVersion = ownProp(opts, 'hostVersion');
+  const hostVersion = rawHostVersion !== undefined ? rawHostVersion : HOST_VERSION;
+  const rawAccept = ownProp(opts, 'accept');
+  const accept = rawAccept !== undefined ? rawAccept : '*/*';
+  const rawMaxBytes = ownProp(opts, 'maxBytes');
+  const maxBytes = rawMaxBytes !== undefined ? rawMaxBytes : DEFAULT_MAX_DOWNLOAD_BYTES;
+  const rawTimeoutMs = ownProp(opts, 'timeoutMs');
+  const timeoutMs = rawTimeoutMs !== undefined ? rawTimeoutMs : DEFAULT_FETCH_TIMEOUT_MS;
+  const rawHops = ownProp(opts, 'hops');
+  const hops = rawHops !== undefined ? rawHops : 0;
   const urlCheck = validateAllowedGitHubUrl(rawUrl);
   if (!urlCheck.ok) {
     return {
@@ -392,11 +406,13 @@ async function requestGitHubUrl(
         const location = res && res.headers && res.headers.location;
         if ([301, 302, 303, 307, 308].includes(status) && location !== undefined && location !== null && location !== '') {
           if (typeof location !== 'string') {
-            if (typeof res.resume === 'function') res.resume();
+            if (typeof res.destroy === 'function') res.destroy();
+            else if (typeof res.resume === 'function') res.resume();
             done({ ok: false, status, reason: 'ERR_GITHUB_UNSAFE_URL', buffer: null });
             return;
           }
-          if (typeof res.resume === 'function') res.resume();
+          if (typeof res.destroy === 'function') res.destroy();
+          else if (typeof res.resume === 'function') res.resume();
           if (hops >= MAX_REDIRECT_HOPS) {
             done({ ok: false, status, reason: 'ERR_GITHUB_REDIRECT_LIMIT', buffer: null });
             return;
@@ -420,7 +436,8 @@ async function requestGitHubUrl(
         }
 
         if (status < 200 || status >= 300) {
-          if (typeof res.resume === 'function') res.resume();
+          if (typeof res.destroy === 'function') res.destroy();
+          else if (typeof res.resume === 'function') res.resume();
           done({
             ok: false,
             status,
@@ -1041,7 +1058,7 @@ function isPidAlive(pid) {
  */
 const activePluginSyncLockTokens = new Set();
 
-function parseSyncLockMeta(lockText, fallbackMtimeMs) {
+function parseSyncLockMeta(lockText, fallbackMtimeMs, recordDiag = null) {
   let lockPid = null;
   let lockToken = null;
   let acquiredAt = Number(fallbackMtimeMs) || 0;
@@ -1056,7 +1073,7 @@ function parseSyncLockMeta(lockText, fallbackMtimeMs) {
         }
       }
     } catch (parseErr) {
-      void (toSafeClosedErrorCode(parseErr, 'ERR_LOCK_PARSE'));
+      emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_PARSE_ERR', parseErr, 'ERR_LOCK_PARSE');
     }
   }
   return { lockPid, lockToken, acquiredAt };
@@ -1088,11 +1105,18 @@ function isSameSyncLockSnapshot(initialStat, initialMeta, currentStat, currentMe
  * @param {{ fsSync?: typeof fs, staleMs?: number, isPidAliveFn?: (pid: number) => boolean, nowFn?: () => number }} [options]
  * @returns {object}
  */
-function acquirePluginSyncLock(
-  parentDir,
-  baseName,
-  { fsSync = fs, staleMs = DEFAULT_SYNC_LOCK_STALE_MS, isPidAliveFn = isPidAlive, nowFn = Date.now } = {}
-) {
+function acquirePluginSyncLock(parentDir, baseName, options = null) {
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const rawFsSync = ownProp(opts, 'fsSync');
+  const fsSync = rawFsSync !== undefined ? rawFsSync : fs;
+  const rawStaleMs = ownProp(opts, 'staleMs');
+  const staleMs = rawStaleMs !== undefined ? rawStaleMs : DEFAULT_SYNC_LOCK_STALE_MS;
+  const rawIsPidAlive = ownProp(opts, 'isPidAliveFn');
+  const isPidAliveFn = rawIsPidAlive !== undefined ? rawIsPidAlive : isPidAlive;
+  const rawNowFn = ownProp(opts, 'nowFn');
+  const nowFn = rawNowFn !== undefined ? rawNowFn : Date.now;
+  const rawRecordDiag = ownProp(opts, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
   const resolvedParent = path.resolve(parentDir);
   const lockPath = path.join(resolvedParent, `.${baseName}${SYNC_LOCK_MARKER}`);
   if (
@@ -1137,13 +1161,16 @@ function acquirePluginSyncLock(
             if (fSt && typeof fSt.ino === 'bigint' && fSt.ino !== 0n) ownIno = Number(fSt.ino);
             else if (fSt && typeof fSt.ino === 'number' && fSt.ino !== 0) ownIno = fSt.ino;
           }
+          const fdToClose = fd;
+          fd = null;
+          fsSync.closeSync(fdToClose);
         } catch (openWriteErr) {
           if (fd !== null) {
             try {
               fsSync.closeSync(fd);
             } catch (closeErr) {
               if (closeErr && closeErr.code !== 'EBADF') {
-                void (toSafeClosedErrorCode(closeErr, 'ERR_CLOSE_FAILED'));
+                emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_CLOSE_ERR', closeErr, 'ERR_CLOSE_FAILED');
               }
             }
             fd = null;
@@ -1152,9 +1179,6 @@ function acquirePluginSyncLock(
             unlinkTempNoFollowSafe(lockPath, fsSync);
           }
           throw openWriteErr;
-        }
-        if (fd !== null) {
-          fsSync.closeSync(fd);
         }
       } else {
         try {
@@ -1178,7 +1202,7 @@ function acquirePluginSyncLock(
       }
       const ownInoExact = readBigIntInoSafe(fsSync, lockPath);
       activePluginSyncLockTokens.add(token);
-      return { lockPath, token, ownIno, ownInoExact, fsSync };
+      return { lockPath, token, ownIno, ownInoExact, fsSync, recordDiag };
     } catch (err) {
       if (!err || err.code !== 'EEXIST') throw err;
       const st = lstatWithFsSync(fsSync, lockPath);
@@ -1194,10 +1218,10 @@ function acquirePluginSyncLock(
             : fsSync.readFileSync(lockPath, 'utf8');
       } catch (readErr) {
         if (readErr && readErr.code !== 'ENOENT') {
-          void (toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT'));
+          emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_INSPECT_ERR', readErr, 'ERR_LOCK_INSPECT');
         }
       }
-      const meta = parseSyncLockMeta(lockText, st.mtimeMs);
+      const meta = parseSyncLockMeta(lockText, st.mtimeMs, recordDiag);
       if (!isSyncLockMetaReclaimable(meta, staleMs, isPidAliveFn, nowFn)) {
         throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
       }
@@ -1212,11 +1236,11 @@ function acquirePluginSyncLock(
                 : fsSync.readFileSync(lockPath, 'utf8');
           } catch (readErr) {
             if (readErr && readErr.code !== 'ENOENT') {
-              void (toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT'));
+              emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_INSPECT_ERR', readErr, 'ERR_LOCK_INSPECT');
             }
           }
         }
-        const recheckMeta = parseSyncLockMeta(recheckText, recheckStat ? recheckStat.mtimeMs : 0);
+        const recheckMeta = parseSyncLockMeta(recheckText, recheckStat ? recheckStat.mtimeMs : 0, recordDiag);
         if (!isSameSyncLockSnapshot(st, meta, recheckStat, recheckMeta, staleMs, isPidAliveFn, nowFn)) {
           throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
         }
@@ -1231,10 +1255,10 @@ function acquirePluginSyncLock(
                 movedStat && typeof fsSync.openSync === 'function'
                   ? readFileBoundedNoFollowSync(staleTmp, { maxBytes: 16 * 1024, encoding: 'utf8', fsImpl: fsSync }).text
                   : (movedStat ? fsSync.readFileSync(staleTmp, 'utf8') : null);
-              const movedMeta = parseSyncLockMeta(movedText, movedStat ? movedStat.mtimeMs : 0);
+              const movedMeta = parseSyncLockMeta(movedText, movedStat ? movedStat.mtimeMs : 0, recordDiag);
               restoreNeeded = !isSameSyncLockSnapshot(st, meta, movedStat, movedMeta, staleMs, isPidAliveFn, nowFn);
             } catch (verifyErr) {
-              void (toSafeClosedErrorCode(verifyErr, 'ERR_LOCK_INSPECT'));
+              emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_INSPECT_ERR', verifyErr, 'ERR_LOCK_INSPECT');
               restoreNeeded = true;
             }
             if (restoreNeeded) {
@@ -1245,14 +1269,14 @@ function acquirePluginSyncLock(
                   restored = true;
                 }
               } catch (restoreErr) {
-                void (toSafeClosedErrorCode(restoreErr, 'ERR_LOCK_RESTORE'));
+                emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_RESTORE_ERR', restoreErr, 'ERR_LOCK_RESTORE');
               }
               if (!restored) {
                 try {
                   fsSync.unlinkSync(staleTmp);
                 } catch (rmRestoredErr) {
                   if (rmRestoredErr && rmRestoredErr.code !== 'ENOENT') {
-                    void (toSafeClosedErrorCode(rmRestoredErr, 'ERR_STALE_UNLINK'));
+                    emitInstallerDiag(recordDiag, 'PLUGIN_STALE_UNLINK_ERR', rmRestoredErr, 'ERR_STALE_UNLINK');
                   }
                 }
               }
@@ -1262,7 +1286,7 @@ function acquirePluginSyncLock(
               fsSync.unlinkSync(staleTmp);
             } catch (rmStaleErr) {
               if (rmStaleErr && rmStaleErr.code !== 'ENOENT') {
-                void (toSafeClosedErrorCode(rmStaleErr, 'ERR_STALE_UNLINK'));
+                emitInstallerDiag(recordDiag, 'PLUGIN_STALE_UNLINK_ERR', rmStaleErr, 'ERR_STALE_UNLINK');
               }
             }
           } else {
@@ -1271,7 +1295,7 @@ function acquirePluginSyncLock(
         } catch (reclaimErr) {
           if (reclaimErr && reclaimErr.message === 'ERR_PLUGIN_SYNC_LOCK_BUSY') throw reclaimErr;
           if (reclaimErr && reclaimErr.code !== 'ENOENT') {
-            void (toSafeClosedErrorCode(reclaimErr, 'ERR_LOCK_RECLAIM'));
+            emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_RECLAIM_ERR', reclaimErr, 'ERR_LOCK_RECLAIM');
           }
         }
         continue;
@@ -1347,13 +1371,22 @@ function releasePluginSyncLock(handle) {
   }
 }
 
-async function acquirePluginSyncLockAsync(
-  parentDir,
-  baseName,
-  { fsPromises = fs.promises, fsSync = fs, staleMs = DEFAULT_SYNC_LOCK_STALE_MS, isPidAliveFn = isPidAlive, nowFn = Date.now } = {}
-) {
+async function acquirePluginSyncLockAsync(parentDir, baseName, options = null) {
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const rawFsPromises = ownProp(opts, 'fsPromises');
+  const fsPromises = rawFsPromises !== undefined ? rawFsPromises : fs.promises;
+  const rawFsSync = ownProp(opts, 'fsSync');
+  const fsSync = rawFsSync !== undefined ? rawFsSync : fs;
+  const rawStaleMs = ownProp(opts, 'staleMs');
+  const staleMs = rawStaleMs !== undefined ? rawStaleMs : DEFAULT_SYNC_LOCK_STALE_MS;
+  const rawIsPidAlive = ownProp(opts, 'isPidAliveFn');
+  const isPidAliveFn = rawIsPidAlive !== undefined ? rawIsPidAlive : isPidAlive;
+  const rawNowFn = ownProp(opts, 'nowFn');
+  const nowFn = rawNowFn !== undefined ? rawNowFn : Date.now;
+  const rawRecordDiag = ownProp(opts, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
   if (fsSync !== fs) {
-    return acquirePluginSyncLock(parentDir, baseName, { fsSync, staleMs, isPidAliveFn, nowFn });
+    return acquirePluginSyncLock(parentDir, baseName, { fsSync, staleMs, isPidAliveFn, nowFn, recordDiag });
   }
   const resolvedParent = path.resolve(parentDir);
   const lockPath = path.join(resolvedParent, `.${baseName}${SYNC_LOCK_MARKER}`);
@@ -1385,13 +1418,16 @@ async function acquirePluginSyncLockAsync(
           fh = await fsPromises.open(lockPath, 'wx', 0o600);
           created = true;
           await fh.writeFile(payload, 'utf8');
+          const fhToClose = fh;
+          fh = null;
+          await fhToClose.close();
         } catch (openWriteErr) {
           if (fh !== null) {
             try {
               await fh.close();
             } catch (closeErr) {
               if (closeErr && closeErr.code !== 'EBADF') {
-                void (toSafeClosedErrorCode(closeErr, 'ERR_CLOSE_FAILED'));
+                emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_CLOSE_ERR', closeErr, 'ERR_CLOSE_FAILED');
               }
             }
             fh = null;
@@ -1400,9 +1436,6 @@ async function acquirePluginSyncLockAsync(
             await unlinkTempNoFollowSafeAsync(lockPath, fsSync);
           }
           throw openWriteErr;
-        }
-        if (fh !== null) {
-          await fh.close();
         }
       } else {
         try {
@@ -1424,7 +1457,7 @@ async function acquirePluginSyncLockAsync(
         ownIno = createdStat.ino;
       }
       activePluginSyncLockTokens.add(token);
-      return { lockPath, token, ownIno, ownInoExact, fsSync, fsPromises };
+      return { lockPath, token, ownIno, ownInoExact, fsSync, fsPromises, recordDiag };
     } catch (err) {
       if (!err || err.code !== 'EEXIST') throw err;
       const st = await lstatSafeNoFollowAsync(lockPath, fsPromises, { bigint: true });
@@ -1438,10 +1471,10 @@ async function acquirePluginSyncLockAsync(
         if (readRes.ok && typeof readRes.text === 'string') lockText = readRes.text;
       } catch (readErr) {
         if (readErr && readErr.code !== 'ENOENT') {
-          void (toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT'));
+          emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_INSPECT_ERR', readErr, 'ERR_LOCK_INSPECT');
         }
       }
-      const meta = parseSyncLockMeta(lockText, st.mtimeMs);
+      const meta = parseSyncLockMeta(lockText, st.mtimeMs, recordDiag);
       if (!isSyncLockMetaReclaimable(meta, staleMs, isPidAliveFn, nowFn)) {
         throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
       }
@@ -1454,11 +1487,11 @@ async function acquirePluginSyncLockAsync(
             if (readRes.ok && typeof readRes.text === 'string') recheckText = readRes.text;
           } catch (readErr) {
             if (readErr && readErr.code !== 'ENOENT') {
-              void (toSafeClosedErrorCode(readErr, 'ERR_LOCK_INSPECT'));
+              emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_INSPECT_ERR', readErr, 'ERR_LOCK_INSPECT');
             }
           }
         }
-        const recheckMeta = parseSyncLockMeta(recheckText, recheckStat ? recheckStat.mtimeMs : 0);
+        const recheckMeta = parseSyncLockMeta(recheckText, recheckStat ? recheckStat.mtimeMs : 0, recordDiag);
         if (!isSameSyncLockSnapshot(st, meta, recheckStat, recheckMeta, staleMs, isPidAliveFn, nowFn)) {
           throw new Error('ERR_PLUGIN_SYNC_LOCK_BUSY', { cause: err });
         }
@@ -1472,10 +1505,10 @@ async function acquirePluginSyncLockAsync(
               ? await readFileBoundedNoFollowAsync(staleTmp, { maxBytes: 16 * 1024, encoding: 'utf8', fsPromises })
               : null;
             const movedText = movedRead && movedRead.ok && typeof movedRead.text === 'string' ? movedRead.text : null;
-            const movedMeta = parseSyncLockMeta(movedText, movedStat ? movedStat.mtimeMs : 0);
+            const movedMeta = parseSyncLockMeta(movedText, movedStat ? movedStat.mtimeMs : 0, recordDiag);
             restoreNeeded = !isSameSyncLockSnapshot(st, meta, movedStat, movedMeta, staleMs, isPidAliveFn, nowFn);
           } catch (verifyErr) {
-            void (toSafeClosedErrorCode(verifyErr, 'ERR_LOCK_INSPECT'));
+            emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_INSPECT_ERR', verifyErr, 'ERR_LOCK_INSPECT');
             restoreNeeded = true;
           }
           if (restoreNeeded) {
@@ -1486,14 +1519,14 @@ async function acquirePluginSyncLockAsync(
                 restored = true;
               }
             } catch (restoreErr) {
-              void (toSafeClosedErrorCode(restoreErr, 'ERR_LOCK_RESTORE'));
+              emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_RESTORE_ERR', restoreErr, 'ERR_LOCK_RESTORE');
             }
             if (!restored) {
               try {
                 await fsPromises.unlink(staleTmp);
               } catch (rmRestoredErr) {
                 if (rmRestoredErr && rmRestoredErr.code !== 'ENOENT') {
-                  void (toSafeClosedErrorCode(rmRestoredErr, 'ERR_STALE_UNLINK'));
+                  emitInstallerDiag(recordDiag, 'PLUGIN_STALE_UNLINK_ERR', rmRestoredErr, 'ERR_STALE_UNLINK');
                 }
               }
             }
@@ -1503,13 +1536,13 @@ async function acquirePluginSyncLockAsync(
             await fsPromises.unlink(staleTmp);
           } catch (rmStaleErr) {
             if (rmStaleErr && rmStaleErr.code !== 'ENOENT') {
-              void (toSafeClosedErrorCode(rmStaleErr, 'ERR_STALE_UNLINK'));
+              emitInstallerDiag(recordDiag, 'PLUGIN_STALE_UNLINK_ERR', rmStaleErr, 'ERR_STALE_UNLINK');
             }
           }
         } catch (reclaimErr) {
           if (reclaimErr && reclaimErr.message === 'ERR_PLUGIN_SYNC_LOCK_BUSY') throw reclaimErr;
           if (reclaimErr && reclaimErr.code !== 'ENOENT') {
-            void (toSafeClosedErrorCode(reclaimErr, 'ERR_LOCK_RECLAIM'));
+            emitInstallerDiag(recordDiag, 'PLUGIN_LOCK_RECLAIM_ERR', reclaimErr, 'ERR_LOCK_RECLAIM');
           }
         }
         continue;
@@ -1539,7 +1572,11 @@ async function releasePluginSyncLockAsync(handle) {
     }
   } catch (err) {
     if (err && err.code !== 'ENOENT') {
-      void (toSafeClosedErrorCode(err, 'ERR_LOCK_RELEASE_FAILED'));
+      if (typeof handle.onReleaseError === 'function') {
+        handle.onReleaseError(err);
+      } else {
+        emitInstallerDiag(handle.recordDiag, 'PLUGIN_LOCK_RELEASE_ERR', err, 'ERR_LOCK_RELEASE_FAILED');
+      }
     }
   }
 }
@@ -1569,13 +1606,13 @@ async function lstatSafeAsync(fsPromises, targetPath) {
   }
 }
 
-async function unlinkEntryWithRetries(fsPromises, targetPath, stat, retryDelaysMs) {
+async function unlinkEntryWithRetries(fsPromises, targetPath, stat, retryDelaysMs, recordDiag = null) {
   if (stat && stat.isFile() && !stat.isSymbolicLink() && typeof fsPromises.chmod === 'function') {
     try {
       await fsPromises.chmod(targetPath, 0o600);
     } catch (chmodErr) {
       if (chmodErr && chmodErr.code !== 'ENOENT' && chmodErr.code !== 'EPERM' && chmodErr.code !== 'ENOTSUP') {
-        void (toSafeClosedErrorCode(chmodErr, 'ERR_CHMOD_FAILED'));
+        emitInstallerDiag(recordDiag, 'PLUGIN_UNLINK_CHMOD_ERR', chmodErr, 'ERR_CHMOD_FAILED');
       }
     }
   }
@@ -1596,12 +1633,12 @@ async function unlinkEntryWithRetries(fsPromises, targetPath, stat, retryDelaysM
 
 async function removeTreeBottomUpWithRetries(
   targetPath,
-  { fsPromises = fs.promises, retryDelaysMs = DEFAULT_BOTTOM_UP_RETRY_DELAYS_MS } = {}
+  { fsPromises = fs.promises, retryDelaysMs = DEFAULT_BOTTOM_UP_RETRY_DELAYS_MS, recordDiag = null } = {}
 ) {
   const st = await lstatSafeAsync(fsPromises, targetPath);
   if (!st) return;
   if (st.isSymbolicLink() || !st.isDirectory()) {
-    await unlinkEntryWithRetries(fsPromises, targetPath, st, retryDelaysMs);
+    await unlinkEntryWithRetries(fsPromises, targetPath, st, retryDelaysMs, recordDiag);
     return;
   }
 
@@ -1614,7 +1651,7 @@ async function removeTreeBottomUpWithRetries(
       throw err;
     }
     for (let i = 0; i < children.length; i += 1) {
-      await removeTreeBottomUpWithRetries(path.join(targetPath, children[i]), { fsPromises, retryDelaysMs });
+      await removeTreeBottomUpWithRetries(path.join(targetPath, children[i]), { fsPromises, retryDelaysMs, recordDiag });
     }
     try {
       await fsPromises.rmdir(targetPath);
@@ -1634,24 +1671,24 @@ async function removeTreeBottomUpWithRetries(
  * Removes path with retries.
  *
  * @param {string} targetPath
- * @param {{ fsPromises?: unknown, maxRetries?: number, retryDelayMs?: number, bottomUpDelaysMs?: unknown }} [options]
+ * @param {{ fsPromises?: unknown, maxRetries?: number, retryDelayMs?: number, bottomUpDelaysMs?: unknown, recordDiag?: ((level: string, event: string, message: string) => void) | null }} [options]
  * @returns {Promise<void>}
  */
 async function removePathWithRetries(
   targetPath,
-  { fsPromises = fs.promises, maxRetries = 10, retryDelayMs = 80, bottomUpDelaysMs = DEFAULT_BOTTOM_UP_RETRY_DELAYS_MS } = {}
+  { fsPromises = fs.promises, maxRetries = 10, retryDelayMs = 80, bottomUpDelaysMs = DEFAULT_BOTTOM_UP_RETRY_DELAYS_MS, recordDiag = null } = {}
 ) {
   const st = await lstatSafeAsync(fsPromises, targetPath);
   if (!st) return;
   if (st.isSymbolicLink() || !st.isDirectory()) {
-    await unlinkEntryWithRetries(fsPromises, targetPath, st, bottomUpDelaysMs);
+    await unlinkEntryWithRetries(fsPromises, targetPath, st, bottomUpDelaysMs, recordDiag);
     return;
   }
   try {
     await fsPromises.rm(targetPath, { recursive: true, force: true, maxRetries, retryDelay: retryDelayMs });
   } catch (err) {
     if (!isTransientFsLockError(err)) throw err;
-    await removeTreeBottomUpWithRetries(targetPath, { fsPromises, retryDelaysMs: bottomUpDelaysMs });
+    await removeTreeBottomUpWithRetries(targetPath, { fsPromises, retryDelaysMs: bottomUpDelaysMs, recordDiag });
   }
 }
 
@@ -1689,7 +1726,7 @@ function lstatWithFsSync(fsSync, targetPath) {
   return lstatSafeNoFollow(targetPath, fsSync, { bigint: true });
 }
 
-async function prepareAtomicCopyDestinationAsync(dstPath, fsPromises) {
+async function prepareAtomicCopyDestinationAsync(dstPath, fsPromises, recordDiag = null) {
   const dStat = await lstatSafeAsync(fsPromises, dstPath);
   if (!dStat) return;
   if (dStat.isSymbolicLink()) throw new Error('ERR_SYMLINK_NOT_ALLOWED');
@@ -1704,18 +1741,18 @@ async function prepareAtomicCopyDestinationAsync(dstPath, fsPromises) {
       await fsPromises.chmod(dstPath, 0o600);
     } catch (chmodErr) {
       if (chmodErr && chmodErr.code !== 'ENOENT' && chmodErr.code !== 'EPERM' && chmodErr.code !== 'ENOTSUP') {
-        void (toSafeClosedErrorCode(chmodErr, 'ERR_CHMOD_FAILED'));
+        emitInstallerDiag(recordDiag, 'PLUGIN_COPY_CHMOD_ERR', chmodErr, 'ERR_CHMOD_FAILED');
       }
     }
   }
 }
 
-async function copyRegularFileNoHardlinkAtomicAsync(srcPath, dstPath, { fsPromises = fs.promises, fsSync = fs, maxBytes = 64 * 1024 * 1024 } = {}) {
+async function copyRegularFileNoHardlinkAtomicAsync(srcPath, dstPath, { fsPromises = fs.promises, fsSync = fs, maxBytes = 64 * 1024 * 1024, recordDiag = null } = {}) {
   const sStat = await lstatSafeAsync(fsPromises, srcPath);
   if (!sStat || sStat.isSymbolicLink()) throw new Error('ERR_SYMLINK_NOT_ALLOWED');
   if (!sStat.isFile()) throw new Error('ERR_NON_REGULAR_SOURCE_NOT_ALLOWED');
   if (statNlinkExceedsOne(sStat)) throw new Error('ERR_HARDLINK_NOT_ALLOWED');
-  await prepareAtomicCopyDestinationAsync(dstPath, fsPromises);
+  await prepareAtomicCopyDestinationAsync(dstPath, fsPromises, recordDiag);
 
   const readRes =
     fsSync === fs
@@ -1875,14 +1912,18 @@ async function neutralizeBackupManifests(backupDir, fsPromises = fs.promises, on
  * @param {Record<string, unknown>} [options]
  * @returns {Promise<void>}
  */
-async function sweepStalePluginTempDirs(parentDir, baseName, options = {}) {
-  const opts = options && typeof options === 'object' ? options : {};
-  const fsPromises = opts.fsPromises || fs.promises;
-  const lockHeld = Boolean(opts.lockHeld);
-  const staleAgeMs = Number.isFinite(Number(opts.staleAgeMs)) ? Number(opts.staleAgeMs) : DEFAULT_TEMP_DIR_STALE_AGE_MS;
-  const isPidAliveFn = typeof opts.isPidAliveFn === 'function' ? opts.isPidAliveFn : isPidAlive;
-  const nowFn = typeof opts.nowFn === 'function' ? opts.nowFn : Date.now;
-  const onError = typeof opts.recordDiag === 'function' ? opts.recordDiag : null;
+async function sweepStalePluginTempDirs(parentDir, baseName, options = null) {
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const fsPromises = ownProp(opts, 'fsPromises') || fs.promises;
+  const lockHeld = Boolean(ownProp(opts, 'lockHeld'));
+  const rawStaleAge = ownProp(opts, 'staleAgeMs');
+  const staleAgeMs = Number.isFinite(Number(rawStaleAge)) ? Number(rawStaleAge) : DEFAULT_TEMP_DIR_STALE_AGE_MS;
+  const rawIsPidAlive = ownProp(opts, 'isPidAliveFn');
+  const isPidAliveFn = typeof rawIsPidAlive === 'function' ? rawIsPidAlive : isPidAlive;
+  const rawNowFn = ownProp(opts, 'nowFn');
+  const nowFn = typeof rawNowFn === 'function' ? rawNowFn : Date.now;
+  const rawOnError = ownProp(opts, 'recordDiag');
+  const onError = typeof rawOnError === 'function' ? rawOnError : null;
 
   const resolvedParent = path.resolve(parentDir);
   const stagePrefix = `.${baseName}${STAGE_TEMP_MARKER}`;
@@ -1987,7 +2028,14 @@ function isSameFilesystemDevice(statA, statB) {
  * @param {{ fsSync?: typeof fs, tempRootDir?: string | null }} [options]
  * @returns {string}
  */
-function resolvePluginSyncTempRoot(parentDir, { fsSync = fs, tempRootDir = null } = {}) {
+function resolvePluginSyncTempRoot(parentDir, options = null) {
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const rawFsSync = ownProp(opts, 'fsSync');
+  const fsSync = rawFsSync !== undefined ? rawFsSync : fs;
+  const rawTempRoot = ownProp(opts, 'tempRootDir');
+  const tempRootDir = rawTempRoot !== undefined ? rawTempRoot : null;
+  const rawRecordDiag = ownProp(opts, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
   if (isUnsafePlatformPath(parentDir)) {
     throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
   }
@@ -2021,7 +2069,7 @@ function resolvePluginSyncTempRoot(parentDir, { fsSync = fs, tempRootDir = null 
         fsSync.rmdirSync(candidateRoot);
       } catch (rmErr) {
         if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
-          void (toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED'));
+          emitInstallerDiag(recordDiag, 'PLUGIN_TEMP_RMDIR_ERR', rmErr, 'ERR_RMDIR_FAILED');
         }
       }
     }
@@ -2030,13 +2078,13 @@ function resolvePluginSyncTempRoot(parentDir, { fsSync = fs, tempRootDir = null 
   return candidateRoot;
 }
 
-function cleanupEmptySyncTempRoot(tempRootDir, parentDir, fsSync) {
+function cleanupEmptySyncTempRoot(tempRootDir, parentDir, fsSync, recordDiag = null) {
   if (!tempRootDir || tempRootDir === parentDir || typeof fsSync.rmdirSync !== 'function') return;
   try {
     fsSync.rmdirSync(tempRootDir);
   } catch (rmErr) {
     if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
-      void (toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED'));
+      emitInstallerDiag(recordDiag, 'PLUGIN_TEMP_RMDIR_ERR', rmErr, 'ERR_RMDIR_FAILED');
     }
   }
 }
@@ -2078,9 +2126,18 @@ async function ensureSafeSyncWorkDirAsync(candidateDir, fsPromises = fs.promises
   return postStat;
 }
 
-async function resolvePluginSyncTempRootAsync(parentDir, { fsPromises = fs.promises, fsSync = fs, tempRootDir = null } = {}) {
+async function resolvePluginSyncTempRootAsync(parentDir, options = null) {
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const rawFsPromises = ownProp(opts, 'fsPromises');
+  const fsPromises = rawFsPromises !== undefined ? rawFsPromises : fs.promises;
+  const rawFsSync = ownProp(opts, 'fsSync');
+  const fsSync = rawFsSync !== undefined ? rawFsSync : fs;
+  const rawTempRoot = ownProp(opts, 'tempRootDir');
+  const tempRootDir = rawTempRoot !== undefined ? rawTempRoot : null;
+  const rawRecordDiag = ownProp(opts, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
   if (fsSync !== fs) {
-    return resolvePluginSyncTempRoot(parentDir, { fsSync, tempRootDir });
+    return resolvePluginSyncTempRoot(parentDir, { fsSync, tempRootDir, recordDiag });
   }
   if (isUnsafePlatformPath(parentDir)) {
     throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
@@ -2114,7 +2171,7 @@ async function resolvePluginSyncTempRootAsync(parentDir, { fsPromises = fs.promi
       await fsPromises.rmdir(candidateRoot);
     } catch (rmErr) {
       if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
-        void (toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED'));
+        emitInstallerDiag(recordDiag, 'PLUGIN_TEMP_RMDIR_ERR', rmErr, 'ERR_RMDIR_FAILED');
       }
     }
     return resolvedParent;
@@ -2122,17 +2179,24 @@ async function resolvePluginSyncTempRootAsync(parentDir, { fsPromises = fs.promi
   return candidateRoot;
 }
 
-async function cleanupEmptySyncTempRootAsync(tempRootDir, parentDir, { fsPromises = fs.promises, fsSync = fs } = {}) {
+async function cleanupEmptySyncTempRootAsync(tempRootDir, parentDir, options = null) {
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const rawFsPromises = ownProp(opts, 'fsPromises');
+  const fsPromises = rawFsPromises !== undefined ? rawFsPromises : fs.promises;
+  const rawFsSync = ownProp(opts, 'fsSync');
+  const fsSync = rawFsSync !== undefined ? rawFsSync : fs;
+  const rawRecordDiag = ownProp(opts, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
   if (!tempRootDir || tempRootDir === parentDir) return;
   if (fsSync !== fs) {
-    cleanupEmptySyncTempRoot(tempRootDir, parentDir, fsSync);
+    cleanupEmptySyncTempRoot(tempRootDir, parentDir, fsSync, recordDiag);
     return;
   }
   try {
     await fsPromises.rmdir(tempRootDir);
   } catch (rmErr) {
     if (rmErr && rmErr.code !== 'ENOENT' && rmErr.code !== 'ENOTEMPTY') {
-      void (toSafeClosedErrorCode(rmErr, 'ERR_RMDIR_FAILED'));
+      emitInstallerDiag(recordDiag, 'PLUGIN_TEMP_RMDIR_ERR', rmErr, 'ERR_RMDIR_FAILED');
     }
   }
 }
@@ -2222,9 +2286,7 @@ async function executeExistingPluginSync(
   { fsPromises, fsSync, recordDiag = null, deferBackupCleanup = false }
 ) {
   const logCleanupErr = (tag) => (cleanupErr) => {
-    const code = toSafeClosedErrorCode(cleanupErr, 'ERR_CLEANUP_FAILED');
-    if (typeof recordDiag === 'function') recordDiag('warn', tag, code);
-    else void (code);
+    emitInstallerDiag(recordDiag, tag, cleanupErr, 'ERR_CLEANUP_FAILED');
   };
   try {
     await copyDirectoryContentsNoSymlinkAsync(stagedDir, stageDir, { fsPromises, fsSync });
@@ -2332,9 +2394,15 @@ async function executeExistingPluginSync(
  * @param {Record<string, unknown>} [opts]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opts = {}) {
-  const fsPromises = opts.fsPromises || fs.promises;
-  const fsSync = opts.fsSync || fs;
+async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opts = null) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : Object.create(null);
+  const fsPromises = ownProp(safeOpts, 'fsPromises') || fs.promises;
+  const fsSync = ownProp(safeOpts, 'fsSync') || fs;
+  const rawRecordDiag = ownProp(safeOpts, 'recordDiag');
+  const recordDiag = typeof rawRecordDiag === 'function' ? rawRecordDiag : null;
+  const lockHeld = Boolean(ownProp(safeOpts, 'lockHeld'));
+  const rawTempRootDir = ownProp(safeOpts, 'tempRootDir');
+  const deferBackupCleanup = Boolean(ownProp(safeOpts, 'deferBackupCleanup'));
   const existingTargetStat = await assertValidSyncPluginTargetAsync(stagedDir, targetPluginDir, { fsPromises, fsSync });
 
   const parentDir = path.dirname(path.resolve(targetPluginDir));
@@ -2350,25 +2418,24 @@ async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opt
       throw new Error('ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK');
     }
   }
-  const lockHandle = opts.lockHeld ? null : await acquirePluginSyncLockAsync(parentDir, baseName, { fsPromises, fsSync });
+  const lockHandle = lockHeld ? null : await acquirePluginSyncLockAsync(parentDir, baseName, { fsPromises, fsSync, recordDiag });
   let tempRootDir = parentDir;
   let stageDir = null;
   let backupDir = null;
 
   try {
-    tempRootDir = await resolvePluginSyncTempRootAsync(parentDir, { fsPromises, fsSync, tempRootDir: opts.tempRootDir });
+    tempRootDir = await resolvePluginSyncTempRootAsync(parentDir, { fsPromises, fsSync, tempRootDir: rawTempRootDir, recordDiag });
     const token = `${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
     stageDir = path.join(tempRootDir, `.${baseName}${STAGE_TEMP_MARKER}${token}`);
     backupDir = path.join(tempRootDir, `.${baseName}${BACKUP_TEMP_MARKER}${token}`);
     activeSyncTempPaths.add(stageDir);
     activeSyncTempPaths.add(backupDir);
 
-    await sweepStalePluginTempDirs(parentDir, baseName, { fsPromises, lockHeld: true });
+    await sweepStalePluginTempDirs(parentDir, baseName, { fsPromises, lockHeld: true, recordDiag });
     if (tempRootDir !== parentDir) {
-      await sweepStalePluginTempDirs(tempRootDir, baseName, { fsPromises, lockHeld: true });
+      await sweepStalePluginTempDirs(tempRootDir, baseName, { fsPromises, lockHeld: true, recordDiag });
     }
 
-    const recordDiag = typeof opts.recordDiag === 'function' ? opts.recordDiag : null;
     if (!existingTargetStat) {
       return await executeFreshPluginSync(stagedDir, stageDir, targetPluginDir, { fsPromises, fsSync, recordDiag });
     }
@@ -2376,12 +2443,12 @@ async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opt
       fsPromises,
       fsSync,
       recordDiag,
-      deferBackupCleanup: Boolean(opts.deferBackupCleanup),
+      deferBackupCleanup,
     });
   } finally {
     if (stageDir) activeSyncTempPaths.delete(stageDir);
     if (backupDir) activeSyncTempPaths.delete(backupDir);
-    await cleanupEmptySyncTempRootAsync(tempRootDir, parentDir, { fsPromises, fsSync });
+    await cleanupEmptySyncTempRootAsync(tempRootDir, parentDir, { fsPromises, fsSync, recordDiag });
     await releasePluginSyncLockAsync(lockHandle);
   }
 }
@@ -2394,8 +2461,8 @@ async function syncPluginDirectoryPreservingData(stagedDir, targetPluginDir, opt
  * @param {Record<string, unknown>} [opts]
  * @returns {void}
  */
-function writeAtomicUtf8File(filePath, content, opts = {}) {
-  const fsSync = (opts && opts.fsSync) || fs;
+function writeAtomicUtf8File(filePath, content, opts = null) {
+  const fsSync = ownProp(opts, 'fsSync') || fs;
   writeAtomicUtf8FileSafe(filePath, content, {
     fsImpl: fsSync,
     tmpPrefix: 'gh-manifest',
@@ -2411,7 +2478,18 @@ function writeAtomicUtf8File(filePath, content, opts = {}) {
  * @param {{ httpsModule?: object | null, lookupFn?: Function | null, hostVersion?: string, fetchJson?: Function | null, fetchBuffer?: Function | null }} [options]
  * @returns {{ activeHttps: object, fetchJsonFn: Function, fetchBufferFn: Function }}
  */
-function createGitHubFetchers({ httpsModule = null, lookupFn = null, hostVersion = HOST_VERSION, fetchJson = null, fetchBuffer = null } = {}) {
+function createGitHubFetchers(options = null) {
+  const opts = options && typeof options === 'object' ? options : Object.create(null);
+  const rawHttps = ownProp(opts, 'httpsModule');
+  const httpsModule = rawHttps !== undefined ? rawHttps : null;
+  const rawLookup = ownProp(opts, 'lookupFn');
+  const lookupFn = rawLookup !== undefined ? rawLookup : null;
+  const rawHostVersion = ownProp(opts, 'hostVersion');
+  const hostVersion = rawHostVersion !== undefined ? rawHostVersion : HOST_VERSION;
+  const rawFetchJson = ownProp(opts, 'fetchJson');
+  const fetchJson = rawFetchJson !== undefined ? rawFetchJson : null;
+  const rawFetchBuffer = ownProp(opts, 'fetchBuffer');
+  const fetchBuffer = rawFetchBuffer !== undefined ? rawFetchBuffer : null;
   const activeHttps = httpsModule || https;
   const fetchJsonFn =
     typeof fetchJson === 'function'
@@ -2562,10 +2640,6 @@ function collectAddedEntries(prevArr, nextArr, prefix, details, opts = {}) {
       details.push(`${prefix}:${val}`);
     }
   }
-}
-
-function ownProp(obj, key) {
-  return obj && typeof obj === 'object' && Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
 function ownObj(obj, key) {
@@ -2980,14 +3054,17 @@ async function downloadAndVerifyAddonArchive(parsed, resolvedRefInfo, releaseVer
 
 function checkBoundPluginSourceConflict(existingPluginSources, pluginId, parsed) {
   if (!existingPluginSources || typeof existingPluginSources !== 'object') return null;
+  const ownPlugins = ownProp(existingPluginSources, 'plugins');
   const sourcesMap =
-    existingPluginSources.plugins && typeof existingPluginSources.plugins === 'object'
-      ? existingPluginSources.plugins
+    ownPlugins && typeof ownPlugins === 'object' && !Array.isArray(ownPlugins)
+      ? ownPlugins
       : existingPluginSources;
   const boundSource = Object.hasOwn(sourcesMap, pluginId) ? sourcesMap[pluginId] || null : null;
-  if (!boundSource || !boundSource.owner || !boundSource.repo) return null;
-  if (`${boundSource.owner}/${boundSource.repo}`.toLowerCase() !== `${parsed.owner}/${parsed.repo}`.toLowerCase()) {
-    return { ok: false, reason: 'ERR_PLUGIN_SOURCE_CONFLICT', pluginId, existingSource: `${boundSource.owner}/${boundSource.repo}` };
+  const boundOwner = ownProp(boundSource, 'owner');
+  const boundRepo = ownProp(boundSource, 'repo');
+  if (!boundOwner || !boundRepo) return null;
+  if (`${boundOwner}/${boundRepo}`.toLowerCase() !== `${parsed.owner}/${parsed.repo}`.toLowerCase()) {
+    return { ok: false, reason: 'ERR_PLUGIN_SOURCE_CONFLICT', pluginId, existingSource: `${boundOwner}/${boundRepo}` };
   }
   return null;
 }
@@ -3097,7 +3174,7 @@ async function ensureSafeInstallDirAsync(dirPath, pluginId) {
   return { ok: true };
 }
 
-async function pruneDuplicateManifestFilesAsync(addonsDir, lockedEntries, pluginId, targetManifestPath) {
+async function pruneDuplicateManifestFilesAsync(addonsDir, lockedEntries, pluginId, targetManifestPath, recordDiag = null) {
   const resolvedAddons = path.resolve(addonsDir);
   const resolvedTarget = path.resolve(targetManifestPath);
   for (let i = 0; i < lockedEntries.length; i += 1) {
@@ -3111,7 +3188,7 @@ async function pruneDuplicateManifestFilesAsync(addonsDir, lockedEntries, plugin
         if (dupStat && !dupStat.isSymbolicLink() && dupStat.isFile()) await fs.promises.unlink(existing.source);
       } catch (rmErr) {
         if (rmErr && rmErr.code !== 'ENOENT') {
-          void (toSafeClosedErrorCode(rmErr, 'ERR_MANIFEST_PRUNE_FAILED'));
+          emitInstallerDiag(recordDiag, 'PLUGIN_MANIFEST_PRUNE_ERR', rmErr, 'ERR_MANIFEST_PRUNE_FAILED');
         }
       }
     }
@@ -3121,7 +3198,7 @@ async function pruneDuplicateManifestFilesAsync(addonsDir, lockedEntries, plugin
 async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, manifest, pluginId, addonsDir, pluginsRootDir, readManifests, collisionOpts, recordDiag = null }) {
   let syncLock = null;
   try {
-    syncLock = await acquirePluginSyncLockAsync(pluginsRootDir, pluginId);
+    syncLock = await acquirePluginSyncLockAsync(pluginsRootDir, pluginId, { recordDiag });
   } catch (lockErr) {
     const code = toSafeClosedErrorCode(lockErr, 'ERR_PLUGIN_SYNC_LOCK_BUSY');
     return { ok: false, reason: code, diagnostic: normalizeHostDiagnostic({ code }), pluginId };
@@ -3176,7 +3253,7 @@ async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, man
         let rmFailedErr = null;
         await tryRemovePathQuietly(targetPluginDir, fs.promises, (rmErr) => {
           rmFailedErr = rmErr;
-          void (toSafeClosedErrorCode(rmErr, 'ERR_ROLLBACK_FAILED'));
+          emitInstallerDiag(recordDiag, 'PLUGIN_ROLLBACK_RM_ERR', rmErr, 'ERR_ROLLBACK_FAILED');
         });
         if (rmFailedErr) {
           return { ok: false, rollbackErrorCode: toSafeClosedErrorCode(rmFailedErr, 'ERR_PLUGIN_ROLLBACK_FAILED') };
@@ -3224,14 +3301,14 @@ async function commitPluginUnderSyncLock({ stagedPluginDir, targetPluginDir, man
     if (syncRes && typeof syncRes.finalize === 'function') {
       await syncRes.finalize();
     }
-    await pruneDuplicateManifestFilesAsync(addonsDir, lockedEntries, pluginId, targetManifestPath);
+    await pruneDuplicateManifestFilesAsync(addonsDir, lockedEntries, pluginId, targetManifestPath, recordDiag);
     return { ok: true, targetManifestPath };
   } finally {
     await releasePluginSyncLockAsync(syncLock);
   }
 }
 
-async function computeInstalledAddonEntryHashesAsync(targetPluginDir, entry) {
+async function computeInstalledAddonEntryHashesAsync(targetPluginDir, entry, recordDiag = null) {
   let liveRendererBundleSha256 = null;
   if (entry.rendererBundle) {
     try {
@@ -3241,7 +3318,7 @@ async function computeInstalledAddonEntryHashesAsync(targetPluginDir, entry) {
         })
       ).bundleSha256;
     } catch (snapErr) {
-      void (toSafeClosedErrorCode(snapErr, 'ERR_BUNDLE_HASH_FAILED'));
+      emitInstallerDiag(recordDiag, 'PLUGIN_RENDERER_HASH_ERR', snapErr, 'ERR_BUNDLE_HASH_FAILED');
       liveRendererBundleSha256 = null;
     }
   }
@@ -3250,7 +3327,7 @@ async function computeInstalledAddonEntryHashesAsync(targetPluginDir, entry) {
     try {
       mainHookBundleSha256 = (await snapshotPluginBundleInMemoryAsync(targetPluginDir)).bundleSha256;
     } catch (snapErr) {
-      void (toSafeClosedErrorCode(snapErr, 'ERR_BUNDLE_HASH_FAILED'));
+      emitInstallerDiag(recordDiag, 'PLUGIN_MAIN_HOOK_HASH_ERR', snapErr, 'ERR_BUNDLE_HASH_FAILED');
       mainHookBundleSha256 = null;
     }
   }
@@ -3487,7 +3564,7 @@ async function installAddonFromGitHub(rawOpts = {}) {
         ? loadRawManifestsAsync
         : typeof loadRawManifests === 'function'
           ? loadRawManifests
-          : readManifestsInDirAsync;
+          : (dir) => readManifestsInDirAsync(dir, recordDiag);
     const prepared = await prepareAndValidateStagedAddon(tmpRoot, fetched, {
       parsed,
       activePolicy: policyRes.policy,

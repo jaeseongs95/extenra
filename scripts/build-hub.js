@@ -33,6 +33,7 @@ const {
   verifyRemoteBundleAst,
 } = require('./build-remote');
 const { scanPublicHygiene } = require('./build-runtime');
+const { isUnsafePlatformPath, hasUnsafeAncestorDirectory } = require('../src/adapters/fs-safety');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_HUB_DIR = path.join(REPO_ROOT, 'docs', 'hub');
@@ -182,7 +183,13 @@ function lstatOrNull(filePath) {
 }
 
 function writeFileAtomicLf(filePath, content) {
+  if (typeof filePath !== 'string' || !filePath || isUnsafePlatformPath(filePath)) {
+    throw new Error('ERR_UNSAFE_HUB_OUTPUT_PATH');
+  }
   const resolved = path.resolve(filePath);
+  if (hasUnsafeAncestorDirectory(resolved)) {
+    throw new Error('ERR_UNSAFE_HUB_OUTPUT_PATH');
+  }
   const existing = lstatOrNull(resolved);
   if (existing && (existing.isSymbolicLink() || !existing.isFile() || existing.nlink > 1)) {
     throw new Error('ERR_UNSAFE_HUB_OUTPUT_PATH');
@@ -525,21 +532,23 @@ ${htmlDesktopReconcileCmd}</code></pre>
  * @returns {{ ok: boolean, targetDir: string, files: string[] }}
  */
 function buildHubToDir(targetDir = DEFAULT_HUB_DIR, opts = {}) {
+  if (typeof targetDir !== 'string' || !targetDir || isUnsafePlatformPath(targetDir)) {
+    throw new Error('ERR_UNSAFE_HUB_OUTPUT_PATH');
+  }
+  const resolvedDir = path.resolve(targetDir);
+  if (hasUnsafeAncestorDirectory(resolvedDir)) {
+    throw new Error('ERR_UNSAFE_HUB_OUTPUT_PATH');
+  }
+  const dirStat = lstatOrNull(resolvedDir);
+  if (dirStat && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+    throw new Error('ERR_UNSAFE_HUB_OUTPUT_PATH');
+  }
   const files = buildHubFiles(opts);
-  fs.mkdirSync(targetDir, { recursive: true });
+  fs.mkdirSync(resolvedDir, { recursive: true });
   for (const [rel, content] of Object.entries(files)) {
-    writeFileAtomicLf(path.join(targetDir, rel), content);
+    writeFileAtomicLf(path.join(resolvedDir, rel), content);
   }
   return { ok: true, targetDir, files: Object.keys(files).sort((a, b) => (a < b ? -1 : Number(a > b))) };
-}
-
-function lstatOrNull(targetPath) {
-  try {
-    return fs.lstatSync(targetPath);
-  } catch (err) {
-    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return null;
-    throw err;
-  }
 }
 
 function main() {

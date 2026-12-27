@@ -88,8 +88,10 @@ const SDK_CLI_ERROR = freezeEnum({
   INVALID_PLUGIN_ID: SDK_CORE_ERROR_CODES.INVALID_PLUGIN_ID,
   ACORN_UNAVAILABLE: 'ERR_SDK_ACORN_UNAVAILABLE',
   ESM_UNSUPPORTED_SYNTAX: 'ERR_SDK_ESM_UNSUPPORTED_SYNTAX',
+  BUNDLE_SYNTAX_INVALID: 'ERR_BUNDLE_SYNTAX_INVALID',
   MANIFEST_BUNDLE_INTEGRITY_MISMATCH: 'ERR_MANIFEST_BUNDLE_INTEGRITY_MISMATCH',
 });
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 const SDK_OUTPUT_FORMAT = freezeEnum({
   JSON: 'json',
   TEXT: 'text',
@@ -253,8 +255,18 @@ function readContainedManifestJson(resolvedPath, label) {
     tooLargeCode: `${SDK_CLI_ERROR.INVALID_MANIFEST_PATH}:manifest-too-large:${label}`,
     readFailedCode: SDK_CLI_ERROR.MANIFEST_READ_FAILED,
   });
+  let decoded;
   try {
-    return JSON.parse(buf.toString('utf8'));
+    decoded = STRICT_UTF8_DECODER.decode(buf);
+  } catch (utf8Err) {
+    throw makeCodedError(
+      'ERR_MANIFEST_INVALID_JSON',
+      `ERR_MANIFEST_INVALID_JSON:${label}: invalid-utf8`,
+      utf8Err
+    );
+  }
+  try {
+    return JSON.parse(decoded);
   } catch (parseErr) {
     throw makeCodedError(
       'ERR_MANIFEST_INVALID_JSON',
@@ -939,7 +951,15 @@ function checkManifestEntries(dir, manifest, errors) {
           if (Array.isArray(graphRes.diagnostics)) diagnostics.push(...graphRes.diagnostics);
         }
       } catch (snapErr) {
-        errors.push(snapErr && snapErr.message ? snapErr.message : String(snapErr));
+        const snapMsg = snapErr && snapErr.message ? snapErr.message : String(snapErr);
+        errors.push(snapMsg);
+        const policyMod = loadAnalyzerPolicyModule();
+        if (policyMod && typeof policyMod.buildDiagnosticsFromEntries === 'function') {
+          const snapDiags = policyMod.buildDiagnosticsFromEntries([snapMsg]);
+          if (Array.isArray(snapDiags) && snapDiags.length > 0) {
+            diagnostics.push(...snapDiags);
+          }
+        }
       }
     }
   }
@@ -1276,13 +1296,24 @@ function buildStageFromEsm(dir, stageDir, manifest, outManifestRel, fromEsmRel) 
     });
   } catch (esmErr) {
     const msg = esmErr && esmErr.message ? esmErr.message : String(esmErr);
-    if (esmErr && esmErr.code === 'ERR_BUNDLE_SYNTAX_INVALID') {
-      const policyMod = loadAnalyzerPolicyModule();
+    const policyMod = loadAnalyzerPolicyModule();
+    const isBundleSyntaxErr = Boolean(esmErr && esmErr.code === SDK_CLI_ERROR.BUNDLE_SYNTAX_INVALID);
+    const isParseLikeEsmErr =
+      isBundleSyntaxErr ||
+      (esmErr &&
+        esmErr.code === SDK_CLI_ERROR.ESM_UNSUPPORTED_SYNTAX &&
+        /(?:parse-error|parse_error|invalid-json|invalid-utf8|not valid json|syntax error)/i.test(msg));
+    if (isParseLikeEsmErr) {
       const diagnostics =
         policyMod && typeof policyMod.buildDiagnosticsFromEntries === 'function'
           ? policyMod.buildDiagnosticsFromEntries([msg])
           : [];
-      return { ok: false, reason: 'ERR_BUNDLE_SYNTAX_INVALID', diagnostics, errors: [msg] };
+      return {
+        ok: false,
+        reason: isBundleSyntaxErr ? SDK_CLI_ERROR.BUNDLE_SYNTAX_INVALID : SDK_CLI_ERROR.ESM_UNSUPPORTED_SYNTAX,
+        diagnostics,
+        errors: [msg],
+      };
     }
     return { ok: false, reason: SDK_CLI_ERROR.ESM_UNSUPPORTED_SYNTAX, errors: [msg] };
   }

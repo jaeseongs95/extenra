@@ -749,30 +749,33 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
  * @param {Record<string, unknown>} [options]
  * @returns {Record<string, Function>}
  */
-function createRemoteBridgeServer({
-  configPath = null,
-  hostVersion = HOST_VERSION,
-  buildSha8 = 'dev',
-  profileId = null,
-  remoteDistDir = null,
-  addonsDir = null,
-  trustPolicyPath = null,
-  configJsonPath = null,
-  allowedOrigins = [],
-  allowLoopbackOrigin = false,
-  strictTrustPolicy = true,
-  planCurrentAddons = () => ({ active: [], disabled: [], rejected: [] }),
-  planCurrentAddonsAsync = null,
-  readCurrentPolicy = () => ({ schemaVersion: 2, approved: {} }),
-  readCurrentPolicyAsync = null,
-  settingsBridge = null,
-  configBridge = null,
-  netFetchBroker = null,
-  portAllocator = null,
-  secretsVault = null,
-  httpModule = http,
-  recordDiag = () => {},
-} = {}) {
+function createRemoteBridgeServer(options = null) {
+  const safeOpts =
+    options && typeof options === 'object' ? Object.assign(Object.create(null), options) : Object.create(null);
+  const {
+    configPath = null,
+    hostVersion = HOST_VERSION,
+    buildSha8 = 'dev',
+    profileId = null,
+    remoteDistDir = null,
+    addonsDir = null,
+    trustPolicyPath = null,
+    configJsonPath = null,
+    allowedOrigins = [],
+    allowLoopbackOrigin = false,
+    strictTrustPolicy = true,
+    planCurrentAddons = () => ({ active: [], disabled: [], rejected: [] }),
+    planCurrentAddonsAsync = null,
+    readCurrentPolicy = () => ({ schemaVersion: 2, approved: {} }),
+    readCurrentPolicyAsync = null,
+    settingsBridge = null,
+    configBridge = null,
+    netFetchBroker = null,
+    portAllocator = null,
+    secretsVault = null,
+    httpModule = http,
+    recordDiag = () => {},
+  } = safeOpts;
   const baseAllowedOrigins = normalizeAllowedOrigins(allowedOrigins);
   const initialLoaded = readRemoteBridgeConfigFile(configPath, { recordDiag });
   if (!initialLoaded.ok) {
@@ -2297,11 +2300,17 @@ function createRemoteBridgeServer({
     return base;
   }
 
-  function getStatus({ includeSecrets = false } = {}) {
+  function getStatus(options = null) {
+    const includeSecrets = Boolean(
+      options && typeof options === 'object' && Object.hasOwn(options, 'includeSecrets') && options.includeSecrets
+    );
     return assembleBridgeStatus(resolveRemoteBundleDescriptor(remoteDistDir, { recordDiag }), includeSecrets);
   }
 
-  async function getStatusAsync({ includeSecrets = false } = {}) {
+  async function getStatusAsync(options = null) {
+    const includeSecrets = Boolean(
+      options && typeof options === 'object' && Object.hasOwn(options, 'includeSecrets') && options.includeSecrets
+    );
     return assembleBridgeStatus(await resolveRemoteBundleDescriptorAsync(remoteDistDir, { recordDiag }), includeSecrets);
   }
 

@@ -337,17 +337,17 @@ export interface PluginUpdateStatus {
   readonly ok: boolean;
   readonly supported: boolean;
   readonly pluginId: string;
-  readonly currentVersion: string | null;
-  readonly latestVersion: string | null;
+  readonly currentVersion?: string | null;
+  readonly latestVersion?: string | null;
   readonly updateAvailable: boolean;
-  readonly releaseTag: string | null;
-  readonly releaseUrl: string | null;
-  readonly publishedAt: string | null;
-  readonly source: string | null;
-  readonly trustedSource: boolean;
+  readonly releaseTag?: string | null;
+  readonly releaseUrl?: string | null;
+  readonly publishedAt?: string | null;
+  readonly source?: string | null;
+  readonly trustedSource?: boolean;
   readonly reason: string | null;
   readonly diagnostic?: HostDiagnostic;
-  readonly checkedAt: string | null;
+  readonly checkedAt?: string | null;
   readonly pendingTrustApproval?: boolean;
   readonly host?: HostUpdateSummary;
 }
@@ -454,7 +454,7 @@ export interface AddonContextV3 {
     openPopup(opts: OverlayOptions): OverlayHandle;
     openModal(opts: OverlayOptions): OverlayHandle;
     openPanel(opts: OverlayOptions): OverlayHandle;
-    mountCanvas(slotId: string, opts?: Record<string, unknown>): Record<string, unknown>;
+    mountCanvas(slotId: string, opts?: Record<string, unknown>): Record<string, unknown> | null;
     createStyleElementSafe(cssText: string): HTMLStyleElement;
     injectStyle(styleId: string, cssText: string, opts?: Record<string, unknown>): unknown;
     removeStyle(styleId: string): boolean;
@@ -559,7 +559,7 @@ export interface AddonContextV3 {
     queryAnchor(anchorKey: string): Element | null;
     listAnchors(): readonly string[];
     isElementInsideIgnored(nodeOrEvent: unknown, opts?: { ignoreElements?: Element[] }): boolean;
-    mountSlot(slotId: string, opts?: Record<string, unknown>): Record<string, unknown>;
+    mountSlot(slotId: string, opts?: Record<string, unknown>): Record<string, unknown> | null;
     unmountSlot(slotId: string): boolean;
   };
   readonly configBridge?: {

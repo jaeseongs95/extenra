@@ -646,8 +646,9 @@ function serializeDeduplicatedConfigJs(obj, { loaderDir = null } = {}) {
     if (repMap.size < minCount) break;
     if (pass > 0) vars.next();
     expr = replaceStringValueLiterals(expr, repMap, { skipProtectedKeys: true });
-    const bareRefRe = new RegExp(`(?:^|[:,\\[])${varName}(?![A-Za-z0-9_$])`);
-    if (pass > 0 && expr.includes(`_B+${varName}`) && !bareRefRe.test(expr)) {
+    const strippedNonLitExpr = expr.replace(/"(?:\\.|[^"\\])*"/g, '""').split(`_B+${varName}`).join('');
+    const strayRefRe = new RegExp(`(?<![A-Za-z0-9_$])${varName}(?![A-Za-z0-9_$])`);
+    if (pass > 0 && expr.includes(`_B+${varName}`) && !strayRefRe.test(strippedNonLitExpr)) {
       baseDefs.push(`${varName}=_B+${serializeSafeInlineJson(bestPrefix)}`);
       expr = expr.split(`_B+${varName}`).join(varName);
     } else if (pass === 0) {

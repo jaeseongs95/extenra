@@ -257,6 +257,9 @@ function packRuntimeRelease({
   if (hasUnsafeAncestorDirectory(resolvedOutDir) || hasUnsafeAncestorDirectory(resolvedRepoRoot)) {
     throw new Error('ERR_UNSAFE_RELEASE_PATH:SYMLINK_ANCESTOR');
   }
+  if (resolvedRepoRoot !== REPO_ROOT) {
+    throw new Error('ERR_PACK_REPO_ROOT_MISMATCH');
+  }
   const pkgRead = readFileBoundedNoFollowSync(path.join(resolvedRepoRoot, 'package.json'), {
     maxBytes: 1024 * 1024,
     encoding: 'utf8',
@@ -298,9 +301,6 @@ function packRuntimeRelease({
 
   const remoteLibName = 'antigravity-remote-host.lib.js';
   const remoteLibPath = path.join(resolvedOutDir, remoteLibName);
-  if (path.resolve(repoRoot || REPO_ROOT) !== REPO_ROOT) {
-    throw new Error('ERR_PACK_REPO_ROOT_MISMATCH');
-  }
   const remoteLibSrc = buildHostLibrarySource();
   writeReleaseFileSafe(remoteLibPath, Buffer.from(remoteLibSrc, 'utf8'));
 
