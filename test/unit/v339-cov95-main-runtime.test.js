@@ -3307,10 +3307,10 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
     assert.equal(bakAncNonDir.ok, false);
     assert.equal(bakAncNonDir.reason, 'ERR_CONFIG_NOT_DIRECTORY');
 
-    // Trigger closeSync/unlinkSync throws during backup rotation & lock release (718, 721, 823, 843)
+    // Trigger closeSync throw during advisory lock acquire -> fail closed with ERR_CONFIG_LOCK_FAILED
     fs.writeFileSync(path.join(cbBakDir, 'cb-extra.json.2020-01-01.11111111.bak'), '{}', 'utf8');
     fs.writeFileSync(path.join(cbBakDir, 'cb-extra.json.2020-01-02.22222222.bak'), '{}', 'utf8');
-    const cbNoisyClose = writeFileScopeSnapshot(
+    const cbLockCloseFail = writeFileScopeSnapshot(
       's1',
       { path: cbFile, backupDir: cbBakDir, maxBackups: 1 },
       4096,
@@ -3322,6 +3322,28 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
           closeSync(fd) {
             fs.closeSync(fd);
             throw new Error('CLOSE_NOISE');
+          },
+        },
+      }
+    );
+    assert.equal(cbLockCloseFail.ok, false);
+    assert.equal(cbLockCloseFail.reason, 'ERR_CONFIG_LOCK_FAILED');
+
+    // Trigger closeSync/unlinkSync throws AFTER lock acquire during backup write/rotation -> ERR_CONFIG_BACKUP_FAILED
+    let closeCalls = 0;
+    const cbNoisyClose = writeFileScopeSnapshot(
+      's1',
+      { path: cbFile, backupDir: cbBakDir, maxBackups: 1 },
+      4096,
+      '{"v":3}',
+      {},
+      {
+        fsImpl: {
+          ...fs,
+          closeSync(fd) {
+            closeCalls += 1;
+            fs.closeSync(fd);
+            if (closeCalls > 1) throw new Error('CLOSE_NOISE');
           },
           unlinkSync(p) {
             fs.unlinkSync(p);

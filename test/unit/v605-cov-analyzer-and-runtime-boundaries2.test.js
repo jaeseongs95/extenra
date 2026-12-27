@@ -603,7 +603,7 @@ test('host-admin-service rebuildRemoteBundle rejects unsafe remoteDistDir and ho
     });
     const unsafeRes = await unsafeSvc.rebuildRemoteBundle();
     assert.equal(unsafeRes.ok, false);
-    assert.equal(unsafeRes.reason, 'ERR_BUILD_REMOTE_FAILED');
+    assert.equal(unsafeRes.reason, 'ERR_REMOTE_DIST_DIR_UNSAFE');
 
     const cliScript = path.join(tmp, 'mini-cli.js');
     fs.writeFileSync(cliScript, "process.stdout.write('rebuilt\\n');\n", 'utf8');

@@ -245,7 +245,7 @@ test('addon-host ignores flags after double dash and forwards post-double-dash a
     delete require.cache[addonHostPath];
     const freshAddonHost = require(addonHostPath);
     const buildRes = await freshAddonHost.main(['--build-remote', '--', '--build-remote', '--check']);
-    assert.deepEqual(buildRes, { ok: true, exitCode: 0 });
+    assert.deepEqual(buildRes, { ok: true, exitCode: 0, signal: null });
     assert.equal(captured.length, 1);
     assert.deepEqual(captured[0].args.slice(1), ['--', '--build-remote', '--check']);
     assert.equal(captured[0].opts.shell, false);
@@ -412,7 +412,7 @@ test('buildHubToDir rejects unsafe output targets and propagates non-ENOENT lsta
     fs.writeFileSync(notDirBase, 'not-a-dir', 'utf8');
     assert.throws(
       () => buildHubToDir(path.join(notDirBase, 'sub'), { version: '6.0.5', hostLibSha256: 'a'.repeat(64) }),
-      (err) => Boolean(err && (err.code === 'EEXIST' || err.code === 'ENOTDIR'))
+      (err) => Boolean(err && (err.code === 'EEXIST' || err.code === 'ENOTDIR' || err.message === 'ERR_UNSAFE_HUB_OUTPUT_PATH'))
     );
   });
 });
@@ -611,6 +611,8 @@ test('scanAstZeroDepFile folds array join, sequence exprs, computed keys, aliase
     );
     assert.deepEqual(aliasHits, [
       'FORBIDDEN_PRIVILEGED_ESCAPE:Reflect',
+      'FORBIDDEN_REFLECTIVE_EXTRACTOR_ESCAPE',
+      'FORBIDDEN_REFLECTIVE_EXTRACTOR_ESCAPE',
       'FORBIDDEN_DESTRUCTURE:getOwnPropertyDescriptors',
       'FORBIDDEN_REFLECTIVE_ACCESS:createRequire',
       'FORBIDDEN_REFLECTIVE_ACCESS:dlopen',

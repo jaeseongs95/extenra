@@ -16,6 +16,8 @@ const { createMainHookRunner } = require('../../src/runtime/main/main-hook-runne
 const { createRemoteHostTransport } = require('../../src/adapters/remote-web/remote-host-transport');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 const { createTestHost } = require('../../packages/sdk/src/test-host');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function makeTempDir(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -35,7 +37,7 @@ function withPatchedProto(proto, key, descriptor, fn) {
   }
 }
 
-test('trusted-asset-verifier rejects empty checksum files and invalid allowedPluginIds entries', async () => {
+test('trusted-asset-verifier rejects empty checksum files and invalid allowedPluginIds entries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0753', async () => {
   for (const emptyText of ['', '   \n', '# comment only\n', 'not-a-valid-sha256-line\n']) {
     const res = await verifyReleaseChecksumsAndSignature({
       releaseAssets: [{ name: 'SHA256SUMS.txt', browser_download_url: 'https://example.com/SHA256SUMS.txt' }],
@@ -63,7 +65,7 @@ test('trusted-asset-verifier rejects empty checksum files and invalid allowedPlu
       }),
     /ERR_TRUSTED_SOURCES_CORRUPTED/
   );
-});
+}));
 
 test('main-hook-runner tears down active hooks when removed on reconcile', async (t) => {
   const dir = makeTempDir(t, 'extenra-hook-revoke-');

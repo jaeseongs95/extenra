@@ -28,6 +28,8 @@ const { createScopedTrustedTypesGuard } = require('../../src/adapters/remote-web
 const { bootRemoteWebHost } = require('../../src/adapters/remote-web/remote-bootstrap');
 const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
 const { STYLE_SCOPES, TRUST_LEVELS, SHADOW_MODES } = require('../../src/core/domain-enums');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UI');
 
 const _origRegexExec = Function.prototype.call.bind(RegExp.prototype.exec);
 const _origStrReplace = Function.prototype.call.bind(String.prototype.replace);
@@ -517,7 +519,7 @@ function makeFakeDom({
   return { doc, win, makeEl };
 }
 
-test('remote-web dom-guard srcset and extension-manifest version resist String.prototype[Symbol.split] pollution', () => {
+test('remote-web dom-guard srcset and extension-manifest version resist String.prototype[Symbol.split] pollution', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0104', () => {
   const { doc } = makeFakeDom();
   withPollutedSymbol(String.prototype, Symbol.split, () => [], () => {
     assert.throws(
@@ -543,7 +545,7 @@ test('remote-web dom-guard srcset and extension-manifest version resist String.p
     );
     assert.equal(normalizeMv3Version('1.2.3'), '1.2.3');
   });
-});
+}));
 
 test('remote-host-transport blocks Object.prototype.then leak, survives throwing AbortSignal getters, and accepts WebIDL StorageArea', async () => {
   let leakedThis = null;

@@ -1574,6 +1574,24 @@ test('TC-COV90-M07: trust-policy-store, portal-arbiter, host-origin-resolver, an
         tpCtx,
         { schemaVersion: 4, pluginId: 'tp-plug', version: '1.0.0', trustLevel: 'trusted', entry: { rendererBundle: tpBundleSpec } },
         { rendererBundleSha256: appRes.record.rendererBundleSha256 }
+      ).reason,
+      'ERR_TRUST_POLICY_MAIN_HOOK_MODE_MISMATCH'
+    );
+    assert.equal(
+      tp.verifyPluginTrust(
+        tpCtx,
+        {
+          schemaVersion: 4,
+          pluginId: 'tp-plug',
+          version: '1.0.0',
+          trustLevel: 'trusted',
+          capabilities: ['renderer', 'mainHook'],
+          entry: { rendererBundle: tpBundleSpec, mainHookScript: 'mh.js' },
+        },
+        {
+          rendererBundleSha256: appRes.record.rendererBundleSha256,
+          mainHookBundleSha256: appRes.record.mainHookBundleSha256,
+        }
       ).ok,
       true
     );

@@ -27,6 +27,8 @@ const {
   RULE_IDS,
 } = require('../../packages/sdk/src/analyzer-policy');
 const { runSdkCli } = require('../../packages/sdk/bin/ag-addon');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('SEC');
 const {
   createConfigBridge,
   readPluginFilesScopeSnapshot,
@@ -107,7 +109,7 @@ async function withPollutedProtoAsync(props, fn) {
   }
 }
 
-test('build-runtime AST gate blocks all zero-dep bypass classes and accepts dist/runtime', (t) => {
+test('build-runtime AST gate blocks all zero-dep bypass classes and accepts dist/runtime', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0214', (t) => {
   const dir = makeTempDir(t, 'extenra-ast-g-');
   const vectors = [
     ['G01', "arguments[1]('node:vm');"],
@@ -159,7 +161,7 @@ test('build-runtime AST gate blocks all zero-dep bypass classes and accepts dist
   const distViolations = verifyZeroDepTree(path.join(REPO_ROOT, 'dist', 'runtime'));
   assert.equal(distViolations.ok, true);
   assert.equal(distViolations.errors.length, 0);
-});
+}));
 
 test('build-remote verifyRemoteBundleAst blocks RH01-RH10 host-bundle bypass vectors and accepts real host lib', () => {
   const vectors = [

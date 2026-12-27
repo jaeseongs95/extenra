@@ -1172,6 +1172,21 @@ function cloneRecStructChildren(rec, out, depth, seen, tracker) {
   }
   for (const [k, v] of rec.objProps.entries()) {
     if (tracker.count >= MAX_GRAPH_NODES && !seen.has(v)) {
+      if (isFlatLeafRec(v)) {
+        out.objProps.set(k, cloneRec(v, depth + 1, seen, tracker));
+        continue;
+      }
+      if (depth === 0 && v && v.flags && (v.flags.has(OBJ_FLAG.MAP_INSTANCE) || v.flags.has(OBJ_FLAG.SET_INSTANCE))) {
+        const stub = makeOverflowRec();
+        if (v.flags.has(OBJ_FLAG.MAP_INSTANCE)) stub.flags.add(OBJ_FLAG.MAP_INSTANCE);
+        if (v.flags.has(OBJ_FLAG.SET_INSTANCE)) stub.flags.add(OBJ_FLAG.SET_INSTANCE);
+        if (v.flags.has(OBJ_FLAG.CALLABLE_OVERFLOW)) stub.flags.add(OBJ_FLAG.CALLABLE_OVERFLOW);
+        if (v.flags.has(OBJ_FLAG.PLAIN_OBJECT)) stub.flags.add(OBJ_FLAG.PLAIN_OBJECT);
+        if (v.flags.has(OBJ_FLAG.PROXY)) stub.flags.add(OBJ_FLAG.PROXY);
+        out.objProps.set(k, stub);
+        markOverflowSlotTruncated(out, OVERFLOW_SLOT.OBJ);
+        continue;
+      }
       markOverflowSlotTruncated(out, OVERFLOW_SLOT.OBJ);
       break;
     }
@@ -1707,12 +1722,31 @@ function mergeRecObjProps(target, source, depth, mergeCtx) {
   let changed = false;
   for (const [k, v] of source.objProps.entries()) {
     if (budget.count >= MAX_GRAPH_NODES) {
+      if (isFlatLeafRec(v)) {
+        if (target.objProps.has(k)) {
+          changed = mergeRecIntoWithCtx(target.objProps.get(k), v, depth + 1, mergeCtx) || changed;
+        } else {
+          target.objProps.set(k, mapOrCloneRec(v, depth, srcToTarget, budget));
+          changed = true;
+        }
+        continue;
+      }
       if (target.objProps.has(k)) {
         const existing = target.objProps.get(k);
         if (!existing.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) {
           existing.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
           changed = true;
         }
+      } else if (depth === 0 && v && v.flags && (v.flags.has(OBJ_FLAG.MAP_INSTANCE) || v.flags.has(OBJ_FLAG.SET_INSTANCE))) {
+        const stub = makeOverflowRec();
+        if (v.flags.has(OBJ_FLAG.MAP_INSTANCE)) stub.flags.add(OBJ_FLAG.MAP_INSTANCE);
+        if (v.flags.has(OBJ_FLAG.SET_INSTANCE)) stub.flags.add(OBJ_FLAG.SET_INSTANCE);
+        if (v.flags.has(OBJ_FLAG.CALLABLE_OVERFLOW)) stub.flags.add(OBJ_FLAG.CALLABLE_OVERFLOW);
+        if (v.flags.has(OBJ_FLAG.PLAIN_OBJECT)) stub.flags.add(OBJ_FLAG.PLAIN_OBJECT);
+        if (v.flags.has(OBJ_FLAG.PROXY)) stub.flags.add(OBJ_FLAG.PROXY);
+        target.objProps.set(k, stub);
+        markOverflowSlotTruncated(target, OVERFLOW_SLOT.OBJ);
+        changed = true;
       } else if (markOverflowSlotTruncated(target, OVERFLOW_SLOT.OBJ)) {
         changed = true;
       }
@@ -3015,6 +3049,7 @@ const DOM_INSTANCE_PROTO_FLAGS = [
 
 function collectGetPrototypeOfFlags(targetArg, state, out, depth) {
   if (!targetArg) return;
+  out.add(OBJ_FLAG.PROTO_OBJ);
   const cands = expandAstCandidates(targetArg, 0, state);
   if (cands.some((c) => AST_FUNCTION_TYPES.has(c.type))) {
     out.add(OBJ_FLAG.FUNCTION_PROTO);
@@ -15852,16 +15887,22 @@ function collectTransitiveContainerAliases(startName, state) {
   return { entries, localNames, overflow };
 }
 
-function poisonContainerRecForAlias(rec) {
+function poisonContainerRecForAlias(rec, includeReceiverCallableOverflow = true) {
   if (!rec) return;
   rec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
   rec.flags.add(OBJ_FLAG.HAS_DYNAMIC_KEY);
-  rec.flags.add(OBJ_FLAG.CALLABLE_OVERFLOW);
+  if (includeReceiverCallableOverflow) {
+    rec.flags.add(OBJ_FLAG.CALLABLE_OVERFLOW);
+  }
   if (rec.flags.has(OBJ_FLAG.MAP_INSTANCE) || rec.flags.has(OBJ_FLAG.SET_INSTANCE)) {
     rec.flags.add(OBJ_FLAG.MAP_ORDER_MUTATED);
   }
-  mergeIntoOverflowSlot(rec, OVERFLOW_SLOT.OBJ, makeOverflowRec(), 0);
-  mergeIntoOverflowSlot(rec, OVERFLOW_SLOT.ARR, makeOverflowRec(), 0);
+  const slotOv = makeOverflowRec();
+  if (includeReceiverCallableOverflow) {
+    slotOv.flags.add(OBJ_FLAG.CALLABLE_OVERFLOW);
+  }
+  mergeIntoOverflowSlot(rec, OVERFLOW_SLOT.OBJ, slotOv, 0);
+  mergeIntoOverflowSlot(rec, OVERFLOW_SLOT.ARR, slotOv, 0);
 }
 
 function propagateContainerAliasMutation(rootName, mutRec, state, emitFn = null, inLoop = false) {
@@ -15960,6 +16001,8 @@ const READ_ONLY_ARG_CALL_METHODS = new Set([
   'querySelectorAll',
   'closest',
   'matches',
+  'test',
+  'exec',
 ]);
 
 function astSubtreeMentionsAnyIdent(node, identSet, depth = 0) {
@@ -15992,24 +16035,164 @@ function getStateScopedParamMutateMemo(state) {
   return root._paramMutateMemo;
 }
 
-function isProvenNativeReadOnlyReceiver(objNode, state) {
-  if (!objNode || !state) return false;
+const NATIVE_LOCAL_CONTAINER_CTORS = new Set(['Set', 'Map', 'WeakSet', 'WeakMap']);
+const PURE_READONLY_GLOBAL_FNS = new Set([
+  'Boolean',
+  'String',
+  'Number',
+  'BigInt',
+  'Symbol',
+  'isNaN',
+  'isFinite',
+  'parseInt',
+  'parseFloat',
+  'encodeURI',
+  'encodeURIComponent',
+  'decodeURI',
+  'decodeURIComponent',
+]);
+const PURE_CONTAINER_ENTRY_MUTATORS = new Set([
+  'push',
+  'pop',
+  'shift',
+  'unshift',
+  'splice',
+  'reverse',
+  'sort',
+  'fill',
+  'copyWithin',
+  'set',
+  'add',
+  'delete',
+  'clear',
+]);
+
+function isProvenNativeContainerInit(init) {
+  if (!init || typeof init !== 'object') return false;
+  if (init.type === 'ArrayExpression') return true;
+  if (
+    init.type === 'NewExpression' &&
+    init.callee &&
+    init.callee.type === 'Identifier' &&
+    NATIVE_LOCAL_CONTAINER_CTORS.has(init.callee.name)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isProvenNativeReadOnlyReceiver(objNode, state, nativeLocalContainers = null) {
+  if (!objNode) return false;
+  if (objNode.type === 'Literal' && Boolean(objNode.regex)) return true;
+  if (
+    nativeLocalContainers &&
+    objNode.type === 'Identifier' &&
+    nativeLocalContainers.has(objNode.name)
+  ) {
+    return true;
+  }
+  if (!state) return false;
   const flags = collectObjectFlags(objNode, state, 1);
-  if (flags.has(OBJ_FLAG.PLAIN_OBJECT) || flags.has(OBJ_FLAG.FOLD_OVERFLOW)) return false;
+  if (flags.has(OBJ_FLAG.PLAIN_OBJECT) || flags.has(OBJ_FLAG.CALLABLE_OVERFLOW) || flags.has(OBJ_FLAG.PROXY)) return false;
+  if (flags.has(OBJ_FLAG.MAP_INSTANCE) || flags.has(OBJ_FLAG.SET_INSTANCE) || flags.has(OBJ_FLAG.ARRAY_PROTO)) return true;
+  if (flags.has(OBJ_FLAG.FOLD_OVERFLOW)) return false;
   return Boolean(
     flags.has(OBJ_FLAG.OBJECT) ||
-      flags.has(OBJ_FLAG.MAP_INSTANCE) ||
-      flags.has(OBJ_FLAG.SET_INSTANCE) ||
-      flags.has(OBJ_FLAG.ARRAY_PROTO) ||
       flags.has(OBJ_FLAG.ARRAY) ||
       flags.has(OBJ_FLAG.DOM_EL) ||
       flags.has(OBJ_FLAG.DOCUMENT)
   );
 }
 
+const PURE_IMMUTABLE_STRING_METHODS = new Set([
+  'match',
+  'split',
+  'trim',
+  'trimStart',
+  'trimEnd',
+  'toLowerCase',
+  'toUpperCase',
+  'toLocaleLowerCase',
+  'toLocaleUpperCase',
+  'substring',
+  'substr',
+  'charAt',
+  'charCodeAt',
+  'codePointAt',
+  'padStart',
+  'padEnd',
+  'repeat',
+  'normalize',
+  'startsWith',
+  'endsWith',
+  'indexOf',
+  'lastIndexOf',
+  'search',
+]);
+
+function isImmutablePrimitiveResultExpr(init) {
+  if (!init || typeof init !== 'object') return false;
+  if (init.type === 'Literal') return true;
+  if (init.type === 'UnaryExpression' && (init.operator === 'typeof' || init.operator === '!' || init.operator === '+' || init.operator === '-' || init.operator === '~' || init.operator === 'void')) return true;
+  if (init.type === 'BinaryExpression') return true;
+  if (init.type === 'CallExpression' && init.callee) {
+    if (init.callee.type === 'Identifier' && PURE_READONLY_GLOBAL_FNS.has(init.callee.name)) return true;
+    if (
+      init.callee.type === 'MemberExpression' &&
+      !init.callee.computed &&
+      init.callee.property &&
+      init.callee.property.type === 'Identifier' &&
+      PURE_IMMUTABLE_STRING_METHODS.has(init.callee.property.name)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function fnReturnsFreshObjectNotParam(fnNode, paramAliases) {
+  if (!fnNode || !fnNode.body) return false;
+  const freshObjs = new Set();
+  if (fnNode.body.type === 'BlockStatement' && Array.isArray(fnNode.body.body)) {
+    for (const st of fnNode.body.body) {
+      if (st && st.type === 'VariableDeclaration' && st.kind === 'const' && Array.isArray(st.declarations)) {
+        for (const d of st.declarations) {
+          if (d && d.id && d.id.type === 'Identifier' && d.init && (d.init.type === 'ObjectExpression' || d.init.type === 'ArrayExpression')) {
+            freshObjs.add(d.id.name);
+          }
+        }
+      }
+    }
+  }
+  let sawReturn = false;
+  let allFresh = true;
+  const walkTop = (n, depth) => {
+    if (!allFresh || !n || typeof n !== 'object' || depth > 16) return;
+    if (Array.isArray(n)) {
+      for (const it of n) walkTop(it, depth + 1);
+      return;
+    }
+    if (AST_FUNCTION_TYPES.has(n.type) && n !== fnNode) return;
+    if (n.type === 'ReturnStatement') {
+      sawReturn = true;
+      const arg = n.argument;
+      if (!arg) return;
+      if (arg.type === 'ObjectExpression' || arg.type === 'ArrayExpression') return;
+      if (arg.type === 'Identifier' && freshObjs.has(arg.name) && !paramAliases.has(arg.name)) return;
+      allFresh = false;
+      return;
+    }
+    for (const k of Object.keys(n)) {
+      if (!NON_VALUE_SKIP_KEYS.has(k)) walkTop(n[k], depth + 1);
+    }
+  };
+  walkTop(fnNode.body, 0);
+  return sawReturn && allFresh;
+}
+
 function inspectAstFnParamMutation(fnNode, paramIdx, state = null, activeSet = null) {
-  const none = { whole: false, props: null };
-  const wholeRes = { whole: true, props: null };
+  const none = { whole: false, props: null, receiverCallableRisk: false };
+  const wholeRes = { whole: true, props: null, receiverCallableRisk: true };
   if (!fnNode || !fnNode.body || !Array.isArray(fnNode.params) || paramIdx < 0) {
     return none;
   }
@@ -16044,10 +16227,26 @@ function inspectAstFnParamMutation(fnNode, paramIdx, state = null, activeSet = n
   visited.add(fnNode);
   try {
   const wrappers = new Set();
-  const isWrapperInitExpr = (init) => Boolean(init && (init.type === 'ArrayExpression' || init.type === 'ObjectExpression'));
+  const nativeLocalContainers = new Set();
+  const isWrapperInitExpr = (init) => {
+    if (!init || typeof init !== 'object') return false;
+    if (init.type === 'ArrayExpression' || init.type === 'ObjectExpression') return true;
+    if (
+      init.type === 'CallExpression' &&
+      init.callee &&
+      init.callee.type === 'Identifier' &&
+      fnSelfName &&
+      init.callee.name === fnSelfName &&
+      fnReturnsFreshObjectNotParam(fnNode, aliases)
+    ) {
+      return true;
+    }
+    return false;
+  };
   const isDirectOrExtractedAliasInit = (init) => {
     if (!init || typeof init !== 'object') return false;
     if (init.type === 'ArrayExpression' || init.type === 'ObjectExpression') return false;
+    if (isImmutablePrimitiveResultExpr(init)) return false;
     return astSubtreeMentionsAnyIdent(init, aliases) || astSubtreeMentionsAnyIdent(init, wrappers);
   };
   const rootName = (node) => {
@@ -16065,21 +16264,39 @@ function inspectAstFnParamMutation(fnNode, paramIdx, state = null, activeSet = n
     return d;
   };
   let whole = false;
+  let receiverCallableRisk = false;
+  const markWhole = (callableRisk = true) => {
+    whole = true;
+    if (callableRisk) receiverCallableRisk = true;
+  };
   const props = new Set();
   let steps = 0;
   const fnSelfName = fnNode.id && fnNode.id.type === 'Identifier' ? fnNode.id.name : null;
   const scan = (node, depth) => {
-    if (whole || !node || typeof node !== 'object' || depth > 24) return;
+    if ((whole && receiverCallableRisk) || !node || typeof node !== 'object' || depth > 24) return;
     if (++steps > 4096) {
-      whole = true;
+      markWhole(true);
       return;
     }
     if (Array.isArray(node)) {
       for (const it of node) scan(it, depth + 1);
       return;
     }
+    if (node.type === 'VariableDeclaration' && node.kind === 'const' && Array.isArray(node.declarations)) {
+      for (const decl of node.declarations) {
+        if (decl && decl.id && decl.id.type === 'Identifier' && isProvenNativeContainerInit(decl.init)) {
+          nativeLocalContainers.add(decl.id.name);
+        }
+      }
+    }
     if (node.type === 'VariableDeclarator' && node.id && node.init) {
-      if (isWrapperInitExpr(node.init) && (astSubtreeMentionsAnyIdent(node.init, aliases) || astSubtreeMentionsAnyIdent(node.init, wrappers))) {
+      const initIsWrapperIdent = Boolean(
+        node.init.type === 'Identifier' && wrappers.has(node.init.name) && !aliases.has(node.init.name)
+      );
+      if (
+        initIsWrapperIdent ||
+        (isWrapperInitExpr(node.init) && (astSubtreeMentionsAnyIdent(node.init, aliases) || astSubtreeMentionsAnyIdent(node.init, wrappers)))
+      ) {
         if (node.id.type === 'Identifier') wrappers.add(node.id.name);
         else {
           for (const nm of collectPatternBindingNames(node.id, [], 0, state)) aliases.add(nm);
@@ -16093,7 +16310,13 @@ function inspectAstFnParamMutation(fnNode, paramIdx, state = null, activeSet = n
         (node.operator === '=' || node.operator === '??=' || node.operator === '||=' || node.operator === '&&=') &&
         node.right
       ) {
-        if (isWrapperInitExpr(node.right) && (astSubtreeMentionsAnyIdent(node.right, aliases) || astSubtreeMentionsAnyIdent(node.right, wrappers))) {
+        const rightIsWrapperIdent = Boolean(
+          node.right.type === 'Identifier' && wrappers.has(node.right.name) && !aliases.has(node.right.name)
+        );
+        if (
+          rightIsWrapperIdent ||
+          (isWrapperInitExpr(node.right) && (astSubtreeMentionsAnyIdent(node.right, aliases) || astSubtreeMentionsAnyIdent(node.right, wrappers)))
+        ) {
           if (node.left.type === 'Identifier') wrappers.add(node.left.name);
           else {
             for (const nm of collectPatternBindingNames(node.left, [], 0, state)) aliases.add(nm);
@@ -16120,43 +16343,47 @@ function inspectAstFnParamMutation(fnNode, paramIdx, state = null, activeSet = n
       if (node.left.type === 'MemberExpression') {
         const r = rootName(node.left);
         if (r && wrappers.has(r) && memberDepth(node.left) >= 2) {
-          whole = true;
+          markWhole(true);
           return;
         }
       }
-      const roots = [];
-      collectPatternRootIdents(node.left, roots);
-      if (roots.some((r) => aliases.has(r))) {
-        whole = true;
-        return;
+      if (node.left.type !== 'Identifier') {
+        const roots = [];
+        collectPatternRootIdents(node.left, roots);
+        if (roots.some((r) => aliases.has(r))) {
+          markWhole(!(node.right && node.right.type === 'Literal'));
+          if (receiverCallableRisk) return;
+        }
       }
     }
     if (node.type === 'UpdateExpression' && node.argument && node.argument.type === 'MemberExpression') {
       const r = rootName(node.argument);
       if (r && (aliases.has(r) || (wrappers.has(r) && memberDepth(node.argument) >= 2))) {
-        whole = true;
+        markWhole(true);
         return;
       }
     }
     if (node.type === 'UnaryExpression' && node.operator === 'delete' && node.argument && node.argument.type === 'MemberExpression') {
       const r = rootName(node.argument);
       if (r && (aliases.has(r) || (wrappers.has(r) && memberDepth(node.argument) >= 2))) {
-        whole = true;
+        markWhole(true);
         return;
       }
     }
     if ((node.type === 'ForOfStatement' || node.type === 'ForInStatement') && node.left && node.left.type !== 'VariableDeclaration') {
-      const roots = [];
-      collectPatternRootIdents(node.left, roots);
-      if (roots.some((r) => aliases.has(r))) {
-        whole = true;
-        return;
+      if (node.left.type !== 'Identifier') {
+        const roots = [];
+        collectPatternRootIdents(node.left, roots);
+        if (roots.some((r) => aliases.has(r))) {
+          markWhole(!(node.right && node.right.type === 'Literal'));
+          if (receiverCallableRisk) return;
+        }
       }
     }
     if (node.type === 'NewExpression') {
       const args = Array.isArray(node.arguments) ? node.arguments : [];
       if (args.some((a) => astSubtreeMentionsAnyIdent(a, aliases) || astSubtreeMentionsAnyIdent(a, wrappers))) {
-        whole = true;
+        markWhole(true);
         return;
       }
     }
@@ -16167,52 +16394,135 @@ function inspectAstFnParamMutation(fnNode, paramIdx, state = null, activeSet = n
         const propName = !node.callee.computed && node.callee.property ? node.callee.property.name : node.callee.property && node.callee.property.type === 'Literal' ? String(node.callee.property.value) : null;
         const recvRoot = rootName(node.callee.object);
         if (recvRoot && aliases.has(recvRoot) && (!propName || IN_PLACE_CONTAINER_MUTATOR_NAMES.has(propName))) {
-          whole = true;
-          return;
+          const isPureEntryMut = Boolean(propName && PURE_CONTAINER_ENTRY_MUTATORS.has(propName));
+          markWhole(!isPureEntryMut);
+          if (receiverCallableRisk) return;
+          if (isPureEntryMut && !args.some((a) => astSubtreeMentionsAnyIdent(a, aliases))) {
+            isSafeReadOnlyArgCall = true;
+          }
         }
         if (recvRoot && wrappers.has(recvRoot) && memberDepth(node.callee.object) >= 1 && (!propName || IN_PLACE_CONTAINER_MUTATOR_NAMES.has(propName))) {
-          whole = true;
-          return;
+          const isPureEntryMut = Boolean(propName && PURE_CONTAINER_ENTRY_MUTATORS.has(propName));
+          markWhole(!isPureEntryMut);
+          if (receiverCallableRisk) return;
+          if (isPureEntryMut && !args.some((a) => astSubtreeMentionsAnyIdent(a, aliases))) {
+            isSafeReadOnlyArgCall = true;
+          }
         }
         if (recvRoot && wrappers.has(recvRoot) && memberDepth(node.callee.object) === 0 && (propName === 'push' || propName === 'unshift')) {
           isSafeReadOnlyArgCall = true;
         }
-        if (propName && (propName === 'assign' || propName === 'defineProperty' || propName === 'defineProperties' || propName === 'set' || propName === 'setPrototypeOf' || propName === 'deleteProperty') && args[0] && astSubtreeMentionsAnyIdent(args[0], aliases)) {
-          whole = true;
+        const nativeRecv = isProvenNativeReadOnlyReceiver(node.callee.object, state, nativeLocalContainers);
+        const isSafeNativeMapSet = Boolean(
+          propName === 'set' &&
+            args.length === 2 &&
+            (!recvRoot || !aliases.has(recvRoot)) &&
+            (nativeRecv || !args.some((a) => astSubtreeMentionsAnyIdent(a, aliases)))
+        );
+        if (
+          propName &&
+          (propName === 'assign' ||
+            propName === 'defineProperty' ||
+            propName === 'defineProperties' ||
+            (propName === 'set' && !isSafeNativeMapSet) ||
+            propName === 'setPrototypeOf' ||
+            propName === 'deleteProperty') &&
+          args[0] &&
+          astSubtreeMentionsAnyIdent(args[0], aliases)
+        ) {
+          markWhole(true);
           return;
         }
         if (propName && propName === 'encodeInto' && args[1] && astSubtreeMentionsAnyIdent(args[1], aliases)) {
-          whole = true;
-          return;
+          markWhole(false);
         }
         if (propName && ATOMICS_MUTATION_METHODS.has(propName) && args[0] && astSubtreeMentionsAnyIdent(args[0], aliases)) {
-          whole = true;
-          return;
+          markWhole(false);
         }
-        const nativeRecv = isProvenNativeReadOnlyReceiver(node.callee.object, state);
-        if (nativeRecv && propName && READ_ONLY_ARG_CALL_METHODS.has(propName) && (!recvRoot || !aliases.has(recvRoot))) {
+        if (nativeRecv && propName && (READ_ONLY_ARG_CALL_METHODS.has(propName) || propName === 'add' || propName === 'push' || propName === 'unshift') && (!recvRoot || !aliases.has(recvRoot))) {
           isSafeReadOnlyArgCall = true;
         }
-        if (nativeRecv && propName === 'set' && args.length === 2 && (!recvRoot || !aliases.has(recvRoot)) && args[0] && args[0].type === 'Identifier' && aliases.has(args[0].name)) {
+        if (
+          !isSafeReadOnlyArgCall &&
+          propName &&
+          READ_ONLY_ARG_CALL_METHODS.has(propName) &&
+          (!recvRoot || !aliases.has(recvRoot)) &&
+          state
+        ) {
+          const rFlags = collectObjectFlags(node.callee.object, state, 1);
+          const rRec =
+            node.callee.object && node.callee.object.type === 'Identifier'
+              ? getBindingRec(state, node.callee.object.name)
+              : null;
+          const mRec =
+            rRec && rRec.objProps && rRec.objProps.has(propName) ? rRec.objProps.get(propName) : null;
+          const hasUserMethod = Boolean(
+            rFlags.has(OBJ_FLAG.PLAIN_OBJECT) ||
+              rFlags.has(OBJ_FLAG.CALLABLE_OVERFLOW) ||
+              rFlags.has(OBJ_FLAG.PROXY) ||
+              (rRec &&
+                (rRec.flags.has(OBJ_FLAG.CALLABLE_OVERFLOW) ||
+                  rRec.flags.has(OBJ_FLAG.PROXY) ||
+                  rRec.flags.has(OBJ_FLAG.PLAIN_OBJECT))) ||
+              (mRec &&
+                (mRec.fnNodes.length > 0 ||
+                  mRec.boundFnNodes.length > 0 ||
+                  mRec.specialTags.size > 0 ||
+                  mRec.boundCalls.length > 0 ||
+                  mRec.flags.has(OBJ_FLAG.CALLABLE_OVERFLOW)))
+          );
+          if (!hasUserMethod) {
+            isSafeReadOnlyArgCall = true;
+          }
+        }
+        if (
+          nativeRecv &&
+          (propName === 'defineProperty' || propName === 'defineProperties') &&
+          args[0] &&
+          !astSubtreeMentionsAnyIdent(args[0], aliases) &&
+          (args[0].type === 'Identifier' || !astSubtreeMentionsAnyIdent(args[0], wrappers))
+        ) {
           isSafeReadOnlyArgCall = true;
         }
-      } else if (
-        fnSelfName &&
-        node.callee &&
-        node.callee.type === 'Identifier' &&
-        node.callee.name === fnSelfName &&
-        args[paramIdx] &&
-        args[paramIdx].type === 'Identifier' &&
-        aliases.has(args[paramIdx].name)
-      ) {
-        const passedElsewhere = args.some((a, idx) => idx !== paramIdx && astSubtreeMentionsAnyIdent(a, aliases));
-        if (!passedElsewhere) isSafeReadOnlyArgCall = true;
+        if (isSafeNativeMapSet) {
+          isSafeReadOnlyArgCall = true;
+        }
+      } else if (node.callee && node.callee.type === 'Identifier') {
+        const calleeName = node.callee.name;
+        const isSelfRecCall = Boolean(
+          (fnSelfName && calleeName === fnSelfName) ||
+            (!fnSelfName &&
+              state &&
+              (() => {
+                const cRec = getBindingRec(state, calleeName);
+                return Boolean(
+                  cRec &&
+                    cRec.fnNodes.length === 1 &&
+                    cRec.fnNodes[0] === fnNode &&
+                    cRec.boundFnNodes.length === 0 &&
+                    !cRec.flags.has(OBJ_FLAG.CALLABLE_OVERFLOW)
+                );
+              })())
+        );
+        if (
+          isSelfRecCall &&
+          args[paramIdx] &&
+          args[paramIdx].type === 'Identifier' &&
+          aliases.has(args[paramIdx].name)
+        ) {
+          const passedElsewhere = args.some((a, idx) => idx !== paramIdx && astSubtreeMentionsAnyIdent(a, aliases));
+          if (!passedElsewhere) isSafeReadOnlyArgCall = true;
+        } else if (
+          PURE_READONLY_GLOBAL_FNS.has(calleeName) &&
+          !(state && state.evalScopeInfo && findOwnerScopeInfo(state.evalScopeInfo, calleeName, null))
+        ) {
+          isSafeReadOnlyArgCall = true;
+        }
       }
       const anyArgMentionsAlias = args.some((a) => astSubtreeMentionsAnyIdent(a, aliases) || astSubtreeMentionsAnyIdent(a, wrappers));
       if (!isSafeReadOnlyArgCall && anyArgMentionsAlias) {
-        const allMentionedAreDirectIdents = args.every((a) => !astSubtreeMentionsAnyIdent(a, aliases) || (a && a.type === 'Identifier'));
         let resolvedSafeHelper = false;
-        if (allMentionedAreDirectIdents && state && node.callee && node.callee.type === 'Identifier' && visited.size < 6) {
+        if (state && node.callee && node.callee.type === 'Identifier' && visited.size < 6) {
           const calleeRec = getBindingRec(state, node.callee.name);
           if (
             calleeRec &&
@@ -16223,16 +16533,18 @@ function inspectAstFnParamMutation(fnNode, paramIdx, state = null, activeSet = n
           ) {
             resolvedSafeHelper = true;
             for (let ai = 0; ai < args.length; ai += 1) {
-              if (!args[ai] || args[ai].type !== 'Identifier' || !aliases.has(args[ai].name)) continue;
+              const argNode = args[ai];
+              if (!argNode) continue;
+              const mentionsAlias = astSubtreeMentionsAnyIdent(argNode, aliases);
+              const mentionsWrapper = astSubtreeMentionsAnyIdent(argNode, wrappers);
+              if (!mentionsAlias && !mentionsWrapper) continue;
+              const isDirectAliasIdent = argNode.type === 'Identifier' && aliases.has(argNode.name);
               for (const subFn of calleeRec.fnNodes) {
                 const subRes = inspectAstFnParamMutation(subFn, ai, state, visited);
-                if (subRes.whole || isDestructuredParam) {
-                  if (subRes.whole || (subRes.props && subRes.props.size > 0)) {
-                    whole = true;
-                    return;
-                  }
-                }
-                if (subRes.props) {
+                if (subRes.whole || ((subRes.props && subRes.props.size > 0) && (isDestructuredParam || !isDirectAliasIdent))) {
+                  markWhole(Boolean(subRes.receiverCallableRisk || (subRes.props && subRes.props.size > 0)));
+                  if (receiverCallableRisk) return;
+                } else if (subRes.props) {
                   for (const sp of subRes.props) props.add(sp);
                 }
               }
@@ -16240,7 +16552,7 @@ function inspectAstFnParamMutation(fnNode, paramIdx, state = null, activeSet = n
           }
         }
         if (!resolvedSafeHelper) {
-          whole = true;
+          markWhole(true);
           return;
         }
       }
@@ -16264,7 +16576,9 @@ function inspectAstFnParamMutation(fnNode, paramIdx, state = null, activeSet = n
     }
   };
   scan(fnNode.body, 0);
-  const res = whole ? wholeRes : (props.size > 0 ? { whole: false, props } : none);
+  const res = whole
+    ? (receiverCallableRisk ? wholeRes : { whole: true, props: null, receiverCallableRisk: false })
+    : (props.size > 0 ? { whole: false, props, receiverCallableRisk: false } : none);
   if (memoMap) {
     if (!byIdx) {
       byIdx = new Map();
@@ -16318,13 +16632,17 @@ function getHelperParamContainerMutations(callNode, safeArgs, state) {
     const argRec = extractAstRhsRec(argNode, state, 1);
     if (!isMutableContainerRec(argRec)) continue;
     let wholeMutate = hasCallableOv;
+    let receiverCallableRisk = hasCallableOv;
     let mutatedProps = null;
-    if (!wholeMutate) {
+    if (!wholeMutate || !receiverCallableRisk) {
       for (const fnNode of fnNodes) {
         const info = inspectAstFnParamMutation(fnNode, i, state);
         if (info.whole) {
           wholeMutate = true;
-          break;
+          if (info.receiverCallableRisk) {
+            receiverCallableRisk = true;
+            break;
+          }
         }
         if (info.props) {
           if (!mutatedProps) mutatedProps = new Set();
@@ -16332,13 +16650,16 @@ function getHelperParamContainerMutations(callNode, safeArgs, state) {
         }
       }
     }
-    if (!wholeMutate) {
+    if (!wholeMutate || !receiverCallableRisk) {
       for (const bf of boundFns) {
         const mappedIdx = (Array.isArray(bf.args) ? bf.args.length : 0) + i;
         const info = inspectAstFnParamMutation(bf.fnNode, mappedIdx, state);
         if (info.whole) {
           wholeMutate = true;
-          break;
+          if (info.receiverCallableRisk) {
+            receiverCallableRisk = true;
+            break;
+          }
         }
         if (info.props) {
           if (!mutatedProps) mutatedProps = new Set();
@@ -16354,7 +16675,7 @@ function getHelperParamContainerMutations(callNode, safeArgs, state) {
     const nextRoot = cloneRec(prevRoot, 0);
     const mutated = mutateAtContainerPath(nextRoot, pathInfo.segments, 0, (leafRec) => {
       if (wholeMutate) {
-        poisonContainerRecForAlias(leafRec);
+        poisonContainerRecForAlias(leafRec, receiverCallableRisk);
       } else {
         for (const prop of mutatedProps) {
           const propOv = makeOverflowRec();
@@ -16763,7 +17084,6 @@ function recordGlobalProtoSetterIfNeeded(targetNode, targetRec, keys, setProp, s
   const isProtoTarget =
     flags.has(OBJ_FLAG.PROTO_OBJ) ||
     flags.has(OBJ_FLAG.OBJECT_PROTO) ||
-    flags.has(OBJ_FLAG.ARRAY_PROTO) ||
     flags.has(OBJ_FLAG.MAP_PROTO) ||
     flags.has(OBJ_FLAG.SET_PROTO) ||
     flags.has(OBJ_FLAG.TYPED_ARRAY_PROTO) ||
@@ -17882,9 +18202,29 @@ function extractDescriptorPropValueFromRec(descRec, targetRec, state) {
   return isRecEmpty(out) ? null : out;
 }
 
-function registerDescriptorSetterOnLeaf(leafRec, keys, descRec, state = null) {
+function isStaticObjectExprWithoutSetter(node) {
+  if (!node || node.type !== 'ObjectExpression' || !Array.isArray(node.properties)) return false;
+  for (const prop of node.properties) {
+    if (!prop || prop.type !== 'Property' || prop.computed) return false;
+    const k = prop.key && prop.key.type === 'Identifier' ? prop.key.name : prop.key && prop.key.type === 'Literal' ? String(prop.key.value) : null;
+    if (!k || k === 'set' || k === '__proto__') return false;
+  }
+  return true;
+}
+
+function registerDescriptorSetterOnLeaf(leafRec, keys, descRec, state = null, descNode = null) {
+  if (isStaticObjectExprWithoutSetter(descNode)) return false;
   const setProp = descRec ? lookupDirectObjProp(descRec, 'set', state) : null;
   if (!setProp || isRecEmpty(setProp)) return false;
+  const hasCallableOrOv = Boolean(
+    setProp.fnNodes.length > 0 ||
+      setProp.boundFnNodes.length > 0 ||
+      setProp.specialTags.size > 0 ||
+      setProp.boundCalls.length > 0 ||
+      setProp.flags.has(OBJ_FLAG.CALLABLE_OVERFLOW) ||
+      setProp.flags.has(OBJ_FLAG.FOLD_OVERFLOW)
+  );
+  if (!hasCallableOrOv) return false;
   for (const k of keys) setMetaProp(leafRec, `${INTERNAL_SENTINEL_KEYS.SETTER_PREFIX}${k}`, setProp);
   return true;
 }
@@ -17951,7 +18291,7 @@ function applySingleDefinePropToLeaf(leafRec, keyNode, descNode, state, targetNo
     for (const symKey of symKeys) setMetaProp(leafRec, symKey, valRec);
     changed = true;
   }
-  if (registerDescriptorSetterOnLeaf(leafRec, allKeys, descRec, state)) {
+  if (registerDescriptorSetterOnLeaf(leafRec, allKeys, descRec, state, descNode)) {
     const setFn = descRec ? lookupDirectObjProp(descRec, 'set', state) : null;
     recordGlobalProtoSetterIfNeeded(targetNode, leafRec, allKeys, setFn, state);
     changed = true;
@@ -22099,7 +22439,7 @@ class AstScopeSummaryBuilder {
       return;
     }
     const ov = includeFold ? makeOverflowRec() : createEmptyRec();
-    ov.flags.add(OBJ_FLAG.CALLABLE_OVERFLOW);
+    if (includeFold) ov.flags.add(OBJ_FLAG.CALLABLE_OVERFLOW);
     ov.flags.add(OBJ_FLAG.HAS_UNRESOLVED_VALUE);
     this.recordEscapeThrow(ov, passState);
   }
@@ -23175,6 +23515,72 @@ class AstSinkAnalyzer {
     return true;
   }
 
+  isSafePureDataObjectComputedRead(node, parent, parentKey) {
+    if (!node || !node.computed || !node.object || node.object.type !== 'Identifier') return false;
+    if (
+      parent &&
+      ((parent.type === 'AssignmentExpression' && parentKey === 'left') ||
+        (parent.type === 'UpdateExpression' && parentKey === 'argument') ||
+        (parent.type === 'UnaryExpression' && parent.operator === 'delete' && parentKey === 'argument') ||
+        ((parent.type === 'CallExpression' || parent.type === 'NewExpression') && parentKey === 'callee') ||
+        (parent.type === 'TaggedTemplateExpression' && parentKey === 'tag') ||
+        ((parent.type === 'ForInStatement' || parent.type === 'ForOfStatement') && parentKey === 'left'))
+    ) {
+      return false;
+    }
+    const objFlags = collectObjectFlags(node.object, this.state);
+    if (
+      isPrivilegedComputedReceiverFlags(objFlags) ||
+      objFlags.has(OBJ_FLAG.DOM_EL) ||
+      objFlags.has(OBJ_FLAG.DOCUMENT) ||
+      objFlags.has(OBJ_FLAG.PROXY) ||
+      objFlags.has(OBJ_FLAG.GLOBAL) ||
+      objFlags.has(OBJ_FLAG.PROTO_OBJ) ||
+      objFlags.has(OBJ_FLAG.OBJECT_PROTO) ||
+      objFlags.has(OBJ_FLAG.FUNCTION_PROTO)
+    ) {
+      return false;
+    }
+    const objRec = getBindingRec(this.state, node.object.name);
+    if (objRec) {
+      if (
+        objRec.flags.has(OBJ_FLAG.CALLABLE_OVERFLOW) ||
+        objRec.flags.has(OBJ_FLAG.PROXY) ||
+        objRec.specialTags.size > 0 ||
+        objRec.boundCalls.length > 0 ||
+        objRec.fnNodes.length > 0 ||
+        objRec.boundFnNodes.length > 0 ||
+        objRec.objProps.size > 0 ||
+        objRec.protoRefs.size > 0
+      ) {
+        return false;
+      }
+      if (objRec.metaProps) {
+        for (const k of objRec.metaProps.keys()) {
+          if (
+            typeof k === 'string' &&
+            (k.startsWith(INTERNAL_SENTINEL_KEYS.GETTER_PREFIX) ||
+              k.startsWith(INTERNAL_SENTINEL_KEYS.SETTER_PREFIX) ||
+              k === INTERNAL_SENTINEL_KEYS.PROXY_GET_TRAP ||
+              k === INTERNAL_SENTINEL_KEYS.PROXY_SET_TRAP)
+          ) {
+            return false;
+          }
+        }
+      }
+    }
+    const propRec = extractAstRhsRec(node.property, this.state, 1);
+    if (
+      propRec &&
+      (propRec.flags.has(OBJ_FLAG.CALLABLE_OVERFLOW) ||
+        propRec.flags.has(OBJ_FLAG.DANGEROUS_BLOB_URL) ||
+        propRec.flags.has(OBJ_FLAG.EXECUTABLE_BLOB))
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   checkMemberSink(node, parent = null, parentKey = null) {
     if (
       this.hostBundleMode &&
@@ -23196,7 +23602,8 @@ class AstSinkAnalyzer {
       node.computed &&
       this.state.foldOverflow &&
       !isPureNumericOverflowProperty(node, this.state) &&
-      !this.isSafeNullProtoComputedWrite(node, parent, parentKey)
+      !this.isSafeNullProtoComputedWrite(node, parent, parentKey) &&
+      !this.isSafePureDataObjectComputedRead(node, parent, parentKey)
     ) {
       this.violations.push('Forbidden truncated computed property sink');
     }
@@ -23570,6 +23977,7 @@ function isHostBundleAllowedViolation(msg) {
   if (msg.startsWith('Forbidden truncated ')) return true;
   if (msg.startsWith('Forbidden unresolved dynamic ')) return true;
   if (msg.startsWith('Forbidden dynamic attribute sink:')) return true;
+  if (msg === 'Forbidden dynamic DOM element creation sink: createElement') return true;
   if (msg.startsWith('Forbidden dynamic dangerous URI attribute sink: defineProperty(data)')) return true;
   if (msg === 'Forbidden setPrototypeOf sink on privileged object') return true;
   if (msg === 'Forbidden DOM HTML sink: createPolicy') return true;
@@ -24373,6 +24781,7 @@ function analyzeModuleGraph(
  * Runs fixed-point scope summary construction and static sink analysis over an ESTree `Program` AST.
  *
  * @param {Record<string, unknown>} ast
+ * @param {{ hostBundleMode?: boolean, prunedSubtrees?: WeakSet<object> | null }} [options]
  * @returns {{ ok: boolean, violations: string[], diagnostics: Array<Record<string, unknown>>, policyVersion: number, policyRevision: string }}
  */
 function analyzeEstreeProgram(ast, options = {}) {

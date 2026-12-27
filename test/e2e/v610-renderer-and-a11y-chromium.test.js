@@ -23,6 +23,8 @@ const { execFile } = require('node:child_process');
 const { CI_ELECTRON_FLAGS } = require('./electron-flags.cjs');
 const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
 const { buildHostLibrarySource } = require('../../scripts/build-remote');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('E2E');
 
 let ELECTRON_BIN = null;
 try {
@@ -76,7 +78,7 @@ function contrastRatio(a, b) {
 test(
   'v6.1.0 (Real Chromium): overlay focus traps, live host-settings-ui contrast & inline layout, progress/tabs a11y, Shift+Click, and live remote-web drawer trap immunity',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
-  async () => {
+  veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-E2E-0015', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v610-w3-e2e-'));
     const server = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -749,5 +751,5 @@ app.whenReady().then(async () => {
       server.close();
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
-  }
+  })
 );

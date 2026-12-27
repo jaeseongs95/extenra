@@ -1764,13 +1764,6 @@ function scanAstZeroDepFile(filePath, { preloadStrict = false, rootDir = null, i
   return violations;
 }
 
-/**
- * Recursively verifies that every JS/CJS file under `rootDir` passes zero-dependency AST inspection
- * and that every relative `require()` target exists inside `rootDir`.
- *
- * @param {string} rootDir
- * @returns {{ ok: boolean, checkedCount: number, errors: string[] }}
- */
 function lstatRuntimeOrNull(p) {
   try {
     return fs.lstatSync(p);
@@ -1780,6 +1773,13 @@ function lstatRuntimeOrNull(p) {
   }
 }
 
+/**
+ * Recursively verifies that every JS/CJS file under `rootDir` passes zero-dependency AST inspection
+ * and that every relative `require()` target exists inside `rootDir`.
+ *
+ * @param {string} rootDir
+ * @returns {{ ok: boolean, checkedCount: number, errors: string[] }}
+ */
 function verifyZeroDepTree(rootDir) {
   const errors = [];
   let checkedCount = 0;
