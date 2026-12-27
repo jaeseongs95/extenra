@@ -166,10 +166,7 @@ jobs:
             total: 3
           - os: macos-latest
             shard: 1
-            total: 2
-          - os: macos-latest
-            shard: 2
-            total: 2
+            total: 1
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
