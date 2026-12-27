@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   coverage-unit:
-    name: Coverage Unit (${{ matrix.shard }}/3)
+    name: Coverage Unit (${{ matrix.shard }}/4)
     timeout-minutes: 25
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -93,12 +93,37 @@ jobs:
         shell: bash
         env:
           SHARD_IDX: ${{ matrix.shard }}
-          TEST_SHARD: ${{ matrix.shard }}/3
+          SHARD_TOTAL: '4'
           NODE_OPTIONS: --max-old-space-size=2048
         run: |
           set -euo pipefail
           mkdir -p coverage
-          node --test --test-concurrency=4 --test-shard="$TEST_SHARD" \
+          SHARD_FILES=()
+          while IFS= read -r f; do
+            f="${f%$'\r'}"
+            [ -n "$f" ] && SHARD_FILES+=("$f")
+          done < <(node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const idx = Number(process.env.SHARD_IDX) - 1;
+            const total = Number(process.env.SHARD_TOTAL);
+            const files = [];
+            (function walk(dir) {
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) walk(full);
+                else if (ent.isFile() && ent.name.endsWith(".test.js")) {
+                  files.push({ rel: full.split(path.sep).join("/"), size: fs.statSync(full).size });
+                }
+              }
+            })("test/unit");
+            files.sort((a, b) => (b.size - a.size) || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+            const picked = files.filter((_, i) => (i % total) === idx).map((f) => f.rel);
+            if (picked.length === 0) process.exit(1);
+            process.stdout.write(picked.join("\n") + "\n");
+          ')
+          echo "Running ${#SHARD_FILES[@]} unit test files in coverage shard ${SHARD_IDX}/${SHARD_TOTAL}"
+          node --test --test-concurrency=2 \
             --experimental-test-coverage \
             --test-coverage-include="src/**" \
             --test-coverage-include="bin/**" \
@@ -110,7 +135,7 @@ jobs:
             --test-coverage-exclude="dist/**" \
             --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=lcov --test-reporter-destination="coverage/lcov-unit-${SHARD_IDX}.info" \
-            "test/unit/**/*.test.js"
+            "${SHARD_FILES[@]}"
 
       - name: Upload unit LCOV shard
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -259,7 +284,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for f in coverage/lcov-unit-1.info coverage/lcov-unit-2.info coverage/lcov-unit-3.info coverage/lcov-e2e.info; do
+          for f in coverage/lcov-unit-1.info coverage/lcov-unit-2.info coverage/lcov-unit-3.info coverage/lcov-unit-4.info coverage/lcov-e2e.info; do
             if [ ! -s "$f" ]; then
               echo "Missing or empty LCOV artifact: $f" >&2
               exit 1
@@ -320,7 +345,7 @@ jobs:
         with:
           args: >
             -Dsonar.projectKey=extenra
-            -Dsonar.javascript.lcov.reportPaths=coverage/lcov-unit-1.info,coverage/lcov-unit-2.info,coverage/lcov-unit-3.info,coverage/lcov-e2e.info
+            -Dsonar.javascript.lcov.reportPaths=coverage/lcov-unit-1.info,coverage/lcov-unit-2.info,coverage/lcov-unit-3.info,coverage/lcov-unit-4.info,coverage/lcov-e2e.info
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
             -Dsonar.verbose=false

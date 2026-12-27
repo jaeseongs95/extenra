@@ -214,5 +214,33 @@ jobs:
       - name: Run sharded unit suite
         shell: bash
         env:
-          TEST_SHARD: ${{ matrix.shard }}/3
-        run: node --test --test-shard="$TEST_SHARD" "test/unit/**/*.test.js"
+          SHARD_IDX: ${{ matrix.shard }}
+          SHARD_TOTAL: '3'
+        run: |
+          set -euo pipefail
+          SHARD_FILES=()
+          while IFS= read -r f; do
+            f="${f%$'\r'}"
+            [ -n "$f" ] && SHARD_FILES+=("$f")
+          done < <(node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const idx = Number(process.env.SHARD_IDX) - 1;
+            const total = Number(process.env.SHARD_TOTAL);
+            const files = [];
+            (function walk(dir) {
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) walk(full);
+                else if (ent.isFile() && ent.name.endsWith(".test.js")) {
+                  files.push({ rel: full.split(path.sep).join("/"), size: fs.statSync(full).size });
+                }
+              }
+            })("test/unit");
+            files.sort((a, b) => (b.size - a.size) || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+            const picked = files.filter((_, i) => (i % total) === idx).map((f) => f.rel);
+            if (picked.length === 0) process.exit(1);
+            process.stdout.write(picked.join("\n") + "\n");
+          ')
+          echo "Running ${#SHARD_FILES[@]} unit test files in shard ${SHARD_IDX}/${SHARD_TOTAL}"
+          node --test "${SHARD_FILES[@]}"

@@ -176,11 +176,16 @@ function writeReleaseFileSafe(filePath, data) {
     throw new Error(`ERR_UNSAFE_RELEASE_OUTPUT_PATH:SYMLINK_OR_HARDLINK`);
   }
   const tmpPath = `${resolved}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  let fd = null;
+  let closed = false;
   try {
-    const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
-    try {
-      fs.writeFileSync(fd, data);
-    } finally {
+    fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    fs.writeFileSync(fd, data);
+    closed = true;
+    fs.closeSync(fd);
+    fs.renameSync(tmpPath, resolved);
+  } catch (err) {
+    if (fd !== null && !closed) {
       try {
         fs.closeSync(fd);
       } catch (closeErr) {
@@ -189,8 +194,6 @@ function writeReleaseFileSafe(filePath, data) {
         }
       }
     }
-    fs.renameSync(tmpPath, resolved);
-  } catch (err) {
     try {
       fs.unlinkSync(tmpPath);
     } catch (unlinkErr) {

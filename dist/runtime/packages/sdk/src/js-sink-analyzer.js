@@ -1075,19 +1075,24 @@ function hasRecStructChildren(rec) {
   );
 }
 
+function copySetInto(target, source) {
+  if (source.size === 0) return;
+  for (const item of source) target.add(item);
+}
+
 function copyRecScalars(rec, out) {
-  for (const s of rec.constVals) out.constVals.add(s);
-  for (const p of rec.prefixVals) out.prefixVals.add(p);
-  for (const c of rec.coercedVals) out.coercedVals.add(c);
-  for (const n of rec.numVals) out.numVals.add(n);
-  for (const f of rec.flags) out.flags.add(f);
-  for (const t of rec.specialTags) out.specialTags.add(t);
-  for (const r of rec.protoRefs) out.protoRefs.add(r);
-  for (const d of rec.deferredIds) out.deferredIds.add(d);
-  for (const s of rec.settlerIds) out.settlerIds.add(s);
-  for (const m of rec.cjsExportMods) out.cjsExportMods.add(m);
-  for (const m of rec.cjsModuleMods) out.cjsModuleMods.add(m);
-  for (const p of rec.exportOriginPaths) out.exportOriginPaths.add(p);
+  copySetInto(out.constVals, rec.constVals);
+  copySetInto(out.prefixVals, rec.prefixVals);
+  copySetInto(out.coercedVals, rec.coercedVals);
+  copySetInto(out.numVals, rec.numVals);
+  copySetInto(out.flags, rec.flags);
+  copySetInto(out.specialTags, rec.specialTags);
+  copySetInto(out.protoRefs, rec.protoRefs);
+  copySetInto(out.deferredIds, rec.deferredIds);
+  copySetInto(out.settlerIds, rec.settlerIds);
+  copySetInto(out.cjsExportMods, rec.cjsExportMods);
+  copySetInto(out.cjsModuleMods, rec.cjsModuleMods);
+  copySetInto(out.exportOriginPaths, rec.exportOriginPaths);
 }
 
 function copyRecLeafLists(rec, out) {
@@ -1386,6 +1391,7 @@ function markOwnerFoldOverflow(ownerTarget) {
 }
 
 function addSetItems(target, source, limit, ownerTarget = null) {
+  if (source.size === 0) return false;
   let changed = false;
   let overflowed = false;
   for (const item of source) {
@@ -1402,6 +1408,7 @@ function addSetItems(target, source, limit, ownerTarget = null) {
 }
 
 function addConstValItems(target, source, limit, ownerTarget = null) {
+  if (source.size === 0) return false;
   let changed = false;
   let overflowed = false;
   const hardLimit = limit * 4;
@@ -1838,53 +1845,51 @@ function mergeRecStructChildren(target, source, depth, mergeCtx) {
   return changed;
 }
 
-function mergeRecScalarFields(target, source, depth, mergeCtx) {
+function any4(a, b, c, d) {
+  return Boolean(a || b || c || d);
+}
+
+function mergeLeafScalarFields(target, source) {
   if (source.constVals.size > 0 && (target._plusOrigins || source._plusOrigins)) {
     mergePlusOrigins(target, source);
   }
-  const results = [
+  const c1 = any4(
     addConstValItems(target.constVals, source.constVals, MAX_CONST_CANDIDATES, target),
     addSetItems(target.prefixVals, source.prefixVals, MAX_CONST_CANDIDATES, target),
     addConstValItems(target.coercedVals, source.coercedVals, MAX_CONST_CANDIDATES, target),
-    addSetItems(target.numVals, source.numVals, MAX_NUM_CANDIDATES, target),
+    addSetItems(target.numVals, source.numVals, MAX_NUM_CANDIDATES, target)
+  );
+  const c2 = any4(
     addSetItems(target.flags, source.flags, 128, target),
     addSetItems(target.specialTags, source.specialTags, MAX_CONST_CANDIDATES, target),
     addSetItems(target.protoRefs, source.protoRefs, 8, target),
-    addSetItems(target.deferredIds, source.deferredIds, 8, target),
+    addSetItems(target.deferredIds, source.deferredIds, 8, target)
+  );
+  const c3 = any4(
     addSetItems(target.settlerIds, source.settlerIds, 8, target),
     addSetItems(target.cjsExportMods, source.cjsExportMods, MAX_CJS_MOD_REFS, target),
     addSetItems(target.cjsModuleMods, source.cjsModuleMods, MAX_CJS_MOD_REFS, target),
-    addSetItems(target.exportOriginPaths, source.exportOriginPaths, MAX_EXPORT_ORIGIN_PATHS, target),
-    mergeBoundCalls(target.boundCalls, source.boundCalls, depth, target, mergeCtx),
+    addSetItems(target.exportOriginPaths, source.exportOriginPaths, MAX_EXPORT_ORIGIN_PATHS, target)
+  );
+  const c4 = any4(
     mergeRegexVals(target.regexVals, source.regexVals, target),
     mergeFnNodes(target.fnNodes, source.fnNodes, target),
     mergeFnNodes(target.classNodes, source.classNodes, target),
-    mergeBoundFnNodes(target.boundFnNodes, source.boundFnNodes, depth, target, mergeCtx),
-  ];
-  return results.some(Boolean);
+    false
+  );
+  return any4(c1, c2, c3, c4);
 }
 
-function mergeRecIntoWithCtx(target, source, depth, mergeCtx) {
-  if (!target || !source || target === source || depth > MAX_REC_STRUCT_DEPTH) return false;
-  const ctx = mergeCtx || {
-    seen: new Set(),
-    srcToTarget: new Map(),
-    budget: { count: 0 },
-    activeFnEntries: new Map(),
-    activeCallEntries: new Map(),
-  };
-  const pairKey = `${target._id}:${source._id}`;
-  if (ctx.seen.has(pairKey)) return false;
-  if (ctx.budget.count >= MAX_GRAPH_NODES) {
-    if (!target.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) {
-      target.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
-      return true;
-    }
-    return false;
-  }
-  ctx.seen.add(pairKey);
-  if (!isFlatLeafRec(source)) ctx.budget.count += 1;
-  if (!ctx.srcToTarget.has(source)) ctx.srcToTarget.set(source, target);
+function mergeRecScalarFields(target, source, depth, mergeCtx) {
+  return any4(
+    mergeLeafScalarFields(target, source),
+    mergeBoundCalls(target.boundCalls, source.boundCalls, depth, target, mergeCtx),
+    mergeBoundFnNodes(target.boundFnNodes, source.boundFnNodes, depth, target, mergeCtx),
+    false
+  );
+}
+
+function syncSafeTupleSlot0OnMerge(target, source) {
   if (target[SAFE_TUPLE_SLOT0_SYM] && !source[SAFE_TUPLE_SLOT0_SYM]) {
     if (
       source.flags.has(OBJ_FLAG.FOLD_OVERFLOW) ||
@@ -1895,7 +1900,9 @@ function mergeRecIntoWithCtx(target, source, depth, mergeCtx) {
     ) {
       delete target[SAFE_TUPLE_SLOT0_SYM];
     }
-  } else if (
+    return;
+  }
+  if (
     source[SAFE_TUPLE_SLOT0_SYM] &&
     !target[SAFE_TUPLE_SLOT0_SYM] &&
     !target.flags.has(OBJ_FLAG.CALLABLE_OVERFLOW) &&
@@ -1922,6 +1929,49 @@ function mergeRecIntoWithCtx(target, source, depth, mergeCtx) {
   ) {
     target[SAFE_TUPLE_SLOT0_SYM] = true;
   }
+}
+
+function mergeFlatLeafRecInto(target, source) {
+  if (target[SAFE_TUPLE_SLOT0_SYM] || source[SAFE_TUPLE_SLOT0_SYM]) {
+    syncSafeTupleSlot0OnMerge(target, source);
+  }
+  return mergeLeafScalarFields(target, source);
+}
+
+function mergeRecIntoWithCtx(target, source, depth, mergeCtx) {
+  if (!target || !source || target === source || depth > MAX_REC_STRUCT_DEPTH) return false;
+  if (mergeCtx && mergeCtx.budget.count >= MAX_GRAPH_NODES) {
+    if (!target.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) {
+      target.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+      return true;
+    }
+    return false;
+  }
+  if (isFlatLeafRec(source)) {
+    return mergeFlatLeafRecInto(target, source);
+  }
+  const ctx = mergeCtx || {
+    seen: new Set(),
+    srcToTarget: new Map(),
+    budget: { count: 0 },
+    activeFnEntries: new Map(),
+    activeCallEntries: new Map(),
+  };
+  const pairKey = `${target._id}:${source._id}`;
+  if (ctx.seen.has(pairKey)) return false;
+  if (ctx.budget.count >= MAX_GRAPH_NODES) {
+    if (!target.flags.has(OBJ_FLAG.FOLD_OVERFLOW)) {
+      target.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
+      return true;
+    }
+    return false;
+  }
+  ctx.seen.add(pairKey);
+  ctx.budget.count += 1;
+  if (!ctx.srcToTarget.has(source)) ctx.srcToTarget.set(source, target);
+  if (target[SAFE_TUPLE_SLOT0_SYM] || source[SAFE_TUPLE_SLOT0_SYM]) {
+    syncSafeTupleSlot0OnMerge(target, source);
+  }
   let changed = mergeRecScalarFields(target, source, depth, ctx);
   if (depth < MAX_REC_STRUCT_DEPTH) {
     return mergeRecStructChildren(target, source, depth, ctx) || changed;
@@ -1935,6 +1985,9 @@ function mergeRecIntoWithCtx(target, source, depth, mergeCtx) {
 
 function mergeRecInto(target, source, depth = 0, seen = null, srcToTarget = null, budget = null) {
   if (!target || !source || target === source || depth > MAX_REC_STRUCT_DEPTH) return false;
+  if (!seen && !budget && isFlatLeafRec(source)) {
+    return mergeFlatLeafRecInto(target, source);
+  }
   return mergeRecIntoWithCtx(target, source, depth, {
     seen: seen || new Set(),
     srcToTarget: srcToTarget || new Map(),
