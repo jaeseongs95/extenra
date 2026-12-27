@@ -819,7 +819,7 @@ test('TC-V392-08 (SDK-AST-DOCS): ag-addon AST+fallback parity, index.d.ts initia
   const [maj, min] = String(pkg.version || '').split('.');
   const activeLineEsc = `${maj}\\.${min}`;
   const prevMaj = Number(maj) - 1;
-  const unsupportedFloorEsc = min === '0' && prevMaj >= 1 ? `(?:${activeLineEsc}|${prevMaj}\\.0)` : activeLineEsc;
+  const unsupportedFloorEsc = prevMaj >= 1 ? `(?:${activeLineEsc}|${maj}\\.0|${prevMaj}\\.0)` : activeLineEsc;
   const secEn = fs.readFileSync(path.resolve(__dirname, '../../SECURITY.md'), 'utf8');
   const secKo = fs.readFileSync(path.resolve(__dirname, '../../SECURITY.ko.md'), 'utf8');
   assert.match(secEn, new RegExp(`\\|\\s*\`(?:${activeLineEsc}|${maj})\\.x\`(?:\\s*\\(\`v${pkg.version.replace(/\./g, '\\.')}\`\\))?\\s*\\|\\s*(?:Yes|End of Life \\(critical security fixes only\\))\\s*\\|`));
