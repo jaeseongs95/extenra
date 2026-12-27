@@ -123,7 +123,7 @@ function makeTmpDir(prefix) {
 function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 25 });
-  } catch (_e) {}
+  } catch (_e) { void _e; }
 }
 
 function createHardlinkFsStub(baseFs = fs, nlink = 2) {
@@ -1637,11 +1637,12 @@ test('js-sink-analyzer fails closed on FOLD_OVERFLOW across DOM/Reflect/destruct
   }
 });
 
-test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly when ownership is lost', async () => {
+test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly when ownership is lost', async (t) => {
   const tmp = makeTmpDir('extenra-hb-verify-');
+  t.mock.timers.enable({ apis: ['setInterval'] });
   try {
     const lockDir = path.join(tmp, 'hb.lock');
-    // Pass numeric staleMs (2000 -> clamped heartbeat interval 666ms; wait 900ms > 666ms so tick fires)
+    // Pass numeric staleMs (2000 -> clamped heartbeat interval 666ms; tick 700ms so heartbeat fires deterministically)
     const acq = acquireExclusiveLockDetailed(lockDir, 2000);
     assert.equal(acq.ok, true);
     const ownerFile = path.join(lockDir, 'owner.json');
@@ -1650,7 +1651,7 @@ test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly w
     const past = new Date(Date.now() - 3000);
     fs.utimesSync(ownerFile, past, past);
     const beforeMtime = fs.statSync(ownerFile).mtimeMs;
-    await new Promise((r) => setTimeout(r, 900));
+    t.mock.timers.tick(700);
     const afterMtime = fs.statSync(ownerFile).mtimeMs;
     assert.ok(
       afterMtime > beforeMtime + 1000,
@@ -1658,7 +1659,7 @@ test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly w
     );
     // Replace owner token to simulate ownership transfer; next heartbeat must stop without touching foreign lock
     fs.writeFileSync(ownerFile, JSON.stringify({ token: 'foreign-owner-token', pid: 999999 }), 'utf8');
-    await new Promise((r) => setTimeout(r, 900));
+    t.mock.timers.tick(700);
     releaseExclusiveLock(lockDir, acq.token);
     assert.equal(fs.existsSync(lockDir), true);
 
@@ -1671,11 +1672,12 @@ test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly w
     const past2 = new Date(Date.now() - 3000);
     fs.utimesSync(ownerFile2, past2, past2);
     const hlBefore = fs.statSync(ownerFile2).mtimeMs;
-    await new Promise((r) => setTimeout(r, 900));
+    t.mock.timers.tick(700);
     const hlAfter = fs.statSync(ownerFile2).mtimeMs;
     assert.equal(hlAfter, hlBefore, 'Heartbeat must refuse to refresh hardlinked owner.json');
     releaseExclusiveLock(lockDir2, acq2.token);
   } finally {
+    t.mock.timers.reset();
     rmSafe(tmp);
   }
 });

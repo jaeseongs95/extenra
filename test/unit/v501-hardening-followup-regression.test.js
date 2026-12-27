@@ -229,7 +229,7 @@ test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kern
     );
 
     // 2. kernel createPluginHandle blocks trustLevel/settings/config + supportsBackups/actions pollution
-    kernel = createRendererKernel({ surface: 'desktop' });
+    kernel = createRendererKernel(null, null);
     kernel.boot({ hostToken: protoTok });
     const untrustedHandle = kernel.createPluginHandle({ pluginId: 'demo-proto-untrusted' }, protoTok);
     assert.equal(untrustedHandle.meta.pluginId, 'demo-proto-untrusted');
@@ -303,10 +303,10 @@ test('shared-world renderer and remote-web modules resist prototype iterator tam
     listedPages = pages.listSettingsPages();
     pages.disposePlugin('p1');
 
-    const geom = createSurfaceGeometry({ uiSurfaces: { main: { selectors: ['#main'] } } });
+    const geom = createSurfaceGeometry(null, null, { uiSurfaces: { main: { selectors: ['#main'] } } });
     surfaces = geom.listSurfaces();
 
-    const pe = createPlacementEngine({ window: { innerWidth: 1000, innerHeight: 800 } });
+    const pe = createPlacementEngine(null, { innerWidth: 1000, innerHeight: 800 });
     pos = pe.computePlacement({ zone: 'anchor', anchorRect: { top: 100, bottom: 120, left: 50, right: 150, width: 100, height: 20 }, width: 80, height: 40, prefer: 'bottom-start' });
     ignored = isNodeIgnored({ nodeType: 1, getAttribute: () => null }, [], [{}]);
     forbiddenTagsSize = remoteWebExports.FORBIDDEN_TAGS.size;
@@ -623,11 +623,11 @@ test('readRemoteBridgeConfigFile maps unreadable file errors to ERR_REMOTE_BRIDG
         assert.equal(res.ok, false);
         assert.equal(res.error, 'ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED');
       } finally {
-        try { fs.chmodSync(cfgPath, 0o600); } catch (_e) {}
+        try { fs.chmodSync(cfgPath, 0o600); } catch (_e) { void _e; }
       }
     });
   } finally {
-    try { fs.chmodSync(cfgPath, 0o600); } catch (_e) {}
+    try { fs.chmodSync(cfgPath, 0o600); } catch (_e) { void _e; }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

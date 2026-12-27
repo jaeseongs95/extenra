@@ -53,7 +53,7 @@ function sha256(bufOrStr) {
 function rmDirSafe(dirPath) {
   try {
     fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (_err) { void _err; }
 }
 
 function makeRestrictedManifest(pluginId, version = '1.0.0', extra = {}) {

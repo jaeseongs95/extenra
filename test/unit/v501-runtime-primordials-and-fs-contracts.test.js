@@ -3345,7 +3345,7 @@ test('Remote bridge server HTTP routes, bundle descriptor validation, remote-hos
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
           let json = null;
-          try { json = JSON.parse(text); } catch (_e) {}
+          try { json = JSON.parse(text); } catch (_e) { void _e; }
           resolve({ status: res.statusCode, text, json });
         });
       });
@@ -3836,7 +3836,7 @@ test('Remote bridge server HTTP routes, bundle descriptor validation, remote-hos
   }
 });
 
-test('Atomic lock heartbeat/identity protection, self-update swap rollback/unreadable loader, and remote transport chrome-promise/fallback contracts', async () => {
+test('Atomic lock heartbeat/identity protection, self-update swap rollback/unreadable loader, and remote transport chrome-promise/fallback contracts', async (t) => {
   const crypto = require('node:crypto');
   const zlib = require('node:zlib');
   const { acquireExclusiveLockDetailed, releaseExclusiveLock } = require('../../src/adapters/fs-lock-atomic');
@@ -3872,12 +3872,17 @@ test('Atomic lock heartbeat/identity protection, self-update swap rollback/unrea
 
     // Live heartbeat refresh (staleMs=2000 -> interval=666ms) refreshes owned lock safely and stops cleanly on release
     const hbLockPath = path.join(tmpDir, 'heartbeat.lock');
-    const hbLock = acquireExclusiveLockDetailed(hbLockPath, 2000);
-    assert.equal(hbLock.ok, true);
-    await new Promise((r) => setTimeout(r, 750));
-    assert.equal(fs.existsSync(path.join(hbLockPath, 'owner.json')), true);
-    releaseExclusiveLock(hbLockPath, hbLock.token);
-    assert.equal(fs.existsSync(hbLockPath), false);
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    try {
+      const hbLock = acquireExclusiveLockDetailed(hbLockPath, 2000);
+      assert.equal(hbLock.ok, true);
+      t.mock.timers.tick(750);
+      assert.equal(fs.existsSync(path.join(hbLockPath, 'owner.json')), true);
+      releaseExclusiveLock(hbLockPath, hbLock.token);
+      assert.equal(fs.existsSync(hbLockPath), false);
+    } finally {
+      t.mock.timers.reset();
+    }
 
     // 2. host-self-updater: valid runtime tree swap rollback on rename failure, unreadable loader, bad loader anchors, and copy read error
     const makeTarEntry = (name, buf) => {
@@ -4328,11 +4333,11 @@ test('Release packer, remote AST/header guards, net-fetch abort/timeout/DNS, upd
     );
     ctrl.start();
     assert.equal((await ctrl.configureRemoteBridge({ enabled: false })).ok, true);
-    assert.equal(typeof ctrl.rotateRemoteBridgeToken().ok, 'boolean');
-    assert.equal(typeof ctrl.copyRemoteBundleUpdateUrl().ok, 'boolean');
+    assert.equal(ctrl.rotateRemoteBridgeToken().ok, true);
+    assert.equal(ctrl.copyRemoteBundleUpdateUrl().ok, false);
     assert.equal((await ctrl.rebuildRemoteBundle()).ok, false);
     assert.equal(ctrl.setRemoteAddonPreference('bad id!', true).ok, false);
-    assert.equal(typeof ctrl.bindPluginUpdateSource('bad id!', 'https://github.com/a/b').ok, 'boolean');
+    assert.equal(ctrl.bindPluginUpdateSource('bad id!', 'https://github.com/a/b').ok, false);
     assert.equal(ctrl.updateTrustedSources({ allowCustomRepos: false }).ok, true);
     assert.equal(ctrl.refreshSettingsBridge('missing.plugin'), 0);
     assert.equal((await ctrl.applyHostUpdate()).ok, false);
@@ -5951,7 +5956,7 @@ test('js-sink-analyzer composedPath/JSON/Set/Map prototype-call vectors, remote-
     for (const s of servers) {
       try {
         await s.stop();
-      } catch (_err) {}
+      } catch (_err) { void _err; }
     }
     rmSafe(tmpDir);
   }

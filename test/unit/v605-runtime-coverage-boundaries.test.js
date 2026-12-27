@@ -725,7 +725,7 @@ test('remote-bootstrap drawer handles SVG icon cloning, IME Enter guard, net con
     },
   };
 
-  const sharedKernel = createRendererKernel({ doc, win });
+  const sharedKernel = createRendererKernel(doc, win);
   const boot1 = await remoteBoot.bootRemoteWebHost({
     win,
     doc,
@@ -880,7 +880,7 @@ test('remote-bootstrap removes stale addon cards when addon status updates and a
     win,
     doc,
     profile,
-    kernel: createRendererKernel({ doc, win }),
+    kernel: createRendererKernel(doc, win),
     allowedOrigins: ['https://app.example.com'],
     packedAddons: [asyncAddon],
     allowLoopbackHttp: true,

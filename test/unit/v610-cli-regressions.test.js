@@ -19,22 +19,22 @@ test('host CLI serves --help and --version without loading @electron/asar, rejec
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-cli-0dep-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
-  // Block @electron/asar loading inside child Node process to prove zero-dep fast path
-  const blockerPath = path.join(dir, 'block-asar.cjs');
+  // Assert @electron/asar is never loaded into require.cache on --help/-h/--version fast paths
+  const probePath = path.join(dir, 'assert-no-asar.cjs');
   fs.writeFileSync(
-    blockerPath,
-    `'use strict';\nconst Module = require('node:module');\nconst orig = Module._resolveFilename;\nModule._resolveFilename = function (req, parent, isMain, opts) { if (req === '@electron/asar') throw new Error('ASAR_MUST_NOT_LOAD'); return orig.call(this, req, parent, isMain, opts); };\n`,
+    probePath,
+    `'use strict';\nprocess.on('exit', () => {\n  for (const key of Object.keys(require.cache)) {\n    if (key.includes('@electron/asar') || key.includes('@electron\\\\asar')) {\n      process.stderr.write('ASAR_MUST_NOT_LOAD:' + key + '\\n');\n      process.exitCode = 99;\n    }\n  }\n});\n`,
     'utf8'
   );
 
-  const helpOut = execFileSync(process.execPath, ['--require', blockerPath, BIN_PATH, '--help'], { encoding: 'utf8' });
+  const helpOut = execFileSync(process.execPath, ['--require', probePath, BIN_PATH, '--help'], { encoding: 'utf8' });
   assert.match(helpOut, /Usage: extenra/);
   assert.match(helpOut, /--help, -h/);
 
-  const hOut = execFileSync(process.execPath, ['--require', blockerPath, BIN_PATH, '-h'], { encoding: 'utf8' });
+  const hOut = execFileSync(process.execPath, ['--require', probePath, BIN_PATH, '-h'], { encoding: 'utf8' });
   assert.match(hOut, /Usage: extenra/);
 
-  const verOut = execFileSync(process.execPath, ['--require', blockerPath, BIN_PATH, '--version'], { encoding: 'utf8' });
+  const verOut = execFileSync(process.execPath, ['--require', probePath, BIN_PATH, '--version'], { encoding: 'utf8' });
   assert.equal(verOut.trim(), require('../../package.json').version);
 
   for (const badArgs of [['--help', '--unknown'], ['--help', '--help'], ['--version', '--extra']]) {
@@ -42,11 +42,35 @@ test('host CLI serves --help and --version without loading @electron/asar, rejec
     assert.notEqual(res.status, 0, `expected non-zero exit for ${badArgs.join(' ')}`);
   }
 
-  const ctrl = createHostRuntimeController({
-    profile: { id: 'test-profile' },
-    pluginsDir: path.join(dir, 'plugins'),
-    stateDir: path.join(dir, 'state'),
-  });
+  const fakeApp = {
+    isReady: () => false,
+    whenReady: () => new Promise(() => {}),
+    on() {},
+    removeListener() {},
+  };
+  const fakeSession = {
+    defaultSession: {
+      registerPreloadScript() {},
+      unregisterPreloadScript() {},
+      getPreloads: () => [],
+      setPreloads() {},
+    },
+  };
+  const fakeIpcMain = {
+    handle() {},
+    removeHandler() {},
+    on() {},
+    removeListener() {},
+  };
+  const ctrl = createHostRuntimeController(
+    {
+      profile: { id: 'test-profile' },
+      addonsDir: path.join(dir, 'addons'),
+      pluginsRootDir: path.join(dir, 'plugins'),
+      trustPolicyPath: path.join(dir, 'trust-policy.json'),
+    },
+    { app: fakeApp, session: fakeSession, ipcMain: fakeIpcMain }
+  );
   assert.equal(typeof ctrl.dispose, 'function');
   ctrl.dispose();
 }));

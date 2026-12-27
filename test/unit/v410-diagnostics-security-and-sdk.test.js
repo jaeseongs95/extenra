@@ -51,7 +51,7 @@ function makeTempDir(prefix) {
 function rmSafe(dirPath) {
   try {
     fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (_err) { void _err; }
 }
 
 // ============================================================================
@@ -1448,7 +1448,7 @@ test('TC-V410-A04: kernel configBridge and context-v3 deep-freeze direct diagnos
     navigator: { language: 'en-US', userActivation: { isActive: true } },
   };
   const hostToken = 'tok-v410-a04-0123456789abcdef';
-  const kernel = createRendererKernel({ doc, win });
+  const kernel = createRendererKernel(doc, win);
   kernel.boot({ hostBridge: mockHostBridge, docGenId: 1, hostToken, surface: 'desktop' });
   const capturedCtx = kernel.createPluginHandle(
     {
@@ -1992,7 +1992,7 @@ test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean sa
     },
   });
   try {
-    const k = createRendererKernel({ doc: minDoc, win: minWin });
+    const k = createRendererKernel(minDoc, minWin);
     const tok = 'tok-proto-diag-0123456789abcdef';
     k.boot({
       hostBridge: {

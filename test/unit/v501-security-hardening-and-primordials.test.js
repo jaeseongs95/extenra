@@ -60,7 +60,7 @@ function makeTempDir(prefix) {
 function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (_err) { void _err; }
 }
 
 function runIsolatedNodeCjs(scriptSource, payload = {}) {

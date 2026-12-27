@@ -6,6 +6,9 @@ const assert = require('node:assert/strict');
 const { DARK_TOKENS, LIGHT_TOKENS, normalizeHostLocale, buildTokenCss, createThemeAndI18n } = require('../../src/runtime/renderer/theme-i18n');
 const { createPlacementEngine } = require('../../src/runtime/renderer/placement-engine');
 const { createTestHost } = require('../../packages/sdk/src/test-host');
+const { bootRemoteWebHost } = require('../../src/adapters/remote-web/remote-bootstrap');
+const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
+const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
 
 function veridgerKind() {}
 function veridgerCase(id, fn) { return typeof id === 'function' ? id : fn; }
@@ -38,35 +41,114 @@ function contrastRatio(fgHex, bgHex) {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
-test('remote-web drawer focus/rollback/ARIA state contract holds under offline and reconnect transitions', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0102', () => {
-  const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
-  const win = {
-    location: { origin: 'https://remote.example' },
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  const doc = {
-    activeElement: null,
-    createElement: (tag) => ({
-      tagName: tag.toUpperCase(),
-      attributes: new Map(),
-      style: {},
-      textContent: '',
-      childNodes: [],
-      firstChild: null,
-      setAttribute(k, v) { this.attributes.set(k, v); },
-      getAttribute(k) { return this.attributes.get(k); },
-      appendChild(c) { this.childNodes.push(c); this.firstChild = this.childNodes[0]; return c; },
-      removeChild() {},
-      focus() { doc.activeElement = this; },
-    }),
-  };
-  const bridge = createRemoteHostBridge({ win, doc });
-  const status = bridge.getStatus();
-  assert.equal(status.profileId, 'remote-web');
-  assert.equal(typeof status.remoteBridge.connected, 'boolean');
-  assert.equal(typeof bridge.dispose, 'function');
-  bridge.dispose();
+test('remote-web drawer focus/rollback/ARIA state contract holds under offline and reconnect transitions', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0102', async () => {
+  const host = createTestHost({ surface: 'remote-web', locale: 'en' });
+  try {
+    const win = host.win;
+    const doc = host.doc;
+    win.location = { origin: 'https://antigravity.google.com', href: 'https://antigravity.google.com/remote' };
+    const sidebar = doc.createElement('div');
+    sidebar.setAttribute('data-testid', 'settings-sidebar');
+    doc.body.appendChild(sidebar);
+
+    let isConnected = false;
+    let connectShouldFail = false;
+    const listeners = new Set();
+    const fakeTransport = {
+      getStatus: () => ({
+        ok: true,
+        configured: isConnected,
+        connected: isConnected,
+        baseUrl: isConnected ? 'https://bridge.example.test' : '',
+        lastError: connectShouldFail ? 'ERR_BRIDGE_OFFLINE' : null,
+      }),
+      hydrate: async () => fakeTransport.getStatus(),
+      connect: async ({ baseUrl, token }) => {
+        if (connectShouldFail) {
+          isConnected = false;
+          for (const fn of listeners) fn(fakeTransport.getStatus());
+          return { ok: false, reason: 'ERR_BRIDGE_OFFLINE', connected: false };
+        }
+        isConnected = Boolean(baseUrl && token);
+        for (const fn of listeners) fn(fakeTransport.getStatus());
+        return { ok: true, connected: isConnected, configured: isConnected };
+      },
+      disconnect: async () => {
+        isConnected = false;
+        for (const fn of listeners) fn(fakeTransport.getStatus());
+        return { ok: true, connected: false, configured: false };
+      },
+      onStatusChange: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      readPluginStorage: async () => ({ ok: true, data: '{}' }),
+      writePluginStorage: async () => ({ ok: true }),
+      dispose() {
+        listeners.clear();
+      },
+    };
+
+    const profile = {
+      ...ANTIGRAVITY_REMOTE_WEB_PROFILE,
+      locale: 'en',
+      settingsUi: {
+        sidebarSelectors: ['[data-testid="settings-sidebar"]'],
+        itemSelectors: ['button'],
+      },
+    };
+
+    const boot = await bootRemoteWebHost({
+      win,
+      doc,
+      kernel: createRendererKernel(doc, win),
+      profile,
+      allowedOrigins: ['https://antigravity.google.com'],
+      packedAddons: [],
+      remoteTransport: fakeTransport,
+    });
+    try {
+      const controller = boot.controller;
+      assert.equal(controller.getBridgeStatus().profileId, 'antigravity-remote-web');
+      assert.equal(controller.getRemoteBridgeStatus().connected, false);
+
+      // Drawer open/close updates ARIA attributes cleanly
+      const sr = controller.drawerUi.shadowRoot;
+      const drawer = sr.querySelector('[id="rah-drawer-panel"]');
+      const pill = sr.querySelector('[aria-controls="rah-drawer-panel"]');
+      assert.equal(drawer !== null, true);
+      assert.equal(pill !== null, true);
+      assert.equal(pill.getAttribute('aria-expanded'), 'false');
+      assert.equal(drawer.hasAttribute('hidden'), true);
+      controller.drawerUi.setOpen(true);
+      assert.equal(pill.getAttribute('aria-expanded'), 'true');
+      assert.equal(drawer.hasAttribute('hidden'), false);
+
+      // Offline -> failed connect stays rolled back (connected === false)
+      connectShouldFail = true;
+      const failRes = await controller.connectRemoteHost({ baseUrl: 'https://bridge.example.test', token: 'tok-1' });
+      assert.equal(failRes.ok, false);
+      assert.equal(controller.getRemoteBridgeStatus().connected, false);
+
+      // Reconnect succeeds -> connected === true
+      connectShouldFail = false;
+      const okRes = await controller.connectRemoteHost({ baseUrl: 'https://bridge.example.test', token: 'tok-1' });
+      assert.equal(okRes.ok, true);
+      assert.equal(controller.getRemoteBridgeStatus().connected, true);
+
+      // Disconnect transitions back to offline (connected === false) and closes drawer cleanly
+      const discRes = await controller.disconnectRemoteHost();
+      assert.equal(discRes.ok, true);
+      assert.equal(controller.getRemoteBridgeStatus().connected, false);
+      controller.drawerUi.setOpen(false);
+      assert.equal(pill.getAttribute('aria-expanded'), 'false');
+      assert.equal(drawer.hasAttribute('hidden'), true);
+    } finally {
+      boot.controller.dispose();
+    }
+  } finally {
+    await host.dispose();
+  }
 }));
 
 test('renderer theme tokens meet WCAG 2.2 AA contrast, i18n normalizes locales, 500-option modal renders, and placement clamps cleanly', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0103', async () => {
@@ -76,8 +158,9 @@ test('renderer theme tokens meet WCAG 2.2 AA contrast, i18n normalizes locales, 
     assert.ok(bg && fg, `${name} theme must define surface/text tokens`);
     const ratio = contrastRatio(fg, bg);
     assert.ok(ratio >= 4.5, `${name} theme contrast ${ratio.toFixed(2)} must be >= 4.5`);
-    const css = buildTokenCss(tokens);
+    const css = buildTokenCss(name);
     assert.ok(css.includes('--ag-'), `${name} token CSS must expose --ag-* custom properties`);
+    assert.ok(css.includes(`color-scheme: ${name};`), `${name} token CSS must declare color-scheme: ${name}`);
   }
   assert.equal(normalizeHostLocale('ko-KR'), 'ko');
   assert.equal(normalizeHostLocale('en-US'), 'en');
@@ -113,13 +196,18 @@ test('renderer theme tokens meet WCAG 2.2 AA contrast, i18n normalizes locales, 
     assert.equal(host.getOverlayState(ov.overlayId).choice, 'opt-0');
     assert.equal(host.getOverlays({ pluginId: 'ui-500-demo' }).length, 1);
 
-    const engine = createPlacementEngine({ doc: host.doc, win: host.win });
-    const placed = engine.computePlacement({
-      anchorRect: { left: 1200, top: 760, right: 1260, bottom: 790, width: 60, height: 30 },
-      overlaySize: { width: 320, height: 240 },
-      viewport: { width: 1280, height: 800 },
-    });
+    const engine = createPlacementEngine(host.doc, host.win);
+    const placed = engine.computePlacement(
+      {
+        zone: 'anchor',
+        anchorRect: { left: 1200, top: 760, right: 1260, bottom: 790, width: 60, height: 30 },
+        prefer: 'bottom-start',
+      },
+      { width: 320, height: 240 }
+    );
     assert.ok(placed && placed.left >= 0 && placed.top >= 0, 'computed placement must stay within viewport bounds');
+    assert.equal(placed.left + 320 <= host.win.innerWidth, true);
+    assert.equal(placed.top + 240 <= host.win.innerHeight, true);
     assert.equal(typeof engine.applyPlacementStyles, 'function');
     assert.equal(typeof engine.trackElementPlacement, 'function');
   } finally {

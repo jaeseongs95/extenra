@@ -583,7 +583,7 @@ test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-
   assert.equal(handle.lifecycle.runSafe(123), undefined);
   assert.equal(handle.lifecycle.runSafe(() => { throw new Error('SYNC_RUNSAFE'); }), undefined);
   await handle.lifecycle.runSafe(async () => { throw new Error('ASYNC_RUNSAFE'); });
-  assert.equal(typeof handle.dom.isElementInsideIgnored(btn), 'boolean');
+  assert.equal(handle.dom.isElementInsideIgnored(btn), false);
   handle.lifecycle.dispose();
 
   // 2. section-action-registry rootSelectors, containerSelectors, headingTexts, excludeAncestorSelectors
@@ -665,8 +665,8 @@ test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-
   });
   assert.equal(ctx.env.surface, 'desktop');
   assert.ok(typeof ctx.env.layoutMode === 'string');
-  assert.equal(typeof ctx.env.capabilities.hasLocalLoopback, 'boolean');
-  assert.equal(typeof ctx.env.capabilities.hasRemoteHostBridge, 'boolean');
+  assert.equal(ctx.env.capabilities.hasLocalLoopback, false);
+  assert.equal(ctx.env.capabilities.hasRemoteHostBridge, false);
   assert.equal(typeof ctx.env.capabilities.secretsPersistence, 'string');
   ctx.ui.registerCommand('ping', { label: 'Ping', run: (x) => `pong:${x}` });
   assert.ok(ctx.ui.listCommands().length >= 1);

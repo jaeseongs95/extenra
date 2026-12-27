@@ -877,7 +877,7 @@ test('remote-bridge-server: rejects hardlinked/oversized/directory config files 
     if (srv && typeof srv.dispose === 'function') {
       try {
         await srv.dispose();
-      } catch (_err) {}
+      } catch (_err) { void _err; }
     }
     cleanupDir(tmp);
   }
@@ -1407,7 +1407,7 @@ test('config-bridge: enforces writeScopeForPluginAsync validation codes and sync
     } finally {
       try {
         fs.unlinkSync(lockFile);
-      } catch (_err) {}
+      } catch (_err) { void _err; }
     }
   } finally {
     cleanupDir(tmp);
@@ -1667,7 +1667,7 @@ test('fs-lock-atomic & build-remote & host-admin-service & remote-bridge-server 
     if (srv && typeof srv.dispose === 'function') {
       try {
         await srv.dispose();
-      } catch (_err) {}
+      } catch (_err) { void _err; }
     }
     cleanupDir(tmp);
   }

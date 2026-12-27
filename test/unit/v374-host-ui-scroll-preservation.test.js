@@ -132,7 +132,8 @@ function createLayoutHarness({
     );
     assert.ok(addonNavBtn, 'Addon Manager nav button must be mounted');
     addonNavBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-    await new Promise((r) => setTimeout(r, 25));
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
     const shadow = capturedShadows.length > 0 ? capturedShadows[capturedShadows.length - 1].sr : null;
     assert.ok(shadow, 'Shadow root must be attached');
     layoutRootEl = findByClass(shadow, 'ah-root');
@@ -275,15 +276,19 @@ test('TC-V374-SCROLL-01: trust approve and revoke preserve .ah-root DOM identity
     // 4) IPC resolves with flash banner -> scroll preserved
     approvedB = true;
     resolveApprove({ ok: true, state: makeThreeAddonState({ approvedB: true }) });
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
     assert.equal(findByClass(shadow, 'ah-root'), initialRoot);
-    assert.ok(findByAttr(shadow, 'role', 'status'), 'Success flash banner should be shown');
+    assert.equal(findByAttr(shadow, 'role', 'status') !== null, true, 'Success flash banner should be shown');
     assert.equal(initialRoot.scrollTop, 480);
     assert.equal(initialRoot.scrollLeft, 14);
 
-    // 5) After 2.6s flash timer clears banner -> scroll STILL preserved
-    await new Promise((r) => setTimeout(r, 2680));
-    assert.equal(findByAttr(shadow, 'role', 'status'), null);
+    // 5) Poll until 2.6s flash timer clears banner -> scroll STILL preserved
+    const flashDeadline1 = Date.now() + 4000;
+    while (findByAttr(shadow, 'role', 'status') !== null && Date.now() < flashDeadline1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(findByAttr(shadow, 'role', 'status') === null, true);
     assert.equal(initialRoot.scrollTop, 480);
     assert.equal(initialRoot.scrollLeft, 14);
 
@@ -297,9 +302,10 @@ test('TC-V374-SCROLL-01: trust approve and revoke preserve .ah-root DOM identity
 
     approvedB = false;
     resolveRevoke({ ok: true, state: makeThreeAddonState({ approvedB: false }) });
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
     assert.equal(findByClass(shadow, 'ah-root'), initialRoot);
-    assert.ok(findByAttr(shadow, 'role', 'status'));
+    assert.equal(findByAttr(shadow, 'role', 'status') !== null, true);
     assert.equal(initialRoot.scrollTop, 480);
     assert.equal(initialRoot.scrollLeft, 14);
   } finally {
@@ -343,25 +349,30 @@ test('TC-V374-SCROLL-02: compensates scrollTop for banner layout shift when scro
     assert.equal(root.scrollTop, 480);
 
     findByAttr(shadow, 'data-ah-approve-confirm', 'plugin-b').click();
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
 
     // Top flash banner adds +60px shift above the addon list -> compensated scrollTop becomes 540
-    assert.ok(findByAttr(shadow, 'role', 'status'));
+    assert.equal(findByAttr(shadow, 'role', 'status') !== null, true);
     assert.equal(root.scrollTop, 540);
     const relTopDuringBanner = findByAttr(shadow, 'data-plugin-id', 'plugin-b').getBoundingClientRect().top - containerTop;
     assert.equal(relTopDuringBanner, relTopBefore, 'Visible card visual position must remain stationary');
 
-    // Flash timer expires (-60px shift) -> compensated scrollTop returns to 480
-    await new Promise((r) => setTimeout(r, 2680));
-    assert.equal(findByAttr(shadow, 'role', 'status'), null);
+    // Poll until flash timer expires (-60px shift) -> compensated scrollTop returns to 480
+    const flashDeadline2 = Date.now() + 4000;
+    while (findByAttr(shadow, 'role', 'status') !== null && Date.now() < flashDeadline2) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(findByAttr(shadow, 'role', 'status') === null, true);
     assert.equal(root.scrollTop, 480);
 
     // Trigger error banner while at top (scrollTop = 0) -> no anchor shift applied, stays 0
     root.scrollTop = 0;
     findByAttr(shadow, 'data-ah-revoke-trust', 'plugin-b').click();
     findByAttr(shadow, 'data-ah-revoke-confirm', 'plugin-b').click();
-    await new Promise((r) => setTimeout(r, 20));
-    assert.ok(findByAttr(shadow, 'role', 'alert'));
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(findByAttr(shadow, 'role', 'alert') !== null, true);
     assert.equal(root.scrollTop, 0);
 
     // Scroll past all cards so captureVisibleAnchor iterates all anchor nodes and returns null cleanly
@@ -373,7 +384,7 @@ test('TC-V374-SCROLL-02: compensates scrollTop for banner layout shift when scro
     root.scrollTop = 210;
     stateMode = 'null';
     await harness.hs.refresh();
-    assert.ok(findByAttr(shadow, 'role', 'alert'));
+    assert.equal(findByAttr(shadow, 'role', 'alert') !== null, true);
     assert.equal(root.scrollTop, 270);
   } finally {
     harness.hs.dispose();

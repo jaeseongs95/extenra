@@ -2098,7 +2098,7 @@ app.whenReady().then(async () => {
         };
 
         // Tamper shared World 998 globals & prototypes AFTER boot
-        try { delete Navigator.prototype.userActivation; } catch (_e) {}
+        try { delete Navigator.prototype.userActivation; } catch (_e) { void _e; }
         try {
           Object.defineProperty(window, 'navigator', {
             configurable: true,
@@ -2114,7 +2114,7 @@ app.whenReady().then(async () => {
               };
             },
           });
-        } catch (_e) {}
+        } catch (_e) { void _e; }
         Object.defineProperty(Object.prototype, 'get', {
           configurable: true,
           writable: true,
@@ -2163,7 +2163,7 @@ app.whenReady().then(async () => {
               return { writeText() { globalThis.__w14Stats.navClipGetSpy += 100; return Promise.resolve(); } };
             },
           });
-        } catch (_e) {}
+        } catch (_e) { void _e; }
         const origCreateEl = Document.prototype.createElement;
         Document.prototype.createElement = function(tag) {
           if (String(tag).toLowerCase() === 'input') {

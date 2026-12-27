@@ -230,8 +230,11 @@ app.whenReady().then(async () => {
     const tok = 'chromium-e2e-0014-token-0123456789abcdef';
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: kernelSrc }]);
     await win.webContents.executeJavaScriptInIsolatedWorld(998, [{ code: iifeSrc }]);
+    try { win.setOpacity(0); } catch (e) { void e; }
+    win.showInactive();
+    win.webContents.focus();
     const snap = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
-      code: \`(() => {
+      code: \`(async () => {
         const k = globalThis.__addonHostKernel;
         const tok = \${JSON.stringify(tok)};
         k.boot({ docGenId: 1, hostToken: tok, surface: 'desktop' });
@@ -246,18 +249,42 @@ app.whenReady().then(async () => {
         const ov = ctx.ui.openModal({
           title: 'Tier 2 Modal',
           state: { secret: 'mask-me', visible: 'ok' },
+          onAction: (ev) => {
+            if (ev && ev.actionId === 't2-act') globalThis.__E2E_0014_CLICKED = (globalThis.__E2E_0014_CLICKED || 0) + 1;
+          },
           tree: {
             type: 'stack',
             id: 't2-root',
             children: [
               { type: 'input', id: 't2-pw', field: 'secret', inputType: 'password', label: 'Secret' },
               { type: 'text', id: 't2-txt', text: 'Isolated content' },
+              { type: 'button', id: 't2-btn', label: 'Action', actionId: 't2-act' },
             ],
           },
         });
         const harness = globalThis.ExtenraTestHarness.createKernelTestHarness(k, tok);
         const st = harness.getOverlayState(ov.overlayId);
         const dlgEl = document.querySelector('dialog[data-addon-host-v3-overlay="modal"]');
+        const darkStyle = harness.getOverlayStyleText(ov.overlayId);
+        document.documentElement.setAttribute('data-theme', 'light');
+        document.body.style.backgroundColor = '#ffffff';
+        document.body.style.color = '#0f172a';
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const trustedCtx = k.createPluginHandle({
+          pluginId: 'e2e-0014-canvas',
+          displayName: 'E2E 0014 Canvas',
+          version: '1.0.0',
+          trustLevel: 'trusted',
+          compatibility: { apiVersion: 3, surfaces: ['desktop'] },
+          permissions: { ui: { overlays: true } },
+        }, tok);
+        const canvasOv = trustedCtx.ui.openModal({ title: 'Trusted Canvas' });
+        const canvasHost = canvasOv.bodyEl && canvasOv.bodyEl.getRootNode ? canvasOv.bodyEl.getRootNode().host : null;
+        const canvasIsolated = Boolean(canvasHost && canvasHost.getAttribute('slot') === 'canvas' && canvasHost.parentElement && canvasHost.parentElement.shadowRoot === null);
+        const canvasStyle = harness.getOverlayStyleText(canvasOv.overlayId);
+        canvasOv.close();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const btnBox = harness.getTargetViewportBox({ kind: 'overlay', overlayId: ov.overlayId, target: 't2-btn' });
         return {
           elementNull: ov.element === null,
           bodyElNull: ov.bodyEl === null,
@@ -265,11 +292,33 @@ app.whenReady().then(async () => {
           shadowClosed: Boolean(dlgEl && dlgEl.firstElementChild && dlgEl.firstElementChild.shadowRoot === null),
           secretMasked: st.secret === null,
           visiblePreserved: st.visible === 'ok',
-          styleHasTokens: typeof harness.getOverlayStyleText(ov.overlayId) === 'string' && harness.getOverlayStyleText(ov.overlayId).includes('--ag-'),
+          darkStyleHasTokens: typeof darkStyle === 'string' && darkStyle.includes('--ag-'),
+          lightStyleHasLightScheme: typeof canvasStyle === 'string' && canvasStyle.includes('color-scheme: light'),
+          canvasIsolated,
+          btnBox,
         };
       })()\`,
     }]);
-    fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify(snap), 'utf8');
+
+    let trustedBtnClicks = 0;
+    if (snap.btnBox && snap.btnBox.width > 0 && snap.btnBox.height > 0) {
+      const x = Math.round(snap.btnBox.x + snap.btnBox.width / 2);
+      const y = Math.round(snap.btnBox.y + snap.btnBox.height / 2);
+      await win.webContents.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+      win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+      win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+      win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+      const deadline = Date.now() + 3000;
+      do {
+        trustedBtnClicks = await win.webContents.executeJavaScriptInIsolatedWorld(998, [{
+          code: 'Number(globalThis.__E2E_0014_CLICKED || 0)',
+        }]);
+        if (trustedBtnClicks >= 1) break;
+        await win.webContents.executeJavaScript('new Promise((r) => requestAnimationFrame(r))');
+      } while (Date.now() < deadline);
+    }
+
+    fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ ...snap, trustedBtnClicks }), 'utf8');
   } catch (err) {
     fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ fatal: String(err && err.stack || err) }), 'utf8');
   } finally {
@@ -294,7 +343,10 @@ app.whenReady().then(async () => {
       assert.equal(res.shadowClosed, true);
       assert.equal(res.secretMasked, true);
       assert.equal(res.visiblePreserved, true);
-      assert.equal(res.styleHasTokens, true);
+      assert.equal(res.darkStyleHasTokens, true);
+      assert.equal(res.lightStyleHasLightScheme, true);
+      assert.equal(res.canvasIsolated, true);
+      assert.equal(res.trustedBtnClicks, 1);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }

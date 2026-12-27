@@ -90,7 +90,7 @@ function buildDirectContextV3(overrides = {}) {
       const fn = disposers.pop();
       try {
         fn();
-      } catch (_e) {}
+      } catch (_e) { void _e; }
     }
   };
   const runSafe = (fn) => fn();
@@ -450,7 +450,10 @@ test('TC-V372-BIO-03: exportText enforces user gesture, filename/MIME allowlists
     assert.equal(clickedDownloads[0].download, 'my-log.txt');
     assert.equal(clickedDownloads[0].ignored, 'true');
     assert.deepEqual(revokedUrls, []);
-    await new Promise((r) => setTimeout(r, 1050));
+    const revokeDeadline = Date.now() + 2500;
+    while (revokedUrls.length === 0 && Date.now() < revokeDeadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     assert.deepEqual(revokedUrls, ['blob:v372-1']);
 
     // Default arguments exportText()

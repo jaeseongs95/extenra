@@ -51,7 +51,7 @@ function makeTmpDir(prefix = 'extenra-v339-cov-') {
 function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
-  } catch (_e) {}
+  } catch (_e) { void _e; }
 }
 
 function isNodeTestProtocolChunk(s) {
@@ -2207,7 +2207,7 @@ test('bin/addon-host: covers remote-web lifecycle port edges, build-remote error
     process.env.LOCALAPPDATA = tmpDir;
     try {
       const { value: nullArgvRes } = await captureStdout(() => addonHostBin.main(null));
-      assert.equal(typeof nullArgvRes.hostInstalled, 'boolean');
+      assert.equal(nullArgvRes.hostInstalled, false);
     } finally {
       if (prevHome === undefined) delete process.env.HOME;
       else process.env.HOME = prevHome;

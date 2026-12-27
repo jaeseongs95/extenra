@@ -54,7 +54,7 @@ async function waitForCondition(predicate, label = 'condition', timeoutMs = 5000
 function rmSafe(targetPath) {
   try {
     fs.rmSync(targetPath, { recursive: true, force: true });
-  } catch (_err) {}
+  } catch (_err) { void _err; }
 }
 
 function createDirLink(targetDir, linkPath) {

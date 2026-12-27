@@ -27,7 +27,7 @@ function runIsolatedNodeCjs(scriptSource, payload = {}) {
       (err, stdout, stderr) => {
         try {
           fs.rmSync(tmpDir, { recursive: true, force: true });
-        } catch (_rmErr) {}
+        } catch (_rmErr) { void _rmErr; }
         if (err) {
           err.stdout = stdout;
           err.stderr = stderr;
@@ -717,7 +717,7 @@ const { snapshotRendererBundleInMemory } = require(payload.snapshotPath);
 const kernelBundleSrc = fs.readFileSync(payload.kernelBundlePath, 'utf8');
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-promise-safe-'));
 const cleanup = () => {
-  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_e) {}
+  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_e) { void _e; }
 };
 const mountedNodes = [];
 const makeNode = (tag) => {
@@ -863,7 +863,7 @@ wc.executeJavaScriptInIsolatedWorld = (_worldId, scripts) => {
     rendererRealmState = snapRealm();
     applyRealm(mainRealmState);
     delete require.cache[stepFile];
-    try { fs.unlinkSync(stepFile); } catch (_e) {}
+    try { fs.unlinkSync(stepFile); } catch (_e) { void _e; }
   }
   return origPromiseResolve(res);
 };

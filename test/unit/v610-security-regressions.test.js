@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -19,7 +20,12 @@ const {
   writeSettingsFileSnapshotAsync,
 } = require('../../src/runtime/main/settings-bridge');
 const { removeManifestEntryNoFollow } = require('../../src/adapters/electron/electron-addon-store-port');
-const { verifyDistRuntimeTreeIntegrity } = require('../../src/runtime/main/host-self-updater');
+const { verifyDistRuntimeTreeIntegrity, applyHostUpdate } = require('../../src/runtime/main/host-self-updater');
+const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
+const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
+const { packRuntimeRelease } = require('../../scripts/pack-runtime-release');
+const { createDefaultTrustedSourcesPolicy } = require('../../src/runtime/main/trusted-asset-verifier');
+const { createScopedTrustedTypesGuard } = require('../../src/adapters/remote-web/trusted-types-guard');
 const { filterSafeNodeOptions, buildUnpackagedBootstrapSource } = require('../../src/adapters/electron/env-launcher-transport');
 const { createRemoteHostTransport } = require('../../src/adapters/remote-web/remote-host-transport');
 const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
@@ -211,6 +217,16 @@ test('static analyzer blocks typed-array aliasing, entries spread, and container
   for (const [label, code] of blocked) {
     assert.equal(analyzeSingle(code).ok, false, `expected blocked: ${label}`);
   }
+  const benign = [
+    'const u = new Uint8Array([1, 2, 3]); const copy = u.slice(0); el.textContent = String(copy.length);',
+    'const pairs = [...Object.entries({ alpha: 1, beta: 2 })]; el.textContent = pairs[0][0];',
+    'const s = new Set(["safe"]); s.delete("safe"); s.add("ok"); el.textContent = [...s][0];',
+    'const m = new Map(); m.set("a", "safe"); el.textContent = m.get("a");',
+  ];
+  for (const code of benign) {
+    const res = analyzeSingle(code);
+    assert.equal(res.ok, true, `expected benign allowed: ${code} -> ${JSON.stringify(res.violations)}`);
+  }
 }));
 
 test('static analyzer blocks executable Blob URLs, setter escapes, Map alias clear, lexical shadowing, and importScripts', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0207', () => {
@@ -226,6 +242,16 @@ test('static analyzer blocks executable Blob URLs, setter escapes, Map alias cle
   ];
   for (const [label, code] of blocked) {
     assert.equal(analyzeSingle(code).ok, false, `expected blocked: ${label}`);
+  }
+  const benign = [
+    'const u = new Uint8Array([1, 2, 3]); const copy = u.slice(0); el.textContent = String(copy.length);',
+    'const pairs = [...Object.entries({ alpha: 1, beta: 2 })]; el.textContent = pairs[0][0];',
+    'const s = new Set(["safe"]); s.delete("safe"); s.add("ok"); el.textContent = [...s][0];',
+    'const m = new Map(); m.set("a", "safe"); el.textContent = m.get("a");',
+  ];
+  for (const code of benign) {
+    const res = analyzeSingle(code);
+    assert.equal(res.ok, true, `expected benign allowed: ${code} -> ${JSON.stringify(res.violations)}`);
   }
 }));
 
@@ -266,13 +292,77 @@ test('trust revocation cleans up active main hooks, renderer registrations, and 
   assert.equal(fs.existsSync(flagFile), true);
   await runner.disposeAll();
 
-  const injector = createRendererInjector({
-    logger: { warn() {}, error() {} },
-    isTrusted: () => false,
+  const strictRunner = createMainHookRunner({
+    pluginsRootDir: dir,
+    strictTrustPolicy: true,
+    mainHookTimeoutMs: 500,
   });
-  assert.equal(typeof injector.revokePluginImmediately, 'function');
-  assert.equal(typeof injector.reconcileAllWindows, 'function');
-  assert.equal(typeof injector.dispose, 'function');
+  await strictRunner.reconcile([addon], { approved: {} });
+  assert.deepEqual(strictRunner.getActivePluginIds(), []);
+  await strictRunner.disposeAll();
+
+  const bundleSrcDir = path.join(pluginDir, 'src');
+  fs.mkdirSync(bundleSrcDir, { recursive: true });
+  fs.writeFileSync(path.join(bundleSrcDir, 'index.js'), "'use strict'; module.exports = function () {};\n", 'utf8');
+
+  const deactivated = [];
+  const injector = createRendererInjector({
+    kernelBundleSource: "'use strict'; globalThis.__addonHostKernel = { boot: () => ({ ok: true }), registerPlugin: () => ({ ok: true }), disposePlugin: () => ({ ok: true }) };",
+    originResolver: {
+      isSessionAllowed: () => true,
+      isAllowedUrl: () => true,
+      getState: () => ({ docGenId: 1, nonce: '0123456789abcdef0123', url: 'http://127.0.0.1:1234/' }),
+      rotateGeneration: () => ({ docGenId: 1, nonce: '0123456789abcdef0123', url: 'http://127.0.0.1:1234/' }),
+      clearWebContents: () => {},
+    },
+    strictTrustPolicy: false,
+    onPluginDeactivated: (pid) => {
+      deactivated.push(pid);
+    },
+    planProvider: () => ({
+      active: [
+        {
+          pluginId: 'revoke-demo',
+          manifest: {
+            schemaVersion: 4,
+            pluginId: 'revoke-demo',
+            displayName: 'Revoke Demo',
+            version: '1.0.0',
+            trustLevel: 'trusted',
+            compatibility: { apiVersion: 3, surfaces: ['desktop'] },
+            permissions: { net: { httpsHosts: ['api.example.com'] } },
+            entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
+          },
+          resolvedEntries: { pluginRootDir: pluginDir, rendererBundleRoot: bundleSrcDir },
+        },
+      ],
+    }),
+    policyProvider: () => ({ approved: {} }),
+  });
+  const execInWorld = async (_worldId, scripts) => {
+    const code = Array.isArray(scripts) && scripts[0] ? String(scripts[0].code || '') : '';
+    if (code.includes('stagePluginHandle')) return { ok: true, runNonce: 'rn-0123456789abcdef' };
+    return { ok: true };
+  };
+  const fakeWc = {
+    id: 42,
+    isDestroyed: () => false,
+    getURL: () => 'http://127.0.0.1:1234/',
+    on() {},
+    removeListener() {},
+    executeJavaScriptInIsolatedWorld: execInWorld,
+    mainFrame: { executeJavaScriptInIsolatedWorld: execInWorld },
+  };
+  injector.attachWebContents(fakeWc);
+  await injector.scheduleSync(fakeWc);
+  assert.equal(injector.getPluginNetBinding(42, 'revoke-demo') !== null, true);
+  injector.revokePluginImmediately('revoke-demo');
+  assert.equal(injector.getPluginNetBinding(42, 'revoke-demo'), null);
+  assert.equal(injector.getTrustedSettingsBinding(42, 'revoke-demo'), null);
+  assert.equal(injector.getTrustedConfigBinding(42, 'revoke-demo'), null);
+  assert.equal(injector.getTrustedSecretsBinding(42, 'revoke-demo'), null);
+  assert.equal(injector.getPluginStorageBinding(42, 'revoke-demo'), null);
+  assert.deepEqual(deactivated, ['revoke-demo']);
   const notifyPayloads = [];
   const trustPolicyPath = path.join(dir, 'trust-policy.json');
   fs.writeFileSync(
@@ -368,6 +458,105 @@ test('main FS guards block post-mkdir junction swap, junctioned manifest removal
   const integrity = verifyDistRuntimeTreeIntegrity(path.join(root, 'missing-runtime'));
   assert.equal(integrity.ok, false);
 
+  // Full 64-hex buildSha256 comparison: valid existing dir with same 8-char prefix but different full digest MUST be replaced
+  const hostDataDir = path.join(root, 'host-data');
+  const runtimeBaseDir = path.join(hostDataDir, 'runtime');
+  const packedDir = path.join(root, 'packed-release');
+  fs.mkdirSync(runtimeBaseDir, { recursive: true });
+  const loaderPath = path.join(hostDataDir, 'addon-host-loader.js');
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519', {
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const packRes = packRuntimeRelease({ outDir: packedDir, privateKeyPem: privateKey });
+  assert.equal(packRes.ok, true);
+  const shimSrc = buildHostLoaderScriptSource(
+    {
+      HOST_DATA_DIR: hostDataDir,
+      LOADER_SCRIPT_PATH: loaderPath,
+      ADDONS_DIR: path.join(hostDataDir, 'addons.d'),
+      PLUGINS_ROOT_DIR: path.join(hostDataDir, 'plugins'),
+      CONFIG_JSON_PATH: path.join(hostDataDir, 'mcp_config.json'),
+    },
+    ANTIGRAVITY_HOST_PROFILE,
+    {
+      hostVersion: '3.6.0',
+      buildSha8: '11223344',
+      runtimeEntryDir: path.join(hostDataDir, 'runtime', '11223344'),
+    }
+  );
+  fs.writeFileSync(loaderPath, shimSrc, 'utf8');
+  const collidingDir = path.join(runtimeBaseDir, packRes.buildSha8);
+  fs.cpSync(path.resolve(__dirname, '..', '..', 'dist', 'runtime'), collidingDir, { recursive: true });
+  const initMainPath = path.join(collidingDir, 'main', 'init-main.js');
+  const staleMarker = '// stale-same-sha8-prefix-different-sha256\n';
+  fs.appendFileSync(initMainPath, staleMarker, 'utf8');
+  const manifestPath = path.join(collidingDir, 'build-manifest.json');
+  const collidingManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  collidingManifest.files['main/init-main.js'] = crypto
+    .createHash('sha256')
+    .update(fs.readFileSync(initMainPath))
+    .digest('hex');
+  const sortedKeys = Object.keys(collidingManifest.files).sort((a, b) => (a < b ? -1 : Number(a > b)));
+  const digestHasher = crypto.createHash('sha256');
+  for (const rel of sortedKeys) {
+    digestHasher.update(`${rel}\0${collidingManifest.files[rel]}\n`, 'utf8');
+  }
+  collidingManifest.buildSha256 = digestHasher.digest('hex');
+  collidingManifest.buildSha8 = collidingManifest.buildSha256.slice(0, 8);
+  fs.writeFileSync(manifestPath, JSON.stringify(collidingManifest, null, 2), 'utf8');
+  const preCheck = verifyDistRuntimeTreeIntegrity(collidingDir);
+  assert.equal(preCheck.ok, true);
+  assert.notEqual(preCheck.buildSha256, packRes.buildSha256);
+
+  const tarBuf = fs.readFileSync(packRes.tarballPath);
+  const sumsBuf = fs.readFileSync(packRes.checksumPath);
+  const sigBuf = fs.readFileSync(packRes.sigPath);
+  const hostPolicy = {
+    ...createDefaultTrustedSourcesPolicy(),
+    hostSource: {
+      owner: 'jaeseongs95',
+      repo: 'extenra',
+      publicKeyPem: publicKey,
+      requireSignature: true,
+    },
+  };
+  const fakeRelease = {
+    tag_name: `v${packRes.version}`,
+    draft: false,
+    prerelease: false,
+    html_url: `https://github.com/jaeseongs95/extenra/releases/tag/v${packRes.version}`,
+    published_at: '2026-12-01T00:00:00Z',
+    assets: [
+      {
+        name: packRes.tarballName,
+        browser_download_url: `https://release-assets.githubusercontent.com/${packRes.tarballName}`,
+        digest: `sha256:${packRes.tarballSha256}`,
+      },
+      { name: 'SHA256SUMS.txt', browser_download_url: 'https://release-assets.githubusercontent.com/SHA256SUMS.txt' },
+      { name: 'SHA256SUMS.txt.sig', browser_download_url: 'https://release-assets.githubusercontent.com/SHA256SUMS.txt.sig' },
+    ],
+  };
+  const applied = await applyHostUpdate({
+    currentHostVersion: '3.6.0',
+    hostDataDir,
+    loaderScriptPath: loaderPath,
+    runtimeBaseDir,
+    trustedSourcesPolicy: hostPolicy,
+    fetchJson: async () => ({ ok: true, status: 200, data: fakeRelease }),
+    fetchBuffer: async (u) => {
+      if (u.endsWith('SHA256SUMS.txt')) return { ok: true, status: 200, buffer: sumsBuf };
+      if (u.endsWith('SHA256SUMS.txt.sig')) return { ok: true, status: 200, buffer: sigBuf };
+      return { ok: true, status: 200, buffer: tarBuf };
+    },
+  });
+  assert.equal(applied.ok, true);
+  assert.equal(applied.buildSha256, packRes.buildSha256);
+  const postCheck = verifyDistRuntimeTreeIntegrity(collidingDir);
+  assert.equal(postCheck.ok, true);
+  assert.equal(postCheck.buildSha256, packRes.buildSha256);
+  assert.equal(fs.readFileSync(initMainPath, 'utf8').includes('stale-same-sha8-prefix-different-sha256'), false);
+
   // env-launcher-transport strips unsafe NODE_OPTIONS and rejects UNC/reserved bootstrap paths
   const filtered = filterSafeNodeOptions('--max-old-space-size=1024 --require=evil.js');
   assert.equal(filtered.includes('evil.js'), false);
@@ -411,12 +600,66 @@ test('remote-web blocks prototype pollution on hydrate/clipboard, WebIDL Trusted
   for (const attr of ['poster', 'background', 'data']) {
     assert.throws(() => domGuard.createElementSafe(doc, 'div', { [attr]: 'javascript:alert(1)' }), /Forbidden URL scheme/);
   }
-  const mf = buildMv3ExtensionManifest({
-    profile: { id: 'remote-web', displayName: 'Remote Web', allowedOrigins: ['https://example.com'] },
-    version: '1.0.0',
+
+  // Scoped TrustedTypes guard: WebIDL prototype createScriptURL works, while Object.prototype.createScriptURL is ignored
+  class FakeTrustedTypePolicy {
+    constructor(rules) {
+      this._rules = rules;
+    }
+    createScriptURL(u) {
+      if (!(this instanceof FakeTrustedTypePolicy)) throw new TypeError('Illegal invocation');
+      return { __trustedScriptUrl: this._rules.createScriptURL(u) };
+    }
+  }
+  const webIdlWin = {
+    location: { origin: 'https://remote.example' },
+    trustedTypes: {
+      createPolicy(_name, rules) {
+        return new FakeTrustedTypePolicy(rules);
+      },
+    },
+  };
+  const ttGuard = createScopedTrustedTypesGuard(webIdlWin, { policyName: 'remote-web-policy-test' });
+  assert.equal(ttGuard.hasPolicy, true);
+  assert.deepEqual(ttGuard.createSafeScriptUrl('https://remote.example/addon.js'), {
+    __trustedScriptUrl: 'https://remote.example/addon.js',
   });
-  assert.equal(Object.hasOwn(mf, '__proto__'), false);
-  assert.equal(mf.manifest_version, 3);
+  assert.throws(() => ttGuard.createSafeScriptUrl('https://evil.example/x.js'), /Blocked non-same-origin/);
+
+  let pollutedCalled = 0;
+  withPatchedProto(
+    Object.prototype,
+    'createScriptURL',
+    {
+      value() {
+        pollutedCalled += 1;
+        return 'POLLUTED';
+      },
+    },
+    () => {
+      const barePolicyWin = {
+        location: { origin: 'https://remote.example' },
+        trustedTypes: {
+          createPolicy() {
+            return {};
+          },
+        },
+      };
+      const bareGuard = createScopedTrustedTypesGuard(barePolicyWin, { policyName: 'remote-web-bare-test' });
+      assert.equal(bareGuard.createSafeScriptUrl('https://remote.example/safe.js'), 'https://remote.example/safe.js');
+    }
+  );
+  assert.equal(pollutedCalled, 0);
+
+  withPatchedProto(Object.prototype, 'allowedOrigins', { value: ['https://polluted.example'] }, () => {
+    const mf = buildMv3ExtensionManifest({
+      profile: { id: 'remote-web', displayName: 'Remote Web', allowedOrigins: ['https://example.com'] },
+      version: '1.0.0',
+    });
+    assert.equal(Object.hasOwn(mf, '__proto__'), false);
+    assert.equal(mf.manifest_version, 3);
+    assert.equal(JSON.stringify(mf).includes('polluted.example'), false);
+  });
 }));
 
 test('renderer enforces promise-safe thenable isolation, closed shadow bodyEl null, getElementById isolation, and hostToken validation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0212', async () => {
@@ -492,7 +735,7 @@ test('TestHarnessV1 masks uppercase PASSWORD prompt defaults and overlay passwor
     host.respondDialog(dialogs[0].id, { action: 'cancel', trusted: true });
     assert.equal(await pwPromise, null);
 
-    // M34 kill: password input field inside openModal must be masked in getOverlayState & getOverlayNode
+    // Uppercase/padded PASSWORD inputType inside openModal must mask state & node DTOs, and persist masking across wizard step updates
     const ov = ctx.ui.openModal({
       title: 'Wizard',
       state: { apiKey: 'sk-live-SECRET-M34', label: 'prod' },
@@ -500,7 +743,7 @@ test('TestHarnessV1 masks uppercase PASSWORD prompt defaults and overlay passwor
         type: 'stack',
         id: 'wiz-root',
         children: [
-          { type: 'input', id: 'api-input', field: 'apiKey', inputType: 'password', label: 'API Key' },
+          { type: 'input', id: 'api-input', field: 'apiKey', inputType: ' PASSWORD ', label: 'API Key' },
           { type: 'input', id: 'lbl-input', field: 'label', inputType: 'text', label: 'Label' },
         ],
       },
@@ -510,8 +753,20 @@ test('TestHarnessV1 masks uppercase PASSWORD prompt defaults and overlay passwor
     assert.equal(st.label, 'prod');
     assert.equal(JSON.stringify(st).includes('sk-live-SECRET-M34'), false);
     assert.throws(() => { st.label = 'hacked'; }, TypeError);
-    const pwNode = host.getOverlayNode(ov.overlayId, { id: 'api-input' });
+    const pwNode = host.getOverlayNode(ov.overlayId, 'api-input');
+    assert.equal(pwNode !== null, true);
+    assert.equal(pwNode.value, null);
     assert.equal(JSON.stringify(pwNode).includes('sk-live-SECRET-M34'), false);
+
+    // Step 2 replaces the tree without the password input node; known password field must remain masked
+    ov.update(
+      { type: 'text', id: 'wiz-step2', text: 'Review settings' },
+      { apiKey: 'sk-live-SECRET-STEP2', label: 'staging' }
+    );
+    const st2 = host.getOverlayState(ov.overlayId);
+    assert.equal(st2.apiKey, null);
+    assert.equal(st2.label, 'staging');
+    assert.equal(JSON.stringify(st2).includes('sk-live-SECRET-STEP2'), false);
   } finally {
     await host.dispose();
   }

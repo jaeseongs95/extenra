@@ -146,7 +146,10 @@ test('TC-V35-01: security-redactor and browser-io cover redaction, clipboard, ex
   assert.equal(expOk.ok, true);
   assert.equal(expOk.filename, 'cfg.json');
   assert.deepEqual(revoked, []);
-  await new Promise((r) => setTimeout(r, 1050));
+  const revokeDeadline = Date.now() + 2500;
+  while (revoked.length === 0 && Date.now() < revokeDeadline) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
   assert.deepEqual(revoked, ['blob:mock-1']);
 
   // importText cancel, oversize, FileReader fallback, file.text(), read error

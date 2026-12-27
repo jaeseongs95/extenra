@@ -270,7 +270,7 @@ test('TC-COV90-RC03: bin/addon-host.js serve-remote (--once & --json/text) and u
         let errOut = '';
         let fetched = false;
         const timer = setTimeout(() => {
-          try { child.kill(); } catch (_e) {}
+          try { child.kill(); } catch (_e) { void _e; }
           reject(new Error(`serve-remote child timeout: out=${out} err=${errOut}`));
         }, 15000);
         child.stdout.on('data', (chunk) => {
@@ -286,7 +286,7 @@ test('TC-COV90-RC03: bin/addon-host.js serve-remote (--once & --json/text) and u
               })
               .catch((err) => {
                 clearTimeout(timer);
-                try { child.kill(); } catch (_e) {}
+                try { child.kill(); } catch (_e) { void _e; }
                 reject(err);
               });
           }
