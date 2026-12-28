@@ -92,6 +92,8 @@ const agAddon = require('../../packages/sdk/bin/ag-addon');
 const buildRemote = require('../../scripts/build-remote');
 const buildRuntime = require('../../scripts/build-runtime');
 const srcIndex = require('../../src/index');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -109,7 +111,7 @@ function makeValidV4Manifest(overrides = {}) {
   };
 }
 
-test('TC-V500-01: AddonManifest.v4 is the sole contract; v1/v2/v3 rejected fail-closed and retired schemas/aliases absent', () => {
+test('TC-V500-01: AddonManifest.v4 is the sole contract; v1/v2/v3 rejected fail-closed and retired schemas/aliases absent', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0237', () => {
   assert.equal('normalizeManifestToV2' in manifestNormalizer, false, 'normalizeManifestToV2 legacy export must be removed');
   assert.equal(typeof manifestNormalizer.normalizeManifest, 'function');
 
@@ -133,9 +135,9 @@ test('TC-V500-01: AddonManifest.v4 is the sole contract; v1/v2/v3 rejected fail-
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v2.schema.json')), false);
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v3.schema.json')), false);
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v4.schema.json')), true);
-});
+}));
 
-test('TC-V500-02: sanitizeNetHeaders() returns a null-prototype object immune to Object.prototype pollution', () => {
+test('TC-V500-02: sanitizeNetHeaders() returns a null-prototype object immune to Object.prototype pollution', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0238', () => {
   const pollutedKey = 'x-v500-proto-probe';
   let getterHits = 0;
   let setterHits = 0;
@@ -173,9 +175,9 @@ test('TC-V500-02: sanitizeNetHeaders() returns a null-prototype object immune to
   } finally {
     delete Object.prototype[pollutedKey];
   }
-});
+}));
 
-test('TC-V500-03: settingsBridge.rejectSecrets defaults to true across manifest, Desktop, Remote Web, SDK test-host, and update expansion detector', async () => {
+test('TC-V500-03: settingsBridge.rejectSecrets defaults to true across manifest, Desktop, Remote Web, SDK test-host, and update expansion detector', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0239', async () => {
   // 1. Manifest normalization default-deny
   const normDefault = manifestNormalizer.normalizeManifest(
     makeValidV4Manifest({ settingsBridge: { fileName: 'sample.json' } })
@@ -259,9 +261,9 @@ test('TC-V500-03: settingsBridge.rejectSecrets defaults to true across manifest,
     exp.details.some((r) => String(r).includes('settingsBridge.rejectSecrets:false')),
     `Expected settingsBridge.rejectSecrets:false expansion detail, got ${JSON.stringify(exp.details)}`
   );
-});
+}));
 
-test('TC-V500-04: service-bus unconditionally enforces manifest permissions.services.provide without v2 bypass', async () => {
+test('TC-V500-04: service-bus unconditionally enforces manifest permissions.services.provide without v2 bypass', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0240', async () => {
   const bus = createServiceBus();
 
   // Omitting permissions.services.provide MUST throw ERR_SERVICE_NOT_DECLARED even for own-prefix service
@@ -296,9 +298,9 @@ test('TC-V500-04: service-bus unconditionally enforces manifest permissions.serv
   assert.equal(bus.has('stranger-addon', 'demo-addon.calc'), false);
   assert.throws(() => bus.call('stranger-addon', 'demo-addon.calc', 'add', 2, 3), /ERR_SERVICE_CALLER_FORBIDDEN/);
   reg.dispose();
-});
+}));
 
-test('TC-V500-05: canonical servers[name].diagnostic has no legacy .error duplicate, redactErrorText retired, IPC CONFIG_REFRESH emits hostRefreshDiagnostic, and context-v3 does not synthesize missing hostBridge diagnostics', async () => {
+test('TC-V500-05: canonical servers[name].diagnostic has no legacy .error duplicate, redactErrorText retired, IPC CONFIG_REFRESH emits hostRefreshDiagnostic, and context-v3 does not synthesize missing hostBridge diagnostics', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0241', async () => {
   // 1. redactErrorText alias retired from config-scope-actions (and absent from diagnostic-normalizer)
   assert.equal('redactErrorText' in configScopeActions, false, 'redactErrorText must be removed from config-scope-actions.js');
   assert.equal('redactErrorText' in diagnosticNormalizer, false, 'redactErrorText must not exist on diagnostic-normalizer.js');
@@ -412,9 +414,9 @@ test('TC-V500-05: canonical servers[name].diagnostic has no legacy .error duplic
   assert.equal(updRes.ok, false);
   assert.equal(updRes.reason, 'ERR_UPDATE_USER_GESTURE_REQUIRED');
   assert.equal(updRes.diagnostic && updRes.diagnostic.code, 'ERR_UPDATE_USER_GESTURE_REQUIRED');
-});
+}));
 
-test('TC-V500-06: SDK bundles Acorn AST parser with zero fallback parser and fails closed if Acorn is unavailable', () => {
+test('TC-V500-06: SDK bundles Acorn AST parser with zero fallback parser and fails closed if Acorn is unavailable', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0242', () => {
   assert.equal(
     fs.existsSync(path.join(REPO_ROOT, 'packages', 'sdk', 'src', 'js-fallback-parser.js')),
     false,
@@ -469,9 +471,9 @@ test('TC-V500-06: SDK bundles Acorn AST parser with zero fallback parser and fai
   );
   assert.equal(noAcornRes.ok, false);
   assert.deepEqual(noAcornRes.violations, ['ERR_SDK_ACORN_UNAVAILABLE']);
-});
+}));
 
-test('TC-V500-07: retired modules/exports/flags removed while preserved ecosystem boundaries and popup-in-modal guard hold', () => {
+test('TC-V500-07: retired modules/exports/flags removed while preserved ecosystem boundaries and popup-in-modal guard hold', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0243', () => {
   // 1. Deleted legacy files
   for (const rel of [
     'src/runtime/renderer/v2-compat-adapter.js',
@@ -723,9 +725,9 @@ test('TC-V500-07: retired modules/exports/flags removed while preserved ecosyste
 
   assert.equal(activePortalClaims.size, 0, 'All PortalArbiter claims must be released cleanly with zero leaks');
   assert.equal((winListeners.get('keydown') || new Set()).size, 0, 'All keydown Escape listeners must be detached');
-});
+}));
 
-test('TC-V500-08: SDK createTestHost v5.0.0 canonical diagnostic & port/config/update failure boundaries', async () => {
+test('TC-V500-08: SDK createTestHost v5.0.0 canonical diagnostic & port/config/update failure boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0244', async () => {
   // 1. Desktop test host: config backup/refresh/action errors, blank/undeclared port targets, update failure diagnostic
   const desktopHost = createTestHost({
     surface: 'desktop',
@@ -860,4 +862,4 @@ test('TC-V500-08: SDK createTestHost v5.0.0 canonical diagnostic & port/config/u
   assert.equal(remRel.ok, false);
   assert.equal(remRel.reason, 'ERR_PORT_MUTATION_DESKTOP_ONLY');
   assert.equal(remRel.diagnostic.code, 'ERR_PORT_MUTATION_DESKTOP_ONLY');
-});
+}));

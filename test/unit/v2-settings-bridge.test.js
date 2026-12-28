@@ -1,37 +1,23 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+const {
+  assert,
+  fs,
+  os,
+  path,
+  validateAddonManifest,
+  isReservedSettingsFileName,
+  getPrivilegedRequirements,
+  createSlotRegistry,
+  createSettingsBridge,
+  createRendererKernel,
+  makeTrustedBridgeManifest,
+} = require('./v2-settings-bridge.helpers');
+veridgerKind('UNIT');
 
-const { validateAddonManifest, isReservedSettingsFileName } = require('../../src/core/manifest-validator');
-const { getPrivilegedRequirements } = require('../../src/core/trust-policy-port');
-const { createSlotRegistry } = require('../../src/core/slot-registry');
-const { readSettingsFileSnapshot, createSettingsBridge } = require('../../src/runtime/main/settings-bridge');
-const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
-
-function makeTrustedBridgeManifest(overrides = {}) {
-  return {
-    schemaVersion: 4,
-    pluginId: 'sample-settings-plugin',
-    displayName: 'Sample Settings Plugin',
-    version: '2.1.0',
-    trustLevel: 'trusted',
-    compatibility: {
-      hostProfile: 'antigravity-desktop',
-      minHostVersion: '2.1.0',
-    },
-    capabilities: ['renderer'],
-    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
-    settingsBridge: { fileName: 'sample_settings.json' },
-    isolation: { noTranslate: false, i18nSelfManaged: true, respectsNoTranslate: true },
-    ...overrides,
-  };
-}
-
-test('TC-V21-001: settingsBridge schema validation, trustLevel requirement, reserved filenames, and normalization', () => {
+test('TC-V21-001: settingsBridge schema validation, trustLevel requirement, reserved filenames, and normalization', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0034', () => {
   const ok = validateAddonManifest(makeTrustedBridgeManifest(), {
     hostProfileId: 'antigravity-desktop',
     hostVersion: '2.1.0',
@@ -102,9 +88,9 @@ test('TC-V21-001: settingsBridge schema validation, trustLevel requirement, rese
   );
   assert.equal(tooBig.ok, false);
   assert.equal(tooBig.reason, 'ERR_MANIFEST_SCHEMA_INVALID');
-});
+}));
 
-test('TC-V21-002: SlotRegistry enforces unique settingsBridge.fileName across active manifests', () => {
+test('TC-V21-002: SlotRegistry enforces unique settingsBridge.fileName across active manifests', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0035', () => {
   const reg = createSlotRegistry();
   const m1 = validateAddonManifest(
     makeTrustedBridgeManifest({ pluginId: 'plugin-alpha', settingsBridge: { fileName: 'shared_cfg.json' } }),
@@ -120,125 +106,9 @@ test('TC-V21-002: SlotRegistry enforces unique settingsBridge.fileName across ac
   assert.equal(dup.ok, false);
   assert.equal(dup.reason, 'ERR_DUPLICATE_SETTINGS_FILE');
   assert.equal(reg.snapshot().settingsBridgeFiles['shared_cfg.json'], 'plugin-alpha');
-});
+}));
 
-test('TC-V21-003: settings-bridge.js enforces missing, size cap, non-regular, symlink, reserved path, proto guard, and SHA-256 dedupe', async (t) => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-settings-bridge-unit-'));
-  try {
-    // Missing file
-    const missing = readSettingsFileSnapshot(tmpDir, { fileName: 'my_settings.json', maxBytes: 4096 });
-    assert.equal(missing.status, 'missing');
-    assert.equal(missing.data, null);
-    assert.equal(missing.reason, 'ERR_SETTINGS_FILE_MISSING');
-
-    // Directory masquerading as file
-    fs.mkdirSync(path.join(tmpDir, 'dir_settings.json'));
-    const dirSnap = readSettingsFileSnapshot(tmpDir, { fileName: 'dir_settings.json', maxBytes: 4096 });
-    assert.equal(dirSnap.status, 'error');
-    assert.equal(dirSnap.reason, 'ERR_SETTINGS_NOT_REGULAR_FILE');
-
-    // Oversized file
-    fs.writeFileSync(path.join(tmpDir, 'big_settings.json'), JSON.stringify({ pad: 'x'.repeat(2048) }), 'utf8');
-    const bigSnap = readSettingsFileSnapshot(tmpDir, { fileName: 'big_settings.json', maxBytes: 1024 });
-    assert.equal(bigSnap.status, 'error');
-    assert.equal(bigSnap.reason, 'ERR_SETTINGS_FILE_TOO_LARGE');
-
-    // Corrupt JSON, array JSON, and __proto__ JSON
-    fs.writeFileSync(path.join(tmpDir, 'corrupt.json'), '{bad', 'utf8');
-    assert.equal(readSettingsFileSnapshot(tmpDir, { fileName: 'corrupt.json' }).reason, 'ERR_SETTINGS_INVALID_JSON');
-
-    fs.writeFileSync(path.join(tmpDir, 'arr.json'), '[1,2,3]', 'utf8');
-    assert.equal(readSettingsFileSnapshot(tmpDir, { fileName: 'arr.json' }).reason, 'ERR_SETTINGS_MUST_BE_OBJECT');
-
-    fs.writeFileSync(path.join(tmpDir, 'proto.json'), '{"__proto__":{"polluted":true}}', 'utf8');
-    assert.equal(
-      readSettingsFileSnapshot(tmpDir, { fileName: 'proto.json' }).reason,
-      'ERR_SETTINGS_UNSAFE_PROTO_KEY'
-    );
-
-    // Runtime reservedFilePaths check
-    const customReserved = path.join(tmpDir, 'custom_reserved.json');
-    fs.writeFileSync(customReserved, '{"secret":true}', 'utf8');
-    const resSnap = readSettingsFileSnapshot(
-      tmpDir,
-      { fileName: 'custom_reserved.json' },
-      { reservedFilePaths: [customReserved] }
-    );
-    assert.equal(resSnap.status, 'error');
-    assert.equal(resSnap.reason, 'ERR_SETTINGS_RESERVED_PATH');
-
-    // Symlink/junction rejection (NTFS junction runs unconditionally on Windows without elevation)
-    const outsideDir = path.join(tmpDir, 'outside_dir');
-    fs.mkdirSync(outsideDir, { recursive: true });
-    fs.writeFileSync(path.join(outsideDir, 'secret.json'), '{"secret":true}', 'utf8');
-    const juncPath = path.join(tmpDir, 'junc_settings.json');
-    fs.symlinkSync(outsideDir, juncPath, process.platform === 'win32' ? 'junction' : 'dir');
-    const juncSnap = readSettingsFileSnapshot(tmpDir, { fileName: 'junc_settings.json' });
-    assert.equal(juncSnap.status, 'error');
-    assert.equal(juncSnap.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
-    assert.equal(juncSnap.data, null);
-
-    // Optional file symlink test in an isolated subtest with explicit skip if OS denies symlink privilege
-    await t.test('file symlink settings file rejected', (sub) => {
-      const outsideFile = path.join(tmpDir, 'outside_target.txt');
-      const symPath = path.join(tmpDir, 'sym_settings.json');
-      fs.writeFileSync(outsideFile, '{"ok":true}', 'utf8');
-      try {
-        fs.symlinkSync(outsideFile, symPath);
-      } catch (err) {
-        if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
-          sub.skip(`File symlink read check skipped (${err.code}); junction check asserted above`);
-          return;
-        }
-        throw err;
-      }
-      const symSnap = readSettingsFileSnapshot(tmpDir, { fileName: 'sym_settings.json' });
-      assert.equal(symSnap.status, 'error');
-      assert.equal(symSnap.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
-      assert.equal(symSnap.data, null);
-    });
-
-    // Bridge lifecycle: SHA-256 deduplication, monotonic revision, watcher open/close
-    const pushed = [];
-    const bridge = createSettingsBridge({
-      settingsDataDir: tmpDir,
-      debounceMs: 25,
-      onSnapshotChange: (pluginId, snap) => pushed.push({ pluginId, snap }),
-    });
-    const cfgPath = path.join(tmpDir, 'live_cfg.json');
-    fs.writeFileSync(cfgPath, '{"enabled":false,"provider":"local-llm"}', 'utf8');
-
-    const init = bridge.readSnapshotForPlugin('p-trusted', { fileName: 'live_cfg.json', maxBytes: 4096 });
-    assert.equal(init.status, 'ok');
-    assert.equal(init.revision, 1);
-    assert.deepEqual(init.data, { enabled: false, provider: 'local-llm' });
-    assert.equal(bridge.getStatus().watcherActive, true);
-    assert.equal(pushed.length, 0);
-
-    // Same bytes -> ZERO push, revision unchanged
-    fs.writeFileSync(cfgPath, '{"enabled":false,"provider":"local-llm"}', 'utf8');
-    assert.equal(bridge.refreshNow(), 0);
-    assert.equal(pushed.length, 0);
-
-    // Changed bytes -> push once, revision increments to 2
-    fs.writeFileSync(cfgPath, '{"enabled":true,"provider":"local-llm"}', 'utf8');
-    assert.equal(bridge.refreshNow(), 1);
-    assert.equal(pushed.length, 1);
-    assert.equal(pushed[0].pluginId, 'p-trusted');
-    assert.equal(pushed[0].snap.revision, 2);
-    assert.equal(pushed[0].snap.data.enabled, true);
-
-    // Unbinding all plugins closes watcher immediately
-    bridge.syncPlugins([]);
-    assert.equal(bridge.getStatus().watcherActive, false);
-    assert.equal(bridge.getStatus().boundPluginCount, 0);
-    bridge.dispose();
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('TC-V21-004: RendererKernel enforces hostToken auth, deep-frozen snapshots, restricted rejection, and cleanup on dispose', () => {
+test('TC-V21-004: RendererKernel enforces hostToken auth, deep-frozen snapshots, restricted rejection, and cleanup on dispose', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0036', () => {
   const fakeDoc = {
     head: null,
     body: null,
@@ -306,9 +176,9 @@ test('TC-V21-004: RendererKernel enforces hostToken auth, deep-frozen snapshots,
   // Dispose removes binding
   kernel.disposePlugin('p-trusted', hostToken);
   assert.equal(kernel.pushPluginSettings('p-trusted', { status: 'ok', data: {}, revision: 4 }, hostToken).ok, false);
-});
+}));
 
-test('TC-V211-001: Multi-window readSnapshotForPlugin emits onSnapshotChange so Window 1 never starves', () => {
+test('TC-V211-001: Multi-window readSnapshotForPlugin emits onSnapshotChange so Window 1 never starves', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0037', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-v211-i1-'));
   try {
     const cfgPath = path.join(tmpDir, 'multi_win.json');
@@ -349,9 +219,9 @@ test('TC-V211-001: Multi-window readSnapshotForPlugin emits onSnapshotChange so 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V211-002: Transient Windows EBUSY/EPERM lock retries gracefully and watcher auto-reconnects after error', async () => {
+test('TC-V211-002: Transient Windows EBUSY/EPERM lock retries gracefully and watcher auto-reconnects after error', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0038', async () => {
   const { EventEmitter } = require('node:events');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-v211-i2-'));
   try {
@@ -456,9 +326,9 @@ test('TC-V211-002: Transient Windows EBUSY/EPERM lock retries gracefully and wat
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V211-003: Kernel resists World 998 prototype tampering, gates invokeAction by trustLevel, and runs onDispose before marking disposed', () => {
+test('TC-V211-003: Kernel resists World 998 prototype tampering, gates invokeAction by trustLevel, and runs onDispose before marking disposed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0039', () => {
   const removedStyles = [];
   const fakeDoc = {
     head: { appendChild() {} },
@@ -653,9 +523,9 @@ test('TC-V211-003: Kernel resists World 998 prototype tampering, gates invokeAct
   kernel.disposePlugin('p-trusted', hostToken);
   assert.equal(onDisposeError, null, 'removeStyle inside onDispose must not throw ERR_PLUGIN_HANDLE_DISPOSED');
   assert.throws(() => trustedHandle.ui.listCommands(), /ERR_PLUGIN_HANDLE_DISPOSED/);
-});
+}));
 
-test('TC-V211-004: style-manager preserves [attr] ownerPrefix and host-loader-builder emits dynamic version comment', () => {
+test('TC-V211-004: style-manager preserves [attr] ownerPrefix and host-loader-builder emits dynamic version comment', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0040', () => {
   const { scopeCssToOwner } = require('../../src/runtime/renderer/style-manager');
   const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
   const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
@@ -696,4 +566,4 @@ test('TC-V211-004: style-manager preserves [attr] ownerPrefix and host-loader-bu
     }
   );
   assert.match(shim, /Auto-generated thin v2\.1\.1 entry shim/);
-});
+}));

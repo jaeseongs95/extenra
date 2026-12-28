@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const acorn = require('acorn');
 
 const { analyzeModuleGraph, analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function analyzeFiles(files, entryKey = 'index.js', options = {}) {
   const map = new Map();
@@ -42,7 +44,7 @@ function assertBlocked(result, label, expectedSubstr) {
   }
 }
 
-test('tuple slot0 promotion accepts clean benign tuples and rejects eval or overflowing tuple merges', () => {
+test('tuple slot0 promotion accepts clean benign tuples and rejects eval or overflowing tuple merges', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0629', () => {
   const benignEntriesMerge = analyzeSingle(`
     let t = [['alpha', 'v1']];
     const entries = Object.entries({ beta: 'v2', gamma: 'v3' });
@@ -102,9 +104,9 @@ test('tuple slot0 promotion accepts clean benign tuples and rejects eval or over
     'dynamic index tuple read with eval key',
     'eval'
   );
-});
+}));
 
-test('tuple slot0 revocation and string-slot array merge boundaries fail closed on unsafe inputs', () => {
+test('tuple slot0 revocation and string-slot array merge boundaries fail closed on unsafe inputs', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0630', () => {
   assertBlocked(
     analyzeSingle(`
       let t = Object.entries({ alpha: 'v1' });
@@ -333,9 +335,9 @@ test('tuple slot0 revocation and string-slot array merge boundaries fail closed 
     `),
     'merging two widened benign pushed tuple arrays fails closed on privileged sink call'
   );
-});
+}));
 
-test('tagged template quasis past array limit truncate cleanly on clone and merge', () => {
+test('tagged template quasis past array limit truncate cleanly on clone and merge', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0631', () => {
   const quasis = Array.from({ length: 52 }, (_, i) => `seg${i}`).join('${0}');
   assertBlocked(
     analyzeSingle(`
@@ -372,9 +374,9 @@ test('tagged template quasis past array limit truncate cleanly on clone and merg
     `),
     'cloning 52-quasi tagged template across conditional branch'
   );
-});
+}));
 
-test('long overflow drop strings containing dangerous tokens or bare URIs fail closed', () => {
+test('long overflow drop strings containing dangerous tokens or bare URIs fail closed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0632', () => {
   const pad = 'a'.repeat(70);
   const benignPrefix = Array.from({ length: 49 }, (_, i) => `lbl_${i}`).join(',');
 
@@ -403,9 +405,9 @@ test('long overflow drop strings containing dangerous tokens or bare URIs fail c
     true,
     'benign long split overflow element rendered to textContent stays allowed'
   );
-});
+}));
 
-test('Reflect.apply meta-bind fallback, inline benign split overflow spread, and benign split candidate merge', () => {
+test('Reflect.apply meta-bind fallback, inline benign split overflow spread, and benign split candidate merge', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0633', () => {
   assertBlocked(
     analyzeSingle(`
       const args = Array.of(null, 'alert(1)');
@@ -436,9 +438,9 @@ test('Reflect.apply meta-bind fallback, inline benign split overflow spread, and
     `),
     'split exceeding candidate cap with benign strings fails closed'
   );
-});
+}));
 
-test('string replace boundaries: missing replacement arg, oversized base, and unicode surrogate loop guard', () => {
+test('string replace boundaries: missing replacement arg, oversized base, and unicode surrogate loop guard', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0634', () => {
   assertBlocked(
     analyzeSingle(`const k = 'eval'.replace('e'); globalThis[k]('x');`),
     'replace with missing second argument'
@@ -470,9 +472,9 @@ test('string replace boundaries: missing replacement arg, oversized base, and un
     true,
     'replace with missing arg rendered to textContent stays allowed'
   );
-});
+}));
 
-test('return analysis: block-scoped class shadowing, outer binding restore, safe-URL branch intersection, and meta-step cap', () => {
+test('return analysis: block-scoped class shadowing, outer binding restore, safe-URL branch intersection, and meta-step cap', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0635', () => {
   assertBlocked(
     analyzeSingle(`
       function pick(c) {
@@ -547,9 +549,9 @@ test('return analysis: block-scoped class shadowing, outer binding restore, safe
     `),
     'function exceeding return meta-step budget fails closed'
   );
-});
+}));
 
-test('class static block descriptor mutations, switch/for expression-list effects, and super-class static depth limit', () => {
+test('class static block descriptor mutations, switch/for expression-list effects, and super-class static depth limit', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0636', () => {
   assertBlocked(
     analyzeSingle(`
       class C {
@@ -630,9 +632,9 @@ test('class static block descriptor mutations, switch/for expression-list effect
     `),
     'deeply nested class static evaluation exceeds depth 8'
   );
-});
+}));
 
-test('inline matchAll overflow in Array.from, groupBy, Promise.allSettled, Uint8Array.from, concat, and reduce depth', () => {
+test('inline matchAll overflow in Array.from, groupBy, Promise.allSettled, Uint8Array.from, concat, and reduce depth', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0637', () => {
   const quasis = Array.from({ length: 52 }, (_, i) => `seg${i}`).join('${0}');
   assertBlocked(
     analyzeSingle(`
@@ -719,9 +721,9 @@ test('inline matchAll overflow in Array.from, groupBy, Promise.allSettled, Uint8
     `),
     'Uint8Array.from over 49-element matchAll sequence'
   );
-});
+}));
 
-test('Object.assign propagates HAS_DYNAMIC_KEY into prop maps and leaf records', () => {
+test('Object.assign propagates HAS_DYNAMIC_KEY into prop maps and leaf records', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0638', () => {
   assertBlocked(
     analyzeSingle(`
       const dyn = {};
@@ -742,9 +744,9 @@ test('Object.assign propagates HAS_DYNAMIC_KEY into prop maps and leaf records',
     `),
     'in-place Object.assign with dynamic key source'
   );
-});
+}));
 
-test('BigInt inline shift cap, unsupported binary op, candidate cap overflow, and multiplication digit cap', () => {
+test('BigInt inline shift cap, unsupported binary op, candidate cap overflow, and multiplication digit cap', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0639', () => {
   const hexLit = '0x' + 'f'.repeat(4094) + 'n';
   assertBlocked(
     analyzeSingle(`const k = (${hexLit} << 500n).toString(10); globalThis[k]('x');`),
@@ -772,9 +774,9 @@ test('BigInt inline shift cap, unsupported binary op, candidate cap overflow, an
     `),
     'inline BigInt multiplication exceeding 4096 decimal digits'
   );
-});
+}));
 
-test('cross-module export origin overflow, self-export basePaths limit, closure rebind mutation, and deferred settler propagation', () => {
+test('cross-module export origin overflow, self-export basePaths limit, closure rebind mutation, and deferred settler propagation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0640', () => {
   assertBlocked(
     analyzeFiles({
       'a.js': `
@@ -859,9 +861,9 @@ test('cross-module export origin overflow, self-export basePaths limit, closure 
     }),
     'cross-module deferred Promise settler'
   );
-});
+}));
 
-test('variable-length inline apply mutation, indirect subarray alias, unary numeric overflow index, indirect Array.from, and const null-proto guards', () => {
+test('variable-length inline apply mutation, indirect subarray alias, unary numeric overflow index, indirect Array.from, and const null-proto guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0641', () => {
   assertBlocked(
     analyzeSingle(`
       const a = ['safe'];
@@ -934,9 +936,9 @@ test('variable-length inline apply mutation, indirect subarray alias, unary nume
     assertBlocked(analyzeSingle(code), `const null-prototype reassigned to ${label}`, 'truncated computed property');
     assertBlocked(analyzeProgram(code), `program const null-prototype reassigned to ${label}`, 'truncated computed property');
   }
-});
+}));
 
-test('overflowing Proxy handler fails closed on property assignment and Reflect.construct', () => {
+test('overflowing Proxy handler fails closed on property assignment and Reflect.construct', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0642', () => {
   const keys49 = Array.from({ length: 49 }, (_, i) => `k${i}: ${i}`).join(', ');
   const keys50 = Array.from({ length: 50 }, (_, i) => `k${i}: ${i}`).join(', ');
   assertBlocked(
@@ -955,4 +957,4 @@ test('overflowing Proxy handler fails closed on property assignment and Reflect.
     `),
     'Reflect.construct Proxy handler with 50 keys fails closed on set trap invocation'
   );
-});
+}));

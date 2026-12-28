@@ -9,6 +9,8 @@ const path = require('node:path');
 const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
 const { scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
 const { isLinearTimeSafeRegex } = require('../../packages/sdk/src/js-sink-analyzer');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function assertBothModes(code, expectedOk, label) {
   const ac = scanUnsafeSinksAst(code);
@@ -18,7 +20,7 @@ function assertBothModes(code, expectedOk, label) {
 // ============================================================================
 // TC-V401-01: host-admin-service own-key guard against Object.prototype IDs
 // ============================================================================
-test('TC-V401-01: host-admin-service rejects inherited Object.prototype keys for pluginId maps without crash', () => {
+test('TC-V401-01: host-admin-service rejects inherited Object.prototype keys for pluginId maps without crash', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0232', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v401-admin-'));
   try {
     const addonsDir = path.join(tmp, 'addons');
@@ -70,12 +72,12 @@ test('TC-V401-01: host-admin-service rejects inherited Object.prototype keys for
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // ============================================================================
 // TC-V401-02: Acorn AST non-strict let & invalid arrow params
 // ============================================================================
-test('TC-V401-02: Acorn AST parses non-strict let operators and rejects invalid generator/async arrow params', () => {
+test('TC-V401-02: Acorn AST parses non-strict let operators and rejects invalid generator/async arrow params', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0233', () => {
   // Valid non-strict JS must pass under Acorn AST analysis
   assertBothModes('var let; for (let in { a: 1 }) { void let; }', true, 'for (let in obj)');
   assertBothModes('var let = "a"; let in { a: 1 };', true, 'let in obj');
@@ -100,12 +102,12 @@ test('TC-V401-02: Acorn AST parses non-strict let operators and rejects invalid 
   assertBothModes('let [, x] = [1, 2];', true, 'array destructuring elision hole');
   assertBothModes('let\n[x] = [1];', true, 'let followed by newline and destructuring pattern');
   assertBothModes('let\n[0];', false, 'let followed by newline and non-binding bracket fails closed');
-});
+}));
 
 // ============================================================================
 // TC-V401-03: Linear-time regex ReDoS prevention & d/v flags
 // ============================================================================
-test('TC-V401-03: isLinearTimeSafeRegex blocks nested-group alternation and chained repeat ReDoS patterns rapidly', () => {
+test('TC-V401-03: isLinearTimeSafeRegex blocks nested-group alternation and chained repeat ReDoS patterns rapidly', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0234', () => {
   const redosPatterns = [
     ['((a|a))+$', ''],
     ['(?:(a|a))+$', ''],
@@ -131,12 +133,12 @@ test('TC-V401-03: isLinearTimeSafeRegex blocks nested-group alternation and chai
   assert.equal(isLinearTimeSafeRegex('1', 'g'), true);
   assert.equal(isLinearTimeSafeRegex('foo|bar', 'i'), true);
   assert.equal(isLinearTimeSafeRegex('^[a-z]+$', ''), true);
-});
+}));
 
 // ============================================================================
 // TC-V401-04: Cap saturation, overflow containers, nested mutations, delayed rebinding
 // ============================================================================
-test('TC-V401-04: analyzer blocks cap-flooded fragments, overflow containers, deep nested mutations, and same-size delayed rebindings', () => {
+test('TC-V401-04: analyzer blocks cap-flooded fragments, overflow containers, deep nested mutations, and same-size delayed rebindings', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0235', () => {
   const pad25 = Array.from({ length: 25 }, (_, i) => `if (c${i}) k = "s${i}";`).join(' ');
   const vectors = [
     // Cap saturation partial fragments, base64, unconverged 18-hop fragment loop
@@ -191,12 +193,12 @@ test('TC-V401-04: analyzer blocks cap-flooded fragments, overflow containers, de
   for (const [label, code] of vectors) {
     assertBothModes(code, false, label);
   }
-});
+}));
 
 // ============================================================================
 // TC-V401-05: Coercion, function-expression meta-calls, and standard builtins
 // ============================================================================
-test('TC-V401-05: analyzer blocks array coercion, function-expression meta-calls, multi-branch transforms, and standard builtins via unified Acorn AST', () => {
+test('TC-V401-05: analyzer blocks array coercion, function-expression meta-calls, multi-branch transforms, and standard builtins via unified Acorn AST', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0236', () => {
   const vectors = [
     // String/array coercion and meta-call forwarding
     ['timer-array-literal', 'setTimeout(["alert(1)"], 0);'],
@@ -265,4 +267,4 @@ test('TC-V401-05: analyzer blocks array coercion, function-expression meta-calls
   // Precision controls: benign minified patterns, numeric-length Array(n), non-integer with(), and unsafe/invalid split regex remain allowed
   assertBothModes('const run = (n, r) => window.setTimeout(n, r); run(() => {}, 100);', true, 'safe minified timer param');
   assertBothModes('const a = Array(10); const b = ["a"].with(1.5, "b"); const c = "ab".split(/(a+)+b/); const d = "ab".split(new RegExp("["));', true, 'safe Array(n), non-int with, unsafe/invalid split regex');
-});
+}));

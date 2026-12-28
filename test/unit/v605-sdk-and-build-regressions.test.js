@@ -15,6 +15,8 @@ const { transpileSingleEsmModule } = require('../../packages/sdk/src/esm-cjs-tra
 const { resolveContainedRelativePath } = require('../../packages/sdk/bin/ag-addon');
 const buildRemote = require('../../scripts/build-remote');
 const browserSdk = require('../../packages/sdk/src/browser');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function writeFiles(rootDir, files) {
   for (const [rel, content] of Object.entries(files)) {
@@ -57,7 +59,7 @@ function listTestHostTempDirs() {
   );
 }
 
-test('plugin-module-emitter removes node:vm and validates strict-mode FunctionBody via Acorn', () => {
+test('plugin-module-emitter removes node:vm and validates strict-mode FunctionBody via Acorn', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0504', () => {
   const emitterPath = path.join(REPO_ROOT, 'src', 'runtime', 'shared', 'plugin-module-emitter.js');
   const emitterSrc = fs.readFileSync(emitterPath, 'utf8');
   assert.equal(/node:vm/.test(emitterSrc), false, 'plugin-module-emitter must not import node:vm');
@@ -149,9 +151,9 @@ test('plugin-module-emitter removes node:vm and validates strict-mode FunctionBo
     { surface: emitter.EMITTER_SURFACES.DESKTOP }
   );
   assert.match(emitted, /^function\(__defineJs, __defineJson\)/);
-});
+}));
 
-test('test-host removes node:vm, mounts desktop/remote-web plugins, and leaves zero temp dirs', async () => {
+test('test-host removes node:vm, mounts desktop/remote-web plugins, and leaves zero temp dirs', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0505', async () => {
   const testHostPath = path.join(REPO_ROOT, 'packages', 'sdk', 'src', 'test-host.js');
   const testHostSrc = fs.readFileSync(testHostPath, 'utf8');
   assert.equal(/node:vm/.test(testHostSrc), false, 'test-host must not import node:vm');
@@ -212,9 +214,9 @@ test('test-host removes node:vm, mounts desktop/remote-web plugins, and leaves z
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('test-host mountPluginDir blocks traversal, UNC, reserved names, junctions, hardlinks, and oversized manifests', async (t) => {
+test('test-host mountPluginDir blocks traversal, UNC, reserved names, junctions, hardlinks, and oversized manifests', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0506', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0628'], async (t) => {
   const tmpDir = makeTempDir('extenra-v605-manifest-');
   try {
     const pluginDir = path.join(tmpDir, 'plugin');
@@ -336,9 +338,9 @@ test('test-host mountPluginDir blocks traversal, UNC, reserved names, junctions,
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('esm-cjs-transpiler rejects dangerous import, local, and export binding names', () => {
+test('esm-cjs-transpiler rejects dangerous import, local, and export binding names', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0507', () => {
   const allFiles = new Set(['entry.mjs', 'dep.mjs', 'cfg.json']);
   const cases = [
     ['import { __proto__ } from "./dep.mjs";', /dangerous-import-name:__proto__/],
@@ -371,9 +373,9 @@ test('esm-cjs-transpiler rejects dangerous import, local, and export binding nam
     acorn
   );
   assert.match(okRes.cjsSource, /exports\.Widget = Widget;/);
-});
+}));
 
-test('ag-addon narrows FS probe catches and rethrows unexpected errors', () => {
+test('ag-addon narrows FS probe catches and rethrows unexpected errors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0508', () => {
   const tmpDir = makeTempDir('extenra-v605-agaddon-');
   try {
     const manifestPath = path.join(tmpDir, 'addon-manifest.json');
@@ -408,9 +410,9 @@ test('ag-addon narrows FS probe catches and rethrows unexpected errors', () => {
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('build-remote fails fast on unknown CLI flags, drops dead helpers, and splits userscriptPrefix on U+2028/U+2029', () => {
+test('build-remote fails fast on unknown CLI flags, drops dead helpers, and splits userscriptPrefix on U+2028/U+2029', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0509', () => {
   // Dead unused helpers removed
   const buildRemoteSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'build-remote.js'), 'utf8');
   assert.equal(/function\s+isFunctionConstructorRef\b/.test(buildRemoteSrc), false);
@@ -478,9 +480,9 @@ test('build-remote fails fast on unknown CLI flags, drops dead helpers, and spli
       /ERR_UNSAFE_USERSCRIPT_HEADER:matchOrigin/
     );
   }
-});
+}));
 
-test('build-runtime loads bundled acorn.cjs even when bare acorn cannot be resolved', () => {
+test('build-runtime loads bundled acorn.cjs even when bare acorn cannot be resolved', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0510', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-acorn-probe-'));
   const probePath = path.join(tmpDir, 'probe.cjs');
   try {
@@ -511,9 +513,9 @@ test('build-runtime loads bundled acorn.cjs even when bare acorn cannot be resol
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('browser.h keeps prototype-pollution key filtering intact', () => {
+test('browser.h keeps prototype-pollution key filtering intact', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0511', () => {
   const node = browserSdk.h('stack', { id: 'ok', ['__proto__']: { evil: 1 }, constructor: 'bad', prototype: 'bad' }, [
     browserSdk.h('text', { text: 'hello' }),
   ]);
@@ -523,4 +525,4 @@ test('browser.h keeps prototype-pollution key filtering intact', () => {
   assert.equal(Object.hasOwn(node, 'prototype'), false);
   assert.equal(node.evil, undefined);
   assert.equal(node.children.length, 1);
-});
+}));

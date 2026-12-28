@@ -1,362 +1,29 @@
 'use strict';
 
-/**
- * High-coverage Unit Test Suite for Remote Web Adapter & Builder Modules (v3.3.9).
- *
- * Targets line & branch coverage across:
- * 1. src/adapters/remote-web/dom-guard.js
- * 2. src/adapters/remote-web/extension-manifest.js
- * 3. src/adapters/remote-web/remote-lan-server.js
- * 4. src/adapters/remote-web/addon-collector.js
- * 5. src/adapters/remote-web/remote-host-transport.js
- * 6. src/adapters/remote-web/remote-host-bridge.js
- * 7. src/adapters/remote-web/remote-bootstrap.js
- * 8. scripts/build-remote.js
- */
-
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const http = require('node:http');
-const crypto = require('node:crypto');
-const { execFileSync } = require('node:child_process');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+const {
+  assert,
+  fs,
+  path,
+  domGuard,
+  extManifest,
+  lanServer,
+  addonCollector,
+  remoteTransportMod,
+  remoteBridgeMod,
+  remoteBootstrapMod,
+  buildRemoteMod,
+  ANTIGRAVITY_REMOTE_WEB_PROFILE,
+  makeTmpDir,
+  encodePairingCode,
+  httpRequest,
+  makeFakeDom,
+  makeValidProfile,
+} = require('./v339-cov95-remote-web.helpers');
+veridgerKind('UNIT');
 
-const domGuard = require('../../src/adapters/remote-web/dom-guard');
-const extManifest = require('../../src/adapters/remote-web/extension-manifest');
-const lanServer = require('../../src/adapters/remote-web/remote-lan-server');
-const addonCollector = require('../../src/adapters/remote-web/addon-collector');
-const remoteTransportMod = require('../../src/adapters/remote-web/remote-host-transport');
-const remoteBridgeMod = require('../../src/adapters/remote-web/remote-host-bridge');
-const remoteBootstrapMod = require('../../src/adapters/remote-web/remote-bootstrap');
-const buildRemoteMod = require('../../scripts/build-remote');
-const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
-const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
-
-function sha256Hex(bufOrStr) {
-  return crypto.createHash('sha256').update(bufOrStr).digest('hex');
-}
-
-function makeTmpDir(prefix = 'extenra-v339-rw-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function encodePairingCode(payloadObj) {
-  const b64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
-  return `${remoteTransportMod.PAIRING_CODE_PREFIX}${b64}`;
-}
-
-function httpRequest(url, method = 'GET') {
-  return new Promise((resolve, reject) => {
-    const req = http.request(url, { method }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        resolve({
-          statusCode: res.statusCode,
-          headers: res.headers,
-          body: Buffer.concat(chunks).toString('utf8'),
-        });
-      });
-    });
-    req.on('error', reject);
-    req.end();
-  });
-}
-
-function makeFakeDom({ href = 'https://antigravity.google.com/workspace', allowShadow = true } = {}) {
-  const storageMap = new Map();
-  const winListeners = new Map();
-  const docListeners = new Map();
-
-  function makeEl(tagName) {
-    const attrs = new Map();
-    const listeners = new Map();
-    const childNodes = [];
-    const style = {
-      setProperty(k, v) {
-        this[k] = v;
-      },
-      removeProperty(k) {
-        delete this[k];
-      },
-    };
-    let textContentValue = '';
-    let shadowRoot = null;
-
-    const el = {
-      tagName: String(tagName || 'div').toUpperCase(),
-      nodeName: String(tagName || 'div').toUpperCase(),
-      nodeType: 1,
-      parentNode: null,
-      get parentElement() {
-        return el.parentNode && el.parentNode.nodeType === 1 ? el.parentNode : null;
-      },
-      childNodes,
-      get children() {
-        return childNodes.filter((c) => c && c.nodeType === 1);
-      },
-      get firstChild() {
-        return childNodes[0] || null;
-      },
-      get nextSibling() {
-        if (!el.parentNode) return null;
-        const siblings = el.parentNode.childNodes;
-        const idx = siblings.indexOf(el);
-        return idx >= 0 && idx + 1 < siblings.length ? siblings[idx + 1] : null;
-      },
-      style,
-      className: '',
-      id: '',
-      value: '',
-      disabled: false,
-      hidden: false,
-      isConnected: true,
-      focusedCount: 0,
-      get shadowRoot() {
-        return shadowRoot;
-      },
-      get textContent() {
-        if (childNodes.length === 0) return textContentValue;
-        return textContentValue + childNodes.map((c) => c.textContent || '').join('');
-      },
-      set textContent(v) {
-        textContentValue = String(v === undefined || v === null ? '' : v);
-        childNodes.length = 0;
-      },
-      setAttribute(k, v) {
-        const key = String(k);
-        const val = String(v);
-        attrs.set(key, val);
-        if (key === 'class') el.className = val;
-        if (key === 'id') el.id = val;
-        if (key === 'hidden') el.hidden = true;
-        if (key === 'value') el.value = val;
-      },
-      getAttribute(k) {
-        return attrs.has(String(k)) ? attrs.get(String(k)) : null;
-      },
-      removeAttribute(k) {
-        const key = String(k);
-        attrs.delete(key);
-        if (key === 'class') el.className = '';
-        if (key === 'id') el.id = '';
-        if (key === 'hidden') el.hidden = false;
-      },
-      hasAttribute(k) {
-        return attrs.has(String(k));
-      },
-      appendChild(child) {
-        if (!child) return child;
-        if (child.parentNode && typeof child.parentNode.removeChild === 'function') {
-          child.parentNode.removeChild(child);
-        }
-        child.parentNode = el;
-        childNodes.push(child);
-        return child;
-      },
-      insertBefore(child, refNode) {
-        if (!child) return child;
-        if (child.parentNode && typeof child.parentNode.removeChild === 'function') {
-          child.parentNode.removeChild(child);
-        }
-        const idx = refNode ? childNodes.indexOf(refNode) : -1;
-        child.parentNode = el;
-        if (idx === -1) childNodes.push(child);
-        else childNodes.splice(idx, 0, child);
-        return child;
-      },
-      removeChild(child) {
-        const idx = childNodes.indexOf(child);
-        if (idx !== -1) {
-          childNodes.splice(idx, 1);
-          child.parentNode = null;
-        }
-        return child;
-      },
-      contains(target) {
-        if (target === el) return true;
-        for (let i = 0; i < childNodes.length; i += 1) {
-          if (childNodes[i] === target || (typeof childNodes[i].contains === 'function' && childNodes[i].contains(target))) {
-            return true;
-          }
-        }
-        return false;
-      },
-      addEventListener(type, fn) {
-        if (!listeners.has(type)) listeners.set(type, new Set());
-        listeners.get(type).add(fn);
-      },
-      removeEventListener(type, fn) {
-        if (listeners.has(type)) listeners.get(type).delete(fn);
-      },
-      dispatchEvent(ev) {
-        const set = listeners.get(ev && ev.type);
-        if (set) {
-          for (const fn of Array.from(set)) fn(ev);
-        }
-        return true;
-      },
-      click(opts = {}) {
-        return el.dispatchEvent({
-          type: 'click',
-          isTrusted: opts.isTrusted !== undefined ? opts.isTrusted : true,
-          preventDefault() {},
-          stopPropagation() {},
-        });
-      },
-      focus() {
-        el.focusedCount += 1;
-        doc.activeElement = el;
-      },
-      setSelectionRange(start, end) {
-        el.selectionStart = start;
-        el.selectionEnd = end;
-      },
-      querySelector(sel) {
-        return el.querySelectorAll(sel)[0] || null;
-      },
-      querySelectorAll(sel) {
-        const out = [];
-        const parts = String(sel || '')
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-        const matchOne = (node, p) => {
-          if (!node || node.nodeType !== 1) return false;
-          const notMatches = [];
-          const base = p.replace(/:not\(\[([^=\]]+)(?:="([^"]*)")?\]\)/g, (_m, k, v) => {
-            notMatches.push([k, v]);
-            return '';
-          });
-          for (const [k, v] of notMatches) {
-            const actual = node.getAttribute(k);
-            if (actual !== null && (v === undefined || actual === v)) return false;
-            if (k === 'disabled' && node.disabled === true) return false;
-          }
-          const attrM = base.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
-          if (attrM) {
-            const val = node.getAttribute(attrM[1]);
-            return val !== null && (attrM[2] === undefined || val === attrM[2]);
-          }
-          if (base.startsWith('.')) {
-            return String(node.className || '').split(/\s+/).includes(base.slice(1));
-          }
-          if (base.startsWith('#')) {
-            return node.getAttribute('id') === base.slice(1);
-          }
-          const tagWithAttr = base.match(/^([a-z0-9-]+)\[([^=\]]+)\]$/i);
-          if (tagWithAttr) {
-            return node.tagName.toLowerCase() === tagWithAttr[1].toLowerCase() && node.getAttribute(tagWithAttr[2]) !== null;
-          }
-          return node.tagName.toLowerCase() === base.toLowerCase();
-        };
-        const walk = (n) => {
-          for (const c of n.childNodes || []) {
-            if (!c || c.nodeType !== 1) continue;
-            if (parts.some((p) => matchOne(c, p))) out.push(c);
-            walk(c);
-          }
-        };
-        walk(el);
-        return out;
-      },
-    };
-
-    if (allowShadow) {
-      el.attachShadow = ({ mode } = {}) => {
-        const sr = makeEl('#shadow-root');
-        sr.mode = mode || 'open';
-        sr.host = el;
-        if (mode !== 'closed') shadowRoot = sr;
-        return sr;
-      };
-    }
-
-    return el;
-  }
-
-  const doc = {
-    activeElement: null,
-    createElement: (tag) => makeEl(tag),
-    createTextNode: (text) => ({
-      nodeType: 3,
-      nodeName: '#text',
-      textContent: String(text || ''),
-      nodeValue: String(text || ''),
-    }),
-    getElementById(id) {
-      return doc.documentElement.querySelector(`#${id}`);
-    },
-    querySelector: (sel) => doc.documentElement.querySelector(sel),
-    querySelectorAll: (sel) => doc.documentElement.querySelectorAll(sel),
-    addEventListener(type, fn) {
-      if (!docListeners.has(type)) docListeners.set(type, new Set());
-      docListeners.get(type).add(fn);
-    },
-    removeEventListener(type, fn) {
-      if (docListeners.has(type)) docListeners.get(type).delete(fn);
-    },
-  };
-  doc.documentElement = makeEl('html');
-  doc.head = makeEl('head');
-  doc.body = makeEl('body');
-  doc.documentElement.appendChild(doc.head);
-  doc.documentElement.appendChild(doc.body);
-
-  const parsed = href ? new URL(href) : null;
-  const win = {
-    document: doc,
-    location: parsed ? { href: parsed.href, origin: parsed.origin, protocol: parsed.protocol } : {},
-    localStorage: {
-      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
-      setItem: (k, v) => storageMap.set(String(k), String(v)),
-      removeItem: (k) => storageMap.delete(String(k)),
-    },
-    addEventListener(type, fn) {
-      if (!winListeners.has(type)) winListeners.set(type, new Set());
-      winListeners.get(type).add(fn);
-    },
-    removeEventListener(type, fn) {
-      if (winListeners.has(type)) winListeners.get(type).delete(fn);
-    },
-    dispatchWinEvent(ev) {
-      const set = winListeners.get(ev && ev.type);
-      if (set) {
-        for (const fn of Array.from(set)) fn(ev);
-      }
-    },
-  };
-
-  return { doc, win, storageMap, winListeners };
-}
-
-function makeValidProfile(overrides = {}) {
-  return {
-    id: 'test-remote-web',
-    displayName: 'Test Remote Web',
-    surface: 'remote-web',
-    allowedOrigins: ['https://antigravity.google.com'],
-    excludedUrlProtocols: ['chrome:', 'about:'],
-    supportedCapabilities: ['renderer'],
-    compatibleHostProfiles: ['antigravity-desktop'],
-    forbiddenNetHosts: ['accounts.google.com'],
-    uiAnchors: {
-      'status-bar': '[data-remote-addon-host-slot-host="status-bar"]',
-    },
-    uiSurfaces: {},
-    uiSectionTargets: {},
-    extraNoTranslateAttributes: ['data-no-translate', 'onclick', ''],
-    ...overrides,
-  };
-}
-
-// ============================================================================
-// 1. src/adapters/remote-web/dom-guard.js
-// ============================================================================
-
-test('DOM-GUARD: url scheme checks, attr name validation, element/style/text/children guards', () => {
+test('DOM-GUARD: url scheme checks, attr name validation, element/style/text/children guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0144', () => {
   assert.equal(domGuard.hasForbiddenUrlScheme(null), false);
   assert.equal(domGuard.hasForbiddenUrlScheme(undefined), false);
   assert.equal(domGuard.hasForbiddenUrlScheme(''), false);
@@ -441,9 +108,9 @@ test('DOM-GUARD: url scheme checks, attr name validation, element/style/text/chi
   assert.equal(stEmpty.textContent, '');
   const stCss = domGuard.createStyleElementSafe(doc, '.x{color:red}');
   assert.equal(stCss.textContent, '.x{color:red}');
-});
+}));
 
-test('DOM-GUARD: createShadowContainer error paths, reuse, closed mode, and non-shadow fallback', () => {
+test('DOM-GUARD: createShadowContainer error paths, reuse, closed mode, and non-shadow fallback', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0145', () => {
   assert.throws(
     () => domGuard.createShadowContainer(null, 'host-1'),
     (err) => err.code === 'ERR_INVALID_DOCUMENT'
@@ -502,13 +169,9 @@ test('DOM-GUARD: createShadowContainer error paths, reuse, closed mode, and non-
   });
   assert.equal(fbNoCss.shadowRoot, fbNoCss.hostEl);
   assert.equal(fbNoCss.hostEl.children.length, 0);
-});
+}));
 
-// ============================================================================
-// 2. src/adapters/remote-web/extension-manifest.js
-// ============================================================================
-
-test('EXT-MANIFEST: version normalization, match pattern fail-closed checks, and MV3 manifest fallbacks', () => {
+test('EXT-MANIFEST: version normalization, match pattern fail-closed checks, and MV3 manifest fallbacks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0146', () => {
   assert.equal(extManifest.normalizeMv3Version('v2.7.1-beta.1+sha'), '2.7.1');
   assert.throws(
     () => extManifest.normalizeMv3Version(''),
@@ -613,13 +276,9 @@ test('EXT-MANIFEST: version normalization, match pattern fail-closed checks, and
   });
   assert.equal(m2.name, 'Remote Web Addon Host');
   assert.equal(m2.version_name, '3.0.0 (abcdef12)');
-});
+}));
 
-// ============================================================================
-// 3. src/adapters/remote-web/remote-lan-server.js
-// ============================================================================
-
-test('LAN-SERVER: pickLanIpv4Address edge branches and resolveDistAssets validation', () => {
+test('LAN-SERVER: pickLanIpv4Address edge branches and resolveDistAssets validation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0147', () => {
   // Default OS networkInterfaces call
   const osIp = lanServer.pickLanIpv4Address();
   assert.equal(typeof osIp, 'string');
@@ -680,9 +339,9 @@ test('LAN-SERVER: pickLanIpv4Address edge branches and resolveDistAssets validat
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('LAN-SERVER: HTTP HEAD, 405, traversal 404, 500 read failure, explicit token, throwing callbacks, and once mode', async () => {
+test('LAN-SERVER: HTTP HEAD, 405, traversal 404, 500 read failure, explicit token, throwing callbacks, and once mode', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0148', async () => {
   const tmpDir = makeTmpDir('extenra-lan-http-');
   let srv = null;
   const origPromisesOpen = fs.promises.open;
@@ -775,13 +434,9 @@ test('LAN-SERVER: HTTP HEAD, 405, traversal 404, 500 read failure, explicit toke
     if (srv) await srv.close('cleanup');
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-// ============================================================================
-// 4. src/adapters/remote-web/addon-collector.js
-// ============================================================================
-
-test('ADDON-COLLECTOR: buildPackedPluginMeta & isOfflineConfigBridgeAddon branches', () => {
+test('ADDON-COLLECTOR: buildPackedPluginMeta & isOfflineConfigBridgeAddon branches', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0149', () => {
   // Trusted v3 addon with full permissions (secrets, net, dom, ui, storage, events, services)
   const trustedMeta = addonCollector.buildPackedPluginMeta(
     {
@@ -872,9 +527,9 @@ test('ADDON-COLLECTOR: buildPackedPluginMeta & isOfflineConfigBridgeAddon branch
     ),
     false
   );
-});
+}));
 
-test('ADDON-COLLECTOR: collectRemoteWebAddons config-disabled, rejected, missing rendererScript, and profile.resolvePaths', () => {
+test('ADDON-COLLECTOR: collectRemoteWebAddons config-disabled, rejected, missing rendererScript, and profile.resolvePaths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0150', () => {
   const tmpDir = makeTmpDir('extenra-collector-');
   try {
     const addonsDir = path.join(tmpDir, 'addons');
@@ -1000,13 +655,9 @@ test('ADDON-COLLECTOR: collectRemoteWebAddons config-disabled, rejected, missing
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-// ============================================================================
-// 5. src/adapters/remote-web/remote-host-transport.js
-// ============================================================================
-
-test('TRANSPORT: pairing code parsing, base64url TextDecoder fallback, proto-pollution & URL normalization', () => {
+test('TRANSPORT: pairing code parsing, base64url TextDecoder fallback, proto-pollution & URL normalization', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0151', () => {
   const validToken = 'a'.repeat(48);
 
   // normalizeBridgeBaseUrl edge cases
@@ -1052,9 +703,9 @@ test('TRANSPORT: pairing code parsing, base64url TextDecoder fallback, proto-pol
   } finally {
     globalThis.TextDecoder = origTD;
   }
-});
+}));
 
-test('TRANSPORT: GM sync/async storage resolution, loadStoredConfig edge cases, and fallback storage', async () => {
+test('TRANSPORT: GM sync/async storage resolution, loadStoredConfig edge cases, and fallback storage', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0152', async () => {
   const validToken = 'b'.repeat(48);
 
   // 1. Sync GM storage WITHOUT GM_deleteValue
@@ -1182,142 +833,9 @@ test('TRANSPORT: GM sync/async storage resolution, loadStoredConfig edge cases, 
     },
   });
   assert.equal(tThrowGet.getStatus().configured, false);
-});
+}));
 
-test('TRANSPORT: fetch timeout/AbortController, GM_xmlhttpRequest detection, and all 10 RPC error paths', async () => {
-  const validToken = 'c'.repeat(48);
-
-  // Unconfigured ping -> ERR_REMOTE_HOST_NOT_CONFIGURED
-  const tUnconf = remoteTransportMod.createRemoteHostTransport({ fetchFn: async () => ({ ok: true }) });
-  assert.equal((await tUnconf.ping()).reason, 'ERR_REMOTE_HOST_NOT_CONFIGURED');
-  assert.equal((await tUnconf.connect({ baseUrl: 'https://ok.example.com', token: 123 })).reason, 'ERR_REMOTE_BRIDGE_INVALID_TOKEN');
-
-  // onStatusChange with non-function + throwing listener
-  const noopUnsub = tUnconf.onStatusChange(null);
-  assert.equal(typeof noopUnsub, 'function');
-  noopUnsub();
-  const unsubThrow = tUnconf.onStatusChange(() => {
-    throw new Error('listener_boom');
-  });
-  tUnconf.disconnect();
-  unsubThrow();
-
-  // Timeout via AbortController
-  const tTimeout = remoteTransportMod.createRemoteHostTransport({
-    timeoutMs: 15,
-    fetchFn: (_url, init) =>
-      new Promise((_resolve, reject) => {
-        init.signal.addEventListener('abort', () => {
-          const err = new Error('aborted');
-          err.name = 'AbortError';
-          reject(err);
-        });
-      }),
-  });
-  const timeoutRes = await tTimeout.connect({ baseUrl: 'https://slow.example.com', token: validToken });
-  assert.equal(timeoutRes.ok, false);
-  assert.equal(timeoutRes.reason, 'ERR_REMOTE_BRIDGE_TIMEOUT');
-
-  // Without AbortController + response missing .text() & status 0
-  const origAC = globalThis.AbortController;
-  try {
-    globalThis.AbortController = undefined;
-    const tNoAc = remoteTransportMod.createRemoteHostTransport({
-      fetchFn: async () => ({ ok: true, status: 0 }),
-    });
-    const pRes = await tNoAc.ping({ baseUrl: 'https://ok.example.com', token: validToken });
-    assert.equal(pRes.ok, false);
-    assert.equal(pRes.reason, 'ERR_REMOTE_BRIDGE_INVALID_JSON');
-  } finally {
-    globalThis.AbortController = origAC;
-  }
-
-  // globalThis.GM_xmlhttpRequest & win.GM.xmlHttpRequest detection + error/timeout/throw/500/200-empty
-  const origGmXhr = globalThis.GM_xmlhttpRequest;
-  try {
-    let xhrMode = '500';
-    globalThis.GM_xmlhttpRequest = (opts) => {
-      if (xhrMode === '500') opts.onload({ status: 500, responseText: 'plain error' });
-      else if (xhrMode === '200-empty') opts.onload({ status: 200, responseText: '' });
-      else if (xhrMode === 'err') opts.onerror();
-      else if (xhrMode === 'timeout') opts.ontimeout();
-      else if (xhrMode === 'throw') throw new Error('xhr_sync_boom');
-    };
-    const tGlobGm = remoteTransportMod.createRemoteHostTransport({});
-    assert.equal((await tGlobGm.ping({ baseUrl: 'https://gm.example.com', token: validToken })).reason, 'ERR_REMOTE_BRIDGE_HTTP_500');
-    xhrMode = '200-empty';
-    assert.equal((await tGlobGm.ping({ baseUrl: 'https://gm.example.com', token: validToken })).reason, 'ERR_REMOTE_BRIDGE_INVALID_JSON');
-    xhrMode = 'err';
-    assert.equal((await tGlobGm.ping({ baseUrl: 'https://gm.example.com', token: validToken })).reason, 'ERR_REMOTE_BRIDGE_UNREACHABLE');
-    xhrMode = 'timeout';
-    assert.equal((await tGlobGm.ping({ baseUrl: 'https://gm.example.com', token: validToken })).reason, 'ERR_REMOTE_BRIDGE_TIMEOUT');
-    xhrMode = 'throw';
-    assert.equal((await tGlobGm.ping({ baseUrl: 'https://gm.example.com', token: validToken })).reason, 'ERR_REMOTE_BRIDGE_UNREACHABLE');
-  } finally {
-    globalThis.GM_xmlhttpRequest = origGmXhr;
-  }
-
-  // win.GM.xmlHttpRequest & win.fetch & ERR_REMOTE_TRANSPORT_UNAVAILABLE
-  const tWinGm = remoteTransportMod.createRemoteHostTransport({
-    win: {
-      GM: {
-        xmlHttpRequest(opts) {
-          opts.onload({ status: 200, responseText: JSON.stringify({ ok: true }) });
-        },
-      },
-    },
-  });
-  assert.equal((await tWinGm.ping({ baseUrl: 'https://wingm.example.com', token: validToken })).ok, true);
-
-  const tWinFetch = remoteTransportMod.createRemoteHostTransport({
-    win: {
-      fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) }),
-    },
-  });
-  assert.equal((await tWinFetch.ping({ baseUrl: 'https://winf.example.com', token: validToken })).ok, true);
-
-  const origFetch = globalThis.fetch;
-  try {
-    globalThis.fetch = undefined;
-    const tNone = remoteTransportMod.createRemoteHostTransport({ win: {} });
-    assert.equal((await tNone.ping({ baseUrl: 'https://none.example.com', token: validToken })).reason, 'ERR_REMOTE_TRANSPORT_UNAVAILABLE');
-  } finally {
-    globalThis.fetch = origFetch;
-  }
-
-  // Connected transport where subsequent RPC calls return HTTP 500 with empty reason -> test all 10 RPC error paths
-  let failCalls = false;
-  const tRpc = remoteTransportMod.createRemoteHostTransport({
-    fetchFn: async (_url, init) => {
-      if (!failCalls) {
-        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, activePlugins: ['p1'] }) };
-      }
-      return { ok: false, status: 502, text: async () => '' };
-    },
-  });
-  assert.equal((await tRpc.connect({ baseUrl: 'https://rpc.example.com', token: validToken })).ok, true);
-  failCalls = true;
-
-  assert.equal((await tRpc.readSettings('p1')).reason, 'ERR_REMOTE_BRIDGE_HTTP_502');
-  assert.equal((await tRpc.saveSettings('p1', '{}')).reason, 'ERR_REMOTE_BRIDGE_HTTP_502');
-  const rc = await tRpc.readConfigScope('p1', '');
-  assert.equal(rc.ok, false);
-  assert.equal(rc.status, 'error');
-  assert.equal(rc.reason, 'ERR_REMOTE_BRIDGE_HTTP_502');
-  assert.equal((await tRpc.writeConfigScope('p1', 's1', '{}', { expectedSha256: 'abc' })).reason, 'ERR_REMOTE_BRIDGE_HTTP_502');
-  assert.equal((await tRpc.netFetch('p1', null, null)).reason, 'ERR_REMOTE_BRIDGE_HTTP_502');
-  assert.equal((await tRpc.secretsSet('p1', 'k', 'v')).reason, 'ERR_REMOTE_BRIDGE_HTTP_502');
-  assert.equal((await tRpc.secretsGet('p1', 'k')).reason, 'ERR_REMOTE_BRIDGE_HTTP_502');
-  assert.equal((await tRpc.secretsHas('p1', 'k')).reason, 'ERR_REMOTE_BRIDGE_HTTP_502');
-  assert.equal((await tRpc.secretsDelete('p1', 'k')).reason, 'ERR_REMOTE_BRIDGE_HTTP_502');
-  assert.equal((await tRpc.secretsList('p1')).reason, 'ERR_REMOTE_BRIDGE_HTTP_502');
-});
-
-// ============================================================================
-// 6. src/adapters/remote-web/remote-host-bridge.js
-// ============================================================================
-
-test('BRIDGE: helpers, utf8ByteLength fallbacks, storage adapters, Map bindings, and user HTTPS host limits', async () => {
+test('BRIDGE: helpers, utf8ByteLength fallbacks, storage adapters, Map bindings, and user HTTPS host limits', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0153', async () => {
   assert.equal(remoteBridgeMod.redactSecrets(null), '');
   assert.equal(remoteBridgeMod.redactSecrets(undefined), '');
   assert.equal(remoteBridgeMod.deterministicHexDigest(null).length, 64);
@@ -1460,9 +978,9 @@ test('BRIDGE: helpers, utf8ByteLength fallbacks, storage adapters, Map bindings,
   failWrite = true;
   assert.equal(bHosts.removeUserAllowedHttpsHost('p-1', 'h0.example.com').reason, 'ERR_SETTINGS_STORAGE_WRITE_FAILED');
   assert.equal(bHosts.addUserAllowedHttpsHost('p-2', 'x.example.com').reason, 'ERR_SETTINGS_STORAGE_WRITE_FAILED');
-});
+}));
 
-test('BRIDGE: saveSettings canonical size, errors cap, portal claims, secrets quota/errors, and netFetch edge branches', async () => {
+test('BRIDGE: saveSettings canonical size, errors cap, portal claims, secrets quota/errors, and netFetch edge branches', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0154', async () => {
   const { doc } = makeFakeDom();
   let throwOnSetItem = false;
   let throwOnGetItem = false;
@@ -1678,13 +1196,9 @@ test('BRIDGE: saveSettings canonical size, errors cap, portal claims, secrets qu
   assert.equal(errXhr.reason, 'ERR_REMOTE_NET_REQUEST_FAILED');
   assert.equal(errXhr.reason.includes('string_xhr_error'), false);
   assert.equal(errXhr.diagnostic && errXhr.diagnostic.code, 'ERR_REMOTE_NET_REQUEST_FAILED');
-});
+}));
 
-// ============================================================================
-// 7. src/adapters/remote-web/remote-bootstrap.js
-// ============================================================================
-
-test('BOOTSTRAP: default registry host, early validation returns, swappable bridge port (active & disposed), and minimal stub kernel', async () => {
+test('BOOTSTRAP: default registry host, early validation returns, swappable bridge port (active & disposed), and minimal stub kernel', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0155', async () => {
   // Default win = null -> globalThis registry host
   const globalList = remoteBootstrapMod.getRegisteredAddons();
   assert.ok(Array.isArray(globalList));
@@ -1912,458 +1426,9 @@ test('BOOTSTRAP: default registry host, early validation returns, swappable brid
   assert.deepEqual(ctrl.listUserAllowedHttpsHosts('p'), []);
   assert.equal(ctrl.addUserAllowedHttpsHost('p', 'a.example.com').reason, 'ERR_REMOTE_HOST_DISPOSED');
   assert.equal(ctrl.removeUserAllowedHttpsHost('p', 'a.example.com').reason, 'ERR_REMOTE_HOST_DISPOSED');
-});
+}));
 
-test('BOOTSTRAP: drawer UI interactions (close, Escape, lang, net-consent approve/revoke, settings tab fail, bridge connect rejections, peer setOpen)', async () => {
-  const { doc, win } = makeFakeDom();
-  const baseKernel = createRendererKernel(doc, win);
-
-  // Wrap frozen kernel to test failure branch on selectSettingsTab and disabled tab entry
-  let failTabSelect = false;
-  let includeDisabledTab = false;
-  const selectTabCalls = [];
-  const kernel = {
-    ...baseKernel,
-    selectSettingsTab(pid, tabId, token) {
-      selectTabCalls.push([pid, tabId]);
-      if (failTabSelect) return { ok: false, reason: 'ERR_TAB_FAIL' };
-      return baseKernel.selectSettingsTab(pid, tabId, token);
-    },
-    listSettingsTabs(token) {
-      const base = baseKernel.listSettingsTabs(token);
-      if (!includeDisabledTab) return base;
-      return [
-        ...base,
-        { pluginId: 'ui-interactive-addon', tabId: 'tab-ok', label: 'Tab OK', selectable: true },
-        { pluginId: 'ui-interactive-addon', tabId: 'tab-disabled', label: 'Disabled Tab', selectable: false },
-      ];
-    },
-  };
-
-  let rejectConnect = false;
-  const transportCalls = { pair: [], manual: [], disconnect: 0 };
-  const customTransport = {
-    getStatus: () => ({ configured: true, connected: false, baseUrl: 'https://host.example.com', lastError: null }),
-    isConnected: () => false,
-    async connectWithPairingCode(code) {
-      transportCalls.pair.push(code);
-      if (rejectConnect) throw new Error('pair_reject_boom');
-      return { ok: false, reason: '' };
-    },
-    async connect(cfg) {
-      transportCalls.manual.push(cfg);
-      if (rejectConnect) throw new Error('manual_reject_boom');
-      return { ok: false, reason: '' };
-    },
-    disconnect() {
-      transportCalls.disconnect += 1;
-      return { ok: true };
-    },
-    async ping() {
-      return { ok: false, reason: 'ERR_PING' };
-    },
-  };
-
-  const boot = await remoteBootstrapMod.bootRemoteWebHost({
-    doc,
-    win,
-    profile: makeValidProfile(),
-    kernel,
-    remoteTransport: customTransport,
-    packedAddons: [
-      {
-        pluginMeta: {
-          schemaVersion: 3,
-          pluginId: 'ui-interactive-addon',
-          displayName: 'UI Interactive',
-          version: '1.0.0',
-          trustLevel: 'restricted',
-          capabilities: ['renderer'],
-          permissions: {
-            net: { httpsHosts: [], userApprovedHttps: true },
-          },
-          uiSlots: [],
-        },
-        run(addonHost) {
-          if (typeof addonHost.registerSettingsTab === 'function') {
-            addonHost.registerSettingsTab({ id: 'tab-ok', label: 'Tab OK', render() {} });
-          }
-        },
-      },
-    ],
-  });
-  assert.equal(boot.ok, true);
-  const ctrl = boot.controller;
-  const sr = ctrl.drawerUi.shadowRoot;
-
-  // Open drawer from an external opener to verify focus trap (Tab/Shift+Tab) and close focus restore
-  const pillBtn = sr.querySelector('.rah-pill');
-  const closeBtn = sr.querySelector('[aria-label="Close remote addon host panel"]');
-  const externalOpener = doc.createElement('button');
-  externalOpener.isConnected = true;
-  doc.body.appendChild(externalOpener);
-  externalOpener.focus();
-  ctrl.drawerUi.setOpen(true);
-  const drawerEl = sr.querySelector('#rah-drawer-panel');
-  const focusables = drawerEl
-    .querySelectorAll(
-      'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), summary, a[href], [tabindex]:not([tabindex="-1"])'
-    )
-    .filter((el) => {
-      let cur = el;
-      while (cur && cur !== drawerEl) {
-        if (cur.getAttribute && (cur.getAttribute('hidden') !== null || cur.getAttribute('aria-hidden') === 'true')) {
-          return false;
-        }
-        cur = cur.parentNode;
-      }
-      return true;
-    });
-  assert.ok(focusables.length >= 2);
-  let tabPrevented = 0;
-  sr.activeElement = focusables[0];
-  win.dispatchWinEvent({
-    type: 'keydown',
-    key: 'Tab',
-    shiftKey: true,
-    isTrusted: true,
-    preventDefault() {
-      tabPrevented += 1;
-    },
-  });
-  assert.equal(tabPrevented, 1);
-  assert.equal(doc.activeElement, focusables[focusables.length - 1]);
-
-  sr.activeElement = focusables[focusables.length - 1];
-  win.dispatchWinEvent({
-    type: 'keydown',
-    key: 'Tab',
-    shiftKey: false,
-    isTrusted: true,
-    preventDefault() {
-      tabPrevented += 1;
-    },
-  });
-  assert.equal(tabPrevented, 2);
-  assert.equal(doc.activeElement, focusables[0]);
-
-  // Verify focused input value and caret selection survive live drawer re-render
-  const draftNetInput = sr.querySelector('[data-rah-net-input="ui-interactive-addon"]');
-  if (draftNetInput) {
-    draftNetInput.value = 'https://draft.example.com';
-    draftNetInput.selectionStart = 2;
-    draftNetInput.selectionEnd = 8;
-    sr.activeElement = draftNetInput;
-    ctrl.drawerUi.render();
-    const restoredNetInput = sr.querySelector('[data-rah-net-input="ui-interactive-addon"]');
-    assert.equal(restoredNetInput.value, 'https://draft.example.com');
-    assert.equal(restoredNetInput.selectionStart, 2);
-    assert.equal(restoredNetInput.selectionEnd, 8);
-  }
-  sr.activeElement = null;
-
-  // Escape closes drawer and restores focus to externalOpener
-  win.dispatchWinEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
-  assert.equal(pillBtn.getAttribute('aria-expanded'), 'false');
-  assert.ok(externalOpener.focusedCount >= 2);
-  doc.activeElement = null;
-
-  // Open drawer via pill click, test Escape keydown, open again and click closeBtn
-  pillBtn.click({ isTrusted: false }); // ignored
-  pillBtn.click({ isTrusted: true }); // opens
-  assert.equal(pillBtn.getAttribute('aria-expanded'), 'true');
-  win.dispatchWinEvent({ type: 'keydown', key: 'Escape', isTrusted: true });
-  assert.equal(pillBtn.getAttribute('aria-expanded'), 'false');
-
-  pillBtn.click({ isTrusted: true });
-  closeBtn.click({ isTrusted: false }); // ignored
-  closeBtn.click({ isTrusted: true }); // closes & focuses pillBtn
-  assert.equal(pillBtn.getAttribute('aria-expanded'), 'false');
-  assert.ok(pillBtn.focusedCount >= 2);
-
-  // Language buttons (untrusted & trusted)
-  const koBtn = sr.querySelector('[data-rah-lang="ko"]');
-  const enBtn = sr.querySelector('[data-rah-lang="en"]');
-  koBtn.click({ isTrusted: false });
-  koBtn.click({ isTrusted: true });
-  assert.equal(ctrl.getHostLocale(), 'ko');
-  enBtn.click({ isTrusted: true });
-  assert.equal(ctrl.getHostLocale(), 'en');
-  assert.equal(ctrl.setHostLocale('ko'), 'ko');
-
-  // Net consent UI: invalid host error display, valid host approve, then chip revoke
-  const netInput = sr.querySelector('[data-rah-net-input="ui-interactive-addon"]');
-  const netAddBtn = sr.querySelector('[data-rah-net-add="ui-interactive-addon"]');
-  netInput.value = 'http://evil.local';
-  netAddBtn.click({ isTrusted: false });
-  netAddBtn.click({ isTrusted: true });
-  const errEl = sr.querySelector('.rah-net-err');
-  assert.equal(errEl.hasAttribute('hidden'), false);
-
-  netInput.value = 'https://sidecar.example.com';
-  netAddBtn.click({ isTrusted: true });
-  assert.deepEqual(ctrl.listUserAllowedHttpsHosts('ui-interactive-addon'), ['sidecar.example.com']);
-
-  const delChipBtn = sr.querySelector('[data-rah-net-remove-host="sidecar.example.com"]');
-  assert.ok(delChipBtn);
-  delChipBtn.click({ isTrusted: false });
-  delChipBtn.click({ isTrusted: true });
-  assert.deepEqual(ctrl.listUserAllowedHttpsHosts('ui-interactive-addon'), []);
-
-  // Also test controller add/remove helpers
-  assert.equal(ctrl.addUserAllowedHttpsHost('ui-interactive-addon', 'api2.example.com').ok, true);
-  assert.equal(ctrl.removeUserAllowedHttpsHost('ui-interactive-addon', 'api2.example.com').ok, true);
-
-  // Settings tab card click (fail branch + disabled selectable:false branch)
-  includeDisabledTab = true;
-  ctrl.drawerUi.render();
-  const disabledCard = sr.querySelector('[data-settings-tab-id="tab-disabled"]');
-  assert.ok(disabledCard);
-  assert.equal(disabledCard.disabled, true);
-
-  failTabSelect = true;
-  const okCard = sr.querySelector('[data-settings-tab-id="tab-ok"]');
-  assert.ok(okCard);
-  okCard.click({ isTrusted: false });
-  assert.equal(selectTabCalls.length, 0);
-  okCard.click({ isTrusted: true });
-  assert.equal(selectTabCalls.length, 1);
-  assert.deepEqual(selectTabCalls[0], ['ui-interactive-addon', 'tab-ok']);
-  failTabSelect = false;
-
-  // Bridge pane: empty pairing input, pairing connect reject, manual connect reject, disconnect
-  const pairInput = sr.querySelector('[data-rah-bridge-pairing-input="1"]');
-  const pairBtn = sr.querySelector('[data-rah-bridge-connect="1"]');
-  const manualUrl = sr.querySelector('[data-rah-bridge-url-input="1"]');
-  const manualTok = sr.querySelector('[data-rah-bridge-token-input="1"]');
-  const manualBtn = sr.querySelector('[data-rah-bridge-manual-connect="1"]');
-  const bridgeErrEl = sr.querySelector('[data-rah-bridge-error="1"]');
-  assert.ok(bridgeErrEl);
-
-  pairInput.value = '';
-  pairBtn.click({ isTrusted: true }); // localized ERR_INVALID_PAIRING_CODE (ko)
-  assert.equal(transportCalls.pair.length, 0);
-  assert.equal(bridgeErrEl.hasAttribute('hidden'), false);
-  assert.equal(bridgeErrEl.textContent, '올바른 페어링 코드를 입력하세요.');
-
-  rejectConnect = true;
-  pairInput.value = 'ag-bridge-v1:abc';
-  pairBtn.click({ isTrusted: true });
-  await new Promise((r) => setTimeout(r, 15));
-  assert.deepEqual(transportCalls.pair, ['ag-bridge-v1:abc']);
-  assert.equal(pairBtn.disabled, false);
-  assert.equal(bridgeErrEl.hasAttribute('hidden'), false);
-  assert.equal(bridgeErrEl.textContent, 'pair_reject_boom');
-
-  manualUrl.value = 'https://host.example.com';
-  manualTok.value = 't'.repeat(40);
-  manualBtn.click({ isTrusted: false });
-  assert.equal(transportCalls.manual.length, 0);
-  manualBtn.click({ isTrusted: true });
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(transportCalls.manual.length, 1);
-  assert.equal(transportCalls.manual[0].baseUrl, 'https://host.example.com');
-  assert.equal(manualBtn.disabled, false);
-  assert.equal(bridgeErrEl.hasAttribute('hidden'), false);
-  assert.equal(bridgeErrEl.textContent, 'manual_reject_boom');
-
-  rejectConnect = false;
-  pairInput.value = 'ag-bridge-v1:abc';
-  pairBtn.click({ isTrusted: true });
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(transportCalls.pair.length, 2);
-  assert.equal(pairBtn.disabled, false);
-
-  const manualBtn2 = sr.querySelector('[data-rah-bridge-manual-connect="1"]');
-  const manualUrl2 = sr.querySelector('[data-rah-bridge-url-input="1"]');
-  const manualTok2 = sr.querySelector('[data-rah-bridge-token-input="1"]');
-  manualUrl2.value = 'https://host.example.com';
-  manualTok2.value = 't'.repeat(40);
-  manualBtn2.click({ isTrusted: true });
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(transportCalls.manual.length, 2);
-  assert.equal(manualBtn2.disabled, false);
-
-  const discBtn2 = sr.querySelector('[data-rah-bridge-disconnect="1"]');
-  assert.ok(discBtn2);
-  discBtn2.click({ isTrusted: false });
-  assert.equal(transportCalls.disconnect, 0);
-  discBtn2.click({ isTrusted: true });
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(transportCalls.disconnect, 1);
-
-  // Peer coexist host on same doc -> exercise attachPeerDrawerContributor.setOpen(true/false) & dispose
-  const peerWin = {
-    document: doc,
-    location: win.location,
-    localStorage: win.localStorage,
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  const peerKernel = createRendererKernel(doc, peerWin);
-  const peerBoot = await remoteBootstrapMod.bootRemoteWebHost({
-    doc,
-    win: peerWin,
-    profile: makeValidProfile(),
-    kernel: peerKernel,
-    packedAddons: [
-      {
-        pluginMeta: {
-          schemaVersion: 3,
-          apiVersion: 3,
-          pluginId: 'peer-addon-1',
-          displayName: 'Peer Addon',
-          version: '1.0.0',
-          trustLevel: 'restricted',
-          capabilities: ['renderer'],
-          uiSlots: [],
-        },
-        run() {},
-      },
-    ],
-  });
-  assert.equal(peerBoot.ok, true);
-  assert.equal(peerBoot.peerCoexist, true);
-  assert.ok(peerBoot.controller && peerBoot.controller.drawerUi);
-  ctrl.drawerUi.setOpen(true);
-  assert.equal(sr.querySelector('#rah-drawer-panel').hasAttribute('hidden'), false);
-  peerBoot.controller.drawerUi.setOpen(false);
-  assert.equal(sr.querySelector('#rah-drawer-panel').hasAttribute('hidden'), true);
-
-  peerBoot.controller.dispose();
-  ctrl.dispose();
-});
-
-// ============================================================================
-// 8. scripts/build-remote.js
-// ============================================================================
-
-test('BUILD-REMOTE: URL/connect normalization, AST security verifier, and CLI parser', () => {
-  // normalizeUpdateBaseUrl
-  assert.equal(buildRemoteMod.normalizeUpdateBaseUrl(null), null);
-  assert.equal(buildRemoteMod.normalizeUpdateBaseUrl('https://cdn.example.com/dist///'), 'https://cdn.example.com/dist');
-  assert.throws(() => buildRemoteMod.normalizeUpdateBaseUrl('not-a-url'), /ERR_INVALID_UPDATE_BASE_URL/);
-  assert.throws(() => buildRemoteMod.normalizeUpdateBaseUrl('http://cdn.example.com'), /ERR_UPDATE_BASE_URL_MUST_BE_HTTPS/);
-  assert.throws(() => buildRemoteMod.normalizeUpdateBaseUrl('https://u:p@cdn.example.com'), /ERR_UPDATE_BASE_URL_UNSAFE/);
-  assert.throws(() => buildRemoteMod.normalizeUpdateBaseUrl('https://cdn.example.com/?a=1'), /ERR_UPDATE_BASE_URL_UNSAFE/);
-  assert.throws(() => buildRemoteMod.normalizeUpdateBaseUrl('https://cdn.example.com/#frag'), /ERR_UPDATE_BASE_URL_UNSAFE/);
-
-  // normalizeHostLibUrl
-  assert.throws(() => buildRemoteMod.normalizeHostLibUrl('not-a-url'), /ERR_INVALID_HOST_LIB_URL/);
-  assert.throws(() => buildRemoteMod.normalizeHostLibUrl('http://cdn.example.com/lib.js'), /ERR_HOST_LIB_URL_MUST_BE_HTTPS/);
-  assert.throws(() => buildRemoteMod.normalizeHostLibUrl('https://u:p@cdn.example.com/lib.js'), /ERR_HOST_LIB_URL_UNSAFE/);
-  assert.throws(() => buildRemoteMod.normalizeHostLibUrl('https://cdn.example.com/lib.js?x=1'), /ERR_HOST_LIB_URL_UNSAFE/);
-  assert.throws(() => buildRemoteMod.normalizeHostLibUrl('https://cdn.example.com/lib.js#bad'), /ERR_HOST_LIB_URL_UNSAFE/);
-  const shaA = 'a'.repeat(64);
-  assert.equal(
-    buildRemoteMod.normalizeHostLibUrl(`https://cdn.example.com/lib.js#sha256=${shaA}`),
-    `https://cdn.example.com/lib.js#sha256=${shaA}`
-  );
-
-  // normalizeConnectHosts
-  assert.deepEqual(buildRemoteMod.normalizeConnectHosts(['', '  ', 'API.Example.com', 'api.example.com']), ['api.example.com']);
-  assert.throws(() => buildRemoteMod.normalizeConnectHosts(['bad host']), /ERR_INVALID_CONNECT_HOST/);
-  assert.throws(() => buildRemoteMod.normalizeConnectHosts(['accounts.google.com']), /ERR_FORBIDDEN_CONNECT_HOST/);
-  assert.throws(() => buildRemoteMod.normalizeConnectHosts(['my.local']), /ERR_FORBIDDEN_CONNECT_HOST/);
-
-  // verifyRemoteBundleAst: syntax error & all forbidden patterns
-  const parseErr = buildRemoteMod.verifyRemoteBundleAst('function ( {');
-  assert.equal(parseErr.ok, false);
-  assert.ok(parseErr.violations[0].startsWith('AST_PARSE_ERROR:'));
-
-  const badSnippets = [
-    ["import('./x.js');", 'FORBIDDEN_DYNAMIC_IMPORT'],
-    ["Function('return 1');", 'FORBIDDEN_FUNCTION_CONSTRUCTOR'],
-    ["new window.Function('return 1');", 'FORBIDDEN_NEW_FUNCTION'],
-    ["new Worker('w.js');", 'FORBIDDEN_WORKER_CONSTRUCTOR:Worker'],
-    ["new window.SharedWorker('sw.js');", 'FORBIDDEN_WORKER_CONSTRUCTOR:SharedWorker'],
-    ['el[`innerHTML`] = "x";', 'FORBIDDEN_HTML_SINK:innerHTML'],
-    ["Reflect.apply(window.eval, null, ['1']);", 'FORBIDDEN_REFLECT_APPLY_EVAL'],
-    ["Reflect.construct(Function, ['1']);", 'FORBIDDEN_REFLECT_CONSTRUCT_FUNCTION'],
-    ["document.createElement('script');", 'FORBIDDEN_SCRIPT_ELEMENT_CREATE'],
-    ["document.createElementNS('http://www.w3.org/1999/xhtml', 'script');", 'FORBIDDEN_SCRIPT_ELEMENT_CREATE'],
-    ['el.setAttribute(`onclick`, "1");', 'FORBIDDEN_INLINE_EVENT_ATTR'],
-    ["el.setAttributeNS(null, 'onload', '1');", 'FORBIDDEN_INLINE_EVENT_ATTR'],
-    ["trustedTypes.createPolicy('default', {});", 'FORBIDDEN_DEFAULT_TRUSTED_TYPES_POLICY'],
-    ["setTimeout('alert(1)', 1);", 'FORBIDDEN_STRING_TIMER:setTimeout'],
-    ["window.setInterval(`alert(1)`, 1);", 'FORBIDDEN_STRING_TIMER:setInterval'],
-    ["window.eval('1');", 'FORBIDDEN_GLOBAL_CALL:eval'],
-    ["window.Function('1');", 'FORBIDDEN_FUNCTION_CONSTRUCTOR'],
-    ["require('node:fs');", 'FORBIDDEN_EXTERNAL_REQUIRE:node:fs'],
-    ['require(dynVar);', 'FORBIDDEN_DYNAMIC_REQUIRE'],
-    ['mod.createRequire();', 'FORBIDDEN_NODE_CAPABILITY:createRequire'],
-    ['new DOMParser().parseFromString("a", "text/html");', 'FORBIDDEN_DOM_PARSER_SINK:parseFromString'],
-  ];
-  for (const [code, expected] of badSnippets) {
-    const res = buildRemoteMod.verifyRemoteBundleAst(code);
-    assert.equal(res.ok, false, `Expected violation for: ${code}`);
-    assert.ok(res.violations.includes(expected), `Expected ${expected} in ${JSON.stringify(res.violations)}`);
-  }
-
-  // Safe code covering non-document write, non-eval Reflect.apply, non-worker new, static setAttribute
-  // while dynamic setAttribute(attrVar, ...) fails closed for addons and is allowed only for host bundles
-  const safeRes = buildRemoteMod.verifyRemoteBundleAst(
-    'other.write("x"); Reflect.apply(other.fn, null, []); new Date(); el.setAttribute("data-safe", "1");'
-  );
-  assert.equal(safeRes.ok, true);
-  const dynAttrAddonRes = buildRemoteMod.verifyRemoteBundleAst('el.setAttribute(attrVar, "1");');
-  assert.equal(dynAttrAddonRes.ok, false);
-  const dynAttrHostRes = buildRemoteMod.verifyRemoteBundleAst('el.setAttribute(attrVar, "1");', { isHostBundle: true });
-  assert.equal(dynAttrHostRes.ok, true);
-
-  // buildRemoteRuntimeBundleSource with packedAddons: null & closed shadow mode
-  const closedBundle = buildRemoteMod.buildRemoteRuntimeBundleSource({
-    packedAddons: null,
-    drawerShadowMode: 'closed',
-  });
-  assert.ok(closedBundle.includes('"closed"'));
-
-  // buildModularAddonUserscriptMetaHeader with minimal manifest fields
-  const minMeta = buildRemoteMod.buildModularAddonUserscriptMetaHeader({
-    manifest: { schemaVersion: 4, pluginId: 'min-p' },
-    hostLibUrl: 'https://cdn.example.com/lib.js',
-  });
-  assert.ok(minMeta.includes('@version      1.0.0'));
-  assert.ok(minMeta.includes('min-p'));
-
-  // parseCliArgs covering every flag
-  const parsedArgs = buildRemoteMod.parseCliArgs([
-    '--build-addon-userscript',
-    '--manifest', 'm.json',
-    '--plugin-dir', 'pdir',
-    '--host-lib-url', 'https://cdn.example.com/lib.js',
-    '--host-lib-sha256', shaA,
-    '--host-lib-file', 'lib.js',
-    '--allow-unpinned-trusted',
-    '--connect', 'api.example.com',
-    '--grant-xhr',
-    '--namespace', 'https://ns.example.com',
-    '--check',
-    '--no-addons',
-    '--include-settings-snapshots',
-    '--include-offline-config-bridge',
-    '--allow-untrusted-dev',
-    '--update-base-url', 'https://upd.example.com',
-    '--out-dir', 'out',
-    '--addons-dir', 'ad',
-    '--plugins-root', 'pr',
-    '--config-json', 'cfg.json',
-    '--trust-policy', 'tp.json',
-    '--remote-prefs', 'rp.json',
-  ]);
-  assert.equal(parsedArgs.buildAddonUserscript, true);
-  assert.equal(parsedArgs.allowUnpinnedTrusted, true);
-  assert.equal(parsedArgs.grantXhr, true);
-  assert.equal(parsedArgs.check, true);
-  assert.equal(parsedArgs.noAddons, true);
-  assert.equal(parsedArgs.includeSettingsSnapshots, true);
-  assert.equal(parsedArgs.includeOfflineConfigBridge, true);
-  assert.equal(parsedArgs.strictTrustPolicy, false);
-  assert.deepEqual(parsedArgs.connectHosts, ['api.example.com']);
-  assert.equal(parsedArgs.namespace, 'https://ns.example.com');
-});
-
-test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistInPlace pruning & EBUSY retry, and buildDistRemote AST failure', async (t) => {
+test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistInPlace pruning & EBUSY retry, and buildDistRemote AST failure', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0156', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0400'], async (t) => {
   const tmpDir = makeTmpDir('extenra-build-remote-');
   const origWriteFileSync = fs.writeFileSync;
   const origReaddirSync = fs.readdirSync;
@@ -2611,13 +1676,9 @@ test('BUILD-REMOTE: buildAddonUserscript error/trusted/v3 paths, syncRemoteDistI
     fs.readdirSync = origReaddirSync;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-// ============================================================================
-// 9. Second-Pass Gap Closure Across All 8 Remote Web Modules
-// ============================================================================
-
-test('GAP-PASS: lan-server bindHost 0.0.0.0 auto-advertise & addon-collector prefs/skip-mainHook/untrusted/settings-snapshot', async () => {
+test('GAP-PASS: lan-server bindHost 0.0.0.0 auto-advertise & addon-collector prefs/skip-mainHook/untrusted/settings-snapshot', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0157', async () => {
   const tmpDir = makeTmpDir('extenra-gap1-');
   let srv = null;
   try {
@@ -2746,9 +1807,9 @@ test('GAP-PASS: lan-server bindHost 0.0.0.0 auto-advertise & addon-collector pre
     if (srv) await srv.close('cleanup');
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('GAP-PASS: transport direct ping state update & GM_deleteValue; bridge URL/settings/secrets/redirect/size edges', async () => {
+test('GAP-PASS: transport direct ping state update & GM_deleteValue; bridge URL/settings/secrets/redirect/size edges', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0158', async () => {
   const validToken = 'd'.repeat(48);
 
   // Transport: GM sync WITH GM_deleteValue + direct ping() without overrideCreds updating hostVersion/buildSha8/activePlugins
@@ -2865,434 +1926,4 @@ test('GAP-PASS: transport direct ping state update & GM_deleteValue; bridge URL/
   });
   assert.equal(remRes.ok, true);
   assert.equal(remoteNetCalled, true);
-});
-
-test('GAP-PASS: bootstrap disallowed origin, webcrypto unavailable, active controller methods, persisted settings, peer closeSharedDrawer, and Test Connection ping', async () => {
-  // 1. Disallowed origin catch
-  const { doc: dBad, win: wBad } = makeFakeDom({ href: 'https://evil.example.org/app' });
-  const badOrigin = await remoteBootstrapMod.bootRemoteWebHost({
-    doc: dBad,
-    win: wBad,
-    profile: makeValidProfile(),
-    kernel: createRendererKernel(dBad, wBad),
-  });
-  assert.equal(badOrigin.ok, false);
-  assert.equal(badOrigin.reason, 'ERR_ORIGIN_NOT_ALLOWED');
-
-  // 2. WebCrypto unavailable throws ERR_WEBCRYPTO_UNAVAILABLE
-  const origCryptoDesc = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
-  const { doc: dCry, win: wCry } = makeFakeDom();
-  try {
-    Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true, writable: true });
-    const bootPath = require.resolve('../../src/adapters/remote-web/remote-bootstrap');
-    delete require.cache[bootPath];
-    const { bootRemoteWebHost: bootRemoteNoCrypto } = require(bootPath);
-    try {
-      await assert.rejects(
-        () =>
-          bootRemoteNoCrypto({
-            doc: dCry,
-            win: wCry,
-            profile: makeValidProfile(),
-            kernel: createRendererKernel(dCry, wCry),
-          }),
-        /ERR_WEBCRYPTO_UNAVAILABLE/
-      );
-    } finally {
-      delete require.cache[bootPath];
-    }
-  } finally {
-    if (origCryptoDesc) Object.defineProperty(globalThis, 'crypto', origCryptoDesc);
-  }
-
-  // 3. Active controller methods, persisted settings hydration, selectable/failing settings tab, hostActions, Test Connection ping, and peer closeSharedDrawer
-  const { doc, win, storageMap } = makeFakeDom();
-  storageMap.set(
-    'remote-addon-host:test-remote-web:settings:trusted-persisted',
-    JSON.stringify({ status: 'ok', data: { persisted: true }, revision: 3 })
-  );
-  const baseKernel = createRendererKernel(doc, win);
-  let failSelect = true;
-  let hostActionInvoked = 0;
-  const wrappedKernel = {
-    ...baseKernel,
-    listSettingsTabs: () => [
-      { pluginId: 'trusted-persisted', tabId: 'tab-1', label: 'Tab 1', selectable: true },
-    ],
-    selectSettingsTab: () => (failSelect ? { ok: false, reason: 'ERR_FAIL' } : { ok: true }),
-    listHostActions: () => [
-      { pluginId: 'trusted-persisted', actionId: 'act-run', label: 'Run', runnable: true },
-      { pluginId: 'trusted-persisted', actionId: 'act-off', label: 'Off', runnable: false },
-    ],
-    invokeHostAction: () => {
-      hostActionInvoked += 1;
-      return { ok: true };
-    },
-  };
-
-  let pingCalled = 0;
-  let runCalled = false;
-  let capturedInitSettings = null;
-  const boot = await remoteBootstrapMod.bootRemoteWebHost({
-    doc,
-    win,
-    profile: makeValidProfile(),
-    kernel: wrappedKernel,
-    remoteTransport: {
-      getStatus: () => ({ configured: true, connected: false, baseUrl: 'https://h.example.com', lastError: null }),
-      isConnected: () => false,
-      async ping() {
-        pingCalled += 1;
-        return { ok: true };
-      },
-      async connectWithPairingCode() {
-        throw 'non_error_pair_fail';
-      },
-      async connect() {
-        throw 'non_error_manual_fail';
-      },
-      disconnect: () => ({ ok: true }),
-    },
-    packedAddons: [
-      {
-        pluginMeta: {
-          schemaVersion: 4,
-          apiVersion: 3,
-          pluginId: 'trusted-persisted',
-          displayName: 'Trusted Persisted',
-          version: '1.0.0',
-          trustLevel: 'trusted',
-          hasSettingsBridge: true,
-          capabilities: ['renderer'],
-          uiSlots: [],
-        },
-        settingsSpec: { fileName: 'tp.json', maxBytes: 4096 },
-        entryKey: 'index.js',
-        registerModules(defineJs) {
-          defineJs('index.js', (module) => {
-            module.exports = (handle) => {
-              runCalled = true;
-              capturedInitSettings =
-                handle && handle.settingsBridge && typeof handle.settingsBridge.getSettings === 'function'
-                  ? handle.settingsBridge.getSettings()
-                  : null;
-            };
-          });
-        },
-      },
-    ],
-  });
-  assert.equal(boot.ok, true);
-  const ctrl = boot.controller;
-  assert.equal(runCalled, true);
-  assert.ok(capturedInitSettings && capturedInitSettings.data);
-  assert.equal(capturedInitSettings.status, 'ok');
-  assert.deepEqual(capturedInitSettings.data, { persisted: true });
-  assert.equal(capturedInitSettings.revision, 3);
-  assert.equal(capturedInitSettings.reason, null);
-  assert.equal(capturedInitSettings.persistence, 'localStorage');
-
-  // Active controller methods (lines 1981, 1985, 1991)
-  assert.equal(ctrl.selectSettingsTab('trusted-persisted', 'tab-1').ok, false);
-  assert.equal(ctrl.listHostActions().length, 2);
-  assert.equal(ctrl.invokeHostAction('trusted-persisted', 'act-run').ok, true);
-  assert.equal(hostActionInvoked, 1);
-
-  const sr = ctrl.drawerUi.shadowRoot;
-  // Click failing settings tab (hits lines 916-917 onSelectedFail)
-  const tabCard = sr.querySelector('[data-settings-tab-id="tab-1"]');
-  assert.ok(tabCard);
-  tabCard.click({ isTrusted: true });
-
-  // Click host action button (untrusted & trusted) and verify runnable:false button is disabled
-  const runActBtn = sr.querySelector('[data-host-action-id="act-run"]');
-  const offActBtn = sr.querySelector('[data-host-action-id="act-off"]');
-  assert.equal(offActBtn.disabled, true);
-  runActBtn.click({ isTrusted: false });
-  runActBtn.click({ isTrusted: true });
-  assert.equal(hostActionInvoked, 2);
-
-  // Click Test Connection button -> invokes ping() (lines 1798-1800)
-  const testBtn = sr.querySelector('[data-rah-bridge-test="1"]');
-  testBtn.click({ isTrusted: true });
-  // Also click drawer tab with isTrusted: false (line 1257)
-  const firstTabBtn = sr.querySelector('.rah-tab');
-  firstTabBtn.click({ isTrusted: false });
-  firstTabBtn.click({ isTrusted: true });
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(pingCalled, 1);
-
-  // Peer coexist with selectable settings tab -> clicking peer tab triggers closeSharedDrawer (lines 1456-1463)
-  const peerWin = {
-    document: doc,
-    location: win.location,
-    localStorage: win.localStorage,
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  const peerBase = createRendererKernel(doc, peerWin);
-  const peerKernel = {
-    ...peerBase,
-    listSettingsTabs: () => [{ pluginId: 'peer-tab-addon', tabId: 'peer-t1', label: 'Peer T1', selectable: true }],
-    selectSettingsTab: () => ({ ok: true }),
-  };
-  const peerBoot = await remoteBootstrapMod.bootRemoteWebHost({
-    doc,
-    win: peerWin,
-    profile: makeValidProfile(),
-    kernel: peerKernel,
-    packedAddons: [
-      {
-        pluginMeta: {
-          schemaVersion: 4,
-          apiVersion: 3,
-          pluginId: 'peer-tab-addon',
-          displayName: 'Peer Tab Addon',
-          version: '1.0.0',
-          trustLevel: 'restricted',
-          capabilities: ['renderer'],
-          uiSlots: [],
-        },
-        entryKey: 'index.js',
-        registerModules(defineJs) {
-          defineJs('index.js', (module) => {
-            module.exports = () => {};
-          });
-        },
-      },
-    ],
-  });
-  assert.equal(peerBoot.ok, true);
-  assert.ok(peerBoot.controller && peerBoot.controller.drawerUi);
-  ctrl.drawerUi.setOpen(true);
-  const drawerHostEl = doc.getElementById('remote-addon-host-drawer-root');
-  const peerTabCard =
-    sr.querySelector('[data-settings-tab-id="peer-t1"]') ||
-    (drawerHostEl && drawerHostEl.querySelector('[data-settings-tab-id="peer-t1"]'));
-  assert.ok(peerTabCard);
-  peerTabCard.click({ isTrusted: true });
-  assert.equal(sr.querySelector('#rah-drawer-panel').hasAttribute('hidden'), true);
-
-  peerBoot.controller.dispose();
-  ctrl.dispose();
-});
-
-test('GAP-PASS: build-remote hostLibSha256/File, trustPolicyPath, window.document.write AST, packed buildDistRemote, and CLI main()', () => {
-  const tmpDir = makeTmpDir('extenra-build-gap-');
-  try {
-    // 1. normalizeHostLibUrl with hostLibSha256 & hostLibFile & mismatches
-    const libFile = path.join(tmpDir, 'host.lib.js');
-    fs.writeFileSync(libFile, 'console.log("hostlib");\n', 'utf8');
-    const fileSha = sha256Hex(fs.readFileSync(libFile));
-    const wrongSha = 'f'.repeat(64);
-
-    assert.throws(
-      () => buildRemoteMod.normalizeHostLibUrl('https://cdn.example.com/lib.js', ANTIGRAVITY_REMOTE_WEB_PROFILE, { hostLibSha256: 'bad' }),
-      /ERR_INVALID_HOST_LIB_SHA256/
-    );
-    assert.throws(
-      () => buildRemoteMod.normalizeHostLibUrl('https://cdn.example.com/lib.js', ANTIGRAVITY_REMOTE_WEB_PROFILE, { hostLibFile: path.join(tmpDir, 'nope.js') }),
-      /ERR_HOST_LIB_FILE_NOT_FOUND/
-    );
-    assert.throws(
-      () => buildRemoteMod.normalizeHostLibUrl('https://cdn.example.com/lib.js', ANTIGRAVITY_REMOTE_WEB_PROFILE, { hostLibSha256: wrongSha, hostLibFile: libFile }),
-      /ERR_HOST_LIB_SHA256_MISMATCH/
-    );
-    assert.throws(
-      () => buildRemoteMod.normalizeHostLibUrl(`https://cdn.example.com/lib.js#sha256=${wrongSha}`, ANTIGRAVITY_REMOTE_WEB_PROFILE, { hostLibSha256: fileSha }),
-      /ERR_HOST_LIB_SHA256_MISMATCH/
-    );
-    const pinnedUrl = buildRemoteMod.normalizeHostLibUrl('https://cdn.example.com/lib.js', ANTIGRAVITY_REMOTE_WEB_PROFILE, {
-      hostLibSha256: fileSha,
-      hostLibFile: libFile,
-    });
-    assert.equal(pinnedUrl, `https://cdn.example.com/lib.js#sha256=${fileSha}`);
-
-    // 2. buildModularAddonUserscriptMetaHeader with updateBaseUrl
-    const withUpd = buildRemoteMod.buildModularAddonUserscriptMetaHeader({
-      manifest: { schemaVersion: 4, pluginId: 'upd-p', displayName: 'Upd', version: '1.0.0' },
-      hostLibUrl: 'https://cdn.example.com/lib.js',
-      updateBaseUrl: 'https://upd.example.com/rel/',
-    });
-    assert.ok(withUpd.includes('@updateURL    https://upd.example.com/rel/upd-p.meta.js'));
-    assert.ok(withUpd.includes('@downloadURL  https://upd.example.com/rel/upd-p.user.js'));
-
-    // 3. verifyRemoteBundleAst window.document.write
-    const docWriteRes = buildRemoteMod.verifyRemoteBundleAst('window.document.write("<h1>x</h1>");');
-    assert.equal(docWriteRes.ok, false);
-    assert.ok(docWriteRes.violations.includes('FORBIDDEN_DOCUMENT_SINK:document.write'));
-
-    // 4. buildAddonUserscript with trustPolicyPath (invalid policy, unpinned mismatch, approved, and AST violation)
-    const pluginDir = path.join(tmpDir, 'p-trust');
-    const outDir = path.join(tmpDir, 'out-trust');
-    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
-    const goodSrc = 'module.exports = function (addonHost) { addonHost.log("approved"); };\n';
-    fs.writeFileSync(path.join(pluginDir, 'src', 'index.js'), goodSrc, 'utf8');
-    const stdBundle = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
-    const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
-    const goodBundleSha = snapshotRendererBundleInMemory(pluginDir, stdBundle).bundleSha256;
-    const manifestPath = path.join(pluginDir, 'manifest.json');
-    fs.writeFileSync(
-      manifestPath,
-      JSON.stringify({
-        schemaVersion: 4,
-        apiVersion: 3,
-        pluginId: 'p-trust',
-        displayName: 'P Trust',
-        version: '1.0.0',
-        trustLevel: 'trusted',
-        capabilities: ['renderer'],
-        entry: { rendererBundle: stdBundle },
-        isolation: { noTranslate: true, i18nSelfManaged: false },
-      }),
-      'utf8'
-    );
-
-    const badPolicy = path.join(tmpDir, 'bad-policy.json');
-    fs.writeFileSync(badPolicy, '{corrupt', 'utf8');
-    assert.throws(
-      () => buildRemoteMod.buildAddonUserscript({ manifestPath, pluginDir, targetDir: outDir, trustPolicyPath: badPolicy }),
-      /ERR_ADDON_TRUST_NOT_APPROVED/
-    );
-
-    const wrongPolicy = path.join(tmpDir, 'wrong-policy.json');
-    fs.writeFileSync(
-      wrongPolicy,
-      JSON.stringify({ schemaVersion: 2, approved: { 'p-trust': { rendererMode: 'bundle', rendererBundleSha256: wrongSha } } }),
-      'utf8'
-    );
-    assert.throws(
-      () => buildRemoteMod.buildAddonUserscript({ manifestPath, pluginDir, targetDir: outDir, trustPolicyPath: wrongPolicy }),
-      /ERR_ADDON_TRUST_NOT_APPROVED:p-trust:/
-    );
-
-    const okPolicy = path.join(tmpDir, 'ok-policy.json');
-    fs.writeFileSync(
-      okPolicy,
-      JSON.stringify({ schemaVersion: 2, approved: { 'p-trust': { rendererMode: 'bundle', rendererBundleSha256: goodBundleSha } } }),
-      'utf8'
-    );
-    const approvedBuilt = buildRemoteMod.buildAddonUserscript({
-      manifestPath,
-      pluginDir,
-      targetDir: outDir,
-      trustPolicyPath: okPolicy,
-      updateBaseUrl: 'https://upd.example.com',
-    });
-    assert.equal(approvedBuilt.ok, true);
-    assert.equal(approvedBuilt.buildManifest.trustPinned, true);
-
-    // AST violation in buildAddonUserscript
-    const badAstDir = path.join(tmpDir, 'p-bad-ast');
-    fs.mkdirSync(path.join(badAstDir, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(badAstDir, 'src', 'index.js'), 'eval("boom");\n', 'utf8');
-    const badAstManifest = path.join(badAstDir, 'manifest.json');
-    fs.writeFileSync(
-      badAstManifest,
-      JSON.stringify({
-        schemaVersion: 4,
-        apiVersion: 3,
-        pluginId: 'p-bad-ast',
-        displayName: 'Bad AST',
-        version: '1.0.0',
-        trustLevel: 'restricted',
-        capabilities: ['renderer'],
-        entry: { rendererBundle: stdBundle },
-        isolation: { noTranslate: true, i18nSelfManaged: false },
-      }),
-      'utf8'
-    );
-    assert.throws(
-      () => buildRemoteMod.buildAddonUserscript({ manifestPath: badAstManifest, pluginDir: badAstDir, targetDir: outDir }),
-      /PACKED_ADDON_AST_VIOLATIONS|MODULAR_ADDON_USERSCRIPT_AST_VIOLATIONS/
-    );
-
-    // 5. buildDistRemote packed mode with 1 valid addon + 1 rejected addon
-    const packAddons = path.join(tmpDir, 'pack-addons');
-    const packPlugins = path.join(tmpDir, 'pack-plugins');
-    fs.mkdirSync(packAddons, { recursive: true });
-    fs.mkdirSync(path.join(packPlugins, 'good-one', 'src'), { recursive: true });
-    fs.writeFileSync(path.join(packPlugins, 'good-one', 'src', 'index.js'), 'module.exports = function (addonHost) { addonHost.log("hi"); };\n', 'utf8');
-    fs.writeFileSync(
-      path.join(packAddons, 'good-one.json'),
-      JSON.stringify({
-        schemaVersion: 4,
-        apiVersion: 3,
-        pluginId: 'good-one',
-        displayName: 'Good One',
-        version: '1.0.0',
-        trustLevel: 'restricted',
-        capabilities: ['renderer'],
-        entry: { rendererBundle: stdBundle },
-        isolation: { noTranslate: true, i18nSelfManaged: false },
-      }),
-      'utf8'
-    );
-    fs.writeFileSync(path.join(packAddons, 'bad-one.json'), JSON.stringify({ schemaVersion: 2, pluginId: 'BAD!!' }), 'utf8');
-    const packedDist = buildRemoteMod.buildDistRemote({
-      targetDir: path.join(tmpDir, 'dist-packed'),
-      noAddons: false,
-      addonsDir: packAddons,
-      pluginsRootDir: packPlugins,
-      configJsonPath: null,
-      trustPolicyPath: null,
-      remotePrefsPath: null,
-      strictTrustPolicy: false,
-    });
-    assert.equal(packedDist.ok, true);
-    assert.equal(packedDist.buildManifest.addonCount, 1);
-    assert.equal(packedDist.buildManifest.rejectedCount, 1);
-
-    // 6. CLI main() invocations via child Node process (covered by Node V8 coverage!)
-    const scriptPath = path.resolve(__dirname, '../../scripts/build-remote.js');
-    const cliAddonOut = path.join(tmpDir, 'cli-addon-out');
-    const cliDistOut = path.join(tmpDir, 'cli-dist-out');
-
-    const checkAddonJson = JSON.parse(
-      execFileSync(
-        process.execPath,
-        [scriptPath, '--build-addon-userscript', '--check', '--manifest', manifestPath, '--plugin-dir', pluginDir, '--trust-policy', okPolicy],
-        { encoding: 'utf8' }
-      )
-    );
-    assert.equal(checkAddonJson.ok, true);
-    assert.equal(checkAddonJson.mode, 'check');
-
-    const buildAddonJson = JSON.parse(
-      execFileSync(
-        process.execPath,
-        [scriptPath, '--build-addon-userscript', '--manifest', manifestPath, '--plugin-dir', pluginDir, '--trust-policy', okPolicy, '--out-dir', cliAddonOut],
-        { encoding: 'utf8' }
-      )
-    );
-    assert.equal(buildAddonJson.ok, true);
-    assert.equal(buildAddonJson.mode, 'build');
-
-    const buildDistJson = JSON.parse(
-      execFileSync(process.execPath, [scriptPath, '--no-addons', '--out-dir', cliDistOut], { encoding: 'utf8' })
-    );
-    assert.equal(buildDistJson.ok, true);
-    assert.equal(buildDistJson.mode, 'build');
-
-    const checkDistJson = JSON.parse(
-      execFileSync(process.execPath, [scriptPath, '--no-addons', '--check', '--out-dir', cliDistOut], { encoding: 'utf8' })
-    );
-    assert.equal(checkDistJson.ok, true);
-    assert.equal(checkDistJson.comparedCommittedManifest, true);
-
-    // Drift detection branch in CLI --check
-    const mfPath = path.join(cliDistOut, 'build-manifest.json');
-    const drifted = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
-    drifted.buildSha256 = '0'.repeat(64);
-    fs.writeFileSync(mfPath, JSON.stringify(drifted, null, 2), 'utf8');
-    let driftFailed = false;
-    try {
-      execFileSync(process.execPath, [scriptPath, '--no-addons', '--check', '--out-dir', cliDistOut], { encoding: 'utf8', stdio: 'pipe' });
-    } catch (err) {
-      driftFailed = err.status === 1 && String(err.stderr || '').includes('REMOTE_BUILD_DRIFT_DETECTED');
-    }
-    assert.equal(driftFailed, true);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
+}));

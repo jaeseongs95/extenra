@@ -47,6 +47,8 @@ const {
   cmdCheck,
   cmdBuildOrPack,
 } = require('../../packages/sdk/bin/ag-addon');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('SEC');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -280,7 +282,7 @@ function makeFakeSettingsDom() {
   return { doc, win };
 }
 
-test('TC-SECURITY: Desktop Admin UI uses closed Shadow DOM, blocks synthetic clicks (isTrusted=false), and never exposes pairingCode to renderer', async () => {
+test('TC-SECURITY: Desktop Admin UI uses closed Shadow DOM, blocks synthetic clicks (isTrusted=false), and never exposes pairingCode to renderer', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0028', async () => {
   const tmpDir = makeTmpDir('extenra-sec01-');
   const bridgeServer = createRemoteBridgeServer({
     configPath: path.join(tmpDir, 'remote-bridge.json'),
@@ -403,9 +405,9 @@ test('TC-SECURITY: Desktop Admin UI uses closed Shadow DOM, blocks synthetic cli
     await bridgeServer.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-SECURITY: Remote Web removes window.__remoteAddonHost_*, seals registerAddon against trusted escalation, and masks globalThis.GM_*', async () => {
+test('TC-SECURITY: Remote Web removes window.__remoteAddonHost_*, seals registerAddon against trusted escalation, and masks globalThis.GM_*', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0029', async () => {
   // 1. Direct bootRemoteWebHost does NOT expose win[__remoteAddonHost_*] and duplicate boot returns controller: null
   const { doc, win } = makeFakeSettingsDom();
   const kernel = createRendererKernel(doc, win);
@@ -552,9 +554,9 @@ ${bundleSrc}
     winCtrl: 'undefined',
     hasBridgeCtor: false,
   });
-});
+}));
 
-test('TC-SECURITY: MV3 declares storage permission, uses chrome.storage.local, and NEVER persists Bearer tokens or HTTPS allowlists in window.localStorage', async () => {
+test('TC-SECURITY: MV3 declares storage permission, uses chrome.storage.local, and NEVER persists Bearer tokens or HTTPS allowlists in window.localStorage', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0030', async () => {
   // 1. MV3 manifest declares minimal ["storage"] permission
   const mv3 = buildMv3ExtensionManifest({
     profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
@@ -640,9 +642,9 @@ test('TC-SECURITY: MV3 declares storage permission, uses chrome.storage.local, a
   assert.equal(lsMap.size, 0);
   assert.equal(mv3Bridge.getStatus().storageKind, 'chrome-storage-local');
   mv3Bridge.dispose();
-});
+}));
 
-test('TC-SECURITY & TC-SECURITY(AST): @extenra/sdk ag-addon blocks path traversal/symlinks and detects AST/computed sinks', async (t) => {
+test('TC-SECURITY & TC-SECURITY(AST): @extenra/sdk ag-addon blocks path traversal/symlinks and detects AST/computed sinks', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0031', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0182'], async (t) => {
   const tmpDir = makeTmpDir('extenra-sec04-');
   try {
     const outsideSecret = path.join(tmpDir, 'outside-secret.js');
@@ -739,9 +741,9 @@ test('TC-SECURITY & TC-SECURITY(AST): @extenra/sdk ag-addon blocks path traversa
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-SECURITY: Standalone Remote Web GM_xmlhttpRequest uses redirect:manual, validates every hop, and strips sensitive headers cross-origin', async () => {
+test('TC-SECURITY: Standalone Remote Web GM_xmlhttpRequest uses redirect:manual, validates every hop, and strips sensitive headers cross-origin', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0032', async () => {
   const seenHops = [];
   const bridge = createRemoteHostBridge({
     win: {},
@@ -828,9 +830,9 @@ test('TC-SECURITY: Standalone Remote Web GM_xmlhttpRequest uses redirect:manual,
   assert.equal(legacyRes.ok, false);
   assert.equal(legacyRes.reason, 'ERR_NET_REDIRECT_CROSS_ORIGIN_SENSITIVE');
   bridge.dispose();
-});
+}));
 
-test('TC-SECURITY: GitHub Actions workflows prevent shell injection, pin action SHAs & SDK version, and set minimal permissions', () => {
+test('TC-SECURITY: GitHub Actions workflows prevent shell injection, pin action SHAs & SDK version, and set minimal permissions', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0033', () => {
   const addonReleaseYml = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'templates', 'addon-release.yml'), 'utf8');
   const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   const sonarYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'sonarqube.yml'), 'utf8');
@@ -859,9 +861,9 @@ test('TC-SECURITY: GitHub Actions workflows prevent shell injection, pin action 
       assert.match(ref, /@[0-9a-f]{40}$/, `${name} action ${ref} MUST be pinned to a 40-char commit SHA`);
     }
   }
-});
+}));
 
-test('TC-SECURITY: host-admin-service persists host-owned netApprovals in host-preferences.json and preserves hostLocale', () => {
+test('TC-SECURITY: host-admin-service persists host-owned netApprovals in host-preferences.json and preserves hostLocale', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0034', () => {
   const tmpDir = makeTmpDir('extenra-sec07-');
   try {
     const hostPrefsPath = path.join(tmpDir, 'host-preferences.json');
@@ -892,9 +894,9 @@ test('TC-SECURITY: host-admin-service persists host-owned netApprovals in host-p
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-SECURITY & TC-SECURITY(LAN): event-bus reserves host:* for __host__ and remote-lan-server verifies token in constant time', async () => {
+test('TC-SECURITY & TC-SECURITY(LAN): event-bus reserves host:* for __host__ and remote-lan-server verifies token in constant time', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0035', async () => {
   // SECURITY: event-bus
   const bus = createEventBus();
   const received = [];
@@ -944,13 +946,13 @@ test('TC-SECURITY & TC-SECURITY(LAN): event-bus reserves host:* for __host__ and
     if (srv) await srv.close();
     fs.rmSync(distDir, { recursive: true, force: true });
   }
-});
+}));
 
 // ============================================================================
 // Hardening Independent Re-Audit Exploit Regression Suite (TC-REG .. TC-REG)
 // ============================================================================
 
-test('TC-REG: host-settings-ui captures DOM/Event primordials before addon execution and defeats prototype hijacking + fake {isTrusted:true} events', async () => {
+test('TC-REG: host-settings-ui captures DOM/Event primordials before addon execution and defeats prototype hijacking + fake {isTrusted:true} events', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0036', async () => {
   const _evTypeBrand = new WeakMap();
   const _evTrustedBrand = new WeakMap();
   const _evCurrentTargetBrand = new WeakMap();
@@ -1236,9 +1238,9 @@ test('TC-REG: host-settings-ui captures DOM/Event primordials before addon execu
   }
   assert.equal(adminMutations, 0, 'REG: Forged/untrusted clicks MUST NEVER trigger any admin IPC mutation');
   ui.dispose();
-});
+}));
 
-test('TC-REG & TC-REG & TC-REG: Remote Web seals publicFacade.bootRemoteWebHost, blocks docGenId:2 re-entry, non-configurably masks GM_* prototype chain, and defaults buildDistRemote drawer to closed', async () => {
+test('TC-REG & TC-REG & TC-REG: Remote Web seals publicFacade.bootRemoteWebHost, blocks docGenId:2 re-entry, non-configurably masks GM_* prototype chain, and defaults buildDistRemote drawer to closed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0037', async () => {
   // 1. REG: Prototype-chain GM_* masking with configurable: false
   const gmStore = new Map([['addon-host-remote-bridge-conn', JSON.stringify({ baseUrl: 'http://127.0.0.1:19384', token: 's'.repeat(40) })]]);
   const gmProto = {
@@ -1371,9 +1373,9 @@ ${bundleSrc}
   } finally {
     fs.rmSync(tmpDist, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String primordial immunity, and expanded AST/fallback sink detection', async (t) => {
+test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String primordial immunity, and expanded AST/fallback sink detection', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0038', async (t) => {
   // 1. REG: event-bus host:* guard survives String.prototype.startsWith/toLowerCase/trim poisoning
   const bus = createEventBus();
   const origStartsWith = String.prototype.startsWith;
@@ -1476,13 +1478,13 @@ test('TC-REG & TC-REG & TC-REG: dangling symlink rejection, event-bus String pri
   // Safe regex + template literal + callback setTimeout MUST still pass
   const safeCode = 'const re = /\'\\//g;\nconst s = `hello ${name}`;\nsetTimeout(() => console.log(s, re), 50);\n';
   assert.equal(scanUnsafeSinksAst(safeCode).ok, true);
-});
+}));
 
 // ============================================================================
 // Hardening Independent Re-Audit Exploit Regression Suite (TC-REG .. TC-REG)
 // ============================================================================
 
-test('TC-REG: host-settings-ui defeats Function.prototype.call, Node/Element prototype, Symbol.hasInstance hijacking & supports Chromium own isTrusted', async () => {
+test('TC-REG: host-settings-ui defeats Function.prototype.call, Node/Element prototype, Symbol.hasInstance hijacking & supports Chromium own isTrusted', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0039', async () => {
   const _evTypeBrand = new WeakMap();
   const _evCurrentTargetBrand = new WeakMap();
 
@@ -1759,9 +1761,9 @@ test('TC-REG: host-settings-ui defeats Function.prototype.call, Node/Element pro
     Function.prototype.call = origFnCall;
     ui.dispose();
   }
-});
+}));
 
-test('TC-REG (REG): Remote Web registerAddon restricted addon impersonating Desktop trusted pluginId CANNOT trigger Desktop secretHeaders injection', async () => {
+test('TC-REG (REG): Remote Web registerAddon restricted addon impersonating Desktop trusted pluginId CANNOT trigger Desktop secretHeaders injection', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0040', async () => {
   const { doc, win } = makeFakeSettingsDom();
   const kernel = createRendererKernel(doc, win);
   let remoteNetCalls = 0;
@@ -1851,9 +1853,9 @@ test('TC-REG (REG): Remote Web registerAddon restricted addon impersonating Desk
   } finally {
     boot.controller.dispose();
   }
-});
+}));
 
-test('TC-REG: event-bus host:* reservation and delivery survive Function.prototype.call + Map/Set/String prototype poisoning', () => {
+test('TC-REG: event-bus host:* reservation and delivery survive Function.prototype.call + Map/Set/String prototype poisoning', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0041', () => {
   const bus = createEventBus();
   let receivedHost = 0;
   bus.on('listener-addon', 'host:status', () => {
@@ -1908,9 +1910,9 @@ test('TC-REG: event-bus host:* reservation and delivery survive Function.prototy
     Set.prototype.forEach = origSetForEach;
     Array.from = origArrayFrom;
   }
-});
+}));
 
-test('TC-REG: ag-addon unified Acorn AST scanner catches Unicode escapes, parens, sequences, static templates, eval/Function aliases, tagged templates, and DOM/Worker sinks', () => {
+test('TC-REG: ag-addon unified Acorn AST scanner catches Unicode escapes, parens, sequences, static templates, eval/Function aliases, tagged templates, and DOM/Worker sinks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0042', () => {
   const indirectSinkPayloadsB = [
     'el.\\u0069nnerHTML = "<b>x</b>";',
     'el.\\u{69}nnerHTML = "<b>x</b>";',
@@ -1936,4 +1938,4 @@ test('TC-REG: ag-addon unified Acorn AST scanner catches Unicode escapes, parens
   }
   const safeCode = 'const el = document.createElement("div"); el.setAttribute("data-safe", "1"); const obj = { eval: 1 };\n';
   assert.equal(scanUnsafeSinksAst(safeCode).ok, true);
-});
+}));

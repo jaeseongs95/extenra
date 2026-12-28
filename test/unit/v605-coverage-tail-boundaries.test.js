@@ -52,6 +52,8 @@ const {
   getLockDiagnostics,
 } = require('../../src/adapters/fs-lock-atomic');
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function makeTempDir(prefix = 'extenra-tail-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -496,7 +498,7 @@ function makeFakeValidDistRuntime(rootDir) {
 // ---------------------------------------------------------------------------
 // 1. packages/sdk/src/test-host.js
 // ---------------------------------------------------------------------------
-test('test-host rejects config scope calls after host access revocation and surfaces non-ENOENT manifest stat errors', async () => {
+test('test-host rejects config scope calls after host access revocation and surfaces non-ENOENT manifest stat errors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0534', async () => {
   const tmp = makeTempDir('extenra-th-');
   try {
     const host = createTestHost({
@@ -583,12 +585,12 @@ test('test-host rejects config scope calls after host access revocation and surf
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 2. src/runtime/main/settings-bridge.js
 // ---------------------------------------------------------------------------
-test('settings-bridge handles async retry rejection and dispose races during sync/async watcher setup', async () => {
+test('settings-bridge handles async retry rejection and dispose races during sync/async watcher setup', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0535', async () => {
   const tmp = makeTempDir('extenra-sb-');
   try {
     const settingsDir = path.join(tmp, 'settings');
@@ -790,12 +792,12 @@ test('settings-bridge handles async retry rejection and dispose races during syn
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 3. src/runtime/main/loopback-port-allocator.js
 // ---------------------------------------------------------------------------
-test('loopback-port-allocator logs task errors, rollback errors, cleanup errors, dispose errors, and caps rotate cooldown map', async () => {
+test('loopback-port-allocator logs task errors, rollback errors, cleanup errors, dispose errors, and caps rotate cooldown map', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0536', async () => {
   const tmp = makeTempDir('extenra-lpa-');
   try {
     const diags = [];
@@ -952,12 +954,12 @@ test('loopback-port-allocator logs task errors, rollback errors, cleanup errors,
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 4. src/runtime/renderer/host-settings-ui.js
 // ---------------------------------------------------------------------------
-test('host-settings-ui covers tablist nav items, keyboard activation, style restore, theme sync, rejected bridge actions, and bridge section scroll error fallbacks', async () => {
+test('host-settings-ui covers tablist nav items, keyboard activation, style restore, theme sync, rejected bridge actions, and bridge section scroll error fallbacks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0537', async () => {
   const { win, doc, body, makeNode } = createFakeDom();
   const listParent = makeNode('div');
   listParent.setAttribute('role', 'tablist');
@@ -1137,12 +1139,12 @@ test('host-settings-ui covers tablist nav items, keyboard activation, style rest
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(ui2.openHostBridgeSection(), true);
   ui2.dispose();
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 5. src/runtime/main/main-hook-runner.js
 // ---------------------------------------------------------------------------
-test('main-hook-runner logs port release error, late timeout dispose/reject errors, and disposeAll errors', async () => {
+test('main-hook-runner logs port release error, late timeout dispose/reject errors, and disposeAll errors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0538', async () => {
   const tmp = makeTempDir('extenra-mhr-');
   try {
     const pluginsRootDir = path.join(tmp, 'plugins');
@@ -1217,12 +1219,12 @@ test('main-hook-runner logs port release error, late timeout dispose/reject erro
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 6. src/runtime/main/github-addon-installer.js
 // ---------------------------------------------------------------------------
-test('github-addon-installer rolls back fresh install when addonsDir check or manifest write fails and warns when renderer hash fails', async () => {
+test('github-addon-installer rolls back fresh install when addonsDir check or manifest write fails and warns when renderer hash fails', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0539', async () => {
   const tmp = makeTempDir('extenra-gh-');
   try {
     const pluginId = 'com.example.gh-tail';
@@ -1397,12 +1399,12 @@ test('github-addon-installer rolls back fresh install when addonsDir check or ma
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 7. scripts/build-remote.js
 // ---------------------------------------------------------------------------
-test('build-remote guards static string replace overflow and detects missing or tampered output files in --check mode', () => {
+test('build-remote guards static string replace overflow and detects missing or tampered output files in --check mode', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0540', () => {
   const tmp = makeTempDir('extenra-br-');
   const prevExitCode = process.exitCode;
   try {
@@ -1467,12 +1469,12 @@ test('build-remote guards static string replace overflow and detects missing or 
     process.exitCode = prevExitCode;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 8. src/runtime/main/update-survival-hook.js
 // ---------------------------------------------------------------------------
-test('update-survival-hook fails open on stat errors, unlink errors, ack errors, and updater wrap throws', () => {
+test('update-survival-hook fails open on stat errors, unlink errors, ack errors, and updater wrap throws', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0541', () => {
   const tmp = makeTempDir('extenra-ush-');
   try {
     const cliEntry = path.join(tmp, 'cli.js');
@@ -1635,12 +1637,12 @@ test('update-survival-hook fails open on stat errors, unlink errors, ack errors,
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 9. src/adapters/remote-web/remote-host-transport.js
 // ---------------------------------------------------------------------------
-test('remote-host-transport rejects malformed base64url padding/bits and blocks GM XHR redirects', async () => {
+test('remote-host-transport rejects malformed base64url padding/bits and blocks GM XHR redirects', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0542', async () => {
   // Valid padded base64url encoding of JSON pairing payload works
   const payloadJson = JSON.stringify({
     v: 1,
@@ -1727,12 +1729,12 @@ test('remote-host-transport rejects malformed base64url padding/bits and blocks 
   assert.equal(capturedFetchInits[1].redirect, 'manual');
   assert.equal(rfRedirected.ok, false);
   assert.equal(rfRedirected.reason, 'ERR_REMOTE_BRIDGE_REDIRECT_BLOCKED');
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 10. src/runtime/main/renderer-injector.js
 // ---------------------------------------------------------------------------
-test('renderer-injector logs post-failure dispose and abort-clear errors, supports listeners without once, and cleans partial attach state', async () => {
+test('renderer-injector logs post-failure dispose and abort-clear errors, supports listeners without once, and cleans partial attach state', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0543', async () => {
   const tmp = makeTempDir('extenra-ri-');
   try {
     const pluginDir = path.join(tmp, 'plugins', 'com.example.ri');
@@ -1871,12 +1873,12 @@ test('renderer-injector logs post-failure dispose and abort-clear errors, suppor
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 11. src/adapters/electron/electron-host-lifecycle-port.js
 // ---------------------------------------------------------------------------
-test('electron-host-lifecycle-port reports meta write warnings, malformed loader rel path fallback, and runtime stage cleanup/rollback warnings', () => {
+test('electron-host-lifecycle-port reports meta write warnings, malformed loader rel path fallback, and runtime stage cleanup/rollback warnings', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0544', () => {
   const tmp = makeTempDir('extenra-ehlp-');
   try {
     const distDir = path.join(tmp, 'dist-runtime');
@@ -1988,12 +1990,12 @@ test('electron-host-lifecycle-port reports meta write warnings, malformed loader
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 12. src/adapters/electron/update-reconciler.js
 // ---------------------------------------------------------------------------
-test('update-reconciler validates corrupt reconcile state, executable safety, and handoff signal cleanup warnings', async () => {
+test('update-reconciler validates corrupt reconcile state, executable safety, and handoff signal cleanup warnings', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0545', async () => {
   const tmp = makeTempDir('extenra-ur-');
   try {
     // Unsafe path
@@ -2112,12 +2114,12 @@ test('update-reconciler validates corrupt reconcile state, executable safety, an
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 13. src/runtime/main/update-manager.js
 // ---------------------------------------------------------------------------
-test('update-manager handles manifest fallback errors, stale host update epoch race, and scheduler tick errors', async (t) => {
+test('update-manager handles manifest fallback errors, stale host update epoch race, and scheduler tick errors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0546', async (t) => {
   const tmp = makeTempDir('extenra-um-');
   try {
     const addonsDir = path.join(tmp, 'addons');
@@ -2274,12 +2276,12 @@ test('update-manager handles manifest fallback errors, stale host update epoch r
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 14. src/runtime/main/net-fetch-broker.js
 // ---------------------------------------------------------------------------
-test('net-fetch-broker logs abort detach/destroy/controller errors and blocks forbidden headers injected on redirect hops', async () => {
+test('net-fetch-broker logs abort detach/destroy/controller errors and blocks forbidden headers injected on redirect hops', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0547', async () => {
   const diags = [];
   const recordDiag = (level, code, detail) => diags.push({ level, code, detail });
 
@@ -2421,12 +2423,12 @@ test('net-fetch-broker logs abort detach/destroy/controller errors and blocks fo
   } finally {
     await new Promise((r) => redirServer.close(r));
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 15. src/runtime/main/remote-bridge-server.js
 // ---------------------------------------------------------------------------
-test('remote-bridge-server handles config read/stat/bundle-read failures, expired rate-limit window, and concurrent token resync', async () => {
+test('remote-bridge-server handles config read/stat/bundle-read failures, expired rate-limit window, and concurrent token resync', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0548', async () => {
   const tmp = makeTempDir('extenra-rbs-');
   try {
     const remoteDistDir = path.join(tmp, 'remote');
@@ -2562,12 +2564,12 @@ test('remote-bridge-server handles config read/stat/bundle-read failures, expire
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 16. src/adapters/fs-lock-atomic.js
 // ---------------------------------------------------------------------------
-test('fs-lock-atomic records heartbeat/close/release warnings and re-checks stale reclaim race safely', async (t) => {
+test('fs-lock-atomic records heartbeat/close/release warnings and re-checks stale reclaim race safely', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0549', async (t) => {
   const tmp = makeTempDir('extenra-lock-');
   try {
     // Case 16a: heartbeat triggers DIR_LUTIMES_FAILED and OWNER_FD_CLOSE_FAILED warnings
@@ -2683,4 +2685,4 @@ test('fs-lock-atomic records heartbeat/close/release warnings and re-checks stal
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));

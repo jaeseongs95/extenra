@@ -48,6 +48,8 @@ const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravi
 const { analyzeModuleGraph } = require('../../packages/sdk/src/js-sink-analyzer');
 const { transpileEsmTreeToCjsDir } = require('../../packages/sdk/src/esm-cjs-transpiler');
 const { createTestHost } = require('../../packages/sdk/src/test-host');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 const SDK_CLI = path.resolve(__dirname, '..', '..', 'packages', 'sdk', 'bin', 'ag-addon.js');
 
@@ -128,7 +130,7 @@ function createBootedTestKernel() {
 // ============================================================================
 // Domain 1: Closure Breakout & Remote Web Lexical Isolation
 // ============================================================================
-test('TC-V600-01: plugin-module-emitter blocks closure breakout and shadows GM_* / internal bindings on Remote Web', () => {
+test('TC-V600-01: plugin-module-emitter blocks closure breakout and shadows GM_* / internal bindings on Remote Web', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0367', () => {
   const breakoutPayloads = [
     '}; globalThis.__escaped = 1; //',
     '/* comment */ })(); (() => {',
@@ -291,12 +293,12 @@ process.stdout.write(JSON.stringify({
 `));
   assert.equal(bundleOut.packedLen, 1);
   assert.deepEqual(bundleOut.exportsOut, { gm: 'undefined', cap: 'undefined', req: 'undefined' });
-});
+}));
 
 // ============================================================================
 // Domain 2: 3-Pass verifyRemoteBundleAst Hardening & Valid Bundle Parity
 // ============================================================================
-test('TC-V600-02: verifyRemoteBundleAst rejects smuggling/wrapper bypasses and accepts valid host, curated, and modular userscripts', () => {
+test('TC-V600-02: verifyRemoteBundleAst rejects smuggling/wrapper bypasses and accepts valid host, curated, and modular userscripts', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0368', () => {
   // Valid host library & curated all-in-one must pass with 0 violations
   const hostLib = buildHostLibrarySource();
   assert.equal(verifyRemoteBundleAst(hostLib, { isHostBundle: true }).ok, true);
@@ -467,12 +469,12 @@ test('TC-V600-02: verifyRemoteBundleAst rejects smuggling/wrapper bypasses and a
     assert.equal(res.ok, false, `Expected verifyRemoteBundleAst rejection for: ${tc.name}`);
     assert.ok(Array.isArray(res.violations) && res.violations.length > 0, `Expected non-empty violations for: ${tc.name}`);
   }
-});
+}));
 
 // ============================================================================
 // Domain 3: Kernel Module Loader Security (Prototype Pollution, Seal, JSON Depth, Freeze, Rollback)
 // ============================================================================
-test('TC-V600-03: kernel.runStagedModuleBundle is prototype-immune, seals registry, freezes JSON, enforces depth<=64, and rolls back on throw', async () => {
+test('TC-V600-03: kernel.runStagedModuleBundle is prototype-immune, seals registry, freezes JSON, enforces depth<=64, and rolls back on throw', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0369', async () => {
   const { kernel, hostToken } = createBootedTestKernel();
   assert.equal(typeof kernel.runStagedPlugin, 'undefined', 'Legacy runStagedPlugin must be removed in v6.0.0');
   assert.equal(typeof kernel.runStagedModuleBundle, 'function');
@@ -618,12 +620,12 @@ Map.prototype.get = function poisonedMapGet() { throw new Error('POISONED_MAP_GE
     jsonFrozenThrew: true,
   });
   assert.ok(kernelChildOut.sealedErrMsg && /ERR_BUNDLE_REGISTRY_SEALED/.test(kernelChildOut.sealedErrMsg));
-});
+}));
 
 // ============================================================================
 // Domain 4: Cross-Module Sink Smuggling & Sound SCC Convergence
 // ============================================================================
-test('TC-V600-04: analyzeModuleGraph blocks cross-module sink smuggling, class/bind/Promise/orphan attacks, and passes benign cyclic SCC', () => {
+test('TC-V600-04: analyzeModuleGraph blocks cross-module sink smuggling, class/bind/Promise/orphan attacks, and passes benign cyclic SCC', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0370', () => {
   const blockedGraphs = [
     {
       name: 'direct cross-module eval export',
@@ -707,12 +709,12 @@ test('TC-V600-04: analyzeModuleGraph blocks cross-module sink smuggling, class/b
     'index.js'
   );
   assert.equal(benignRes.ok, true, `Expected benign cyclic graph to pass: ${JSON.stringify(benignRes.violations)}`);
-});
+}));
 
 // ============================================================================
 // Domain 5: --from-esm Semantics, Rejections, Pack SHA256SUMS, and mountPluginDir
 // ============================================================================
-test('TC-V600-05: --from-esm enforces immutable acyclic DAG semantics and integrates cleanly with ag-addon pack & test-host.mountPluginDir', async () => {
+test('TC-V600-05: --from-esm enforces immutable acyclic DAG semantics and integrates cleanly with ag-addon pack & test-host.mountPluginDir', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0371', async () => {
   const rejectedEsmCases = [
     { name: 'mutable export let', files: { 'index.js': 'export let count = 1; count = 2;\n' } },
     { name: 'mutable export var', files: { 'index.js': 'export var flag = true;\n' } },
@@ -816,12 +818,12 @@ test('TC-V600-05: --from-esm enforces immutable acyclic DAG semantics and integr
   } finally {
     fs.rmSync(goodDir, { recursive: true, force: true });
   }
-});
+}));
 
 // ============================================================================
 // Domain 6: Cross-OS FS Safety, Stat-Vector Cache Invalidation & Legacy v3/v5 Fail-Closed Rejection
 // ============================================================================
-test('TC-V600-06: snapshot/stat-vector enforce Windows & cross-OS FS invariants and host fails closed on legacy v3/v5 contracts', () => {
+test('TC-V600-06: snapshot/stat-vector enforce Windows & cross-OS FS invariants and host fails closed on legacy v3/v5 contracts', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0372', () => {
   // 6a. Fail-closed rejection of v3 manifest & legacy rendererScript
   const v3Res = validateAddonManifest({
     schemaVersion: 3,
@@ -919,12 +921,12 @@ test('TC-V600-06: snapshot/stat-vector enforce Windows & cross-OS FS invariants 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
 // ============================================================================
 // Domain 7: Exhaustive Edge & Boundary Guards for Emitter, Snapshot, and --from-esm
 // ============================================================================
-test('TC-V600-07: emitter, bundle snapshot, and ESM transpiler enforce edge limits, exclusions, and syntax boundaries', () => {
+test('TC-V600-07: emitter, bundle snapshot, and ESM transpiler enforce edge limits, exclusions, and syntax boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0373', () => {
   const {
     preprocessModuleSource,
     validateModuleFunctionBodySyntax,
@@ -1088,4 +1090,4 @@ test('TC-V600-07: emitter, bundle snapshot, and ESM transpiler enforce edge limi
   } finally {
     fs.rmSync(esmTmp, { recursive: true, force: true });
   }
-});
+}));

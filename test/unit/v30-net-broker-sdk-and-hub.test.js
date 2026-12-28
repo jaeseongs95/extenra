@@ -1,36 +1,24 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const http = require('node:http');
-const crypto = require('node:crypto');
-const { spawnSync } = require('node:child_process');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+const {
+  assert,
+  fs,
+  os,
+  path,
+  http,
+  crypto,
+  spawnSync,
+  createNetFetchBroker,
+  createRemoteHostBridge,
+  buildCuratedAllInOneUserscript,
+  buildHubFiles,
+  runIsolatedNodeScript,
+} = require('./v30-net-broker-sdk-and-hub.helpers');
+veridgerKind('UNIT');
 
-const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
-const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
-const { defineAddon, h, createTestHost } = require('../../packages/sdk/src');
-const { cmdInit, cmdCheck, cmdBuildOrPack } = require('../../packages/sdk/bin/ag-addon');
-const { buildCuratedAllInOneUserscript, buildHubFiles } = require('../../scripts/build-hub');
-
-function runIsolatedNodeScript(source, timeout = 10000) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-child-'));
-  const file = path.join(dir, 'run.cjs');
-  try {
-    fs.writeFileSync(file, source, 'utf8');
-    const res = spawnSync(process.execPath, [file], { encoding: 'utf8', timeout });
-    if (res.status !== 0) {
-      throw new Error(`Isolated child exited ${res.status}: ${res.stderr || res.stdout}`);
-    }
-    return res.stdout;
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-test('TC-V30-09: Main-process net-fetch-broker blocks DNS-rebinding/IMDS and enforces 0-redirect localLoopback', async () => {
+test('TC-V30-09: Main-process net-fetch-broker blocks DNS-rebinding/IMDS and enforces 0-redirect localLoopback', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0063', async () => {
   // 1. DNS pre-resolution returning IMDS / RFC1918 / loopback MUST fail before connecting
   const brokerImds = createNetFetchBroker({
     lookupFn: async () => [{ address: '169.254.169.254', family: 4 }],
@@ -148,9 +136,9 @@ test('TC-V30-09: Main-process net-fetch-broker blocks DNS-rebinding/IMDS and enf
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
-});
+}));
 
-test('TC-V30-10: Remote Web host bridge netFetch allows httpsHosts via GM_xmlhttpRequest and blocks localLoopback', async () => {
+test('TC-V30-10: Remote Web host bridge netFetch allows httpsHosts via GM_xmlhttpRequest and blocks localLoopback', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0064', async () => {
   const seen = [];
   let mockResp = { status: 200, statusText: 'OK', responseText: '{"ok":true}' };
   const bridge = createRemoteHostBridge({
@@ -194,67 +182,9 @@ test('TC-V30-10: Remote Web host bridge netFetch allows httpsHosts via GM_xmlhtt
   const loopDenied = await bridge.port.netFetch('rw-addon', 'http://127.0.0.1:11434/api/tags');
   assert.equal(loopDenied.ok, false);
   assert.equal(loopDenied.reason, 'ERR_NET_LOOPBACK_NOT_SUPPORTED');
-});
+}));
 
-test('TC-V30-11: @extenra/sdk parity harness (Desktop vs Remote Web) and extenra-addon / ag-addon CLI init/check/pack', async () => {
-  const addon = defineAddon({
-    setup(ctx) {
-      ctx.ui.registerStatusItem({ id: 'btn', label: ctx.env.surface });
-      ctx.ui.openPopup({
-        title: 'Demo',
-        tree: h('stack', { id: 'r' }, [h('text', { id: 't', text: ctx.env.surface })]),
-      });
-    },
-  });
-  const manifest = {
-    schemaVersion: 4,
-    pluginId: 'parity-addon',
-    displayName: 'Parity Addon',
-    version: '1.0.0',
-    trustLevel: 'trusted',
-    capabilities: ['renderer'],
-    entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
-    permissions: {
-      net: { httpsHosts: ['api.example.com'], localLoopback: [11434] },
-      configBridge: { scopes: [{ scopeId: 'host:cfg', access: 'ro' }] },
-    },
-  };
-
-  const desktopHost = createTestHost({ surface: 'desktop' });
-  const remoteHost = createTestHost({ surface: 'remote-web' });
-  const dCtx = await desktopHost.mountPlugin(manifest, addon.setup);
-  const rCtx = await remoteHost.mountPlugin(manifest, addon.setup);
-
-  assert.equal(dCtx.env.surface, 'desktop');
-  assert.equal(dCtx.env.capabilities.hasLocalLoopback, true);
-  assert.ok(dCtx.configBridge);
-
-  assert.equal(rCtx.env.surface, 'remote-web');
-  assert.equal(rCtx.env.capabilities.hasLocalLoopback, false);
-  assert.equal(rCtx.configBridge, undefined);
-
-  // CLI init -> check -> pack + unsafe sink detection
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-sdk-cli-'));
-  try {
-    const initRes = cmdInit(tmpDir, 'demo-sdk-addon');
-    assert.equal(initRes.ok, true);
-    const checkOk = cmdCheck(tmpDir);
-    assert.equal(checkOk.ok, true);
-    const packOk = cmdBuildOrPack(tmpDir, 'pack');
-    assert.equal(packOk.ok, true);
-    assert.ok(fs.existsSync(path.join(tmpDir, 'dist', 'SHA256SUMS.txt')));
-
-    // Inject unsafe innerHTML sink -> check MUST fail
-    fs.appendFileSync(path.join(tmpDir, 'src', 'index.js'), '\ndocument.body.innerHTML = "xss";\n', 'utf8');
-    const checkBad = cmdCheck(tmpDir);
-    assert.equal(checkBad.ok, false);
-    assert.ok(checkBad.errors.some((e) => /Unsafe DOM\/eval sink/i.test(e)));
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Shadow DOM + GM_* closure shadowing (live VM)', async () => {
+test('TC-V30-12: 1-Click Hub Safari routing guard & curated all-in-one closed Shadow DOM + GM_* closure shadowing (live VM)', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0065', async () => {
   const demoBundleSrc = [
     'module.exports = function activate(addonHost) {',
     '  const gmSnapshot = {',
@@ -766,4 +696,4 @@ setTimeout(() => {
   }
   assert.equal(envCheck.safari, true);
   assert.equal(envCheck.chrome, false);
-});
+}));

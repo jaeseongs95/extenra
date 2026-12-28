@@ -1,434 +1,33 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
-  createSchemaUiController,
-  buildOverlayChrome,
-  createHeaderLocaleSwitch,
-} = require('../../src/runtime/renderer/ui-schema-renderer');
-const { createPlacementEngine } = require('../../src/runtime/renderer/placement-engine');
-const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
-const { createSectionActionRegistry } = require('../../src/runtime/renderer/section-action-registry');
-const { createRegionObserver } = require('../../src/runtime/renderer/region-observer');
-const { createStatusItemRegistry } = require('../../src/runtime/renderer/status-item-registry');
-const { createSurfaceGeometry } = require('../../src/runtime/renderer/surface-geometry');
-const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
-const { createServiceBus } = require('../../src/runtime/renderer/service-bus');
-const { createStorageV3 } = require('../../src/runtime/renderer/storage-v3');
-const { createStyleManager } = require('../../src/runtime/renderer/style-manager');
-const { isNodeIgnored, isElementInsideIgnored } = require('../../src/runtime/renderer/ignore-guard');
-const { createEventBus } = require('../../src/runtime/renderer/event-bus');
-const { createSettingsTabCoordinator } = require('../../src/runtime/renderer/settings-tab-coordinator');
-const { createSlotManager } = require('../../src/runtime/renderer/slot-manager');
-const { createToastAndDialogManager } = require('../../src/runtime/renderer/toast-manager');
-const { createSettingsPageCoordinator } = require('../../src/runtime/renderer/settings-page-coordinator');
-const { createThemeAndI18n } = require('../../src/runtime/renderer/theme-i18n');
-const { wrapHostBridgePort, isValidHostBridgePort } = require('../../src/runtime/renderer/host-bridge-port');
-const { createTestHost } = require('../../packages/sdk/src/test-host');
+  assert,
+  createPlacementEngine,
+  createRendererKernel,
+  createSectionActionRegistry,
+  createRegionObserver,
+  createStatusItemRegistry,
+  createServiceBus,
+  createStorageV3,
+  createStyleManager,
+  isNodeIgnored,
+  isElementInsideIgnored,
+  createEventBus,
+  createSettingsTabCoordinator,
+  createSlotManager,
+  createToastAndDialogManager,
+  createSettingsPageCoordinator,
+  createThemeAndI18n,
+  wrapHostBridgePort,
+  isValidHostBridgePort,
+  createTestHost,
+  createRichMockDom,
+} = require('./v334-coverage-90-renderer.helpers');
+veridgerKind('UNIT');
 
-function createRichMockDom() {
-  function makeEl(tag) {
-    const attrs = new Map();
-    const listeners = new Map();
-    const childNodes = [];
-    let textVal = '';
-    let rect = { left: 100, top: 100, width: 120, height: 32, right: 220, bottom: 132 };
-    const el = {
-      nodeType: 1,
-      tagName: String(tag || 'div').toUpperCase(),
-      className: '',
-      type: '',
-      value: '',
-      checked: false,
-      disabled: false,
-      hidden: false,
-      min: '',
-      max: '',
-      isConnected: true,
-      style: {},
-      parentNode: null,
-      get parentElement() { return el.parentNode; },
-      childNodes,
-      get children() { return childNodes.filter((c) => c && c.nodeType === 1); },
-      get firstChild() { return childNodes[0] || null; },
-      get textContent() {
-        if (childNodes.length === 0) return textVal;
-        return textVal + childNodes.map((c) => c.textContent || '').join('');
-      },
-      set textContent(v) {
-        textVal = String(v === undefined || v === null ? '' : v);
-        childNodes.length = 0;
-      },
-      setAttribute(k, v) {
-        attrs.set(String(k), String(v));
-        if (k === 'class') el.className = String(v);
-        if (k === 'hidden') el.hidden = true;
-      },
-      getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
-      hasAttribute(k) { return attrs.has(String(k)); },
-      removeAttribute(k) {
-        attrs.delete(String(k));
-        if (k === 'hidden') el.hidden = false;
-      },
-      appendChild(c) {
-        if (!c) return c;
-        if (c.parentNode && c.parentNode.removeChild) c.parentNode.removeChild(c);
-        c.parentNode = el;
-        childNodes.push(c);
-        return c;
-      },
-      insertBefore(c, ref) {
-        if (!c) return c;
-        if (c.parentNode && c.parentNode.removeChild) c.parentNode.removeChild(c);
-        c.parentNode = el;
-        const i = ref ? childNodes.indexOf(ref) : -1;
-        if (i === -1) childNodes.push(c);
-        else childNodes.splice(i, 0, c);
-        return c;
-      },
-      removeChild(c) {
-        const i = childNodes.indexOf(c);
-        if (i !== -1) { childNodes.splice(i, 1); c.parentNode = null; }
-        return c;
-      },
-      remove() {
-        if (el.parentNode && el.parentNode.removeChild) el.parentNode.removeChild(el);
-      },
-      contains(target) {
-        if (target === el) return true;
-        return childNodes.some((c) => c === target || (c.contains && c.contains(target)));
-      },
-      closest(sel) {
-        let cur = el;
-        while (cur) {
-          if (sel.startsWith('[') && sel.endsWith(']')) {
-            const inner = sel.slice(1, -1);
-            if (cur.hasAttribute && cur.hasAttribute(inner)) return cur;
-          } else if (sel.startsWith('.')) {
-            if (String(cur.className || '').split(/\s+/).includes(sel.slice(1))) return cur;
-          } else if (String(cur.tagName || '').toLowerCase() === sel.toLowerCase()) {
-            return cur;
-          }
-          cur = cur.parentNode;
-        }
-        return null;
-      },
-      addEventListener(type, fn) {
-        if (!listeners.has(type)) listeners.set(type, new Set());
-        listeners.get(type).add(fn);
-      },
-      removeEventListener(type, fn) {
-        if (listeners.has(type)) listeners.get(type).delete(fn);
-      },
-      dispatchEvent(ev) {
-        const set = listeners.get(ev && ev.type);
-        if (set) for (const fn of Array.from(set)) fn(ev);
-        return true;
-      },
-      setMockRect(r) { rect = { ...rect, ...r }; },
-      getBoundingClientRect() { return { ...rect }; },
-      select() { el._selected = true; },
-      attachShadow({ mode } = {}) {
-        const sr = makeEl('#shadow-root');
-        sr.mode = mode || 'open';
-        sr.host = el;
-        el.shadowRoot = sr;
-        return sr;
-      },
-      cloneNode(deep = false) {
-        const clone = makeEl(tag);
-        for (const [k, v] of attrs.entries()) clone.setAttribute(k, v);
-        clone.className = el.className;
-        clone.value = el.value;
-        clone.setMockRect({ ...rect });
-        if (deep) {
-          for (const c of childNodes) {
-            if (c && c.nodeType === 3) {
-              clone.appendChild({ nodeType: 3, textContent: c.textContent, parentNode: null });
-            } else if (c && typeof c.cloneNode === 'function') {
-              clone.appendChild(c.cloneNode(true));
-            }
-          }
-        }
-        return clone;
-      },
-      querySelectorAll(sel) {
-        const out = [];
-        const parts = String(sel || '').split(',').map((s) => s.trim()).filter(Boolean);
-        const match = (n, p) => {
-          if (!n || n.nodeType !== 1) return false;
-          if (p.startsWith('[')) {
-            const m = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(p);
-            if (!m) return false;
-            const v = n.getAttribute(m[1]);
-            return v !== null && (m[2] === undefined || v === m[2]);
-          }
-          if (p.startsWith('.')) return String(n.className || '').split(/\s+/).includes(p.slice(1));
-          return n.tagName.toLowerCase() === p.toLowerCase();
-        };
-        const walk = (node) => {
-          for (const c of node.childNodes || []) {
-            if (parts.some((p) => match(c, p))) out.push(c);
-            walk(c);
-          }
-        };
-        walk(el);
-        return out;
-      },
-      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
-    };
-    return el;
-  }
-  const html = makeEl('html');
-  const head = makeEl('head');
-  const body = makeEl('body');
-  html.appendChild(head);
-  html.appendChild(body);
-  const doc = {
-    documentElement: html,
-    head,
-    body,
-    activeElement: null,
-    createElement: makeEl,
-    createTextNode: (t) => ({ nodeType: 3, textContent: String(t || ''), parentNode: null }),
-    querySelector: (sel) => html.querySelector(sel),
-    querySelectorAll: (sel) => html.querySelectorAll(sel),
-    addEventListener(type, fn) { html.addEventListener(type, fn); },
-    removeEventListener(type, fn) { html.removeEventListener(type, fn); },
-  };
-  const winListeners = new Map();
-  const win = {
-    document: doc,
-    innerWidth: 1280,
-    innerHeight: 800,
-    addEventListener(t, fn) {
-      if (!winListeners.has(t)) winListeners.set(t, new Set());
-      winListeners.get(t).add(fn);
-    },
-    removeEventListener(t, fn) {
-      if (winListeners.has(t)) winListeners.get(t).delete(fn);
-    },
-    dispatchEvent(ev) {
-      const s = winListeners.get(ev && ev.type);
-      if (s) for (const fn of Array.from(s)) fn(ev);
-    },
-  };
-  return { doc, win, body, makeEl };
-}
-
-test('TC-COV90-R01: ui-schema-renderer builds, interacts with, and patches all 16 declarative primitives', () => {
-  const { doc, body } = createRichMockDom();
-  const actions = [];
-  const changes = [];
-  const container = doc.createElement('div');
-  body.appendChild(container);
-
-  const initialSchema = {
-    type: 'stack',
-    id: 'root',
-    children: [
-      {
-        type: 'section',
-        id: 'sec1',
-        title: 'General',
-        children: [
-          { type: 'heading', id: 'hd1', level: 2, text: 'Header 1' },
-          { type: 'text', id: 'tx1', tone: 'muted', text: 'Description 1' },
-          { type: 'badge', id: 'bd1', variant: 'info', text: 'v1' },
-          { type: 'divider', id: 'dv1' },
-          { type: 'alert', id: 'al1', variant: 'warn', text: 'Watch out' },
-          {
-            type: 'row',
-            id: 'rw1',
-            children: [
-              { type: 'button', id: 'bt1', variant: 'primary', label: 'Go', actionId: 'run', payload: { x: 1 } },
-              { type: 'toggle', id: 'tg1', label: 'Enable', field: 'enabled' },
-            ],
-          },
-          { type: 'input', id: 'in1', label: 'Port', inputType: 'number', placeholder: '8080', field: 'port', submitActionId: 'submit-port' },
-          { type: 'textarea', id: 'ta1', label: 'Notes', rows: 4, placeholder: 'Write...', field: 'notes' },
-          {
-            type: 'select',
-            id: 'sl1',
-            label: 'Mode',
-            field: 'mode',
-            options: [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }],
-          },
-          {
-            type: 'segmented',
-            id: 'sg1',
-            label: 'Theme',
-            field: 'theme',
-            options: [{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }],
-          },
-          { type: 'slider', id: 'sd1', label: 'Volume', field: 'vol', min: 0, max: 100, step: 5 },
-          { type: 'progress', id: 'pr1', label: 'Sync', value: 25, max: 100 },
-          {
-            type: 'list',
-            id: 'ls1',
-            items: [
-              { id: 'i1', label: 'Item 1', actionId: 'open-item', actionLabel: 'View', payload: 42 },
-              'Plain Item',
-            ],
-          },
-        ],
-      },
-    ],
-  };
-
-  const mounted = createSchemaUiController(doc, container, {
-    tree: initialSchema,
-    state: { enabled: true, port: 3000, notes: 'hi', mode: 'a', theme: 'dark', vol: 50 },
-    onAction: ({ actionId, payload }) => actions.push({ id: actionId, payload }),
-    onChange: ({ field, value }) => changes.push({ field, value }),
-  });
-  assert.ok(mounted);
-  assert.ok(mounted.getElementById('bt1'));
-
-  // Fire interactions across button, toggle, input (input + Enter + IME), textarea, select, segmented, slider, list action
-  const goBtn = mounted.getElementById('bt1');
-  goBtn.dispatchEvent({ type: 'click', isTrusted: false });
-  goBtn.dispatchEvent({ type: 'click', isTrusted: true });
-
-  const tgInput = mounted.getElementById('tg1');
-  tgInput.checked = false;
-  tgInput.dispatchEvent({ type: 'change', isTrusted: true });
-
-  const numInput = mounted.getElementById('in1');
-  numInput.value = '4040';
-  numInput.dispatchEvent({ type: 'input', isTrusted: true });
-  numInput.dispatchEvent({ type: 'keydown', key: 'Enter', isComposing: true, isTrusted: true });
-  numInput.dispatchEvent({ type: 'keydown', key: 'Enter', isComposing: false, isTrusted: true });
-
-  const taEl = mounted.getElementById('ta1');
-  taEl.value = 'updated note';
-  taEl.dispatchEvent({ type: 'input', isTrusted: true });
-
-  const selEl = mounted.getElementById('sl1');
-  selEl.value = 'b';
-  selEl.dispatchEvent({ type: 'change', isTrusted: true });
-
-  const segWrap = mounted.getElementById('sg1');
-  if (segWrap && segWrap.childNodes && segWrap.childNodes[1]) {
-    segWrap.childNodes[1].dispatchEvent({ type: 'click', isTrusted: true });
-  }
-
-  const sliderEl = mounted.getElementById('sd1');
-  sliderEl.value = '75';
-  sliderEl.dispatchEvent({ type: 'input', isTrusted: true });
-
-  const listWrap = mounted.getElementById('ls1');
-  const listBtn = listWrap.querySelector('button');
-  listBtn.dispatchEvent({ type: 'click', isTrusted: false });
-  listBtn.dispatchEvent({ type: 'click', isTrusted: true });
-
-  assert.ok(actions.some((a) => a.id === 'run'));
-  assert.ok(actions.some((a) => a.id === 'submit-port'));
-  assert.ok(actions.some((a) => a.id === 'open-item' && a.payload === 42));
-  assert.ok(changes.some((c) => c.field === 'port' && c.value === 4040));
-  assert.ok(changes.some((c) => c.field === 'notes' && c.value === 'updated note'));
-  assert.ok(changes.some((c) => c.field === 'mode' && c.value === 'b'));
-  assert.ok(changes.some((c) => c.field === 'vol' && c.value === 75));
-
-  // Patch/update every primitive in-place (covers updateNodeInPlace cases!)
-  const updatedSchema = {
-    type: 'stack',
-    id: 'root',
-    children: [
-      {
-        type: 'section',
-        id: 'sec1',
-        title: 'General Updated',
-        children: [
-          { type: 'heading', id: 'hd1', level: 2, text: 'Header 2' },
-          { type: 'text', id: 'tx1', tone: 'danger', text: 'Description 2' },
-          { type: 'badge', id: 'bd1', variant: 'success', text: 'v2' },
-          { type: 'divider', id: 'dv1' },
-          { type: 'alert', id: 'al1', variant: 'error', text: 'Critical' },
-          {
-            type: 'row',
-            id: 'rw1',
-            children: [
-              { type: 'button', id: 'bt1', variant: 'secondary', label: 'Run Again', actionId: 'run2' },
-              { type: 'toggle', id: 'tg1', label: 'Enable 2', field: 'enabled' },
-            ],
-          },
-          { type: 'input', id: 'in1', label: 'Port 2', inputType: 'number', field: 'port' },
-          { type: 'textarea', id: 'ta1', label: 'Notes 2', field: 'notes' },
-          {
-            type: 'select',
-            id: 'sl1',
-            label: 'Mode 2',
-            field: 'mode',
-            options: [{ value: 'a', label: 'Alpha' }, { value: 'c', label: 'Gamma' }],
-          },
-          {
-            type: 'segmented',
-            id: 'sg1',
-            label: 'Theme 2',
-            field: 'theme',
-            options: [{ value: 'dark', label: 'D' }, { value: 'light', label: 'L' }, { value: 'auto', label: 'A' }],
-          },
-          { type: 'slider', id: 'sd1', label: 'Volume 2', field: 'vol', min: 0, max: 200, step: 10 },
-          { type: 'progress', id: 'pr1', label: 'Sync 2', value: 80, max: 200 },
-          {
-            type: 'list',
-            id: 'ls1',
-            items: [{ id: 'i2', label: 'New Item', actionId: 'new-act' }],
-          },
-        ],
-      },
-    ],
-  };
-  mounted.update(updatedSchema, { enabled: false, port: 9090, notes: 'new', mode: 'c', theme: 'auto', vol: 120 });
-  assert.equal(mounted.getState().port, 9090);
-  const newListBtn = mounted.getElementById('ls1').querySelector('button');
-  newListBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  assert.ok(actions.some((a) => a.id === 'new-act'));
-  mounted.update(null, { enabled: true });
-
-  // Also cover buildOverlayChrome & createHeaderLocaleSwitch
-  let currentLocale = 'ko';
-  const localeCbs = [];
-  const fakeThemeI18n = {
-    getLocale: () => currentLocale,
-    setLocale: (l) => {
-      currentLocale = l;
-      for (const cb of localeCbs) cb(l);
-    },
-    onLocaleChange: (cb) => {
-      localeCbs.push(cb);
-      return () => {};
-    },
-  };
-  let closed = false;
-  const shadowRoot = doc.createElement('div');
-  const chrome = buildOverlayChrome(doc, shadowRoot, {
-    title: '',
-    badgeText: 'beta',
-    closable: true,
-    showLocaleSwitch: true,
-    themeAndI18n: fakeThemeI18n,
-    onClose: () => { closed = true; },
-  });
-  chrome.setTitle('Dynamic Title');
-  chrome.setTitle('Updated Title');
-  const enBtn = shadowRoot.querySelector('.ag-ui-lang-switch').childNodes[1];
-  enBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  assert.equal(currentLocale, 'en');
-  const closeBtn = shadowRoot.querySelector('.ag-ui-close');
-  closeBtn.dispatchEvent({ type: 'click', isTrusted: false });
-  assert.equal(closed, false);
-  closeBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  assert.equal(closed, true);
-  chrome.disposeChrome();
-  const sw = createHeaderLocaleSwitch(doc, fakeThemeI18n);
-  sw.dispose();
-});
-
-test('TC-COV90-R02: placement-engine covers all 4 flip axes, alignments, drawer, corner, sheet, mobile switch, and resize tracking', () => {
+test('TC-COV90-R02: placement-engine covers all 4 flip axes, alignments, drawer, corner, sheet, mobile switch, and resize tracking', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0124', () => {
   const { doc, win, body } = createRichMockDom();
   const anchorEl = doc.createElement('button');
   anchorEl.setAttribute('data-anchor', 'target');
@@ -522,9 +121,9 @@ test('TC-COV90-R02: placement-engine covers all 4 flip axes, alignments, drawer,
   win.dispatchEvent({ type: 'resize' });
   assert.equal(updates.length, 2);
   assert.equal(tracker.reposition(), null);
-});
+}));
 
-test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-registry fallbacks, and context-v3 namespaces', async () => {
+test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-registry fallbacks, and context-v3 namespaces', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0125', async () => {
   // 1. kernel.js configBridge, addManagedListener, runSafe, disposeSelf, isElementInsideIgnored
   const { doc, win } = createRichMockDom();
   win.crypto = globalThis.crypto;
@@ -789,9 +388,9 @@ test('TC-COV90-R03: kernel config/listener/runSafe error guards, section-action-
   assert.ok(safeStyle);
   assert.throws(() => ctx.ui.createStyleElementSafe('@import url("https://evil.example");'));
   host.disposePlugin('v3-ns');
-});
+}));
 
-test('TC-COV90-R04: region-observer and status-item-registry (delegated & fallback lifecycle)', async () => {
+test('TC-COV90-R04: region-observer and status-item-registry (delegated & fallback lifecycle)', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0126', async () => {
   // 1. region-observer full coverage
   const { doc, win, body } = createRichMockDom();
   const moInstances = [];
@@ -880,199 +479,9 @@ test('TC-COV90-R04: region-observer and status-item-registry (delegated & fallba
   sir.disposePlugin('p1');
   assert.equal(sir.listStatusItems().length, 0);
   assert.ok(delLog.some((x) => x[0] === 'update' && x[3] === 'Busy'));
-});
+}));
 
-test('TC-COV90-R05: surface-geometry anchor fallback and host-settings-ui observer/loading/clipboard/extraPages', async () => {
-  // 1. surface-geometry anchor fallback + excludeSelectors + safeInsets
-  const { doc, win, body } = createRichMockDom();
-  const anchorPanel = doc.createElement('div');
-  anchorPanel.setAttribute('data-sg-anchor', '1');
-  anchorPanel.setMockRect({ left: 100, top: 60, width: 600, height: 400, right: 700, bottom: 460 });
-  body.appendChild(anchorPanel);
-  const sg = createSurfaceGeometry(doc, win, {
-    uiSurfaces: {
-      main: { selectors: ['[data-sg-missing]'], safeInsets: { top: 20, right: 20, bottom: 20, left: 20 } },
-    },
-    uiAnchors: {
-      anchorOnly: ['[data-sg-anchor="1"]'],
-      emptyAnchor: ['[data-sg-nowhere]'],
-    },
-  });
-  const aBounds = sg.getSurfaceBounds('anchorOnly');
-  assert.equal(aBounds.matched, true);
-  assert.equal(aBounds.source, 'selector');
-  assert.equal(sg.getSurfaceBounds('emptyAnchor').matched, false);
-  assert.equal(sg.getSurfaceBounds('main').matched, false);
-  assert.ok(Array.isArray(sg.listSurfaces()));
-  assert.ok(sg.getActiveSurface());
-
-  // 2. host-settings-ui loading/DOMContentLoaded/MutationObserver/dispose + execCommand fallback (true / false / throw) + extraPages
-  const hDom = createRichMockDom();
-  hDom.doc.readyState = 'loading';
-  hDom.win.navigator = {};
-  const docEvs = new Map();
-  hDom.doc.addEventListener = (t, fn) => {
-    if (!docEvs.has(t)) docEvs.set(t, new Set());
-    docEvs.get(t).add(fn);
-  };
-  hDom.doc.removeEventListener = (t, fn) => {
-    if (docEvs.has(t)) docEvs.get(t).delete(fn);
-  };
-
-  // Mount realistic Settings sidebar + content pane so ensureMount() and openPanel() render the real Shadow DOM UI
-  const settingsWrap = hDom.makeEl('div');
-  const sidebarCol = hDom.makeEl('div');
-  sidebarCol.setMockRect({ left: 0, top: 0, width: 220, height: 600, right: 220, bottom: 600 });
-  const navGeneral = hDom.makeEl('div');
-  navGeneral.appendChild(hDom.doc.createTextNode('General'));
-  const navAccount = hDom.makeEl('div');
-  navAccount.appendChild(hDom.doc.createTextNode('Account'));
-  sidebarCol.appendChild(navGeneral);
-  sidebarCol.appendChild(navAccount);
-  const contentPane = hDom.makeEl('div');
-  contentPane.setAttribute('data-content-pane', '1');
-  contentPane.setMockRect({ left: 230, top: 0, width: 650, height: 600, right: 880, bottom: 600 });
-  contentPane.appendChild(hDom.makeEl('div'));
-  settingsWrap.appendChild(sidebarCol);
-  settingsWrap.appendChild(contentPane);
-  hDom.body.appendChild(settingsWrap);
-
-  let clipMode = 'ok';
-  const copiedPayloads = [];
-  let execCommandCalls = 0;
-  hDom.win.navigator = {
-    clipboard: {
-      async writeText(txt) {
-        copiedPayloads.push(txt);
-        if (clipMode === 'throw') throw new Error('CLIPBOARD_WRITE_BOOM');
-      },
-    },
-  };
-  hDom.doc.execCommand = () => {
-    execCommandCalls += 1;
-    return true;
-  };
-  const moList = [];
-  hDom.win.MutationObserver = class FakeHMO {
-    constructor(cb) { this.cb = cb; this.disconnected = false; moList.push(this); }
-    observe() { this.observed = true; }
-    disconnect() { this.disconnected = true; }
-  };
-  let openedExtra = null;
-  const fakePageCoord = {
-    listSettingsPages: () => [{ pluginId: 'ext-p', id: 'pg1', title: 'Extra Page', order: 10 }],
-    openSettingsPage: (pid, id) => { openedExtra = `${pid}:${id}`; },
-    setInlineHost: () => () => undefined,
-    onChange: () => () => undefined,
-  };
-  let copyPairMode = 'ok';
-  let copyPairCalls = 0;
-  const ui = createHostSettingsUi(hDom.doc, hDom.win, {
-    settingsUi: {
-      anchorGroups: [['General'], ['Account']],
-    },
-    hostBridge: {
-      getHostAdminState: async () => ({
-        ok: true,
-        hostVersion: '3.3.4',
-        addons: [],
-        remoteBridge: {
-          enabled: true,
-          running: true,
-          bindHost: '127.0.0.1',
-          port: 19384,
-          listeningPort: 19384,
-          hasPairingCode: true,
-        },
-        remoteBundle: {
-          built: true,
-          needsRebuild: false,
-          buildCommand: 'addon-host --build-remote',
-        },
-      }),
-      copyRemotePairingCode: async () => {
-        copyPairCalls += 1;
-        if (copyPairMode === 'throw') throw new Error('CLIP_THROW');
-        if (copyPairMode === 'false') return { ok: false, reason: 'ERR_CLIPBOARD_WRITE_FAILED' };
-        return { ok: true, reason: null };
-      },
-    },
-    settingsPageCoordinator: fakePageCoord,
-  });
-  assert.equal(ui.start(), true);
-  assert.ok(moList[0] && moList[0].observed === true);
-  // Trigger MutationObserver -> scheduleEnsureMount()
-  moList[0].cb();
-  await new Promise((r) => setTimeout(r, 45));
-  // Trigger DOMContentLoaded
-  for (const fn of Array.from(docEvs.get('DOMContentLoaded') || [])) fn();
-  assert.equal(ui.isMounted(), true);
-
-  ui.openPanel();
-  const refreshRes = await ui.refresh();
-  assert.equal(refreshRes.ok, true);
-  assert.equal(ui.isOpen(), true);
-
-  const srUi = ui.getClosedShadowRoots()[0];
-  assert.ok(srUi);
-  const copyPairBtn = srUi.querySelector('[data-ah-bridge-copy-pairing="1"]');
-  assert.ok(copyPairBtn, 'Copy Pairing Code button must be rendered');
-
-  // SECURITY: Synthetic untrusted click MUST be ignored
-  copyPairBtn.dispatchEvent({ type: 'click', isTrusted: false });
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(copyPairCalls, 0);
-
-  // Main-IPC pairing code copy: ok / false / throw
-  copyPairMode = 'ok';
-  copyPairBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(copyPairCalls, 1);
-  assert.equal(copyPairBtn.textContent, 'Copied');
-
-  copyPairMode = 'false';
-  copyPairBtn.textContent = 'Copy Pairing Code';
-  copyPairBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(copyPairCalls, 2);
-  assert.equal(copyPairBtn.textContent, 'Copy failed');
-
-  copyPairMode = 'throw';
-  copyPairBtn.textContent = 'Copy Pairing Code';
-  copyPairBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(copyPairCalls, 3);
-  assert.equal(copyPairBtn.textContent, 'Copy failed');
-
-  // Non-secret CLI command copy uses navigator.clipboard.writeText and never falls back to deprecated execCommand('copy')
-  const copyCmdBtn = srUi.querySelector('[data-ah-action="copy-command"]');
-  assert.ok(copyCmdBtn);
-  clipMode = 'ok';
-  copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(copiedPayloads, ['addon-host --build-remote']);
-  assert.equal(copyCmdBtn.textContent, 'Copied');
-
-  clipMode = 'throw';
-  copyCmdBtn.textContent = 'Copy Command';
-  copyCmdBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(copiedPayloads.length, 2);
-  assert.equal(copyCmdBtn.textContent, 'Copy failed');
-  assert.equal(execCommandCalls, 0, 'Deprecated document.execCommand must never be invoked');
-
-  // Clicking extra settings page button invokes settingsPageCoordinator.openSettingsPage
-  const extraPageBtn = srUi.querySelector('[data-ah-settings-page="ext-p:pg1"]');
-  assert.ok(extraPageBtn);
-  extraPageBtn.dispatchEvent({ type: 'click', isTrusted: true });
-  assert.equal(openedExtra, 'ext-p:pg1');
-
-  ui.dispose();
-  assert.equal(moList[0].disconnected, true);
-  assert.equal(ui.isMounted(), false);
-});
-
-test('TC-COV90-R06: section-action-registry validation/MO/invoke, service-bus error guards, and storage-v3 quota/keys/clear/expiry', async () => {
+test('TC-COV90-R06: section-action-registry validation/MO/invoke, service-bus error guards, and storage-v3 quota/keys/clear/expiry', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0127', async () => {
   // 1. section-action-registry validation, existing style reuse, MO callback, invokeSectionAction, disposePlugin
   const { doc, win, body } = createRichMockDom();
   const existingStyle = doc.createElement('style');
@@ -1182,9 +591,9 @@ test('TC-COV90-R06: section-action-registry validation/MO/invoke, service-bus er
   assert.ok(events.length >= 3);
   unsub();
   s3.disposePlugin('p-st');
-});
+}));
 
-test('TC-COV90-R07: kernel host APIs, style-manager shadow/error paths, ignore-guard, event-bus, settings-tab, slot-manager, and toast-manager', async () => {
+test('TC-COV90-R07: kernel host APIs, style-manager shadow/error paths, ignore-guard, event-bus, settings-tab, slot-manager, and toast-manager', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0128', async () => {
   // 1. kernel host APIs (selectSettingsTab, invokeHostAction, emitHostEvent, openSettingsPage, syncSectionActions, staged handle errors, pushPluginSettings errors)
   const { doc, win, body } = createRichMockDom();
   win.crypto = globalThis.crypto;
@@ -1306,9 +715,9 @@ test('TC-COV90-R07: kernel host APIs, style-manager shadow/error paths, ignore-g
   await new Promise((r) => setTimeout(r, 20));
   t2.dismiss();
   tm.disposePlugin('p-tm');
-});
+}));
 
-test('TC-COV90-R08: settings-page-coordinator and theme-i18n edge & error isolation paths', async () => {
+test('TC-COV90-R08: settings-page-coordinator and theme-i18n edge & error isolation paths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0129', async () => {
   const { doc, win } = createRichMockDom();
   const opened = [];
   const spc = createSettingsPageCoordinator({
@@ -1414,4 +823,4 @@ test('TC-COV90-R08: settings-page-coordinator and theme-i18n edge & error isolat
   assert.deepEqual(await wFull.secretsHas('p', 'k'), { ok: true, op: 'secretsHas', pid: 'p', k: 'k', exists: true });
   assert.deepEqual(await wFull.secretsDelete('p', 'k'), { ok: true, op: 'secretsDelete', pid: 'p', k: 'k', deleted: true });
   assert.deepEqual(await wFull.secretsList('p'), { ok: true, op: 'secretsList', pid: 'p', keys: ['k'] });
-});
+}));

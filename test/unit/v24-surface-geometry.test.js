@@ -1,144 +1,22 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-
-const { validateHostProfile } = require('../../src/core/host-profile-port');
-const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
+  assert,
+  fs,
+  path,
+  ANTIGRAVITY_HOST_PROFILE,
   ANTIGRAVITY_REMOTE_WEB_PROFILE,
-  toBrowserRemoteWebProfile,
-} = require('../../src/profiles/antigravity-remote-web');
-const { createSurfaceGeometry } = require('../../src/runtime/renderer/surface-geometry');
-const { createRendererKernel, buildUiGridMergeCss } = require('../../src/runtime/renderer/kernel');
-const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
-const { verifyRemoteBundleAst } = require('../../scripts/build-remote');
+  createSurfaceGeometry,
+  createRendererKernel,
+  verifyRemoteBundleAst,
+  REPO_ROOT,
+  makeGeometryMockDom,
+} = require('./v24-surface-geometry.helpers');
+veridgerKind('UNIT');
 
-const REPO_ROOT = path.resolve(__dirname, '..', '..');
-
-function makeGeometryMockDom({
-  viewportWidth = 1440,
-  viewportHeight = 900,
-  selectorMatches = {},
-} = {}) {
-  const resizeListeners = new Set();
-  const children = [];
-
-  function makeEl(tag, rect = null, { display = 'block', visibility = 'visible', opacity = '1', attrs = {} } = {}) {
-    const attrMap = new Map(Object.entries(attrs));
-    const elChildren = [];
-    let shadowRoot = null;
-    const el = {
-      tagName: String(tag || 'DIV').toUpperCase(),
-      style: {},
-      parentNode: null,
-      isConnected: true,
-      open: false,
-      _computedStyle: { display, visibility, opacity },
-      get shadowRoot() {
-        return shadowRoot;
-      },
-      get children() {
-        return elChildren;
-      },
-      setAttribute(k, v) {
-        attrMap.set(String(k), String(v));
-      },
-      getAttribute(k) {
-        return attrMap.has(String(k)) ? attrMap.get(String(k)) : null;
-      },
-      hasAttribute(k) {
-        return attrMap.has(String(k));
-      },
-      removeAttribute(k) {
-        attrMap.delete(String(k));
-      },
-      appendChild(c) {
-        c.parentNode = this;
-        elChildren.push(c);
-        return c;
-      },
-      removeChild(c) {
-        const idx = elChildren.indexOf(c);
-        if (idx >= 0) elChildren.splice(idx, 1);
-        c.parentNode = null;
-        return c;
-      },
-      attachShadow(init) {
-        const mode = init && init.mode === 'closed' ? 'closed' : 'open';
-        const sr = makeEl('#shadow-root');
-        sr.mode = mode;
-        sr.host = el;
-        if (mode === 'open') shadowRoot = sr;
-        return sr;
-      },
-      focus() {},
-      addEventListener() {},
-      removeEventListener() {},
-      showModal() {
-        this.open = true;
-      },
-      close() {
-        this.open = false;
-      },
-      getBoundingClientRect() {
-        return rect || { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
-      },
-    };
-    return el;
-  }
-
-  const body = makeEl('body');
-  const doc = {
-    body,
-    documentElement: { clientWidth: viewportWidth, clientHeight: viewportHeight },
-    activeElement: null,
-    createElement: (tag) => {
-      const el = makeEl(tag);
-      children.push(el);
-      return el;
-    },
-    querySelectorAll(sel) {
-      return selectorMatches[sel] || [];
-    },
-    querySelector(sel) {
-      const arr = selectorMatches[sel] || [];
-      return arr.length > 0 ? arr[0] : null;
-    },
-    addEventListener() {},
-    removeEventListener() {},
-  };
-
-  const win = {
-    innerWidth: viewportWidth,
-    innerHeight: viewportHeight,
-    getComputedStyle(el) {
-      return (el && el._computedStyle) || { display: 'block', visibility: 'visible', opacity: '1' };
-    },
-    addEventListener(type, fn) {
-      if (type === 'resize') resizeListeners.add(fn);
-    },
-    removeEventListener(type, fn) {
-      if (type === 'resize') resizeListeners.delete(fn);
-    },
-    emitResize(nextW, nextH) {
-      win.innerWidth = nextW;
-      win.innerHeight = nextH;
-      doc.documentElement.clientWidth = nextW;
-      doc.documentElement.clientHeight = nextH;
-      for (const fn of Array.from(resizeListeners)) fn();
-    },
-    getResizeListenerCount() {
-      return resizeListeners.size;
-    },
-  };
-
-  return { doc, win, makeEl, selectorMatches };
-}
-
-test('TC-SG-001: surface-geometry.js satisfies SOLID #0 (zero vendor literals, zero Node imports, AST clean)', () => {
+test('TC-SG-001: surface-geometry.js satisfies SOLID #0 (zero vendor literals, zero Node imports, AST clean)', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0052', () => {
   const filePath = path.join(REPO_ROOT, 'src', 'runtime', 'renderer', 'surface-geometry.js');
   const src = fs.readFileSync(filePath, 'utf8');
   const forbidden = [/antigravity/i, /data-agy-/i, /\bAGY_/, /require\(['"](?:node:)?(?:fs|path|os|electron)['"]\)/];
@@ -147,26 +25,9 @@ test('TC-SG-001: surface-geometry.js satisfies SOLID #0 (zero vendor literals, z
   }
   const ast = verifyRemoteBundleAst(src, { isHostBundle: true });
   assert.equal(ast.ok, true, `AST violations: ${JSON.stringify(ast.violations)}`);
-});
+}));
 
-test('TC-SG-002: HostProfile uiSurfaces validates on Desktop & Remote Web profiles and rejects malformed descriptors', () => {
-  assert.equal(validateHostProfile(ANTIGRAVITY_HOST_PROFILE).ok, true);
-  assert.equal(validateHostProfile(ANTIGRAVITY_REMOTE_WEB_PROFILE).ok, true);
-
-  const browserProfile = toBrowserRemoteWebProfile(ANTIGRAVITY_REMOTE_WEB_PROFILE);
-  assert.ok(browserProfile.uiSurfaces['customizations-page']);
-  assert.ok(browserProfile.uiSurfaces['settings-pane']);
-  assert.ok(browserProfile.uiSurfaces.workspace);
-  assert.doesNotThrow(() => JSON.stringify(browserProfile));
-
-  const base = { id: 'test-host', resolvePaths: () => ({}) };
-  assert.equal(validateHostProfile({ ...base, uiSurfaces: [] }).ok, false);
-  assert.equal(validateHostProfile({ ...base, uiSurfaces: { bad: { selectors: [123] } } }).ok, false);
-  assert.equal(validateHostProfile({ ...base, uiSurfaces: { bad: { priority: NaN } } }).ok, false);
-  assert.equal(validateHostProfile({ ...base, uiSurfaces: { bad: { safeInsets: { top: -10 } } } }).ok, false);
-});
-
-test('TC-SG-003: Direct selector resolution respects surface priority, skips hidden/zero elements, and ignores addon portals', () => {
+test('TC-SG-003: Direct selector resolution respects surface priority, skips hidden/zero elements, and ignores addon portals', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0053', () => {
   const { doc, win, makeEl, selectorMatches } = makeGeometryMockDom({ viewportWidth: 1440, viewportHeight: 900 });
 
   // Hidden settings modal (display: none) + addon modal portal dialog MUST be ignored
@@ -214,9 +75,9 @@ test('TC-SG-003: Direct selector resolution respects surface priority, skips hid
   assert.equal(nextActive.surfaceId, 'settings-pane');
   assert.equal(nextActive.centerX, 720);
   assert.equal(nextActive.centerY, 450);
-});
+}));
 
-test('TC-SG-004: Chrome subtraction computes exact content center when direct selector is absent and ignores top horizontal nav', () => {
+test('TC-SG-004: Chrome subtraction computes exact content center when direct selector is absent and ignores top horizontal nav', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0054', () => {
   const { doc, win, makeEl, selectorMatches } = makeGeometryMockDom({ viewportWidth: 1440, viewportHeight: 900 });
 
   const leftSidebar = makeEl('aside', { left: 0, top: 36, right: 260, bottom: 900, width: 260, height: 864 });
@@ -250,33 +111,9 @@ test('TC-SG-004: Chrome subtraction computes exact content center when direct se
   assert.equal(bounds.insetRight, 260);
   assert.equal(bounds.insetTop, 36);
   assert.equal(bounds.insetBottom, 28);
-});
+}));
 
-test('TC-SG-005: Safe viewport fallback handles absent DOM matches and unknown surface IDs safely', () => {
-  const { doc, win } = makeGeometryMockDom({ viewportWidth: 1200, viewportHeight: 800 });
-  const sg = createSurfaceGeometry(doc, win, {
-    uiSurfaces: ANTIGRAVITY_HOST_PROFILE.uiSurfaces,
-    uiAnchors: ANTIGRAVITY_HOST_PROFILE.uiAnchors,
-  });
-
-  const vp = sg.getSurfaceBounds('viewport');
-  assert.equal(vp.surfaceId, 'viewport');
-  assert.equal(vp.matched, true);
-  assert.equal(vp.source, 'viewport');
-  assert.equal(vp.top, 36);
-  assert.equal(vp.width, 1200);
-  assert.equal(vp.height, 764);
-  assert.equal(vp.centerX, 600);
-  assert.equal(vp.centerY, 418);
-
-  const unknown = sg.getSurfaceBounds('non-existent-screen');
-  assert.equal(unknown.surfaceId, 'viewport');
-  assert.equal(unknown.requestedSurfaceId, 'non-existent-screen');
-  assert.equal(unknown.matched, false);
-  assert.equal(unknown.centerX, 600);
-});
-
-test('TC-SG-006: Kernel addonHost exposes getSurfaceBounds/getActiveSurface/listSurfaces and openModal surface alignment + resize sync', () => {
+test('TC-SG-006: Kernel addonHost exposes getSurfaceBounds/getActiveSurface/listSurfaces and openModal surface alignment + resize sync', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0055', () => {
   const { doc, win, makeEl, selectorMatches } = makeGeometryMockDom({ viewportWidth: 1440, viewportHeight: 900 });
   const leftSidebar = makeEl('aside', { left: 0, top: 36, right: 280, bottom: 900, width: 280, height: 864 });
   selectorMatches.aside = [leftSidebar];
@@ -339,9 +176,9 @@ test('TC-SG-006: Kernel addonHost exposes getSurfaceBounds/getActiveSurface/list
   assert.throws(() => handle.ui.getSurfaceBounds(), /ERR_PLUGIN_HANDLE_DISPOSED/);
   assert.throws(() => handle.ui.getActiveSurface(), /ERR_PLUGIN_HANDLE_DISPOSED/);
   assert.throws(() => handle.ui.listSurfaces(), /ERR_PLUGIN_HANDLE_DISPOSED/);
-});
+}));
 
-test('TC-SG-007: Real Antigravity 2.0 DOM selectors (sidebar-split / conversation-list-sidebar / layout-status-bar / sidecars-view / conversation-view) and anchorEl container fallback center modals accurately', () => {
+test('TC-SG-007: Real Antigravity 2.0 DOM selectors (sidebar-split / conversation-list-sidebar / layout-status-bar / sidecars-view / conversation-view) and anchorEl container fallback center modals accurately', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0056', () => {
   // 1. Real Antigravity 2.0 Customizations page DOM (ZERO legacy customizations-view / aside / nav)
   const { doc, win, makeEl, selectorMatches } = makeGeometryMockDom({ viewportWidth: 1440, viewportHeight: 900 });
   const sidebarSplitPane = makeEl('div', { left: 0, top: 36, right: 260, bottom: 872, width: 260, height: 836 });
@@ -489,118 +326,4 @@ test('TC-SG-007: Real Antigravity 2.0 DOM selectors (sidebar-split / conversatio
 
   handle.lifecycle.dispose();
   renamedHandle.lifecycle.dispose();
-});
-
-test('TC-GM-001: Declarative uiGridMerges validation, selector sanitization, pure CSS generation, SOLID #0, and <4096B Linux/Windows thin shim budget', () => {
-  // 1. Profile contract validation (desktop & remote-web + malformed rejections)
-  assert.equal(validateHostProfile(ANTIGRAVITY_HOST_PROFILE).ok, true);
-  assert.equal(validateHostProfile(ANTIGRAVITY_REMOTE_WEB_PROFILE).ok, true);
-  assert.equal(ANTIGRAVITY_HOST_PROFILE.uiGridMerges.length, 1);
-
-  const browserProfile = toBrowserRemoteWebProfile(ANTIGRAVITY_REMOTE_WEB_PROFILE);
-  assert.equal(browserProfile.uiGridMerges.length, 1);
-  assert.equal(browserProfile.uiGridMerges[0].section, '[data-testid="customizations-installed-plugins"]');
-  assert.equal(browserProfile.uiGridMerges[0].secondary, '[data-testid="cloud-app-cards"]');
-  assert.doesNotThrow(() => JSON.stringify(browserProfile));
-
-  const base = { id: 'test-host', resolvePaths: () => ({}) };
-  assert.equal(validateHostProfile({ ...base, uiGridMerges: 'bad' }).ok, false);
-  assert.equal(validateHostProfile({ ...base, uiGridMerges: [{ section: '', secondary: '.b' }] }).ok, false);
-  assert.equal(validateHostProfile({ ...base, uiGridMerges: [{ section: '.a', secondary: '.b', minWidthPx: -1 }] }).ok, false);
-  assert.equal(validateHostProfile({ ...base, uiGridMerges: [{ section: '.a', secondary: '.b', columns: 1 }] }).ok, false);
-  assert.equal(validateHostProfile({ ...base, uiGridMerges: [{ section: '.a', secondary: '.b', columns: 13 }] }).ok, false);
-  assert.equal(validateHostProfile({ ...base, uiGridMerges: [{ section: '.a', secondary: '.b', gapPx: -4 }] }).ok, false);
-
-  // 2. CSS generation & selector injection blocking
-  const css = buildUiGridMergeCss([
-    ...ANTIGRAVITY_HOST_PROFILE.uiGridMerges,
-    { section: '.ok } body { display: none', secondary: '.b' },
-    { section: '@import url(x)', secondary: '.b' },
-    { section: '.a', secondary: '</style><script>alert(1)</script>' },
-    { section: '.a/*comment*/', secondary: '.b' },
-    { section: '.a', secondary: '.b;color:red' },
-  ]);
-  assert.ok(css.includes('@media (min-width: 640px)'));
-  assert.ok(css.includes('display: contents'));
-  assert.ok(css.includes('customizations-installed-plugins'));
-  assert.equal(css.includes('display: none'), false);
-  assert.equal(css.includes('@import'), false);
-  assert.equal(css.includes('</style>'), false);
-  assert.equal(css.includes('color:red'), false);
-
-  // 3. Idempotent style injection in kernel.boot()
-  const { doc, win } = makeGeometryMockDom({ viewportWidth: 1024, viewportHeight: 768 });
-  const headEl = doc.createElement('head');
-  doc.head = headEl;
-  doc.querySelector = (sel) => {
-    if (sel === 'style[data-addon-host-ui-grid-merge="1"]') {
-      return headEl.children.find((c) => c.getAttribute('data-addon-host-ui-grid-merge') === '1') || null;
-    }
-    return null;
-  };
-  const kernel = createRendererKernel(doc, win);
-  const boot = kernel.boot({
-    docGenId: 1,
-    hostToken: 'test-token-grid-merge-123456',
-    hostProfileId: 'antigravity-desktop',
-    uiGridMerges: ANTIGRAVITY_HOST_PROFILE.uiGridMerges,
-  });
-  assert.equal(boot.ok, true);
-  assert.equal(boot.hasUiGridMerges, true);
-  assert.equal(headEl.children.length, 1);
-  assert.equal(headEl.children[0].getAttribute('data-addon-host-ui-grid-merge'), '1');
-  assert.equal(headEl.children[0].getAttribute('data-addon-host-ignore'), 'true');
-  assert.ok(headEl.children[0].textContent.includes('display: contents'));
-
-  // 4. SOLID #0 & AST verification on kernel.js
-  const kernelSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'runtime', 'renderer', 'kernel.js'), 'utf8');
-  assert.equal(/antigravity/i.test(kernelSrc), false);
-  assert.equal(/data-agy-/i.test(kernelSrc), false);
-  assert.equal(/customizations-installed-plugins/i.test(kernelSrc), false);
-  assert.equal(/cloud-app-cards/i.test(kernelSrc), false);
-  const ast = verifyRemoteBundleAst(kernelSrc, { isHostBundle: true });
-  assert.equal(ast.ok, true, `kernel.js AST violations: ${JSON.stringify(ast.violations)}`);
-
-  // 5. Thin shim stays strictly under 4096 bytes on BOTH Windows & Linux CI runner paths
-  const longWinBase = 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\addon-host-v2-tc008-long-ci-runner-dir-999999';
-  const winShim = buildHostLoaderScriptSource(
-    {
-      LOADER_SCRIPT_PATH: `${longWinBase}\\addon-host-loader.js`,
-      ADDONS_DIR: `${longWinBase}\\addons.d`,
-      PLUGINS_ROOT_DIR: `${longWinBase}\\plugins`,
-      CONFIG_JSON_PATH: `${longWinBase}\\config.json`,
-      TRUST_POLICY_PATH: `${longWinBase}\\trust-policy.json`,
-    },
-    ANTIGRAVITY_HOST_PROFILE,
-    { hostVersion: '2.5.3', buildSha8: 'testsha8', runtimeEntryDir: `${longWinBase}\\runtime\\testsha8` }
-  );
-  assert.equal(winShim.length < 4096, true, `Windows long-path shim exceeded 4096B: ${winShim.length}`);
-  assert.match(winShim, /const _B\s*=\s*/);
-  assert.match(winShim, /uiGridMerges/);
-
-  const linuxRunnerHome = '/home/runner/work/antigravity-addons/antigravity-addons/.tmp-e2e-runner';
-  const linuxShim = buildHostLoaderScriptSource(
-    {
-      HOME_DIR: linuxRunnerHome,
-      HOST_DATA_DIR: `${linuxRunnerHome}/.gemini/antigravity`,
-      ADDONS_DIR: `${linuxRunnerHome}/.gemini/antigravity/addons.d`,
-      PLUGINS_ROOT_DIR: `${linuxRunnerHome}/.gemini/config/plugins`,
-      CONFIG_JSON_PATH: `${linuxRunnerHome}/.gemini/config/config.json`,
-      MCP_CONFIG_PATH: `${linuxRunnerHome}/.gemini/config/mcp_config.json`,
-      MCP_CONFIG_LEGACY_PATH: `${linuxRunnerHome}/.gemini/antigravity/mcp_config.json`,
-      CONFIG_BACKUPS_DIR: `${linuxRunnerHome}/.gemini/config/.mcp-manager-backups`,
-      TRUST_POLICY_PATH: `${linuxRunnerHome}/.gemini/antigravity/trust-policy.json`,
-      REMOTE_PREFS_PATH: `${linuxRunnerHome}/.gemini/antigravity/remote-preferences.json`,
-      REMOTE_DIST_DIR: `${linuxRunnerHome}/.gemini/antigravity/remote-dist`,
-    },
-    ANTIGRAVITY_HOST_PROFILE,
-    {
-      hostVersion: '2.5.3',
-      buildSha8: 'testsha8',
-      runtimeEntryDir: '/home/runner/work/antigravity-addons/antigravity-addons/dist/runtime',
-    }
-  );
-  assert.equal(linuxShim.length < 4096, true, `Linux long-path shim exceeded 4096B: ${linuxShim.length}`);
-  assert.match(linuxShim, /const _B\s*=\s*/);
-  assert.match(linuxShim, /uiGridMerges/);
-});
+}));

@@ -1,252 +1,54 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const zlib = require('node:zlib');
-const { execFile, execFileSync, spawnSync } = require('node:child_process');
-
-const acorn = require('acorn');
-const { analyzeModuleGraph } = require('../../packages/sdk/src/js-sink-analyzer');
-const { verifyRemoteBundleAst, buildRemoteRuntimeBundleSource, buildAddonUserscript } = require('../../scripts/build-remote');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
-  REMOTE_WRAPPER_PARAMS,
+  assert,
+  fs,
+  os,
+  path,
+  zlib,
+  execFileSync,
+  spawnSync,
+  acorn,
+  analyzeModuleGraph,
+  verifyRemoteBundleAst,
+  buildRemoteRuntimeBundleSource,
+  buildAddonUserscript,
   preprocessModuleSource,
   emitRegisterModulesFunctionSource,
-} = require('../../src/runtime/shared/plugin-module-emitter');
-const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
-const { createStorageV3 } = require('../../src/runtime/renderer/storage-v3');
-const { createSchemaUiController } = require('../../src/runtime/renderer/ui-schema-renderer');
-const { createToastAndDialogManager } = require('../../src/runtime/renderer/toast-manager');
-const {
+  createRendererKernel,
+  createStorageV3,
   snapshotRendererBundleInMemory,
   snapshotRendererBundleInMemoryAsync,
   computeBundleStatVector,
-} = require('../../src/runtime/shared/renderer-bundle-snapshot');
-const {
   readVerifiedRendererBundleAsync,
   loadVerifiedMainHookModule,
-} = require('../../src/runtime/main/trust-verifier');
-const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
-const { evaluateTrustDecision } = require('../../src/core/trust-policy-port');
-const { isStrictDiagnosticCode } = require('../../src/core/diagnostic-normalizer');
-const { packRuntimeRelease } = require('../../scripts/pack-runtime-release');
-const { validateAddonManifest, validateRendererBundleStaticSpec } = require('../../src/core/manifest-validator');
-const { normalizeManifest } = require('../../src/core/manifest-normalizer');
-const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
-const { registerAddon } = require('../../src/adapters/remote-web/remote-bootstrap');
-const { transpileSingleEsmModule, transpileEsmTreeToCjsDir } = require('../../packages/sdk/src/esm-cjs-transpiler');
-const agAddonCli = require('../../packages/sdk/bin/ag-addon');
-const { createTestHost } = require('../../packages/sdk/src/test-host');
+  createHostAdminService,
+  evaluateTrustDecision,
+  isStrictDiagnosticCode,
+  packRuntimeRelease,
+  validateAddonManifest,
+  validateRendererBundleStaticSpec,
+  normalizeManifest,
+  createNodeFileSystemPort,
+  registerAddon,
+  transpileSingleEsmModule,
+  transpileEsmTreeToCjsDir,
+  agAddonCli,
+  createTestHost,
+  REMOTE_PARAM_STR,
+  makeTempDir,
+  waitForCondition,
+  resolveNpmCliScript,
+  extractTarGzToDir,
+  runWithZeroSyncSpy,
+  createV4Manifest,
+  createKernelForTest,
+} = require('./v600-modular-boundaries-and-guards.helpers');
+veridgerKind('UNIT');
 
-const REMOTE_PARAM_STR = REMOTE_WRAPPER_PARAMS.join(', ');
-
-function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function runIsolatedNodeCjs(scriptSource, payload = {}) {
-  return new Promise((resolve, reject) => {
-    const tmpDir = makeTempDir('extenra-t-');
-    const scriptPath = path.join(tmpDir, 'run.cjs');
-    const payloadPath = path.join(tmpDir, 'payload.json');
-    fs.writeFileSync(payloadPath, JSON.stringify(payload), 'utf8');
-    fs.writeFileSync(scriptPath, scriptSource, 'utf8');
-    execFile(
-      process.execPath,
-      [scriptPath, payloadPath],
-      { encoding: 'utf8', shell: false, timeout: 30000, maxBuffer: 8 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        try {
-          fs.rmSync(tmpDir, { recursive: true, force: true });
-        } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
-        if (err) {
-          err.stdout = stdout;
-          err.stderr = stderr;
-          reject(err);
-          return;
-        }
-        const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
-        try {
-          resolve(JSON.parse(lines[lines.length - 1] || '{}'));
-        } catch (parseErr) {
-          reject(new Error(`Failed to parse isolated output: ${parseErr.message}\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`));
-        }
-      }
-    );
-  });
-}
-
-async function waitForCondition(predicate, timeoutMs = 2000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const val = predicate();
-    if (val) return val;
-    await new Promise((resolve) => setTimeout(resolve, 2));
-  }
-  return predicate();
-}
-
-function resolveNpmCliScript() {
-  const candidates = [];
-  if (typeof process.env.npm_execpath === 'string' && /\.(?:c|m)?js$/i.test(process.env.npm_execpath)) {
-    candidates.push(process.env.npm_execpath);
-  }
-  const nodeDir = path.dirname(process.execPath);
-  candidates.push(
-    path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-    path.join(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')
-  );
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) return candidate;
-  }
-  return null;
-}
-
-function extractTarGzToDir(tgzPath, destDir) {
-  const tarBuf = zlib.gunzipSync(fs.readFileSync(tgzPath));
-  const entries = [];
-  let offset = 0;
-  let pendingLongName = null;
-  while (offset + 512 <= tarBuf.length) {
-    const header = tarBuf.subarray(offset, offset + 512);
-    offset += 512;
-    let allZero = true;
-    for (let i = 0; i < 512; i += 1) {
-      if (header[i] !== 0) {
-        allZero = false;
-        break;
-      }
-    }
-    if (allZero) break;
-    const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
-    const rawPrefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
-    const sizeStr = header.subarray(124, 136).toString('utf8').replace(/\0.*$/, '').trim();
-    const size = sizeStr ? Number.parseInt(sizeStr, 8) : 0;
-    const typeFlag = String.fromCharCode(header[156] || 48);
-    const body = tarBuf.subarray(offset, offset + size);
-    offset += Math.ceil(size / 512) * 512;
-
-    if (typeFlag === 'L') {
-      pendingLongName = body.toString('utf8').replace(/\0.*$/, '');
-      continue;
-    }
-    if (typeFlag === 'x' || typeFlag === 'g') {
-      const paxText = body.toString('utf8');
-      const m = /\bpath=([^\n]+)/.exec(paxText);
-      if (m && typeFlag === 'x') pendingLongName = m[1];
-      continue;
-    }
-    const relPath = pendingLongName || (rawPrefix ? `${rawPrefix}/${rawName}` : rawName);
-    pendingLongName = null;
-    const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-    if (!normalized || normalized.includes('..')) continue;
-    entries.push(normalized);
-    const outPath = path.join(destDir, ...normalized.split('/'));
-    if (typeFlag === '5' || normalized.endsWith('/')) {
-      fs.mkdirSync(outPath, { recursive: true });
-    } else if (typeFlag === '0' || typeFlag === '\0') {
-      fs.mkdirSync(path.dirname(outPath), { recursive: true });
-      fs.writeFileSync(outPath, body);
-    }
-  }
-  return entries;
-}
-
-async function runWithZeroSyncSpy(label, fn) {
-  const syncKeys = Object.keys(fs).filter((k) => k.endsWith('Sync') && typeof fs[k] === 'function');
-  const orig = Object.create(null);
-  const hits = [];
-  for (const k of syncKeys) {
-    orig[k] = fs[k];
-    fs[k] = function (...args) {
-      hits.push(k);
-      return orig[k].apply(this, args);
-    };
-  }
-  try {
-    const res = await fn();
-    assert.deepEqual(hits, [], `${label} must execute 0 fs.*Sync calls`);
-    return res;
-  } finally {
-    for (const k of syncKeys) fs[k] = orig[k];
-  }
-}
-
-function createV4Manifest(overrides = {}) {
-  return {
-    schemaVersion: 4,
-    apiVersion: 3,
-    pluginId: 'com.example.boundary',
-    displayName: 'Boundary Addon',
-    version: '1.0.0',
-    trustLevel: 'restricted',
-    capabilities: ['renderer'],
-    entry: {
-      rendererBundle: {
-        rootDir: 'src',
-        entryFile: 'index.js',
-        format: 'cjs',
-      },
-    },
-    isolation: {
-      noTranslate: true,
-      i18nSelfManaged: false,
-    },
-    ...overrides,
-  };
-}
-
-function createMinimalMockDocForKernel() {
-  return {
-    documentElement: {
-      setAttribute() {},
-      removeAttribute() {},
-      getAttribute() { return null; },
-    },
-    body: {
-      appendChild() {},
-      removeChild() {},
-    },
-    querySelector() { return null; },
-    querySelectorAll() { return []; },
-    createElement() {
-      return {
-        style: {},
-        setAttribute() {},
-        removeAttribute() {},
-        getAttribute() { return null; },
-        appendChild() {},
-        removeChild() {},
-        remove() {},
-        addEventListener() {},
-        removeEventListener() {},
-      };
-    },
-  };
-}
-
-function createKernelForTest() {
-  const errors = [];
-  const kernel = createRendererKernel(createMinimalMockDocForKernel(), undefined);
-  const token = 'v600-test-kernel-token-0123456789';
-  const bootRes = kernel.boot({
-    surface: 'desktop',
-    hostToken: token,
-    hostBridge: {
-      setPortalClaim: () => {},
-      saveSettings: async () => ({ ok: true }),
-      reportError: (pluginId, detail) => errors.push({ pluginId, detail }),
-      ping: async () => ({ ok: true }),
-    },
-  });
-  assert.equal(bootRes && bootRes.ok, true, `createKernelForTest boot failed: ${JSON.stringify(bootRes)}`);
-  return { kernel, token, errors };
-}
-
-test('TC-V600-08: analyzeModuleGraph enforces preprocessing, JSON depth/overflow, require shadowing, and bound-call/fn overflow boundaries', () => {
+test('TC-V600-08: analyzeModuleGraph enforces preprocessing, JSON depth/overflow, require shadowing, and bound-call/fn overflow boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0338', () => {
   // 1. Non-string module source, forbidden raw sequence, BOM + shebang handling, syntax errors, and missing entry
   const nonStrRes = analyzeModuleGraph(new Map([['index.js', 12345]]), 'index.js');
   assert.equal(nonStrRes.ok, false);
@@ -378,9 +180,9 @@ test('TC-V600-08: analyzeModuleGraph enforces preprocessing, JSON depth/overflow
   ].join('\n');
   const sameTagRes = agAddonCli.scanUnsafeSinksAst(sameTagBoundCalls);
   assert.equal(sameTagRes.ok, true);
-});
+}));
 
-test('TC-V600-09: verifyRemoteBundleAst rejects malformed registerModules, non-static descriptors, invalid wrappers, and outer lexical captures', () => {
+test('TC-V600-09: verifyRemoteBundleAst rejects malformed registerModules, non-static descriptors, invalid wrappers, and outer lexical captures', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0339', () => {
   const wrapDescriptor = (descriptorExpr, extraBody = '') => `
     (function(d) {
       'use strict';
@@ -532,9 +334,9 @@ test('TC-V600-09: verifyRemoteBundleAst rejects malformed registerModules, non-s
   `;
   const shadowRes = verifyRemoteBundleAst(localShadowSrc);
   assert.equal(shadowRes.ok, true, `Expected local shadow allowed: ${JSON.stringify(shadowRes.violations)}`);
-});
+}));
 
-test('TC-V600-10: kernel.runStagedModuleBundle enforces key validation, entry activation forms, JSON depth, module limits, and error rollback', async () => {
+test('TC-V600-10: kernel.runStagedModuleBundle enforces key validation, entry activation forms, JSON depth, module limits, and error rollback', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0340', async () => {
   const { kernel, token, errors } = createKernelForTest();
   const stagePlugin = (pluginId) => {
     const staged = kernel.stagePluginHandle(
@@ -716,9 +518,9 @@ test('TC-V600-10: kernel.runStagedModuleBundle enforces key validation, entry ac
   assert.match(asyncFail.error, /async-boom/);
   const recorded = kernel.getErrors(token);
   assert.ok(recorded.some((e) => e.pluginId === 'com.ex.asyncfail' && String(e.error || e.message || e.detail || '').includes('async-boom')));
-});
+}));
 
-test('TC-V600-11: renderer-bundle-snapshot and computeBundleStatVector enforce size/count/path/overlap limits and cache invalidation', () => {
+test('TC-V600-11: renderer-bundle-snapshot and computeBundleStatVector enforce size/count/path/overlap limits and cache invalidation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0341', () => {
   const tmpDir = makeTempDir('extenra-v6-snap-');
   try {
     const pluginDir = path.join(tmpDir, 'plugin');
@@ -787,9 +589,9 @@ test('TC-V600-11: renderer-bundle-snapshot and computeBundleStatVector enforce s
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-12: manifest-validator enforces AddonManifest.v4 rendererBundle static & on-disk confinement rules', () => {
+test('TC-V600-12: manifest-validator enforces AddonManifest.v4 rendererBundle static & on-disk confinement rules', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0342', () => {
   const tmpDir = makeTempDir('extenra-v6-mv-');
   try {
     const pluginsRoot = path.join(tmpDir, 'plugins');
@@ -893,154 +695,9 @@ test('TC-V600-12: manifest-validator enforces AddonManifest.v4 rendererBundle st
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-13: esm-cjs-transpiler, ag-addon CLI options, and test-host mountPlugin/mountPluginDir enforce modular v4 boundaries', async () => {
-  const tmpDir = makeTempDir('extenra-v6-sdk-');
-  try {
-    // 1. ESM transpiler edge cases: export default expression, export default named class/fn, export { a as b }, mutable/mutated export rejections
-    const emptyFiles = new Map();
-    const exprDef = transpileSingleEsmModule('export default ({ ok: true });', 'a.mjs', emptyFiles, acorn);
-    assert.match(exprDef.cjsSource, /exports\.default = \(\{ ok: true \}\);/);
-
-    const namedDef = transpileSingleEsmModule('export default function activate() { return 1; }', 'b.mjs', emptyFiles, acorn);
-    assert.match(namedDef.cjsSource, /exports\.default = activate;/);
-
-    const namedList = transpileSingleEsmModule('const alpha = 1;\nexport { alpha as beta };', 'c.mjs', emptyFiles, acorn);
-    assert.match(namedList.cjsSource, /exports\.beta = alpha;/);
-
-    assert.throws(
-      () => transpileSingleEsmModule('let x = 1; export { x };', 'mut.mjs', emptyFiles, acorn),
-      /mutable-or-undeclared-export/
-    );
-    assert.throws(
-      () => transpileSingleEsmModule('function fn() {} fn = 2; export { fn };', 'mut2.mjs', emptyFiles, acorn),
-      /mutated-export-binding/
-    );
-
-    const cycEsmDir = path.join(tmpDir, 'cyc-esm');
-    const cycOutDir = path.join(tmpDir, 'cyc-out');
-    fs.mkdirSync(cycEsmDir, { recursive: true });
-    fs.writeFileSync(path.join(cycEsmDir, 'a.mjs'), 'import { b } from "./b.mjs"; export const a = b;', 'utf8');
-    fs.writeFileSync(path.join(cycEsmDir, 'b.mjs'), 'import { a } from "./a.mjs"; export const b = a;', 'utf8');
-    assert.throws(() => transpileEsmTreeToCjsDir(cycEsmDir, cycOutDir, { acorn }), /cyclic-dependency/);
-
-    // 2. ag-addon CLI option validation & --from-esm + mainHookScript packaging
-    const projDir = path.join(tmpDir, 'esm-proj');
-    fs.mkdirSync(path.join(projDir, 'esm'), { recursive: true });
-    fs.mkdirSync(path.join(projDir, 'main'), { recursive: true });
-    fs.writeFileSync(path.join(projDir, 'esm', 'helper.mjs'), 'export const LABEL = "from-esm";\n', 'utf8');
-    fs.writeFileSync(
-      path.join(projDir, 'esm', 'index.mjs'),
-      'import { LABEL } from "./helper.mjs";\nexport default function setup(ctx) { ctx.events.emit("esm:ready", { label: LABEL }); }\n',
-      'utf8'
-    );
-    fs.writeFileSync(path.join(projDir, 'main', 'hook.js'), 'module.exports = () => {};\n', 'utf8');
-    fs.writeFileSync(
-      path.join(projDir, 'addon-manifest.json'),
-      JSON.stringify(
-        createV4Manifest({
-          pluginId: 'com.example.esmproj',
-          trustLevel: 'trusted',
-          capabilities: ['renderer', 'mainHook'],
-          entry: {
-            rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' },
-            mainHookScript: 'main/hook.js',
-          },
-        }),
-        null,
-        2
-      ),
-      'utf8'
-    );
-
-    // Disallowed --from-esm on check, duplicate --from-esm, overlapping --from-esm=dist or --from-esm=src, double-dash positional
-    assert.equal(agAddonCli.runSdkCli(['check', '--from-esm', 'esm', projDir]).ok, false);
-    assert.equal(agAddonCli.runSdkCli(['build', '--from-esm', 'esm', '--from-esm', 'esm', projDir]).ok, false);
-    assert.equal(agAddonCli.runSdkCli(['build', '--from-esm', 'src', projDir]).ok, false);
-    assert.equal(agAddonCli.runSdkCli(['build', '--from-esm=dist', projDir]).ok, false);
-    assert.equal(agAddonCli.runSdkCli(['init', '--manifest', 'addon-manifest.json', path.join(tmpDir, 'x')]).ok, false);
-
-    const esmPackRes = agAddonCli.runSdkCli(['pack', '--from-esm', 'esm', '--', projDir]);
-    assert.equal(esmPackRes.ok, true, `Expected --from-esm pack ok: ${JSON.stringify(esmPackRes.errors)}`);
-    assert.ok(esmPackRes.rendererBundleSha256);
-    assert.ok(esmPackRes.mainHookBundleSha256);
-    assert.equal(fs.existsSync(path.join(projDir, 'dist', 'SHA256SUMS.txt')), true);
-
-    // 3. test-host mountPlugin (factory map & {modules, entryKey}, desktop + remote-web) rejects raw JS string source
-    const desktopHost = createTestHost({ surface: 'desktop' });
-    await assert.rejects(
-      () =>
-        desktopHost.mountPlugin(createV4Manifest({ pluginId: 'com.example.rawstr' }), {
-          'index.js': 'module.exports = () => {};',
-        }),
-      /ERR_DYNAMIC_SOURCE_EXECUTION_FORBIDDEN/
-    );
-    const mountedObj = await desktopHost.mountPlugin(createV4Manifest({ pluginId: 'com.example.obj' }), {
-      'helper.js': (_mod, exports) => {
-        exports.msg = 'hello-obj';
-      },
-      'index.js': (mod, _exports, req) => {
-        const h = req('./helper');
-        mod.exports = (ctx) => {
-          ctx.events.emit('obj:ready', { msg: h.msg });
-        };
-      },
-    });
-    assert.equal(mountedObj.ok, true);
-
-    const remoteHost = createTestHost({ surface: 'remote-web' });
-    const mountedRemote = await remoteHost.mountPlugin(createV4Manifest({ pluginId: 'com.example.remobj' }), {
-      entryKey: 'main.js',
-      modules: {
-        'main.js': (mod) => {
-          mod.exports = (ctx) => {
-            ctx.events.emit('rem:ready', { ok: true });
-          };
-        },
-      },
-    });
-    assert.equal(mountedRemote.ok, true);
-
-    // Execution throw propagates cleanly
-    await assert.rejects(
-      () =>
-        desktopHost.mountPlugin(createV4Manifest({ pluginId: 'com.example.boom' }), {
-          'index.js': (mod) => {
-            mod.exports = () => {
-              throw new Error('mount-boom');
-            };
-          },
-        }),
-      /mount-boom/
-    );
-
-    // mountPluginDir: explicit manifest path, missing manifest, ambiguous manifest, invalid manifest
-    const packedDist = path.join(projDir, 'dist');
-    const dirMounted = await desktopHost.mountPluginDir(packedDist, { manifest: 'addon-manifest.json' });
-    assert.equal(dirMounted.ok, true);
-    assert.equal(dirMounted.rendererBundleSha256, esmPackRes.rendererBundleSha256);
-
-    const emptyDir = path.join(tmpDir, 'empty-dir');
-    fs.mkdirSync(emptyDir, { recursive: true });
-    await assert.rejects(() => desktopHost.mountPluginDir(emptyDir), /ERR_MANIFEST_FILE_NOT_FOUND/);
-
-    const ambigDir = path.join(tmpDir, 'ambig-dir');
-    fs.mkdirSync(ambigDir, { recursive: true });
-    fs.writeFileSync(path.join(ambigDir, 'addon-manifest.json'), JSON.stringify(createV4Manifest()), 'utf8');
-    fs.writeFileSync(path.join(ambigDir, 'addon-manifest.v4.json'), JSON.stringify(createV4Manifest()), 'utf8');
-    await assert.rejects(() => desktopHost.mountPluginDir(ambigDir), /ERR_AMBIGUOUS_MANIFEST/);
-
-    const badManDir = path.join(tmpDir, 'bad-man-dir');
-    fs.mkdirSync(badManDir, { recursive: true });
-    fs.writeFileSync(path.join(badManDir, 'addon-manifest.json'), JSON.stringify({ schemaVersion: 3 }), 'utf8');
-    await assert.rejects(() => desktopHost.mountPluginDir(badManDir), /ERR_UNSUPPORTED_MANIFEST_SCHEMA_VERSION/);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('TC-V600-14: analyzeModuleGraph catches cross-module array/global mutation, bound Promise settlers, class arrow/boundCalls, and coercion sinks', () => {
+test('TC-V600-14: analyzeModuleGraph catches cross-module array/global mutation, bound Promise settlers, class arrow/boundCalls, and coercion sinks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0343', () => {
   // 1. Cross-module array index & >48 overflow slot mutation smuggles sink string
   const arrMutRes = analyzeModuleGraph(
     new Map([
@@ -1151,9 +808,9 @@ test('TC-V600-14: analyzeModuleGraph catches cross-module array/global mutation,
   cycMods.set('index.js', 'const c0 = require("./c0"); module.exports = () => globalThis[c0.v]("1");');
   const cyclicGrowingRes = analyzeModuleGraph(cycMods, 'index.js');
   assert.equal(cyclicGrowingRes.ok, false);
-});
+}));
 
-test('TC-V600-15: verifyRemoteBundleAst validates Promise boot chains, top-level canonical wrappers, and console.warn guards', () => {
+test('TC-V600-15: verifyRemoteBundleAst validates Promise boot chains, top-level canonical wrappers, and console.warn guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0344', () => {
   const validReg = `function(defineJs, defineJson) {
     'use strict';
     defineJs("index.js", function(${REMOTE_PARAM_STR}) {
@@ -1223,9 +880,9 @@ test('TC-V600-15: verifyRemoteBundleAst validates Promise boot chains, top-level
   const badThenRes = verifyRemoteBundleAst(badThenSrc);
   assert.equal(badThenRes.ok, false);
   assert.ok(badThenRes.violations.some((v) => v.includes('FORBIDDEN_BUNDLE_WRAPPER_STATEMENT')));
-});
+}));
 
-test('TC-V600-16: ag-addon --from-esm error branches, snapshot excludeDirs/JSON errors, and node-fs-port boundaries fail closed', () => {
+test('TC-V600-16: ag-addon --from-esm error branches, snapshot excludeDirs/JSON errors, and node-fs-port boundaries fail closed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0345', () => {
   const tmpDir = makeTempDir('extenra-v6-edge-');
   try {
     // 1. node-fs-port non-existent path returns false cleanly
@@ -1281,9 +938,9 @@ test('TC-V600-16: ag-addon --from-esm error branches, snapshot excludeDirs/JSON 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-17: stubbed cross-OS FS invariants enforce case collision, non-regular entries, TOCTOU inode swap, manifest realpath guards, and atomic dist rollback', () => {
+test('TC-V600-17: stubbed cross-OS FS invariants enforce case collision, non-regular entries, TOCTOU inode swap, manifest realpath guards, and atomic dist rollback', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0346', () => {
   const tmpDir = makeTempDir('extenra-v6-stubfs-');
   const origReaddir = fs.readdirSync;
   const origLstat = fs.lstatSync;
@@ -1514,9 +1171,9 @@ test('TC-V600-17: stubbed cross-OS FS invariants enforce case collision, non-reg
     fs.renameSync = origRename;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-18: manifest-normalizer excludeDirs dedupe, remote-bootstrap entryKey guards, test-host mainHook-only guard, and ESM import/re-export forms', async () => {
+test('TC-V600-18: manifest-normalizer excludeDirs dedupe, remote-bootstrap entryKey guards, test-host mainHook-only guard, and ESM import/re-export forms', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0347', async () => {
   const tmpDir = makeTempDir('extenra-v6-misc-');
   try {
     // 1. manifest-normalizer deduplicates excludeDirs case-insensitively and ignores blanks
@@ -1596,9 +1253,9 @@ test('TC-V600-18: manifest-normalizer excludeDirs dedupe, remote-bootstrap entry
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-19: js-sink-analyzer catches bound map/reduce/filter callbacks, lexical module-this arrows, and multi-branch boundCall/boundFn merges', () => {
+test('TC-V600-19: js-sink-analyzer catches bound map/reduce/filter callbacks, lexical module-this arrows, and multi-branch boundCall/boundFn merges', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0348', () => {
   // 1. Bound callbacks passed to Array.prototype.map, reduce, reduceRight, and filter (including truthy-identifier filter)
   const boundMapRes = agAddonCli.scanUnsafeSinksAst(`
     function prefix(p, s) { return p + s; }
@@ -1679,9 +1336,9 @@ test('TC-V600-19: js-sink-analyzer catches bound map/reduce/filter callbacks, le
   ].join('\n');
   const objOvRes = agAddonCli.scanUnsafeSinksAst(objOverflowLookup);
   assert.equal(objOvRes.ok, false);
-});
+}));
 
-test('TC-V600-20: ag-addon malformed/array/invalid-schema manifests and esm-cjs-transpiler forbidden syntax & stubbed unsafe filenames fail closed', () => {
+test('TC-V600-20: ag-addon malformed/array/invalid-schema manifests and esm-cjs-transpiler forbidden syntax & stubbed unsafe filenames fail closed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0349', () => {
   const tmpDir = makeTempDir('extenra-v6-cli2-');
   const origReaddir = fs.readdirSync;
   try {
@@ -1768,9 +1425,9 @@ test('TC-V600-20: ag-addon malformed/array/invalid-schema manifests and esm-cjs-
     fs.readdirSync = origReaddir;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-21: js-sink-analyzer enforces unconverged 40-module SCC widening, ctor defineProperty bound getter, dynamic export-origin overflow, and boundFn/boundCall saturation', () => {
+test('TC-V600-21: js-sink-analyzer enforces unconverged 40-module SCC widening, ctor defineProperty bound getter, dynamic export-origin overflow, and boundFn/boundCall saturation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0350', () => {
   // 1. 40-module reverse-relay cycle exceeds MAX_BUNDLE_FP_ROUNDS (6x6=36) and triggers bundleUnconverged widening fail-closed
   const bigRing = new Map();
   for (let i = 0; i < 40; i += 1) {
@@ -1843,9 +1500,9 @@ test('TC-V600-21: js-sink-analyzer enforces unconverged 40-module SCC widening, 
   ).join('\n');
   const satBoundFnRes = agAddonCli.scanUnsafeSinksAst(`${fnDecls}\nlet h = f0.bind(null, "k0");\n${fnBranches}\nglobalThis[h()]("1");`);
   assert.equal(satBoundFnRes.ok, false);
-});
+}));
 
-test('TC-V600-22: js-sink-analyzer exercises boundCall/boundFn same-args/cyclic/saturation merges, overflow coercion/reduce/filter, and outerProgramAst widening', () => {
+test('TC-V600-22: js-sink-analyzer exercises boundCall/boundFn same-args/cyclic/saturation merges, overflow coercion/reduce/filter, and outerProgramAst widening', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0351', () => {
   // 1. Same-args different-thisArg boundCall & boundFn merges + cyclic self-bound object
   const sameArgsBoundCall = agAddonCli.scanUnsafeSinksAst(`
     const s1 = 'safe';
@@ -1923,9 +1580,9 @@ test('TC-V600-22: js-sink-analyzer exercises boundCall/boundFn same-args/cyclic/
   });
   assert.equal(brokenAcornRes.ok, false);
   assert.ok(brokenAcornRes.violations.some((v) => v.includes('wrapper-ast-invariant-failed')));
-});
+}));
 
-test('TC-V600-23: ag-addon oversized dist guard & --from-esm edges, snapshot unsafe roots/ino=0 fallback, and ESM class/scope/mutation guards', () => {
+test('TC-V600-23: ag-addon oversized dist guard & --from-esm edges, snapshot unsafe roots/ino=0 fallback, and ESM class/scope/mutation guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0352', () => {
   const tmpDir = makeTempDir('extenra-v6-final-');
   const origReaddir = fs.readdirSync;
   const origLstat = fs.lstatSync;
@@ -2056,9 +1713,9 @@ test('TC-V600-23: ag-addon oversized dist guard & --from-esm edges, snapshot uns
     Reflect.set(fs, 'lstatSync', origLstat);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-24: build-remote rejects missing snapshots, integrity mismatches, unresolved descriptors, and malformed guard/boot/outer AST shapes', () => {
+test('TC-V600-24: build-remote rejects missing snapshots, integrity mismatches, unresolved descriptors, and malformed guard/boot/outer AST shapes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0353', () => {
   const tmpDir = makeTempDir('extenra-v6-br-');
   try {
     // 1. buildRemoteRuntimeBundleSource rejects packedAddon without bundleSnapshot
@@ -2170,9 +1827,9 @@ test('TC-V600-24: build-remote rejects missing snapshots, integrity mismatches, 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-25: renderer-bundle-snapshot enforces realpath confinement escape, mainHook realpath overlap, mid-read size growth, and statVector realpath errors', () => {
+test('TC-V600-25: renderer-bundle-snapshot enforces realpath confinement escape, mainHook realpath overlap, mid-read size growth, and statVector realpath errors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0354', () => {
   const tmpDir = makeTempDir('extenra-v6-snap2-');
   const origRealpath = fs.realpathSync;
   const origRead = fs.readSync;
@@ -2238,9 +1895,9 @@ test('TC-V600-25: renderer-bundle-snapshot enforces realpath confinement escape,
     fs.readSync = origRead;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-26: js-sink-analyzer enforces overflow array map/reduce/filter, >64-key export mutation, and standalone analyzeEstreeProgram lexical-this fallback', () => {
+test('TC-V600-26: js-sink-analyzer enforces overflow array map/reduce/filter, >64-key export mutation, and standalone analyzeEstreeProgram lexical-this fallback', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0355', () => {
   const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
 
   // 1. >48-item array passed to reduce / reduceRight / map / filter triggers overflow fail-closed
@@ -2287,9 +1944,9 @@ test('TC-V600-26: js-sink-analyzer enforces overflow array map/reduce/filter, >6
   );
   const directRes = analyzeEstreeProgram(directAst);
   assert.equal(directRes.ok, false);
-});
+}));
 
-test('TC-V600-27: snapshot total-size >8 MiB limit, non-dir rootDir, and ag-addon --from-esm invalid bundle format/dir guards fail closed', () => {
+test('TC-V600-27: snapshot total-size >8 MiB limit, non-dir rootDir, and ag-addon --from-esm invalid bundle format/dir guards fail closed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0356', () => {
   const tmpDir = makeTempDir('extenra-v6-lim2-');
   try {
     // 1. Total bundle size exceeding 8 MiB (eighteen 500 KiB files) fails closed
@@ -2357,91 +2014,9 @@ test('TC-V600-27: snapshot total-size >8 MiB limit, non-dir rootDir, and ag-addo
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-28: ag-addon CLI option parser edges and trust-verifier readVerifiedRendererBundle failure boundaries fail closed', () => {
-  const { readVerifiedRendererBundle } = require('../../src/runtime/main/trust-verifier');
-  const tmpDir = makeTempDir('extenra-v6-tv-');
-  try {
-    // 1. ag-addon CLI option parser error paths (missing option values, duplicates, option-like dir arg, unknown cmd)
-    assert.equal(agAddonCli.runSdkCli(['check', '--manifest']).ok, false);
-    assert.equal(agAddonCli.runSdkCli(['check', '--manifest', '-bad']).ok, false);
-    assert.equal(agAddonCli.runSdkCli(['check', '--manifest', 'a.json', '--manifest', 'b.json']).ok, false);
-    assert.equal(agAddonCli.runSdkCli(['build', '--from-esm']).ok, false);
-    assert.equal(agAddonCli.runSdkCli(['build', '--from-esm=-bad']).ok, false);
-    assert.equal(agAddonCli.runSdkCli(['build', '-not-a-flag']).ok, false);
-
-    // 2. trust-verifier readVerifiedRendererBundle: missing approval, SHA mismatch, missing bundle root, and valid match
-    const plugDir = path.join(tmpDir, 'trusted-plug');
-    fs.mkdirSync(path.join(plugDir, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(plugDir, 'src', 'index.js'), 'module.exports = () => {};\n', 'utf8');
-    const manifest = createV4Manifest({
-      pluginId: 'com.ex.trustedv4',
-      trustLevel: 'trusted',
-      capabilities: ['renderer'],
-    });
-    const snap = snapshotRendererBundleInMemory(plugDir, manifest.entry.rendererBundle);
-
-    const unapprovedRes = readVerifiedRendererBundle(plugDir, manifest, { schemaVersion: 2, approved: {} }, { strictTrustPolicy: true });
-    assert.equal(unapprovedRes.ok, false);
-
-    const badShaRes = readVerifiedRendererBundle(
-      plugDir,
-      manifest,
-      {
-        schemaVersion: 2,
-        approved: {
-          'com.ex.trustedv4': { rendererBundleSha256: '0'.repeat(64) },
-        },
-      },
-      { strictTrustPolicy: true }
-    );
-    assert.equal(badShaRes.ok, false);
-
-    const validRes = readVerifiedRendererBundle(
-      plugDir,
-      manifest,
-      {
-        schemaVersion: 2,
-        approved: {
-          'com.ex.trustedv4': { rendererBundleSha256: snap.bundleSha256 },
-        },
-      },
-      { strictTrustPolicy: true }
-    );
-    assert.equal(validRes.ok, true);
-    assert.equal(validRes.bundleSha256, snap.bundleSha256);
-
-    const missingDirRes = readVerifiedRendererBundle(
-      path.join(tmpDir, 'absent-plug'),
-      manifest,
-      {
-        schemaVersion: 2,
-        approved: {
-          'com.ex.trustedv4': { rendererBundleSha256: snap.bundleSha256 },
-        },
-      },
-      { strictTrustPolicy: true }
-    );
-    assert.equal(missingDirRes.ok, false);
-
-    // 3. ag-addon --from-esm rejects hardlinked source file inside esm/
-    const hlEsmProj = path.join(tmpDir, 'hl-esm-proj');
-    fs.mkdirSync(path.join(hlEsmProj, 'esm'), { recursive: true });
-    const esmIdx = path.join(hlEsmProj, 'esm', 'index.mjs');
-    fs.writeFileSync(esmIdx, 'export default function() {}\n', 'utf8');
-    const hlOutside = path.join(tmpDir, 'hl-outside.mjs');
-    fs.linkSync(esmIdx, hlOutside);
-    fs.writeFileSync(path.join(hlEsmProj, 'addon-manifest.json'), JSON.stringify(createV4Manifest(), null, 2), 'utf8');
-    const hlEsmRes = agAddonCli.cmdBuildOrPack(hlEsmProj, 'build', { fromEsm: 'esm' });
-    fs.unlinkSync(hlOutside);
-    assert.equal(hlEsmRes.ok, false);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('TC-V600-29: ag-addon remote-web surface targeting, build-remote trustPolicyPath/allowUnpinnedTrusted, and static JSON AST literal guards', () => {
+test('TC-V600-29: ag-addon remote-web surface targeting, build-remote trustPolicyPath/allowUnpinnedTrusted, and static JSON AST literal guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0357', () => {
   const tmpDir = makeTempDir('extenra-v6-rwtrust-');
   try {
     // 1. ag-addon check & pack with remote-web hostSurfaces and nested subdirectories
@@ -2542,9 +2117,9 @@ test('TC-V600-29: ag-addon remote-web surface targeting, build-remote trustPolic
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-30: esm-cjs-transpiler enforces import specifiers, class/scope tracking, destructuring, and forbidden ESM constructs', () => {
+test('TC-V600-30: esm-cjs-transpiler enforces import specifiers, class/scope tracking, destructuring, and forbidden ESM constructs', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0358', () => {
   const files = new Set(['index.mjs', 'dep.mjs', 'data.json', 'sub/child.mjs']);
 
   // 1. Valid complex patterns: class decl, export class, export default class, static block, property this,
@@ -2626,9 +2201,9 @@ test('TC-V600-30: esm-cjs-transpiler enforces import specifiers, class/scope tra
   for (const [src, re] of forbiddenCases) {
     assert.throws(() => transpileSingleEsmModule(src, 'index.mjs', files, acorn), re, `Expected rejection for: ${src}`);
   }
-});
+}));
 
-test('TC-V600-31: manifest-validator enforces rendererBundle static spec and on-disk confinement boundaries', () => {
+test('TC-V600-31: manifest-validator enforces rendererBundle static spec and on-disk confinement boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0359', () => {
   // 1. Static spec rejections
   assert.equal(validateRendererBundleStaticSpec(null).reason, 'ERR_MISSING_RENDERER_ENTRY');
   assert.equal(validateRendererBundleStaticSpec([]).reason, 'ERR_MISSING_RENDERER_ENTRY');
@@ -2771,9 +2346,9 @@ test('TC-V600-31: manifest-validator enforces rendererBundle static spec and on-
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-32: renderer-bundle-snapshot enforces root validation, excludes, skipped extensions, file count/size limits, and JSON safety', () => {
+test('TC-V600-32: renderer-bundle-snapshot enforces root validation, excludes, skipped extensions, file count/size limits, and JSON safety', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0360', () => {
   const tmpDir = makeTempDir('extenra-v600-snap-');
   try {
     // 1. Invalid roots / format / data overlap / missing directories
@@ -2857,9 +2432,9 @@ test('TC-V600-32: renderer-bundle-snapshot enforces root validation, excludes, s
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-33: js-sink-analyzer unified bound-call/bound-fn merging joins multi-branch argument lattices without losing sink reachability', () => {
+test('TC-V600-33: js-sink-analyzer unified bound-call/bound-fn merging joins multi-branch argument lattices without losing sink reachability', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0361', () => {
   // 1. Multiple bound function variants on same callee with identical and differing bound args join in place
   const multiBoundFnSrc = [
     'function runSink(prefix, suffix) { return globalThis[prefix + suffix]("1"); }',
@@ -2919,9 +2494,9 @@ test('TC-V600-33: js-sink-analyzer unified bound-call/bound-fn merging joins mul
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-34: js-sink-analyzer blocks regex replace callbacks, Annex B __lookupSetter__/__lookupGetter__, and reflective protocol URI sinks', () => {
+test('TC-V600-34: js-sink-analyzer blocks regex replace callbacks, Annex B __lookupSetter__/__lookupGetter__, and reflective protocol URI sinks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0362', () => {
   // 1. Regex replace/replaceAll callback vectors fail closed (single-file and cross-module)
   const regexCallbackPayloads = [
     "const k = 'x'.replace(/[a-z]/, (m) => ({ x: 'eval', '[a-z]': 'safe' })[m]); globalThis[k]('1');",
@@ -2994,9 +2569,9 @@ test('TC-V600-34: js-sink-analyzer blocks regex replace callbacks, Annex B __loo
   for (const src of replaceCallbackEdges) {
     assert.equal(agAddonCli.scanUnsafeSinksAst(src).ok, false, `Expected callback replace rejection: ${src}`);
   }
-});
+}));
 
-test('TC-V600-35: plugin-module-emitter enforces raw forbidden sequences before shebang stripping and rejects all 5 breakout sequences directly', () => {
+test('TC-V600-35: plugin-module-emitter enforces raw forbidden sequences before shebang stripping and rejects all 5 breakout sequences directly', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0363', () => {
   // 1. Hashbang + U+2028/U+2029 parser differential and </script bypass vectors
   const shebangVectors = [
     '#!foo\u2028</script>\nmodule.exports = {};',
@@ -3035,335 +2610,9 @@ test('TC-V600-35: plugin-module-emitter enforces raw forbidden sequences before 
       `Expected forbidden sequence rejection for: ${src}`
     );
   }
-});
+}));
 
-test('TC-V600-36: verifyRemoteBundleAst blocks host-closure descriptors, registerModules param capture, dangerous JSON keys/BigInt, and computed boot warn members', () => {
-  const validBody = `function(${REMOTE_PARAM_STR}) { 'use strict'; module.exports = function() {}; }`;
-
-  // 1. Host bundle descriptor inside host closure capturing __capturedGm
-  const hostClosureSrc = `
-    (function(__hostMods, __packedAddons) {
-      'use strict';
-      const __capturedGm = { GM_xmlhttpRequest() {} };
-      const PACKED_ADDONS = Object.freeze([{
-        pluginMeta: { pluginId: "com.ex.hcap" },
-        entryKey: "index.js",
-        registerModules: function(defineJs, defineJson) {
-          'use strict';
-          defineJs("index.js", function(${REMOTE_PARAM_STR}) {
-            'use strict';
-            module.exports = function() { __capturedGm.GM_xmlhttpRequest({}); };
-          });
-        }
-      }]);
-      void PACKED_ADDONS;
-    })({}, Object.freeze([]));
-  `;
-  assert.equal(verifyRemoteBundleAst(hostClosureSrc, { isHostBundle: true }).ok, false);
-
-  // 1b. Host bundle canonical 2nd IIFE argument capturing top-level outer binding or registerModules params (defineJs/defineJson)
-  const hostOuterLexicalSrc = `
-    const __leakedSecret = { token: 'secret' };
-    (function(__hostMods, __packedAddons) {
-      'use strict';
-      void __hostMods;
-      void __packedAddons;
-    })({}, Object.freeze([{
-      pluginMeta: { pluginId: "com.ex.outercap" },
-      entryKey: "index.js",
-      registerModules: function(defineJs, defineJson) {
-        'use strict';
-        defineJs("index.js", function(${REMOTE_PARAM_STR}) {
-          'use strict';
-          module.exports = function() { return __leakedSecret.token; };
-        });
-      }
-    }]));
-  `;
-  const outerLexRes = verifyRemoteBundleAst(hostOuterLexicalSrc, { isHostBundle: true });
-  assert.equal(outerLexRes.ok, false);
-  assert.ok(outerLexRes.violations.some((v) => v.includes('FORBIDDEN_OUTER_LEXICAL_CAPTURE')));
-
-  const hostDefineParamCaptureSrc = `
-    (function(__hostMods, __packedAddons) {
-      'use strict';
-      void __hostMods;
-      void __packedAddons;
-    })({}, Object.freeze([{
-      pluginMeta: { pluginId: "com.ex.defparamcap" },
-      entryKey: "index.js",
-      registerModules: function(defineJs, defineJson) {
-        'use strict';
-        defineJs("index.js", function(${REMOTE_PARAM_STR}) {
-          'use strict';
-          module.exports = function() { return [defineJs, defineJson]; };
-        });
-      }
-    }]));
-  `;
-  const defParamRes = verifyRemoteBundleAst(hostDefineParamCaptureSrc, { isHostBundle: true });
-  assert.equal(defParamRes.ok, false);
-  assert.ok(defParamRes.violations.some((v) => v.includes('FORBIDDEN_OUTER_LEXICAL_CAPTURE')));
-
-  // 2. Non-host module capturing registerModules parameter defineJs / defineJson
-  const captureDefineJsSrc = `
-    (function(d) {
-      'use strict';
-      const rt = globalThis.__addonHostRemoteRuntime;
-      if (!rt) { return; }
-      rt.registerAddon(d);
-    })({
-      pluginMeta: { pluginId: "com.ex.defcap" },
-      entryKey: "index.js",
-      registerModules: function(defineJs, defineJson) {
-        'use strict';
-        defineJs("index.js", function(${REMOTE_PARAM_STR}) {
-          'use strict';
-          module.exports = function() { return defineJs; };
-        });
-      }
-    });
-  `;
-  assert.equal(verifyRemoteBundleAst(captureDefineJsSrc).ok, false);
-
-  // 3. Static JSON literal forbidden keys (__proto__, constructor, prototype) and BigInt literal (1n)
-  const wrapMeta = (metaExpr) => `
-    (function(d) {
-      'use strict';
-      const rt = globalThis.__addonHostRemoteRuntime;
-      if (!rt) { return; }
-      rt.registerAddon(d);
-    })({
-      pluginMeta: ${metaExpr},
-      entryKey: "index.js",
-      registerModules: function(defineJs, defineJson) {
-        'use strict';
-        defineJs("index.js", ${validBody});
-      }
-    });
-  `;
-  assert.equal(verifyRemoteBundleAst(wrapMeta('{ "__proto__": { trustLevel: "trusted" } }')).ok, false);
-  assert.equal(verifyRemoteBundleAst(wrapMeta('{ "constructor": 1 }')).ok, false);
-  assert.equal(verifyRemoteBundleAst(wrapMeta('{ "prototype": 1 }')).ok, false);
-  assert.equal(verifyRemoteBundleAst(wrapMeta('{ count: 1n }')).ok, false);
-
-  // 4. Computed err[message] inside boot catch console.warn guard
-  const computedWarnSrc = `
-    (function(d) {
-      'use strict';
-      const rt = globalThis.__addonHostRemoteRuntime;
-      if (!rt) { return; }
-      rt.registerAddon(d);
-      Promise.resolve(rt.bootRemoteWebHost()).catch(function(err) {
-        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
-          console.warn('[extenra]', err && err[message] ? err[message] : String(err));
-        }
-      });
-    })({
-      pluginMeta: { pluginId: "com.ex.cwarn" },
-      entryKey: "index.js",
-      registerModules: function(defineJs, defineJson) {
-        'use strict';
-        defineJs("index.js", ${validBody});
-      }
-    });
-  `;
-  assert.equal(verifyRemoteBundleAst(computedWarnSrc).ok, false);
-});
-
-test('TC-V600-37: kernel-bundle, Remote Web transport, storage-v3, and UI callbacks resist Symbol.split, Symbol.species, Object.prototype.then, and non-Error throws', async () => {
-  // 1. Isolated process test against committed dist/runtime/renderer/kernel-bundle.cjs for Symbol.split & Symbol.species immunity
-  const kernelBundlePath = path.resolve(__dirname, '..', '..', 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
-  const resVm = await runIsolatedNodeCjs(
-    `'use strict';
-const fs = require('node:fs');
-const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const origJsonStringify = JSON.stringify;
-const writeOut = process.stdout.write.bind(process.stdout);
-const kernelMod = require(payload.kernelBundlePath);
-(async () => {
-  const mockDoc = {
-    documentElement: { setAttribute() {}, removeAttribute() {}, getAttribute() { return null; } },
-    body: { appendChild() {}, removeChild() {} },
-    querySelector() { return null; },
-    querySelectorAll() { return []; },
-    createElement() { return { style: {}, setAttribute() {}, appendChild() {}, remove() {}, addEventListener() {}, removeEventListener() {} }; },
-  };
-  const k = kernelMod.createRendererKernel(mockDoc, undefined);
-  const hostToken = 'v600-37-isolated-token-0123456789';
-  const bootRes = k.boot({
-    surface: 'desktop',
-    hostToken,
-    hostBridge: {
-      setPortalClaim() {},
-      saveSettings() { return Promise.resolve({ ok: true }); },
-      reportError() {},
-      ping() { return Promise.resolve({ ok: true }); },
-    },
-  });
-  if (!bootRes || !bootRes.ok) throw new Error('boot failed: ' + origJsonStringify(bootRes));
-  let splitHits = 0;
-  const origSplit = String.prototype[Symbol.split];
-  const origSpeciesDesc = Object.getOwnPropertyDescriptor(Array, Symbol.species);
-  String.prototype[Symbol.split] = function() { splitHits += 1; return ['hijacked.js']; };
-  let speciesHits = 0;
-  Object.defineProperty(Array, Symbol.species, {
-    configurable: true,
-    get() { speciesHits += 1; return Array; }
-  });
-  try {
-    const stagedB = k.stagePluginHandle({ pluginId: 'com.ex.b', displayName: 'B', version: '1.0.0', trustLevel: 'trusted', capabilities: ['renderer'] }, hostToken, null);
-    let got = null;
-    const runB = await k.runStagedModuleBundle(stagedB.runNonce, (defineJs) => {
-      defineJs('helper.js', (m) => { m.exports = { tag: 'REAL_HELPER' }; });
-      defineJs('hijacked.js', (m) => { m.exports = { tag: 'HIJACKED' }; });
-      defineJs('index.js', (m, _e, req) => { got = req('./helper.js').tag; m.exports = () => {}; });
-    }, 'index.js');
-    const stagedC = k.stagePluginHandle({ pluginId: 'com.ex.c', displayName: 'C', version: '1.0.0', trustLevel: 'restricted', capabilities: ['renderer'] }, hostToken, null);
-    const runC = await k.runStagedModuleBundle(stagedC.runNonce, (defineJs) => {
-      defineJs('../escape/../index.js', (m) => { m.exports = () => {}; });
-    }, '../escape/../index.js');
-    const errs = k.getErrors(hostToken);
-    return { splitHits, speciesHits, got, runBOk: runB.ok, runCOk: runC.ok, errsIsArr: Array.isArray(errs) };
-  } finally {
-    String.prototype[Symbol.split] = origSplit;
-    if (origSpeciesDesc) Object.defineProperty(Array, Symbol.species, origSpeciesDesc);
-    else delete Array[Symbol.species];
-  }
-})().then(
-  (res) => writeOut(origJsonStringify(res) + '\\n'),
-  (err) => { process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n'); process.exit(1); }
-);
-`,
-    { kernelBundlePath }
-  );
-  assert.equal(resVm.splitHits, 0);
-  assert.equal(resVm.speciesHits, 0);
-  assert.equal(resVm.got, 'REAL_HELPER');
-  assert.equal(resVm.runBOk, true);
-  assert.equal(resVm.runCOk, false);
-  assert.equal(resVm.errsIsArr, true);
-
-  // 2. Remote Web createRemoteHostTransport shadows Object.prototype.then before freeze
-  const { createRemoteHostTransport } = require('../../src/adapters/remote-web/remote-host-transport');
-  const transport = createRemoteHostTransport({ win: { location: { origin: 'https://example.com' } } });
-  assert.equal(Object.prototype.hasOwnProperty.call(transport, 'then'), true);
-  assert.equal(transport.then, undefined);
-  let protoThenHits = 0;
-  Object.defineProperty(Object.prototype, 'then', {
-    configurable: true,
-    writable: true,
-    value() {
-      protoThenHits += 1;
-    },
-  });
-  try {
-    const resolvedTransport = await Promise.resolve(transport);
-    assert.equal(resolvedTransport, transport);
-    assert.equal(protoThenHits, 0);
-  } finally {
-    delete Object.prototype.then;
-  }
-
-  // 3. storage-v3 handles non-Error throws without ReferenceError across all catch paths
-  const storageErrors = [];
-  const throwingLs = {
-    getItem() {
-      throw 'RAW_GET_ERR';
-    },
-    setItem() {
-      throw 'RAW_SET_ERR';
-    },
-  };
-  const s3Host = createStorageV3(
-    { localStorage: throwingLs },
-    {
-      getHostBridge: () => ({
-        getStoragePersistenceMode() {
-          throw 'RAW_MODE_ERR';
-        },
-        writePluginStorage() {
-          return Promise.resolve({ ok: true });
-        },
-      }),
-      onError(pid, msg) {
-        storageErrors.push({ pid, msg });
-      },
-    }
-  );
-  const psHost = s3Host.createPluginStorage('com.ex.s3host', { maxBytes: 4096 });
-  assert.equal(psHost.getPersistenceMode(), 'host-file');
-  assert.equal(storageErrors.some((e) => e.msg.includes('RAW_MODE_ERR')), true);
-
-  const s3Local = createStorageV3(
-    { localStorage: throwingLs },
-    {
-      getHostBridge: () => null,
-      onError(pid, msg) {
-        storageErrors.push({ pid, msg });
-      },
-    }
-  );
-  const psLocal = s3Local.createPluginStorage('com.ex.s3local', { maxBytes: 4096 });
-  assert.equal(psLocal.getPersistenceMode(), 'local-storage');
-  await assert.rejects(() => psLocal.set('k', 'v'), /ERR_STORAGE_WRITE_FAILED/);
-  assert.equal(storageErrors.some((e) => e.msg.includes('RAW_GET_ERR')), true);
-  assert.equal(storageErrors.some((e) => e.msg.includes('RAW_SET_ERR')), true);
-
-  // 4. ui-schema-renderer & toast-manager report isolated callback errors to onError
-  const uiCallbackErrors = [];
-  const host = createTestHost({ surface: 'desktop' });
-  const container = host.doc.createElement('div');
-  const ctrl = createSchemaUiController(host.doc, container, {
-    tree: {
-      type: 'stack',
-      children: [{ type: 'button', id: 'btn1', label: 'Go', actionId: 'act1' }],
-    },
-    onAction() {
-      throw new Error('ACTION_BOOM');
-    },
-    onError(err, kind) {
-      uiCallbackErrors.push({ kind, msg: err && err.message });
-    },
-  });
-  const btn = container.querySelector('button');
-  btn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-  assert.equal(uiCallbackErrors.some((e) => e.kind === 'onAction' && e.msg === 'ACTION_BOOM'), true);
-  assert.ok(ctrl.getElementById('btn1'));
-
-  const toastErrors = [];
-  const createdButtons = [];
-  const origCreateEl = host.doc.createElement.bind(host.doc);
-  host.doc.createElement = (tag) => {
-    const el = origCreateEl(tag);
-    if (String(tag).toLowerCase() === 'button') createdButtons.push(el);
-    return el;
-  };
-  const tm = createToastAndDialogManager(host.doc, host.win, {
-    onError(pid, msg) {
-      toastErrors.push({ pid, msg });
-    },
-  });
-  tm.showToast(
-    { pluginId: 'com.ex.toast', displayName: 'T' },
-    {
-      message: 'hi',
-      action: {
-        label: 'Run',
-        onClick() {
-          throw new Error('TOAST_BOOM');
-        },
-      },
-    }
-  );
-  const toastBtn = createdButtons.find((b) => b.className === 'ag-toast-btn');
-  assert.ok(toastBtn, 'Expected toast action button to be created');
-  toastBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-  assert.equal(toastErrors.some((e) => e.pid === 'com.ex.toast' && e.msg.includes('TOAST_BOOM')), true);
-  tm.dispose();
-});
-
-test('TC-V600-38: trust-policy v2 persistence on revoke, async snapshot zero-sync I/O, colon diagnostic preservation, and computeBundleStatVector non-JS hardlink parity', async () => {
+test('TC-V600-38: trust-policy v2 persistence on revoke, async snapshot zero-sync I/O, colon diagnostic preservation, and computeBundleStatVector non-JS hardlink parity', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0364', async () => {
   const tmpDir = makeTempDir('extenra-v600-main-');
   try {
     const pluginsRoot = path.join(tmpDir, 'plugins');
@@ -3533,9 +2782,9 @@ test('TC-V600-38: trust-policy v2 persistence on revoke, async snapshot zero-syn
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-39: SDK TS contract v4, strict diagnostic ERR_MANIFEST_FILE_NOT_FOUND, {cause} preservation, pack closeSync cleanup, and trust-policy-port dual-field & unnormalized rejection', async () => {
+test('TC-V600-39: SDK TS contract v4, strict diagnostic ERR_MANIFEST_FILE_NOT_FOUND, {cause} preservation, pack closeSync cleanup, and trust-policy-port dual-field & unnormalized rejection', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0365', async () => {
   // 1. packages/sdk/index.d.ts declares sourceSchemaVersion: 4 matching runtime
   const dts = fs.readFileSync(path.resolve(__dirname, '..', '..', 'packages', 'sdk', 'index.d.ts'), 'utf8');
   assert.match(dts, /readonly\s+sourceSchemaVersion:\s*4\s*;/);
@@ -3698,9 +2947,9 @@ test('TC-V600-39: SDK TS contract v4, strict diagnostic ERR_MANIFEST_FILE_NOT_FO
   );
   assert.equal(noneMismatch.ok, false);
   assert.equal(noneMismatch.reason, 'ERR_TRUST_POLICY_RENDERER_MODE_MISMATCH');
-});
+}));
 
-test('TC-V600-40: ag-addon dist swap AggregateError & --from-esm overlap, async config-bridge scope guards, async mainHook snapshot limits, and profile detectOnly contract', async () => {
+test('TC-V600-40: ag-addon dist swap AggregateError & --from-esm overlap, async config-bridge scope guards, async mainHook snapshot limits, and profile detectOnly contract', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0366', async () => {
   const { createConfigBridge } = require('../../src/runtime/main/config-bridge');
   const { snapshotPluginBundleInMemoryAsync } = require('../../src/runtime/main/trust-verifier');
   const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
@@ -3837,9 +3086,9 @@ test('TC-V600-40: ag-addon dist swap AggregateError & --from-esm overlap, async 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-41: js-sink-analyzer blocks string-replace callback $ literal/stateful vectors, __proto__ prototype chains, and non-linear regex unions across single-file and module-graph modes', () => {
+test('TC-V600-41: js-sink-analyzer blocks string-replace callback $ literal/stateful vectors, __proto__ prototype chains, and non-linear regex unions across single-file and module-graph modes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0374', () => {
   const { scanUnsafeSinksAst } = agAddonCli;
   const singleAndGraphCases = [
     ['replace-$$', "const k = ({ '$$': 'eval', '$': 'safe' })['x'.replace('x', () => '$$')]; globalThis[k]('1');"],
@@ -3895,9 +3144,9 @@ test('TC-V600-41: js-sink-analyzer blocks string-replace callback $ literal/stat
   const benignRes = scanUnsafeSinksAst("const safeA = 'hello'.replace('h', () => 'H'); const safeB = 'aaa'.replace(/(a+)+$/, 'x'); void [safeA, safeB];");
   assert.equal(benignRes.ok, true);
   assert.deepEqual(benignRes.violations, []);
-});
+}));
 
-test('TC-V600-42: reconcileElectronHost honors real ctx.activeProfile detectOnly policy without hardcoded darwin branching and enforces single-profile process.platform boundary', () => {
+test('TC-V600-42: reconcileElectronHost honors real ctx.activeProfile detectOnly policy without hardcoded darwin branching and enforces single-profile process.platform boundary', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0375', () => {
   const { resolveElectronPaths } = require('../../src/adapters/electron/electron-host-lifecycle-port');
   const { reconcileElectronHost } = require('../../src/adapters/electron/update-reconciler');
   const { createUpdateSurvivalHook } = require('../../src/runtime/main/update-survival-hook');
@@ -4029,9 +3278,9 @@ test('TC-V600-42: reconcileElectronHost honors real ctx.activeProfile detectOnly
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-43: async Main runtime paths execute with zero fs.*Sync hits, storage-v3 handles null-proto throws safely, and host-admin preserves colon-suffixed diagnostics', async () => {
+test('TC-V600-43: async Main runtime paths execute with zero fs.*Sync hits, storage-v3 handles null-proto throws safely, and host-admin preserves colon-suffixed diagnostics', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0376', async () => {
   const zlib = require('node:zlib');
   const crypto = require('node:crypto');
   const { installAddonFromGitHub } = require('../../src/runtime/main/github-addon-installer');
@@ -4238,9 +3487,9 @@ test('TC-V600-43: async Main runtime paths execute with zero fs.*Sync hits, stor
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-44: snapshotRendererBundleInMemoryAsync enforces non-directory root, junction escape, unsafe names, case collision, non-regular entries, and realpath data/ overlap', async () => {
+test('TC-V600-44: snapshotRendererBundleInMemoryAsync enforces non-directory root, junction escape, unsafe names, case collision, non-regular entries, and realpath data/ overlap', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0377', async () => {
   const tmpDir = makeTempDir('extenra-v600-44-');
   try {
     const validSpec = { format: 'cjs', rootDir: 'dist', entryFile: 'index.js' };
@@ -4352,9 +3601,9 @@ test('TC-V600-44: snapshotRendererBundleInMemoryAsync enforces non-directory roo
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json publish contracts enforce hardening invariants', () => {
+test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json publish contracts enforce hardening invariants', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0378', () => {
   const repoRoot = path.resolve(__dirname, '..', '..');
   const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   const sdkPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'packages', 'sdk', 'package.json'), 'utf8'));
@@ -4563,9 +3812,9 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
   } finally {
     fs.rmSync(packDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-46: js-sink-analyzer fixed-point converges on large multi-file bundles with push/unshift/Set.add/splice/reverse/+=/loops while preserving soundness', () => {
+test('TC-V600-46: js-sink-analyzer fixed-point converges on large multi-file bundles with push/unshift/Set.add/splice/reverse/+=/loops while preserving soundness', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0379', () => {
   const acorn = require('acorn');
   const { analyzeEstreeProgram, analyzeModuleGraph } = require('../../packages/sdk/src/js-sink-analyzer');
 
@@ -4643,9 +3892,9 @@ test('TC-V600-46: js-sink-analyzer fixed-point converges on large multi-file bun
     const res = analyzeModuleGraph(bundle, 'index.js');
     assert.equal(res.ok, false, 'Cross-module mutating sink smuggling must stay blocked');
   }
-});
+}));
 
-test('TC-V600-47: js-sink-analyzer blocks multi-pass helper/reverse/meta-array/regex-union-callback/DOM-ctor attacks and kills sparse-reverse & regex-union mutations while converging on benign idioms', () => {
+test('TC-V600-47: js-sink-analyzer blocks multi-pass helper/reverse/meta-array/regex-union-callback/DOM-ctor attacks and kills sparse-reverse & regex-union mutations while converging on benign idioms', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0380', () => {
   const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
 
   const scanBoth = (label, code) => {
@@ -4729,9 +3978,9 @@ test('TC-V600-47: js-sink-analyzer blocks multi-pass helper/reverse/meta-array/r
     'index.js'
   );
   assert.equal(benignIdioms.ok, true, `Benign idioms must pass cleanly: ${benignIdioms.violations.join('; ')}`);
-});
+}));
 
-test('TC-V600-48: verifyRemoteBundleAst blocks destructuring/catch/param shadowing, computed registerModules, non-freeze args, and inline sanitizer bypasses', () => {
+test('TC-V600-48: verifyRemoteBundleAst blocks destructuring/catch/param shadowing, computed registerModules, non-freeze args, and inline sanitizer bypasses', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0381', () => {
   const wrapPayload = (body) =>
     `(function () {\nconst addon = {\n  format: 'cjs',\n  entryFile: 'index.js',\n  registerModules: function (defineJs, defineJson) {\n${body}\n  }\n};\nvoid addon;\n})();\n`;
 
@@ -4779,398 +4028,9 @@ test('TC-V600-48: verifyRemoteBundleAst blocks destructuring/catch/param shadowi
   } finally {
     fs.rmSync(tmpBuild, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-49: shared-world promise-safe/service-bus resist prototype.then & null-proto spoofing, ui-schema-renderer reads liveSpec after update(), and host-settings-ui enforces getOwn & timer disposal', async () => {
-  const { createServiceBus } = require('../../src/runtime/renderer/service-bus');
-  const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
-
-  // 1. Isolated process checks with Array.prototype.then, Function.prototype.then, and Object.prototype.then poisoning on frozen values
-  const promiseSafePath = path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'promise-safe.js');
-  const combinedRes = await runIsolatedNodeCjs(
-    `'use strict';
-const fs = require('node:fs');
-const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const origJsonStringify = JSON.stringify;
-const origPromThen = Promise.prototype.then;
-const writeOut = process.stdout.write.bind(process.stdout);
-const ps = require(payload.promiseSafePath);
-const origObjThen = Object.getOwnPropertyDescriptor(Object.prototype, 'then');
-const origArrThen = Object.getOwnPropertyDescriptor(Array.prototype, 'then');
-const origFnThen = Object.getOwnPropertyDescriptor(Function.prototype, 'then');
-let thenTrapHits = 0;
-const trap = () => { thenTrapHits += 1; return function(res) { res('HIJACKED'); }; };
-const restore = () => {
-  if (origObjThen) Object.defineProperty(Object.prototype, 'then', origObjThen); else delete Object.prototype.then;
-  if (origArrThen) Object.defineProperty(Array.prototype, 'then', origArrThen); else delete Array.prototype.then;
-  if (origFnThen) Object.defineProperty(Function.prototype, 'then', origFnThen); else delete Function.prototype.then;
-};
-const frozenObj = Object.freeze({ safe: 42 });
-const frozenArr = Object.freeze([1, 2, 3]);
-const frozenFn = Object.freeze(function demo() { return 7; });
-Object.defineProperty(Object.prototype, 'then', { configurable: true, get: trap });
-Object.defineProperty(Array.prototype, 'then', { configurable: true, get: trap });
-Object.defineProperty(Function.prototype, 'then', { configurable: true, get: trap });
-const run = (async () => {
-  const obs1 = ps.observeAsyncValue(frozenObj, () => {}, () => {});
-  const obs2 = ps.observeAsyncValue(frozenArr, () => {}, () => {});
-  const obs3 = ps.observeAsyncValue(frozenFn, () => {}, () => {});
-  const r1 = await ps.makeResolvedPromise(frozenObj);
-  const r2 = await ps.makeResolvedPromise(frozenArr);
-  const r3 = await ps.makeResolvedPromise(frozenFn);
-  const shadowedObj = ps.shadowThenableOnResolvedValue(frozenObj);
-  restore();
-  return {
-    obs1Async: obs1.isAsync,
-    obs2Async: obs2.isAsync,
-    obs3Async: obs3.isAsync,
-    r1Safe: r1.safe,
-    r2Len: r2.length,
-    r3Type: typeof r3,
-    shadowThen: shadowedObj.then,
-    shadowSafe: shadowedObj.safe,
-    thenTrapHits,
-  };
-})();
-origPromThen.call(
-  run,
-  (res) => { restore(); writeOut(origJsonStringify(res) + '\\n'); },
-  (err) => { restore(); process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n'); process.exit(1); }
-);
-`,
-    { promiseSafePath }
-  );
-  assert.equal(combinedRes.obs1Async, false);
-  assert.equal(combinedRes.obs2Async, false);
-  assert.equal(combinedRes.obs3Async, false);
-  assert.equal(combinedRes.r1Safe, 42);
-  assert.equal(combinedRes.r2Len, 3);
-  assert.equal(combinedRes.r3Type, 'function');
-  assert.equal(combinedRes.thenTrapHits, 0, 'Poisoned Object/Array/Function.prototype.then must never fire on frozen non-promises');
-  assert.equal(combinedRes.shadowThen, undefined);
-  assert.equal(combinedRes.shadowSafe, 42);
-
-  // Isolated child processes without Object.prototype.then poisoning verify non-Object built-in prototypes (Array/Function) independently
-  for (const protoTarget of ['Array.prototype', 'Function.prototype']) {
-    const isoRes = await runIsolatedNodeCjs(
-      `'use strict';
-const fs = require('node:fs');
-const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const origJsonStringify = JSON.stringify;
-const origPromThen = Promise.prototype.then;
-const writeOut = process.stdout.write.bind(process.stdout);
-const isoPs = require(payload.promiseSafePath);
-const targetProto = payload.protoTarget === 'Array.prototype' ? Array.prototype : Function.prototype;
-const origDesc = Object.getOwnPropertyDescriptor(targetProto, 'then');
-let isoHits = 0;
-Object.defineProperty(targetProto, 'then', {
-  configurable: true,
-  get() { isoHits += 1; return function(res) { res('HIJACKED'); }; },
-});
-const sampleVal = payload.protoTarget === 'Array.prototype'
-  ? Object.freeze([10, 20])
-  : Object.freeze(function f() { return 9; });
-const restore = () => {
-  if (origDesc) Object.defineProperty(targetProto, 'then', origDesc); else delete targetProto.then;
-};
-const run = (async () => {
-  const resolvedIso = await isoPs.makeResolvedPromise(sampleVal);
-  restore();
-  return { isoHits, len: Array.isArray(resolvedIso) ? resolvedIso.length : null, type: typeof resolvedIso };
-})();
-origPromThen.call(
-  run,
-  (res) => { restore(); writeOut(origJsonStringify(res) + '\\n'); },
-  (err) => { restore(); process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n'); process.exit(1); }
-);
-`,
-      { promiseSafePath, protoTarget }
-    );
-    assert.equal(isoRes.isoHits, 0, `${protoTarget}.then alone must be shadowed even when Object.prototype.then is clean`);
-    if (protoTarget === 'Array.prototype') assert.equal(isoRes.len, 2);
-    else assert.equal(isoRes.type, 'function');
-  }
-  const ps = require(promiseSafePath);
-
-  // Synchronous throw inside onFailed must be contained inside a rejected promise (never escape synchronously)
-  let onFailedCalled = false;
-  let safePromise = null;
-  assert.doesNotThrow(() => {
-    safePromise = ps.invokePromiseSafe(
-      () => {
-        throw new Error('SYNC_BOOM');
-      },
-      () => {},
-      () => {
-        onFailedCalled = true;
-        throw new Error('ON_FAILED_SYNC_THROW');
-      }
-    );
-  });
-  await assert.rejects(() => safePromise, /ON_FAILED_SYNC_THROW/);
-  assert.equal(onFailedCalled, true);
-
-  // 2. service-bus uses isNativePromise (ignores null-proto custom thenables, awaits Promise subclasses) and reports bus errors
-  const busErrors = [];
-  const bus = createServiceBus({
-    onError: (pid, detail) => busErrors.push({ pid, detail }),
-  });
-  const providerMeta = {
-    pluginId: 'com.ex.p1',
-    trustLevel: 'trusted',
-    permissions: {
-      services: {
-        provide: [
-          { name: 'com.ex.p1.sync-thenable', allowedCallers: ['com.ex.p2'] },
-          { name: 'com.ex.p1.sub-promise', allowedCallers: ['com.ex.p2'] },
-        ],
-        consume: [],
-      },
-    },
-  };
-  const callerMeta = {
-    pluginId: 'com.ex.p2',
-    trustLevel: 'trusted',
-    permissions: {
-      services: {
-        provide: [],
-        consume: ['com.ex.p1.sync-thenable', 'com.ex.p1.sub-promise'],
-      },
-    },
-  };
-  class SubPromise extends Promise {}
-  let thenCalled = false;
-  bus.provide(providerMeta, 'com.ex.p1.sync-thenable', {
-    fn: () => Object.assign(Object.create(null), { then: () => { thenCalled = true; throw new Error('SHOULD_NOT_BE_AWAITED'); }, value: 99 }),
-  });
-  bus.provide(providerMeta, 'com.ex.p1.sub-promise', {
-    fn: () => new SubPromise((resolve) => setTimeout(() => resolve({ ok: true, from: 'subclass' }), 5)),
-  });
-  assert.throws(
-    () => bus.call('com.ex.p2', 'com.ex.p1.sync-thenable', 'fn', []),
-    /ERR_BUS_PAYLOAD_NON_SERIALIZABLE/
-  );
-  assert.equal(thenCalled, false, 'service-bus must not treat null-proto custom thenable as native Promise');
-  const subRet = await bus.call('com.ex.p2', 'com.ex.p1.sub-promise', 'fn', []);
-  assert.equal(subRet.from, 'subclass');
-  assert.equal(busErrors.length, 0, 'service-bus clean calls must record zero onError diagnostics');
-
-  // 3. ui-schema-renderer controller.update() updates live button actionId/payload and toggle/input/tabs fields
-  const makeMockEl = (tag) => {
-    const listeners = new Map();
-    const attrs = new Map();
-    const children = [];
-    const el = {
-      tagName: String(tag).toUpperCase(),
-      nodeType: 1,
-      style: {},
-      className: '',
-      textContent: '',
-      value: '',
-      checked: false,
-      disabled: false,
-      children,
-      childNodes: children,
-      parentNode: null,
-      setAttribute(k, v) { attrs.set(k, String(v)); },
-      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
-      removeAttribute(k) { attrs.delete(k); },
-      appendChild(c) { if (c.parentNode && c.parentNode !== el) c.parentNode.removeChild(c); const idx = children.indexOf(c); if (idx >= 0) children.splice(idx, 1); c.parentNode = el; children.push(c); return c; },
-      insertBefore(c, ref) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = el; const idx = ref ? children.indexOf(ref) : -1; if (idx < 0) children.push(c); else children.splice(idx, 0, c); return c; },
-      removeChild(c) { const idx = children.indexOf(c); if (idx >= 0) children.splice(idx, 1); c.parentNode = null; return c; },
-      remove() { if (el.parentNode) el.parentNode.removeChild(el); },
-      replaceChildren(...nodes) { children.length = 0; for (const n of nodes) el.appendChild(n); },
-      addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
-      removeEventListener(type, fn) { const arr = listeners.get(type); if (arr) { const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1); } },
-      dispatchEvent(ev) { const arr = listeners.get(ev.type) || []; for (const fn of arr.slice()) fn(ev); },
-      focus() {},
-      querySelectorAll(sel) {
-        const out = [];
-        const walk = (n) => {
-          for (const ch of n.children || []) {
-            if (sel === 'button' && ch.tagName === 'BUTTON') out.push(ch);
-            else if (sel === 'input' && ch.tagName === 'INPUT') out.push(ch);
-            walk(ch);
-          }
-        };
-        walk(el);
-        return out;
-      },
-    };
-    return el;
-  };
-  const mockDoc = {
-    createElement: (tag) => makeMockEl(tag),
-    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
-  };
-  const uiRoot = makeMockEl('div');
-  const dispatchedActions = [];
-  const dispatchedChanges = [];
-  const ctrl = createSchemaUiController(mockDoc, uiRoot, {
-    tree: {
-      type: 'stack',
-      children: [
-        { type: 'button', id: 'btn1', label: 'Run V1', actionId: 'act.v1', payload: { step: 1 } },
-        { type: 'toggle', id: 'tog1', label: 'Flag', field: 'flagV1' },
-      ],
-    },
-    state: { flagV1: false, flagV2: true },
-    onAction: (ev) => dispatchedActions.push({ actionId: ev.actionId, payload: ev.payload }),
-    onChange: (ev) => dispatchedChanges.push({ field: ev.field, value: ev.value }),
-  });
-  ctrl.update(
-    {
-      type: 'stack',
-      children: [
-        { type: 'button', id: 'btn1', label: 'Run V2', actionId: 'act.v2', payload: { step: 2 } },
-        { type: 'toggle', id: 'tog1', label: 'Flag', field: 'flagV2' },
-      ],
-    },
-    { flagV1: false, flagV2: true }
-  );
-  const btns = uiRoot.querySelectorAll('button');
-  assert.ok(btns.length >= 1);
-  btns[0].dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-  assert.deepEqual(dispatchedActions, [{ actionId: 'act.v2', payload: { step: 2 } }]);
-  const inputs = uiRoot.querySelectorAll('input');
-  assert.ok(inputs.length >= 1);
-  inputs[0].checked = false;
-  inputs[0].dispatchEvent({ type: 'change', isTrusted: true, target: inputs[0] });
-  assert.deepEqual(dispatchedChanges, [{ field: 'flagV2', value: false }]);
-  if (typeof ctrl.unmount === 'function') ctrl.unmount();
-
-  // 4. host-settings-ui ignores polluted Object.prototype.state & liveMainHookBundleSha256 via getOwn() on live mounted approve click
-  const { createTestHost } = require('../../packages/sdk/src/test-host');
-  const thUi = createTestHost({ surface: 'desktop', hostVersion: '6.0.0' });
-  const { doc: uiDoc, win: uiWin } = thUi;
-  const capturedRoots = [];
-  const origCreateEl = uiDoc.createElement.bind(uiDoc);
-  uiDoc.createElement = (tag) => {
-    const el = origCreateEl(tag);
-    if (typeof el.attachShadow === 'function') {
-      const origAttach = el.attachShadow.bind(el);
-      el.attachShadow = (init) => {
-        const sr = origAttach(init);
-        capturedRoots.push(sr);
-        return sr;
-      };
-    }
-    return el;
-  };
-  const sModal = uiDoc.createElement('div');
-  const sAside = uiDoc.createElement('aside');
-  const sNav = uiDoc.createElement('div');
-  const sAccountBtn = uiDoc.createElement('button');
-  sAccountBtn.textContent = 'Account';
-  const sGeneralBtn = uiDoc.createElement('button');
-  sGeneralBtn.textContent = 'General';
-  sNav.appendChild(sAccountBtn);
-  sNav.appendChild(sGeneralBtn);
-  sAside.appendChild(sNav);
-  const sMain = uiDoc.createElement('main');
-  sModal.appendChild(sAside);
-  sModal.appendChild(sMain);
-  sModal.setMockRect({ left: 0, top: 0, width: 900, height: 700, right: 900, bottom: 700 });
-  sAside.setMockRect({ left: 0, top: 0, width: 180, height: 700, right: 180, bottom: 700 });
-  sNav.setMockRect({ left: 0, top: 0, width: 180, height: 700, right: 180, bottom: 700 });
-  sMain.setMockRect({ left: 200, top: 0, width: 700, height: 700, right: 900, bottom: 700 });
-  uiDoc.body.appendChild(sModal);
-
-  let approvedPid = null;
-  let approvedOpts = null;
-  const realAddonSha = 'a'.repeat(64);
-  const uiInstance = createHostSettingsUi(uiDoc, uiWin, {
-    settingsUi: { navId: 'addon-manager', navLabel: { en: 'Addon Manager', ko: '애드온 관리' } },
-    hostBridge: {
-      getHostAdminState: async () => ({
-        ok: true,
-        hostVersion: '6.0.0',
-        addons: [
-          {
-            pluginId: 'com.ex.trust49',
-            displayName: 'Trust49',
-            version: '1.0.0',
-            enabled: true,
-            trustLevel: 'trusted',
-            trustApproved: false,
-            capabilities: ['renderer'],
-            rendererMode: 'bundle',
-            liveRendererBundleSha256: realAddonSha,
-          },
-        ],
-      }),
-      approveAddonTrust: async (pid, opts) => {
-        approvedPid = pid;
-        approvedOpts = opts;
-        // Intentionally omit own `state` property so polluted Object.prototype.state would be picked up if getOwn() regressed
-        return { ok: true };
-      },
-    },
-  });
-  Object.defineProperty(Object.prototype, 'liveMainHookBundleSha256', { configurable: true, writable: true, value: 'f'.repeat(64) });
-  Object.defineProperty(Object.prototype, 'state', { configurable: true, writable: true, value: { addons: [{ pluginId: 'forged' }] } });
-  try {
-    assert.equal(uiInstance.start(), true);
-    const addonNavBtn = sNav.children.find(
-      (b) => String(b.textContent || '').includes('Addon') || String(b.textContent || '').includes('애드온')
-    );
-    assert.ok(addonNavBtn, 'Addon Manager nav button must be mounted');
-    addonNavBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-    const findButtons = (root) => {
-      const out = [];
-      const q = [root];
-      while (q.length > 0) {
-        const n = q.shift();
-        if (!n) continue;
-        if (n.tagName === 'BUTTON') out.push(n);
-        for (const ch of n.children || []) q.push(ch);
-      }
-      return out;
-    };
-    const approveBtn = await waitForCondition(() =>
-      capturedRoots
-        .flatMap((sr) => findButtons(sr))
-        .find((b) => typeof b.getAttribute === 'function' && b.getAttribute('data-ah-approve-trust') === 'com.ex.trust49')
-    );
-    assert.ok(approveBtn, 'Mounted host-settings-ui must render Approve button for pending addon');
-    approveBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-    const confirmBtn = await waitForCondition(() =>
-      capturedRoots
-        .flatMap((sr) => findButtons(sr))
-        .find((b) => typeof b.getAttribute === 'function' && b.getAttribute('data-ah-approve-confirm') === 'com.ex.trust49')
-    );
-    assert.ok(confirmBtn, 'Clicking Approve must open 2-step trust confirmation button');
-    confirmBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-    await waitForCondition(() => approvedPid === 'com.ex.trust49' && approvedOpts !== null);
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(approvedPid, 'com.ex.trust49');
-    assert.ok(approvedOpts && typeof approvedOpts === 'object', 'approveAddonTrust must be invoked on button click');
-    assert.equal(approvedOpts.expectedRendererBundleSha256, realAddonSha);
-    assert.equal(
-      approvedOpts.expectedMainHookBundleSha256,
-      undefined,
-      'Polluted Object.prototype.liveMainHookBundleSha256 must NOT leak into approveAddonTrust opts'
-    );
-    const collectShadowText = (root) => {
-      if (!root) return '';
-      let txt = typeof root.textContent === 'string' && (!root.children || root.children.length === 0) ? root.textContent : '';
-      for (const ch of root.children || []) txt += ' ' + collectShadowText(ch);
-      return txt;
-    };
-    const renderedText = capturedRoots.map((sr) => collectShadowText(sr)).join(' ');
-    assert.equal(
-      renderedText.includes('forged'),
-      false,
-      'Polluted Object.prototype.state must NOT be rendered when approveAddonTrust omits own state'
-    );
-    uiInstance.dispose();
-  } finally {
-    delete Object.prototype.liveMainHookBundleSha256;
-    delete Object.prototype.state;
-  }
-});
-
-test('TC-V600-50: pre-realpath UNC rejection (0 realpath calls), concurrent write serialization, self-updater hardlink rollback, child-process retry without silent exit, and diagnostic colon parity', async () => {
+test('TC-V600-50: pre-realpath UNC rejection (0 realpath calls), concurrent write serialization, self-updater hardlink rollback, child-process retry without silent exit, and diagnostic colon parity', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0382', async () => {
   const zlib = require('node:zlib');
   const crypto = require('node:crypto');
   const { spawnSync } = require('node:child_process');
@@ -5481,9 +4341,9 @@ test('TC-V600-50: pre-realpath UNC rejection (0 realpath calls), concurrent writ
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-51: full Main/Adapters async zero-sync-syscall audit and structured safe-json/net-fetch error codes', async () => {
+test('TC-V600-51: full Main/Adapters async zero-sync-syscall audit and structured safe-json/net-fetch error codes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0383', async () => {
   const http = require('node:http');
   const { createConfigBridge } = require('../../src/runtime/main/config-bridge');
   const { createSettingsBridge } = require('../../src/runtime/main/settings-bridge');
@@ -5652,9 +4512,9 @@ test('TC-V600-51: full Main/Adapters async zero-sync-syscall audit and structure
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-52: async lock contention/reclaim, async mainHook/manifest/stat-vector/config/settings/secrets/fsPort error boundaries, and renderer diagnostic callback isolation', async () => {
+test('TC-V600-52: async lock contention/reclaim, async mainHook/manifest/stat-vector/config/settings/secrets/fsPort error boundaries, and renderer diagnostic callback isolation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0384', async () => {
   const {
     acquireExclusiveLockDetailedAsync,
     releaseExclusiveLockAsync,
@@ -5916,9 +4776,9 @@ test('TC-V600-52: async lock contention/reclaim, async mainHook/manifest/stat-ve
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-53: async manifest-validator/update-reconciler/fs-lock/trust-verifier/stat-vector fault branches and renderer onError sink isolation', async () => {
+test('TC-V600-53: async manifest-validator/update-reconciler/fs-lock/trust-verifier/stat-vector fault branches and renderer onError sink isolation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0385', async () => {
   const { acquireExclusiveLockDetailedAsync, releaseExclusiveLockAsync } = require('../../src/adapters/fs-lock-atomic');
   const { loadVerifiedMainHookModuleAsync, snapshotPluginBundleInMemory } = require('../../src/runtime/main/trust-verifier');
   const { computeBundleStatVectorAsync } = require('../../src/runtime/shared/renderer-bundle-snapshot');
@@ -6202,9 +5062,9 @@ test('TC-V600-53: async manifest-validator/update-reconciler/fs-lock/trust-verif
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-54: async lock recovery/rollback, ASAR patch readiness guards, and renderer dispose fault isolation', async () => {
+test('TC-V600-54: async lock recovery/rollback, ASAR patch readiness guards, and renderer dispose fault isolation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0386', async () => {
   const { LOCK_ERROR_CODES } = require('../../src/core/domain-enums');
   const {
     acquireExclusiveLockDetailedAsync,
@@ -6605,9 +5465,9 @@ test('TC-V600-54: async lock recovery/rollback, ASAR patch readiness guards, and
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-55: js-sink-analyzer catches TypedArray meta calls, dynamic/unresolved require, cross-module array export mutations, and globalThis overflow', () => {
+test('TC-V600-55: js-sink-analyzer catches TypedArray meta calls, dynamic/unresolved require, cross-module array export mutations, and globalThis overflow', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0387', () => {
   const mkGraph = (files, entryKey = 'index.js') => {
     const map = new Map();
     for (const [k, src] of Object.entries(files)) {
@@ -6728,9 +5588,9 @@ test('TC-V600-55: js-sink-analyzer catches TypedArray meta calls, dynamic/unreso
     'index.js': 'function broken( {',
   });
   assert.equal(badSyntax.ok, false);
-});
+}));
 
-test('TC-V600-56: remote AST smuggling guards, Set/Map meta-bind, class fields, globalThis overflow, and async lock/snapshot edge guards', async () => {
+test('TC-V600-56: remote AST smuggling guards, Set/Map meta-bind, class fields, globalThis overflow, and async lock/snapshot edge guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0388', async () => {
   const { LOCK_ERROR_CODES } = require('../../src/core/domain-enums');
   const {
     acquireExclusiveLockDetailed,
@@ -6870,9 +5730,9 @@ test('TC-V600-56: remote AST smuggling guards, Set/Map meta-bind, class fields, 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-57: analyzer folding/bound-cycle/defineProperty overflow guards, async mainHook integrity/escape/exec faults, and stat-vector exclusion/collision edges', async () => {
+test('TC-V600-57: analyzer folding/bound-cycle/defineProperty overflow guards, async mainHook integrity/escape/exec faults, and stat-vector exclusion/collision edges', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0389', async () => {
   const {
     loadTrustPolicyFileAsync,
     loadVerifiedMainHookModuleAsync,
@@ -7011,9 +5871,9 @@ test('TC-V600-57: analyzer folding/bound-cycle/defineProperty overflow guards, a
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-58: host-admin trust-policy lock/mode guards, snapshot/stat-vector collision & EACCES fail-closed edges, and analyzer TypedArray/callback-cap bounds', async () => {
+test('TC-V600-58: host-admin trust-policy lock/mode guards, snapshot/stat-vector collision & EACCES fail-closed edges, and analyzer TypedArray/callback-cap bounds', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0390', async () => {
   const {
     snapshotRendererBundleInMemory,
     computeBundleStatVector,
@@ -7177,9 +6037,9 @@ test('TC-V600-58: host-admin trust-policy lock/mode guards, snapshot/stat-vector
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-59: async lifecycle-coordinator/manifest-loader fault paths, delegated status-item isolation, stat-vector case-collision/size guards, and class-static arrow analysis', async () => {
+test('TC-V600-59: async lifecycle-coordinator/manifest-loader fault paths, delegated status-item isolation, stat-vector case-collision/size guards, and class-static arrow analysis', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0391', async () => {
   const { planAddonExecutionAsync } = require('../../src/core/lifecycle-coordinator');
   const { loadRawManifestsFromDirAsync } = require('../../src/adapters/manifest-loader');
   const { createStatusItemRegistry } = require('../../src/runtime/renderer/status-item-registry');
@@ -7412,9 +6272,9 @@ test('TC-V600-59: async lifecycle-coordinator/manifest-loader fault paths, deleg
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-60: async lock corrupted-owner/rm/unlink fault recovery, async config-reader/config-bridge/net-broker/portal-arbiter boundaries, and analyzer deep-call/Promise/replaceAll guards', async () => {
+test('TC-V600-60: async lock corrupted-owner/rm/unlink fault recovery, async config-reader/config-bridge/net-broker/portal-arbiter boundaries, and analyzer deep-call/Promise/replaceAll guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0392', async () => {
   const { LOCK_ERROR_CODES } = require('../../src/core/domain-enums');
   const {
     acquireExclusiveLockDetailedAsync,
@@ -7662,9 +6522,9 @@ test('TC-V600-60: async lock corrupted-owner/rm/unlink fault recovery, async con
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-61: ESM transpiler export/import matrix & dynamic-import rejection, analyzer callback/Blob/Reflect/indirect-eval guards, and async config-bridge/update-manager boundaries', async () => {
+test('TC-V600-61: ESM transpiler export/import matrix & dynamic-import rejection, analyzer callback/Blob/Reflect/indirect-eval guards, and async config-bridge/update-manager boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0393', async () => {
   const { createConfigBridge } = require('../../src/runtime/main/config-bridge');
   const { compareSemver } = require('../../src/core/manifest-validator');
 
@@ -7763,9 +6623,9 @@ test('TC-V600-61: ESM transpiler export/import matrix & dynamic-import rejection
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-62: stat-vector file-limit/cycle/case-collision bounds, host-admin trust-policy write failures & broken-bundle listing, and class arrow promotion cap', async () => {
+test('TC-V600-62: stat-vector file-limit/cycle/case-collision bounds, host-admin trust-policy write failures & broken-bundle listing, and class arrow promotion cap', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0394', async () => {
   const {
     MAX_BUNDLE_FILES,
     snapshotRendererBundleInMemory,
@@ -7948,9 +6808,9 @@ test('TC-V600-62: stat-vector file-limit/cycle/case-collision bounds, host-admin
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-63: snapshot size-cap/case-collision bounds, async mainHook policy/path rejections, and Array.prototype meta-mutator call/apply/bind guards', async () => {
+test('TC-V600-63: snapshot size-cap/case-collision bounds, async mainHook policy/path rejections, and Array.prototype meta-mutator call/apply/bind guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0395', async () => {
   const {
     MAX_SINGLE_FILE_BYTES,
     snapshotRendererBundleInMemory,
@@ -8023,9 +6883,9 @@ test('TC-V600-63: snapshot size-cap/case-collision bounds, async mainHook policy
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-64: manifest-validator async fallback/root-escape, update-reconciler explicit detectOnly/corrupt-ASAR, snapshot mainHook trailing-space, and analyzer bound-cap/named-class-expr guards', async () => {
+test('TC-V600-64: manifest-validator async fallback/root-escape, update-reconciler explicit detectOnly/corrupt-ASAR, snapshot mainHook trailing-space, and analyzer bound-cap/named-class-expr guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0396', async () => {
   const {
     validateMainHookScriptRelPath,
   } = require('../../src/runtime/shared/renderer-bundle-snapshot');
@@ -8144,9 +7004,9 @@ test('TC-V600-64: manifest-validator async fallback/root-escape, update-reconcil
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-65: lifecycle exclusive-slot rejection, mainHook missing/stat fail-closed guards, host-admin lockless/mode-mismatch boundaries, and async lock reclaim/release fault isolation', async () => {
+test('TC-V600-65: lifecycle exclusive-slot rejection, mainHook missing/stat fail-closed guards, host-admin lockless/mode-mismatch boundaries, and async lock reclaim/release fault isolation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0397', async () => {
   const { planAddonExecution, planAddonExecutionAsync } = require('../../src/core/lifecycle-coordinator');
   const { loadVerifiedMainHookModule, loadVerifiedMainHookModuleAsync } = require('../../src/runtime/main/trust-verifier');
   const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
@@ -8357,9 +7217,9 @@ test('TC-V600-65: lifecycle exclusive-slot rejection, mainHook missing/stat fail
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-66: snapshot/stat-vector boundary rejections and status-item-registry/context-v3 fault isolation', async () => {
+test('TC-V600-66: snapshot/stat-vector boundary rejections and status-item-registry/context-v3 fault isolation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0398', async () => {
   const {
     snapshotRendererBundleInMemory,
     snapshotRendererBundleInMemoryAsync,
@@ -8603,9 +7463,9 @@ test('TC-V600-66: snapshot/stat-vector boundary rejections and status-item-regis
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V600-67: js-sink-analyzer 6-sibling cap overflow, 2-class conditional, defineProperty/defineSetter, direct recursion, fixed-point widening, FP-1 zero-false-positive, and @extenra/sdk root exports', () => {
+test('TC-V600-67: js-sink-analyzer 6-sibling cap overflow, 2-class conditional, defineProperty/defineSetter, direct recursion, fixed-point widening, FP-1 zero-false-positive, and @extenra/sdk root exports', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0429', () => {
   const sdkRoot = require('../../packages/sdk/src/index');
   assert.equal(sdkRoot.TEST_HOST_SURFACE.DESKTOP, 'desktop');
   assert.equal(sdkRoot.TEST_HOST_SURFACE.REMOTE_WEB, 'remote-web');
@@ -8731,500 +7591,9 @@ test('TC-V600-67: js-sink-analyzer 6-sibling cap overflow, 2-class conditional, 
     `,
   });
   assert.equal(benignTail.ok, true, `benign tail indexing must pass without false positive: ${JSON.stringify(benignTail.violations)}`);
-});
+}));
 
-test('TC-V600-68: secrets-vault symlink pre-realpath guard, snapshot mainHook junction walk, remote-bridge token-epoch & cross-instance RMW lock, and config-bridge plugin-files zero-sync async', async () => {
-  const { createSecretsVault } = require('../../src/runtime/main/secrets-vault');
-  const {
-    snapshotRendererBundleInMemory,
-    snapshotRendererBundleInMemoryAsync,
-    computeBundleStatVector,
-    computeBundleStatVectorAsync,
-  } = require('../../src/runtime/shared/renderer-bundle-snapshot');
-  const { createRemoteBridgeServer } = require('../../src/runtime/main/remote-bridge-server');
-  const { createUpdateManager } = require('../../src/runtime/main/update-manager');
-  const { createConfigBridge } = require('../../src/runtime/main/config-bridge');
-  const { writeAtomicSync } = require('../../src/adapters/fs-lock-atomic');
-
-  const tmpDir = makeTempDir('extenra-v600-68-');
-  try {
-    // 1. secrets-vault: dangling/live symlink rejected BEFORE realpath is ever called
-    const vaultPath = path.join(tmpDir, 'vault-sym.json');
-    let vaultRpCalls = 0;
-    const symFs = {
-      ...fs,
-      lstatSync: (p, opts) => {
-        if (String(p) === vaultPath) {
-          return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false, nlink: 1n };
-        }
-        return fs.lstatSync(p, opts);
-      },
-      realpathSync: (p, opts) => {
-        if (String(p) === vaultPath) {
-          vaultRpCalls += 1;
-          const e = new Error('ENOENT');
-          e.code = 'ENOENT';
-          throw e;
-        }
-        return fs.realpathSync(p, opts);
-      },
-      promises: {
-        ...fs.promises,
-        lstat: async (p, opts) => {
-          if (String(p) === vaultPath) {
-            return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false, nlink: 1n };
-          }
-          return fs.promises.lstat(p, opts);
-        },
-        realpath: async (p, opts) => {
-          if (String(p) === vaultPath) {
-            vaultRpCalls += 1;
-            const e = new Error('ENOENT');
-            e.code = 'ENOENT';
-            throw e;
-          }
-          return fs.promises.realpath(p, opts);
-        },
-      },
-    };
-    const fakeSafeStorage = {
-      isEncryptionAvailable: () => true,
-      encryptString: (s) => Buffer.from(String(s), 'utf8'),
-      decryptString: (b) => Buffer.from(b).toString('utf8'),
-    };
-    const symVault = createSecretsVault({ vaultPath, fsImpl: symFs, safeStorage: fakeSafeStorage });
-    const binding = { pluginId: 'com.ex.v68', maxKeys: 32, maxBytes: 4096, allowRead: true };
-    const syncSymRes = symVault.setSecret('com.ex.v68', binding, 'tok', 'sec');
-    assert.equal(syncSymRes.ok, false);
-    assert.equal(syncSymRes.reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
-    const asyncSymRes = await symVault.setSecretAsync('com.ex.v68', binding, 'tok', 'sec');
-    assert.equal(asyncSymRes.ok, false);
-    assert.equal(asyncSymRes.reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
-    assert.equal(vaultRpCalls, 0, 'realpath must never be invoked on symlink vault target');
-
-    // 1b. secrets-vault TOCTOU write-path guard: read phase passes (ENOENT), then write-stage lstat observes dangling symlink BEFORE realpath
-    const toctouSyncPath = path.join(tmpDir, 'vault-toctou-sync.json');
-    let syncLstatHits = 0;
-    let syncRpHits = 0;
-    const toctouSyncFs = {
-      ...fs,
-      lstatSync: (p, opts) => {
-        if (path.resolve(String(p)) === path.resolve(toctouSyncPath)) {
-          syncLstatHits += 1;
-          if (syncLstatHits === 1) {
-            const e = new Error('ENOENT');
-            e.code = 'ENOENT';
-            throw e;
-          }
-          return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false, nlink: 1n };
-        }
-        return fs.lstatSync(p, opts);
-      },
-      realpathSync: (p, opts) => {
-        if (path.resolve(String(p)) === path.resolve(toctouSyncPath)) {
-          syncRpHits += 1;
-          const e = new Error('ENOENT');
-          e.code = 'ENOENT';
-          throw e;
-        }
-        return fs.realpathSync(p, opts);
-      },
-    };
-    const toctouSyncVault = createSecretsVault({ vaultPath: toctouSyncPath, fsImpl: toctouSyncFs, safeStorage: fakeSafeStorage });
-    const toctouSyncRes = toctouSyncVault.setSecret('com.ex.v68', binding, 'tok', 'sec');
-    assert.equal(toctouSyncRes.ok, false, 'sync write stage must reject dangling symlink injected after read');
-    assert.equal(toctouSyncRes.reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
-    assert.equal(syncLstatHits, 2, 'sync test must reach prepareVaultWrite lstat stage');
-    assert.equal(syncRpHits, 0, 'sync prepareVaultWrite must reject symlink before calling realpathSync');
-
-    const toctouAsyncPath = path.join(tmpDir, 'vault-toctou-async.json');
-    let asyncLstatHits = 0;
-    let asyncRpHits = 0;
-    const toctouAsyncFs = {
-      ...fs,
-      promises: {
-        ...fs.promises,
-        lstat: async (p, opts) => {
-          if (path.resolve(String(p)) === path.resolve(toctouAsyncPath)) {
-            asyncLstatHits += 1;
-            if (asyncLstatHits === 1) {
-              const e = new Error('ENOENT');
-              e.code = 'ENOENT';
-              throw e;
-            }
-            return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false, nlink: 1n };
-          }
-          return fs.promises.lstat(p, opts);
-        },
-        realpath: async (p, opts) => {
-          if (path.resolve(String(p)) === path.resolve(toctouAsyncPath)) {
-            asyncRpHits += 1;
-            const e = new Error('ENOENT');
-            e.code = 'ENOENT';
-            throw e;
-          }
-          return fs.promises.realpath(p, opts);
-        },
-      },
-    };
-    const toctouAsyncVault = createSecretsVault({ vaultPath: toctouAsyncPath, fsImpl: toctouAsyncFs, safeStorage: fakeSafeStorage });
-    const toctouAsyncRes = await toctouAsyncVault.setSecretAsync('com.ex.v68', binding, 'tok', 'sec');
-    assert.equal(toctouAsyncRes.ok, false, 'async write stage must reject dangling symlink injected after read');
-    assert.equal(toctouAsyncRes.reason, 'ERR_SECRETS_VAULT_SYMLINK_FORBIDDEN');
-    assert.equal(asyncLstatHits, 2, 'async test must reach prepareVaultWriteAsync lstat stage');
-    assert.equal(asyncRpHits, 0, 'async prepareVaultWriteAsync must reject symlink before calling realpath');
-
-    // 2. renderer-bundle-snapshot: intermediate directory junction/symlink in mainHookScript rejected in both sync & async
-    const plugDir = path.join(tmpDir, 'plug68');
-    const outDir = path.join(tmpDir, 'outside-hooks');
-    fs.mkdirSync(path.join(plugDir, 'src'), { recursive: true });
-    fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(plugDir, 'src', 'index.js'), 'module.exports = {};\n', 'utf8');
-    fs.writeFileSync(path.join(outDir, 'hook.js'), 'module.exports = {};\n', 'utf8');
-    const juncPath = path.join(plugDir, 'hooks-link');
-    fs.symlinkSync(outDir, juncPath, 'junction');
-    const bSpec = { format: 'cjs', rootDir: 'src', entryFile: 'index.js' };
-    assert.throws(
-      () => snapshotRendererBundleInMemory(plugDir, bSpec, { mainHookScript: 'hooks-link/hook.js' }),
-      /ERR_BUNDLE_SYMLINK_ESCAPE/
-    );
-    await assert.rejects(
-      () => snapshotRendererBundleInMemoryAsync(plugDir, bSpec, { mainHookScript: 'hooks-link/hook.js' }),
-      /ERR_BUNDLE_SYMLINK_ESCAPE/
-    );
-    assert.equal(computeBundleStatVector(plugDir, bSpec, { mainHookScript: 'hooks-link/hook.js' }), null);
-    assert.equal(await computeBundleStatVectorAsync(plugDir, bSpec, { mainHookScript: 'hooks-link/hook.js' }), null);
-
-    // 3. remote-bridge-server: rotateToken during awaited configure() never resurrects revoked token
-    const rbsCfg = path.join(tmpDir, 'rbs-race.json');
-    const rbs = createRemoteBridgeServer({ configPath: rbsCfg });
-    const cfgPromise = rbs.configure({ enabled: false, allowedOrigins: ['https://one.example'] });
-    const rotRes = rbs.rotateToken();
-    await cfgPromise;
-    assert.equal(rotRes.ok, true);
-    const savedRbs = JSON.parse(fs.readFileSync(rbsCfg, 'utf8'));
-    assert.equal(savedRbs.token, rotRes.status.token, 'Disk config must preserve rotated token rather than stale pre-rotation token');
-    await rbs.dispose();
-
-    // 4. Cross-instance parallel writes to secrets-vault (2 instances x 12) and plugin-sources (2 instances x 8) lose 0 records
-    const sharedVaultFile = path.join(tmpDir, 'shared-vault.json');
-    const vA = createSecretsVault({ vaultPath: sharedVaultFile, safeStorage: fakeSafeStorage });
-    const vB = createSecretsVault({ vaultPath: sharedVaultFile, safeStorage: fakeSafeStorage });
-    const vJobs = [
-      ...Array.from({ length: 12 }, (_, i) => vA.setSecretAsync('com.ex.v68', binding, `a_${i}`, `va_${i}`)),
-      ...Array.from({ length: 12 }, (_, i) => vB.setSecretAsync('com.ex.v68', binding, `b_${i}`, `vb_${i}`)),
-    ];
-    const vAll = await Promise.all(vJobs);
-    assert.equal(vAll.every((r) => r.ok === true), true);
-    assert.equal((await vA.listSecretKeysAsync('com.ex.v68', binding)).keys.length, 24);
-
-    const addonsDir = path.join(tmpDir, 'addons68');
-    const pluginsRoot = path.join(tmpDir, 'plugins68');
-    fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(pluginsRoot, { recursive: true });
-    const uA = createUpdateManager({ hostDataDir: tmpDir, addonsDir, pluginsRootDir: pluginsRoot, disableScheduler: true });
-    const uB = createUpdateManager({ hostDataDir: tmpDir, addonsDir, pluginsRootDir: pluginsRoot, disableScheduler: true });
-    const uJobs = [
-      ...Array.from({ length: 8 }, (_, i) => uA.recordPluginSourceAsync(`com.ex.ua${i}`, { source: { owner: 'trusted-owner', repo: `ua-${i}` } })),
-      ...Array.from({ length: 8 }, (_, i) => uB.recordPluginSourceAsync(`com.ex.ub${i}`, { source: { owner: 'trusted-owner', repo: `ub-${i}` } })),
-    ];
-    const uAll = await Promise.all(uJobs);
-    assert.equal(uAll.every((r) => r.ok === true), true);
-    const psDisk = JSON.parse(fs.readFileSync(path.join(tmpDir, 'plugin-sources.json'), 'utf8'));
-    assert.equal(Object.keys(psDisk.plugins).length, 16);
-    await uA.dispose();
-    await uB.dispose();
-
-    // 5. config-bridge readScopeForPluginAsync('plugin-files') performs 0 sync FS calls & writeAtomicSync rejects hardlinked targets
-    const pfDir = path.join(tmpDir, 'pf-scope');
-    fs.mkdirSync(path.join(pfDir, 'com.ex.pf68'), { recursive: true });
-    fs.writeFileSync(path.join(pfDir, 'com.ex.pf68', 'settings.json'), '{"hello":1}\n', 'utf8');
-    let syncFsHits = 0;
-    const trackedFs = {
-      ...fs,
-      lstatSync: (...a) => { syncFsHits += 1; return fs.lstatSync(...a); },
-      readdirSync: (...a) => { syncFsHits += 1; return fs.readdirSync(...a); },
-      openSync: (...a) => { syncFsHits += 1; return fs.openSync(...a); },
-      readFileSync: (...a) => { syncFsHits += 1; return fs.readFileSync(...a); },
-      promises: { ...fs.promises },
-    };
-    const cb68 = createConfigBridge({
-      configScopes: { 'demo:pf': { kind: 'plugin-files', rootDir: pfDir, fileName: 'settings.json', access: 'ro', maxBytes: 4096 } },
-      fsImpl: trackedFs,
-    });
-    const pfRes = await cb68.readScopeForPluginAsync('com.ex.pf68', { pluginId: 'com.ex.pf68', scopes: [{ scopeId: 'demo:pf', access: 'ro', maxBytes: 4096 }] }, 'demo:pf');
-    assert.equal(pfRes.ok, true);
-    assert.equal(syncFsHits, 0, 'readScopeForPluginAsync(plugin-files) must perform 0 sync FS calls');
-
-    const hlOrig = path.join(tmpDir, 'atomic-orig.txt');
-    const hlTarget = path.join(tmpDir, 'atomic-hl.txt');
-    fs.writeFileSync(hlOrig, 'KEEP', 'utf8');
-    fs.linkSync(hlOrig, hlTarget);
-    assert.throws(() => writeAtomicSync(hlTarget, 'OVERWRITE'), /ERR_ATOMIC_WRITE_SYMLINK_REJECTED/);
-    assert.equal(fs.readFileSync(hlOrig, 'utf8'), 'KEEP');
-    fs.unlinkSync(hlTarget);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('TC-V600-69: renderer promise-safe 6 built-in protos/Proxy/frozen Date-Map/isNativePromise, section-action-registry catch safety, ui-schema revert/invalidTree, and context-v3 async dispose & sync net.fetch', async () => {
-  const { createSectionActionRegistry } = require('../../src/runtime/renderer/section-action-registry');
-  const { createSchemaUiController } = require('../../src/runtime/renderer/ui-schema-renderer');
-  const { createAddonContextV3 } = require('../../src/runtime/renderer/context-v3');
-  const { createStorageV3 } = require('../../src/runtime/renderer/storage-v3');
-
-  // 1. Isolated process: promise-safe frozen fake/real Promise, poisoned Object/URL.prototype.then, frozen Date/Map preservation
-  const psPath = path.resolve(__dirname, '..', '..', 'src', 'runtime', 'renderer', 'promise-safe.js');
-  const psRes = await runIsolatedNodeCjs(
-    `'use strict';
-const fs = require('node:fs');
-const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const origJsonStringify = JSON.stringify;
-const origPromThen = Promise.prototype.then;
-const writeOut = process.stdout.write.bind(process.stdout);
-const ps = require(payload.psPath);
-const fakeFrozen = Object.freeze(Object.create(Promise.prototype));
-const fakeIsNative = ps.isNativePromise(fakeFrozen);
-const realFrozen = Object.freeze(Promise.resolve(123));
-const realIsNative = ps.isNativePromise(realFrozen);
-const origObjThen = Object.getOwnPropertyDescriptor(Object.prototype, 'then');
-const origUrlThen = Object.getOwnPropertyDescriptor(URL.prototype, 'then');
-let trapCount = 0;
-const restore = () => {
-  if (origObjThen) Object.defineProperty(Object.prototype, 'then', origObjThen); else delete Object.prototype.then;
-  if (origUrlThen) Object.defineProperty(URL.prototype, 'then', origUrlThen); else delete URL.prototype.then;
-};
-const run = (async () => {
-  const hardenedVal = await ps.hardenReturnedPromise(realFrozen);
-  Object.defineProperty(Object.prototype, 'then', { configurable: true, get() { trapCount += 1; return (r) => r('HIJACK'); } });
-  Object.defineProperty(URL.prototype, 'then', { configurable: true, get() { trapCount += 1; return (r) => r('HIJACK'); } });
-  const fDate = Object.freeze(new Date(1700000000000));
-  const fMap = Object.freeze(new Map([['a', 1]]));
-  const rDate = await ps.makeResolvedPromise(fDate);
-  const rMap = await ps.makeResolvedPromise(fMap);
-  restore();
-  return { fakeIsNative, realIsNative, hardenedVal, dateMs: rDate.getTime(), mapA: rMap.get('a'), trapCount };
-})();
-origPromThen.call(
-  run,
-  (res) => { restore(); writeOut(origJsonStringify(res) + '\\n'); },
-  (err) => { restore(); process.stderr.write((err && err.stack ? err.stack : String(err)) + '\\n'); process.exit(1); }
-);
-`,
-    { psPath }
-  );
-  assert.equal(psRes.fakeIsNative, false);
-  assert.equal(psRes.realIsNative, true);
-  assert.equal(psRes.hardenedVal, 123);
-  assert.equal(psRes.dateMs, 1700000000000);
-  assert.equal(psRes.mapA, 1);
-  assert.equal(psRes.trapCount, 0);
-
-  // 2. section-action-registry syncDomNow remount removeChild error must report context cleanly without ReferenceError
-  const sErrs = [];
-  const makeRegNode = (tag) => {
-    const attrs = new Map();
-    const children = [];
-    const node = {
-      tagName: String(tag || 'DIV').toUpperCase(),
-      nodeType: 1,
-      parentNode: null,
-      isConnected: true,
-      style: {},
-      children,
-      childNodes: children,
-      get firstChild() { return children[0] || null; },
-      setAttribute(k, v) { attrs.set(String(k), String(v)); },
-      getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
-      removeAttribute(k) { attrs.delete(String(k)); },
-      appendChild(c) { c.parentNode = node; children.push(c); return c; },
-      insertBefore(c, ref) {
-        c.parentNode = node;
-        const idx = ref ? children.indexOf(ref) : -1;
-        if (idx < 0) children.push(c);
-        else children.splice(idx, 0, c);
-        return c;
-      },
-      removeChild(c) {
-        const idx = children.indexOf(c);
-        if (idx >= 0) children.splice(idx, 1);
-        c.parentNode = null;
-        return c;
-      },
-      replaceChildren(...nodes) {
-        children.length = 0;
-        for (const n of nodes) node.appendChild(n);
-      },
-      remove() {
-        if (node.parentNode && typeof node.parentNode.removeChild === 'function') {
-          node.parentNode.removeChild(node);
-        }
-      },
-      addEventListener() {},
-      removeEventListener() {},
-    };
-    return node;
-  };
-  const parentEl1 = makeRegNode('div');
-  parentEl1.removeChild = () => {
-    throw new Error('DOM_REMOVE_FAIL');
-  };
-  const parentEl2 = makeRegNode('div');
-  let activeHeaderParent = parentEl1;
-  const fakeBody = makeRegNode('body');
-  fakeBody.querySelector = (sel) => (sel === '.hdr' ? activeHeaderParent : null);
-  fakeBody.querySelectorAll = (sel) => (sel === '.hdr' ? [activeHeaderParent] : []);
-  const fakeHead = makeRegNode('head');
-  const fakeDoc = {
-    head: fakeHead,
-    body: fakeBody,
-    documentElement: fakeBody,
-    querySelector: (sel) => (sel === '.hdr' ? activeHeaderParent : null),
-    querySelectorAll: (sel) => (sel === '.hdr' ? [activeHeaderParent] : []),
-    createElement: (tag) => makeRegNode(tag),
-  };
-  const sReg = createSectionActionRegistry(fakeDoc, {}, {
-    uiSectionTargets: { header: { containerSelectors: ['.hdr'] } },
-    onError: (ctxName) => sErrs.push(ctxName),
-  });
-  sReg.registerSectionAction('com.ex.s69', { id: 'a1', target: 'header', label: 'A', onClick: () => {} });
-  sReg.syncDomNow();
-  assert.equal(parentEl1.children.length, 1, 'initial syncDomNow must mount action group into first header container');
-  // Detach mounted group and switch resolved container so remount invokes parentEl1.removeChild(grp) and throws
-  parentEl1.children[0].isConnected = false;
-  activeHeaderParent = parentEl2;
-  assert.doesNotThrow(() => sReg.syncDomNow());
-  assert.ok(
-    sErrs.includes('remountRemoveGroup:header'),
-    `section-action-registry must report remountRemoveGroup:header on removeChild throw, got: ${JSON.stringify(sErrs)}`
-  );
-  assert.equal(parentEl2.children.length, 1, 'remount must still attach fresh group to new header container');
-  assert.doesNotThrow(() => sReg.dispose());
-
-  // 3. ui-schema-renderer: emitChange invalidates signature so reverting to initial state updates DOM, and invalidTree does not mutate state
-  const makeEl = (tag) => {
-    const listeners = new Map();
-    const attrs = new Map();
-    const children = [];
-    const el = {
-      tagName: String(tag).toUpperCase(),
-      nodeType: 1,
-      style: {},
-      className: '',
-      textContent: '',
-      value: '',
-      checked: false,
-      disabled: false,
-      children,
-      childNodes: children,
-      parentNode: null,
-      setAttribute(k, v) { attrs.set(k, String(v)); },
-      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
-      removeAttribute(k) { attrs.delete(k); },
-      appendChild(c) { c.parentNode = el; children.push(c); return c; },
-      insertBefore(c) { c.parentNode = el; children.push(c); return c; },
-      removeChild(c) { const i = children.indexOf(c); if (i >= 0) children.splice(i, 1); c.parentNode = null; return c; },
-      remove() { if (el.parentNode) el.parentNode.removeChild(el); },
-      replaceChildren(...nodes) { children.length = 0; for (const n of nodes) el.appendChild(n); },
-      addEventListener(t, fn) { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
-      removeEventListener() {},
-      dispatchEvent(ev) { for (const fn of (listeners.get(ev.type) || []).slice()) fn(ev); },
-      focus() {},
-      querySelectorAll(sel) {
-        const out = [];
-        const walk = (n) => { for (const ch of n.children || []) { if (ch.tagName === sel.toUpperCase()) out.push(ch); walk(ch); } };
-        walk(el);
-        return out;
-      },
-    };
-    return el;
-  };
-  const uiDoc = { createElement: (t) => makeEl(t), createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }) };
-  const root = makeEl('div');
-  const tree = { type: 'stack', children: [{ type: 'toggle', id: 't1', label: 'Flag', field: 'on' }] };
-  const ctrl = createSchemaUiController(uiDoc, root, { tree, state: { on: false }, onChange() {} });
-  const inp = root.querySelectorAll('input')[0];
-  inp.checked = true;
-  inp.dispatchEvent({ type: 'change', isTrusted: true, target: inp });
-  // Revert to initial state { on: false } MUST apply even though signature matched initial render
-  ctrl.update(tree, { on: false });
-  assert.equal(inp.checked, false, 'Reverting state after user change must update controlled input');
-  assert.throws(() => ctrl.update({ type: 'not-a-valid-node-type' }, { on: true }));
-  assert.equal(ctrl.getState().on, false, 'Invalid tree update must not corrupt currentState');
-
-  // 4. context-v3: async rejecting tracker.dispose() causes 0 unhandledRejection, cleanup continues, and sync netFetch resolves without hanging
-  let unhandledCount = 0;
-  const onUnhandled = () => { unhandledCount += 1; };
-  process.on('unhandledRejection', onUnhandled);
-  try {
-    const ac = new AbortController();
-    const ctxV3 = createAddonContextV3({
-      pluginMeta: {
-        pluginId: 'com.ex.c69',
-        trustLevel: 'restricted',
-        capabilities: ['renderer'],
-        permissions: { net: { httpsHosts: ['api.example.com'] } },
-      },
-      doc: {
-        readyState: 'complete',
-        visibilityState: 'visible',
-        body: makeEl('body'),
-        documentElement: makeEl('html'),
-        createElement: (t) => {
-          const el = makeEl(t);
-          Object.defineProperty(el, 'attachShadow', {
-            value: () => makeEl('#shadow-root'),
-            enumerable: false,
-            configurable: true,
-          });
-          return el;
-        },
-        addEventListener() {},
-        removeEventListener() {},
-      },
-      win: { addEventListener() {}, removeEventListener() {} },
-      hostBridge: {
-        netFetch: () => ({ ok: true, status: 200, headers: {}, bodyText: 'SYNC_OK' }),
-      },
-      storageV3: createStorageV3(null, {}),
-      themeAndI18n: {
-        getSnapshot: () => ({ mode: 'dark', locale: 'en' }),
-        buildTokenCss: () => '',
-        createThemeHandle: () => ({ onDidChange: () => () => {} }),
-        createI18nHandle: () => ({ t: (k) => k, getLocale: () => 'en', onDidChange: () => () => {} }),
-      },
-      placementEngine: {
-        trackElementPlacement: () => ({
-          dispose: () => Promise.reject(new Error('ASYNC_TRACKER_BOOM')),
-          reposition() {},
-        }),
-      },
-      assertActive: () => {},
-      addDisposer: () => {},
-      addManagedListener: () => () => { throw new Error('LISTENER_RM_BOOM'); },
-    });
-    const resSyncNet = await ctxV3.net.fetch('https://api.example.com/data', { signal: ac.signal });
-    assert.equal(resSyncNet.ok, true);
-    assert.equal(resSyncNet.bodyText, 'SYNC_OK');
-
-    let onCloseCalled = false;
-    const pop = ctxV3.ui.openPopup({
-      anchor: makeEl('button'),
-      tree: { type: 'text', text: 'hi' },
-      onClose: () => { onCloseCalled = true; },
-    });
-    pop.close();
-    await waitForCondition(() => onCloseCalled);
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(onCloseCalled, true, 'onClose must still run when tracker.dispose rejects and cleanup throws');
-    assert.equal(unhandledCount, 0, 'Async tracker.dispose rejection must never leak unhandledRejection');
-  } finally {
-    process.off('unhandledRejection', onUnhandled);
-  }
-});
-
-test('TC-V600-70: verifyRemoteBundleAst host/non-host smuggling guards, dom-guard decoy ShadowRoot isolation, generateHostToken primordial crypto, remote-lan-server once race, and Object.prototype.signal immunity', async () => {
+test('TC-V600-70: verifyRemoteBundleAst host/non-host smuggling guards, dom-guard decoy ShadowRoot isolation, generateHostToken primordial crypto, remote-lan-server once race, and Object.prototype.signal immunity', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0430', async () => {
   const { verifyRemoteBundleAst } = require('../../scripts/build-remote');
   const { createShadowContainer } = require('../../src/adapters/remote-web/dom-guard');
   const { startRemoteLanServer } = require('../../src/adapters/remote-web/remote-lan-server');
@@ -9875,4 +8244,4 @@ test('TC-V600-70: verifyRemoteBundleAst host/non-host smuggling guards, dom-guar
   dispBoot.controller.drawerUi.render();
   dispBoot.controller.drawerUi.setOpen(true);
   assert.equal(sidebarEl.querySelectorAll('[data-rah-settings-nav="1"]').length, 0);
-});
+}));

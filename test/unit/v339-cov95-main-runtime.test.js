@@ -1,15 +1,14 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const crypto = require('node:crypto');
-const childProcess = require('node:child_process');
-const { EventEmitter } = require('node:events');
-
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
+  assert,
+  fs,
+  os,
+  path,
+  childProcess,
+  EventEmitter,
   normalizeOrigin,
   normalizePublicUrl,
   encodePairingCode,
@@ -17,186 +16,45 @@ const {
   readRemoteBridgeConfigFile,
   writeRemoteBridgeConfigFileAtomic,
   createRemoteBridgeServer,
-} = require('../../src/runtime/main/remote-bridge-server');
-const {
   checkAncestorSymlinks,
   readFileScopeSnapshot,
   readPluginFilesScopeSnapshot,
   writeFileScopeSnapshot,
   createConfigBridge,
-} = require('../../src/runtime/main/config-bridge');
-const {
   MAX_VAULT_FILE_BYTES,
   createSecretsVault,
-} = require('../../src/runtime/main/secrets-vault');
-const {
   loadRawManifestsFromDir,
   createHostRuntimeController,
   initMain,
-} = require('../../src/runtime/main/init-main');
-const {
   isCommandOnPath,
-  normalizeHostLocaleValue,
   readHostCliMetaFile,
-  resolveBuildRemoteCommand,
-  resolveServeRemoteCommand,
-  readRemotePreferencesFile,
-  isAddonEnabledInRemotePreferences,
-  writeRemotePreferencesFileAtomic,
-  readHostPreferencesFile,
-  writeHostPreferencesFileAtomic,
-  readRemoteBundleStatus,
   createHostAdminService,
-} = require('../../src/runtime/main/host-admin-service');
-const {
   readSettingsFileSnapshot,
   writeSettingsFileSnapshot,
   createSettingsBridge,
-} = require('../../src/runtime/main/settings-bridge');
-const {
   HOST_CLI_META_FILENAME,
   isValidExternalNodeBinary,
   waitForAckFileSync,
   createUpdateSurvivalHook,
-} = require('../../src/runtime/main/update-survival-hook');
-const { createRendererInjector } = require('../../src/runtime/main/renderer-injector');
-const { createHostOriginResolver } = require('../../src/runtime/main/host-origin-resolver');
-const {
-  sha256Hex,
+  createRendererInjector,
+  createHostOriginResolver,
   snapshotPluginBundleInMemory,
   snapshotRendererBundleInMemory,
   executeInMemoryMainHookBundle,
   readVerifiedRendererBundle,
   loadVerifiedMainHookModule,
-} = require('../../src/runtime/main/trust-verifier');
-const { createMainHookRunner } = require('../../src/runtime/main/main-hook-runner');
-const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
-const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
-const { IPC_CHANNELS, MAIN_INIT_SYMBOL, LIFECYCLE_STATES } = require('../../src/runtime/shared/constants');
+  createMainHookRunner,
+  createNetFetchBroker,
+  IPC_CHANNELS,
+  MAIN_INIT_SYMBOL,
+  LIFECYCLE_STATES,
+  makeTmpDir,
+  rmDirSafe,
+  createFakeHttpServerModule,
+} = require('./v339-cov95-main-runtime.helpers');
+veridgerKind('UNIT');
 
-function makeTmpDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function rmDirSafe(dir) {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true });
-  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
-}
-
-function createFakeHttpServerModule() {
-  let activeHandler = null;
-  let lastServer = null;
-  let nextListenBehavior = 'ok';
-  let nextAddress = { port: 19401 };
-  let closeThrows = false;
-  let doubleCloseCallback = false;
-
-  const httpModule = {
-    createServer(handler) {
-      activeHandler = handler;
-      const srv = new EventEmitter();
-      srv.listen = (_port, _host, cb) => {
-        if (nextListenBehavior === 'error') {
-          const err = new Error('EADDRINUSE_FAKE');
-          queueMicrotask(() => srv.emit('error', err));
-          return;
-        }
-        queueMicrotask(() => {
-          if (typeof cb === 'function') cb();
-        });
-      };
-      srv.address = () => nextAddress;
-      srv.close = (cb) => {
-        if (closeThrows) {
-          throw new Error('CLOSE_THROW_FAKE');
-        }
-        if (typeof cb === 'function') {
-          cb();
-          if (doubleCloseCallback) cb();
-        }
-      };
-      srv.closeIdleConnections = () => {};
-      srv.closeAllConnections = () => {};
-      srv.unref = () => {};
-      lastServer = srv;
-      return srv;
-    },
-  };
-
-  function dispatch(reqOpts = {}) {
-    return new Promise((resolve) => {
-      const req = new EventEmitter();
-      req.method = reqOpts.method;
-      req.url = reqOpts.url;
-      req.headers = reqOpts.headers || {};
-      req.destroyed = false;
-      req.destroy = () => {
-        req.destroyed = true;
-      };
-
-      const res = {
-        statusCode: 0,
-        headers: {},
-        headersSent: Boolean(reqOpts.preSentHeaders),
-        body: '',
-        writeHead(status, headers) {
-          this.statusCode = status;
-          this.headers = headers || {};
-          this.headersSent = true;
-        },
-        end(chunk) {
-          if (chunk !== undefined && chunk !== null) {
-            this.body += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-          }
-          resolve(res);
-        },
-      };
-
-      activeHandler(req, res);
-
-      queueMicrotask(() => {
-        if (reqOpts.emitError) {
-          req.emit('error', new Error('FAKE_REQ_ERR'));
-          return;
-        }
-        if (Array.isArray(reqOpts.chunks)) {
-          for (const ch of reqOpts.chunks) {
-            if (req.destroyed) break;
-            req.emit('data', ch);
-          }
-        }
-        if (!req.destroyed && reqOpts.skipEnd !== true) {
-          req.emit('end');
-        }
-      });
-    });
-  }
-
-  return {
-    httpModule,
-    dispatch,
-    getLastServer: () => lastServer,
-    setListenBehavior: (b) => {
-      nextListenBehavior = b;
-    },
-    setNextAddress: (a) => {
-      nextAddress = a;
-    },
-    setCloseThrows: (v) => {
-      closeThrows = v;
-    },
-    setDoubleCloseCallback: (v) => {
-      doubleCloseCallback = v;
-    },
-  };
-}
-
-// ============================================================================
-// 1. remote-bridge-server.js
-// ============================================================================
-
-test('TC-COV95-RBS-01: remote-bridge-server origin, publicUrl, pairingCode, and config file edge cases', () => {
+test('TC-COV95-RBS-01: remote-bridge-server origin, publicUrl, pairingCode, and config file edge cases', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0132', () => {
   const tmpDir = makeTmpDir('extenra-cov95-rbs-');
   try {
     // normalizeOrigin branches
@@ -324,9 +182,9 @@ test('TC-COV95-RBS-01: remote-bridge-server origin, publicUrl, pairingCode, and 
   } finally {
     rmDirSafe(tmpDir);
   }
-});
+}));
 
-test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle error and edge paths via mock httpModule', async () => {
+test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle error and edge paths via mock httpModule', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0133', async () => {
   const tmpDir = makeTmpDir('extenra-cov95-rbs2-');
   const diags = [];
   let bridge = null;
@@ -641,13 +499,9 @@ test('TC-COV95-RBS-02: remote-bridge-server HTTP/CORS/body/plugin/lifecycle erro
     if (bridgeDirPath) await bridgeDirPath.dispose();
     rmDirSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 2. config-bridge.js
-// ============================================================================
-
-test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS invalid sha, and catch blocks', () => {
+test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS invalid sha, and catch blocks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0134', () => {
   const tmpDir = makeTmpDir('extenra-cov95-cb-');
   try {
     const dataFile = path.join(tmpDir, 'scope.json');
@@ -1071,13 +925,9 @@ test('TC-COV95-CB-01: config-bridge TOCTOU, ancestor non-dir, backup faults, CAS
   } finally {
     rmDirSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 3. secrets-vault.js
-// ============================================================================
-
-test('TC-COV95-SV-01: secrets-vault encryption errors, FS faults, retry/cleanup, quotas, and API edge cases', () => {
+test('TC-COV95-SV-01: secrets-vault encryption errors, FS faults, retry/cleanup, quotas, and API edge cases', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0135', () => {
   const tmpDir = makeTmpDir('extenra-cov95-sv-');
   try {
     const vaultPath = path.join(tmpDir, 'secrets-vault.json');
@@ -1400,13 +1250,9 @@ test('TC-COV95-SV-01: secrets-vault encryption errors, FS faults, retry/cleanup,
   } finally {
     rmDirSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 4. init-main.js
-// ============================================================================
-
-test('TC-COV95-IM-01: init-main IPC guards, dynamic net extractors, lifecycle events, and initMain idempotency', async () => {
+test('TC-COV95-IM-01: init-main IPC guards, dynamic net extractors, lifecycle events, and initMain idempotency', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0136', async () => {
   const tmpDir = makeTmpDir('extenra-cov95-im-');
   const prevSym = globalThis[MAIN_INIT_SYMBOL];
   delete globalThis[MAIN_INIT_SYMBOL];
@@ -1827,307 +1673,9 @@ test('TC-COV95-IM-01: init-main IPC guards, dynamic net extractors, lifecycle ev
     else globalThis[MAIN_INIT_SYMBOL] = prevSym;
     rmDirSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 5. host-admin-service.js
-// ============================================================================
-
-test('TC-COV95-HAS-01: host-admin-service PATH/CLI/prefs/bundle/rebuild edge cases', async () => {
-  const tmpDir = makeTmpDir('extenra-cov95-has-');
-  try {
-    // isCommandOnPath: linux platform, win32 PATHEXT edge cases, dir collision, empty PATH
-    const binDir = path.join(tmpDir, 'bin');
-    fs.mkdirSync(binDir, { recursive: true });
-    const fakeLinuxBin = path.join(binDir, 'my-cli');
-    fs.writeFileSync(fakeLinuxBin, '#!/bin/sh\n', { mode: 0o755 });
-    const fakeWinEntry = path.join(binDir, 'my-cli-entry.js');
-    fs.writeFileSync(fakeWinEntry, "'use strict';\n", 'utf8');
-    const fakeWinBin = path.join(binDir, 'my-cli.cmd');
-    fs.writeFileSync(fakeWinBin, '@echo off\r\n"%_prog%" "%dp0%\\my-cli-entry.js" %*\r\n', 'utf8');
-    fs.mkdirSync(path.join(binDir, 'dir-as-cmd.cmd'), { recursive: true });
-
-    if (process.platform === 'win32') {
-      assert.equal(isCommandOnPath('package.json', { pathEnv: '.', platform: 'linux' }), false);
-      assert.equal(isCommandOnPath('my-cli', { pathEnv: binDir, platform: 'linux' }), true);
-    } else {
-      fs.chmodSync(fakeLinuxBin, 0o755);
-      assert.equal(isCommandOnPath('my-cli', { pathEnv: binDir, platform: 'linux' }), true);
-    }
-    assert.equal(isCommandOnPath('my-cli.cmd', { pathEnv: binDir, pathExtEnv: 'NODOT;.CMD;.cmd', platform: 'win32' }), true);
-    assert.equal(isCommandOnPath('my-cli', { pathEnv: binDir, pathExtEnv: 'NODOT', platform: 'win32' }), true);
-    assert.equal(isCommandOnPath('dir-as-cmd', { pathEnv: binDir, pathExtEnv: '.CMD', platform: 'win32' }), false);
-    assert.equal(isCommandOnPath('my-cli', { pathEnv: ';;;', platform: 'win32' }), false);
-    assert.equal(isCommandOnPath('bad;cmd', { pathEnv: binDir, platform: 'win32' }), false);
-
-    // normalizeHostLocaleValue
-    assert.equal(normalizeHostLocaleValue('ko-KR'), 'ko');
-    assert.equal(normalizeHostLocaleValue('en-US'), 'en');
-    assert.equal(normalizeHostLocaleValue('ja-JP'), 'ja-JP');
-    assert.equal(normalizeHostLocaleValue('invalid locale!'), null);
-
-    // readHostCliMetaFile edge cases
-    const metaDir = path.join(tmpDir, 'meta-is-dir');
-    fs.mkdirSync(metaDir, { recursive: true });
-    assert.equal(readHostCliMetaFile(metaDir).error, 'ERR_HOST_CLI_META_NON_REGULAR_OR_SYMLINK');
-
-    const bigMeta = path.join(tmpDir, 'big-meta.json');
-    fs.writeFileSync(bigMeta, ' '.repeat(17000), 'utf8');
-    assert.equal(readHostCliMetaFile(bigMeta).error, 'ERR_HOST_CLI_META_TOO_LARGE');
-
-    const arrMeta = path.join(tmpDir, 'arr-meta.json');
-    fs.writeFileSync(arrMeta, '[1,2]', 'utf8');
-    assert.equal(readHostCliMetaFile(arrMeta).error, 'ERR_HOST_CLI_META_INVALID_ROOT');
-
-    const dirCliMeta = path.join(tmpDir, 'dir-cli-meta.json');
-    fs.writeFileSync(dirCliMeta, JSON.stringify({ cliEntryPath: metaDir }), 'utf8');
-    assert.equal(readHostCliMetaFile(dirCliMeta).error, 'ERR_HOST_CLI_ENTRY_MISSING');
-
-    const validCliFile = path.join(tmpDir, 'cli.js');
-    fs.writeFileSync(validCliFile, 'console.log("hi");', 'utf8');
-    const missingNodeMeta = path.join(tmpDir, 'missing-node-meta.json');
-    fs.writeFileSync(
-      missingNodeMeta,
-      JSON.stringify({ cliEntryPath: validCliFile, nodeExecPath: path.join(tmpDir, 'no-node.exe') }),
-      'utf8'
-    );
-    const metaRes = readHostCliMetaFile(missingNodeMeta);
-    assert.equal(metaRes.ok, true);
-    assert.equal(metaRes.nodeExecPath, null);
-
-    // resolveBuildRemoteCommand & resolveServeRemoteCommand unsafe inputs
-    const buildUnsafe = resolveBuildRemoteCommand({
-      cliCommandName: 'bad;cmd',
-      remoteDistDir: 'bad;dir',
-      pathEnv: '',
-    });
-    assert.equal(buildUnsafe.command, 'addon-host --build-remote');
-    const serveRes = resolveServeRemoteCommand({ remoteDistDir: null, pathEnv: '' });
-    assert.equal(serveRes.command, 'addon-host --serve-remote');
-
-    // readRemotePreferencesFile edge cases & isAddonEnabledInRemotePreferences
-    const bigPrefs = path.join(tmpDir, 'big-prefs.json');
-    fs.writeFileSync(bigPrefs, ' '.repeat(70000), 'utf8');
-    assert.equal(readRemotePreferencesFile(bigPrefs).error, 'ERR_REMOTE_PREFS_TOO_LARGE');
-
-    const arrPrefs = path.join(tmpDir, 'arr-prefs.json');
-    fs.writeFileSync(arrPrefs, '[]', 'utf8');
-    assert.equal(readRemotePreferencesFile(arrPrefs).error, 'ERR_REMOTE_PREFS_INVALID_ROOT');
-
-    const mixedPrefs = path.join(tmpDir, 'mixed-prefs.json');
-    fs.writeFileSync(
-      mixedPrefs,
-      JSON.stringify({
-        updatedAt: 123,
-        addons: {
-          'bad id!': { enabled: false },
-          'bool-off': false,
-          'obj-on': { enabled: true, updatedAt: 99 },
-        },
-      }),
-      'utf8'
-    );
-    const rp = readRemotePreferencesFile(mixedPrefs);
-    assert.equal(rp.ok, true);
-    assert.equal(rp.addons['bool-off'].enabled, false);
-    assert.equal(rp.addons['obj-on'].updatedAt, null);
-    assert.equal(isAddonEnabledInRemotePreferences(null, 'p1'), true);
-    assert.equal(isAddonEnabledInRemotePreferences(rp, 'bool-off'), false);
-
-    // writeJsonFileAtomic retry & error cleanup
-    const origRename = fs.renameSync;
-    try {
-      let calls = 0;
-      fs.renameSync = (s, d) => {
-        calls += 1;
-        if (calls === 1) {
-          const e = new Error('EBUSY');
-          e.code = 'EBUSY';
-          throw e;
-        }
-        return origRename(s, d);
-      };
-      assert.equal(writeRemotePreferencesFileAtomic(path.join(tmpDir, 'rp-out.json'), { schemaVersion: 1 }).ok, true);
-
-      fs.renameSync = () => {
-        const e = new Error('EXDEV_PREF');
-        e.code = 'EXDEV';
-        throw e;
-      };
-      const failW = writeHostPreferencesFileAtomic(path.join(tmpDir, 'hp-out.json'), { schemaVersion: 1 });
-      assert.equal(failW.ok, false);
-      assert.equal(failW.reason, 'ERR_HOST_PREFS_WRITE_FAILED');
-      assert.equal(failW.reason.includes('EXDEV_PREF'), false);
-    } finally {
-      fs.renameSync = origRename;
-    }
-
-    // readHostPreferencesFile edge cases
-    const badHostPrefs = path.join(tmpDir, 'bad-hp.json');
-    fs.writeFileSync(badHostPrefs, JSON.stringify({ hostLocale: 'ko', updatedAt: 42 }), 'utf8');
-    const hp = readHostPreferencesFile(badHostPrefs);
-    assert.equal(hp.ok, true);
-    assert.equal(hp.hostLocale, 'ko');
-    assert.equal(hp.updatedAt, null);
-
-    // readRemoteBundleStatus edge cases: missing manifest, empty manifest, unsafe file names, valid lib/meta/ext
-    const emptyDist = path.join(tmpDir, 'empty-dist');
-    fs.mkdirSync(emptyDist, { recursive: true });
-    assert.equal(readRemoteBundleStatus(emptyDist).built, false);
-
-    fs.writeFileSync(path.join(emptyDist, 'build-manifest.json'), JSON.stringify({}), 'utf8');
-    assert.equal(readRemoteBundleStatus(emptyDist).built, false);
-
-    const fullDist = path.join(tmpDir, 'full-dist');
-    fs.mkdirSync(path.join(fullDist, 'ext'), { recursive: true });
-    fs.writeFileSync(path.join(fullDist, 'host.user.js'), '// user', 'utf8');
-    fs.writeFileSync(path.join(fullDist, 'host.lib.js'), '// lib', 'utf8');
-    fs.writeFileSync(path.join(fullDist, 'host.meta.js'), '// meta', 'utf8');
-    fs.writeFileSync(path.join(fullDist, 'ext', 'manifest.json'), JSON.stringify({ manifest_version: 3 }), 'utf8');
-    fs.writeFileSync(path.join(fullDist, 'ext', 'cs.js'), '// cs', 'utf8');
-    fs.writeFileSync(
-      path.join(fullDist, 'build-manifest.json'),
-      JSON.stringify({
-        buildSha8: '12345678',
-        mode: 'modular',
-        addons: [null, {}, { pluginId: 'p-a', version: '1.0.0', rendererSha256: 'abc' }],
-        files: {
-          '../escape.user.js': {},
-          'host.lib.js': {},
-          'host.meta.js': {},
-        },
-        extension: {
-          dir: 'ext',
-          manifestFile: 'ext/manifest.json',
-          contentScriptFile: 'ext/cs.js',
-        },
-      }),
-      'utf8'
-    );
-    const rbStatus = readRemoteBundleStatus(fullDist);
-    assert.equal(rbStatus.built, true);
-    assert.equal(rbStatus.hasUserscript, false); // '../escape.user.js' rejected by resolveSafeChildPath
-    assert.equal(rbStatus.hasHostLib, true);
-    assert.equal(rbStatus.hasUserscriptMeta, true);
-    assert.equal(rbStatus.hasExtension, true);
-
-    // createHostAdminService: getState offline configBridge vs remote opt-in, configure/rotate, execBuildRemoteCli, write failures
-    const diags = [];
-    const addonsDir = path.join(tmpDir, 'svc-addons');
-    const pluginsDir = path.join(tmpDir, 'svc-plugins');
-    fs.mkdirSync(path.join(pluginsDir, 'cb-local'), { recursive: true });
-    fs.mkdirSync(path.join(pluginsDir, 'cb-remote'), { recursive: true });
-    fs.mkdirSync(path.join(pluginsDir, 'cb-local', 'src'), { recursive: true });
-    fs.mkdirSync(path.join(pluginsDir, 'cb-remote', 'src'), { recursive: true });
-    fs.mkdirSync(addonsDir, { recursive: true });
-    fs.writeFileSync(path.join(pluginsDir, 'cb-local', 'src', 'index.js'), 'module.exports = function () {};', 'utf8');
-    fs.writeFileSync(path.join(pluginsDir, 'cb-remote', 'src', 'index.js'), 'module.exports = function () {};', 'utf8');
-
-    const rawManifests = [
-      {
-        source: 'cb-local.json',
-        manifest: {
-          schemaVersion: 4,
-          apiVersion: 3,
-          pluginId: 'cb-local',
-          displayName: 'CB Local',
-          version: '1.0.0',
-          trustLevel: 'trusted',
-          capabilities: ['renderer'],
-          entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
-          isolation: { noTranslate: false, i18nSelfManaged: false },
-          configBridge: { scopes: [{ scopeId: 'host:scope1', access: 'ro' }] },
-        },
-      },
-      {
-        source: 'cb-remote.json',
-        manifest: {
-          schemaVersion: 4,
-          apiVersion: 3,
-          pluginId: 'cb-remote',
-          displayName: 'CB Remote',
-          version: '1.0.0',
-          trustLevel: 'trusted',
-          capabilities: ['renderer'],
-          compatibility: { hostProfiles: ['remote-web'] },
-          entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
-          isolation: { noTranslate: false, i18nSelfManaged: false },
-          configBridge: { scopes: [{ scopeId: 'host:scope1', access: 'ro' }] },
-        },
-      },
-    ];
-
-    const svc = createHostAdminService({
-      profile: { remoteProfileId: 'remote-web' },
-      addonsDir,
-      pluginsRootDir: pluginsDir,
-      remotePrefsPath: metaDir, // directory -> causes write failure
-      hostPrefsPath: metaDir, // directory -> causes read/write failure
-      remoteDistDir: fullDist,
-      strictTrustPolicy: false,
-      fsPort: createNodeFileSystemPort(),
-      cliCommandName: 'my-cli',
-      pathEnv: binDir,
-      platform: 'win32',
-      loadRawManifests: () => rawManifests,
-      planDesktopAddons: () => ({}),
-      getLifecycleStates: () => null,
-      remoteBridgeServer: {
-        getStatus: () => ({ enabled: false }),
-        configure: async () => ({ ok: false, reason: 'ERR_CFG' }),
-        rotateToken: () => ({ ok: false, reason: 'ERR_ROT' }),
-      },
-      recordDiag: (l, c, d) => diags.push({ l, c, d }),
-    });
-
-    const st = svc.getState();
-    assert.equal(st.ok, true);
-    const localItem = st.addons.find((a) => a.pluginId === 'cb-local');
-    const remoteItem = st.addons.find((a) => a.pluginId === 'cb-remote');
-    assert.equal(localItem.remoteBlockedReason, 'ERR_REMOTE_REQUIRES_LOCAL_CONFIG_BRIDGE');
-    assert.equal(remoteItem.remoteEligible, true);
-
-    assert.equal((await svc.configureRemoteBridge({})).reason, 'ERR_CFG');
-    assert.equal(svc.rotateRemoteBridgeToken().reason, 'ERR_ROT');
-    assert.equal(svc.setRemoteAddonPreference('cb-remote', false).ok, false);
-    assert.equal(svc.getHostLocale(), null);
-    assert.equal(svc.setHostLocale('ko').ok, false);
-
-    // execBuildRemoteCli via PATH with mocked childProcess.execFile (both ok and err)
-    const origExecFile = childProcess.execFile;
-    try {
-      childProcess.execFile = (_file, _args, _opts, cb) => cb(null, 'built ok', '');
-      const rebOk = await svc.rebuildRemoteBundle();
-      assert.equal(rebOk.ok, true);
-
-      childProcess.execFile = (_file, _args, _opts, cb) => cb(new Error('CMD_FAIL'), '', 'stderr msg');
-      const rebErr = await svc.rebuildRemoteBundle();
-      assert.equal(rebErr.ok, false);
-      assert.equal(rebErr.reason, 'ERR_BUILD_REMOTE_EXEC_FAILED');
-    } finally {
-      childProcess.execFile = origExecFile;
-    }
-
-    // rebuildRemoteBundle when runBuildRemote throws enforces Zero-Raw-Echo closed code
-    const svcThrow = createHostAdminService({
-      runBuildRemote: async () => {
-        throw new Error('REBUILD_BOOM');
-      },
-      recordDiag: (l, c, d) => diags.push({ l, c, d }),
-    });
-    const rebThrow = await svcThrow.rebuildRemoteBundle();
-    assert.equal(rebThrow.ok, false);
-    assert.equal(rebThrow.reason, 'ERR_BUILD_REMOTE_FAILED');
-  } finally {
-    rmDirSafe(tmpDir);
-  }
-});
-
-// ============================================================================
-// 6. settings-bridge.js
-// ============================================================================
-
-test('TC-COV95-SB-01: settings-bridge FS/TOCTOU faults, rename retry, debounce, reconnect, and syncPlugins', async () => {
+test('TC-COV95-SB-01: settings-bridge FS/TOCTOU faults, rename retry, debounce, reconnect, and syncPlugins', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0137', async () => {
   const tmpDir = makeTmpDir('extenra-cov95-sb-');
   let bridge = null;
   let bridge2 = null;
@@ -2407,13 +1955,9 @@ test('TC-COV95-SB-01: settings-bridge FS/TOCTOU faults, rename retry, debounce, 
     if (bridge2) bridge2.dispose();
     rmDirSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 7. update-survival-hook.js
-// ============================================================================
-
-test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, readonly targets, and cache wrapping', () => {
+test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, readonly targets, and cache wrapping', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0138', () => {
   const tmpDir = makeTmpDir('extenra-cov95-ush-');
   const hooksToDispose = [];
   const trackedAckArtifacts = [];
@@ -2624,13 +2168,9 @@ test('TC-COV95-USH-01: update-survival-hook validation, ACK wait, meta faults, r
     }
     rmDirSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 8. renderer-injector.js
-// ============================================================================
-
-test('TC-COV95-RI-01: renderer-injector timeout, kernel errors, settings/locale push edge cases, and bindings', async () => {
+test('TC-COV95-RI-01: renderer-injector timeout, kernel errors, settings/locale push edge cases, and bindings', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0139', async () => {
   const tmpDir = makeTmpDir('extenra-cov95-ri-');
   try {
     const diags = [];
@@ -2831,13 +2371,9 @@ test('TC-COV95-RI-01: renderer-injector timeout, kernel errors, settings/locale 
   } finally {
     rmDirSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 9. trust-verifier.js
-// ============================================================================
-
-test('TC-COV95-TV-01: trust-verifier bundle limits, in-memory CJS require edge cases, and error paths', () => {
+test('TC-COV95-TV-01: trust-verifier bundle limits, in-memory CJS require edge cases, and error paths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0140', () => {
   const tmpDir = makeTmpDir('extenra-cov95-tv-');
   try {
     // Plugin bundle with node_modules, .git, .txt (ignored), nested dir, .json require, safe builtins
@@ -2925,13 +2461,9 @@ test('TC-COV95-TV-01: trust-verifier bundle limits, in-memory CJS require edge c
   } finally {
     rmDirSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 10. main-hook-runner.js
-// ============================================================================
-
-test('TC-COV95-MHR-01: main-hook-runner export styles, broker disposal guards, timeouts, and trust rejection', async () => {
+test('TC-COV95-MHR-01: main-hook-runner export styles, broker disposal guards, timeouts, and trust rejection', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0141', async () => {
   const tmpDir = makeTmpDir('extenra-cov95-mhr-');
   try {
     const diags = [];
@@ -3047,13 +2579,9 @@ test('TC-COV95-MHR-01: main-hook-runner export styles, broker disposal guards, t
   } finally {
     rmDirSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 11. net-fetch-broker.js
-// ============================================================================
-
-test('TC-COV95-NFB-01: net-fetch-broker error, timeout, response size, 303 redirect, and dynamic hook faults', async () => {
+test('TC-COV95-NFB-01: net-fetch-broker error, timeout, response size, 303 redirect, and dynamic hook faults', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0142', async () => {
   const scenarios = [];
   let seenMethods = [];
   let seenBodies = [];
@@ -3186,13 +2714,9 @@ test('TC-COV95-NFB-01: net-fetch-broker error, timeout, response size, 303 redir
   assert.deepEqual(seenBodies, ['{"x":1}', '']);
   assert.equal(redir303.headers['x-vals'], 'a, b');
   assert.equal(redir303.headers['set-cookie'], undefined);
-});
+}));
 
-// ============================================================================
-// 12. Extra targeted branch & line gap closures across all 11 main runtime files
-// ============================================================================
-
-test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bridge, settings-bridge, host-admin, update-survival, renderer-injector, init-main', async () => {
+test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bridge, settings-bridge, host-admin, update-survival, renderer-injector, init-main', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0143', async () => {
   const tmpDir = makeTmpDir('extenra-cov95-extra-');
   const bridgesToDispose = [];
   const controllersToDispose = [];
@@ -3567,4 +3091,4 @@ test('TC-COV95-EXTRA-01: remaining branch closures for remote-bridge, config-bri
     for (const h of hooksToDispose) h.dispose();
     rmDirSafe(tmpDir);
   }
-});
+}));

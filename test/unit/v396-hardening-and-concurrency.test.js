@@ -1,64 +1,31 @@
 'use strict';
 
-/**
- * Extenra v3.9.6 — Regression Suite for Boundary Hardening, Concurrency & SDK Parity.
- *
- * Covers:
- * - TC-V396-01: fs-safety writeAtomicUtf8FileSafe & loopback-port-allocator fail-closed OS error rollback
- * - TC-V396-02: @extenra/sdk branch/loop/nested-scope union bindings, String['fromCodePoint'], & AssignmentPattern parity
- * - TC-V396-03: remote-bridge-server ancestor junction invalidation on cached & uncached plugin resolution
- * - TC-V396-04: manifest-validator & @extenra/sdk NTFS ADS colon and Windows reserved device name rejections
- * - TC-V396-05: net-fetch-broker long requestId abort normalization (>128 chars)
- * - TC-V396-06: trust-verifier snapshotPluginBundleInMemory symlink/junction pre-check prior to realpathSync
- * - TC-V396-07: fs-lock-atomic 0o700 dir mode & update-survival-hook no-follow ACK/cancel handling (zero existsSync)
- * - TC-V396-08: addon-release.yml empty string input guard & 3.9.6 pin
- * - TC-V396-09: storage-v3 TTL expiry cleanup serialization through enqueueBucketOp with concurrent writes
- * - TC-V396-10: bilingual reference doc parity (SPEC_ADDON_MANIFEST_V1.ko.md, TEST_CASES.ko.md, guide links)
- */
-
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const Module = require('node:module');
-const net = require('node:net');
-const os = require('node:os');
-const path = require('node:path');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+const {
+  assert,
+  fs,
+  net,
+  path,
+  writeAtomicUtf8FileSafe,
+  createLoopbackPortAllocator,
+  createRemoteBridgeServer,
+  createNetFetchBroker,
+  snapshotRendererBundleInMemory,
+  validateAddonManifest,
+  resolveConfinedScriptPath,
+  createNodeFileSystemPort,
+  createStorageV3,
+  resolveContainedRelativePath,
+  scanUnsafeSinksAst,
+  REPO_ROOT,
+  LINK_DIR_TYPE,
+  makeTmp,
+  rmDirSafe,
+} = require('./v396-hardening-and-concurrency.helpers');
+veridgerKind('UNIT');
 
-const { writeAtomicUtf8FileSafe } = require('../../src/runtime/main/fs-safety');
-const { createLoopbackPortAllocator } = require('../../src/runtime/main/loopback-port-allocator');
-const { createRemoteBridgeServer } = require('../../src/runtime/main/remote-bridge-server');
-const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
-const { snapshotPluginBundleInMemory } = require('../../src/runtime/main/trust-verifier');
-const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
-const { acquireExclusiveLockDetailed, releaseExclusiveLock, writeAtomicSync } = require('../../src/adapters/fs-lock-atomic');
-const { createUpdateSurvivalHook } = require('../../src/runtime/main/update-survival-hook');
-const { validateAddonManifest, resolveConfinedScriptPath } = require('../../src/core/manifest-validator');
-const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
-const { createStorageV3 } = require('../../src/runtime/renderer/storage-v3');
-const { resolveContainedRelativePath, scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
-
-const REPO_ROOT = path.resolve(__dirname, '../..');
-const LINK_DIR_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
-
-function makeTmp(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function rmDirSafe(dirPath) {
-  try {
-    fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
-}
-
-function sha256(bufOrStr) {
-  return crypto.createHash('sha256').update(bufOrStr).digest('hex');
-}
-
-// ============================================================================
-// TC-V396-01: fs-safety & loopback-port-allocator fail-closed mkdir/lstat rollback
-// ============================================================================
-test('TC-V396-01: writeAtomicUtf8FileSafe and loopback-port-allocator return fail-closed and roll back when mkdir/lstat throws ENOSPC/EACCES', async () => {
+test('TC-V396-01: writeAtomicUtf8FileSafe and loopback-port-allocator return fail-closed and roll back when mkdir/lstat throws ENOSPC/EACCES', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0223', async () => {
   const root = makeTmp('extenra-v396-alloc-');
   try {
     // 1. Direct writeAtomicUtf8FileSafe pre-write mkdirSync failure (throwOnError false & true)
@@ -158,12 +125,9 @@ test('TC-V396-01: writeAtomicUtf8FileSafe and loopback-port-allocator return fai
   } finally {
     rmDirSafe(root);
   }
-});
+}));
 
-// ============================================================================
-// TC-V396-02: @extenra/sdk branch/loop union tracking, String['fromCodePoint'], & AssignmentPattern
-// ============================================================================
-test('TC-V396-02: @extenra/sdk preserves dangerous candidates across conditional branches/loops and detects bracket String.fromCodePoint & AssignmentPattern via unified Acorn AST', () => {
+test('TC-V396-02: @extenra/sdk preserves dangerous candidates across conditional branches/loops and detects bracket String.fromCodePoint & AssignmentPattern via unified Acorn AST', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0224', () => {
   const dangerousVectors = [
     'let k = "innerHTML"; if (false) { k = "safe"; } el[k] = x;',
     'let k = "innerHTML"; if (cond) { k = "textContent"; } else { k = "title"; } el[k] = x;',
@@ -203,12 +167,9 @@ test('TC-V396-02: @extenra/sdk preserves dangerous candidates across conditional
   for (const code of benignVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
   }
-});
+}));
 
-// ============================================================================
-// TC-V396-03: remote-bridge-server ancestor junction invalidation
-// ============================================================================
-test('TC-V396-03: remote-bridge-server statSignature and cache-miss path reject ancestor junction swap preserving inode/mtime/size', async () => {
+test('TC-V396-03: remote-bridge-server statSignature and cache-miss path reject ancestor junction swap preserving inode/mtime/size', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0225', async () => {
   const root = makeTmp('extenra-v396-rbs-');
   try {
     const addonsDir = path.join(root, 'addons.d');
@@ -314,12 +275,9 @@ test('TC-V396-03: remote-bridge-server statSignature and cache-miss path reject 
   } finally {
     rmDirSafe(root);
   }
-});
+}));
 
-// ============================================================================
-// TC-V396-04: manifest-validator & @extenra/sdk NTFS ADS colon & reserved device rejections
-// ============================================================================
-test('TC-V396-04: manifest-validator and @extenra/sdk reject colon ADS streams and Windows reserved device names', () => {
+test('TC-V396-04: manifest-validator and @extenra/sdk reject colon ADS streams and Windows reserved device names', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0226', () => {
   const root = makeTmp('extenra-v396-manifest-');
   try {
     const plugDir = path.join(root, 'plugins', 'ads-plug');
@@ -425,12 +383,9 @@ test('TC-V396-04: manifest-validator and @extenra/sdk reject colon ADS streams a
   } finally {
     rmDirSafe(root);
   }
-});
+}));
 
-// ============================================================================
-// TC-V396-05: net-fetch-broker >128-char requestId abort normalization
-// ============================================================================
-test('TC-V396-05: net-fetch-broker abortRequest normalizes requestId >128 chars identically to fetchForPlugin', async () => {
+test('TC-V396-05: net-fetch-broker abortRequest normalizes requestId >128 chars identically to fetchForPlugin', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0227', async () => {
   const pendingReqCallbacks = [];
   const mockHttps = {
     request(_opts, cb) {
@@ -464,283 +419,9 @@ test('TC-V396-05: net-fetch-broker abortRequest normalizes requestId >128 chars 
   assert.equal(res.aborted, true);
   assert.equal(broker.abortRequest(''), false);
   assert.equal(broker.abortRequest(longRequestId), false);
-});
+}));
 
-// ============================================================================
-// TC-V396-06: trust-verifier snapshotPluginBundleInMemory symlink pre-check before realpathSync
-// ============================================================================
-test('TC-V396-06: snapshotPluginBundleInMemory rejects symlink/junction entries before calling fs.realpathSync', () => {
-  const root = makeTmp('extenra-v396-bundle-');
-  try {
-    const plugDir = path.join(root, 'bundle-plug');
-    const outsideDir = path.join(root, 'outside');
-    fs.mkdirSync(plugDir, { recursive: true });
-    fs.mkdirSync(outsideDir, { recursive: true });
-    fs.writeFileSync(path.join(plugDir, 'main.js'), 'module.exports = {};\n', 'utf8');
-    const juncChild = path.join(plugDir, 'linked-sub');
-    fs.symlinkSync(outsideDir, juncChild, LINK_DIR_TYPE);
-
-    const realpathCalls = [];
-    const origRealpathSync = fs.realpathSync;
-    fs.realpathSync = (targetPath, ...args) => {
-      realpathCalls.push(String(targetPath));
-      return origRealpathSync.call(fs, targetPath, ...args);
-    };
-    try {
-      assert.throws(() => snapshotPluginBundleInMemory(plugDir), /ERR_BUNDLE_SYMLINK_ESCAPE:linked-sub/);
-    } finally {
-      fs.realpathSync = origRealpathSync;
-    }
-    assert.equal(
-      realpathCalls.some((p) => path.resolve(p) === path.resolve(juncChild)),
-      false,
-      'fs.realpathSync must never be called on symlink/junction entries'
-    );
-  } finally {
-    rmDirSafe(root);
-  }
-});
-
-// ============================================================================
-// TC-V396-07: fs-lock-atomic 0o700 mode & update-survival-hook symlink-safe ACK/cancel (no existsSync)
-// ============================================================================
-test('TC-V396-07: fs-lock-atomic enforces 0o700 mkdirSync and update-survival-hook avoids existsSync while using atomic cancel', async (t) => {
-  const root = makeTmp('extenra-v396-hook-');
-  try {
-    // 1. fs-lock-atomic mkdirSync mode: 0o700
-    const seenMkdirModes = [];
-    const origMkdirSync = fs.mkdirSync;
-    fs.mkdirSync = (target, opts) => {
-      if (String(target).startsWith(root)) {
-        seenMkdirModes.push(opts && opts.mode);
-      }
-      return origMkdirSync.call(fs, target, opts);
-    };
-    try {
-      const lockFile = path.join(root, 'lock-dir', 'addons.lock');
-      const lockRes = acquireExclusiveLockDetailed(lockFile, 5000);
-      assert.equal(lockRes.ok, true);
-      releaseExclusiveLock(lockFile, lockRes.token);
-      writeAtomicSync(path.join(root, 'atomic-dir', 'state.json'), '{"ok":true}\n');
-    } finally {
-      fs.mkdirSync = origMkdirSync;
-    }
-    assert.ok(seenMkdirModes.length >= 2);
-    assert.ok(seenMkdirModes.every((m) => m === 0o700), 'mkdirSync in fs-lock-atomic must pass mode: 0o700');
-
-    // 2. update-survival-hook source hygiene (zero fs.existsSync) & runtime ACK/cancel behavior
-    const hookSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'runtime', 'main', 'update-survival-hook.js'), 'utf8');
-    assert.equal(hookSrc.includes('fs.existsSync'), false, 'update-survival-hook.js must not call fs.existsSync');
-
-    const hostDataDir = path.join(root, 'host-data');
-    const cliEntryPath = path.join(root, 'addon-host.js');
-    const externalBinDir = path.join(hostDataDir, 'bin');
-    const nodeBinName = process.platform === 'win32' ? 'node.exe' : 'node';
-    const nodeExecPath = path.join(externalBinDir, nodeBinName);
-    fs.mkdirSync(externalBinDir, { recursive: true });
-    fs.writeFileSync(cliEntryPath, '// cli\n', 'utf8');
-    fs.writeFileSync(nodeExecPath, 'bin', 'utf8');
-    fs.writeFileSync(
-      path.join(hostDataDir, 'host-cli.json'),
-      JSON.stringify({ cliEntryPath, nodeExecPath }),
-      'utf8'
-    );
-
-    const fakeOrig = () => {};
-    let quitCalls = [];
-    const fakeUpdaterMod = {
-      autoUpdater: {
-        quitAndInstall(isSilent, isForceRunAfter) {
-          quitCalls.push({ isSilent, isForceRunAfter });
-        },
-      },
-    };
-    const fakeModuleApi = {
-      _load: () => fakeUpdaterMod,
-      _cache: {},
-    };
-    let capturedAckPath = null;
-    let capturedCancelPath = null;
-    let symAckPath = null;
-    let symCancelPath = null;
-    let ackPathSeen = null;
-    let cancelWrittenDuringTimeout = false;
-    const origLstatSync = fs.lstatSync;
-    try {
-      // 2a. Always-active symlink ACK rejection (regular file with READY:evil\n reported as symlink by lstatSync)
-      //     Ensures mutation removing isSafeRegularFile(ackFilePath) fails RED even on unprivileged Windows!
-      const hook = createUpdateSurvivalHook({
-        updateSurvival: {
-          updaterModule: 'electron-updater',
-          method: 'quitAndInstall',
-          platforms: [process.platform],
-          ackTimeoutMs: 30,
-          waitTimeoutMs: 500,
-        },
-        hostDataDir,
-        platform: process.platform,
-        moduleApi: fakeModuleApi,
-        spawnFn(_bin, args) {
-          const ackIdx = args.indexOf('--ack-file');
-          const ackPath = args[ackIdx + 1];
-          capturedAckPath = ackPath;
-          capturedCancelPath = `${ackPath}.cancel`;
-          fs.writeFileSync(ackPath, 'READY:evil\n', 'utf8');
-          Reflect.set(fs, 'lstatSync', (p, ...rest) => {
-            if (typeof p === 'string' && path.resolve(p).toLowerCase() === path.resolve(ackPath).toLowerCase()) {
-              return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false };
-            }
-            return origLstatSync.call(fs, p, ...rest);
-          });
-          return {
-            pid: 99999,
-            on() {},
-            unref() {},
-            kill() {},
-          };
-        },
-        sleepSyncFn() {},
-      });
-
-      assert.equal(hook.install(), true);
-      const loaded = fakeModuleApi._load('electron-updater', null, false);
-      loaded.autoUpdater.quitAndInstall(true, true);
-      Reflect.set(fs, 'lstatSync', origLstatSync);
-      assert.equal(quitCalls.length, 1);
-      assert.equal(quitCalls[0].isForceRunAfter, true, 'must reject symlinked READY ACK and fail open on timeout');
-      assert.equal(hook.getStatus().lastHandoff.reason, 'ERR_RECONCILE_ACK_TIMEOUT');
-      assert.ok(capturedCancelPath);
-      cancelWrittenDuringTimeout = fs.existsSync(capturedCancelPath) && fs.readFileSync(capturedCancelPath, 'utf8') === 'CANCEL\n';
-      assert.equal(cancelWrittenDuringTimeout, true, 'atomic cancel file must be written on ACK timeout');
-
-      // 2b. Real OS file-symlink pointing to a READY file (explicit skip on unprivileged Windows EPERM)
-      await t.test('rejects real OS file symlink pointing to READY ACK file', (sub) => {
-        const outsideAckFile = path.join(root, 'outside-ack-ready.txt');
-        fs.writeFileSync(outsideAckFile, 'READY:symlink-evil\n', 'utf8');
-        let symlinkErr = null;
-        const symQuitCalls = [];
-        const symModApi = {
-          _load: () => ({ autoUpdater: { quitAndInstall: (s, f) => symQuitCalls.push({ s, f }) } }),
-          _cache: {},
-        };
-        const symHook = createUpdateSurvivalHook({
-          updateSurvival: {
-            updaterModule: 'electron-updater',
-            method: 'quitAndInstall',
-            platforms: [process.platform],
-            ackTimeoutMs: 30,
-            waitTimeoutMs: 500,
-          },
-          hostDataDir,
-          platform: process.platform,
-          moduleApi: symModApi,
-          spawnFn(_bin, args) {
-            symAckPath = args[args.indexOf('--ack-file') + 1];
-            symCancelPath = `${symAckPath}.cancel`;
-            try {
-              fs.symlinkSync(outsideAckFile, symAckPath, 'file');
-            } catch (err) {
-              symlinkErr = err;
-            }
-            return { pid: 99998, on() {}, unref() {}, kill() {} };
-          },
-          sleepSyncFn() {},
-        });
-        assert.equal(symHook.install(), true);
-        symModApi._load('electron-updater', null, false).autoUpdater.quitAndInstall(true, true);
-        symHook.dispose();
-        if (symlinkErr) {
-          if (symlinkErr.code === 'EPERM' || symlinkErr.code === 'EACCES') {
-            sub.skip(`File symlink creation requires elevated privilege on this platform (${symlinkErr.code})`);
-            return;
-          }
-          throw symlinkErr;
-        }
-        assert.equal(symQuitCalls.length, 1);
-        assert.equal(symQuitCalls[0].f, true, 'real OS file symlink READY ACK must be rejected');
-        assert.equal(symHook.getStatus().lastHandoff.reason, 'ERR_RECONCILE_ACK_TIMEOUT');
-      });
-
-      // Now test clean READY ACK path removes ACK file afterwards and suppresses isForceRunAfter
-      quitCalls = [];
-      const modApi2 = { _load: () => ({ autoUpdater: { quitAndInstall: (s, f) => quitCalls.push({ s, f }) } }), _cache: {} };
-      const hook2 = createUpdateSurvivalHook({
-        updateSurvival: {
-          updaterModule: 'electron-updater',
-          method: 'quitAndInstall',
-          platforms: [process.platform],
-          ackTimeoutMs: 50,
-          waitTimeoutMs: 500,
-        },
-        hostDataDir,
-        platform: process.platform,
-        moduleApi: modApi2,
-        spawnFn(_bin, args) {
-          ackPathSeen = args[args.indexOf('--ack-file') + 1];
-          fs.writeFileSync(ackPathSeen, 'READY:1234\n', 'utf8');
-          return { pid: 1234, on() {}, unref() {}, kill() {} };
-        },
-        sleepSyncFn() {},
-      });
-      assert.equal(hook2.install(), true);
-      const loaded2 = modApi2._load('electron-updater', null, false);
-      loaded2.autoUpdater.quitAndInstall(true, true);
-      assert.equal(quitCalls.length, 1);
-      assert.equal(quitCalls[0].f, false, 'armed handoff must suppress isForceRunAfter');
-      assert.ok(ackPathSeen);
-      assert.equal(fs.existsSync(ackPathSeen), false, 'ACK file must be removed safely after handoff');
-      hook.dispose();
-      hook2.dispose();
-    } finally {
-      Reflect.set(fs, 'lstatSync', origLstatSync);
-      for (const tmpArtifact of [
-        capturedAckPath,
-        capturedCancelPath,
-        symAckPath,
-        symCancelPath,
-        ackPathSeen,
-        ackPathSeen ? `${ackPathSeen}.cancel` : null,
-      ]) {
-        if (!tmpArtifact) continue;
-        try {
-          const st = fs.lstatSync(tmpArtifact);
-          if (st.isSymbolicLink() || st.isFile()) {
-            fs.unlinkSync(tmpArtifact);
-          } else {
-            fs.rmSync(tmpArtifact, { recursive: true, force: true });
-          }
-        } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
-      }
-      for (const pCheck of [capturedAckPath, capturedCancelPath, symAckPath, symCancelPath]) {
-        if (!pCheck) continue;
-        let stillExists = false;
-        try { fs.lstatSync(pCheck); stillExists = true; } catch (stErr) { if (stErr && stErr.code !== 'ENOENT') throw stErr; }
-        assert.equal(stillExists, false, `${pCheck} must be cleaned from shared os.tmpdir()`);
-      }
-    }
-  } finally {
-    rmDirSafe(root);
-  }
-});
-
-// ============================================================================
-// TC-V396-08: addon-release.yml blocks empty string "" addon-dir & pins current SDK version
-// ============================================================================
-test('TC-V396-08: addon-release.yml rejects empty string addon-dir, pins Node 24 upload-artifact, and uses lockfile-installed SDK CLI', () => {
-  const wf = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'templates', 'addon-release.yml'), 'utf8');
-  assert.ok(wf.includes('""|-*|/*|..|../*|*/..|*/../*'));
-  assert.ok(wf.includes('timeout-minutes:'));
-  assert.ok(wf.includes('npm ci'));
-  assert.ok(wf.includes('npm exec --no -- extenra-addon check -- "$ADDON_DIR"'));
-  assert.ok(wf.includes('npm exec --no -- extenra-addon pack -- "$ADDON_DIR"'));
-  assert.ok(wf.includes('actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'));
-  assert.equal(wf.includes('npx --yes @extenra/sdk'), false);
-});
-
-// ============================================================================
-// TC-V396-09: storage-v3 serializes TTL expiry persistence via enqueueBucketOp
-// ============================================================================
-test('TC-V396-09: storage-v3 serializes TTL expiry persistence through enqueueBucketOp without racing concurrent set/setMany', async () => {
+test('TC-V396-09: storage-v3 serializes TTL expiry persistence through enqueueBucketOp without racing concurrent set/setMany', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0228', async () => {
   let activeWrites = 0;
   let maxConcurrentWrites = 0;
   let releasePendingWrite = null;
@@ -797,12 +478,9 @@ test('TC-V396-09: storage-v3 serializes TTL expiry persistence through enqueueBu
   assert.equal(persisted.fresh.v, 'alive-val', 'fresh write must never be overwritten by stale expiry snapshot');
   assert.equal(Object.hasOwn(persisted, 'old'), false, 'expired key must be pruned');
   assert.equal(await storage.get('fresh'), 'alive-val');
-});
+}));
 
-// ============================================================================
-// TC-V396-10: Bilingual reference docs (TEST_CASES.ko.md & guide links; retired V1 spec removed)
-// ============================================================================
-test('TC-V396-10: TEST_CASES has Korean counterpart linked cleanly from guide indexes without retired V1 spec', () => {
+test('TC-V396-10: TEST_CASES has Korean counterpart linked cleanly from guide indexes without retired V1 spec', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0229', () => {
   const tcKo = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'TEST_CASES.ko.md'), 'utf8');
   const tcEn = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'TEST_CASES.md'), 'utf8');
   const guideEn = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'guide.md'), 'utf8');
@@ -816,4 +494,4 @@ test('TC-V396-10: TEST_CASES has Korean counterpart linked cleanly from guide in
   assert.ok(guideKo.includes('(TEST_CASES.ko.md)'));
   assert.equal(guideEn.includes('SPEC_ADDON_MANIFEST_V1'), false);
   assert.equal(guideKo.includes('SPEC_ADDON_MANIFEST_V1'), false);
-});
+}));

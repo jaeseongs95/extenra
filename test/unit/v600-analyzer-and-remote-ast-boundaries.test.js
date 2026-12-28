@@ -1,36 +1,18 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const acorn = require('acorn');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+const {
+  assert,
+  verifyRemoteBundleAst,
+  analyzeFiles,
+  analyzeSingle,
+  analyzeProgram,
+  makeCallableOverflowDecls,
+} = require('./v600-analyzer-and-remote-ast-boundaries.helpers');
+veridgerKind('UNIT');
 
-const { analyzeModuleGraph, analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
-const { verifyRemoteBundleAst } = require('../../scripts/build-remote');
-
-function analyzeFiles(files, entryKey = 'index.js') {
-  const map = new Map();
-  for (const [key, src] of Object.entries(files)) {
-    map.set(key, { buf: Buffer.from(src, 'utf8') });
-  }
-  return analyzeModuleGraph(map, entryKey, { acorn });
-}
-
-function analyzeSingle(source) {
-  return analyzeFiles({ 'index.js': source }, 'index.js');
-}
-
-function analyzeProgram(source) {
-  const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script' });
-  return analyzeEstreeProgram(ast);
-}
-
-function makeCallableOverflowDecls(fnName = 'fn', bodyExpr = "g('1', 0);") {
-  const defs = Array.from({ length: 13 }, (_, i) => `function f${i}(g) { ${i === 12 ? bodyExpr : 'void g;'} }`).join('\n');
-  const branches = Array.from({ length: 13 }, (_, i) => `if (sel === ${i}) ${fnName} = f${i};`).join('\n');
-  return `${defs}\nlet ${fnName} = f0;\n${branches}`;
-}
-
-test('js-sink-analyzer: regex union/constructor overflow, invalid regex syntax, match meta-call, and split separator/limit edges', () => {
+test('js-sink-analyzer: regex union/constructor overflow, invalid regex syntax, match meta-call, and split separator/limit edges', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0404', () => {
   // 1. Regex candidate union exceeding MAX_REGEX_VALS (4) must mark fold overflow and fail closed at sink
   const regexUnionOverflow = analyzeSingle(`
     let rx = /a/;
@@ -146,9 +128,9 @@ test('js-sink-analyzer: regex union/constructor overflow, invalid regex syntax, 
     module.exports = { parts, hits };
   `);
   assert.equal(benignMatchSplit.ok, true, `benign split/match must pass: ${JSON.stringify(benignMatchSplit.violations)}`);
-});
+}));
 
-test('js-sink-analyzer: JSON.parse and JSON.stringify depth, key-cap, string-length, and non-exact overflow boundaries', () => {
+test('js-sink-analyzer: JSON.parse and JSON.stringify depth, key-cap, string-length, and non-exact overflow boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0405', () => {
   // 1. JSON.parse on unresolved / non-exact string must fail closed when reaching privileged sink
   const parseUnresolved = analyzeSingle(`
     const raw = '{"k":"' + globalThis.dynamicTail + '"}';
@@ -203,135 +185,9 @@ test('js-sink-analyzer: JSON.parse and JSON.stringify depth, key-cap, string-len
     module.exports = { cfg, out };
   `);
   assert.equal(benignJson.ok, true, `benign JSON roundtrip must pass: ${JSON.stringify(benignJson.violations)}`);
-});
+}));
 
-test('js-sink-analyzer: slice/splice/with/normalize/replace-callback/TextDecoder/BigInt/URLSearchParams edge boundaries', () => {
-  // 1. String.slice with FOLD_OVERFLOW index argument must fail closed
-  const sliceOverflowArg = analyzeSingle(`
-    const deep = JSON.parse('{"a":{"b":{"c":{"d":{"e":{"n":2}}}}}}');
-    const s = 'xxeval'.slice(deep.a.b.c.d.e.n);
-    window[s]('1');
-  `);
-  assert.equal(sliceOverflowArg.ok, false, 'string slice with fold-overflow index must fail closed');
-
-  // 2. String-pattern replace()/replaceAll() callback with bound special tag or multi-match multi-output must mark fold overflow
-  const replaceBoundSpecialCb = analyzeSingle(`
-    const cb = String.fromCharCode.bind(null, 101);
-    const k = 'xval'.replace('x', cb);
-    window[k]('1');
-  `);
-  assert.equal(replaceBoundSpecialCb.ok, false, 'string replace callback with bound special tag must fail closed');
-
-  const replaceMultiMatchMultiFn = analyzeSingle(`
-    const cb = cond ? () => 'e' : () => 'v';
-    const k = 'xxal'.replaceAll('x', cb);
-    window[k]('1');
-  `);
-  assert.equal(replaceMultiMatchMultiFn.ok, false, 'replaceAll with multi-candidate callback must mark fold overflow');
-
-  // 3. String.normalize() with unresolved or non-coercible form must fail closed; valid NFC must pass
-  const normalizeUnresolvedForm = analyzeSingle(`
-    const form = globalThis.unknownNormForm;
-    const k = 'eval'.normalize(form);
-    window[k]('1');
-  `);
-  assert.equal(normalizeUnresolvedForm.ok, false, 'normalize with unresolved form must fail closed');
-
-  const normalizeNonCoercibleForm = analyzeSingle(`
-    const form = {};
-    const k = 'eval'.normalize(form);
-    window[k]('1');
-  `);
-  assert.equal(normalizeNonCoercibleForm.ok, false, 'normalize with non-coercible object form must fail closed');
-
-  const normalizeBenign = analyzeSingle(`
-    const label = 'cafe'.normalize('NFC');
-    module.exports = { label };
-  `);
-  assert.equal(normalizeBenign.ok, true, `benign normalize('NFC') must pass: ${JSON.stringify(normalizeBenign.violations)}`);
-
-  // 4. Array.prototype.toSpliced / with / slice overflow boundaries
-  const spliceCandOverflow = analyzeSingle(`
-    let s = 0;
-    if (c === 1) s = 1;
-    if (c === 2) s = 2;
-    if (c === 3) s = 3;
-    let d = 0;
-    if (e === 1) d = 1;
-    if (e === 2) d = 2;
-    if (e === 3) d = 3;
-    const out = ['a', 'b', 'c', 'd'].toSpliced(s, d, 'eval');
-    window[out[0]]('1');
-  `);
-  assert.equal(spliceCandOverflow.ok, false, 'toSpliced (>12 start x deleteCount candidates) must fail closed');
-
-  const withUnresolvedIdx = analyzeSingle(`
-    const idx = globalThis.unknownIdx;
-    const out = ['safe', 'ok'].with(idx, 'eval');
-    window[out[0]]('1');
-  `);
-  assert.equal(withUnresolvedIdx.ok, false, 'Array.with with unresolved index must fail closed');
-
-  const withOverflowIdx = analyzeSingle(`
-    const deep = JSON.parse('{"a":{"b":{"c":{"d":{"e":{"idx":0}}}}}}');
-    const out = ['safe', 'ok'].with(deep.a.b.c.d.e.idx, 'eval');
-    window[out[0]]('1');
-  `);
-  assert.equal(withOverflowIdx.ok, false, 'Array.with with fold-overflow index must fail closed');
-
-  const withManyCandIdxs = analyzeSingle(`
-    let a = 0;
-    if (c === 1) a = 1;
-    if (c === 2) a = 2;
-    if (c === 3) a = 3;
-    let b = 0;
-    if (d === 1) b = 4;
-    if (d === 2) b = 8;
-    if (d === 3) b = 12;
-    const base = ['x','x','x','x','x','x','x','x','x','x','x','x','x','x','x','x'];
-    const out = base.with(a + b, 'eval');
-    window[out[0]]('1');
-  `);
-  assert.equal(withManyCandIdxs.ok, false, 'Array.with (>12 candidate indices) must mark fold overflow and fail closed');
-
-  const arrSliceOverflowArg = analyzeSingle(`
-    const deep = JSON.parse('{"a":{"b":{"c":{"d":{"e":{"idx":1}}}}}}');
-    const out = ['safe', 'eval'].slice(deep.a.b.c.d.e.idx);
-    window[out[0]]('1');
-  `);
-  assert.equal(arrSliceOverflowArg.ok, false, 'Array.slice with fold-overflow index must fail closed');
-
-  // 5. TextDecoder invalid encoding label (RangeError) and >4096 decoded bytes fail closed; valid UTF-8 benign passes
-  const badTextDecoder = analyzeSingle(`
-    const td = new TextDecoder('invalid-charset-nonexistent');
-    const k = td.decode(new Uint8Array([101, 118, 97, 108]));
-    window[k]('1');
-  `);
-  assert.equal(badTextDecoder.ok, false, 'TextDecoder with invalid encoding label must fail closed at sink');
-
-  const benignTextDecoder = analyzeSingle(`
-    const td = new TextDecoder('utf-8');
-    const label = td.decode(new Uint8Array([111, 107]));
-    module.exports = { label };
-  `);
-  assert.equal(benignTextDecoder.ok, true, `benign TextDecoder must pass: ${JSON.stringify(benignTextDecoder.violations)}`);
-
-  // 6. BigInt invalid syntax string in numeric folding and URLSearchParams handling must not crash analysis
-  const badBigInt = analyzeSingle(`
-    const b = BigInt('not-a-valid-bigint') + 1n;
-    const label = String(b);
-    module.exports = { label };
-  `);
-  assert.equal(badBigInt.ok, true, 'invalid BigInt literal in arithmetic folding must not crash analyzer');
-
-  const searchParamsSink = analyzeSingle(`
-    const sp = new URLSearchParams('fn=eval');
-    window[sp.get('fn')]('1');
-  `);
-  assert.equal(searchParamsSink.ok, false, 'URLSearchParams static query extraction must block eval sink');
-});
-
-test('js-sink-analyzer: URL protocol equality guard narrowing passes safe http/https and rejects mutation or unsafe protocol', () => {
+test('js-sink-analyzer: URL protocol equality guard narrowing passes safe http/https and rejects mutation or unsafe protocol', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0406', () => {
   // 1. Valid const new URL + protocol === 'https:' || 'http:' === protocol narrows href even for untrusted union input
   const safeNewUrlGuard = analyzeSingle(`
     function sanitizeUrl(raw) {
@@ -416,9 +272,9 @@ test('js-sink-analyzer: URL protocol equality guard narrowing passes safe http/h
     unsafeProtoCheck.violations.some((v) => v.includes('Forbidden dangerous URI assignment sink: href')),
     `expected href URI sink violation, got ${JSON.stringify(unsafeProtoCheck.violations)}`
   );
-});
+}));
 
-test('js-sink-analyzer: TypedArray prototype mutators, bound meta container mutators, Set overflow, unresolved spread, and object key-cap overflow', () => {
+test('js-sink-analyzer: TypedArray prototype mutators, bound meta container mutators, Set overflow, unresolved spread, and object key-cap overflow', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0407', () => {
   // 1. Object.getPrototypeOf(Uint8Array) & TypedArray prototype mutators via direct .call and Reflect.apply
   const typedArrProtoSet = analyzeSingle(`
     const buf = new Uint8Array([115, 97, 102, 101]);
@@ -525,9 +381,9 @@ test('js-sink-analyzer: TypedArray prototype mutators, bound meta container muta
     `,
   });
   assert.equal(globalOverflow.ok, false, 'globalThis with >48 back-merged properties must spill to overflow slot and fail closed');
-});
+}));
 
-test('js-sink-analyzer: Symbol destructuring, class/defineProperty/Reflect.set Symbol keys, and bound-this lexical callee tracking', () => {
+test('js-sink-analyzer: Symbol destructuring, class/defineProperty/Reflect.set Symbol keys, and bound-this lexical callee tracking', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0408', () => {
   // 1. Destructuring well-known Symbol properties propagates symbol tag to class, defineProperty, and Reflect.set
   const symDestructClass = analyzeSingle(`
     const { toPrimitive } = Symbol;
@@ -566,9 +422,9 @@ test('js-sink-analyzer: Symbol destructuring, class/defineProperty/Reflect.set S
     window[bound()]('1');
   `);
   assert.equal(boundThisReceiver.ok, false, 'non-arrow function with bound this object must resolve this.target to eval');
-});
+}));
 
-test('js-sink-analyzer: setter sinks, Reflect.setPrototypeOf, Object.defineProperties dynamic guard, await thenable overflow, and CALLABLE_OVERFLOW dispatchers', () => {
+test('js-sink-analyzer: setter sinks, Reflect.setPrototypeOf, Object.defineProperties dynamic guard, await thenable overflow, and CALLABLE_OVERFLOW dispatchers', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0409', () => {
   // 1. Setter assignment sinks: direct specialTag (eval), boundCall (setTimeout.bind), and CALLABLE_OVERFLOW
   const setterSpecialTag = analyzeSingle(`
     const box = {};
@@ -698,9 +554,9 @@ test('js-sink-analyzer: setter sinks, Reflect.setPrototypeOf, Object.definePrope
     safeFn.call(null, 42);
   `);
   assert.equal(benignOverflowCall.ok, true, `benign 13-fn call with primitive number arg must pass: ${JSON.stringify(benignOverflowCall.violations)}`);
-});
+}));
 
-test('build-remote verifyRemoteBundleAst: static number/string folding catches obfuscated HTML sinks, script creation, and eval calls', () => {
+test('build-remote verifyRemoteBundleAst: static number/string folding catches obfuscated HTML sinks, script creation, and eval calls', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0410', () => {
   const cases = [
     ['unary-plus-slice', "document.body['xxinnerHTML'.slice(+2)] = '<b>x</b>';", 'FORBIDDEN_HTML_SINK:innerHTML'],
     ['unary-minus-slice', "document.body['innerHTMLxx'.slice(0, -2)] = '<b>x</b>';", 'FORBIDDEN_HTML_SINK:innerHTML'],
@@ -736,9 +592,9 @@ test('build-remote verifyRemoteBundleAst: static number/string folding catches o
     void a; void b; void c; void d; void e;
   `);
   assert.equal(benignRes.ok, true, `benign folding edge expressions must pass cleanly: ${JSON.stringify(benignRes.violations)}`);
-});
+}));
 
-test('build-remote verifyRemoteBundleAst: destructuring (Object/Reflect/AssignmentPattern/ArrayPattern), importScripts, document.domain, and smuggling guards', () => {
+test('build-remote verifyRemoteBundleAst: destructuring (Object/Reflect/AssignmentPattern/ArrayPattern), importScripts, document.domain, and smuggling guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0411', () => {
   const hostCases = [
     [
       'assignment-pattern-eval-alias',
@@ -871,9 +727,9 @@ test('build-remote verifyRemoteBundleAst: destructuring (Object/Reflect/Assignme
     nonHostComputedDesc.violations.some((v) => v.includes('FORBIDDEN_DESCRIPTOR_KEY:non-static-property')),
     `expected FORBIDDEN_DESCRIPTOR_KEY:non-static-property, got ${JSON.stringify(nonHostComputedDesc.violations)}`
   );
-});
+}));
 
-test('js-sink-analyzer: meta-call state propagation, auxiliary arg overflow, float index truncation, sort/filter soundness, and iterator tuples', () => {
+test('js-sink-analyzer: meta-call state propagation, auxiliary arg overflow, float index truncation, sort/filter soundness, and iterator tuples', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0455', () => {
   // 1. Reflect.apply and bound Function.prototype.call/apply must propagate fold overflow state
   const metaCallCases = [
     [
@@ -1043,9 +899,9 @@ test('js-sink-analyzer: meta-call state propagation, auxiliary arg overflow, flo
     module.exports = { keys };
   `);
   assert.equal(benignOps.ok, true, `benign exact sort/filter/iterator must pass: ${JSON.stringify(benignOps.violations)}`);
-});
+}));
 
-test('js-sink-analyzer: array expando, unresolved indices, Map overwrite union, shared ArrayBuffer aliasing, and truncation caps', () => {
+test('js-sink-analyzer: array expando, unresolved indices, Map overwrite union, shared ArrayBuffer aliasing, and truncation caps', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0452', () => {
   const cases = [
     [
       'array expando property mixed with numeric index',
@@ -1130,9 +986,9 @@ test('js-sink-analyzer: array expando, unresolved indices, Map overwrite union, 
     'index.js': "const m = require('./buf.js'); const sub = m.b.subarray(0, 4); sub.set([101, 118, 97, 108]); const k = new TextDecoder().decode(m.b); globalThis[k]('1');",
   });
   assert.equal(crossModSubarray.ok, false, 'cross-module TypedArray subarray shared buffer mutation must fail closed');
-});
+}));
 
-test('js-sink-analyzer: dynamic setter dispatch, spread descriptors, class defineProperty setters, callable-overflow channels, and hoisted/thenable boundaries', () => {
+test('js-sink-analyzer: dynamic setter dispatch, spread descriptors, class defineProperty setters, callable-overflow channels, and hoisted/thenable boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0454', () => {
   const fn13Timer = makeCallableOverflowDecls('fn13', "g('1', 0);");
   const cls13Timer = `${Array.from({ length: 13 }, (_, i) => `class C${i} { constructor(g) { ${i === 12 ? "g('1', 0);" : 'void g;'} } }`).join('\n')}
     let Cls13 = C0;
@@ -1241,9 +1097,9 @@ test('js-sink-analyzer: dynamic setter dispatch, spread descriptors, class defin
     boundThenableDirectTimer.violations.some((v) => v.includes('setTimeout')),
     `expected setTimeout sink violation, got ${JSON.stringify(boundThenableDirectTimer.violations)}`
   );
-});
+}));
 
-test('js-sink-analyzer: nested object widening, isolated unconverged exports, sparse reverse loop convergence, and large static enum cloning', () => {
+test('js-sink-analyzer: nested object widening, isolated unconverged exports, sparse reverse loop convergence, and large static enum cloning', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0456', () => {
   // 1. Nested object string/array loop and multi-function growth must converge cleanly without tainting unrelated safe exports
   const nestedIdioms = [
     [
@@ -1375,9 +1231,9 @@ test('js-sink-analyzer: nested object widening, isolated unconverged exports, sp
     false,
     'Map dynamic-key overwrite with unknown value must still block privileged globalThis lookup'
   );
-});
+}));
 
-test('js-sink-analyzer: string/array overflow boundaries, non-finite indices, filter primitive comparisons, and iterator pass-through', () => {
+test('js-sink-analyzer: string/array overflow boundaries, non-finite indices, filter primitive comparisons, and iterator pass-through', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0458', () => {
   // 1. String replace/repeat/pad/normalize/concat overflow and non-finite index boundaries
   const strBoundaryFailCases = [
     [
@@ -1539,9 +1395,9 @@ test('js-sink-analyzer: string/array overflow boundaries, non-finite indices, fi
     assert.equal(analyzeProgram(src).ok, false, `${label} (program) must fail closed`);
     assert.equal(analyzeSingle(src).ok, false, `${label} (module graph) must fail closed`);
   }
-});
+}));
 
-test('js-sink-analyzer: class constructor/static descriptor mutations, IIFE/control-flow this tracking, shared buffer meta-calls, and setter source filtering', () => {
+test('js-sink-analyzer: class constructor/static descriptor mutations, IIFE/control-flow this tracking, shared buffer meta-calls, and setter source filtering', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0453', () => {
   const cases = [
     // Class constructor & static descriptor/accessor mutations
     [
@@ -1629,9 +1485,9 @@ test('js-sink-analyzer: class constructor/static descriptor mutations, IIFE/cont
     assert.equal(analyzeProgram(src).ok, false, `${label} (program) must fail closed`);
     assert.equal(analyzeSingle(src).ok, false, `${label} (module graph) must fail closed`);
   }
-});
+}));
 
-test('js-sink-analyzer: Reflect.apply string overflow, meta-call depth cap, decoder edges, member depth/overflow, and Map key overflow propagation', () => {
+test('js-sink-analyzer: Reflect.apply string overflow, meta-call depth cap, decoder edges, member depth/overflow, and Map key overflow propagation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0451', () => {
   const arr50 = Array.from({ length: 50 }, (_, i) => `'s${i}'`).join(',');
   let nestedMember23 = 'o.a';
   for (let i = 0; i < 23; i += 1) nestedMember23 = `('' + ${nestedMember23})`;
@@ -1725,9 +1581,9 @@ test('js-sink-analyzer: Reflect.apply string overflow, meta-call depth cap, deco
     module.exports = { emptyDec, enc, esc, encUri };
   `);
   assert.equal(benignDecoder.ok, true, `benign decoder edge calls must pass: ${JSON.stringify(benignDecoder.violations)}`);
-});
+}));
 
-test('js-sink-analyzer: pure numeric overflow indexing, deep fixed-point widening, unconverged export isolation, and callable-overflow callback guards', () => {
+test('js-sink-analyzer: pure numeric overflow indexing, deep fixed-point widening, unconverged export isolation, and callable-overflow callback guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0457', () => {
   // 1. isPureNumericOverflowProperty: pure numeric overflow identifier on non-privileged array passes; unresolved or privileged fails closed
   const arr50Nums = Array.from({ length: 50 }, (_, i) => i).join(', ');
   const pureNumericOverflowOk = analyzeSingle(`
@@ -1886,9 +1742,9 @@ test('js-sink-analyzer: pure numeric overflow indexing, deep fixed-point widenin
     true,
     `benign callable-overflow numeric invocations must pass: ${JSON.stringify(benignCallableOverflow.violations)}`
   );
-});
+}));
 
-test('js-sink-analyzer: metadata isolation, container aliasing, global/URL/Blob guards, coercion sinks, Proxy traps, and loop tuple precision', () => {
+test('js-sink-analyzer: metadata isolation, container aliasing, global/URL/Blob guards, coercion sinks, Proxy traps, and loop tuple precision', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0754', () => {
   const blockedCases = [
     // Family 1: internal metadata & Symbol namespace isolation
     ['sentinel key __setter overwrite', "const o = {}; o['__setter:run'] = 'safe'; o.run = setTimeout; o.run('alert(1)', 0);"],
@@ -2020,4 +1876,4 @@ test('js-sink-analyzer: metadata isolation, container aliasing, global/URL/Blob 
     globalThis[b]('1');
   `);
   assert.equal(cachedOv.ok, false, 'cached user call with overflowed arg must fail closed');
-});
+}));

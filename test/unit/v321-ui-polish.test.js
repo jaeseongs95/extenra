@@ -7,8 +7,10 @@ const { createTestHost, h } = require('../../packages/sdk/src');
 const { SCHEMA_UI_CSS } = require('../../src/runtime/renderer/ui-schema-renderer');
 const { createThemeAndI18n, buildTokenCss, DARK_TOKENS, LIGHT_TOKENS } = require('../../src/runtime/renderer/theme-i18n');
 const { createToastAndDialogManager } = require('../../src/runtime/renderer/toast-manager');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UI');
 
-test('TC-V321-01: theme-i18n emits color-scheme sync & refined design tokens while preserving --ag-surface and --ag-accent', () => {
+test('TC-V321-01: theme-i18n emits color-scheme sync & refined design tokens while preserving --ag-surface and --ag-accent', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0040', () => {
   const darkCss = buildTokenCss('dark');
   const lightCss = buildTokenCss('light');
 
@@ -21,9 +23,9 @@ test('TC-V321-01: theme-i18n emits color-scheme sync & refined design tokens whi
   assert.ok(DARK_TOKENS['--ag-scrollbar-thumb']);
   assert.ok(LIGHT_TOKENS['--ag-primary']);
   assert.ok(LIGHT_TOKENS['--ag-focus-ring']);
-});
+}));
 
-test('TC-V321-02: SCHEMA_UI_CSS upgrades Tier-2 modals/forms cleanly (pill toggle, custom scrollbars, CSP-safe select, reduced-motion, zero data: URI) while preserving v3.0.4 scroll invariants', () => {
+test('TC-V321-02: SCHEMA_UI_CSS upgrades Tier-2 modals/forms cleanly (pill toggle, custom scrollbars, CSP-safe select, reduced-motion, zero data: URI) while preserving v3.0.4 scroll invariants', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0041', () => {
   assert.equal(SCHEMA_UI_CSS.includes('max-height: inherit;'), true);
   assert.equal(SCHEMA_UI_CSS.includes('flex: 1 1 auto; min-height: 0;'), true);
   assert.equal(SCHEMA_UI_CSS.includes('::-webkit-scrollbar'), true);
@@ -31,9 +33,9 @@ test('TC-V321-02: SCHEMA_UI_CSS upgrades Tier-2 modals/forms cleanly (pill toggl
   assert.equal(SCHEMA_UI_CSS.includes('prefers-reduced-motion: reduce'), true);
   assert.equal(SCHEMA_UI_CSS.includes('min-height: 92px;'), true);
   assert.equal(SCHEMA_UI_CSS.includes('data:image/'), false, 'Select chevron must remain 100% CSP-safe without data: URIs');
-});
+}));
 
-test('TC-V321-03: Tier-1 Toast uses locale-aware default title, compact header close button, preserves non-removable attribution, and omits empty action row', () => {
+test('TC-V321-03: Tier-1 Toast uses locale-aware default title, compact header close button, preserves non-removable attribution, and omits empty action row', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0042', () => {
   const mkHostDoc = (lang) => {
     const createEl = (tag) => {
       const node = {
@@ -153,9 +155,9 @@ test('TC-V321-03: Tier-1 Toast uses locale-aware default title, compact header c
 
   koTheme.dispose();
   enTheme.dispose();
-});
+}));
 
-test('TC-V321-04: openModal injects idempotent blurred ::backdrop style once and applies rounded borderRadius', async () => {
+test('TC-V321-04: openModal injects idempotent blurred ::backdrop style once and applies rounded borderRadius', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0043', async () => {
   const host = createTestHost({ surface: 'desktop', locale: 'ko-KR', themeMode: 'dark' });
   const ctx = await host.mountPlugin({
     schemaVersion: 3,
@@ -201,4 +203,4 @@ test('TC-V321-04: openModal injects idempotent blurred ::backdrop style once and
 
   m2.close();
   m1.close();
-});
+}));

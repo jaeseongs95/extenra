@@ -6,6 +6,8 @@ const assert = require('node:assert/strict');
 const { createStatusItemRegistry } = require('../../src/runtime/renderer/status-item-registry');
 const { createThemeAndI18n } = require('../../src/runtime/renderer/theme-i18n');
 const { createTestHost } = require('../../packages/sdk/src/test-host');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function createFakeDom({ bodyBg = 'rgb(15, 19, 26)', docElBg = '', lightOs = true, docThemeAttr = '', docClass = '' } = {}) {
   class FakeEl {
@@ -95,16 +97,16 @@ function createFakeDom({ bodyBg = 'rgb(15, 19, 26)', docElBg = '', lightOs = tru
   return { doc, win };
 }
 
-test('v3.0.2: theme-i18n detects dark mode from dark page background even when OS prefers-color-scheme is light', () => {
+test('v3.0.2: theme-i18n detects dark mode from dark page background even when OS prefers-color-scheme is light', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0071', () => {
   const { doc, win } = createFakeDom({ bodyBg: 'rgb(15, 19, 26)', lightOs: true });
   const theme = createThemeAndI18n(doc, win);
   const snap = theme.getSnapshot();
   assert.equal(snap.mode, 'dark');
   assert.equal(snap.tokens['--ag-surface'], '#161b24');
   theme.dispose();
-});
+}));
 
-test('v3.0.2: theme-i18n detects light mode from light page background and falls back to OS when transparent', () => {
+test('v3.0.2: theme-i18n detects light mode from light page background and falls back to OS when transparent', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0072', () => {
   const lightDom = createFakeDom({ bodyBg: 'rgb(255, 255, 255)', lightOs: false });
   const lightTheme = createThemeAndI18n(lightDom.doc, lightDom.win);
   assert.equal(lightTheme.getSnapshot().mode, 'light');
@@ -114,9 +116,9 @@ test('v3.0.2: theme-i18n detects light mode from light page background and falls
   const fallbackTheme = createThemeAndI18n(transparentDom.doc, transparentDom.win);
   assert.equal(fallbackTheme.getSnapshot().mode, 'light');
   fallbackTheme.dispose();
-});
+}));
 
-test('v3.0.2: desktop surface NEVER mounts floating .ag-fallback-bar when host.statusbar is absent, while preserving API & late delegation', async () => {
+test('v3.0.2: desktop surface NEVER mounts floating .ag-fallback-bar when host.statusbar is absent, while preserving API & late delegation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0073', async () => {
   const { doc, win } = createFakeDom({ bodyBg: 'rgb(15, 19, 26)', lightOs: true });
   const themeAndI18n = createThemeAndI18n(doc, win);
   let activeSvc = null;
@@ -167,9 +169,9 @@ test('v3.0.2: desktop surface NEVER mounts floating .ag-fallback-bar when host.s
 
   handle.dispose();
   themeAndI18n.dispose();
-});
+}));
 
-test('v3.0.2: remote-web surface mounts .ag-fallback-bar at bottom-right above drawer pill with dark tokens on dark page', () => {
+test('v3.0.2: remote-web surface mounts .ag-fallback-bar at bottom-right above drawer pill with dark tokens on dark page', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0074', () => {
   const { doc, win } = createFakeDom({ bodyBg: 'rgb(15, 19, 26)', lightOs: true });
   const themeAndI18n = createThemeAndI18n(doc, win);
   const registry = createStatusItemRegistry(doc, win, {
@@ -197,9 +199,9 @@ test('v3.0.2: remote-web surface mounts .ag-fallback-bar at bottom-right above d
 
   handle.dispose();
   themeAndI18n.dispose();
-});
+}));
 
-test('v3.0.2: kernel passes hostSurface into statusItemRegistry for desktop vs remote-web', async () => {
+test('v3.0.2: kernel passes hostSurface into statusItemRegistry for desktop vs remote-web', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0075', async () => {
   const desktopHost = createTestHost({ surface: 'desktop' });
   const ctxDesktop = await desktopHost.mountPlugin({
     schemaVersion: 3,
@@ -229,4 +231,4 @@ test('v3.0.2: kernel passes hostSurface into statusItemRegistry for desktop vs r
     (el) => el.getAttribute && el.getAttribute('data-addon-host-fallback-statusbar') === '1'
   );
   assert.equal(remoteFallback.length, 1);
-});
+}));

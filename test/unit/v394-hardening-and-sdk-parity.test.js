@@ -1,220 +1,27 @@
 'use strict';
 
-/**
- * Extenra v3.9.4 — Comprehensive Security, Consistency & SDK Parity Regression Suite.
- *
- * Covers:
- * - TC-V394-01: settings-bridge.js ensureWatcher() pre-syscall UNC, ancestor junction, symlink & non-dir rejection
- * - TC-V394-02: loopback-port-allocator.js releaseForPlugin, releaseAllForPlugin & reconcileActiveAddons fail-closed rollback
- * - TC-V394-03: fs-safety.js writeAtomicUtf8FileSafe() private dirMode 0o700 default & explicit null override
- * - TC-V394-04: context-v3.js ctx.net.fetch() World 998 Object.prototype setter & signal/secretHeaders poisoning defense
- * - TC-V394-05: host-admin-service.js execBuildRemoteCli() UNC & ancestor NTFS junction rejection
- * - TC-V394-06: update-survival-hook.js readHostCliMeta, isValidExternalNodeBinary & resolveHandoffMeta no-follow enforcement
- * - TC-V394-07: host-loader-builder.js & init-main.js unified loadRawManifestsFromDir & CLI store port junction/UNC rejection
- * - TC-V394-08: host-self-updater.js applyHostUpdate() pre-network UNC/ancestor junction checks & mkdirSync mode 0o700
- * - TC-V394-09: packages/sdk/bin/ag-addon.js Unified Acorn AST coverage for reassignment, default-param & nested Reflect
- * - TC-V394-10: packages/sdk/src/test-host.js initialPortAllocations preferredPort/fallbackUsed/leaseId contract alignment
- */
-
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const childProcess = require('node:child_process');
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+const {
+  assert,
+  fs,
+  path,
+  writeAtomicUtf8FileSafe,
+  createRendererKernel,
+  createLoopbackPortAllocator,
+  applyHostUpdate,
+  createDefaultTrustedSourcesPolicy,
+  scanUnsafeSinksAst,
+  createTestHost,
+  LINK_DIR_TYPE,
+  makeTmp,
+  sha256,
+  rmDirSafe,
+  buildFakeRuntimeArchive,
+} = require('./v394-hardening-and-sdk-parity.helpers');
+veridgerKind('UNIT');
 
-const { writeAtomicUtf8FileSafe } = require('../../src/runtime/main/fs-safety');
-const { createSettingsBridge } = require('../../src/runtime/main/settings-bridge');
-const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
-const { createLoopbackPortAllocator } = require('../../src/runtime/main/loopback-port-allocator');
-const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
-const { createUpdateSurvivalHook } = require('../../src/runtime/main/update-survival-hook');
-const hostLoaderBuilder = require('../../src/adapters/electron/host-loader-builder');
-const initMain = require('../../src/runtime/main/init-main');
-const { createElectronAddonStorePort } = require('../../src/adapters/electron/electron-addon-store-port');
-const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
-const { applyHostUpdate } = require('../../src/runtime/main/host-self-updater');
-const { buildDeterministicTarGz } = require('../../scripts/pack-runtime-release');
-const { createDefaultTrustedSourcesPolicy } = require('../../src/runtime/main/trusted-asset-verifier');
-const { scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
-const { createTestHost } = require('../../packages/sdk/src/test-host');
-
-const LINK_DIR_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
-
-function makeTmp(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function sha256(bufOrStr) {
-  return crypto.createHash('sha256').update(bufOrStr).digest('hex');
-}
-
-function rmDirSafe(dirPath) {
-  try {
-    fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
-}
-
-function makeRestrictedManifest(pluginId, version = '1.0.0', extra = {}) {
-  return {
-    schemaVersion: 3,
-    pluginId,
-    displayName: `Plugin ${pluginId}`,
-    version,
-    trustLevel: 'restricted',
-    capabilities: ['renderer'],
-    entry: { rendererScript: 'renderer.js' },
-    ...extra,
-  };
-}
-
-function buildFakeRuntimeArchive(version = '3.9.4') {
-  const files = {
-    'main/init-main.js': `'use strict'; module.exports = { version: '${version}' };\n`,
-    'preload/preload-bridge.cjs': "'use strict';\n",
-    'renderer/kernel-bundle.cjs': "globalThis.__addonHostKernel = { boot() {} };\n",
-    'tools/build-remote-cli.cjs': "'use strict';\n",
-  };
-  const manifestFiles = {};
-  const hasher = crypto.createHash('sha256');
-  const keys = Object.keys(files).sort();
-  for (const rel of keys) {
-    const hex = sha256(files[rel]);
-    manifestFiles[rel] = hex;
-    hasher.update(`${rel}\0${hex}\n`, 'utf8');
-  }
-  const buildSha256 = hasher.digest('hex');
-  const buildSha8 = buildSha256.slice(0, 8);
-  const buildManifest = {
-    schemaVersion: 1,
-    buildSha8,
-    buildSha256,
-    fileCount: keys.length,
-    files: manifestFiles,
-  };
-  const prefix = `extenra-v${version}/dist/runtime/`;
-  const tarEntries = [
-    { name: `extenra-v${version}/package.json`, content: JSON.stringify({ name: 'extenra', version }) },
-    { name: `${prefix}build-manifest.json`, content: JSON.stringify(buildManifest, null, 2) },
-    ...keys.map((rel) => ({ name: `${prefix}${rel}`, content: files[rel] })),
-  ];
-  return { tarBuf: buildDeterministicTarGz(tarEntries), buildSha8 };
-}
-
-test('TC-V394-01: settings-bridge.js ensureWatcher rejects UNC, ancestor junction, symlink & non-directory without fs.watch', () => {
-  const root = makeTmp('extenra-v394-sb-');
-  const bridges = [];
-  try {
-    let existsCalls = 0;
-    let watchCalls = 0;
-    const diags = [];
-    const spyFs = {
-      ...fs,
-      existsSync() {
-        existsCalls += 1;
-        return true;
-      },
-      watch() {
-        watchCalls += 1;
-        return { on() {}, close() {} };
-      },
-    };
-
-    // 1. Mixed-slash UNC path rejected before any fs call
-    const uncBridge = createSettingsBridge({
-      settingsDataDir: '\\/127.0.0.1/share/extenra',
-      fsImpl: spyFs,
-      recordDiag: (l, c, d) => diags.push({ l, c, d }),
-    });
-    bridges.push(uncBridge);
-    uncBridge.readSnapshotForPlugin('plug-unc', { fileName: 'prefs.json' });
-    assert.equal(existsCalls, 0);
-    assert.equal(watchCalls, 0);
-    assert.ok(diags.some((d) => d.c === 'SETTINGS_BRIDGE_WATCH_UNSAFE_PATH'));
-
-    // 2. Ancestor NTFS junction / directory symlink rejected
-    const realParent = path.join(root, 'real-parent');
-    const nestedDir = path.join(realParent, 'nested');
-    fs.mkdirSync(nestedDir, { recursive: true });
-    fs.writeFileSync(path.join(nestedDir, 'prefs.json'), '{"ok":true}\n', 'utf8');
-    const juncParent = path.join(root, 'junc-parent');
-    fs.symlinkSync(realParent, juncParent, LINK_DIR_TYPE);
-
-    const ancBridge = createSettingsBridge({
-      settingsDataDir: path.join(juncParent, 'nested'),
-      fsImpl: spyFs,
-      recordDiag: (l, c, d) => diags.push({ l, c, d }),
-    });
-    bridges.push(ancBridge);
-    ancBridge.readSnapshotForPlugin('plug-anc', { fileName: 'prefs.json' });
-    assert.equal(existsCalls, 0);
-    assert.equal(watchCalls, 0);
-    assert.ok(diags.some((d) => d.c === 'SETTINGS_BRIDGE_WATCH_SYMLINK_FORBIDDEN'));
-
-    // 3. Leaf junction as settingsDataDir rejected
-    const leafJunc = path.join(root, 'leaf-junc');
-    fs.symlinkSync(nestedDir, leafJunc, LINK_DIR_TYPE);
-    const leafBridge = createSettingsBridge({
-      settingsDataDir: leafJunc,
-      fsImpl: spyFs,
-      recordDiag: (l, c, d) => diags.push({ l, c, d }),
-    });
-    bridges.push(leafBridge);
-    leafBridge.readSnapshotForPlugin('plug-leaf', { fileName: 'prefs.json' });
-    assert.equal(existsCalls, 0);
-    assert.equal(watchCalls, 0);
-
-    // 4. Non-directory regular file as settingsDataDir rejected without scheduling reconnect
-    const regularFileDir = path.join(root, 'not-a-dir.json');
-    fs.writeFileSync(regularFileDir, '{}', 'utf8');
-    const fileDirBridge = createSettingsBridge({
-      settingsDataDir: regularFileDir,
-      fsImpl: spyFs,
-      recordDiag: (l, c, d) => diags.push({ l, c, d }),
-    });
-    bridges.push(fileDirBridge);
-    fileDirBridge.readSnapshotForPlugin('plug-file', { fileName: 'prefs.json' });
-    assert.equal(watchCalls, 0);
-    assert.equal(fileDirBridge.getStatus().watcherReconnectPending, false);
-
-    // 5. lstat throwing EBUSY triggers SETTINGS_BRIDGE_WATCH_STAT_ERR and reconnect timer cleanly
-    const goodDir = path.join(root, 'good-dir');
-    fs.mkdirSync(goodDir, { recursive: true });
-    fs.writeFileSync(path.join(goodDir, 'prefs.json'), '{"v":1}\n', 'utf8');
-    const throwLstatFs = {
-      ...fs,
-      lstatSync(p, opts) {
-        if (path.resolve(p) === path.resolve(goodDir)) {
-          const e = new Error('STAT_BOOM');
-          e.code = 'EBUSY';
-          throw e;
-        }
-        return fs.lstatSync(p, opts);
-      },
-      watch() {
-        watchCalls += 1;
-        return { on() {}, close() {} };
-      },
-    };
-    const statErrBridge = createSettingsBridge({
-      settingsDataDir: goodDir,
-      watcherReconnectBaseMs: 5000,
-      fsImpl: throwLstatFs,
-      recordDiag: (l, c, d) => diags.push({ l, c, d }),
-    });
-    bridges.push(statErrBridge);
-    statErrBridge.readSnapshotForPlugin('plug-err', { fileName: 'prefs.json' });
-    assert.equal(watchCalls, 0);
-    assert.ok(diags.some((d) => d.c === 'SETTINGS_BRIDGE_WATCH_STAT_ERR'));
-    assert.equal(statErrBridge.getStatus().watcherReconnectPending, true);
-  } finally {
-    for (const b of bridges) b.dispose();
-    rmDirSafe(root);
-  }
-});
-
-test('TC-V394-02: loopback-port-allocator releaseForPlugin, releaseAllForPlugin & reconcileActiveAddons fail closed and roll back on persist failure', async () => {
+test('TC-V394-02: loopback-port-allocator releaseForPlugin, releaseAllForPlugin & reconcileActiveAddons fail closed and roll back on persist failure', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0217', async () => {
   const root = makeTmp('extenra-v394-port-');
   const allocators = [];
   try {
@@ -286,9 +93,9 @@ test('TC-V394-02: loopback-port-allocator releaseForPlugin, releaseAllForPlugin 
     for (const a of allocators) await a.dispose();
     rmDirSafe(root);
   }
-});
+}));
 
-test('TC-V394-03: fs-safety writeAtomicUtf8FileSafe applies dirMode 0o700 by default and respects explicit null override', () => {
+test('TC-V394-03: fs-safety writeAtomicUtf8FileSafe applies dirMode 0o700 by default and respects explicit null override', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0218', () => {
   const root = makeTmp('extenra-v394-fsmode-');
   try {
     const mkdirCalls = [];
@@ -321,9 +128,9 @@ test('TC-V394-03: fs-safety writeAtomicUtf8FileSafe applies dirMode 0o700 by def
   } finally {
     rmDirSafe(root);
   }
-});
+}));
 
-test('TC-V394-04: context-v3 ctx.net.fetch resists World 998 Object.prototype setters & poisoned signal/secretHeaders', async () => {
+test('TC-V394-04: context-v3 ctx.net.fetch resists World 998 Object.prototype setters & poisoned signal/secretHeaders', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0219', async () => {
   const captured = [];
   const hostToken = 'v394-proto-test-token';
   const kernel = createRendererKernel();
@@ -410,224 +217,9 @@ test('TC-V394-04: context-v3 ctx.net.fetch resists World 998 Object.prototype se
       else delete Object.prototype[prop];
     }
   }
-});
+}));
 
-test('TC-V394-05: host-admin-service execBuildRemoteCli rejects UNC & ancestor junction cliEntryPath and nodeExecPath', async () => {
-  const root = makeTmp('extenra-v394-admin-');
-  const origExecFile = childProcess.execFile;
-  try {
-    const realDir = path.join(root, 'real');
-    const nestedDir = path.join(realDir, 'sub');
-    fs.mkdirSync(nestedDir, { recursive: true });
-    const cliFile = path.join(nestedDir, 'cli.js');
-    fs.writeFileSync(cliFile, '// cli\n', 'utf8');
-    const juncDir = path.join(root, 'junc');
-    fs.symlinkSync(realDir, juncDir, LINK_DIR_TYPE);
-    const juncCli = path.join(juncDir, 'sub', 'cli.js');
-
-    let execFileCalls = 0;
-    childProcess.execFile = (_file, _args, _opts, cb) => {
-      execFileCalls += 1;
-      cb(null, 'ok', '');
-    };
-
-    const svcUnc = createHostAdminService({
-      profile: {},
-      addonsDir: path.join(root, 'addons'),
-      pluginsRootDir: path.join(root, 'plugins'),
-      remoteDistDir: path.join(root, 'remote'),
-      cliEntryPath: '\\\\127.0.0.1\\share\\cli.js',
-      pathEnv: '',
-      cliCommandName: 'missing-extenra-cli-for-test',
-    });
-    const uncRes = await svcUnc.rebuildRemoteBundle();
-    assert.equal(uncRes.ok, false);
-    assert.equal(uncRes.reason, 'ERR_HOST_CLI_NOT_FOUND');
-    assert.equal(execFileCalls, 0);
-
-    const svcJunc = createHostAdminService({
-      profile: {},
-      addonsDir: path.join(root, 'addons'),
-      pluginsRootDir: path.join(root, 'plugins'),
-      remoteDistDir: path.join(root, 'remote'),
-      cliEntryPath: juncCli,
-      pathEnv: '',
-      cliCommandName: 'missing-extenra-cli-for-test',
-    });
-    const juncRes = await svcJunc.rebuildRemoteBundle();
-    assert.equal(juncRes.ok, false);
-    assert.equal(juncRes.reason, 'ERR_HOST_CLI_NOT_FOUND');
-    assert.equal(execFileCalls, 0);
-
-    // Junctioned nodeExecPath in host-cli.json must be ignored (fallback to validated process.execPath)
-    const metaPath = path.join(root, 'host-cli.json');
-    const fakeNodeFile = path.join(nestedDir, process.platform === 'win32' ? 'node.exe' : 'node');
-    fs.writeFileSync(fakeNodeFile, 'node', 'utf8');
-    fs.writeFileSync(
-      metaPath,
-      JSON.stringify({ cliEntryPath: cliFile, nodeExecPath: path.join(juncDir, 'sub', path.basename(fakeNodeFile)) }),
-      'utf8'
-    );
-    const executedBins = [];
-    childProcess.execFile = (bin, _args, _opts, cb) => {
-      executedBins.push(bin);
-      cb(null, 'built ok', '');
-    };
-    const svcValid = createHostAdminService({
-      profile: {},
-      addonsDir: path.join(root, 'addons'),
-      pluginsRootDir: path.join(root, 'plugins'),
-      remoteDistDir: path.join(root, 'remote'),
-      hostCliMetaPath: metaPath,
-      pathEnv: '',
-      cliCommandName: 'missing-extenra-cli-for-test',
-    });
-    const validRes = await svcValid.rebuildRemoteBundle();
-    assert.equal(validRes.ok, true);
-    assert.equal(executedBins.length, 1);
-    assert.equal(path.resolve(executedBins[0]), path.resolve(process.execPath));
-
-    // Windows reserved device filename inside remote-dist manifest rejected safely by isRegularNonSymlinkFile
-    const remoteDist = path.join(root, 'remote-bad-file');
-    fs.mkdirSync(remoteDist, { recursive: true });
-    fs.writeFileSync(
-      path.join(remoteDist, 'build-manifest.json'),
-      JSON.stringify({ buildSha8: '12345678', files: { 'CON.user.js': 'x' } }),
-      'utf8'
-    );
-    const svcBadFile = createHostAdminService({
-      profile: {},
-      addonsDir: path.join(root, 'addons'),
-      pluginsRootDir: path.join(root, 'plugins'),
-      remoteDistDir: remoteDist,
-      fsPort: createNodeFileSystemPort(),
-      loadRawManifests: () => [],
-      planDesktopAddons: () => ({}),
-    });
-    const stBad = svcBadFile.getState();
-    assert.equal(stBad.remoteBundle.hasUserscript, false);
-  } finally {
-    childProcess.execFile = origExecFile;
-    rmDirSafe(root);
-  }
-});
-
-test('TC-V394-06: update-survival-hook rejects UNC, ancestor junctions & symlinks on hostDataDir, host-cli.json, cliEntryPath & nodeExecPath', () => {
-  const root = makeTmp('extenra-v394-surv-');
-  const hooks = [];
-  try {
-    const validCfg = { updaterModule: 'fake-updater', method: 'quitAndInstall', platforms: ['win32', 'linux', 'darwin'], ackTimeoutMs: 50, waitTimeoutMs: 50 };
-
-    // 1. UNC hostDataDir fails open cleanly
-    const hUnc = createUpdateSurvivalHook({
-      updateSurvival: validCfg,
-      hostDataDir: '\\/127.0.0.1/share/host-data',
-      spawnFn: () => {
-        throw new Error('must not spawn');
-      },
-    });
-    hooks.push(hUnc);
-    assert.equal(hUnc.trySpawnHandoffHelper(), false);
-    assert.equal(hUnc.getStatus().lastHandoff.reason, 'ERR_HOST_CLI_META_MISSING');
-
-    // 2. Junctioned ancestor for cliEntryPath & nodeExecPath
-    const realTarget = path.join(root, 'real-target');
-    fs.mkdirSync(realTarget, { recursive: true });
-    const realCli = path.join(realTarget, 'cli.js');
-    fs.writeFileSync(realCli, '// cli\n', 'utf8');
-    const nodeName = process.platform === 'win32' ? 'node.exe' : 'node';
-    const realNode = path.join(realTarget, nodeName);
-    fs.writeFileSync(realNode, 'binary', 'utf8');
-    const juncDir = path.join(root, 'junc-dir');
-    fs.symlinkSync(realTarget, juncDir, LINK_DIR_TYPE);
-
-    const hostDir = path.join(root, 'host-data');
-    fs.mkdirSync(hostDir, { recursive: true });
-    const metaPath = path.join(hostDir, 'host-cli.json');
-
-    // Junctioned hostDataDir rejected
-    const hJuncHost = createUpdateSurvivalHook({ updateSurvival: validCfg, hostDataDir: juncDir });
-    hooks.push(hJuncHost);
-    assert.equal(hJuncHost.trySpawnHandoffHelper(), false);
-    assert.equal(hJuncHost.getStatus().lastHandoff.reason, 'ERR_HOST_CLI_META_MISSING');
-
-    // Junctioned cliEntryPath rejected
-    fs.writeFileSync(metaPath, JSON.stringify({ cliEntryPath: path.join(juncDir, 'cli.js'), nodeExecPath: realNode }), 'utf8');
-    const hJuncCli = createUpdateSurvivalHook({ updateSurvival: validCfg, hostDataDir: hostDir });
-    hooks.push(hJuncCli);
-    assert.equal(hJuncCli.trySpawnHandoffHelper(), false);
-    assert.equal(hJuncCli.getStatus().lastHandoff.reason, 'ERR_CLI_ENTRY_NOT_FOUND');
-
-    // Non-directory hostDataDir rejected in readHostCliMeta
-    const notDirFile = path.join(root, 'not-a-dir.txt');
-    fs.writeFileSync(notDirFile, 'x', 'utf8');
-    const hFileHost = createUpdateSurvivalHook({ updateSurvival: validCfg, hostDataDir: notDirFile });
-    hooks.push(hFileHost);
-    assert.equal(hFileHost.trySpawnHandoffHelper(), false);
-    assert.equal(hFileHost.getStatus().lastHandoff.reason, 'ERR_HOST_CLI_META_MISSING');
-
-    // Corrupt host-cli.json as a directory instead of a file -> hits !lstat.isFile()
-    fs.writeFileSync(metaPath, '{}', 'utf8');
-    fs.rmSync(metaPath);
-    fs.mkdirSync(metaPath, { recursive: true });
-    const hMetaDir = createUpdateSurvivalHook({ updateSurvival: validCfg, hostDataDir: hostDir });
-    hooks.push(hMetaDir);
-    assert.equal(hMetaDir.trySpawnHandoffHelper(), false);
-    assert.equal(hMetaDir.getStatus().lastHandoff.reason, 'ERR_HOST_CLI_META_MISSING');
-    fs.rmSync(metaPath, { recursive: true, force: true });
-
-    // Valid cliEntryPath + junctioned nodeExecPath rejected
-    fs.writeFileSync(metaPath, JSON.stringify({ cliEntryPath: realCli, nodeExecPath: path.join(juncDir, nodeName) }), 'utf8');
-    const hJuncNode = createUpdateSurvivalHook({ updateSurvival: validCfg, hostDataDir: hostDir });
-    hooks.push(hJuncNode);
-    assert.equal(hJuncNode.trySpawnHandoffHelper(), false);
-    assert.equal(hJuncNode.getStatus().lastHandoff.reason, 'ERR_NO_EXTERNAL_NODE_OUTSIDE_INSTDIR');
-  } finally {
-    for (const h of hooks) h.dispose();
-    rmDirSafe(root);
-  }
-});
-
-test('TC-V394-07: host-loader-builder shares canonical fs-safety loadRawManifestsFromDir & CLI store port blocks junctions/UNC', () => {
-  assert.equal(hostLoaderBuilder.loadRawManifestsFromDir, initMain.loadRawManifestsFromDir);
-  const root = makeTmp('extenra-v394-store-');
-  try {
-    const realAddons = path.join(root, 'real-addons');
-    const pluginsDir = path.join(root, 'plugins');
-    fs.mkdirSync(realAddons, { recursive: true });
-    fs.mkdirSync(pluginsDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(realAddons, 'ext.json'),
-      JSON.stringify(makeRestrictedManifest('ext')),
-      'utf8'
-    );
-    const juncAddons = path.join(root, 'junc-addons');
-    fs.symlinkSync(realAddons, juncAddons, LINK_DIR_TYPE);
-
-    const storePort = createElectronAddonStorePort({ fsPort: createNodeFileSystemPort() });
-    const ctx = {
-      activeProfile: {
-        id: 'antigravity-desktop',
-        compatibleHostProfiles: ['antigravity-desktop'],
-        supportedCapabilities: ['renderer'],
-      },
-      paths: {
-        ADDONS_DIR: juncAddons,
-        PLUGINS_ROOT_DIR: pluginsDir,
-        CONFIG_JSON_PATH: path.join(root, 'config.json'),
-      },
-    };
-    const plan = storePort.planAddons(ctx, { checkFilesExist: false, strictTrustPolicy: false });
-    assert.equal(plan.active.length, 0);
-    assert.equal(plan.disabled.length, 0);
-    assert.equal(plan.rejected.length, 0);
-    assert.deepEqual(hostLoaderBuilder.loadRawManifestsFromDir('\\\\127.0.0.1\\share\\addons.d'), []);
-  } finally {
-    rmDirSafe(root);
-  }
-});
-
-test('TC-V394-08: host-self-updater applyHostUpdate blocks UNC/junction before network & sets 0o700 runtimeBaseDir mode', async () => {
+test('TC-V394-08: host-self-updater applyHostUpdate blocks UNC/junction before network & sets 0o700 runtimeBaseDir mode', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0220', async () => {
   const root = makeTmp('extenra-v394-updater-');
   try {
     let fetchJsonCalls = 0;
@@ -860,9 +452,9 @@ test('TC-V394-08: host-self-updater applyHostUpdate blocks UNC/junction before n
   } finally {
     rmDirSafe(root);
   }
-});
+}));
 
-test('TC-V394-09: packages/sdk ag-addon Unified Acorn AST coverage for reassignment, default params & nested Reflect', () => {
+test('TC-V394-09: packages/sdk ag-addon Unified Acorn AST coverage for reassignment, default params & nested Reflect', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0221', () => {
   const dangerous = [
     'let sink; sink = "inner" + "HTML"; el[sink] = payload;',
     'let fnKey = "slice"; fnKey = "ev" + "al"; globalThis[fnKey]("1");',
@@ -896,9 +488,9 @@ test('TC-V394-09: packages/sdk ag-addon Unified Acorn AST coverage for reassignm
   for (const code of benign) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
   }
-});
+}));
 
-test('TC-V394-10: SDK createTestHost honors preferredPort, fallbackUsed & leaseId fields in initialPortAllocations', async () => {
+test('TC-V394-10: SDK createTestHost honors preferredPort, fallbackUsed & leaseId fields in initialPortAllocations', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0222', async () => {
   const host = createTestHost({
     initialPortAllocations: {
       'port-plug': {
@@ -967,4 +559,4 @@ test('TC-V394-10: SDK createTestHost honors preferredPort, fallbackUsed & leaseI
   const badRes = await ctx.net.resolvePort('bad');
   assert.equal(badRes.ok, true);
   assert.notEqual(badRes.port, 'not-a-port');
-});
+}));

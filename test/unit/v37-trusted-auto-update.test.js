@@ -1,15 +1,14 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const crypto = require('node:crypto');
-
-const { normalizeManifest } = require('../../src/core/manifest-normalizer');
-const { validateAddonManifest, RESERVED_SETTINGS_BRIDGE_FILES } = require('../../src/core/manifest-validator');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
+  assert,
+  fs,
+  os,
+  path,
+  normalizeManifest,
+  RESERVED_SETTINGS_BRIDGE_FILES,
   createDefaultTrustedSourcesPolicy,
   loadTrustedSourcesPolicy,
   saveTrustedSourcesPolicyAtomic,
@@ -20,87 +19,34 @@ const {
   verifyEd25519Signature,
   verifyReleaseChecksumsAndSignature,
   verifyDownloadedAssetIntegrity,
-} = require('../../src/runtime/main/trusted-asset-verifier');
-const {
   installAddonFromGitHub,
   isTransientFsLockError,
   removePathWithRetries,
   renamePathWithRetries,
   syncPluginDirectoryPreservingData,
   writeAtomicUtf8File,
-} = require('../../src/runtime/main/github-addon-installer');
-const {
   checkHostUpdate,
   verifyDistRuntimeTreeIntegrity,
   patchLoaderShimVersionAndRuntime,
   applyHostUpdate,
-} = require('../../src/runtime/main/host-self-updater');
-const { createUpdateManager } = require('../../src/runtime/main/update-manager');
-const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
-const { initMain } = require('../../src/runtime/main/init-main');
-const { wrapHostBridgePort } = require('../../src/runtime/renderer/host-bridge-port');
-const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
-const { IPC_CHANNELS } = require('../../src/runtime/shared/constants');
-const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
-const { createElectronAddonStorePort } = require('../../src/adapters/electron/electron-addon-store-port');
-const { createElectronHostLifecyclePort } = require('../../src/adapters/electron/electron-host-lifecycle-port');
-const { createCliApp } = require('../../src/cli/main');
-const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
-const { createTestHost } = require('../../packages/sdk/src');
-const { buildDeterministicTarGz, packRuntimeRelease } = require('../../scripts/pack-runtime-release');
+  createUpdateManager,
+  createHostAdminService,
+  initMain,
+  wrapHostBridgePort,
+  IPC_CHANNELS,
+  buildHostLoaderScriptSource,
+  ANTIGRAVITY_HOST_PROFILE,
+  createTestHost,
+  buildDeterministicTarGz,
+  packRuntimeRelease,
+  sha256,
+  generateEd25519Pair,
+  signEd25519Base64,
+  buildValidFakeRuntimeDir,
+} = require('./v37-trusted-auto-update.helpers');
+veridgerKind('UNIT');
 
-function sha256(bufOrStr) {
-  return crypto.createHash('sha256').update(bufOrStr).digest('hex');
-}
-
-function generateEd25519Pair() {
-  return crypto.generateKeyPairSync('ed25519', {
-    publicKeyEncoding: { type: 'spki', format: 'pem' },
-    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-  });
-}
-
-function signEd25519Base64(contentStr, privateKeyPem) {
-  const sig = crypto.sign(null, Buffer.from(contentStr, 'utf8'), crypto.createPrivateKey(privateKeyPem));
-  return Buffer.from(sig.toString('base64') + '\n', 'utf8');
-}
-
-function buildValidFakeRuntimeDir(rootDir, { overrideContent = null } = {}) {
-  const rtDir = path.join(rootDir, 'dist', 'runtime');
-  fs.mkdirSync(path.join(rtDir, 'main'), { recursive: true });
-  fs.mkdirSync(path.join(rtDir, 'preload'), { recursive: true });
-  fs.mkdirSync(path.join(rtDir, 'renderer'), { recursive: true });
-  fs.mkdirSync(path.join(rtDir, 'tools'), { recursive: true });
-  const files = {
-    'main/init-main.js': overrideContent || "'use strict'; module.exports = { initMain() {}, createHostRuntimeController() {} };\n",
-    'preload/preload-bridge.cjs': "'use strict';\n",
-    'renderer/kernel-bundle.cjs': "globalThis.__addonHostKernel = { boot() {} };\n",
-    'tools/build-remote-cli.cjs': "'use strict';\n",
-  };
-  const manifestFiles = {};
-  const hasher = crypto.createHash('sha256');
-  const keys = Object.keys(files).sort();
-  for (const rel of keys) {
-    const full = path.join(rtDir, ...rel.split('/'));
-    fs.writeFileSync(full, files[rel], 'utf8');
-    const hex = sha256(files[rel]);
-    manifestFiles[rel] = hex;
-    hasher.update(`${rel}\0${hex}\n`, 'utf8');
-  }
-  const rootSha = hasher.digest('hex');
-  const buildSha8 = rootSha.slice(0, 8);
-  const manifestObj = {
-    schemaVersion: 1,
-    buildSha8,
-    buildSha256: rootSha,
-    fileCount: keys.length,
-    files: manifestFiles,
-  };
-  fs.writeFileSync(path.join(rtDir, 'build-manifest.json'), JSON.stringify(manifestObj, null, 2), 'utf8');
-  return { rtDir, buildSha8, buildSha256: rootSha };
-}
-
-test('TC-V37-TRUST-01: trusted-sources policy validation, release verification, SHA256SUMS & Ed25519 integrity checks', async () => {
+test('TC-V37-TRUST-01: trusted-sources policy validation, release verification, SHA256SUMS & Ed25519 integrity checks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0175', async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v37-trust-'));
   try {
     // Reserved config files & manifest.update normalization
@@ -248,9 +194,9 @@ test('TC-V37-TRUST-01: trusted-sources policy validation, release verification, 
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V37-INSTALL-01: installAddonFromGitHub blocks untrusted sources, branch tarballs, downgrades, pluginId spoofing & integrity mismatches', async () => {
+test('TC-V37-INSTALL-01: installAddonFromGitHub blocks untrusted sources, branch tarballs, downgrades, pluginId spoofing & integrity mismatches', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0176', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v37-inst-'));
   try {
     const addonsDir = path.join(root, 'addons.d');
@@ -415,9 +361,9 @@ test('TC-V37-INSTALL-01: installAddonFromGitHub blocks untrusted sources, branch
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V37-HOST-01: host-self-updater verifies runtime tree, patches shims, swaps atomically, and pack-runtime-release creates verifiable assets', async () => {
+test('TC-V37-HOST-01: host-self-updater verifies runtime tree, patches shims, swaps atomically, and pack-runtime-release creates verifiable assets', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0177', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v37-host-'));
   try {
     // 1. Real buildHostLoaderScriptSource shim patching ('dev' & 8-hex)
@@ -541,9 +487,9 @@ test('TC-V37-HOST-01: host-self-updater verifies runtime tree, patches shims, sw
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V37-PLUGIN-01: update-manager binds sources, updates restricted vs trusted plugins, throttles plugin checks & manages scheduler', async () => {
+test('TC-V37-PLUGIN-01: update-manager binds sources, updates restricted vs trusted plugins, throttles plugin checks & manages scheduler', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0178', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v37-mgr-'));
   try {
     const addonsDir = path.join(root, 'addons.d');
@@ -675,9 +621,9 @@ test('TC-V37-PLUGIN-01: update-manager binds sources, updates restricted vs trus
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V37-API-01: AddonContextV3.updates, IPC self-scope enforcement & SDK createTestHost parity', async () => {
+test('TC-V37-API-01: AddonContextV3.updates, IPC self-scope enforcement & SDK createTestHost parity', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0179', async () => {
   // 1. SDK desktop + remote-web parity
   const thDesktop = createTestHost({
     surface: 'desktop',
@@ -793,251 +739,9 @@ test('TC-V37-API-01: AddonContextV3.updates, IPC self-scope enforcement & SDK cr
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V37-UI-01: host-settings-ui renders update card, trusted sources editor, per-addon bind & update controls', async () => {
-  const th = createTestHost({ surface: 'desktop', hostVersion: '3.7.0' });
-  const { doc, win } = th;
-  const capturedShadows = [];
-  const origCreateElement = doc.createElement.bind(doc);
-  doc.createElement = (tag) => {
-    const el = origCreateElement(tag);
-    const origAttach = el.attachShadow.bind(el);
-    el.attachShadow = (init) => {
-      const sr = origAttach(init);
-      capturedShadows.push({ el, sr });
-      return sr;
-    };
-    return el;
-  };
-  const sModal = doc.createElement('div');
-  const sAside = doc.createElement('aside');
-  const sNav = doc.createElement('div');
-  const sAccountBtn = doc.createElement('button');
-  sAccountBtn.textContent = 'Account';
-  const gBtn = doc.createElement('button');
-  gBtn.textContent = 'General';
-  sNav.appendChild(sAccountBtn);
-  sNav.appendChild(gBtn);
-  sAside.appendChild(sNav);
-  const sMain = doc.createElement('main');
-  sModal.appendChild(sAside);
-  sModal.appendChild(sMain);
-  sModal.setMockRect({ left: 0, top: 0, width: 900, height: 700, right: 900, bottom: 700 });
-  sAside.setMockRect({ left: 0, top: 0, width: 180, height: 700, right: 180, bottom: 700 });
-  sNav.setMockRect({ left: 0, top: 0, width: 180, height: 700, right: 180, bottom: 700 });
-  sMain.setMockRect({ left: 200, top: 0, width: 700, height: 700, right: 900, bottom: 700 });
-  doc.body.appendChild(sModal);
-
-  const calls = [];
-  const makeState = () => ({
-    ok: true,
-    host: { version: '3.7.0', buildSha8: 'b3700001' },
-    hostLocale: 'ko',
-    summary: { totalCount: 1, desktopActiveCount: 1, remoteEligibleCount: 0, remoteEnabledCount: 0 },
-    remoteBundle: { built: false, needsRebuild: false },
-    updates: {
-      trustedSources: {
-        autoUpdate: { enabled: true, checkIntervalHours: 6, autoApplyHost: false, autoApplyRestrictedPlugins: false },
-        trustedOwners: ['jaeseongs95'],
-        trustedRepos: [],
-      },
-      host: {
-        currentVersion: '3.7.0',
-        latestVersion: '3.8.0',
-        updateAvailable: true,
-        restartRequired: false,
-      },
-    },
-    addons: [
-      {
-        pluginId: 'plug-1',
-        displayName: 'Plug One',
-        version: '1.0.0',
-        trustLevel: 'restricted',
-        trustApproved: true,
-        capabilities: ['renderer'],
-        desktopStatus: 'active',
-        updateSource: 'jaeseongs95/plug-1',
-        updateTrustedSource: true,
-        updateAvailable: true,
-        latestVersion: '1.1.0',
-      },
-      {
-        pluginId: 'plug-2',
-        displayName: 'Plug Two',
-        version: '1.0.0',
-        trustLevel: 'restricted',
-        trustApproved: true,
-        capabilities: ['renderer'],
-        desktopStatus: 'active',
-        updateSource: null,
-        updateAvailable: false,
-      },
-    ],
-  });
-
-  const hs = createHostSettingsUi(doc, win, {
-    settingsUi: { navId: 'addon-manager', navLabel: { en: 'Addon Manager', ko: '애드온 관리' } },
-    hostBridge: {
-      getHostAdminState: async () => makeState(),
-      installAddonFromGitHub: async (u) => { calls.push(['gh', u]); return { ok: true, state: makeState() }; },
-      checkHostUpdates: async (o) => { calls.push(['check', o]); return { ok: true, state: makeState() }; },
-      applyHostUpdate: async () => { calls.push(['hostUpd']); return { ok: true, state: makeState() }; },
-      applyPluginUpdate: async (id) => { calls.push(['plugUpd', id]); return { ok: true, state: makeState() }; },
-      bindPluginUpdateSource: async (id, url) => { calls.push(['bind', id, url]); return { ok: true, state: makeState() }; },
-      updateTrustedSources: async (patch) => { calls.push(['ts', patch]); return { ok: true, state: makeState() }; },
-    },
-  });
-
-  assert.equal(hs.start(), true);
-  const navBtn = sNav.children.find(
-    (b) => String(b.textContent || '').includes('Addon') || String(b.textContent || '').includes('애드온')
-  );
-  assert.ok(navBtn);
-  navBtn.dispatchEvent({ type: 'click', isTrusted: true, preventDefault() {}, stopPropagation() {} });
-  await new Promise((r) => setTimeout(r, 30));
-
-  const mainShadow = capturedShadows[capturedShadows.length - 1].sr;
-  const findByAttr = (rootEl, attr, val) => {
-    const queue = [rootEl];
-    while (queue.length > 0) {
-      const n = queue.shift();
-      if (n.getAttribute && n.getAttribute(attr) === val) return n;
-      for (const c of n.children || []) queue.push(c);
-    }
-    return null;
-  };
-
-  findByAttr(mainShadow, 'data-ah-check-updates', '1').click();
-  await new Promise((r) => setTimeout(r, 20));
-  findByAttr(mainShadow, 'data-ah-apply-host-update', '1').click();
-  await new Promise((r) => setTimeout(r, 20));
-  findByAttr(mainShadow, 'data-ah-update-plugin', 'plug-1').click();
-  await new Promise((r) => setTimeout(r, 20));
-  findByAttr(mainShadow, 'data-ah-bind-source', 'plug-2').click();
-  const bindInput = findByAttr(mainShadow, 'data-ah-bind-input', 'plug-2');
-  bindInput.value = 'jaeseongs95/plug-2';
-  bindInput.dispatchEvent({ type: 'input', isTrusted: true });
-  findByAttr(mainShadow, 'data-ah-bind-save', 'plug-2').click();
-  await new Promise((r) => setTimeout(r, 20));
-
-  findByAttr(mainShadow, 'data-ah-trusted-sources-toggle', '1').click();
-
-  const ownerIn = findByAttr(mainShadow, 'data-ah-add-owner-input', '1');
-  ownerIn.value = 'partner-dev';
-  ownerIn.dispatchEvent({ type: 'input', isTrusted: true });
-  findByAttr(mainShadow, 'data-ah-add-owner-btn', '1').click();
-
-  await new Promise((r) => setTimeout(r, 30));
-  assert.ok(calls.some((c) => c[0] === 'check'));
-  assert.ok(calls.some((c) => c[0] === 'hostUpd'));
-  assert.ok(calls.some((c) => c[0] === 'plugUpd' && c[1] === 'plug-1'));
-  assert.ok(calls.some((c) => c[0] === 'bind' && c[1] === 'plug-2' && c[2] === 'jaeseongs95/plug-2'));
-  assert.ok(calls.some((c) => c[0] === 'ts' && c[1].addOwner === 'partner-dev'));
-
-  hs.dispose();
-});
-
-test('TC-V37-CLI-01: runCli update & trust-source commands delegate cleanly to adapter ports', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v37-cli-'));
-  try {
-    const addonsDir = path.join(root, 'addons.d');
-    const pluginsRootDir = path.join(root, 'plugins');
-    fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(pluginsRootDir, { recursive: true });
-
-    const manifest = {
-      schemaVersion: 3,
-      pluginId: 'cli-plug',
-      displayName: 'CLI Plug',
-      version: '1.0.0',
-      trustLevel: 'restricted',
-      capabilities: ['renderer'],
-      entry: { rendererScript: 'renderer.js' },
-    };
-    fs.writeFileSync(path.join(addonsDir, 'cli-plug.json'), JSON.stringify(manifest), 'utf8');
-    fs.mkdirSync(path.join(pluginsRootDir, 'cli-plug'), { recursive: true });
-    fs.writeFileSync(path.join(pluginsRootDir, 'cli-plug', 'renderer.js'), 'export default () => {};', 'utf8');
-
-    const storePort = createElectronAddonStorePort();
-    const ctx = {
-      activeProfile: ANTIGRAVITY_HOST_PROFILE,
-      paths: {
-        HOST_DATA_DIR: root,
-        ADDONS_DIR: addonsDir,
-        PLUGINS_ROOT_DIR: pluginsRootDir,
-        ADDONS_LOCK_PATH: path.join(root, 'addons.lock'),
-      },
-    };
-
-    assert.equal(storePort.manageTrustedSources(ctx, { addOwner: 'cli-owner' }).ok, true);
-    assert.equal(storePort.bindPluginSource(ctx, 'cli-plug', 'cli-owner/cli-plug-repo').ok, true);
-    assert.equal(storePort.manageTrustedSources(ctx, null).policy.trustedOwners.includes('cli-owner'), true);
-
-    const cliEvents = [];
-    const cli = createCliApp({
-      hostLifecycle: {
-        ...createElectronHostLifecyclePort(),
-        updateHost: async (_ctx, opts) => {
-          cliEvents.push(['updateHost', opts]);
-          return { ok: true, applied: true, version: '3.7.0' };
-        },
-      },
-      addonStore: {
-        planAddons: () => ({ active: [], disabled: [], rejected: [], slots: [] }),
-        validateManifest: () => ({ ok: true }),
-        registerManifest: () => ({ ok: true }),
-        unregisterManifest: () => ({ ok: true }),
-        checkUpdates: async (_ctx, opts) => { cliEvents.push(['check', opts]); return { ok: true }; },
-        updatePlugin: async (_ctx, id, opts) => { cliEvents.push(['updPlug', id, opts]); return { ok: true, pluginId: id }; },
-        bindPluginSource: (_ctx, id, url) => { cliEvents.push(['bind', id, url]); return { ok: true }; },
-        manageTrustedSources: (_ctx, patch) => { cliEvents.push(['ts', patch]); return { ok: true }; },
-      },
-      defaultProfile: ANTIGRAVITY_HOST_PROFILE,
-      hostVersion: '3.7.0',
-    });
-
-    const origWrite = process.stdout.write;
-    process.stdout.write = () => true;
-    try {
-      assert.equal((await cli.runCli(['update', 'check', '--host'], { addonsDir, pluginsRootDir })).ok, true);
-      assert.equal((await cli.runCli(['update', 'host', '--ref', 'v3.7.0'], { addonsDir, pluginsRootDir })).ok, true);
-      assert.equal((await cli.runCli(['update', 'plugin', 'cli-plug'], { addonsDir, pluginsRootDir })).ok, true);
-      assert.equal((await cli.runCli(['update', 'bind', 'cli-plug', 'jaeseongs95/cli-plug'], { addonsDir, pluginsRootDir })).ok, true);
-      assert.equal((await cli.runCli(['trust-source', 'list'], { addonsDir, pluginsRootDir })).ok, true);
-      assert.equal((await cli.runCli(['trust-source', 'add-owner', 'org-a'], { addonsDir, pluginsRootDir })).ok, true);
-      assert.equal((await cli.runCli(['trust-source', 'remove-owner', 'org-a'], { addonsDir, pluginsRootDir })).ok, true);
-      assert.equal((await cli.runCli(['trust-source', 'add-repo', 'org-a/repo-1', '--require-sig'], { addonsDir, pluginsRootDir })).ok, true);
-      assert.equal((await cli.runCli(['trust-source', 'remove-repo', 'org-a/repo-1'], { addonsDir, pluginsRootDir })).ok, true);
-      assert.ok(cli.getHelpText().includes('trust-source'));
-    } finally {
-      process.stdout.write = origWrite;
-    }
-    assert.equal(cliEvents.length, 9);
-
-    // Real ElectronAddonStorePort & ElectronHostLifecyclePort update delegation
-    const realLifecyclePort = createElectronHostLifecyclePort();
-    const hostUpdNotInstalled = await realLifecyclePort.updateHost(ctx, {
-      hostVersion: '3.7.0',
-      fetchJson: async () => ({ ok: true, status: 200, data: { tag_name: 'v3.8.0', assets: [] } }),
-    });
-    assert.equal(hostUpdNotInstalled.ok, false);
-    assert.equal(hostUpdNotInstalled.reason, 'ERR_HOST_NOT_INSTALLED');
-
-    const chkPortRes = await storePort.checkUpdates(ctx, {
-      hostVersion: '3.7.0',
-      fetchJson: async () => ({ ok: true, status: 200, data: { tag_name: 'v1.0.0', assets: [] } }),
-    });
-    assert.equal(chkPortRes.ok, true);
-    const updPlugFail = await storePort.updatePlugin(ctx, 'missing-plug', { hostVersion: '3.7.0' });
-    assert.equal(updPlugFail.reason, 'ERR_MANIFEST_NOT_REGISTERED');
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('TC-V37-EDGE-01: edge error handling, policy mutations, scheduler tick, self-update request & host-self-updater guards', async () => {
+test('TC-V37-EDGE-01: edge error handling, policy mutations, scheduler tick, self-update request & host-self-updater guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0180', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v37-edge-'));
   try {
     // 1. trusted-sources patch operations (removeOwner, removeRepo, autoUpdate, hostSource, missing sig)
@@ -1346,9 +1050,9 @@ test('TC-V37-EDGE-01: edge error handling, policy mutations, scheduler tick, sel
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
-});
+}));
 
-test('v3.7.1 directory sync & Windows FS lock resilience (ENOTEMPTY / EBUSY / rollback / junction safety)', async () => {
+test('v3.7.1 directory sync & Windows FS lock resilience (ENOTEMPTY / EBUSY / rollback / junction safety)', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0181', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v371-fs-'));
   const makeTransientErr = (code) => Object.assign(new Error(`${code}: simulated lock`), { code });
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
@@ -1614,4 +1318,4 @@ test('v3.7.1 directory sync & Windows FS lock resilience (ENOTEMPTY / EBUSY / ro
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
-});
+}));

@@ -1,64 +1,33 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const http = require('node:http');
-const Module = require('node:module');
-
-const { scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
-const { createTestHost } = require('../../packages/sdk/src/test-host');
-const domainEnums = require('../../src/core/domain-enums');
-const sharedConstants = require('../../src/runtime/shared/constants');
-const { createHostRuntimeController } = require('../../src/runtime/main/init-main');
-const extenraIndex = require('../../src/index');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
+  assert,
+  fs,
+  path,
+  http,
+  createTestHost,
+  domainEnums,
+  sharedConstants,
   acquireExclusiveLockDetailed,
   releaseExclusiveLock,
   writeAtomicSync,
-} = require('../../src/adapters/fs-lock-atomic');
-const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
-const { createToastAndDialogManager } = require('../../src/runtime/renderer/toast-manager');
-const { verifyRemoteBundleAst, normalizeHostLibUrl, buildModularAddonUserscriptMetaHeader } = require('../../scripts/build-remote');
-const { REMOTE_WRAPPER_PARAMS } = require('../../src/runtime/shared/plugin-module-emitter');
-const { packRuntimeRelease } = require('../../scripts/pack-runtime-release');
-const { requestGitHubUrl, detectManifestPermissionExpansion } = require('../../src/runtime/main/github-addon-installer');
-const agAddonCli = require('../../packages/sdk/bin/ag-addon');
+  createNetFetchBroker,
+  createToastAndDialogManager,
+  verifyRemoteBundleAst,
+  normalizeHostLibUrl,
+  REMOTE_WRAPPER_PARAMS,
+  packRuntimeRelease,
+  ROOT,
+  makeTempDir,
+  rmSafe,
+  assertBlocked,
+  assertAllowed,
+} = require('./v501-sink-analyzer-and-boundaries.helpers');
+veridgerKind('UNIT');
 
-const ROOT = path.resolve(__dirname, '..', '..');
-
-function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function rmSafe(dir) {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true });
-  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
-}
-
-function assertBlocked(label, code) {
-  const res = scanUnsafeSinksAst(code);
-  assert.equal(res.ok, false, `Expected static analyzer to block: ${label}`);
-  assert.ok(Array.isArray(res.violations) && res.violations.length > 0, `Expected violation details for: ${label}`);
-}
-
-function assertAllowed(label, code) {
-  const res = scanUnsafeSinksAst(code);
-  assert.equal(
-    res.ok,
-    true,
-    `Expected benign pattern to pass: ${label}, got: ${JSON.stringify(res.violations)}`
-  );
-}
-
-// ============================================================================
-// 1. Static AST Sink Analyzer — Deferred Promises, Prototype Mutation,
-//    Containers, Array Builders/Filters, Object Coercion, and Dynamic URI Sinks
-// ============================================================================
-test('AST analyzer blocks deferred Promise, prototype chain, container, array, and coercion sink bypasses', () => {
+test('AST analyzer blocks deferred Promise, prototype chain, container, array, and coercion sink bypasses', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0326', () => {
   const attacks = [
     ['Promise.withResolvers destructured then', `
       const { promise, resolve } = Promise.withResolvers();
@@ -246,9 +215,9 @@ test('AST analyzer blocks deferred Promise, prototype chain, container, array, a
   for (const [label, code] of attacks) {
     assertBlocked(label, code);
   }
-});
+}));
 
-test('AST analyzer blocks dynamic URI sink bypasses via Reflect, accessors, location, and prefix monoids', () => {
+test('AST analyzer blocks dynamic URI sink bypasses via Reflect, accessors, location, and prefix monoids', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0327', () => {
   const uriAttacks = [
     ['Reflect.defineProperty direct URI value', `
       Reflect.defineProperty(a, 'href', { value: 'javascript:' + dyn });
@@ -316,75 +285,9 @@ test('AST analyzer blocks dynamic URI sink bypasses via Reflect, accessors, loca
   for (const [label, code] of uriAttacks) {
     assertBlocked(label, code);
   }
-});
+}));
 
-test('AST analyzer preserves zero false positives on benign UI/DOM patterns', () => {
-  const benignCases = [
-    ['Plain textContent update', `
-      function render(el, label) {
-        el.textContent = String(label || '');
-      }
-    `],
-    ['Safe https URL assignment', `
-      function setDocLink(a, slug) {
-        a.href = 'https://example.com/docs/' + encodeURIComponent(slug);
-      }
-    `],
-    ['Promise.withResolvers benign data flow', `
-      async function loadValue() {
-        const { promise, resolve } = Promise.withResolvers();
-        resolve('status-ready');
-        return await promise;
-      }
-    `],
-    ['Reverse loop over childNodes length', `
-      function collectChildren(root) {
-        const stk = [root];
-        const kids = root.childNodes;
-        if (kids && kids.length) {
-          for (let i = kids.length - 1; i >= 0; i -= 1) {
-            stk.push(kids[i]);
-          }
-        }
-        return stk;
-      }
-    `],
-    ['Toast payload.action plain object literal', `
-      function notify(hp, action) {
-        const payload = { message: 'Saved' };
-        payload.action = { label: String(action.label || ''), onClick: action.onClick };
-        hp.showToast(payload);
-      }
-    `],
-    ['Array filter and find on safe labels', `
-      function pickLabel(items) {
-        const kept = ['ok', 'ready', 'done'].filter((s) => s.length >= 2);
-        return kept.find((s) => s === 'ready') || items[0];
-      }
-    `],
-    ['Object.create benign options inheritance', `
-      const defaults = { title: 'Panel', order: 10 };
-      const opts = Object.create(defaults);
-      const out = opts.title;
-    `],
-    ['WeakMap benign element metadata', `
-      const meta = new WeakMap();
-      function tag(el) {
-        meta.set(el, 'mounted');
-        return meta.get(el);
-      }
-    `],
-  ];
-
-  for (const [label, code] of benignCases) {
-    assertAllowed(label, code);
-  }
-});
-
-// ============================================================================
-// 2. Domain Enums & Shared Constants Null-Prototype / Frozen Invariants
-// ============================================================================
-test('domain-enums and shared constants expose frozen null-prototype enum bags', () => {
+test('domain-enums and shared constants expose frozen null-prototype enum bags', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0328', () => {
   assert.equal(Object.getPrototypeOf(sharedConstants.IPC_CHANNELS), null);
   assert.equal(Object.isFrozen(sharedConstants.IPC_CHANNELS), true);
   assert.equal(sharedConstants.LIFECYCLE_STATES, domainEnums.LIFECYCLE_STATES);
@@ -399,148 +302,9 @@ test('domain-enums and shared constants expose frozen null-prototype enum bags',
   assert.equal(Object.getPrototypeOf(domainEnums.DESKTOP_ADDON_STATUSES), null);
   assert.equal(Object.getPrototypeOf(domainEnums.REMOTE_ADDON_STATUSES), null);
   assert.equal(Object.getPrototypeOf(domainEnums.RECONCILE_STATUSES), null);
-});
+}));
 
-// ============================================================================
-// 3. init-main.js DI Isolation (Lazy Electron Require)
-// ============================================================================
-test('createHostRuntimeController avoids eager require("electron") when core DI deps are supplied', () => {
-  const origLoad = Module._load;
-  let electronLoadCount = 0;
-  const mockElectron = {
-    app: {
-      isReady: () => true,
-      whenReady: () => Promise.resolve(),
-      on() {},
-      removeListener() {},
-      getVersion: () => '1.0.0',
-      getPath: () => os.tmpdir(),
-    },
-    session: { defaultSession: null },
-    ipcMain: { handle() {}, removeHandler() {}, on() {}, removeListener() {} },
-    safeStorage: null,
-  };
-
-  Module._load = function patchedLoad(request, parent, isMain) {
-    if (request === 'electron') {
-      electronLoadCount += 1;
-      return mockElectron;
-    }
-    return origLoad.call(this, request, parent, isMain);
-  };
-
-  const tmpDir = makeTempDir('extenra-init-di-');
-  try {
-    const cfg = {
-      addonsDir: path.join(tmpDir, 'addons'),
-      pluginsDir: path.join(tmpDir, 'plugins'),
-      dataDir: path.join(tmpDir, 'data'),
-      runtimeDir: path.join(tmpDir, 'runtime'),
-      hostVersion: '5.0.1',
-    };
-    const ctrl = createHostRuntimeController(cfg, {
-      app: mockElectron.app,
-      session: mockElectron.session,
-      ipcMain: mockElectron.ipcMain,
-    });
-    assert.ok(ctrl && typeof ctrl.start === 'function');
-    assert.equal(electronLoadCount, 0, 'Must not call require("electron") when app, session, and ipcMain are injected');
-
-    // When core DI deps are omitted, lazy fallback loads electron on demand
-    const ctrlFallback = createHostRuntimeController(cfg, {});
-    assert.ok(ctrlFallback && typeof ctrlFallback.start === 'function');
-    assert.equal(electronLoadCount, 1, 'Fallback path should lazily load electron once when DI deps are absent');
-  } finally {
-    Module._load = origLoad;
-    rmSafe(tmpDir);
-  }
-});
-
-// ============================================================================
-// 4. src/index.js Public Facade API Contracts
-// ============================================================================
-test('src/index.js public CLI facade wrappers delegate cleanly to default CLI controller', async () => {
-  const tmpDir = makeTempDir('extenra-index-facade-');
-  try {
-    const help = extenraIndex.getHelpText();
-    assert.equal(typeof help, 'string');
-    assert.ok(help.includes('--status'));
-
-    const profilePath = path.join(tmpDir, 'facade-profile.js');
-    fs.writeFileSync(
-      profilePath,
-      `module.exports = require(${JSON.stringify(path.join(ROOT, 'src', 'profiles', 'antigravity.js'))}).ANTIGRAVITY_HOST_PROFILE;\n`,
-      'utf8'
-    );
-    const loadedProfile = extenraIndex.loadHostProfileFromFile(profilePath);
-    assert.equal(typeof loadedProfile.id, 'string');
-    assert.ok(loadedProfile.id.length > 0);
-
-    const pluginsDir = path.join(tmpDir, 'plugins');
-    const hostDataDir = path.join(tmpDir, 'data');
-    const overrides = {
-      HOST_DATA_DIR: hostDataDir,
-      PLUGINS_ROOT_DIR: pluginsDir,
-      ADDONS_DIR: path.join(hostDataDir, 'addons.d'),
-      ADDONS_LOCK_PATH: path.join(hostDataDir, 'addon-host-addons.lock'),
-      LOADER_SCRIPT_PATH: path.join(hostDataDir, 'addon-host-loader.js'),
-      ASAR_PATH: path.join(tmpDir, 'resources', 'app.asar'),
-      ASAR_LOCK_PATH: path.join(hostDataDir, 'addon-host-asar.lock'),
-      BACKUPS_DIR: path.join(hostDataDir, 'backups'),
-      TRUST_POLICY_PATH: path.join(hostDataDir, 'trust-policy.json'),
-      RUNTIME_DIR: path.join(hostDataDir, 'runtime'),
-    };
-    const ctx = extenraIndex.resolveContext(overrides, loadedProfile);
-    assert.equal(ctx.hostProfileId || (ctx.profile && ctx.profile.id), loadedProfile.id);
-
-    const status = extenraIndex.buildStatusReport(overrides, loadedProfile);
-    assert.equal(status.hostInstalled, false);
-
-    const doctor = extenraIndex.buildDoctorReport(overrides, loadedProfile);
-    assert.equal(doctor.hostProfileId, loadedProfile.id);
-
-    const pluginDir = path.join(pluginsDir, 'com.example.facade');
-    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(pluginDir, 'src', 'index.js'), 'module.exports = function() {};\n', 'utf8');
-    const manifestPath = path.join(pluginDir, 'addon-manifest.json');
-    fs.writeFileSync(
-      manifestPath,
-      JSON.stringify({
-        schemaVersion: 4,
-        pluginId: 'com.example.facade',
-        displayName: 'Facade Plugin',
-        version: '1.0.0',
-        trustLevel: 'restricted',
-        capabilities: [domainEnums.CAPABILITIES.RENDERER],
-        entry: { rendererBundle: { rootDir: 'src', entryFile: 'index.js', format: 'cjs' } },
-      }),
-      'utf8'
-    );
-    const validated = extenraIndex.validateAddonManifestFile(manifestPath, { pluginsRootDir: pluginsDir });
-    assert.equal(validated.ok, true);
-
-    const reg = extenraIndex.registerAddonManifestFile(manifestPath, overrides, loadedProfile);
-    assert.equal(reg.ok, true);
-
-    const unreg = extenraIndex.unregisterAddonManifest('com.example.facade', overrides, loadedProfile);
-    assert.equal(unreg.ok, true);
-
-    let outBuf = '';
-    const cliRes = await extenraIndex.runCli(['--help'], {
-      log: (s) => { outBuf += String(s); },
-      error: () => {},
-    });
-    assert.equal(cliRes.ok, true);
-    assert.ok(String(cliRes.help || outBuf).includes('--status'));
-  } finally {
-    rmSafe(tmpDir);
-  }
-});
-
-// ============================================================================
-// 5. SDK Test Host Boundary Contracts (Settings, Config Scopes, Secrets, Updates, Ports)
-// ============================================================================
-test('createTestHost enforces settings JSON validation, read-only scopes, undeclared secrets, updates, and port formats', async () => {
+test('createTestHost enforces settings JSON validation, read-only scopes, undeclared secrets, updates, and port formats', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0329', async () => {
   const host = createTestHost({
     surface: 'desktop',
     hostVersion: '5.0.1',
@@ -662,12 +426,9 @@ test('createTestHost enforces settings JSON validation, read-only scopes, undecl
     remoteMem.disposePlugin('com.example.rmem');
     remoteLive.disposePlugin('com.example.rlive');
   }
-});
+}));
 
-// ============================================================================
-// 6. fs-lock-atomic.js Boundaries (Non-Directory Busy, Corrupt Owner, Atomic Write)
-// ============================================================================
-test('fs-lock-atomic handles non-directory lock conflicts, corrupt owner metadata, and atomic writes', () => {
+test('fs-lock-atomic handles non-directory lock conflicts, corrupt owner metadata, and atomic writes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0330', () => {
   const tmpDir = makeTempDir('extenra-lock-boundary-');
   try {
     const fileAsLock = path.join(tmpDir, 'not-a-dir.lock');
@@ -700,12 +461,9 @@ test('fs-lock-atomic handles non-directory lock conflicts, corrupt owner metadat
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 7. net-fetch-broker.js Signal Abort & Deadline Timeout Boundaries
-// ============================================================================
-test('net-fetch-broker distinguishes pre-aborted signals, expired deadlines, and concurrent requestId aborts', async () => {
+test('net-fetch-broker distinguishes pre-aborted signals, expired deadlines, and concurrent requestId aborts', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0331', async () => {
   const server = http.createServer((req, res) => {
     setTimeout(() => {
       if (!res.writableEnded) {
@@ -769,12 +527,9 @@ test('net-fetch-broker distinguishes pre-aborted signals, expired deadlines, and
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
-});
+}));
 
-// ============================================================================
-// 8. toast-manager.js Window Timer Isolation
-// ============================================================================
-test('createToastAndDialogManager uses injected win.setTimeout/clearTimeout when provided', () => {
+test('createToastAndDialogManager uses injected win.setTimeout/clearTimeout when provided', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0332', () => {
   const scheduled = [];
   const cleared = [];
   let timerSeq = 100;
@@ -830,13 +585,9 @@ test('createToastAndDialogManager uses injected win.setTimeout/clearTimeout when
   handle.dismiss();
   assert.deepEqual(cleared, [scheduled[0].id]);
   mgr.dispose();
-});
+}));
 
-// ============================================================================
-// 9. Deep AST Analyzer Security Edges (Class super/this, Generators, Overflow
-//    Propagation, Bound Accessors, execCommand, and Truncated URI/Descriptor Sinks)
-// ============================================================================
-test('AST analyzer blocks class super/this flows, generators, bound coercion, overflow slots, execCommand, and truncated URI sinks', () => {
+test('AST analyzer blocks class super/this flows, generators, bound coercion, overflow slots, execCommand, and truncated URI sinks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0333', () => {
   const manyStmts = Array.from({ length: 135 }, (_v, i) => `const x${i} = ${i};`).join('\n');
   const overflowArrExpr = `[${Array.from({ length: 40 }, (_v, i) => `'s${i}'`).join(', ')}].join('')`;
   const deepCases = [
@@ -974,12 +725,9 @@ test('AST analyzer blocks class super/this flows, generators, bound coercion, ov
   for (const [label, code] of deepCases) {
     assertBlocked(label, code);
   }
-});
+}));
 
-// ============================================================================
-// 10. build-remote, pack-runtime-release, and test-host Port/Remote Boundaries
-// ============================================================================
-test('build-remote AST check catches quoted run keys & binary string timers, and pack-runtime-release rejects unsafe paths/hardlinks', () => {
+test('build-remote AST check catches quoted run keys & binary string timers, and pack-runtime-release rejects unsafe paths/hardlinks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0334', () => {
   // Legacy quoted literal 'run' inside PACKED_ADDONS is forbidden in v6.0.0, and quoted 'registerModules' triggers analyzeEstreeProgram even in host-bundle mode
   const quotedRunOnly = `const PACKED_ADDONS = Object.freeze([{ 'run': (h) => { location.href = 'javascript:1'; } }]);`;
   const quotedRunRes = verifyRemoteBundleAst(quotedRunOnly, { isHostBundle: true });
@@ -1022,9 +770,9 @@ test('build-remote AST check catches quoted run keys & binary string timers, and
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
-test('createTestHost enforces port allocation trust, target validation, and remote-bridge connectivity boundaries', async () => {
+test('createTestHost enforces port allocation trust, target validation, and remote-bridge connectivity boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0335', async () => {
   const remoteDisconnected = createTestHost({ surface: 'remote-web', remoteBridgeConnected: false });
   const desktopHost = createTestHost({ surface: 'desktop' });
   try {
@@ -1072,12 +820,9 @@ test('createTestHost enforces port allocation trust, target validation, and remo
     remoteDisconnected.disposePlugin('com.example.portrem');
     desktopHost.disposePlugin('com.example.portdesk');
   }
-});
+}));
 
-// ============================================================================
-// 11. Additional Analyzer, Remote Host-Bundle AST, GitHub DNS Pinning, and SDK CLI Boundaries
-// ============================================================================
-test('AST analyzer blocks nested generator yields, deep recursion overflow, super unary/sequence/arrow-method, and overflow merging', () => {
+test('AST analyzer blocks nested generator yields, deep recursion overflow, super unary/sequence/arrow-method, and overflow merging', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0336', () => {
   const manyStmts = Array.from({ length: 135 }, (_v, i) => `const g${i} = ${i};`).join('\n');
   const recursiveChain = Array.from({ length: 19 }, (_v, i) =>
     i === 0 ? `function r0() { return 'inner' + 'HTML'; }` : `function r${i}() { return r${i - 1}(); }`
@@ -1139,77 +884,9 @@ test('AST analyzer blocks nested generator yields, deep recursion overflow, supe
   for (const [label, code] of cases) {
     assertBlocked(label, code);
   }
-});
+}));
 
-test('build-remote host-bundle AST guards, GitHub DNS pinning single-object entries, and SDK CLI pluginId guards enforce boundaries', async () => {
-  // Host-bundle AST mode catches globalThis.Reflect.construct(Function), binary string timer, and quoted PACKED_ADDONS 'run' independently
-  const reflectRes = verifyRemoteBundleAst(`const x = globalThis.Reflect.construct(Function, ['return 1']);`, {
-    isHostBundle: true,
-  });
-  assert.equal(reflectRes.ok, false);
-  assert.ok(reflectRes.violations.includes('FORBIDDEN_REFLECT_CONSTRUCT_FUNCTION'));
-
-  const timerRes = verifyRemoteBundleAst(`setTimeout('a' + dyn, 0);`, { isHostBundle: true });
-  assert.equal(timerRes.ok, false);
-  assert.ok(timerRes.violations.includes('FORBIDDEN_STRING_TIMER:setTimeout'));
-
-  const packedQuotedRes = verifyRemoteBundleAst(
-    `const PACKED_ADDONS = Object.freeze([{ 'run': (h) => { location.href = 'javascript:1'; } }]);`,
-    { isHostBundle: true }
-  );
-  assert.equal(packedQuotedRes.ok, false);
-  assert.ok(packedQuotedRes.violations.length >= 1);
-
-  // buildModularAddonUserscriptMetaHeader rejects unsafe hostLibUrl control characters
-  assert.throws(
-    () =>
-      buildModularAddonUserscriptMetaHeader({
-        pluginId: 'com.example.mod',
-        displayName: 'Mod',
-        version: '1.0.0',
-        hostLibUrl: 'https://example.com/host.lib.js\n// @grant unsafeWindow',
-      }),
-    /ERR_HOST_LIB_URL_UNSAFE/
-  );
-
-  // GitHub DNS pinning handles single-object and string lookup responses and rejects private IPs
-  const privObjRes = await requestGitHubUrl('https://github.com/org/repo', {
-    lookupFn: async () => ({ address: '127.0.0.1' }),
-  });
-  assert.equal(privObjRes.ok, false);
-  assert.equal(privObjRes.reason, 'ERR_GITHUB_PRIVATE_IP_BLOCKED');
-
-  const privStrRes = await requestGitHubUrl('https://github.com/org/repo', {
-    lookupFn: async () => ['10.0.0.1'],
-  });
-  assert.equal(privStrRes.ok, false);
-  assert.equal(privStrRes.reason, 'ERR_GITHUB_PRIVATE_IP_BLOCKED');
-
-  // detectManifestPermissionExpansion handles legacy id fallback on configBridge scopes
-  const diff = detectManifestPermissionExpansion(
-    { permissions: { configBridge: { scopes: [{ id: 's1', access: 'ro', maxBytes: 1024 }] } } },
-    { permissions: { configBridge: { scopes: [{ id: 's1', access: 'rw', maxBytes: 2048 }] } } }
-  );
-  assert.equal(diff.expanded, true);
-
-  // SDK CLI rejects reserved and traversal pluginIds in init using positional contract: init [dir] [pluginId]
-  const tmpDir = makeTempDir('extenra-sdk-cli-edge-');
-  try {
-    const resTraversal = agAddonCli.runSdkCli(['init', path.join(tmpDir, 't1'), 'bad..id']);
-    assert.equal(resTraversal.ok, false);
-    assert.equal(resTraversal.reason, 'ERR_INVALID_PLUGIN_ID');
-    const resHost = agAddonCli.runSdkCli(['init', path.join(tmpDir, 't2'), 'host.reserved']);
-    assert.equal(resHost.ok, false);
-    assert.equal(resHost.reason, 'ERR_INVALID_PLUGIN_ID');
-    const resWin = agAddonCli.runSdkCli(['init', path.join(tmpDir, 't3'), 'CON']);
-    assert.equal(resWin.ok, false);
-    assert.equal(resWin.reason, 'ERR_INVALID_PLUGIN_ID');
-  } finally {
-    rmSafe(tmpDir);
-  }
-});
-
-test('AST analyzer covers constructor Object.assign/Reflect.set, string-producing timer bind/Reflect.apply, class expressions, spread generators, and bound then callbacks', () => {
+test('AST analyzer covers constructor Object.assign/Reflect.set, string-producing timer bind/Reflect.apply, class expressions, spread generators, and bound then callbacks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0337', () => {
   const manyStmts = Array.from({ length: 135 }, (_v, i) => `const m${i} = ${i};`).join('\n');
   const deepRecursion = Array.from({ length: 10 }, (_v, i) =>
     i === 0 ? `function d0() { return 'inner' + 'HTML'; }` : `function d${i}() { return d${i - 1}(); }`
@@ -1292,4 +969,4 @@ test('AST analyzer covers constructor Object.assign/Reflect.set, string-producin
     const c = arr.flatMap();
     void a; void b; void c;
   `);
-});
+}));

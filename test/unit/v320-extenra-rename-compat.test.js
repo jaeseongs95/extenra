@@ -10,10 +10,12 @@ const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
 const { buildHubFiles, buildCuratedAllInOneUserscript } = require('../../scripts/build-hub');
 const { buildUserscriptMetaHeader } = require('../../scripts/build-remote');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('CLI');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
-test('TC-V320-01: Extenra rebranding preserves Antigravity runtime, CLI alias, and v4 plugin contracts', () => {
+test('TC-V320-01: Extenra rebranding preserves Antigravity runtime, CLI alias, and v4 plugin contracts', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0015', () => {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const sdkPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'packages', 'sdk', 'package.json'), 'utf8'));
   const v4Schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'schemas', 'addon-manifest.v4.schema.json'), 'utf8'));
@@ -77,4 +79,4 @@ test('TC-V320-01: Extenra rebranding preserves Antigravity runtime, CLI alias, a
   assert.ok(helpOut.includes(`Extenra v${rootPkg.version}`));
   assert.ok(helpOut.includes('Usage: extenra [options] <command>'));
   assert.ok(helpOut.includes('addon-host'));
-});
+}));

@@ -1,23 +1,27 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const path = require('node:path');
-const fs = require('node:fs');
-const os = require('node:os');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+const {
+  assert,
+  path,
+  fs,
+  os,
+  createRendererKernel,
+  createHostSettingsUi,
+  LANG_STORAGE_KEY,
+  createNetFetchBroker,
+  createRemoteHostBridge,
+  bootRemoteWebHost,
+  validateAddonManifest,
+  buildAddonUserscript,
+  createTestHost,
+  http,
+  createMinimalSettingsDom,
+} = require('./v301-polish.helpers');
+veridgerKind('UNIT');
 
-const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
-const { createHostSettingsUi, PLUGIN_NAV_ATTR, LANG_STORAGE_KEY } = require('../../src/runtime/renderer/host-settings-ui');
-const { createSettingsPageCoordinator } = require('../../src/runtime/renderer/settings-page-coordinator');
-const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
-const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
-const { bootRemoteWebHost } = require('../../src/adapters/remote-web/remote-bootstrap');
-const { validateAddonManifest } = require('../../src/core/manifest-validator');
-const { buildAddonUserscript } = require('../../scripts/build-remote');
-const { createTestHost } = require('../../packages/sdk/src/test-host');
-const http = require('node:http');
-
-test('v3.0.1: AddonContextV3 exposes primordial-hardened ctx.settingsBridge strictly when declared & cleans up on dispose', async () => {
+test('v3.0.1: AddonContextV3 exposes primordial-hardened ctx.settingsBridge strictly when declared & cleans up on dispose', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0066', async () => {
   const host = createTestHost({
     surface: 'desktop',
     initialSettings: {
@@ -82,378 +86,9 @@ test('v3.0.1: AddonContextV3 exposes primordial-hardened ctx.settingsBridge stri
   // Disposal blocks further settingsBridge access
   assert.equal(host.disposePlugin('alpha-plugin'), true);
   assert.throws(() => ctxWith.settingsBridge.getSettings(), /DISPOSED/i);
-});
+}));
 
-function createMinimalSettingsDom() {
-  class FakeNode {
-    constructor(tagName, ownerDoc) {
-      this.tagName = String(tagName || 'div').toUpperCase();
-      this.nodeType = 1;
-      this.attributes = new Map();
-      this.style = {};
-      this.disabled = false;
-      this._text = '';
-      this.className = '';
-      Object.defineProperties(this, {
-        ownerDocument: { value: ownerDoc, writable: true, configurable: true, enumerable: false },
-        parentElement: { value: null, writable: true, configurable: true, enumerable: false },
-        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
-        children: { value: [], writable: true, configurable: true, enumerable: false },
-        childNodes: { value: [], writable: true, configurable: true, enumerable: false },
-        listeners: { value: new Map(), writable: true, configurable: true, enumerable: false },
-        shadowRoot: { value: null, writable: true, configurable: true, enumerable: false },
-        host: { value: null, writable: true, configurable: true, enumerable: false },
-      });
-    }
-    get isConnected() {
-      let cur = this;
-      while (cur) {
-        if (cur === this.ownerDocument.documentElement || cur === this.ownerDocument.body) return true;
-        cur = cur.parentNode;
-      }
-      return false;
-    }
-    get firstChild() {
-      return this.childNodes[0] || null;
-    }
-    get nextSibling() {
-      if (!this.parentNode) return null;
-      const idx = this.parentNode.childNodes.indexOf(this);
-      return idx >= 0 ? this.parentNode.childNodes[idx + 1] || null : null;
-    }
-    get textContent() {
-      if (this.childNodes.length === 0) return this._text;
-      return this.childNodes.map((c) => c.textContent || '').join('');
-    }
-    set textContent(v) {
-      this.childNodes = [];
-      this.children = [];
-      this._text = String(v == null ? '' : v);
-    }
-    setAttribute(k, v) {
-      this.attributes.set(String(k), String(v));
-      if (k === 'class') this.className = String(v);
-    }
-    getAttribute(k) {
-      return this.attributes.has(String(k)) ? this.attributes.get(String(k)) : null;
-    }
-    removeAttribute(k) {
-      this.attributes.delete(String(k));
-    }
-    appendChild(child) {
-      if (!child) return child;
-      if (child.parentNode) child.parentNode.removeChild(child);
-      child.parentNode = this;
-      child.parentElement = this.nodeType === 1 ? this : null;
-      this.childNodes.push(child);
-      if (child.nodeType === 1) this.children.push(child);
-      return child;
-    }
-    insertBefore(child, ref) {
-      if (!ref) return this.appendChild(child);
-      if (!child) return child;
-      if (child.parentNode) child.parentNode.removeChild(child);
-      child.parentNode = this;
-      child.parentElement = this.nodeType === 1 ? this : null;
-      const ci = this.childNodes.indexOf(ref);
-      if (ci >= 0) this.childNodes.splice(ci, 0, child);
-      else this.childNodes.push(child);
-      if (child.nodeType === 1) {
-        const ei = this.children.indexOf(ref);
-        if (ei >= 0) this.children.splice(ei, 0, child);
-        else this.children.push(child);
-      }
-      return child;
-    }
-    removeChild(child) {
-      const idx = this.childNodes.indexOf(child);
-      if (idx !== -1) this.childNodes.splice(idx, 1);
-      const cIdx = this.children.indexOf(child);
-      if (cIdx !== -1) this.children.splice(cIdx, 1);
-      child.parentNode = null;
-      child.parentElement = null;
-      return child;
-    }
-    cloneNode(deep) {
-      const copy = new FakeNode(this.tagName, this.ownerDocument);
-      copy.className = this.className;
-      copy._text = this._text;
-      for (const [k, v] of this.attributes.entries()) copy.setAttribute(k, v);
-      if (deep) {
-        for (const ch of this.childNodes) {
-          if (ch.nodeType === 3) {
-            copy.appendChild(this.ownerDocument.createTextNode(ch.nodeValue));
-          } else {
-            copy.appendChild(ch.cloneNode(true));
-          }
-        }
-      }
-      return copy;
-    }
-    attachShadow(init) {
-      const mode = init && init.mode === 'closed' ? 'closed' : 'open';
-      const sr = new FakeNode('shadow-root', this.ownerDocument);
-      sr.mode = mode;
-      sr.nodeType = 11;
-      this.shadowRoot = mode === 'open' ? sr : null;
-      return sr;
-    }
-    contains(target) {
-      if (target === this) return true;
-      for (const ch of this.childNodes) {
-        if (ch === target || (typeof ch.contains === 'function' && ch.contains(target))) return true;
-      }
-      return false;
-    }
-    addEventListener(type, fn) {
-      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
-      this.listeners.get(type).add(fn);
-    }
-    removeEventListener(type, fn) {
-      if (this.listeners.has(type)) this.listeners.get(type).delete(fn);
-    }
-    click() {
-      const set = this.listeners.get('click');
-      if (set) {
-        for (const fn of Array.from(set)) fn({ target: this, isTrusted: true, preventDefault() {}, stopPropagation() {} });
-      }
-    }
-    getBoundingClientRect() {
-      return this._rect || { left: 0, top: 0, width: 220, height: 36, right: 220, bottom: 36 };
-    }
-    matches(selector) {
-      const parts = String(selector || '')
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      for (const p of parts) {
-        if (p.startsWith('[') && p.endsWith(']')) {
-          const inner = p.slice(1, -1);
-          const eq = inner.indexOf('=');
-          if (eq === -1) {
-            if (this.attributes.has(inner)) return true;
-          } else {
-            const k = inner.slice(0, eq).trim();
-            const val = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
-            if (this.getAttribute(k) === val) return true;
-          }
-        } else if (p.startsWith('.')) {
-          if (String(this.className || '').split(/\s+/).includes(p.slice(1))) return true;
-        } else if (this.tagName.toLowerCase() === p.toLowerCase()) {
-          return true;
-        }
-      }
-      return false;
-    }
-    querySelectorAll(selector) {
-      const out = [];
-      const walk = (n) => {
-        for (const c of n.childNodes) {
-          if (!c || c.nodeType !== 1) continue;
-          if (c.matches(selector)) out.push(c);
-          walk(c);
-        }
-      };
-      walk(this);
-      return out;
-    }
-    querySelector(selector) {
-      return this.querySelectorAll(selector)[0] || null;
-    }
-  }
-
-  const doc = {
-    readyState: 'complete',
-    createElement(tag) {
-      return new FakeNode(tag, doc);
-    },
-    createTextNode(text) {
-      const node = {
-        nodeType: 3,
-        nodeName: '#text',
-        nodeValue: String(text == null ? '' : text),
-        get textContent() {
-          return this.nodeValue;
-        },
-        set textContent(v) {
-          this.nodeValue = String(v == null ? '' : v);
-        },
-      };
-      Object.defineProperties(node, {
-        ownerDocument: { value: doc, writable: true, configurable: true, enumerable: false },
-        parentNode: { value: null, writable: true, configurable: true, enumerable: false },
-      });
-      return node;
-    },
-    querySelectorAll(sel) {
-      return doc.body.querySelectorAll(sel);
-    },
-    querySelector(sel) {
-      return doc.body.querySelector(sel);
-    },
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  doc.documentElement = new FakeNode('html', doc);
-  doc.documentElement.lang = 'en';
-  doc.body = new FakeNode('body', doc);
-  doc.documentElement.appendChild(doc.body);
-
-  const win = {
-    document: doc,
-    innerWidth: 1280,
-    innerHeight: 800,
-    getComputedStyle: () => ({ display: 'flex', visibility: 'visible', opacity: '1', backgroundColor: 'transparent', color: '#cbd5e1' }),
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  return { doc, win };
-}
-
-test('v3.0.1: Desktop HostSettingsUi mounts ui.registerSettingsPage in left sidebar AND Addon Manager cards reactively', async () => {
-  const { doc, win } = createMinimalSettingsDom();
-
-  const shell = doc.createElement('div');
-  shell._rect = { left: 0, top: 0, width: 960, height: 640, right: 960, bottom: 640 };
-  const sidebar = doc.createElement('div');
-  sidebar._rect = { left: 0, top: 0, width: 220, height: 640, right: 220, bottom: 640 };
-  const navList = doc.createElement('div');
-  navList._rect = { left: 0, top: 0, width: 220, height: 400, right: 220, bottom: 400 };
-  for (const label of ['General', 'Application', 'Appearance', 'Browser']) {
-    const btn = doc.createElement('button');
-    btn.setAttribute('type', 'button');
-    const span = doc.createElement('span');
-    span.appendChild(doc.createTextNode(label));
-    btn.appendChild(span);
-    navList.appendChild(btn);
-  }
-  sidebar.appendChild(navList);
-
-  const contentPane = doc.createElement('div');
-  contentPane._rect = { left: 220, top: 0, width: 740, height: 640, right: 960, bottom: 640 };
-  const nativePanel = doc.createElement('div');
-  nativePanel.textContent = 'Native Content';
-  contentPane.appendChild(nativePanel);
-
-  shell.appendChild(sidebar);
-  shell.appendChild(contentPane);
-  doc.body.appendChild(shell);
-
-  const opened = [];
-  const coordinator = createSettingsPageCoordinator({
-    openTier3Modal: (pMeta, opts) => {
-      const bodyEl = doc.createElement('div');
-      opened.push({ pluginId: pMeta.pluginId, title: opts.title });
-      return {
-        bodyEl,
-        close() {},
-      };
-    },
-  });
-
-  const adminState = {
-    ok: true,
-    host: { version: '3.0.1', buildSha8: 'abcd1234' },
-    summary: { totalCount: 1, desktopActiveCount: 1, remoteEligibleCount: 1, remoteEnabledCount: 1 },
-    addons: [
-      {
-        pluginId: 'sample-mcp',
-        displayName: 'Sample MCP',
-        version: '4.0.0',
-        desktopStatus: 'active',
-        trustLevel: 'trusted',
-        trustApproved: true,
-        capabilities: ['renderer'],
-        remoteToggleable: true,
-        remoteEnabled: true,
-      },
-    ],
-    remoteBundle: { built: false, needsRebuild: true },
-  };
-
-  const ui = createHostSettingsUi(doc, win, {
-    hostBridge: {
-      getHostAdminState: async () => adminState,
-      setRemoteAddonPreference: async () => ({ ok: true, state: adminState }),
-    },
-    settingsPageCoordinator: coordinator,
-  });
-
-  ui.start();
-  assert.equal(ui.isMounted(), true);
-
-  // Register a v3 plugin settings page AFTER mount -> appears live in left sidebar right below Addon Manager
-  const pageHandle = coordinator.registerSettingsPage(
-    { pluginId: 'sample-mcp', displayName: 'Sample MCP', trustLevel: 'trusted' },
-    {
-      id: 'mcp-manager',
-      title: 'MCP Manager',
-      render(canvasRoot) {
-        const p = doc.createElement('p');
-        p.textContent = 'MCP Settings Rendered';
-        canvasRoot.appendChild(p);
-      },
-    }
-  );
-
-  const pluginNavBtn = navList.querySelector(`[${PLUGIN_NAV_ATTR}="sample-mcp:mcp-manager"]`);
-  assert.ok(pluginNavBtn, 'Registered settings page must mount in Desktop Settings left sidebar');
-  assert.equal(pluginNavBtn.textContent.trim(), 'MCP Manager');
-
-  // Clicking sidebar item mounts the settings page INLINE inside the Settings content pane (v3.0.3 — never a modal over Settings)
-  pluginNavBtn.click();
-  assert.equal(opened.length, 0, 'Desktop Settings sidebar click must render inline, not open a floating modal');
-  assert.equal(ui.getActivePluginPageKey(), 'sample-mcp:mcp-manager');
-  assert.equal(nativePanel.style.display, 'none');
-  const { pluginPaneHostElement } = ui.getElements();
-  const closedRoots = ui.getClosedShadowRoots();
-  const pluginShadowRoot = closedRoots[0];
-  const headerShadow = closedRoots[1];
-  assert.ok(pluginShadowRoot);
-  assert.equal(
-    pluginShadowRoot.querySelector('[data-addon-host-canvas-host="1"]') === null,
-    true,
-    'canvasHost must never sit inside closed pluginShadowRoot'
-  );
-  assert.equal(
-    !headerShadow || headerShadow.querySelector('[data-addon-host-canvas-host="1"]') === null,
-    true,
-    'canvasHost must not sit inside closed headerShadow'
-  );
-  const slotWrap = pluginShadowRoot.querySelector('.ag-inline-canvas-slot-wrap');
-  const hasCanvasSlot = Boolean(
-    slotWrap &&
-      Array.isArray(slotWrap.children) &&
-      slotWrap.children.some((c) => c && String(c.tagName || '').toUpperCase() === 'SLOT' && c.getAttribute('name') === 'canvas')
-  );
-  assert.equal(hasCanvasSlot, true, 'pluginShadowRoot must project canvasHost via named slot');
-  const innerCanvasHost = (pluginPaneHostElement.children || []).find(
-    (c) => c && c.getAttribute('data-addon-host-canvas-host') === '1' && c.getAttribute('slot') === 'canvas'
-  );
-  assert.ok(innerCanvasHost && innerCanvasHost.shadowRoot && innerCanvasHost.shadowRoot.textContent.includes('MCP Settings Rendered'));
-  assert.equal(innerCanvasHost.parentElement === pluginPaneHostElement, true);
-  assert.equal(pluginPaneHostElement.shadowRoot, null);
-
-  // Opening Addon Manager panel also shows a Settings button on the addon card, which switches cleanly to the inline plugin pane
-  ui.openPanel();
-  await new Promise((r) => setTimeout(r, 20));
-  const shadowRoot = ui.getClosedShadowRoots()[0];
-  const cardBtn = shadowRoot.querySelector('[data-ah-settings-page="sample-mcp:mcp-manager"]');
-  assert.ok(cardBtn, 'Addon Manager card must expose a button to open registered settings page');
-  cardBtn.click();
-  assert.equal(opened.length, 0);
-  assert.equal(ui.getActivePluginPageKey(), 'sample-mcp:mcp-manager');
-
-  // Disposing the settings page removes its sidebar button and restores native content cleanly
-  pageHandle.dispose();
-  assert.equal(navList.querySelector(`[${PLUGIN_NAV_ATTR}="sample-mcp:mcp-manager"]`), null);
-  assert.equal(ui.getActivePluginPageKey(), null);
-  assert.equal(nativePanel.style.display, '');
-
-  ui.dispose();
-});
-
-test('v3.0.1: buildAddonUserscript emits AddonManifest.v4 in @description for schemaVersion 4 manifests', () => {
+test('v3.0.1: buildAddonUserscript emits AddonManifest.v4 in @description for schemaVersion 4 manifests', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0067', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'addons-v301-us-'));
   try {
     const pluginDir = path.join(tmpDir, 'plugin');
@@ -492,47 +127,9 @@ test('v3.0.1: buildAddonUserscript emits AddonManifest.v4 in @description for sc
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('v3.0.1: SDK createTestHost querySelectorAll handles text nodes safely + getSchema-only registerSettingsPage + mountCanvas token CSS', async () => {
-  const host = createTestHost({ surface: 'desktop' });
-  const container = host.doc.createElement('div');
-  const textNode = host.doc.createTextNode('hello text node');
-  const child = host.doc.createElement('button');
-  child.setAttribute('data-role', 'action');
-  container.appendChild(textNode);
-  container.appendChild(child);
-
-  assert.equal(container.querySelectorAll('[data-role="action"]').length, 1);
-  assert.equal(container.querySelectorAll('button').length, 1);
-
-  const ctx = await host.mountPlugin({
-    schemaVersion: 4,
-    apiVersion: 3,
-    pluginId: 'dynamic-schema-plugin',
-    displayName: 'Dynamic Schema Plugin',
-    version: '1.0.0',
-    trustLevel: 'restricted',
-    capabilities: ['renderer'],
-    entry: { rendererBundle: { rootDir: 'dist', entryFile: 'renderer.js', format: 'cjs' } },
-    uiSlots: [{ slot: 'canvas', slotId: 'dynamic.canvas', shadow: true }],
-    permissions: { ui: { settingsPages: true, canvas: true } },
-  });
-
-  // getSchema-only page must not throw ERR_SETTINGS_PAGE_REQUIRES_SCHEMA_OR_RENDER
-  const pageHandle = ctx.ui.registerSettingsPage({
-    id: 'dyn-page',
-    title: 'Dynamic Page',
-    getSchema: () => ({ type: 'stack', children: [{ type: 'text', text: 'Dynamic OK' }] }),
-  });
-  const modal = pageHandle.open();
-  assert.ok(modal);
-  modal.close();
-  pageHandle.dispose();
-  host.disposePlugin('dynamic-schema-plugin');
-});
-
-test('v3.0.1: Addon Manager KO/EN segmented switch works independently of sidebar text and persists to localStorage', async () => {
+test('v3.0.1: Addon Manager KO/EN segmented switch works independently of sidebar text and persists to localStorage', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0068', async () => {
   const { doc, win } = createMinimalSettingsDom();
   const store = new Map();
   win.localStorage = {
@@ -606,9 +203,9 @@ test('v3.0.1: Addon Manager KO/EN segmented switch works independently of sideba
   assert.equal(ui2.getLanguage(), 'ko');
   assert.equal(ui2.getElements().navElement.textContent.trim(), '애드온 관리');
   ui2.dispose();
-});
+}));
 
-test('v3.0.1: Desktop localLoopback resolves dynamic sidecar port and stamps non-spoofable host Origin + broker headers', async () => {
+test('v3.0.1: Desktop localLoopback resolves dynamic sidecar port and stamps non-spoofable host Origin + broker headers', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0069', async () => {
   const receivedHeaders = [];
   const server = http.createServer((req, res) => {
     receivedHeaders.push({ ...req.headers });
@@ -677,9 +274,9 @@ test('v3.0.1: Desktop localLoopback resolves dynamic sidecar port and stamps non
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
-});
+}));
 
-test('v3.0.1: Remote Web userApprovedHttps enforces default-deny, strict public FQDN validation, trusted Drawer consent, and redirect re-check', async () => {
+test('v3.0.1: Remote Web userApprovedHttps enforces default-deny, strict public FQDN validation, trusted Drawer consent, and redirect re-check', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0070', async () => {
   // 1. Schema validation accepts permissions.net.userApprovedHttps: true
   const valRes = validateAddonManifest({
     schemaVersion: 4,
@@ -830,4 +427,4 @@ test('v3.0.1: Remote Web userApprovedHttps enforces default-deny, strict public 
   for (const fn of addBtn.listeners.get('click') || []) fn({ isTrusted: true });
   assert.deepEqual(boot.controller.listUserAllowedHttpsHosts('remote-sidecar-plugin'), ['tunnel.example.com']);
   boot.controller.dispose();
-});
+}));

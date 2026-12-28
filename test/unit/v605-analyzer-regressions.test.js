@@ -7,6 +7,8 @@ const path = require('node:path');
 const acorn = require('acorn');
 
 const { analyzeModuleGraph, analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function analyzeFiles(files, entryKey = 'index.js') {
   const map = new Map();
@@ -43,7 +45,7 @@ function make49SafePlusEvalArray() {
   return `[${items.join(', ')}]`;
 }
 
-test('js-sink-analyzer contains no vm.compileFunction and validates syntax strictly via Acorn', () => {
+test('js-sink-analyzer contains no vm.compileFunction and validates syntax strictly via Acorn', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0478', () => {
   const srcPath = path.resolve(__dirname, '../../packages/sdk/src/js-sink-analyzer.js');
   const src = fs.readFileSync(srcPath, 'utf8');
   assert.equal(/\bcompileFunction\b/.test(src), false, 'vm.compileFunction must be completely removed');
@@ -56,9 +58,9 @@ test('js-sink-analyzer contains no vm.compileFunction and validates syntax stric
   const wrapperEscape = analyzeSingle('}); globalThis.x = 1; (function() {');
   assert.equal(wrapperEscape.ok, false, 'wrapper breakout attempt must fail closed');
   assert.ok(wrapperEscape.violations.some((v) => v.includes('ERR_BUNDLE_SYNTAX_INVALID')));
-});
+}));
 
-test('matchAll and custom Symbol.iterator fail closed across spread, Array.from, and for-of', () => {
+test('matchAll and custom Symbol.iterator fail closed across spread, Array.from, and for-of', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0479', () => {
   const cases = [
     ['matchAll-spread', `const m = [...'eval'.matchAll(/eval/g)]; globalThis[m[0][0] || 'safe']('alert(1)');`],
     ['matchAll-array-from', `const m = Array.from('eval'.matchAll(/eval/g)); globalThis[m[0][0] || 'safe']('alert(1)');`],
@@ -89,9 +91,9 @@ test('matchAll and custom Symbol.iterator fail closed across spread, Array.from,
     el.textContent = matches[0][0];
   `);
   assert.equal(safeMatchAll.ok, true, 'Safe non-sink matchAll textContent must remain allowed');
-});
+}));
 
-test('unresolved spread index shift, multi-candidate container ops, and TypedArray buffer aliasing', () => {
+test('unresolved spread index shift, multi-candidate container ops, and TypedArray buffer aliasing', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0480', () => {
   const spreadShift = `
     function dyn() { return globalThis.__dynArr; }
     const a = [...dyn(), 'safe'];
@@ -176,9 +178,9 @@ test('unresolved spread index shift, multi-candidate container ops, and TypedArr
     globalThis[new TextDecoder().decode(b)]('alert(1)');
   `;
   assert.equal(analyzeSingle(reflectApplySubarray).ok, false, 'Reflect.apply(subarray, b, [0]) must poison b');
-});
+}));
 
-test('cross-module exported object/array local alias mutations fail closed while non-mutating 24-module bundle converges', () => {
+test('cross-module exported object/array local alias mutations fail closed while non-mutating 24-module bundle converges', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0481', () => {
   const xmCases = [
     [
       'direct-assign',
@@ -271,9 +273,9 @@ test('cross-module exported object/array local alias mutations fail closed while
   const realisticRes = analyzeFiles(bundle, 'index.js');
   assert.equal(realisticRes.ok, true, `24-module realistic bundle must converge cleanly: ${realisticRes.violations.join('; ')}`);
   assert.deepEqual(realisticRes.violations, []);
-});
+}));
 
-test('bind CALLABLE_OVERFLOW, Array.fromAsync, groupBy, and replace/replaceAll meta calls', () => {
+test('bind CALLABLE_OVERFLOW, Array.fromAsync, groupBy, and replace/replaceAll meta calls', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0482', () => {
   const bindOverflow = `
     ${makeCallableOverflowDecls('f')}
     const b = f.bind(null);
@@ -338,9 +340,9 @@ test('bind CALLABLE_OVERFLOW, Array.fromAsync, groupBy, and replace/replaceAll m
     Reflect.apply(String.prototype.replace, 'x', ['x', f]);
   `;
   assert.equal(analyzeSingle(reflectApplyReplace).ok, false, 'Reflect.apply(replace, ...) with 13-fn overflow must fail closed');
-});
+}));
 
-test('destructuring/for-of setters, Reflect.set/Object.assign meta calls, __defineSetter__ meta calls, and Proxy set trap', () => {
+test('destructuring/for-of setters, Reflect.set/Object.assign meta calls, __defineSetter__ meta calls, and Proxy set trap', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0483', () => {
   const setterCases = [
     ['obj-destructure', `const o = { set run(fn) { fn('alert(1)', 0); } }; ({ run: o.run } = { run: setTimeout });`],
     ['arr-destructure', `const o = { set run(fn) { fn('alert(1)', 0); } }; [o.run] = [setTimeout];`],
@@ -379,9 +381,9 @@ test('destructuring/for-of setters, Reflect.set/Object.assign meta calls, __defi
     'index.js': `const { o } = require('./s.js'); o.run = setTimeout;`,
   });
   assert.equal(xmDefineSetter.ok, false, 'cross-module __defineSetter__.call must be blocked');
-});
+}));
 
-test('mixed boolean/null/undefined/bigint unions never collapse to a single exact primitive or index', () => {
+test('mixed boolean/null/undefined/bigint unions never collapse to a single exact primitive or index', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0484', () => {
   for (const alt of ['true', 'false', 'null', 'undefined', '0n']) {
     const filterCode = `
       const x = Math.random() > 2 ? 0 : ${alt};
@@ -414,9 +416,9 @@ test('mixed boolean/null/undefined/bigint unions never collapse to a single exac
     false,
     `.with(cond ? 1 : false, 'eval')[0] must fail closed`
   );
-});
+}));
 
-test('new Map(entries) with 49+ entries propagates arrOverflow and FOLD_OVERFLOW', () => {
+test('new Map(entries) with 49+ entries propagates arrOverflow and FOLD_OVERFLOW', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0485', () => {
   const entries = make49SafePlusEvalEntries();
   assert.equal(
     analyzeSingle(`const entries = ${entries}; const m = new Map(entries); globalThis[m.get('k0')]('alert(1)');`).ok,
@@ -436,9 +438,9 @@ test('new Map(entries) with 49+ entries propagates arrOverflow and FOLD_OVERFLOW
     false,
     'cross-module new Map(49 entries) must fail closed'
   );
-});
+}));
 
-test('isKnownNumericPropertyNode requires ALL branches purely numeric on privileged receivers', () => {
+test('isKnownNumericPropertyNode requires ALL branches purely numeric on privileged receivers', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0486', () => {
   const cases = [
     `globalThis[Math.random() > 2 ? 0 : globalThis.__dynKey]('alert(1)');`,
     `document.body[Math.random() > 2 ? 0 : globalThis.__dk] = '<img src=x onerror=alert(1)>';`,
@@ -458,9 +460,9 @@ test('isKnownNumericPropertyNode requires ALL branches purely numeric on privile
   );
   assert.equal(analyzeSingle(`const arr = ['safe']; const i = 0; const el = document.createElement('div'); el.textContent = arr[i];`).ok, true);
   assert.equal(analyzeSingle(`const idx = 0; void globalThis[idx];`).ok, true, 'pure numeric index on globalThis stays allowed');
-});
+}));
 
-test('TryStatement catch parameter binding in class static {} and constructor', () => {
+test('TryStatement catch parameter binding in class static {} and constructor', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0487', () => {
   const staticTry = `
     class C {
       static {
@@ -510,9 +512,9 @@ test('TryStatement catch parameter binding in class static {} and constructor', 
     el.textContent = C.x;
   `;
   assert.equal(analyzeSingle(safeStaticTry).ok, true, 'safe literal throw assigned to non-sink must stay allowed');
-});
+}));
 
-test('boundary overflow paths plus BigInt/charCode/String.raw handling', () => {
+test('boundary overflow paths plus BigInt/charCode/String.raw handling', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0488', () => {
   const arr49 = make49SafePlusEvalArray();
 
   // P2-01: evalSingleFilterFn with 49th element overflow
@@ -607,9 +609,9 @@ test('boundary overflow paths plus BigInt/charCode/String.raw handling', () => {
     true,
     'Map.set must not be poisoned by TypedArray.set handler'
   );
-});
+}));
 
-test('sparse toReversed and reverse overflow fail closed in single-file and cross-module graphs', () => {
+test('sparse toReversed and reverse overflow fail closed in single-file and cross-module graphs', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0528', () => {
   const singleCases = [
     ['toReversed-at-neg1', `const a = []; a[50] = 'eval'; const r = a.toReversed(); globalThis[r.at(-1)]('alert(1)');`],
     ['toReversed-index-0', `const a = []; a[50] = 'eval'; const r = a.toReversed(); globalThis[r[0]]('alert(1)');`],
@@ -732,9 +734,9 @@ test('sparse toReversed and reverse overflow fail closed in single-file and cros
     true,
     'dense safe toReversed assigned to textContent must stay allowed'
   );
-});
+}));
 
-test('sparse new Map(entries) overflow fails closed in single-file and cross-module graphs', () => {
+test('sparse new Map(entries) overflow fails closed in single-file and cross-module graphs', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0529', () => {
   const singleCases = [
     ['sparse-literal-key', `const e = []; e[50] = ['k0', 'eval']; const m = new Map(e); globalThis[m.get('k0')]('alert(1)');`],
     ['sparse-computed-key', `const e = []; const k = 'k' + 0; e[50] = [k, 'eval']; const m = new Map(e); globalThis[m.get('k0')]('alert(1)');`],
@@ -796,9 +798,9 @@ test('sparse new Map(entries) overflow fails closed in single-file and cross-mod
     true,
     'dense safe Map lookup assigned to textContent must stay allowed'
   );
-});
+}));
 
-test('branch overwrite, static nested throw, numeric coercion, and leading spread bind boundaries', () => {
+test('branch overwrite, static nested throw, numeric coercion, and leading spread bind boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0530', () => {
   const cases = [
     ['if-else-overwrite-eval-branch', `let k = 'safe'; if (globalThis.__cond) { k = 'eval'; } else { k = 'safe'; } globalThis[k]('alert(1)');`],
     ['if-else-overwrite-prior-eval', `let k = 'eval'; if (globalThis.__cond) { k = 'safe'; } else { k = 'safe'; } globalThis[k]('alert(1)');`],
@@ -831,9 +833,9 @@ test('branch overwrite, static nested throw, numeric coercion, and leading sprea
     true,
     'safe user function bound with literal spread must stay allowed'
   );
-});
+}));
 
-test('Object container limits, 3-module SCC mutation, preParsedJsAsts raw checks, and JSON raw checks', () => {
+test('Object container limits, 3-module SCC mutation, preParsedJsAsts raw checks, and JSON raw checks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0531', () => {
   const obj49Assign = Array.from({ length: 48 }, (_, i) => `k${i}: 'safe'`).concat(["k48: 'eval'"]).join(', ');
   const entries49 = make49SafePlusEvalEntries();
   assert.equal(
@@ -906,9 +908,9 @@ test('Object container limits, 3-module SCC mutation, preParsedJsAsts raw checks
     assert.equal(res.ok, false, `JSON forbidden raw sequence (${label}) must fail closed`);
     assert.ok(res.violations.some((v) => v.includes('ERR_BUNDLE_SYNTAX_INVALID')));
   }
-});
+}));
 
-test('long literal templates, null-prototype computed writes, URL overflow, and setAttribute overflow', () => {
+test('long literal templates, null-prototype computed writes, URL overflow, and setAttribute overflow', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0532', () => {
   const longBenign = 'x'.repeat(5000);
   assert.equal(
     analyzeSingle(`const el = document.createElement('div'); el.textContent = \`${longBenign}\`;`).ok,
@@ -980,9 +982,9 @@ test('long literal templates, null-prototype computed writes, URL overflow, and 
     false,
     'unknown dynamic attribute name must fail closed'
   );
-});
+}));
 
-test('nested descriptor getter, non-finite at() index, leading spread meta-bind, and pushed Map entries fail closed', () => {
+test('nested descriptor getter, non-finite at() index, leading spread meta-bind, and pushed Map entries fail closed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0533', () => {
   const nestedGetterCases = [
     [
       'inline-dot-get',
@@ -1040,4 +1042,4 @@ test('nested descriptor getter, non-finite at() index, leading spread meta-bind,
     true,
     'Pushed unresolved Map value used for non-sink textContent must stay allowed'
   );
-});
+}));

@@ -9,6 +9,8 @@ const {
   analyzeModuleGraph,
   isLinearTimeSafeRegex,
 } = require('../../packages/sdk/src/js-sink-analyzer');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function parseScript(src) {
   return acorn.parse(src, {
@@ -48,7 +50,7 @@ function assertSafe(src, label) {
   assert.deepEqual(res.violations, [], `Expected zero violations for: ${label}`);
 }
 
-test('string folding overflow, benign-drop token filtering, and bounded replace limits', () => {
+test('string folding overflow, benign-drop token filtering, and bounded replace limits', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0667', () => {
   // Long benign-prefixed string >64 chars carrying bare dangerous protocol word inside >24-item tuple list
   const longBenign = 'prefix_segment_value_alpha_beta_gamma_delta_epsilon_zeta_eta_theta_123456';
   const longBareProto = 'prefix_segment_value_alpha_beta_gamma_delta_epsilon_zeta javascript theta_987';
@@ -162,9 +164,9 @@ test('string folding overflow, benign-drop token filtering, and bounded replace 
      window[res]('1');`,
     'regex dollar-replacement growth exceeding MAX_FOLD_STRING_LEN'
   );
-});
+}));
 
-test('call argument overflow with spread of benign-overflow and regular arrays', () => {
+test('call argument overflow with spread of benign-overflow and regular arrays', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0668', () => {
   const bigBenign = Array.from({ length: 55 }, (_, i) => `'safeitem_${i}'`).join(',');
   const padArgs = Array.from({ length: 50 }, (_, i) => `'arg_${i}'`).join(',');
   assertBlocked(
@@ -204,9 +206,9 @@ test('call argument overflow with spread of benign-overflow and regular arrays',
      window[res]('1');`,
     'call argument list exceeding MAX_CALL_ARGS_OVERFLOW_SCAN'
   );
-});
+}));
 
-test('JSON.stringify and JSON.parse folding boundaries', () => {
+test('JSON.stringify and JSON.parse folding boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0669', () => {
   // Nested array with unresolvable item, union item, and >8 items
   assertBlocked(
     `function run(u) {
@@ -276,9 +278,9 @@ test('JSON.stringify and JSON.parse folding boundaries', () => {
      const out = s.trim();`,
     'JSON.stringify safe literal object with null replacer'
   );
-});
+}));
 
-test('array with, toSpliced, flat, string-array-like, merge candidates, and length/index writes', () => {
+test('array with, toSpliced, flat, string-array-like, merge candidates, and length/index writes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0670', () => {
   // Array.prototype.with invalid/missing/overflow/non-integer/out-of-range/multi-candidate indices
   assertBlocked(
     `const a = ['x', 'y'].with();
@@ -432,9 +434,9 @@ test('array with, toSpliced, flat, string-array-like, merge candidates, and leng
      window[a[55]]('1');`,
     'Object.defineProperty writing array index >= MAX_ARR_ITEMS'
   );
-});
+}));
 
-test('URL protocol guard narrowing inside user function if/else, switch, try, and loop returns', () => {
+test('URL protocol guard narrowing inside user function if/else, switch, try, and loop returns', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0671', () => {
   assertSafe(
     `function safeHref(raw) {
        const u = new URL(raw);
@@ -482,9 +484,9 @@ test('URL protocol guard narrowing inside user function if/else, switch, try, an
      window[switched(1)]('1');`,
     'switch/try/labeled return flow reaching privileged receiver'
   );
-});
+}));
 
-test('class this-aliasing, container destructuring, member mutations, legacy accessors, and method inlining', () => {
+test('class this-aliasing, container destructuring, member mutations, legacy accessors, and method inlining', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0672', () => {
   assertBlocked(
     `class AliasObj {
        constructor() {
@@ -619,9 +621,9 @@ test('class this-aliasing, container destructuring, member mutations, legacy acc
      new DeepChain().run();`,
     'class constructor deep method chain exceeding inline depth 6'
   );
-});
+}));
 
-test('class private field mutation inside instance methods', () => {
+test('class private field mutation inside instance methods', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0673', () => {
   assertBlocked(
     `class PrivMut {
        #k = 'ok';
@@ -650,9 +652,9 @@ test('class private field mutation inside instance methods', () => {
      const out = new PrivSafe().read();`,
     'unmutated benign private field read'
   );
-});
+}));
 
-test('regex matchAll capture group overflow and linear-time regex validation', () => {
+test('regex matchAll capture group overflow and linear-time regex validation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0674', () => {
   const manyGroups = '(a)'.repeat(50);
   assert.equal(isLinearTimeSafeRegex(manyGroups, 'g'), false);
   assert.equal(isLinearTimeSafeRegex('(a+)+$', ''), false);
@@ -678,9 +680,9 @@ test('regex matchAll capture group overflow and linear-time regex validation', (
      window[m[0]]('1');`,
     'matchAll with invalid RegExp syntax'
   );
-});
+}));
 
-test('object spread and Object.assign enumerable index props and overflow propagation', () => {
+test('object spread and Object.assign enumerable index props and overflow propagation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0675', () => {
   // Object spread and Object.assign copying literal strings and arrays
   const str60 = 'a'.repeat(60);
   const longArr = Array.from({ length: 55 }, (_, i) => `'x${i}'`).join(',');
@@ -757,9 +759,9 @@ test('object spread and Object.assign enumerable index props and overflow propag
      }`,
     'Object.assign with unresolved non-literal source'
   );
-});
+}));
 
-test('computed property precision, BigInt unary plus, and pure numeric index expressions', () => {
+test('computed property precision, BigInt unary plus, and pure numeric index expressions', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0676', () => {
   assertBlocked(`window[null];`, 'computed null property on window');
   assertBlocked(`window[undefined];`, 'computed undefined property on window');
   assertBlocked(`window[true];`, 'computed boolean property on window');
@@ -813,9 +815,9 @@ test('computed property precision, BigInt unary plus, and pure numeric index exp
      const f5 = frames[~idx + 2];`,
     'inline pure numeric unary and binary expressions as computed index'
   );
-});
+}));
 
-test('Promise executor AST budget overflow', () => {
+test('Promise executor AST budget overflow', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0677', () => {
   const fillerStmts = Array.from({ length: 140 }, (_, i) => `const v${i} = ${i};`).join('\n');
   assertBlocked(
     `new Promise((resolve) => {
@@ -826,9 +828,9 @@ test('Promise executor AST budget overflow', () => {
      });`,
     'Promise executor exceeding 128 AST node budget'
   );
-});
+}));
 
-test('Proxy handler prototype overflow, set/defineProperty/get traps, and dynamic keys', () => {
+test('Proxy handler prototype overflow, set/defineProperty/get traps, and dynamic keys', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0678', () => {
   const fiftyProps = Array.from({ length: 52 }, (_, i) => `p${i}: ${i}`).join(',');
   assertBlocked(
     `const proto = { ${fiftyProps} };
@@ -873,9 +875,9 @@ test('Proxy handler prototype overflow, set/defineProperty/get traps, and dynami
      }`,
     'Proxy with unknown handler accessed on privileged receiver'
   );
-});
+}));
 
-test('Object.groupBy and Map.groupBy bucket overflow and key overflow boundaries', () => {
+test('Object.groupBy and Map.groupBy bucket overflow and key overflow boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0679', () => {
   const items52 = Array.from({ length: 52 }, (_, i) => `'item_${i}'`).join(',');
   assertBlocked(
     `const g = Object.groupBy([${items52}], () => 'bucket');
@@ -901,9 +903,9 @@ test('Object.groupBy and Map.groupBy bucket overflow and key overflow boundaries
      });`,
     'Map.groupBy callback propagating element to privileged sink'
   );
-});
+}));
 
-test('Uint8Array.fromBase64 decoding boundaries and Object.defineProperty/defineProperties return propagation', () => {
+test('Uint8Array.fromBase64 decoding boundaries and Object.defineProperty/defineProperties return propagation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0680', () => {
   assertBlocked(
     `function run(raw) {
        const b = Uint8Array.fromBase64(raw);
@@ -952,9 +954,9 @@ test('Uint8Array.fromBase64 decoding boundaries and Object.defineProperty/define
     `Promise.try((k) => window[k]('1'), 'eval');`,
     'Promise.try forwarding argument into callback'
   );
-});
+}));
 
-test('Map/Set clear and delete invalidation and prototype meta container mismatched lengths', () => {
+test('Map/Set clear and delete invalidation and prototype meta container mismatched lengths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0681', () => {
   assertBlocked(
     `const m = new Map([['a', 'eval']]);
      m.clear();
@@ -1007,9 +1009,9 @@ test('Map/Set clear and delete invalidation and prototype meta container mismatc
      }`,
     'Reflect.apply splice with mismatched arg lengths'
   );
-});
+}));
 
-test('multi-descriptor defineProperties, Reflect.set, global prototype setters, and for-of overflow', () => {
+test('multi-descriptor defineProperties, Reflect.set, global prototype setters, and for-of overflow', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0682', () => {
   // Inline and mapped Object.defineProperties on array with length/index and setter
   assertBlocked(
     `const a = ['ok'];
@@ -1130,9 +1132,9 @@ test('multi-descriptor defineProperties, Reflect.set, global prototype setters, 
      }`,
     'for-of over DOM element list writing safe textContent'
   );
-});
+}));
 
-test('TypedArray parameter destructuring buffer/subarray/computed taint propagation', () => {
+test('TypedArray parameter destructuring buffer/subarray/computed taint propagation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0683', () => {
   assertBlocked(
     `function decodeBuf(view) {
        const { buffer } = view;
@@ -1160,9 +1162,9 @@ test('TypedArray parameter destructuring buffer/subarray/computed taint propagat
      window[decodeComp(bytes, 'buffer')]('1');`,
     'TypedArray param computed destructuring'
   );
-});
+}));
 
-test('meta callback overflow checks across Promise.try, JSON, Array.from, groupBy, and replace', () => {
+test('meta callback overflow checks across Promise.try, JSON, Array.from, groupBy, and replace', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0684', () => {
   const fnDecls = Array.from({ length: 14 }, (_, i) => `function f${i}(x) { return x; }`).join('\n');
   let pickExpr = 'f0';
   for (let i = 1; i < 14; i += 1) {
@@ -1223,9 +1225,9 @@ test('meta callback overflow checks across Promise.try, JSON, Array.from, groupB
     'String.prototype.replace.call with overflowed replacer target',
     /truncated|callable/i
   );
-});
+}));
 
-test('class inheritance Reflect.construct, ES2024/2025 builtin callbacks, and throw/catch escape', () => {
+test('class inheritance Reflect.construct, ES2024/2025 builtin callbacks, and throw/catch escape', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0685', () => {
   assertBlocked(
     `class Base {
        constructor(k) { window[k]('1'); }
@@ -1341,9 +1343,9 @@ test('class inheritance Reflect.construct, ES2024/2025 builtin callbacks, and th
      x.key = 'other';`,
     'returned non-identifier object literal does not alias local binding'
   );
-});
+}));
 
-test('cross-module analyzeModuleGraph container paths, export origin overflow, deferred settlers, and outer scope mutations', () => {
+test('cross-module analyzeModuleGraph container paths, export origin overflow, deferred settlers, and outer scope mutations', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0686', () => {
   // Returned-identifier container mutation propagated via module export
   const retIdentRes = scanModules({
     'store.js': `
@@ -1446,4 +1448,4 @@ test('cross-module analyzeModuleGraph container paths, export origin overflow, d
   });
   assert.equal(safeModRes.ok, true, `Expected safe bundle, got: ${JSON.stringify(safeModRes.violations)}`);
   assert.deepEqual(safeModRes.violations, []);
-});
+}));

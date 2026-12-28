@@ -43,6 +43,8 @@ const sdkBrowser = require('../../packages/sdk/src/browser');
 const { runSdkCli, checkSdkNodeVersion, cmdCheck, cmdBuildOrPack, scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
 const { isLinearTimeSafeRegex } = require('../../packages/sdk/src/js-sink-analyzer');
 const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('SEC');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -57,7 +59,7 @@ function rmSafe(dirPath) {
 // ============================================================================
 // TC-V410-A01: diagnostic-normalizer.js Fail-Closed Allowlist & Prototype Immunity
 // ============================================================================
-test('TC-V410-A01: diagnostic-normalizer enforces closed codes, HTTP mapping, maxSummaryLength, and Zero-Raw-Echo', () => {
+test('TC-V410-A01: diagnostic-normalizer enforces closed codes, HTTP mapping, maxSummaryLength, and Zero-Raw-Echo', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0114', () => {
   assert.ok(Array.isArray(DIAGNOSTIC_CATEGORIES) && DIAGNOSTIC_CATEGORIES.includes('auth') && DIAGNOSTIC_CATEGORIES.includes('rate_limit'));
   assert.equal(isStrictDiagnosticCode('ERR_NET_TIMEOUT'), true);
   assert.equal(isStrictDiagnosticCode('ERR_HTTP_429'), true);
@@ -150,12 +152,12 @@ test('TC-V410-A01: diagnostic-normalizer enforces closed codes, HTTP mapping, ma
   } finally {
     delete Object.prototype.get;
   }
-});
+}));
 
 // ============================================================================
 // TC-V410-A02: security-redactor linear-time O(N), sentinel idempotency & patterns
 // ============================================================================
-test('TC-V410-A02: security-redactor masks secrets in linear time and preserves sentinel idempotency', () => {
+test('TC-V410-A02: security-redactor masks secrets in linear time and preserves sentinel idempotency', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0115', () => {
   assert.equal(redactSensitiveText(null), '');
   assert.equal(redactSensitiveText(''), '');
 
@@ -205,14 +207,14 @@ test('TC-V410-A02: security-redactor masks secrets in linear time and preserves 
   const res2 = redactSensitiveText(adv2);
   assert.ok(res1.length <= 65536);
   assert.ok(res2.length <= 65536);
-});
+}));
 
 // ============================================================================
 // TC-V410-A03: Always-on ctx.security.sanitizeError, hasStructuredDiagnostics,
 //              corrupt config Fail-Closed, transport malicious reason rejection,
 //              and hardlink / O_NOFOLLOW protection
 // ============================================================================
-test('TC-V410-A03: ctx.security.sanitizeError works on restricted addons and host boundaries enforce Fail-Closed & hardlink guards', async (t) => {
+test('TC-V410-A03: ctx.security.sanitizeError works on restricted addons and host boundaries enforce Fail-Closed & hardlink guards', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0116', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0191'], async (t) => {
   // 1. Restricted addon (zero privileged permissions) gets hasStructuredDiagnostics & always-on sanitizeError
   const host = sdkEntry.createTestHost({ surface: 'desktop' });
   const restrictedManifest = {
@@ -439,12 +441,12 @@ test('TC-V410-A03: ctx.security.sanitizeError works on restricted addons and hos
     if (srv) await srv.dispose();
     rmSafe(tmpDir);
   }
-});
+}));
 
 // ============================================================================
 // TC-V410-B01: settingsBridge.rejectSecrets: true across manifest, Desktop, Remote & SDK
 // ============================================================================
-test('TC-V410-B01: settingsBridge.rejectSecrets blocks plaintext secrets with zero false positives end-to-end', async () => {
+test('TC-V410-B01: settingsBridge.rejectSecrets blocks plaintext secrets with zero false positives end-to-end', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0117', async () => {
   // 1. Core findPlaintextSecretInObject: zero false positives on normal config fields
   assert.equal(
     findPlaintextSecretInObject({
@@ -626,12 +628,12 @@ test('TC-V410-B01: settingsBridge.rejectSecrets blocks plaintext secrets with ze
   assert.ok(sdkNonObj instanceof Error && /ERR_SETTINGS_MUST_BE_OBJECT/.test(sdkNonObj.message));
   const sdkOk = await sdkCtx.settingsBridge.save({ maxTokens: 1024, cacheKey: 'v1' });
   assert.equal(sdkOk.ok, true);
-});
+}));
 
 // ============================================================================
 // TC-V410-B02: URL Pre-Parse Gate & IPv4-embedded / NAT64 IPv6 Blocking
 // ============================================================================
-test('TC-V410-B02: validateRawUrlSyntax, origin-guard, and isPrivateOrReservedIp enforce strict URL & IPv6 policies', () => {
+test('TC-V410-B02: validateRawUrlSyntax, origin-guard, and isPrivateOrReservedIp enforce strict URL & IPv6 policies', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0118', () => {
   // Forbidden syntax rejected BEFORE URL parsing
   assert.equal(validateRawUrlSyntax('https://api.example.com/\tpath').ok, false);
   assert.equal(validateRawUrlSyntax('https://api.example.com/\r\nX-Inject: 1').ok, false);
@@ -662,12 +664,12 @@ test('TC-V410-B02: validateRawUrlSyntax, origin-guard, and isPrivateOrReservedIp
     assert.equal(isPrivateOrReservedIp(blockedV6), true, `Expected blocked IPv6: ${blockedV6}`);
   }
   assert.equal(isPrivateOrReservedIp('2606:4700:4700::1111'), false);
-});
+}));
 
 // ============================================================================
 // TC-V410-B03: 4-Layer GitHub Updater lookupFn DI & DNS Pinning across Redirect Hops
 // ============================================================================
-test('TC-V410-B03: GitHub updater enforces DNS pre-resolution, IP pinning, and redirect rebinding defense across all layers', async () => {
+test('TC-V410-B03: GitHub updater enforces DNS pre-resolution, IP pinning, and redirect rebinding defense across all layers', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0119', async () => {
   // 1. Pre-Parse URL gate on validateAllowedGitHubUrl
   assert.equal(validateAllowedGitHubUrl('https://api.github.com/repos/a/b#frag').ok, false);
   assert.equal(validateAllowedGitHubUrl('https://@api.github.com/repos/a/b').ok, false);
@@ -796,13 +798,13 @@ test('TC-V410-B03: GitHub updater enforces DNS pre-resolution, IP pinning, and r
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
 // ============================================================================
 // TC-V410-C01: Strict SemVer 2.0.0, DOS Space-Padding, RFC 1952 GZIP,
 //              ag-addon --manifest/auto-discovery, @extenra/sdk/browser & build-sdk
 // ============================================================================
-test('TC-V410-C01: strict SemVer 2.0.0, DOS space-padding, RFC 1952 GZIP, ag-addon --manifest, and @extenra/sdk dist/browser contracts', () => {
+test('TC-V410-C01: strict SemVer 2.0.0, DOS space-padding, RFC 1952 GZIP, ag-addon --manifest, and @extenra/sdk dist/browser contracts', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0120', () => {
   // 1. Strict SemVer 2.0.0 across node-version-guard & ag-addon
   assert.equal(parseNodeMajor('24.0.0-rc.1'), 24);
   for (const bad of ['24.0.0-pre', '24.0.0-rc.1', '24.0.0-nightly', '024.0.0', '24.00.0', '24.0.1-01', '24.0.0-..', '24.0.0-' + 'a'.repeat(300)]) {
@@ -939,12 +941,12 @@ test('TC-V410-C01: strict SemVer 2.0.0, DOS space-padding, RFC 1952 GZIP, ag-add
   } finally {
     rmSafe(sdkTmp);
   }
-});
+}));
 
 // ============================================================================
 // TC-V410-H01: Hardening & Correctness Regression Suite (Part 1)
 // ============================================================================
-test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype guards, JSDoc, AST sinks, ReDoS, and arrow params', async () => {
+test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype guards, JSDoc, AST sinks, ReDoS, and arrow params', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0121', async () => {
   // 1. secrets-policy & remote-host-bridge resist Object.prototype setter, Map.prototype.get,
   //    Array.prototype.push, Set.prototype.has/add, globalThis.Set, RegExp.prototype.test, and String.prototype tampering
   let stolenSecret = null;
@@ -1345,12 +1347,12 @@ test('TC-V410-H01: verifies primordial safety, redirect stripping, prototype gua
     assert.equal(bundledAcorn.parse(goodCode, { ecmaVersion: 'latest', sourceType: 'script' }).type, 'Program');
     assert.equal(scanUnsafeSinksAst(goodCode).ok, true, `SDK scanner must accept valid JS: ${goodCode}`);
   }
-});
+}));
 
 // ============================================================================
 // TC-V410-A04: Kernel configBridge & context-v3 secrets/updates direct diagnostics & deep-freeze
 // ============================================================================
-test('TC-V410-A04: kernel configBridge and context-v3 deep-freeze direct diagnostics and synthesize on null bridge replies', async () => {
+test('TC-V410-A04: kernel configBridge and context-v3 deep-freeze direct diagnostics and synthesize on null bridge replies', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0122', async () => {
   const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
 
   let replyMode = 'direct';
@@ -1534,12 +1536,12 @@ test('TC-V410-A04: kernel configBridge and context-v3 deep-freeze direct diagnos
   assert.equal(Object.isFrozen(updReq.diagnostic), true);
 
   kernel.disposePlugin('diag-kernel-test', hostToken);
-});
+}));
 
 // ============================================================================
 // TC-V410-H02: Diagnostics, Remote Bridge, URL/IP, Redactor & Runtime Build Hardening Regressions
 // ============================================================================
-test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean safety, Remote rawText stripping, URL/IPv6/secret guards, Zero-Raw-Echo, and O(N) PEM redaction', async () => {
+test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean safety, Remote rawText stripping, URL/IPv6/secret guards, Zero-Raw-Echo, and O(N) PEM redaction', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0123', async () => {
   const http = require('node:http');
   const { verifyZeroDepTree } = require('../../scripts/build-runtime');
   const { isOriginAllowed } = require('../../src/adapters/remote-web/origin-guard');
@@ -2030,12 +2032,12 @@ test('TC-V410-H02: covers staged runtime require checks, DOMException/Boolean sa
   } finally {
     delete Object.prototype.diagnostic;
   }
-});
+}));
 
 // ============================================================================
 // TC-V410-H03: Shared-Realm Primordial Isolation, Species/Symbol.split, Getter TOCTOU, O(N) Visited & Class/Rest Parity
 // ============================================================================
-test('TC-V410-H03: isolates remote transport/bridge from prototype/species/Symbol.split/toJSON/Map hooks, closes TOCTOU/O(N^2), and matches Acorn class/rest rules', async () => {
+test('TC-V410-H03: isolates remote transport/bridge from prototype/species/Symbol.split/toJSON/Map hooks, closes TOCTOU/O(N^2), and matches Acorn class/rest rules', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0124', async () => {
   const {
     createRemoteHostTransport,
     createMemoryStorageFallback,
@@ -2633,4 +2635,4 @@ test('TC-V410-H03: isolates remote transport/bridge from prototype/species/Symbo
   const hugeTreeRes = validateUiTree({ type: 'stack', children: hugeChildren });
   assert.equal(hugeTreeRes.ok, false);
   assert.ok(hugeTreeRes.errors.length <= 4, `validateUiTree must stop after MAX_TREE_NODES, got ${hugeTreeRes.errors.length} errors`);
-});
+}));

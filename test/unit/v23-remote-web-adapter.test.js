@@ -1,250 +1,43 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const crypto = require('node:crypto');
-const { spawnSync } = require('node:child_process');
-const acorn = require('acorn');
-
-const { validateHostProfile } = require('../../src/core/host-profile-port');
-const { isValidHostBridgePort, wrapHostBridgePort } = require('../../src/runtime/renderer/host-bridge-port');
-const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
+  assert,
+  fs,
+  path,
+  spawnSync,
+  isValidHostBridgePort,
+  wrapHostBridgePort,
+  createRendererKernel,
   ANTIGRAVITY_REMOTE_WEB_PROFILE,
-  toBrowserRemoteWebProfile,
-} = require('../../src/profiles/antigravity-remote-web');
-const {
   SecurityPolicyError,
   normalizeOrigin,
   isOriginAllowed,
   assertAllowedOrigin,
-} = require('../../src/adapters/remote-web/origin-guard');
-const {
   assertValidPolicyName,
   createScopedTrustedTypesGuard,
-} = require('../../src/adapters/remote-web/trusted-types-guard');
-const {
   createElementSafe,
   clearChildrenSafe,
   createShadowContainer,
-} = require('../../src/adapters/remote-web/dom-guard');
-const {
   redactSecrets,
   createRemoteHostBridge,
-} = require('../../src/adapters/remote-web/remote-host-bridge');
-const { collectRemoteWebAddons } = require('../../src/adapters/remote-web/addon-collector');
-const { ACTIVE_HOST_ATTR, bootRemoteWebHost } = require('../../src/adapters/remote-web/remote-bootstrap');
-const {
+  collectRemoteWebAddons,
+  bootRemoteWebHost,
   EXTENSION_CONTENT_SCRIPT_FILENAME,
   normalizeMv3Version,
   buildExtensionMatchPatterns,
   buildMv3ExtensionManifest,
-} = require('../../src/adapters/remote-web/extension-manifest');
-const { buildRendererKernelBundleSource } = require('../../scripts/build-runtime');
-const {
-  REMOTE_BROWSER_MODULES,
-  verifyRemoteBundleAst,
-  buildDistRemote,
-} = require('../../scripts/build-remote');
-const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+  snapshotRendererBundleInMemory,
+  V4_BUNDLE_SPEC,
+  makeModuleBundleAddon,
+  REPO_ROOT,
+  makeTmpDir,
+  makeMockDom,
+} = require('./v23-remote-web-adapter.helpers');
+veridgerKind('UNIT');
 
-const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
-function makeModuleBundleAddon(pluginMeta, activateFn, extra = {}) {
-  return {
-    pluginMeta: { schemaVersion: 4, ...pluginMeta },
-    entryKey: 'index.js',
-    registerModules(defineJs) {
-      defineJs('index.js', (module) => {
-        module.exports = activateFn;
-      });
-    },
-    ...extra,
-  };
-}
-
-const REPO_ROOT = path.resolve(__dirname, '..', '..');
-
-function makeTmpDir(prefix = 'agy-v23-rw-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function sha256(str) {
-  return crypto.createHash('sha256').update(str, 'utf8').digest('hex');
-}
-
-function makeMockDom(origin = 'https://antigravity.google.com') {
-  const byId = new Map();
-  const listeners = new Map();
-
-  function makeEl(tag) {
-    const attrs = new Map();
-    const children = [];
-    const el = {
-      tagName: String(tag || 'DIV').toUpperCase(),
-      style: {},
-      textContent: '',
-      parentNode: null,
-      shadowRoot: null,
-      get children() {
-        return children;
-      },
-      get firstChild() {
-        return children.length > 0 ? children[0] : null;
-      },
-      get isConnected() {
-        return Boolean(this.parentNode || this === documentElement || this === body);
-      },
-      setAttribute(k, v) {
-        const key = String(k);
-        const val = String(v);
-        attrs.set(key, val);
-        if (key === 'id') byId.set(val, this);
-      },
-      getAttribute(k) {
-        return attrs.has(String(k)) ? attrs.get(String(k)) : null;
-      },
-      removeAttribute(k) {
-        attrs.delete(String(k));
-      },
-      appendChild(c) {
-        c.parentNode = this;
-        children.push(c);
-        return c;
-      },
-      removeChild(c) {
-        const idx = children.indexOf(c);
-        if (idx >= 0) children.splice(idx, 1);
-        c.parentNode = null;
-        return c;
-      },
-      addEventListener(type, fn) {
-        if (!listeners.has(type)) listeners.set(type, new Set());
-        listeners.get(type).add(fn);
-      },
-      removeEventListener(type, fn) {
-        if (listeners.has(type)) listeners.get(type).delete(fn);
-      },
-      attachShadow({ mode }) {
-        const sr = makeEl('#shadow-root');
-        sr.mode = mode;
-        sr.host = this;
-        this.shadowRoot = sr;
-        return sr;
-      },
-      getRootNode() {
-        let cur = this;
-        while (cur.parentNode) cur = cur.parentNode;
-        return cur;
-      },
-      querySelector(sel) {
-        const slotHostMatch = /^\[data-remote-addon-host-slot-host="([^"]+)"\]$/.exec(sel);
-        const queue = [...children];
-        while (queue.length > 0) {
-          const cur = queue.shift();
-          if (slotHostMatch && cur.getAttribute('data-remote-addon-host-slot-host') === slotHostMatch[1]) {
-            return cur;
-          }
-          if (cur.children && cur.children.length) queue.push(...cur.children);
-        }
-        return null;
-      },
-    };
-    return el;
-  }
-
-  const documentElement = makeEl('html');
-  const head = makeEl('head');
-  const body = makeEl('body');
-  documentElement.appendChild(head);
-  documentElement.appendChild(body);
-
-  const doc = {
-    documentElement,
-    head,
-    body,
-    createElement: makeEl,
-    getElementById(id) {
-      const found = byId.get(String(id)) || null;
-      return found && found.isConnected ? found : null;
-    },
-    querySelector(sel) {
-      return documentElement.querySelector(sel);
-    },
-    addEventListener() {},
-    removeEventListener() {},
-  };
-
-  const win = {
-    location: { href: `${origin}/workspace`, origin },
-    addEventListener(type, fn) {
-      if (!listeners.has(type)) listeners.set(type, new Set());
-      listeners.get(type).add(fn);
-    },
-    removeEventListener(type, fn) {
-      if (listeners.has(type)) listeners.get(type).delete(fn);
-    },
-  };
-
-  return { doc, win };
-}
-
-test('TC-RW-001: src/adapters/remote-web/ has zero vendor literals, zero HTML sinks, and browser modules have zero Node imports', () => {
-  const adapterDir = path.join(REPO_ROOT, 'src', 'adapters', 'remote-web');
-  const allFiles = fs.readdirSync(adapterDir).filter((n) => n.endsWith('.js'));
-  assert.ok(allFiles.length >= 6);
-
-  const vendorForbidden = [/antigravity/i, /data-agy-/i, /\bAGY_/];
-  for (const name of allFiles) {
-    const full = path.join(adapterDir, name);
-    const src = fs.readFileSync(full, 'utf8');
-    for (const re of vendorForbidden) {
-      assert.equal(re.test(src), false, `Vendor literal ${re} leaked into src/adapters/remote-web/${name}`);
-    }
-  }
-
-  const nodeForbidden = [
-    /require\(['"](?:node:)?fs['"]\)/,
-    /require\(['"](?:node:)?path['"]\)/,
-    /require\(['"](?:node:)?os['"]\)/,
-    /require\(['"](?:node:)?crypto['"]\)/,
-    /require\(['"]electron['"]\)/,
-  ];
-  for (const relId of REMOTE_BROWSER_MODULES) {
-    const name = relId.slice(2);
-    const src = fs.readFileSync(path.join(adapterDir, name), 'utf8');
-    for (const re of nodeForbidden) {
-      assert.equal(re.test(src), false, `Node/Electron import ${re} leaked into browser module ${name}`);
-    }
-    const astCheck = verifyRemoteBundleAst(src, { isHostBundle: true });
-    assert.equal(astCheck.ok, true, `AST violation in ${name}: ${JSON.stringify(astCheck.violations)}`);
-  }
-});
-
-test('TC-RW-002: ANTIGRAVITY_REMOTE_WEB_PROFILE satisfies core HostProfile contract and browser serialization', () => {
-  const res = validateHostProfile(ANTIGRAVITY_REMOTE_WEB_PROFILE);
-  assert.equal(res.ok, true);
-  assert.equal(ANTIGRAVITY_REMOTE_WEB_PROFILE.id, 'antigravity-remote-web');
-  assert.deepEqual(ANTIGRAVITY_REMOTE_WEB_PROFILE.compatibleHostProfiles, ['antigravity-desktop']);
-  assert.deepEqual(ANTIGRAVITY_REMOTE_WEB_PROFILE.supportedCapabilities, ['renderer']);
-  assert.deepEqual(ANTIGRAVITY_REMOTE_WEB_PROFILE.allowedOrigins, [
-    'https://antigravity.google.com',
-    'https://antigravity.static.usercontent.goog',
-  ]);
-
-  const browserProfile = toBrowserRemoteWebProfile(ANTIGRAVITY_REMOTE_WEB_PROFILE);
-  const minimalBrowserProfile = toBrowserRemoteWebProfile({ id: 'minimal-rw', allowedOrigins: ['https://example.test'] });
-  assert.deepEqual(minimalBrowserProfile.delegatedIframeSelectors, []);
-  assert.equal(minimalBrowserProfile.settingsUi, null);
-  const serialized = JSON.stringify(browserProfile);
-  assert.equal(typeof serialized, 'string');
-  assert.equal('resolvePaths' in browserProfile, false);
-  assert.equal('resolveConfigScopes' in browserProfile, false);
-});
-
-test('TC-RW-003: origin-guard enforces fail-closed allowlist and rejects lookalikes, credentials, and unsafe schemes', () => {
+test('TC-RW-003: origin-guard enforces fail-closed allowlist and rejects lookalikes, credentials, and unsafe schemes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0044', () => {
   const policy = { allowedOrigins: ['https://antigravity.google.com'] };
   assert.equal(assertAllowedOrigin('https://antigravity.google.com/chat?x=1', policy), 'https://antigravity.google.com');
 
@@ -277,9 +70,9 @@ test('TC-RW-003: origin-guard enforces fail-closed allowlist and rejects lookali
     }).ok,
     true
   );
-});
+}));
 
-test('TC-RW-004: trusted-types-guard rejects forbidden policy names and refuses HTML sinks', () => {
+test('TC-RW-004: trusted-types-guard rejects forbidden policy names and refuses HTML sinks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0045', () => {
   for (const bad of ['default', 'DEFAULT', 'dompurify', 'angular', 'goog#html', 'lit-html', '', 'Bad Name!']) {
     assert.throws(() => assertValidPolicyName(bad), SecurityPolicyError);
   }
@@ -305,9 +98,9 @@ test('TC-RW-004: trusted-types-guard rejects forbidden policy names and refuses 
   assert.equal(g1.createSafeScriptUrl('https://antigravity.google.com/app.js'), 'https://antigravity.google.com/app.js');
   assert.throws(() => g1.createSafeScriptUrl('https://evil.example/app.js'), SecurityPolicyError);
   assert.throws(() => g1.assertNoHtmlSink(), SecurityPolicyError);
-});
+}));
 
-test('TC-RW-005: dom-guard blocks dangerous tags, inline handlers, and javascript: URLs', () => {
+test('TC-RW-005: dom-guard blocks dangerous tags, inline handlers, and javascript: URLs', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0046', () => {
   const { doc } = makeMockDom();
   assert.throws(() => createElementSafe(doc, 'script'), SecurityPolicyError);
   assert.throws(() => createElementSafe(doc, 'iframe'), SecurityPolicyError);
@@ -325,9 +118,9 @@ test('TC-RW-005: dom-guard blocks dangerous tags, inline handlers, and javascrip
   assert.equal(shadow.hostEl.getAttribute('data-addon-host-ignore'), 'true');
   assert.equal(shadow.hostEl.getAttribute('data-test-nt'), 'true');
   assert.ok(shadow.shadowRoot);
-});
+}));
 
-test('TC-RW-006: createRemoteHostBridge implements HostBridgePort cleanly with kernel.js, local persistence, redaction, and Config Bridge OCP', async () => {
+test('TC-RW-006: createRemoteHostBridge implements HostBridgePort cleanly with kernel.js, local persistence, redaction, and Config Bridge OCP', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0047', async () => {
   const { doc, win } = makeMockDom();
   const backing = new Map();
   const storage = {
@@ -444,9 +237,9 @@ test('TC-RW-006: createRemoteHostBridge implements HostBridgePort cleanly with k
   const writeBlocked = await bridge.port.writeConfigScope('cfg-addon', 'scope-ro', '{}');
   assert.equal(writeBlocked.ok, false);
   assert.equal(writeBlocked.reason, 'ERR_REMOTE_CONFIG_BRIDGE_READ_ONLY');
-});
+}));
 
-test('TC-RW-007: collectRemoteWebAddons auto-includes desktop v2 renderer addons, skips mainHook safely, honors opt-out and SHA-256 trust policy', () => {
+test('TC-RW-007: collectRemoteWebAddons auto-includes desktop v2 renderer addons, skips mainHook safely, honors opt-out and SHA-256 trust policy', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0048', () => {
   const tmpDir = makeTmpDir('agy-v23-collect-');
   try {
     const pluginsRootDir = path.join(tmpDir, 'plugins');
@@ -598,9 +391,9 @@ test('TC-RW-007: collectRemoteWebAddons auto-includes desktop v2 renderer addons
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-RW-008: bootRemoteWebHost aborts fail-closed on disallowed origin and runs packed addons cleanly on allowed origin', async () => {
+test('TC-RW-008: bootRemoteWebHost aborts fail-closed on disallowed origin and runs packed addons cleanly on allowed origin', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0049', async () => {
   // Disallowed origin -> 0 DOM mounts
   const blockedDom = makeMockDom('https://evil.example');
   const blockedKernel = createRendererKernel(blockedDom.doc, blockedDom.win);
@@ -656,117 +449,9 @@ test('TC-RW-008: bootRemoteWebHost aborts fail-closed on disallowed origin and r
   assert.equal(capturedSurface, 'remote-web');
   assert.equal(okRes.controller.getAddonStates()[0].status, 'active');
   okRes.controller.dispose();
-});
+}));
 
-test('TC-RW-009: build-remote.js produces deterministic host-only bundles, MV3 extension, and enforces expanded Acorn AST security gate', () => {
-  // Negative AST security checks (direct + computed + global/Reflect + v2.6.0 TrustedTypes/CSP sinks)
-  assert.equal(verifyRemoteBundleAst('el.innerHTML = "<b>x</b>";').ok, false);
-  assert.equal(verifyRemoteBundleAst('el["outerHTML"] = "x";').ok, false);
-  assert.equal(verifyRemoteBundleAst('el.setHTMLUnsafe("<b>x</b>");').ok, false);
-  assert.equal(verifyRemoteBundleAst('frame.srcdoc = "<p>x</p>";').ok, false);
-  assert.equal(verifyRemoteBundleAst('range.createContextualFragment("<b>x</b>");').ok, false);
-  assert.equal(verifyRemoteBundleAst('parser.parseFromString("<b>x</b>", "text/html");').ok, false);
-  assert.equal(verifyRemoteBundleAst('document.write("x");').ok, false);
-  assert.equal(verifyRemoteBundleAst('document["write"]("x");').ok, false);
-  assert.equal(verifyRemoteBundleAst('document["writeln"]("x");').ok, false);
-  assert.equal(verifyRemoteBundleAst('window.document["write"]("x");').ok, false);
-  assert.equal(verifyRemoteBundleAst('eval("1+1");').ok, false);
-  assert.equal(verifyRemoteBundleAst('window.eval("1+1");').ok, false);
-  assert.equal(verifyRemoteBundleAst('globalThis["eval"]("1+1");').ok, false);
-  assert.equal(verifyRemoteBundleAst('new Function("return 1")();').ok, false);
-  assert.equal(verifyRemoteBundleAst('new window.Function("return 1")();').ok, false);
-  assert.equal(verifyRemoteBundleAst('Reflect.construct(Function, ["return 1"]);').ok, false);
-  assert.equal(verifyRemoteBundleAst('Reflect.apply(eval, null, ["1"]);').ok, false);
-  assert.equal(verifyRemoteBundleAst('require("node:fs");').ok, false);
-  assert.equal(verifyRemoteBundleAst('trustedTypes.createPolicy("default", {});').ok, false);
-  assert.equal(verifyRemoteBundleAst('trustedTypes["createPolicy"]("default", {});').ok, false);
-  assert.equal(verifyRemoteBundleAst('trustedTypes.createPolicy(`default`, {});').ok, false);
-  assert.equal(verifyRemoteBundleAst('setTimeout("alert(1)", 0);').ok, false);
-  assert.equal(verifyRemoteBundleAst('window.setInterval(`tick()`, 50);').ok, false);
-  assert.equal(verifyRemoteBundleAst('document.createElement("script");').ok, false);
-  assert.equal(verifyRemoteBundleAst('document.createElementNS("http://www.w3.org/1999/xhtml", "script");').ok, false);
-  assert.equal(verifyRemoteBundleAst('new Worker("worker.js");').ok, false);
-  assert.equal(verifyRemoteBundleAst('new window.SharedWorker("shared.js");').ok, false);
-  assert.equal(verifyRemoteBundleAst('el.setAttribute("onclick", "alert(1)");').ok, false);
-  assert.equal(verifyRemoteBundleAst('el.setAttributeNS(null, "onload", "alert(1)");').ok, false);
-
-  // Positive AST checks for legitimate browser calls
-  assert.equal(
-    verifyRemoteBundleAst('setTimeout(function() {}, 10); document.createElement("div"); el.setAttribute("data-onclick", "1");').ok,
-    true
-  );
-
-  const dirA = makeTmpDir('agy-v26-dist-a-');
-  const dirB = makeTmpDir('agy-v26-dist-b-');
-  try {
-    const resA = buildDistRemote({ targetDir: dirA, noAddons: true, hostVersion: '2.6.0' });
-    const resB = buildDistRemote({ targetDir: dirB, noAddons: true, hostVersion: '2.6.0' });
-    assert.equal(resA.ok, true);
-    assert.equal(resA.buildManifest.mode, 'host-only');
-    assert.equal(resA.buildManifest.addonCount, 0);
-    assert.equal(resA.buildManifest.buildSha256, resB.buildManifest.buildSha256);
-
-    const userJs = fs.readFileSync(path.join(dirA, 'antigravity-remote.user.js'), 'utf8');
-    assert.ok(userJs.includes('// @match        https://antigravity.google.com/*'));
-    assert.ok(userJs.includes('// @inject-into  content'));
-    assert.ok(userJs.includes('// @grant        GM_getValue'));
-    assert.ok(userJs.includes('// @grant        GM_setValue'));
-    assert.ok(userJs.includes('// @grant        GM_deleteValue'));
-    assert.equal(resA.buildManifest.userscript.injectInto, 'content');
-
-    // v2.7.0 modular @require host library & .meta.js are deterministic and AST-clean
-    const hostLibA = fs.readFileSync(path.join(dirA, 'antigravity-remote-host.lib.js'), 'utf8');
-    const hostLibB = fs.readFileSync(path.join(dirB, 'antigravity-remote-host.lib.js'), 'utf8');
-    const metaA = fs.readFileSync(path.join(dirA, 'antigravity-remote.meta.js'), 'utf8');
-    const metaB = fs.readFileSync(path.join(dirB, 'antigravity-remote.meta.js'), 'utf8');
-    assert.equal(hostLibA, hostLibB);
-    assert.equal(metaA, metaB);
-    assert.equal(hostLibA.includes('==UserScript=='), false);
-    assert.ok(metaA.includes('// ==UserScript=='));
-    assert.ok(metaA.includes('// @inject-into  content'));
-    assert.equal(verifyRemoteBundleAst(hostLibA, { isHostBundle: true }).ok, true);
-    assert.doesNotThrow(() => acorn.parse(hostLibA, { ecmaVersion: 'latest', sourceType: 'script' }));
-
-    // MV3 unpacked browser extension output is deterministic, AST-clean, and ISOLATED world
-    const extManifestRawA = fs.readFileSync(path.join(dirA, 'extension', 'manifest.json'), 'utf8');
-    const extManifestRawB = fs.readFileSync(path.join(dirB, 'extension', 'manifest.json'), 'utf8');
-    const extScriptA = fs.readFileSync(path.join(dirA, 'extension', EXTENSION_CONTENT_SCRIPT_FILENAME), 'utf8');
-    const extScriptB = fs.readFileSync(path.join(dirB, 'extension', EXTENSION_CONTENT_SCRIPT_FILENAME), 'utf8');
-    assert.equal(extManifestRawA, extManifestRawB);
-    assert.equal(extScriptA, extScriptB);
-    const extManifest = JSON.parse(extManifestRawA);
-    const expectedContentSha8 = resA.buildManifest.files[`extension/${EXTENSION_CONTENT_SCRIPT_FILENAME}`].slice(0, 8);
-    assert.equal(extManifest.manifest_version, 3);
-    assert.equal(extManifest.version, '2.6.0');
-    assert.equal(extManifest.version_name, `2.6.0 (${expectedContentSha8})`);
-    assert.equal(resA.buildManifest.extension.versionName, extManifest.version_name);
-    assert.equal(extManifest.content_scripts[0].world, 'ISOLATED');
-    assert.deepEqual(extManifest.content_scripts[0].js, [EXTENSION_CONTENT_SCRIPT_FILENAME]);
-    assert.deepEqual(extManifest.permissions, ['storage']);
-    assert.equal('host_permissions' in extManifest, false);
-    assert.equal('background' in extManifest, false);
-    assert.equal('web_accessible_resources' in extManifest, false);
-    const extAst = verifyRemoteBundleAst(extScriptA, { isHostBundle: true });
-    assert.equal(extAst.ok, true, `extension content-script AST failed: ${JSON.stringify(extAst.violations)}`);
-    assert.doesNotThrow(() => acorn.parse(extScriptA, { ecmaVersion: 'latest', sourceType: 'script' }));
-
-    // v5.0.0 retired bookmarklet generation completely; bookmarklet.txt is never emitted and stale legacy bookmarklet.txt is pruned
-    assert.equal(fs.existsSync(path.join(dirA, 'bookmarklet.txt')), false);
-    assert.equal('bookmarklet' in resA.buildManifest, false);
-
-    // In-place rebuild prunes stale legacy bookmarklet.txt without deleting extension dir
-    fs.writeFileSync(path.join(dirA, 'bookmarklet.txt'), 'javascript:void(0);', 'utf8');
-    const rebuildRes = buildDistRemote({ targetDir: dirA, noAddons: true, hostVersion: '5.0.0' });
-    assert.equal(rebuildRes.ok, true);
-    assert.equal(fs.existsSync(path.join(dirA, 'bookmarklet.txt')), false);
-    assert.equal(fs.existsSync(path.join(dirA, 'extension', 'manifest.json')), true);
-  } finally {
-    fs.rmSync(dirA, { recursive: true, force: true });
-    fs.rmSync(dirB, { recursive: true, force: true });
-  }
-});
-
-test('TC-RW-010: Regressions (check:remote mode mismatch, control-char URL & extra attr, re-boot after dispose)', async () => {
+test('TC-RW-010: Regressions (check:remote mode mismatch, control-char URL & extra attr, re-boot after dispose)', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0050', async () => {
   // control-char URL obfuscation & invalid extraNoTranslateAttributes
   const { doc: guardDoc } = makeMockDom('https://antigravity.google.com/workspace');
   assert.throws(
@@ -878,141 +563,9 @@ test('TC-RW-010: Regressions (check:remote mode mismatch, control-char URL & ext
   assert.equal(boot2.controller.getAddonStates()[0].status, 'active');
   assert.ok(store2.getItem(settingsKey));
   boot2.controller.dispose();
-});
+}));
 
-test('TC-RW-011: build-remote CLI resolves default trust-policy & config.json paths, preserves explicit null, and filters unsafe extraNoTranslateAttributes', async () => {
-  const tmpHome = makeTmpDir('agy-v24-cli-default-paths-');
-  const tmpOutDir = makeTmpDir('agy-v24-cli-out-');
-  try {
-    const addonsDir = path.join(tmpHome, '.gemini', 'antigravity', 'addons.d');
-    const pluginsRootDir = path.join(tmpHome, '.gemini', 'config', 'plugins');
-    const configJsonPath = path.join(tmpHome, '.gemini', 'config', 'config.json');
-    const trustPolicyPath = path.join(tmpHome, '.gemini', 'antigravity', 'trust-policy.json');
-    fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(pluginsRootDir, { recursive: true });
-
-    const enabledSrc = 'module.exports = function(addonHost) { addonHost.ui.registerCommand("ok", { label: "OK", run: () => 1 }); };\n';
-    const disabledSrc = 'module.exports = function(addonHost) { addonHost.ui.registerCommand("off", { label: "OFF", run: () => 0 }); };\n';
-    const enabledDir = path.join(pluginsRootDir, 'trusted-enabled');
-    const disabledDir = path.join(pluginsRootDir, 'trusted-disabled');
-    fs.mkdirSync(path.join(enabledDir, 'src'), { recursive: true });
-    fs.mkdirSync(path.join(disabledDir, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(enabledDir, 'src', 'index.js'), enabledSrc, 'utf8');
-    fs.writeFileSync(path.join(disabledDir, 'src', 'index.js'), disabledSrc, 'utf8');
-
-    for (const id of ['trusted-enabled', 'trusted-disabled']) {
-      fs.writeFileSync(
-        path.join(addonsDir, `${id}.json`),
-        JSON.stringify({
-          schemaVersion: 4,
-          pluginId: id,
-          displayName: id,
-          version: '1.0.0',
-          trustLevel: 'trusted',
-          capabilities: ['renderer'],
-          entry: { rendererBundle: V4_BUNDLE_SPEC },
-          compatibility: { hostProfile: 'antigravity-desktop', minHostVersion: '2.3.0' },
-          isolation: { noTranslate: true, i18nSelfManaged: true },
-        }),
-        'utf8'
-      );
-    }
-
-    fs.writeFileSync(
-      trustPolicyPath,
-      JSON.stringify({
-        schemaVersion: 2,
-        approved: {
-          'trusted-enabled': { rendererMode: 'bundle', rendererBundleSha256: snapshotRendererBundleInMemory(enabledDir, V4_BUNDLE_SPEC).bundleSha256 },
-          'trusted-disabled': { rendererMode: 'bundle', rendererBundleSha256: snapshotRendererBundleInMemory(disabledDir, V4_BUNDLE_SPEC).bundleSha256 },
-        },
-      }),
-      'utf8'
-    );
-    fs.writeFileSync(
-      configJsonPath,
-      JSON.stringify({
-        plugins: {
-          'trusted-enabled': { enabled: true },
-          'trusted-disabled': { enabled: false },
-        },
-      }),
-      'utf8'
-    );
-
-    // 1. Default CLI invocation (NO --trust-policy and NO --config-json flags) MUST resolve profile defaults
-    const buildRemoteScript = path.join(REPO_ROOT, 'scripts', 'build-remote.js');
-    const cliRes = spawnSync(process.execPath, [buildRemoteScript, '--out-dir', tmpOutDir], {
-      env: { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome },
-      encoding: 'utf8',
-    });
-    assert.equal(cliRes.status, 0, cliRes.stderr);
-    const cliOut = JSON.parse(cliRes.stdout);
-    assert.equal(cliOut.ok, true);
-    assert.equal(cliOut.addonCount, 1);
-    assert.equal(cliOut.rejectedCount, 0);
-    const builtManifest = JSON.parse(fs.readFileSync(path.join(tmpOutDir, 'build-manifest.json'), 'utf8'));
-    assert.deepEqual(
-      builtManifest.addons.map((a) => a.pluginId),
-      ['trusted-enabled']
-    );
-
-    // 2. Programmatic explicit null MUST still disable trustPolicyPath / configJsonPath fallback
-    const nullOutDir = path.join(tmpOutDir, 'explicit-null');
-    const nullRes = buildDistRemote({
-      targetDir: nullOutDir,
-      addonsDir,
-      pluginsRootDir,
-      configJsonPath: null,
-      trustPolicyPath: null,
-      hostVersion: '2.4.0',
-    });
-    assert.equal(nullRes.ok, true);
-    assert.equal(nullRes.buildManifest.addonCount, 0);
-    assert.equal(nullRes.buildManifest.rejectedCount, 2);
-
-    // bootRemoteWebHost filters unsafe profile.extraNoTranslateAttributes BEFORE kernel.boot
-    const { doc, win } = makeMockDom('https://antigravity.google.com/workspace');
-    const kernel = createRendererKernel(doc, win);
-    let mountedHostEl = null;
-    const f7Res = await bootRemoteWebHost({
-      doc,
-      win,
-      kernel,
-      profile: {
-        ...ANTIGRAVITY_REMOTE_WEB_PROFILE,
-        extraNoTranslateAttributes: ['data-safe-f7', 'onclick', 'bad attr', '123invalid'],
-      },
-      packedAddons: [
-        makeModuleBundleAddon(
-          {
-            pluginId: 'f7-slot-addon',
-            displayName: 'Extra Attr Slot',
-            version: '1.0.0',
-            trustLevel: 'restricted',
-            uiSlots: [{ slot: 'status-bar', slotId: 'f7.bar', anchor: 'status-bar', shadow: false }],
-          },
-          (handle) => {
-            const modal = handle.ui.openModal({ title: 'Attr Test', tree: { type: 'text', text: 'ok' } });
-            mountedHostEl = modal && modal.element ? modal.element : doc.body.children[doc.body.children.length - 1];
-          }
-        ),
-      ],
-    });
-    assert.equal(f7Res.ok, true);
-    assert.ok(mountedHostEl);
-    assert.equal(mountedHostEl.getAttribute('data-safe-f7'), 'true');
-    assert.equal(mountedHostEl.getAttribute('onclick'), null);
-    assert.equal(mountedHostEl.getAttribute('bad attr'), null);
-    assert.equal(mountedHostEl.getAttribute('123invalid'), null);
-    f7Res.controller.dispose();
-  } finally {
-    fs.rmSync(tmpHome, { recursive: true, force: true });
-    fs.rmSync(tmpOutDir, { recursive: true, force: true });
-  }
-});
-
-test('TC-RW-012: extension-manifest.js validates MV3 versions/origins fail-closed and generates vendor-neutral ISOLATED manifests', () => {
+test('TC-RW-012: extension-manifest.js validates MV3 versions/origins fail-closed and generates vendor-neutral ISOLATED manifests', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0051', () => {
   assert.equal(normalizeMv3Version('2.6.0'), '2.6.0');
   assert.equal(normalizeMv3Version('v2.6.0-rc.1+build7'), '2.6.0');
   assert.equal(normalizeMv3Version('1.2.3.4'), '1.2.3.4');
@@ -1067,98 +620,4 @@ test('TC-RW-012: extension-manifest.js validates MV3 versions/origins fail-close
   assert.equal('background' in manifest, false);
   assert.equal('web_accessible_resources' in manifest, false);
   assert.equal(/antigravity/i.test(JSON.stringify(manifest)), false);
-});
-
-test('TC-RW-013: Remote Web kernel slimming removes host-settings-ui; bootRemoteWebHost enforces cross-world guard and reports failed addons once', async () => {
-  const desktopKernelSrc = buildRendererKernelBundleSource({ includeHostSettingsUi: true });
-  const remoteKernelSrc = buildRendererKernelBundleSource({ includeHostSettingsUi: false });
-  assert.ok(
-    desktopKernelSrc.length - remoteKernelSrc.length >= 55000,
-    `Expected >= 55KB slimming savings, got ${desktopKernelSrc.length - remoteKernelSrc.length}`
-  );
-  assert.equal(remoteKernelSrc.includes('ah-sync-card'), false);
-  assert.equal(remoteKernelSrc.includes('copy-extension-path'), false);
-  const remoteAst = verifyRemoteBundleAst(remoteKernelSrc, { isHostBundle: true });
-  assert.equal(remoteAst.ok, true, `Slimmed kernel AST failed: ${JSON.stringify(remoteAst.violations)}`);
-
-  // Cross-world duplicate-boot guard + failed addon early drawer mount & single error entry
-  const { doc, win: isolatedWin } = makeMockDom('https://antigravity.google.com/workspace');
-  const mainWorldWin = {
-    location: { href: 'https://antigravity.google.com/workspace', origin: 'https://antigravity.google.com' },
-    addEventListener() {},
-    removeEventListener() {},
-  };
-
-  const k1 = createRendererKernel(doc, isolatedWin);
-  const boot1 = await bootRemoteWebHost({
-    doc,
-    win: isolatedWin,
-    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
-    kernel: k1,
-    packedAddons: [
-      makeModuleBundleAddon(
-        {
-          pluginId: 'boom-addon',
-          displayName: 'Boom Addon',
-          version: '1.0.0',
-          trustLevel: 'restricted',
-          uiSlots: [],
-        },
-        () => {
-          throw new Error('BOOM_IN_ADDON');
-        }
-      ),
-    ],
-  });
-  assert.equal(boot1.ok, true);
-  assert.equal(doc.documentElement.getAttribute(ACTIVE_HOST_ATTR), ANTIGRAVITY_REMOTE_WEB_PROFILE.id);
-  assert.equal(boot1.controller.getAddonStates()[0].status, 'failed');
-  assert.equal(boot1.controller.getErrors().length, 1, 'Failed addon error must not be double-reported');
-  assert.ok(boot1.controller.getErrors()[0].detail.includes('BOOM_IN_ADDON'));
-
-  // Pill dot must reflect error state
-  function findByClass(node, cls) {
-    if (!node) return null;
-    const c = typeof node.getAttribute === 'function' ? node.getAttribute('class') || '' : '';
-    if (c.split(/\s+/).includes(cls)) return node;
-    const kids = node.children || [];
-    for (let i = 0; i < kids.length; i += 1) {
-      const hit = findByClass(kids[i], cls);
-      if (hit) return hit;
-    }
-    return null;
-  }
-  const dotEl = findByClass(boot1.controller.drawerUi.shadowRoot, 'rah-dot');
-  assert.ok(dotEl, 'Drawer pill dot must be rendered');
-  assert.ok(String(dotEl.getAttribute('class') || '').includes('has-error'));
-
-  // Second boot sharing the same document must detect same-world peerCoexist duplicate boot via WeakMap registry
-  const k2 = createRendererKernel(doc, mainWorldWin);
-  const crossBoot = await bootRemoteWebHost({
-    doc,
-    win: mainWorldWin,
-    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
-    kernel: k2,
-    packedAddons: [],
-  });
-  assert.equal(crossBoot.ok, true);
-  assert.equal(crossBoot.alreadyBooted, true);
-  assert.equal(crossBoot.crossWorld, false);
-  assert.equal(crossBoot.peerCoexist, true);
-  assert.equal(crossBoot.controller, null);
-
-  // Disposing first boot clears ACTIVE_HOST_ATTR and allows clean re-boot
-  boot1.controller.dispose();
-  assert.equal(doc.documentElement.getAttribute(ACTIVE_HOST_ATTR), null);
-
-  const bootAfterDispose = await bootRemoteWebHost({
-    doc,
-    win: mainWorldWin,
-    profile: ANTIGRAVITY_REMOTE_WEB_PROFILE,
-    kernel: k2,
-    packedAddons: [],
-  });
-  assert.equal(bootAfterDispose.ok, true);
-  assert.equal(bootAfterDispose.alreadyBooted, false);
-  bootAfterDispose.controller.dispose();
-});
+}));

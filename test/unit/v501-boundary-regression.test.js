@@ -1,17 +1,14 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const crypto = require('node:crypto');
-const acorn = require('acorn');
-
-const REPO_ROOT = path.resolve(__dirname, '..', '..');
-
-const { analyzeEstreeProgram, isLinearTimeSafeRegex } = require('../../packages/sdk/src/js-sink-analyzer');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
+  assert,
+  fs,
+  path,
+  crypto,
+  REPO_ROOT,
+  isLinearTimeSafeRegex,
   isUnsafePlatformPath,
   hasTrailingDotOrSpaceSegment,
   lstatSafeNoFollow,
@@ -22,65 +19,56 @@ const {
   renameWithTransientRetrySync,
   renameWithTransientRetryAsync,
   unlinkTempNoFollowSafe,
-} = require('../../src/adapters/fs-safety');
-const {
   acquireExclusiveLockDetailed,
   releaseExclusiveLock,
   writeAtomicSync,
-} = require('../../src/adapters/fs-lock-atomic');
-const {
   normalizeOrigin,
   isOriginAllowed,
   assertAllowedOrigin,
-} = require('../../src/adapters/remote-web/origin-guard');
-const {
   sanitizeBusPayload,
   validateServicePermissions,
-} = require('../../src/core/service-bus-policy');
-const {
   buildDeterministicTarGz,
   packRuntimeRelease,
-} = require('../../scripts/pack-runtime-release');
-const buildRemote = require('../../scripts/build-remote');
-const {
+  buildRemote,
   TEST_HOST_SURFACE,
   TEST_HOST_ERROR,
   createTestHost,
-} = require('../../packages/sdk/src/test-host');
-const {
   readRemotePreferencesFile,
   readHostPreferencesFile,
-} = require('../../src/runtime/main/host-admin-service');
-const {
   checkAncestorSymlinks,
   createConfigBridge,
-} = require('../../src/runtime/main/config-bridge');
-const {
   createElectronAddonStorePort,
-} = require('../../src/adapters/electron/electron-addon-store-port');
-const { LOCK_ERROR_CODES } = require('../../src/core/domain-enums');
+  LOCK_ERROR_CODES,
+  makeTempDir,
+  cleanupDir,
+  analyzeSource,
+  http,
+  createSecretsVault,
+  readRemoteBridgeConfigFile,
+  createRemoteBridgeServer,
+  createNetFetchBroker,
+  loadFreshWithGlobalOverrides,
+  writeFileScopeSnapshot,
+  resolveBuildRemoteCommand,
+  createHostAdminService,
+  installAsarAddonHost,
+  rollbackAsarAddonHost,
+  ANTIGRAVITY_HOST_PROFILE,
+  validateSafeCssText,
+  validateRawUrlSyntax,
+  normalizeHostName,
+  isPrivateOrReservedIp,
+  evaluateNetRequest,
+  diagnoseAsarState,
+  safeJsonStringify,
+  buildCuratedAllInOneMetaHeader,
+  validateAllowedGitHubUrl,
+  extractTarGzSafe,
+  pickLanIpv4Address,
+} = require('./v501-boundary-regression.helpers');
+veridgerKind('UNIT');
 
-function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function cleanupDir(dir) {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true });
-  } catch (_err) {
-    // best-effort temp cleanup
-  }
-}
-
-function parseProgram(source) {
-  return acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true });
-}
-
-function analyzeSource(source) {
-  return analyzeEstreeProgram(parseProgram(source));
-}
-
-test('js-sink-analyzer: detects obfuscated sinks via bound functions, Map, TextDecoder, ClassExpression, normalize, location, and unconverged call widening', () => {
+test('js-sink-analyzer: detects obfuscated sinks via bound functions, Map, TextDecoder, ClassExpression, normalize, location, and unconverged call widening', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0245', () => {
   const boundFnResult = analyzeSource(`
     const join = ((a, b) => a + b).bind(null, 'inner');
     el[join('HTML')] = payload;
@@ -132,9 +120,9 @@ test('js-sink-analyzer: detects obfuscated sinks via bound functions, Map, TextD
     step('a', 'innerHTML');
   `);
   assert.equal(unconvergedFnResult.ok, false);
-});
+}));
 
-test('js-sink-analyzer: handles array map/reduce with bound callbacks, direct tags, empty reduce, compound assignments, for-loop scopes, tagged templates, and numeric unary expressions', () => {
+test('js-sink-analyzer: handles array map/reduce with bound callbacks, direct tags, empty reduce, compound assignments, for-loop scopes, tagged templates, and numeric unary expressions', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0246', () => {
   const mapBoundAndTagResult = analyzeSource(`
     const prefix = ((p, x) => p + x).bind(null, '');
     const parts = ['in', 'ner'].map(prefix);
@@ -186,9 +174,9 @@ test('js-sink-analyzer: handles array map/reduce with bound callbacks, direct ta
   assert.equal(invalidRegexReplace.ok, true);
   assert.equal(isLinearTimeSafeRegex('(a+)+b', ''), false);
   assert.equal(isLinearTimeSafeRegex('^[a-z0-9_-]+$', 'i'), true);
-});
+}));
 
-test('js-sink-analyzer: fails closed on fold overflow, excessive string repeat, deep expression nesting, and object property overflow', () => {
+test('js-sink-analyzer: fails closed on fold overflow, excessive string repeat, deep expression nesting, and object property overflow', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0247', () => {
   const repeatOverflow = analyzeSource(`
     const huge = 'a'.repeat(10000);
     el[huge] = payload;
@@ -228,9 +216,9 @@ test('js-sink-analyzer: fails closed on fold overflow, excessive string repeat, 
     el.textContent = f0('ok');
   `);
   assert.equal(deepRecursionFn.ok, true);
-});
+}));
 
-test('fs-safety: rejects unsafe platform paths, trailing dot/space, hardlinks, invalid maxBytes, ancestor symlinks, and handles transient rename retries', async () => {
+test('fs-safety: rejects unsafe platform paths, trailing dot/space, hardlinks, invalid maxBytes, ancestor symlinks, and handles transient rename retries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0248', async () => {
   const tmp = makeTempDir('extenra-fs-safety-');
   try {
     assert.equal(isUnsafePlatformPath('\\\\server\\share\\file.json'), true);
@@ -394,9 +382,9 @@ test('fs-safety: rejects unsafe platform paths, trailing dot/space, hardlinks, i
   } finally {
     cleanupDir(tmp);
   }
-});
+}));
 
-test('fs-lock-atomic: enforces lock busy, unsafe ancestor rejection, stale lock eviction, heartbeat stop, and atomicWriteSync path checks', async () => {
+test('fs-lock-atomic: enforces lock busy, unsafe ancestor rejection, stale lock eviction, heartbeat stop, and atomicWriteSync path checks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0249', async () => {
   const tmp = makeTempDir('extenra-lock-atomic-');
   try {
     const lockPath = path.join(tmp, 'test.lock');
@@ -431,9 +419,9 @@ test('fs-lock-atomic: enforces lock busy, unsafe ancestor rejection, stale lock 
   } finally {
     cleanupDir(tmp);
   }
-});
+}));
 
-test('origin-guard: rejects non-string, empty, malformed, excluded-scheme, credentialed URLs and empty allowlists', () => {
+test('origin-guard: rejects non-string, empty, malformed, excluded-scheme, credentialed URLs and empty allowlists', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0250', () => {
   assert.equal(normalizeOrigin(null), null);
   assert.equal(normalizeOrigin(123), null);
   assert.equal(normalizeOrigin('   '), null);
@@ -454,9 +442,9 @@ test('origin-guard: rejects non-string, empty, malformed, excluded-scheme, crede
     assertAllowedOrigin('https://example.com/page', { allowedOrigins: ['https://example.com'] }),
     'https://example.com'
   );
-});
+}));
 
-test('service-bus-policy: enforces node budget, non-serializable values, and service permission schema validation', () => {
+test('service-bus-policy: enforces node budget, non-serializable values, and service permission schema validation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0251', () => {
   assert.throws(
     () => sanitizeBusPayload({ a: 1, b: 2, c: 3, d: 4 }, 8, 2),
     /ERR_BUS_PAYLOAD_TOO_LARGE/
@@ -482,9 +470,9 @@ test('service-bus-policy: enforces node budget, non-serializable values, and ser
   assert.equal(badCallers.ok, false);
   assert.ok(badCallers.errors.some((e) => /allowedCallers must be an array/.test(e)));
   assert.ok(badCallers.errors.some((e) => /is invalid/.test(e)));
-});
+}));
 
-test('pack-runtime-release: validates tar entries, rejects unsafe paths, invalid outDir, and hardlinked runtime artifacts', () => {
+test('pack-runtime-release: validates tar entries, rejects unsafe paths, invalid outDir, and hardlinked runtime artifacts', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0252', () => {
   const tmp = makeTempDir('extenra-pack-release-');
   try {
     assert.throws(() => buildDeterministicTarGz('not-array'), /ERR_INVALID_TAR_ENTRIES/);
@@ -537,9 +525,9 @@ test('pack-runtime-release: validates tar entries, rejects unsafe paths, invalid
   } finally {
     cleanupDir(tmp);
   }
-});
+}));
 
-test('build-remote: rejects unsafe userscript headers, unsafe targetDir paths, missing renderer, and AST violations', () => {
+test('build-remote: rejects unsafe userscript headers, unsafe targetDir paths, missing renderer, and AST violations', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0253', () => {
   const tmp = makeTempDir('extenra-build-remote-');
   try {
     assert.throws(() => buildRemote.sanitizeUserscriptHeaderValue(123, 'name'), /ERR_UNSAFE_USERSCRIPT_HEADER/);
@@ -601,9 +589,9 @@ test('build-remote: rejects unsafe userscript headers, unsafe targetDir paths, m
   } finally {
     cleanupDir(tmp);
   }
-});
+}));
 
-test('sdk test-host: enforces remote-web port fail-closed guards and trusted loopback checks', async () => {
+test('sdk test-host: enforces remote-web port fail-closed guards and trusted loopback checks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0254', async () => {
   const manifest = {
     schemaVersion: 3,
     pluginId: 'demo-port-addon',
@@ -684,9 +672,9 @@ test('sdk test-host: enforces remote-web port fail-closed guards and trusted loo
   const listUntrusted = await ctxUntrusted.net.listPorts();
   assert.equal(listUntrusted.ok, false);
   assert.equal(listUntrusted.reason, 'ERR_PORT_ALLOC_NOT_DECLARED');
-});
+}));
 
-test('host-admin-service & config-bridge & electron-addon-store-port: enforce fail-closed preference readers, config guards, and lock contention', async () => {
+test('host-admin-service & config-bridge & electron-addon-store-port: enforce fail-closed preference readers, config guards, and lock contention', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0255', async () => {
   const tmp = makeTempDir('extenra-main-guards-');
   try {
     assert.equal(readRemotePreferencesFile('\\\\server\\share\\prefs.json').error, 'ERR_REMOTE_PREFS_NON_REGULAR_OR_SYMLINK');
@@ -746,25 +734,9 @@ test('host-admin-service & config-bridge & electron-addon-store-port: enforce fa
   } finally {
     cleanupDir(tmp);
   }
-});
+}));
 
-const http = require('node:http');
-const { execFileSync } = require('node:child_process');
-const { createSecretsVault } = require('../../src/runtime/main/secrets-vault');
-const {
-  readRemoteBridgeConfigFile,
-  createRemoteBridgeServer,
-} = require('../../src/runtime/main/remote-bridge-server');
-const { createNetFetchBroker } = require('../../src/runtime/main/net-fetch-broker');
-const {
-  resolveDistAssets,
-  startRemoteLanServer,
-} = require('../../src/adapters/remote-web/remote-lan-server');
-const {
-  createElectronHostLifecyclePort,
-} = require('../../src/adapters/electron/electron-host-lifecycle-port');
-
-test('secrets-vault: rejects hardlinked vault file on read and write and reports missing-key delete cleanly', async () => {
+test('secrets-vault: rejects hardlinked vault file on read and write and reports missing-key delete cleanly', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0256', async () => {
   const tmp = makeTempDir('extenra-vault-hl-');
   try {
     const vaultPath = path.join(tmp, 'secrets.vault.json');
@@ -797,9 +769,9 @@ test('secrets-vault: rejects hardlinked vault file on read and write and reports
   } finally {
     cleanupDir(tmp);
   }
-});
+}));
 
-test('remote-bridge-server: rejects hardlinked/oversized/directory config files and enforces auth failure rate limiting', async () => {
+test('remote-bridge-server: rejects hardlinked/oversized/directory config files and enforces auth failure rate limiting', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0257', async () => {
   const tmp = makeTempDir('extenra-bridge-cfg-');
   let srv = null;
   try {
@@ -883,9 +855,9 @@ test('remote-bridge-server: rejects hardlinked/oversized/directory config files 
     }
     cleanupDir(tmp);
   }
-});
+}));
 
-test('net-fetch-broker: enforces request timeout and AbortSignal cancellation on loopback targets', async () => {
+test('net-fetch-broker: enforces request timeout and AbortSignal cancellation on loopback targets', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0258', async () => {
   const slowServer = http.createServer((_req, res) => {
     setTimeout(() => {
       if (!res.writableEnded) {
@@ -926,9 +898,9 @@ test('net-fetch-broker: enforces request timeout and AbortSignal cancellation on
   } finally {
     slowServer.close();
   }
-});
+}));
 
-test('sdk test-host: rejects invalid settingsBridge payloads, read-only config writes/restores, and checks nested arrays', async () => {
+test('sdk test-host: rejects invalid settingsBridge payloads, read-only config writes/restores, and checks nested arrays', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0259', async () => {
   const host = createTestHost({
     surface: TEST_HOST_SURFACE.DESKTOP,
     configScopes: {
@@ -979,111 +951,9 @@ test('sdk test-host: rejects invalid settingsBridge payloads, read-only config w
     () => ctxRef.configBridge.restoreBackup('demo.ro', 'backup.bak'),
     /ERR_CONFIG_SCOPE_READ_ONLY/
   );
-});
+}));
 
-test('electron-addon-store-port & electron-host-lifecycle-port & remote-lan-server & pack-runtime-release CLI guards', async () => {
-  const tmp = makeTempDir('extenra-adapters-');
-  try {
-    // 1. electron-addon-store-port unregisterManifest removes a Windows NTFS junction safely and skips plain dirs
-    const addonsDir = path.join(tmp, 'addons');
-    const realTarget = path.join(tmp, 'real-plugin-target');
-    const junctionLink = path.join(addonsDir, 'demo-junc.json');
-    const plainSubdir = path.join(addonsDir, 'plain-dir.json');
-    fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(realTarget, { recursive: true });
-    fs.mkdirSync(plainSubdir, { recursive: true });
-    fs.symlinkSync(realTarget, junctionLink, 'junction');
-    const storePort = createElectronAddonStorePort({});
-    const unregCtx = {
-      activeProfile: { id: 'test-host', compatibleHostProfiles: [], supportedCapabilities: [], forbiddenNetHosts: [] },
-      paths: {
-        ADDONS_DIR: addonsDir,
-        ADDONS_LOCK_PATH: path.join(tmp, 'addons.lock'),
-        PLUGINS_ROOT_DIR: tmp,
-        USER_DATA_DIR: tmp,
-      },
-    };
-    const unregRes = storePort.unregisterManifest(unregCtx, 'demo-junc');
-    assert.equal(unregRes.ok, true);
-    assert.equal(fs.existsSync(junctionLink), false);
-    assert.equal(fs.existsSync(realTarget), true);
-
-    const unregDirRes = storePort.unregisterManifest(unregCtx, 'plain-dir');
-    assert.equal(unregDirRes.ok, true);
-    assert.equal(fs.existsSync(plainSubdir), true);
-
-    // 2. electron-host-lifecycle-port rejects junctioned addon-loader.js during installHost
-    const loaderJunction = path.join(tmp, 'addon-loader.js');
-    fs.symlinkSync(realTarget, loaderJunction, 'junction');
-    const lifecyclePort = createElectronHostLifecyclePort({});
-    const installRes = lifecyclePort.installHost(
-      {
-        activeProfile: { id: 'test-host', compatibleHostProfiles: [], supportedCapabilities: [], forbiddenNetHosts: [] },
-        paths: {
-          ADDONS_DIR: addonsDir,
-          ADDONS_LOCK_PATH: path.join(tmp, 'life.lock'),
-          LOADER_SCRIPT_PATH: loaderJunction,
-          ASAR_PATH: path.join(tmp, 'app.asar'),
-          ORIG_ASAR_PATH: path.join(tmp, 'app.asar.orig'),
-          USER_DATA_DIR: tmp,
-        },
-      },
-      {}
-    );
-    assert.equal(installRes.ok, false);
-    assert.equal(installRes.reason, 'ERR_LOADER_SYMLINK_FORBIDDEN');
-
-    // 3. remote-lan-server: missing dist dir throws & IPv6 loopback host formatted with brackets
-    assert.throws(() => resolveDistAssets(path.join(tmp, 'does-not-exist')), /ERR_REMOTE_DIST_NOT_FOUND/);
-
-    const distDir = path.join(tmp, 'remote-dist');
-    fs.mkdirSync(distDir, { recursive: true });
-    fs.writeFileSync(path.join(distDir, 'antigravity-remote.user.js'), '// ==UserScript==\n// ==/UserScript==\n', 'utf8');
-    fs.writeFileSync(path.join(distDir, 'antigravity-remote.meta.js'), '// ==UserScript==\n// ==/UserScript==\n', 'utf8');
-    fs.writeFileSync(path.join(distDir, 'antigravity-remote-host.lib.js'), '/* lib */\n', 'utf8');
-    const lanRes = await startRemoteLanServer({
-      distDir,
-      bindHost: '::1',
-      advertiseHost: '::1',
-      port: 0,
-      ttlSec: 30,
-    });
-    assert.equal(lanRes && lanRes.ok, true, 'IPv6 loopback LAN server must start cleanly');
-    try {
-      assert.match(lanRes.installUrl, /http:\/\/\[::1\]:/);
-    } finally {
-      await lanRes.close();
-    }
-
-    // 4. pack-runtime-release CLI rejects unsafe --sign-key UNC path and missing package.json
-    assert.throws(
-      () =>
-        execFileSync(
-          process.execPath,
-          [
-            path.join(REPO_ROOT, 'scripts', 'pack-runtime-release.js'),
-            '--out-dir',
-            path.join(tmp, 'rel-out'),
-            '--sign-key',
-            '\\\\server\\share\\priv.pem',
-          ],
-          { stdio: 'pipe' }
-        ),
-      /ERR_UNSAFE_SIGN_KEY_PATH/
-    );
-
-    const emptyRepo = path.join(tmp, 'empty-repo');
-    fs.mkdirSync(emptyRepo, { recursive: true });
-    assert.throws(
-      () => packRuntimeRelease({ repoRoot: emptyRepo, outDir: path.join(tmp, 'rel-out-2') }),
-      /ERR_PACKAGE_JSON_READ_FAILED/
-    );
-  } finally {
-    cleanupDir(tmp);
-  }
-});
-
-test('config-bridge: exercises postWriteRpcRunner refresh success/failure, unsupported refresh, and backup directory listing', async () => {
+test('config-bridge: exercises postWriteRpcRunner refresh success/failure, unsupported refresh, and backup directory listing', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0260', async () => {
   const tmp = makeTempDir('extenra-cfg-refresh-');
   try {
     const cfgFile = path.join(tmp, 'settings.json');
@@ -1157,204 +1027,9 @@ test('config-bridge: exercises postWriteRpcRunner refresh success/failure, unsup
   } finally {
     cleanupDir(tmp);
   }
-});
+}));
 
-function loadFreshWithGlobalOverrides(modulePath, overrides) {
-  const resolved = require.resolve(modulePath);
-  const savedDescs = new Map();
-  const prevCached = require.cache[resolved];
-  delete require.cache[resolved];
-  try {
-    for (const [key, val] of Object.entries(overrides)) {
-      savedDescs.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-      if (val === undefined) {
-        Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: undefined });
-      } else {
-        Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: val });
-      }
-    }
-    return require(resolved);
-  } finally {
-    for (const [key, desc] of savedDescs.entries()) {
-      if (desc) Object.defineProperty(globalThis, key, desc);
-      else delete globalThis[key];
-    }
-    if (prevCached) require.cache[resolved] = prevCached;
-    else delete require.cache[resolved];
-  }
-}
-
-const {
-  lstatSafeNoFollowAsync,
-  hasUnsafeAncestorDirectoryAsync,
-} = require('../../src/adapters/fs-safety');
-const {
-  writeFileScopeSnapshot,
-} = require('../../src/runtime/main/config-bridge');
-const {
-  resolveBuildRemoteCommand,
-} = require('../../src/runtime/main/host-admin-service');
-
-test('fs-safety: TOCTOU inode/hardlink/symlink/growth detection, macOS /var allowance, and async ancestor helpers', async () => {
-  const tmp = makeTempDir('extenra-fs-toctou-');
-  try {
-    assert.equal(isUnsafePlatformPath('/\\server\\share\\file.json'), true);
-    assert.equal(hasTrailingDotOrSpaceSegment(null), false);
-
-    await assert.rejects(() => lstatSafeNoFollowAsync('\\\\server\\share\\x'), /ERR_UNSAFE_PLATFORM_PATH/);
-    assert.equal(await hasUnsafeAncestorDirectoryAsync('\\\\server\\share\\x'), true);
-
-    // OS-neutral /var -> /private/var system alias symlink is allowed only when readlink resolves to /private/var
-    const darwinFs = {
-      lstatSync(p) {
-        if (p === '/var') return { isSymbolicLink: () => true, isDirectory: () => false };
-        return { isSymbolicLink: () => false, isDirectory: () => true };
-      },
-      readlinkSync(p) {
-        if (p === '/var') return 'private/var';
-        throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' });
-      },
-    };
-    const darwinFsPromises = {
-      async lstat(p) {
-        if (p === '/var') return { isSymbolicLink: () => true, isDirectory: () => false };
-        return { isSymbolicLink: () => false, isDirectory: () => true };
-      },
-      async readlink(p) {
-        if (p === '/var') return 'private/var';
-        throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' });
-      },
-    };
-    assert.equal(
-      hasUnsafeAncestorDirectory('/var/extenra-test/file.json', { fsImpl: darwinFs }),
-      false
-    );
-    assert.equal(
-      await hasUnsafeAncestorDirectoryAsync('/var/extenra-test/file.json', {
-        fsPromises: darwinFsPromises,
-      }),
-      false
-    );
-    if (path.sep === '/') {
-      assert.equal(
-        hasUnsafeAncestorDirectory('/var/extenra-test/file.json', {
-          fsImpl: { ...darwinFs, readlinkSync: () => '/evil/var' },
-        }),
-        true
-      );
-      assert.equal(
-        await hasUnsafeAncestorDirectoryAsync('/var/extenra-test/file.json', {
-          fsPromises: { ...darwinFsPromises, async readlink() { return '/evil/var'; } },
-        }),
-        true
-      );
-    }
-
-    const filePath = path.join(tmp, 'target.json');
-    fs.writeFileSync(filePath, '{"ok":true}', 'utf8');
-
-    // TOCTOU: fstat inode differs from pre-open lstat -> SYMLINK
-    const makeStat = (over = {}) => ({
-      isSymbolicLink: () => false,
-      isFile: () => true,
-      isDirectory: () => false,
-      nlink: 1,
-      size: 10,
-      dev: 1,
-      ino: 100,
-      ...over,
-    });
-    const dirStat = { isSymbolicLink: () => false, isFile: () => false, isDirectory: () => true };
-
-    const swapInoSync = readFileBoundedNoFollowSync(filePath, {
-      maxBytes: 64,
-      fsImpl: {
-        lstatSync: (p) => (p === filePath ? makeStat({ ino: 100 }) : dirStat),
-        openSync: () => 42,
-        fstatSync: () => makeStat({ ino: 200 }),
-        closeSync: () => {},
-      },
-    });
-    assert.equal(swapInoSync.ok, false);
-    assert.equal(swapInoSync.kind, 'SYMLINK');
-
-    const swapHlSync = readFileBoundedNoFollowSync(filePath, {
-      maxBytes: 64,
-      fsImpl: {
-        lstatSync: (p) => (p === filePath ? makeStat({ nlink: 1 }) : dirStat),
-        openSync: () => 42,
-        fstatSync: () => makeStat({ nlink: 2 }),
-        closeSync: () => {},
-      },
-    });
-    assert.equal(swapHlSync.ok, false);
-    assert.equal(swapHlSync.kind, 'HARDLINK');
-
-    const swapSymSync = readFileBoundedNoFollowSync(filePath, {
-      maxBytes: 64,
-      fsImpl: {
-        lstatSync: (p) => (p === filePath ? makeStat() : dirStat),
-        openSync: () => 42,
-        fstatSync: () => makeStat({ isSymbolicLink: () => true }),
-        closeSync: () => {},
-      },
-    });
-    assert.equal(swapSymSync.ok, false);
-    assert.equal(swapSymSync.kind, 'SYMLINK');
-
-    // TOCTOU: file grows beyond maxBytes during readSync -> TOO_LARGE
-    const growSync = readFileBoundedNoFollowSync(filePath, {
-      maxBytes: 8,
-      fsImpl: {
-        lstatSync: (p) => (p === filePath ? makeStat({ size: 4 }) : dirStat),
-        openSync: () => 42,
-        fstatSync: () => makeStat({ size: 4 }),
-        readSync: (_fd, buf, offset, len) => {
-          buf.fill(0x61, offset, offset + len);
-          return len;
-        },
-        closeSync: () => {},
-      },
-    });
-    assert.equal(growSync.ok, false);
-    assert.equal(growSync.kind, 'TOO_LARGE');
-
-    // Async TOCTOU inode swap & growth
-    const swapInoAsync = await readFileBoundedNoFollowAsync(filePath, {
-      maxBytes: 64,
-      fsPromises: {
-        lstat: async (p) => (p === filePath ? makeStat({ ino: 100 }) : dirStat),
-        open: async () => ({
-          stat: async () => makeStat({ ino: 200 }),
-          close: async () => {},
-        }),
-      },
-    });
-    assert.equal(swapInoAsync.ok, false);
-    assert.equal(swapInoAsync.kind, 'SYMLINK');
-
-    const growAsync = await readFileBoundedNoFollowAsync(filePath, {
-      maxBytes: 8,
-      fsPromises: {
-        lstat: async (p) => (p === filePath ? makeStat({ size: 4 }) : dirStat),
-        open: async () => ({
-          stat: async () => makeStat({ size: 4 }),
-          read: async (buf, offset, len) => {
-            buf.fill(0x61, offset, offset + len);
-            return { bytesRead: len };
-          },
-          close: async () => {},
-        }),
-      },
-    });
-    assert.equal(growAsync.ok, false);
-    assert.equal(growAsync.kind, 'TOO_LARGE');
-  } finally {
-    cleanupDir(tmp);
-  }
-});
-
-test('config-bridge: enforces writeScopeForPluginAsync validation codes and sync advisory lock busy rejection', async () => {
+test('config-bridge: enforces writeScopeForPluginAsync validation codes and sync advisory lock busy rejection', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0261', async () => {
   const tmp = makeTempDir('extenra-cfg-async-neg-');
   try {
     const rwFile = path.join(tmp, 'rw.json');
@@ -1414,9 +1089,9 @@ test('config-bridge: enforces writeScopeForPluginAsync validation codes and sync
   } finally {
     cleanupDir(tmp);
   }
-});
+}));
 
-test('net-fetch-broker: supports mid-flight abortRequest cancellation and redirect deadline timeout', async () => {
+test('net-fetch-broker: supports mid-flight abortRequest cancellation and redirect deadline timeout', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0262', async () => {
   const srv = http.createServer((req, res) => {
     if (req.url === '/slow-abort') {
       setTimeout(() => {
@@ -1476,9 +1151,9 @@ test('net-fetch-broker: supports mid-flight abortRequest cancellation and redire
   } finally {
     srv.close();
   }
-});
+}));
 
-test('origin-guard & service-bus-policy: pre-Chrome-126 URL fallback and genuine DOM Node.prototype.nodeType getter detection', () => {
+test('origin-guard & service-bus-policy: pre-Chrome-126 URL fallback and genuine DOM Node.prototype.nodeType getter detection', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0263', () => {
   // 1. origin-guard without URL.parse (pre-Chrome-126 / older runtimes)
   const originGuardPath = path.join(REPO_ROOT, 'src', 'adapters', 'remote-web', 'origin-guard.js');
   const OrigUrl = URL;
@@ -1515,9 +1190,9 @@ test('origin-guard & service-bus-policy: pre-Chrome-126 URL fallback and genuine
   const cleanBusVal = domSbp.sanitizeBusPayload({ ok: true, count: 2 });
   assert.equal(cleanBusVal.ok, true);
   assert.equal(cleanBusVal.count, 2);
-});
+}));
 
-test('fs-lock-atomic & build-remote & host-admin-service & remote-bridge-server & js-sink-analyzer: remaining boundary guards', async () => {
+test('fs-lock-atomic & build-remote & host-admin-service & remote-bridge-server & js-sink-analyzer: remaining boundary guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0264', async () => {
   const tmp = makeTempDir('extenra-misc-bounds-');
   let srv = null;
   try {
@@ -1675,12 +1350,9 @@ test('fs-lock-atomic & build-remote & host-admin-service & remote-bridge-server 
     }
     cleanupDir(tmp);
   }
-});
+}));
 
-const { cmdBuildOrPack } = require('../../packages/sdk/bin/ag-addon');
-const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
-
-test('sdk test-host: configBridge proto-array rejection, refresh failure/default fallbacks, and stale backup restore', async () => {
+test('sdk test-host: configBridge proto-array rejection, refresh failure/default fallbacks, and stale backup restore', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0265', async () => {
   const hostWithCallback = createTestHost({
     surface: TEST_HOST_SURFACE.DESKTOP,
     configScopes: {
@@ -1785,58 +1457,9 @@ test('sdk test-host: configBridge proto-array rejection, refresh failure/default
   const rOk = await ctxDef.configBridge.refresh('demo.ok');
   assert.equal(rOk.ok, true);
   assert.equal(rOk.hostRefreshed, true);
-});
+}));
 
-test('pack-runtime-release: signs release via CLI --sign-key Ed25519 and rejects junction ancestors and hardlinked output files', () => {
-  const tmp = makeTempDir('extenra-pack-cli-');
-  try {
-    // 1. Symlink/junction ancestor rejected fail-closed
-    const realBase = path.join(tmp, 'real-base');
-    const juncBase = path.join(tmp, 'junc-base');
-    fs.mkdirSync(realBase, { recursive: true });
-    fs.symlinkSync(realBase, juncBase, 'junction');
-    assert.throws(
-      () => packRuntimeRelease({ repoRoot: REPO_ROOT, outDir: path.join(juncBase, 'out') }),
-      /ERR_UNSAFE_RELEASE_PATH:SYMLINK_ANCESTOR/
-    );
-
-    // 2. Pre-existing hardlink at target tarball path rejected fail-closed
-    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-    const hlOutDir = path.join(tmp, 'hl-out');
-    fs.mkdirSync(hlOutDir, { recursive: true });
-    const dummyOrig = path.join(tmp, 'dummy.tgz');
-    fs.writeFileSync(dummyOrig, 'orig', 'utf8');
-    fs.linkSync(dummyOrig, path.join(hlOutDir, `extenra-runtime-v${pkg.version}.tar.gz`));
-    assert.throws(
-      () => packRuntimeRelease({ repoRoot: REPO_ROOT, outDir: hlOutDir }),
-      /ERR_UNSAFE_RELEASE_OUTPUT_PATH:SYMLINK_OR_HARDLINK/
-    );
-
-    // 3. Real CLI invocation with ephemeral Ed25519 key produces signed SHA256SUMS.txt.sig
-    const { privateKey } = crypto.generateKeyPairSync('ed25519');
-    const keyPath = path.join(tmp, 'ephemeral-ed25519.pem');
-    fs.writeFileSync(keyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }), 'utf8');
-    const signedOutDir = path.join(tmp, 'signed-out');
-    const cliOut = execFileSync(
-      process.execPath,
-      [
-        path.join(REPO_ROOT, 'scripts', 'pack-runtime-release.js'),
-        '--out-dir',
-        signedOutDir,
-        '--sign-key',
-        keyPath,
-      ],
-      { encoding: 'utf8', stdio: 'pipe' }
-    );
-    const parsedOut = JSON.parse(cliOut);
-    assert.equal(parsedOut.ok, true);
-    assert.equal(fs.existsSync(path.join(signedOutDir, 'SHA256SUMS.txt.sig')), true);
-  } finally {
-    cleanupDir(tmp);
-  }
-});
-
-test('build-remote: rejects renderer path escape, syntax errors, hardlinked output targets, and handles minimal profile headers', () => {
+test('build-remote: rejects renderer path escape, syntax errors, hardlinked output targets, and handles minimal profile headers', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0266', () => {
   const tmp = makeTempDir('extenra-br-extra-');
   try {
     // 1. Minimal profile meta headers default to package.json version and reject explicit empty version
@@ -1911,78 +1534,9 @@ test('build-remote: rejects renderer path escape, syntax errors, hardlinked outp
   } finally {
     cleanupDir(tmp);
   }
-});
+}));
 
-test('ag-addon & fs-lock-atomic & host-admin-service: nested manifest pack, junction lock, newer owner mtime, and failing build-remote CLI', async () => {
-  const tmp = makeTempDir('extenra-cli-lock-admin-');
-  try {
-    // 1. ag-addon cmdBuildOrPack with nested manifest path under subdir
-    const addonRoot = path.join(tmp, 'nested-addon');
-    fs.mkdirSync(path.join(addonRoot, 'meta'), { recursive: true });
-    fs.mkdirSync(path.join(addonRoot, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(addonRoot, 'src', 'renderer.js'), 'module.exports = function init() {};\n', 'utf8');
-    fs.writeFileSync(
-      path.join(addonRoot, 'meta', 'addon.manifest.json'),
-      JSON.stringify({
-        schemaVersion: 4,
-        pluginId: 'demo-nested-pack',
-        version: '1.0.0',
-        displayName: 'Nested Pack',
-        capabilities: ['renderer'],
-        entry: { rendererBundle: { rootDir: 'src', entryFile: 'renderer.js', format: 'cjs' } },
-      }),
-      'utf8'
-    );
-    const packRes = cmdBuildOrPack(addonRoot, 'pack', { manifest: 'meta/addon.manifest.json' });
-    assert.equal(packRes.ok, true);
-    assert.equal(fs.existsSync(path.join(addonRoot, 'dist', 'meta', 'addon.manifest.json')), true);
-
-    // 2. fs-lock-atomic: junction at lockPath -> SYMLINK_REJECTED; newer owner.json mtime prevents premature stale reclaim
-    const realDir = path.join(tmp, 'real-dir');
-    const juncLock = path.join(tmp, 'junc.lock');
-    fs.mkdirSync(realDir, { recursive: true });
-    fs.symlinkSync(realDir, juncLock, 'junction');
-    const juncRes = acquireExclusiveLockDetailed(juncLock, { staleMs: 1 });
-    assert.equal(juncRes.ok, false);
-    assert.equal(juncRes.code, LOCK_ERROR_CODES.SYMLINK_REJECTED);
-
-    const freshOwnerLock = path.join(tmp, 'fresh-owner.lock');
-    fs.mkdirSync(freshOwnerLock);
-    const oldDirTime = new Date(Date.now() - 120000);
-    fs.writeFileSync(path.join(freshOwnerLock, 'owner.json'), JSON.stringify({ token: 'live', pid: process.pid }), 'utf8');
-    fs.utimesSync(freshOwnerLock, oldDirTime, oldDirTime);
-    const nowTime = new Date();
-    fs.utimesSync(path.join(freshOwnerLock, 'owner.json'), nowTime, nowTime);
-    const notStale = acquireExclusiveLockDetailed(freshOwnerLock, { staleMs: 60000 });
-    assert.equal(notStale.ok, false);
-    assert.equal(notStale.code, LOCK_ERROR_CODES.LOCK_BUSY);
-
-    // 3. host-admin-service: failing build-remote subprocess returns closed ERR_BUILD_REMOTE_EXEC_FAILED
-    const fakeCli = path.join(tmp, 'fake-cli.js');
-    fs.writeFileSync(fakeCli, 'process.exit(1);\n', 'utf8');
-    const admin = createHostAdminService({
-      addonsDir: path.join(tmp, 'addons'),
-      pluginsRootDir: path.join(tmp, 'plugins'),
-      trustPolicyPath: path.join(tmp, 'trust.json'),
-      remotePrefsPath: path.join(tmp, 'remote-prefs.json'),
-      hostPrefsPath: path.join(tmp, 'host-prefs.json'),
-      remoteDistDir: path.join(tmp, 'remote-dist'),
-      cliEntryPath: fakeCli,
-      childProcess: {
-        execFile(_cmd, _args, _opts, cb) {
-          cb(new Error('spawn failed'), '', 'secret stderr detail');
-        },
-      },
-    });
-    const rebuildRes = await admin.rebuildRemoteBundle();
-    assert.equal(rebuildRes.ok, false);
-    assert.equal(rebuildRes.reason, 'ERR_BUILD_REMOTE_EXEC_FAILED');
-  } finally {
-    cleanupDir(tmp);
-  }
-});
-
-test('js-sink-analyzer: covers bound thisArg, multi-level deep object widening, and numeric operator fallbacks', () => {
+test('js-sink-analyzer: covers bound thisArg, multi-level deep object widening, and numeric operator fallbacks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0267', () => {
   const boundThisRes = analyzeSource(`
     const getter = function(suffix) { return 'inner' + suffix; }.bind({ tag: 'x' }, 'HTML');
     el[getter()] = payload;
@@ -2006,223 +1560,9 @@ test('js-sink-analyzer: covers bound thisArg, multi-level deep object widening, 
     el.textContent = String(a + b);
   `);
   assert.equal(numOpRes.ok, true);
-});
+}));
 
-const { createScopedTrustedTypesGuard } = require('../../src/adapters/remote-web/trusted-types-guard');
-const { installAsarAddonHost, rollbackAsarAddonHost } = require('../../src/adapters/electron/asar-patcher');
-const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
-const { validateSafeCssText, scopeCssToOwner } = require('../../src/runtime/renderer/style-manager');
-
-test('build-remote AST verifier & trusted-types-guard & style-manager: enforce forbidden syntax, Trusted Types sinks, and CSS escaping', () => {
-  // 1. build-remote verifyRemoteBundleAst forbidden constructs
-  const importRes = buildRemote.verifyRemoteBundleAst('import foo from "bar";');
-  assert.equal(importRes.ok, false);
-  assert.ok(importRes.violations.some((v) => /FORBIDDEN_STATIC_IMPORT|PARSE/.test(v)));
-
-  const withRes = buildRemote.verifyRemoteBundleAst('with (obj) { x = 1; }');
-  assert.equal(withRes.ok, false);
-  assert.ok(withRes.violations.includes('FORBIDDEN_WITH_STATEMENT'));
-
-  const indirectEvalRes = buildRemote.verifyRemoteBundleAst('(0, eval)("1+1");');
-  assert.equal(indirectEvalRes.ok, false);
-  assert.ok(indirectEvalRes.violations.includes('FORBIDDEN_INDIRECT_EVAL'));
-
-  const timerConcatRes = buildRemote.verifyRemoteBundleAst('const s = "a" + "b"; const o = { "k": 1 }; setTimeout(s, 10);');
-  assert.equal(timerConcatRes.ok, false);
-
-  const innerHtmlRes = buildRemote.verifyRemoteBundleAst('el.innerHTML = payload;');
-  assert.equal(innerHtmlRes.ok, false);
-
-  assert.throws(
-    () => buildRemote.syncRemoteDistInPlace('\\\\server\\share\\remote', { 'a.js': '1' }),
-    /ERR_UNSAFE_OUTPUT_PATH/
-  );
-
-  // 2. trusted-types-guard: forbids HTML & Script sinks and blocks cross-origin script URLs
-  let createdRules = null;
-  const mockWin = {
-    location: { origin: 'https://app.example.com', href: 'https://app.example.com/main' },
-    trustedTypes: {
-      createPolicy(_name, rules) {
-        createdRules = rules;
-        return rules;
-      },
-    },
-  };
-  const guard = createScopedTrustedTypesGuard(mockWin, {
-    policyName: 'extenra-test-policy',
-    allowedOrigin: 'https://app.example.com',
-  });
-  assert.ok(guard && createdRules);
-  assert.throws(() => createdRules.createHTML('<b>bad</b>'), { code: 'ERR_HTML_SINK_FORBIDDEN' });
-  assert.throws(() => createdRules.createScript('alert(1)'), { code: 'ERR_DYNAMIC_SCRIPT_SINK_FORBIDDEN' });
-  assert.throws(
-    () => createdRules.createScriptURL('https://evil.example/a.js'),
-    { code: 'ERR_UNTRUSTED_SCRIPT_URL' }
-  );
-  assert.equal(
-    createdRules.createScriptURL('https://app.example.com/ok.js'),
-    'https://app.example.com/ok.js'
-  );
-
-  // 3. style-manager: trailing CSS escape and quoted attribute escaping
-  const trailingEscape = validateSafeCssText('.a { color: red; }\\');
-  assert.equal(trailingEscape.ok, false);
-  assert.equal(trailingEscape.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
-  const scopedQuoted = scopeCssToOwner('.box { color: blue; }', 'plugin"quoted');
-  assert.match(scopedQuoted, /plugin\\"quoted/);
-});
-
-test('secrets-vault async & asar-patcher & fs-lock-atomic & pack-runtime-release in-process: enforce hardlink/symlink/Ed25519 invariants', async () => {
-  const tmp = makeTempDir('extenra-inproc-sec-');
-  try {
-    // 1. secrets-vault async delete missing + hardlink rejection on async set/delete
-    const vaultPath = path.join(tmp, 'vault.json');
-    const hlPath = path.join(tmp, 'vault-hl.json');
-    const mockSafeStorage = {
-      isEncryptionAvailable: () => true,
-      encryptString: (s) => Buffer.from(String(s), 'utf8'),
-      decryptString: (b) => Buffer.from(b).toString('utf8'),
-    };
-    const binding = { maxKeys: 8, maxBytes: 4096, allowRead: true };
-    const vault = createSecretsVault({ vaultPath, safeStorage: mockSafeStorage });
-    const setOk = await vault.setSecretAsync('demo-addon', binding, 'k1', 'v1');
-    assert.equal(setOk.ok, true);
-    const delMissingAsync = await vault.deleteSecretAsync('demo-addon', binding, 'absent');
-    assert.equal(delMissingAsync.ok, true);
-    assert.equal(delMissingAsync.deleted, false);
-
-    fs.linkSync(vaultPath, hlPath);
-    const hlVault = createSecretsVault({ vaultPath: hlPath, safeStorage: mockSafeStorage });
-    const setHlAsync = await hlVault.setSecretAsync('demo-addon', binding, 'k2', 'v2');
-    assert.equal(setHlAsync.ok, false);
-    assert.equal(setHlAsync.reason, 'ERR_SECRETS_VAULT_HARDLINK_FORBIDDEN');
-    const delHlAsync = await hlVault.deleteSecretAsync('demo-addon', binding, 'k1');
-    assert.equal(delHlAsync.ok, false);
-    assert.equal(delHlAsync.reason, 'ERR_SECRETS_VAULT_HARDLINK_FORBIDDEN');
-
-    // 2. asar-patcher rejects junction/symlink app.asar and app.asar.orig fail-closed
-    const realTarget = path.join(tmp, 'asar-target');
-    const juncAsar = path.join(tmp, 'app.asar');
-    const origAsar = path.join(tmp, 'app.asar.orig');
-    fs.mkdirSync(realTarget, { recursive: true });
-    fs.symlinkSync(realTarget, juncAsar, 'junction');
-    const installSym = installAsarAddonHost(
-      {
-        ASAR_PATH: juncAsar,
-        ORIG_ASAR_PATH: origAsar,
-        LOADER_SCRIPT_PATH: path.join(tmp, 'loader.js'),
-      },
-      ANTIGRAVITY_HOST_PROFILE
-    );
-    assert.equal(installSym.status, 'ERR_ASAR_SYMLINK_FORBIDDEN');
-
-    const rollbackSym = rollbackAsarAddonHost(
-      {
-        ASAR_PATH: juncAsar,
-        ORIG_ASAR_PATH: origAsar,
-      },
-      ANTIGRAVITY_HOST_PROFILE
-    );
-    assert.equal(rollbackSym.status, 'ERR_ASAR_SYMLINK_FORBIDDEN');
-
-    // 3. fs-lock-atomic: releaseExclusiveLock with hardlinked & corrupt owner.json refuses foreign release
-    const lockPath = path.join(tmp, 'owner-check.lock');
-    fs.mkdirSync(lockPath);
-    fs.writeFileSync(path.join(lockPath, 'owner.json'), '{bad-json', 'utf8');
-    releaseExclusiveLock(lockPath, 'foreign-token');
-    assert.equal(fs.existsSync(lockPath), true);
-    const origOwner = path.join(tmp, 'orig-owner.json');
-    fs.writeFileSync(origOwner, JSON.stringify({ token: 'foreign-token' }), 'utf8');
-    fs.unlinkSync(path.join(lockPath, 'owner.json'));
-    fs.linkSync(origOwner, path.join(lockPath, 'owner.json'));
-    releaseExclusiveLock(lockPath, 'foreign-token');
-    assert.equal(fs.existsSync(lockPath), true);
-    fs.rmSync(lockPath, { recursive: true, force: true });
-
-    // 4. packRuntimeRelease in-process with Ed25519 privateKeyPem exercises signing & tarball emission directly
-    const { privateKey } = crypto.generateKeyPairSync('ed25519');
-    const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' });
-    const inProcOut = path.join(tmp, 'inproc-release');
-    const packed = packRuntimeRelease({ repoRoot: REPO_ROOT, outDir: inProcOut, privateKeyPem });
-    assert.equal(packed.ok, true);
-    assert.equal(fs.existsSync(path.join(inProcOut, 'SHA256SUMS.txt.sig')), true);
-  } finally {
-    cleanupDir(tmp);
-  }
-});
-
-test('host-admin-service: detects mainHook bundle drift and executes directly runnable CLI binaries safely', async () => {
-  const tmp = makeTempDir('extenra-admin-mh-');
-  try {
-    const addonsDir = path.join(tmp, 'addons');
-    const pluginsRootDir = path.join(tmp, 'plugins');
-    const pluginDir = path.join(pluginsRootDir, 'demo-mh');
-    fs.mkdirSync(addonsDir, { recursive: true });
-    fs.mkdirSync(pluginDir, { recursive: true });
-    fs.writeFileSync(path.join(pluginDir, 'renderer.js'), 'function init() {}\n', 'utf8');
-    fs.writeFileSync(path.join(pluginDir, 'main-hook.js'), 'module.exports = { onReady() {} };\n', 'utf8');
-    const manifestObj = {
-      schemaVersion: 3,
-      pluginId: 'demo-mh',
-      version: '1.0.0',
-      displayName: 'Demo MainHook',
-      trustLevel: 'trusted',
-      capabilities: ['renderer', 'mainHook'],
-      entry: { rendererScript: 'renderer.js', mainHookScript: 'main-hook.js' },
-    };
-    fs.writeFileSync(path.join(addonsDir, 'demo-mh.json'), JSON.stringify(manifestObj), 'utf8');
-    const rendererSha = crypto.createHash('sha256').update(fs.readFileSync(path.join(pluginDir, 'renderer.js'))).digest('hex');
-    const trustPolicyPath = path.join(tmp, 'trust-policy.json');
-    fs.writeFileSync(
-      trustPolicyPath,
-      JSON.stringify({
-        schemaVersion: 1,
-        approved: {
-          'demo-mh': {
-            pluginId: 'demo-mh',
-            version: '1.0.0',
-            rendererSha256: rendererSha,
-            mainHookBundleSha256: '0'.repeat(64),
-          },
-        },
-      }),
-      'utf8'
-    );
-
-    // Direct executable binary on PATH exercises pathRes.directlyExecutable branch (invalid stub fails closed)
-    const binDir = path.join(tmp, 'direct-bin');
-    fs.mkdirSync(binDir, { recursive: true });
-    const directBinName = process.platform === 'win32' ? 'extenra.exe' : 'extenra';
-    const directBinPath = path.join(binDir, directBinName);
-    fs.writeFileSync(directBinPath, 'stub', 'utf8');
-    if (process.platform !== 'win32') {
-      fs.chmodSync(directBinPath, 0o755);
-    }
-    const admin = createHostAdminService({
-      profile: ANTIGRAVITY_HOST_PROFILE,
-      addonsDir,
-      pluginsRootDir,
-      trustPolicyPath,
-      remotePrefsPath: path.join(tmp, 'remote-prefs.json'),
-      hostPrefsPath: path.join(tmp, 'host-prefs.json'),
-      remoteDistDir: path.join(tmp, 'remote-dist'),
-      cliEntryPath: null,
-      cliCommandName: 'extenra',
-      pathEnv: binDir,
-      pathExtEnv: process.platform === 'win32' ? '.EXE' : '',
-    });
-    assert.equal(admin.isPluginPendingTrustApproval('demo-mh'), true);
-
-    const rb = await admin.rebuildRemoteBundle();
-    assert.equal(rb.ok, false);
-    assert.equal(rb.reason, 'ERR_BUILD_REMOTE_EXEC_FAILED');
-  } finally {
-    cleanupDir(tmp);
-  }
-});
-
-test('js-sink-analyzer: exercises global member constructors, substr boundaries, switch/step budgets, call depth, and class static edges', () => {
+test('js-sink-analyzer: exercises global member constructors, substr boundaries, switch/step budgets, call depth, and class static edges', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0268', () => {
   const globalCtorsRes = analyzeSource(`
     const fn = window.Function('return 1');
     const nav = window.navigator;
@@ -2283,9 +1623,9 @@ test('js-sink-analyzer: exercises global member constructors, substr boundaries,
     el.textContent = c1('ok');
   `);
   assert.equal(callChainRes.ok, true);
-});
+}));
 
-test('host-admin-service & secrets-vault TOCTOU & fs-lock-atomic legacy/sentinel & pack-runtime-release tar boundaries', async () => {
+test('host-admin-service & secrets-vault TOCTOU & fs-lock-atomic legacy/sentinel & pack-runtime-release tar boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0269', async () => {
   const tmp = makeTempDir('extenra-final-bounds-');
   try {
     // 1. host-admin-service: isPluginPendingTrustApproval mainHookBundleSha256 mismatch + mainHook-only + unsafe .cmd shim
@@ -2434,12 +1774,9 @@ test('host-admin-service & secrets-vault TOCTOU & fs-lock-atomic legacy/sentinel
   } finally {
     cleanupDir(tmp);
   }
-});
+}));
 
-const { cmdInit, cmdCheck } = require('../../packages/sdk/bin/ag-addon');
-const { acquireExclusiveLock } = require('../../src/adapters/fs-lock-atomic');
-
-test('js-sink-analyzer: detects destructured global/serviceWorker/location sinks, Map.set mutations, open(javascript:), user fn object/array returns, and array/decoder edges', () => {
+test('js-sink-analyzer: detects destructured global/serviceWorker/location sinks, Map.set mutations, open(javascript:), user fn object/array returns, and array/decoder edges', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0270', () => {
   const destructuredSinks = analyzeSource(`
     const { Object: O, document: d, navigator: n, location: l } = window;
     const { serviceWorker: sw } = n;
@@ -2498,85 +1835,9 @@ test('js-sink-analyzer: detects destructured global/serviceWorker/location sinks
   }
   const deepConcatRes = analyzeSource(`el[${deepConcat}] = payload;`);
   assert.equal(deepConcatRes.ok, false);
-});
+}));
 
-test('ag-addon & fs-lock-atomic & net-fetch-broker & build-remote: remaining CLI, lock, abort, and flag boundaries', async () => {
-  const tmp = makeTempDir('extenra-last-bounds-');
-  try {
-    // 1. ag-addon cmdInit error on file blocking dir + cmdCheck on invalid JSON and missing script
-    const blockerFile = path.join(tmp, 'file-blocker');
-    fs.writeFileSync(blockerFile, 'not-a-dir', 'utf8');
-    const initFail = cmdInit(path.join(blockerFile, 'nested'), { pluginId: 'demo-fail' });
-    assert.equal(initFail.ok, false);
-
-    const badAddonDir = path.join(tmp, 'bad-json-addon');
-    fs.mkdirSync(badAddonDir, { recursive: true });
-    fs.writeFileSync(path.join(badAddonDir, 'addon.manifest.json'), '{not-json', 'utf8');
-    const checkBadJson = cmdCheck(badAddonDir);
-    assert.equal(checkBadJson.ok, false);
-
-    const escapeAddonDir = path.join(tmp, 'escape-addon');
-    fs.mkdirSync(escapeAddonDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(escapeAddonDir, 'addon.manifest.json'),
-      JSON.stringify({
-        schemaVersion: 3,
-        pluginId: 'demo-esc',
-        version: '1.0.0',
-        displayName: 'Esc',
-        capabilities: ['renderer'],
-        entry: { rendererScript: '../outside.js' },
-      }),
-      'utf8'
-    );
-    const checkEsc = cmdCheck(escapeAddonDir);
-    assert.equal(checkEsc.ok, false);
-
-    // 2. fs-lock-atomic: empty path -> PATH_MISSING, acquireExclusiveLock busy -> null, writeAtomicSync rejects UNC & junction
-    const missingPathRes = acquireExclusiveLockDetailed('');
-    assert.equal(missingPathRes.ok, false);
-    assert.equal(missingPathRes.code, LOCK_ERROR_CODES.PATH_MISSING);
-
-    const lp = path.join(tmp, 'simple.lock');
-    const tok = acquireExclusiveLock(lp, 60000);
-    assert.ok(typeof tok === 'string' && tok.length > 0);
-    assert.equal(acquireExclusiveLock(lp, 60000), null);
-    releaseExclusiveLock(lp, null);
-    releaseExclusiveLock(lp, tok);
-
-    assert.throws(() => writeAtomicSync('\\\\server\\share\\file.json', '{}'), /ERR_ATOMIC_WRITE_UNSAFE_PATH/);
-
-    // 3. net-fetch-broker: null binding -> ERR_NET_NOT_DECLARED, empty abortRequest -> false
-    const broker = createNetFetchBroker({});
-    assert.equal(broker.abortRequest(''), false);
-    const noBinding = await broker.fetchForPlugin(null, 'https://example.com');
-    assert.equal(noBinding.ok, false);
-    assert.equal(noBinding.reason, 'ERR_NET_NOT_DECLARED');
-
-    // 4. build-remote parseCliArgs edge flags
-    const parsedArgs = buildRemote.parseCliArgs([
-      '--no-addons',
-      '--out-dir',
-      path.join(tmp, 'r-out'),
-      '--update-base-url',
-      'https://example.com/releases',
-    ]);
-    assert.equal(parsedArgs.noAddons, true);
-    assert.equal(parsedArgs.updateBaseUrl, 'https://example.com/releases');
-  } finally {
-    cleanupDir(tmp);
-  }
-});
-
-const {
-  validateRawUrlSyntax,
-  normalizeHostName,
-  isPrivateOrReservedIp,
-  evaluateNetRequest,
-} = require('../../src/core/net-policy');
-const { diagnoseAsarState } = require('../../src/adapters/electron/asar-patcher');
-
-test('net-policy & net-fetch-broker DNS abort & origin-guard degraded URL & asar-patcher missing paths', async () => {
+test('net-policy & net-fetch-broker DNS abort & origin-guard degraded URL & asar-patcher missing paths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0271', async () => {
   // 1. net-policy: RFC 3068 6to4, RFC 5180 IPv6 bench, ORCHID/ORCHIDv2, double-dot hostname, invalid URLs, credentials
   assert.equal(isPrivateOrReservedIp('192.88.99.1'), true);
   assert.equal(isPrivateOrReservedIp('2001:2::1'), true);
@@ -2657,9 +1918,9 @@ test('net-policy & net-fetch-broker DNS abort & origin-guard degraded URL & asar
   assert.equal(missRollback.status, 'SKIPPED_NO_ASAR');
   const missDiag = diagnoseAsarState({}, ANTIGRAVITY_HOST_PROFILE);
   assert.equal(missDiag.status, 'NO_ASAR');
-});
+}));
 
-test('sdk test-host: exercises string-shorthand confirm/prompt dialogs and live theme mode sync', async () => {
+test('sdk test-host: exercises string-shorthand confirm/prompt dialogs and live theme mode sync', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0272', async () => {
   const host = createTestHost({ surface: TEST_HOST_SURFACE.DESKTOP, themeMode: 'dark' });
   const closedShadowRoots = new WeakMap();
   const origCreateEl = host.doc.createElement.bind(host.doc);
@@ -2734,17 +1995,9 @@ test('sdk test-host: exercises string-shorthand confirm/prompt dialogs and live 
   host.disposePlugin('demo-prompt-shorthand');
   const promptVal = await promptPromise;
   assert.equal(promptVal, null);
-});
+}));
 
-const { safeJsonStringify } = require('../../src/core/primordial-json');
-const { buildCuratedAllInOneMetaHeader } = require('../../scripts/build-hub');
-const {
-  validateAllowedGitHubUrl,
-  extractTarGzSafe,
-} = require('../../src/runtime/main/github-addon-installer');
-const { pickLanIpv4Address } = require('../../src/adapters/remote-web/remote-lan-server');
-
-test('primordial-json & build-hub & github-addon-installer & remote-lan-server: serializer, header, archive, and LAN IP boundaries', () => {
+test('primordial-json & build-hub & github-addon-installer & remote-lan-server: serializer, header, archive, and LAN IP boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0273', () => {
   // 1. primordial-json: special escapes, NaN/Infinity, undefined array entries, circular, BigInt, exact maxOutputChars boundary
   assert.equal(safeJsonStringify({ a: '\b\f\n\r\t"\\', b: NaN, c: Infinity, d: undefined, e: [1, undefined, () => {}] }), '{"a":"\\b\\f\\n\\r\\t\\"\\\\","b":null,"c":null,"e":[1,null,null]}');
   assert.equal(safeJsonStringify('\u0001\u001f'), '"\\u0001\\u001f"');
@@ -2834,247 +2087,4 @@ test('primordial-json & build-hub & github-addon-installer & remote-lan-server: 
     '192.168.1.50'
   );
   assert.equal(pickLanIpv4Address({}), '127.0.0.1');
-});
-
-test('cross-platform path & lifecycle safety: assertPathTreeNoSymlink canonical alias fallback and loader ENOTDIR lock release', () => {
-  const { assertPathTreeNoSymlink } = require('../../src/runtime/main/github-addon-installer');
-  const { createElectronHostLifecyclePort } = require('../../src/adapters/electron/electron-host-lifecycle-port');
-  const tmp = makeTempDir('extenra-xplat-');
-  const origRealpath = fs.realpathSync;
-  const origLstat = fs.lstatSync;
-  try {
-    // 1. Simulate macOS /var -> /private/var alias where realpathSync(baseDir) differs from path.resolve(baseDir)
-    const realRoot = path.join(tmp, 'private-base');
-    const aliasBase = path.join(tmp, 'alias-base');
-    fs.mkdirSync(path.join(realRoot, 'sub'), { recursive: true });
-    fs.writeFileSync(path.join(realRoot, 'sub', 'ok.txt'), 'ok', 'utf8');
-    fs.realpathSync = (p, ...rest) => {
-      if (typeof p === 'string' && path.resolve(p) === path.resolve(aliasBase)) {
-        return realRoot;
-      }
-      return origRealpath.call(fs, p, ...rest);
-    };
-    const res = assertPathTreeNoSymlink(aliasBase, path.join(aliasBase, 'sub', 'ok.txt'));
-    assert.equal(res.realBase, realRoot);
-    assert.equal(res.resolved, path.join(realRoot, 'sub', 'ok.txt'));
-    assert.throws(
-      () => assertPathTreeNoSymlink(aliasBase, path.join(tmp, 'outside', 'evil.txt')),
-      /ERR_PATH_ESCAPES_BASE_DIR/
-    );
-    fs.realpathSync = origRealpath;
-
-    // 2. Simulate POSIX ENOTDIR from lstatSync(LOADER_SCRIPT_PATH) and verify lock is released cleanly
-    const lockPath = path.join(tmp, 'addons.lock');
-    const loaderPath = path.join(tmp, 'blocker', 'addon-host-loader.js');
-    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
-      if (typeof p === 'string' && path.resolve(p) === path.resolve(loaderPath)) {
-        const err = new Error('ENOTDIR: not a directory');
-        err.code = 'ENOTDIR';
-        throw err;
-      }
-      return origLstat.call(fs, p, ...rest);
-    });
-    const port = createElectronHostLifecyclePort({
-      transport: { patchAsar: () => ({ ok: true }) },
-      distRuntimeDir: path.join(tmp, 'dist-rt'),
-      cliEntryPath: null,
-    });
-    const installRes = port.installHost({
-      activeProfile: ANTIGRAVITY_HOST_PROFILE,
-      paths: {
-        HOST_DATA_DIR: tmp,
-        ADDONS_DIR: path.join(tmp, 'addons.d'),
-        PLUGINS_ROOT_DIR: path.join(tmp, 'plugins'),
-        ADDONS_LOCK_PATH: lockPath,
-        LOADER_SCRIPT_PATH: loaderPath,
-        RUNTIME_DIR: path.join(tmp, 'runtime'),
-        ASAR_PATH: null,
-      },
-    });
-    Reflect.set(fs, 'lstatSync', origLstat);
-    assert.equal(installRes.ok, false);
-    assert.equal(installRes.phase, 'LOADER_STAGE_FAILED');
-    assert.equal(installRes.reason, 'ENOTDIR');
-    assert.equal(fs.existsSync(lockPath), false, 'lock must be released after ENOTDIR');
-  } finally {
-    fs.realpathSync = origRealpath;
-    Reflect.set(fs, 'lstatSync', origLstat);
-    cleanupDir(tmp);
-  }
-});
-
-test('cli/main, secrets-vault, remote-bridge-server, github-addon-installer, and settings-bridge enforce NTFS junction, hardlink, 64-bit BigInt inode, and diagnostic invariants', async () => {
-  const { createCliApp } = require('../../src/cli/main');
-  const { syncInPlacePreservingData } = require('../../src/runtime/main/github-addon-installer');
-  const { readSettingsFileSnapshot, writeSettingsFileSnapshot } = require('../../src/runtime/main/settings-bridge');
-  const tmp = makeTempDir('extenra-fs-bigint-');
-  const origLstat = fs.lstatSync;
-  try {
-    // 1. src/cli/main.js rejects NTFS junctions, hardlinks, and UNC paths on manifest/profile/pubkey loads
-    const realDir = path.join(tmp, 'real');
-    const juncDir = path.join(tmp, 'junc');
-    fs.mkdirSync(realDir, { recursive: true });
-    const manifestPath = path.join(realDir, 'addon.manifest.json');
-    const manifestHardlink = path.join(tmp, 'manifest-hl.json');
-    const pubkeyPath = path.join(realDir, 'key.pem');
-    const pubkeyHardlink = path.join(tmp, 'key-hl.pem');
-    const profilePath = path.join(realDir, 'prof.js');
-    const profileHardlink = path.join(tmp, 'prof-hl.js');
-    const validManifest = {
-      schemaVersion: 3,
-      pluginId: 'demo-cli-fs',
-      displayName: 'Demo',
-      version: '1.0.0',
-      capabilities: ['renderer'],
-      entry: { rendererScript: 'r.js' },
-    };
-    fs.writeFileSync(manifestPath, JSON.stringify(validManifest), 'utf8');
-    fs.writeFileSync(pubkeyPath, '-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----\n', 'utf8');
-    fs.writeFileSync(profilePath, 'module.exports = { id: "p" };\n', 'utf8');
-    fs.symlinkSync(realDir, juncDir, 'junction');
-    fs.linkSync(manifestPath, manifestHardlink);
-    fs.linkSync(pubkeyPath, pubkeyHardlink);
-    fs.linkSync(profilePath, profileHardlink);
-
-    const stubCli = createCliApp({
-      hostLifecycle: {
-        validateProfile: (p) => p,
-        resolveContext: () => ({ hostProfileId: 'stub' }),
-        getHostStatus: () => ({ installed: true }),
-        diagnoseHost: () => ({ healthy: true }),
-        installHost: () => ({ ok: true }),
-        rollbackHost: () => ({ ok: true }),
-      },
-      addonStore: {
-        planAddons: () => ({ active: [], disabled: [], rejected: [], slots: {} }),
-        validateManifest: () => ({ ok: true }),
-        registerManifest: () => ({ ok: true }),
-        unregisterManifest: () => ({ ok: true }),
-        manageTrustedSources: () => ({ ok: true }),
-      },
-      defaultProfile: { id: 'stub' },
-    });
-
-    const juncRes = stubCli.validateAddonManifestFile(path.join(juncDir, 'addon.manifest.json'));
-    assert.equal(juncRes.ok, false);
-    assert.equal(juncRes.reason, 'ERR_MANIFEST_SYMLINK_FORBIDDEN');
-    const hlRes = stubCli.validateAddonManifestFile(manifestHardlink);
-    assert.equal(hlRes.ok, false);
-    assert.equal(hlRes.reason, 'ERR_MANIFEST_HARDLINK_FORBIDDEN');
-    assert.throws(() => stubCli.loadHostProfileFromFile(path.join(juncDir, 'prof.js')), /ERR_PROFILE_SYMLINK_FORBIDDEN/);
-    assert.throws(() => stubCli.loadHostProfileFromFile(profileHardlink), /ERR_PROFILE_SYMLINK_FORBIDDEN/);
-    await assert.rejects(
-      () => stubCli.runCli(['trust-source', 'add-repo', 'owner/repo', '--pubkey', pubkeyHardlink]),
-      /ERR_PUBKEY_HARDLINK_FORBIDDEN/
-    );
-
-    // 2. github-addon-installer syncInPlacePreservingData rejects hardlinked target files without overwriting victim
-    const stageDir = path.join(tmp, 'stage-plugin');
-    const targetDir = path.join(tmp, 'target-plugin');
-    const victimFile = path.join(tmp, 'outside-victim.json');
-    fs.mkdirSync(stageDir, { recursive: true });
-    fs.mkdirSync(targetDir, { recursive: true });
-    fs.writeFileSync(path.join(stageDir, 'renderer.js'), '/* NEW_PAYLOAD */\n', 'utf8');
-    fs.writeFileSync(victimFile, '{"trusted":true}', 'utf8');
-    fs.linkSync(victimFile, path.join(targetDir, 'renderer.js'));
-    await assert.rejects(
-      () => syncInPlacePreservingData(stageDir, targetDir),
-      /ERR_HARDLINK_NOT_ALLOWED/
-    );
-    assert.equal(fs.readFileSync(victimFile, 'utf8'), '{"trusted":true}', 'external hardlink target must never be overwritten');
-
-    // 3. secrets-vault differentiates 64-bit BigInt inodes 2n**53n vs 2n**53n + 1n (no float64 collision stale cache)
-    const realTmp = fs.realpathSync(tmp);
-    const vaultPath = path.join(realTmp, 'bigint-vault.json');
-    let diskPayload = JSON.stringify({
-      schemaVersion: 1,
-      backend: 'electron-safeStorage',
-      plugins: { 'demo-p': { k: { enc: Buffer.from('v1').toString('base64'), byteLen: 2, updatedAt: '2026-01-01T00:00:00Z' } } },
-    });
-    fs.writeFileSync(vaultPath, diskPayload, 'utf8');
-    const resolvedVaultPath = path.resolve(vaultPath);
-    let curIno = 2n ** 53n;
-    const mockFsVault = {
-      ...fs,
-      lstatSync(p, opts) {
-        const realSt = origLstat.call(fs, p, opts);
-        if (path.resolve(String(p)) === resolvedVaultPath) {
-          return {
-            isSymbolicLink: () => false,
-            isFile: () => true,
-            isDirectory: () => false,
-            dev: 1n,
-            ino: opts && opts.bigint ? curIno : Number(curIno),
-            nlink: 1n,
-            size: BigInt(Buffer.byteLength(diskPayload, 'utf8')),
-            mtimeNs: 1000n,
-            ctimeNs: 1000n,
-            mtimeMs: 1000,
-            ctimeMs: 1000,
-          };
-        }
-        return realSt;
-      },
-      fstatSync(fd, opts) {
-        const realSt = fs.fstatSync(fd, opts);
-        return {
-          isSymbolicLink: () => false,
-          isFile: () => true,
-          isDirectory: () => false,
-          dev: 1n,
-          ino: opts && opts.bigint ? curIno : Number(curIno),
-          nlink: 1n,
-          size: BigInt(Buffer.byteLength(diskPayload, 'utf8')),
-          mtimeNs: 1000n,
-          ctimeNs: 1000n,
-          mtimeMs: 1000,
-          ctimeMs: 1000,
-        };
-      },
-    };
-    const mockSafeStorage = {
-      isEncryptionAvailable: () => true,
-      encryptString: (s) => Buffer.from(String(s), 'utf8'),
-      decryptString: (b) => Buffer.from(b).toString('utf8'),
-    };
-    const bigVault = createSecretsVault({ vaultPath, safeStorage: mockSafeStorage, fsImpl: mockFsVault });
-    const r1 = bigVault.getSecret('demo-p', { maxKeys: 4, maxBytes: 1024, allowRead: true }, 'k');
-    assert.equal(r1.ok, true);
-    assert.equal(r1.value, 'v1');
-    // Swap file with identical byte size & mtimeNs, differing only by 1 in 64-bit inode (2n**53n + 1n)
-    diskPayload = JSON.stringify({
-      schemaVersion: 1,
-      backend: 'electron-safeStorage',
-      plugins: { 'demo-p': { k: { enc: Buffer.from('v2').toString('base64'), byteLen: 2, updatedAt: '2026-01-01T00:00:00Z' } } },
-    });
-    fs.writeFileSync(vaultPath, diskPayload, 'utf8');
-    curIno = 2n ** 53n + 1n;
-    const r2 = bigVault.getSecret('demo-p', { maxKeys: 4, maxBytes: 1024, allowRead: true }, 'k');
-    assert.equal(r2.ok, true);
-    assert.equal(r2.value, 'v2', 'secrets-vault must invalidate cache when 64-bit BigInt inode changes by +1 above 2^53');
-
-    // 4. settings-bridge attaches frozen HostDiagnostic on all low-level read/write early failure branches
-    const readBadDir = readSettingsFileSnapshot('', { fileName: 's.json' });
-    assert.equal(readBadDir.status, 'error');
-    assert.equal(readBadDir.reason, 'ERR_SETTINGS_DATA_DIR_UNAVAILABLE');
-    assert.equal(Object.isFrozen(readBadDir.diagnostic), true);
-    assert.equal(readBadDir.diagnostic.code, 'ERR_SETTINGS_DATA_DIR_UNAVAILABLE');
-
-    const readReserved = readSettingsFileSnapshot(tmp, { fileName: 'trust-policy.json' });
-    assert.equal(readReserved.status, 'error');
-    assert.equal(Object.isFrozen(readReserved.diagnostic), true);
-    assert.equal(readReserved.diagnostic.code, 'ERR_SETTINGS_RESERVED_OR_INVALID_FILE');
-
-    const writeBadJson = writeSettingsFileSnapshot(tmp, { fileName: 'ok.json' }, '{bad');
-    assert.equal(writeBadJson.ok, false);
-    assert.equal(Object.isFrozen(writeBadJson.diagnostic), true);
-    assert.equal(writeBadJson.diagnostic.code, 'ERR_SETTINGS_INVALID_JSON');
-
-    const writeEscape = writeSettingsFileSnapshot(tmp, { fileName: '../escape.json' }, '{}');
-    assert.equal(writeEscape.ok, false);
-    assert.equal(Object.isFrozen(writeEscape.diagnostic), true);
-  } finally {
-    Reflect.set(fs, 'lstatSync', origLstat);
-    cleanupDir(tmp);
-  }
-});
+}));

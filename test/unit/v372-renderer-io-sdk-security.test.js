@@ -49,6 +49,8 @@ const {
   cmdBuildOrPack,
   runSdkCli,
 } = require('../../packages/sdk/bin/ag-addon');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('SEC');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -208,7 +210,7 @@ function buildDirectContextV3(overrides = {}) {
 // 1. browser-io.js: User Gesture, Filename/MIME Allowlists, Export & Import IO
 // ============================================================================
 
-test('TC-V372-BIO-01: hasActiveUserGesture verifies active, inactive, malformed, throwing, and missing userActivation', () => {
+test('TC-V372-BIO-01: hasActiveUserGesture verifies active, inactive, malformed, throwing, and missing userActivation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0050', () => {
   // Missing window / navigator / userActivation property -> non-browser fallback allows gracefully
   assert.equal(hasActiveUserGesture(null), true);
   assert.equal(hasActiveUserGesture(undefined), true);
@@ -243,9 +245,9 @@ test('TC-V372-BIO-01: hasActiveUserGesture verifies active, inactive, malformed,
     },
   });
   assert.equal(hasActiveUserGesture({ navigator: { userActivation: throwingIsActive } }), false);
-});
+}));
 
-test('TC-V372-BIO-02: validateSafeExportFilename & validateSafeExportMime enforce strict allowlists and reject dangerous targets', () => {
+test('TC-V372-BIO-02: validateSafeExportFilename & validateSafeExportMime enforce strict allowlists and reject dangerous targets', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0051', () => {
   // All allowlisted safe extensions pass (case-insensitive)
   const allowedExts = ['.json', '.txt', '.md', '.csv', '.log', '.yaml', '.yml', '.toml', '.ini', '.conf'];
   for (const ext of allowedExts) {
@@ -343,9 +345,9 @@ test('TC-V372-BIO-02: validateSafeExportFilename & validateSafeExportMime enforc
       `must reject dangerous MIME ${mime}`
     );
   }
-});
+}));
 
-test('TC-V372-BIO-03: exportText enforces user gesture, filename/MIME allowlists, and importText handles error & clamping boundaries', async () => {
+test('TC-V372-BIO-03: exportText enforces user gesture, filename/MIME allowlists, and importText handles error & clamping boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0052', async () => {
   const fake = createFakeDom();
   const { doc, win } = fake;
   try {
@@ -502,13 +504,13 @@ test('TC-V372-BIO-03: exportText enforces user gesture, filename/MIME allowlists
   } finally {
     fake.dispose();
   }
-});
+}));
 
 // ============================================================================
 // 2. context-v3.js: ctx.updates (Desktop Gesture & Fallback) + Uncovered Paths
 // ============================================================================
 
-test('TC-V372-CTX-01: ctx.updates enforces user gesture on Desktop requestUpdate and covers getStatus, check, onStatusChange, and Remote Web fallback', async () => {
+test('TC-V372-CTX-01: ctx.updates enforces user gesture on Desktop requestUpdate and covers getStatus, check, onStatusChange, and Remote Web fallback', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0053', async () => {
   let userGestureActive = false;
   let statusCalls = 0;
   let checkCalls = 0;
@@ -717,9 +719,9 @@ test('TC-V372-CTX-01: ctx.updates enforces user gesture on Desktop requestUpdate
   } finally {
     deskNoBridge.dispose();
   }
-});
+}));
 
-test('TC-V372-CTX-02: context-v3 overlays (modal/panel/popup), escape stack, outside click, locale title, and Tier-3 styles', async () => {
+test('TC-V372-CTX-02: context-v3 overlays (modal/panel/popup), escape stack, outside click, locale title, and Tier-3 styles', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0054', async () => {
   const envObj = buildDirectContextV3({
     extraNoTranslateAttributes: ['data-custom-no-tr'],
   });
@@ -899,9 +901,9 @@ test('TC-V372-CTX-02: context-v3 overlays (modal/panel/popup), escape stack, out
   } finally {
     envObj.dispose();
   }
-});
+}));
 
-test('TC-V372-CTX-03: context-v3 covers env/layout/remote-bridge, events, services, files, net rejection, secrets, dom, configBridge, settingsBridge, and guards', async () => {
+test('TC-V372-CTX-03: context-v3 covers env/layout/remote-bridge, events, services, files, net rejection, secrets, dom, configBridge, settingsBridge, and guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0055', async () => {
   let remoteBridgeConnected = true;
   let throwBridgeStatus = false;
   const secretStore = new Map([['apiKey', 'sk-secret-1']]);
@@ -1154,13 +1156,13 @@ test('TC-V372-CTX-03: context-v3 covers env/layout/remote-bridge, events, servic
   } finally {
     noRegEnv.dispose();
   }
-});
+}));
 
 // ============================================================================
 // 3. packages/sdk/bin/ag-addon.js: Unified Acorn AST Scanner + CLI Option Guard
 // ============================================================================
 
-test('TC-V372-SDK-01: Unified Acorn AST scanner detects destructured sinks, parenthesized/template timer strings, and produce zero false positives on benign code', () => {
+test('TC-V372-SDK-01: Unified Acorn AST scanner detects destructured sinks, parenthesized/template timer strings, and produce zero false positives on benign code', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0056', () => {
   // 1. Destructured & timer bypass payloads caught by unified Acorn AST scanner
   const bothScannersReject = [
     'const { eval: e } = globalThis; e("1+1");',
@@ -1236,9 +1238,9 @@ test('TC-V372-SDK-01: Unified Acorn AST scanner detects destructured sinks, pare
     assert.deepEqual(res.diagnostics, [], `AST diagnostics on: ${code}`);
     assert.equal(res.policyVersion, 1);
   }
-});
+}));
 
-test('TC-V372-SDK-02: runSdkCli handles `--` separator, blocks option-like directory injection, and exercises init/check/dev/build/pack & path containment errors', () => {
+test('TC-V372-SDK-02: runSdkCli handles `--` separator, blocks option-like directory injection, and exercises init/check/dev/build/pack & path containment errors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0057', () => {
   const tmpDir = makeTmpDir('extenra-v372-cli-');
   try {
     // 1. Help & unknown commands
@@ -1354,7 +1356,7 @@ test('TC-V372-SDK-02: runSdkCli handles `--` separator, blocks option-like direc
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
 // ============================================================================
 // 4. CI / Workflow & SDK Template Hardening Invariants
@@ -1387,7 +1389,7 @@ function extractCheckoutBlocks(yamlText) {
   return blocks;
 }
 
-test('TC-V372-CI-01: ci.yml, sonarqube.yml, and addon-release.yml enforce persist-credentials: false, minimal permissions, and safe ADDON_DIR handling', () => {
+test('TC-V372-CI-01: ci.yml, sonarqube.yml, and addon-release.yml enforce persist-credentials: false, minimal permissions, and safe ADDON_DIR handling', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0058', () => {
   const workflowFiles = [
     path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'),
     path.join(REPO_ROOT, '.github', 'workflows', 'sonarqube.yml'),
@@ -1435,4 +1437,4 @@ test('TC-V372-CI-01: ci.yml, sonarqube.yml, and addon-release.yml enforce persis
   const runMatch = templateContent.match(/run:\s*\|([\s\S]*?)(?:\r?\n\s*-\s+name:|\r?\n\s*-\s+uses:|$)/);
   assert.ok(runMatch, 'addon-release.yml must have a run: | block');
   assert.doesNotMatch(runMatch[1], /\$\{\{\s*inputs\.addon-dir\s*\}\}/, 'run: block must not interpolate inputs.addon-dir directly');
-});
+}));

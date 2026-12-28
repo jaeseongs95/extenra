@@ -4,9 +4,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { createTestHost, h } = require('../../packages/sdk/src');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UI');
 const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
 
-test('TC-V30-05: AddonContextV3 enforces ISP separation (no hostProfileId, omitted undeclared capabilities) and lifecycle AbortSignal', async () => {
+test('TC-V30-05: AddonContextV3 enforces ISP separation (no hostProfileId, omitted undeclared capabilities) and lifecycle AbortSignal', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0028', async () => {
   const host = createTestHost({ surface: 'desktop', locale: 'ko-KR', themeMode: 'dark' });
   const ctx = await host.mountPlugin({
     schemaVersion: 4,
@@ -39,9 +41,9 @@ test('TC-V30-05: AddonContextV3 enforces ISP separation (no hostProfileId, omitt
   assert.equal(disposedCalled, true);
   assert.equal(ctx.lifecycle.signal.aborted, true);
   assert.throws(() => ctx.ui.showToast('after dispose'), /ERR_PLUGIN_HANDLE_DISPOSED/);
-});
+}));
 
-test('TC-V30-06: Tier 1 UI (toast, confirm, prompt, statusItem delegation + fallback + modifiers, settingsPage)', async () => {
+test('TC-V30-06: Tier 1 UI (toast, confirm, prompt, statusItem delegation + fallback + modifiers, settingsPage)', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0029', async () => {
   const host = createTestHost({ surface: 'desktop' });
   const clicks = [];
   const ctxA = await host.mountPlugin({
@@ -166,9 +168,9 @@ test('TC-V30-06: Tier 1 UI (toast, confirm, prompt, statusItem delegation + fall
   assert.equal(modal.attributionBadge.textContent, 'Addon: Plugin A');
   modal.close();
   item.dispose();
-});
+}));
 
-test('TC-V30-07: Tier 2 openPopup placement flip/shift, mobile bottom-sheet switch, visibleWhen, and ID in-place patch', async () => {
+test('TC-V30-07: Tier 2 openPopup placement flip/shift, mobile bottom-sheet switch, visibleWhen, and ID in-place patch', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0030', async () => {
   const host = createTestHost({ surface: 'desktop', viewport: { width: 1000, height: 600 } });
   const ctx = await host.mountPlugin({
     schemaVersion: 4,
@@ -234,9 +236,9 @@ test('TC-V30-07: Tier 2 openPopup placement flip/shift, mobile bottom-sheet swit
   assert.equal(pMobile.zone, 'sheet');
   assert.equal(pMobile.autoMobileSheet, true);
   popup.close();
-});
+}));
 
-test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 isolation', async () => {
+test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 isolation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0031', async () => {
   const host = createTestHost({ surface: 'desktop' });
   const ctxA = await host.mountPlugin({
     schemaVersion: 4,
@@ -852,4 +854,4 @@ test('TC-V30-08: services default-deny ACL, storage TTL + onDidChange, and v3 is
   assert.equal(v3OnlyHandle.apiVersion, 3);
   assert.equal(v3OnlyHandle.meta.pluginId, 'v3-only-check');
   assert.equal(v3OnlyHandle.meta.sourceSchemaVersion, 4);
-});
+}));

@@ -11,8 +11,10 @@ const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/hos
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { createDefaultTrustedSourcesPolicy } = require('../../src/runtime/main/trusted-asset-verifier');
 const { createUpdateManager, isPendingHostRestartSatisfied } = require('../../src/runtime/main/update-manager');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
-test('TC-V381-01: isPendingHostRestartSatisfied covers null, malformed, buildSha8 match, semver comparison, dev fallback, and allowDowngrade rules', () => {
+test('TC-V381-01: isPendingHostRestartSatisfied covers null, malformed, buildSha8 match, semver comparison, dev fallback, and allowDowngrade rules', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0195', () => {
   assert.equal(isPendingHostRestartSatisfied(null, '3.8.0', 'abcd1234'), false);
   assert.equal(isPendingHostRestartSatisfied('bad', '3.8.0', 'abcd1234'), false);
   assert.equal(isPendingHostRestartSatisfied({}, '3.8.0', 'abcd1234'), true);
@@ -92,9 +94,9 @@ test('TC-V381-01: isPendingHostRestartSatisfied covers null, malformed, buildSha
     ),
     true
   );
-});
+}));
 
-test('TC-V381-02: createUpdateManager clears stale pendingHostRestart and updateAvailable on boot & checkAllUpdates, and handles allowDowngrade lifecycle', async () => {
+test('TC-V381-02: createUpdateManager clears stale pendingHostRestart and updateAvailable on boot & checkAllUpdates, and handles allowDowngrade lifecycle', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0196', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v381-reconcile-'));
   try {
     const addonsDir = path.join(root, 'addons');
@@ -269,4 +271,4 @@ test('TC-V381-02: createUpdateManager clears stale pendingHostRestart and update
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
-});
+}));

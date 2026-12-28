@@ -25,6 +25,8 @@ const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
 const { createTestHost } = require('../../packages/sdk/src/test-host');
 const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -120,7 +122,7 @@ function startMockLsServer(handler) {
   });
 }
 
-test('TC-V3312-01: config-scope-actions validates URLs, redacts errors, projects states, and executes all 4 OAuth/state RPC actions', async () => {
+test('TC-V3312-01: config-scope-actions validates URLs, redacts errors, projects states, and executes all 4 OAuth/state RPC actions', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0097', async () => {
   // URL validation
   assert.equal(isSafeOAuthUrl('https://accounts.example.com/oauth?client=1'), true);
   assert.equal(isSafeOAuthUrl('http://127.0.0.1:43210/callback'), true);
@@ -428,9 +430,9 @@ test('TC-V3312-01: config-scope-actions validates URLs, redacts errors, projects
   } finally {
     await srv.close();
   }
-});
+}));
 
-test('TC-V3312-02: config-bridge invokeActionForPlugin enforces ro/rw permissions and action allowlist', async () => {
+test('TC-V3312-02: config-bridge invokeActionForPlugin enforces ro/rw permissions and action allowlist', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0098', async () => {
   const tmpDir = makeTempDir('extenra-v3312-cb-');
   try {
     const mcpPath = path.join(tmpDir, 'mcp_config.json');
@@ -490,9 +492,9 @@ test('TC-V3312-02: config-bridge invokeActionForPlugin enforces ro/rw permission
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V3312-03: Remote Bridge Server /v1/config/action + RemoteHostTransport + RemoteHostBridge enforce allowOpenExternal=false', async () => {
+test('TC-V3312-03: Remote Bridge Server /v1/config/action + RemoteHostTransport + RemoteHostBridge enforce allowOpenExternal=false', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0099', async () => {
   const tmpDir = makeTempDir('extenra-v3312-rb-');
   let srv = null;
   try {
@@ -631,9 +633,9 @@ test('TC-V3312-03: Remote Bridge Server /v1/config/action + RemoteHostTransport 
     if (srv) await srv.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V3312-04: init-main IPC CONFIG_ACTION rejects invalid/unclaimed payloads synchronously', async () => {
+test('TC-V3312-04: init-main IPC CONFIG_ACTION rejects invalid/unclaimed payloads synchronously', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0100', async () => {
   const tmpDir = makeTempDir('extenra-v3312-ipc-');
   let controller = null;
   try {
@@ -681,9 +683,9 @@ test('TC-V3312-04: init-main IPC CONFIG_ACTION rejects invalid/unclaimed payload
     if (controller && typeof controller.dispose === 'function') await controller.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V3312-05: @extenra/sdk createTestHost & kernel ctx.configBridge.invokeAction validate inputs and forward actions', async () => {
+test('TC-V3312-05: @extenra/sdk createTestHost & kernel ctx.configBridge.invokeAction validate inputs and forward actions', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0101', async () => {
   const manifest = {
     schemaVersion: 3,
     apiVersion: 3,
@@ -740,9 +742,9 @@ test('TC-V3312-05: @extenra/sdk createTestHost & kernel ctx.configBridge.invokeA
   await assert.rejects(() => ctx.configBridge.invokeAction('antigravity:mcp-config', ''), /ERR_INVALID_CONFIG_ACTION_ID/);
   await assert.rejects(() => ctx.configBridge.invokeAction('undeclared:scope', 'get-states'), /ERR_CONFIG_SCOPE_NOT_DECLARED/);
   await assert.rejects(() => ctx.configBridge.invokeAction('antigravity:mcp-config', 'get-states', ['bad']), /ERR_INVALID_CONFIG_ACTION_PAYLOAD/);
-});
+}));
 
-test('TC-V3312-06: ANTIGRAVITY_HOST_PROFILE scopeActions compact into thin shim <4096B and normalize cleanly', () => {
+test('TC-V3312-06: ANTIGRAVITY_HOST_PROFILE scopeActions compact into thin shim <4096B and normalize cleanly', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0102', () => {
   const tmpDir = makeTempDir('extenra-v3312-shim-');
   try {
     const paths = ANTIGRAVITY_HOST_PROFILE.resolvePaths({ USERPROFILE: tmpDir, LOCALAPPDATA: tmpDir });
@@ -794,9 +796,9 @@ test('TC-V3312-06: ANTIGRAVITY_HOST_PROFILE scopeActions compact into thin shim 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V3312-07: config-scope-actions & remote-bridge-server /v1/config/action cover all fault and guard branches', async () => {
+test('TC-V3312-07: config-scope-actions & remote-bridge-server /v1/config/action cover all fault and guard branches', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0103', async () => {
   const baseRpcSpec = {
     protocol: 'http:',
     hostname: '127.0.0.1',
@@ -866,9 +868,9 @@ test('TC-V3312-07: config-scope-actions & remote-bridge-server /v1/config/action
   assert.equal(throwRef.ok, true);
   assert.equal(throwRef.hostRefreshed, false);
   assert.equal(throwRef.hostRefreshReason, 'ERR_HOST_REFRESH_REQUEST_FAILED');
-});
+}));
 
-test('TC-V3100-01: refresh-server scopeAction works across config-scope-actions, Desktop config-bridge, Remote Host Bridge, and @extenra/sdk', async () => {
+test('TC-V3100-01: refresh-server scopeAction works across config-scope-actions, Desktop config-bridge, Remote Host Bridge, and @extenra/sdk', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0104', async () => {
   const baseRpcSpec = {
     protocol: 'http:',
     hostname: '127.0.0.1',
@@ -1203,9 +1205,9 @@ test('TC-V3100-01: refresh-server scopeAction works across config-scope-actions,
   assert.equal((await plainCtx.configBridge.invokeAction('antigravity:mcp-config', 'refresh-server', { serverName: 's1' })).ok, true);
   assert.equal((await plainCtx.configBridge.invokeAction('antigravity:down-scope', 'refresh-server', { serverName: 's1' })).reason, 'ERR_HOST_REFRESH_PORT_MISSING');
   assert.equal((await plainCtx.configBridge.invokeAction('antigravity:legacy-scope', 'refresh-server', { serverName: 's1' })).reason, 'ERR_CONFIG_ACTION_NOT_SUPPORTED');
-});
+}));
 
-test('TC-V3100-02: refresh-server contract boundaries across action normalization, thin-shim compaction, and SDK test-host', async () => {
+test('TC-V3100-02: refresh-server contract boundaries across action normalization, thin-shim compaction, and SDK test-host', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0105', async () => {
   const baseRpcNoBody = {
     modules: ['languageServer.js'],
     portFns: ['getLsPort'],
@@ -1383,4 +1385,4 @@ test('TC-V3100-02: refresh-server contract boundaries across action normalizatio
   const storeFail = await storeDefaultFailCtx.configBridge.invokeAction('antigravity:store-default-fail', 'refresh-server', { serverName: 's1' });
   assert.equal(storeFail.ok, false);
   assert.equal(storeFail.hostRefreshReason, 'ERR_HOST_REFRESH_REQUEST_FAILED');
-});
+}));

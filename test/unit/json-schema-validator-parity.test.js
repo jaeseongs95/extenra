@@ -6,6 +6,8 @@ const Ajv = require('ajv');
 
 const { compileSchemaValidator, deepEqual } = require('../../src/core/json-schema-validator');
 const V4_SCHEMA = require('../../schemas/addon-manifest.v4.schema.json');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function validV4Base() {
   return {
@@ -25,7 +27,7 @@ function validV4Base() {
   };
 }
 
-test('json-schema-validator: 100% boolean parity with Ajv across AddonManifest.v4 cases', () => {
+test('json-schema-validator: 100% boolean parity with Ajv across AddonManifest.v4 cases', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0005', () => {
   const suites = [
     {
       name: 'v4',
@@ -137,9 +139,9 @@ test('json-schema-validator: 100% boolean parity with Ajv across AddonManifest.v
       assert.equal(localOk, ajvOk, `[${suite.name}] Local vs Ajv raw-JS parity mismatch for ${label}`);
     }
   }
-});
+}));
 
-test('json-schema-validator: covers remaining keyword edges, deepEqual, pointer escaping, and invalid schema guard', () => {
+test('json-schema-validator: covers remaining keyword edges, deepEqual, pointer escaping, and invalid schema guard', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0006', () => {
   assert.throws(() => compileSchemaValidator(null), /ERR_INVALID_JSON_SCHEMA/);
   assert.throws(() => compileSchemaValidator('bad'), /ERR_INVALID_JSON_SCHEMA/);
 
@@ -202,4 +204,4 @@ test('json-schema-validator: covers remaining keyword edges, deepEqual, pointer 
   assert.equal(deepEqual({ a: 1 }, { a: 2 }), false);
   assert.equal(deepEqual(null, {}), false);
   assert.equal(deepEqual(1, 2), false);
-});
+}));

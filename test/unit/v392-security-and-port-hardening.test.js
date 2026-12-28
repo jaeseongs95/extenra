@@ -129,6 +129,8 @@ const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/hos
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
 const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('SEC');
 
 const LINK_DIR_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 
@@ -216,7 +218,7 @@ function makeFakeRemoteDoc(win) {
   };
 }
 
-test('TC-V392-01 (FS-01..03): fs-safety blocks drive-relative, normalized UNC, Windows reserved device names, and sets dirMode', (t) => {
+test('TC-V392-01 (FS-01..03): fs-safety blocks drive-relative, normalized UNC, Windows reserved device names, and sets dirMode', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0077', (t) => {
   const tmpDir = makeTmp('extenra-v392-fs-');
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
@@ -236,9 +238,9 @@ test('TC-V392-01 (FS-01..03): fs-safety blocks drive-relative, normalized UNC, W
   assert.equal(fs.existsSync(privFile), true);
   assert.equal(writeAtomicUtf8FileSafe('C:bad.json', '{}').ok, false);
   assert.equal(writeAtomicUtf8FileSafe(path.join(tmpDir, 'CON.json'), '{}').ok, false);
-});
+}));
 
-test('TC-V392-02 (CLI-META): host-admin-service rejects UNC/symlink/junction paths in host-cli.json and resolveCliSubcommand', (t) => {
+test('TC-V392-02 (CLI-META): host-admin-service rejects UNC/symlink/junction paths in host-cli.json and resolveCliSubcommand', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0078', (t) => {
   const tmpDir = makeTmp('extenra-v392-cli-');
   const outsideDir = makeTmp('extenra-v392-cli-out-');
   t.after(() => {
@@ -281,9 +283,9 @@ test('TC-V392-02 (CLI-META): host-admin-service rejects UNC/symlink/junction pat
     hostCliMetaPath: null,
   });
   assert.equal(resolvedSub.runnable, false);
-});
+}));
 
-test('TC-V392-03 (DEEP-ANCESTORS): settings-bridge & config-bridge reject depth>=4 junctions, mixed-slash UNC, and drive-relative paths', (t) => {
+test('TC-V392-03 (DEEP-ANCESTORS): settings-bridge & config-bridge reject depth>=4 junctions, mixed-slash UNC, and drive-relative paths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0079', (t) => {
   const tmpDir = makeTmp('extenra-v392-deep-');
   const outsideDir = makeTmp('extenra-v392-deep-out-');
   t.after(() => {
@@ -332,9 +334,9 @@ test('TC-V392-03 (DEEP-ANCESTORS): settings-bridge & config-bridge reject depth>
   assert.equal(cfgBridge.readScopeForPlugin('cfg-test', binding, 'test:unc').reason, 'ERR_CONFIG_UNSAFE_PATH');
   assert.equal(cfgBridge.writeScopeForPlugin('cfg-test', binding, 'test:unc', '{"a":1}').reason, 'ERR_CONFIG_UNSAFE_PATH');
   assert.equal(cfgBridge.readScopeForPlugin('cfg-test', binding, 'test:plugins').reason, 'ERR_CONFIG_ANCESTOR_SYMLINK_FORBIDDEN');
-});
+}));
 
-test('TC-V392-04 (LOCK-INIT-INSTALL): fs-lock-atomic, loadRawManifestsFromDir & installer enforce pre-syscall fs-safety', async (t) => {
+test('TC-V392-04 (LOCK-INIT-INSTALL): fs-lock-atomic, loadRawManifestsFromDir & installer enforce pre-syscall fs-safety', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0080', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0184'], async (t) => {
   const tmpDir = makeTmp('extenra-v392-lock-');
   const outsideDir = makeTmp('extenra-v392-lock-out-');
   t.after(() => {
@@ -395,9 +397,9 @@ test('TC-V392-04 (LOCK-INIT-INSTALL): fs-lock-atomic, loadRawManifestsFromDir & 
   });
   assert.equal(instRes.ok, false);
   assert.equal(instRes.reason, 'ERR_PLUGINS_ROOT_NON_REGULAR_OR_SYMLINK');
-});
+}));
 
-test('TC-V392-05 (NET-REDIRECT): netFetchBroker blocks cross-channel HTTPS -> localLoopback redirect & prevents lease token leak', async () => {
+test('TC-V392-05 (NET-REDIRECT): netFetchBroker blocks cross-channel HTTPS -> localLoopback redirect & prevents lease token leak', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0081', async () => {
   let loopbackHit = false;
   const broker = createNetFetchBroker({
     resolveNamedLoopbackTargets: () => ({ sidecar: 18910 }),
@@ -445,9 +447,9 @@ test('TC-V392-05 (NET-REDIRECT): netFetchBroker blocks cross-channel HTTPS -> lo
   assert.equal(res.ok, false);
   assert.equal(res.reason, 'ERR_NET_REDIRECT_CHANNEL_SWITCH_FORBIDDEN');
   assert.equal(loopbackHit, false);
-});
+}));
 
-test('TC-V392-06 (ALLOC-TRUST-RACE-ID-COOLDOWN): loopback-port-allocator enforces SHA-256 trust, pluginId guards, dispose race, & release cooldown', async (t) => {
+test('TC-V392-06 (ALLOC-TRUST-RACE-ID-COOLDOWN): loopback-port-allocator enforces SHA-256 trust, pluginId guards, dispose race, & release cooldown', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0082', async (t) => {
   const tmpDir = makeTmp('extenra-v392-alloc-');
   const pluginsRoot = path.join(tmpDir, 'plugins');
   const pluginDir = path.join(pluginsRoot, 'good-addon');
@@ -555,9 +557,9 @@ test('TC-V392-06 (ALLOC-TRUST-RACE-ID-COOLDOWN): loopback-port-allocator enforce
   assert.equal(resInFlight.reason, 'ERR_PORT_ALLOCATOR_DISPOSED');
   assert.equal(allocator.getStatus().leaseCount, 0);
   assert.equal(fs.existsSync(path.join(tmpDir, 'port-leases', 'main-addon.json')), false);
-});
+}));
 
-test('TC-V392-07 (REMOTE-WORLD998-SHIM): bootRemoteWebHost port routing, externalDynamic block, World 998 proto immunity, & 120/150/180B thin shim < 4096B', async (t) => {
+test('TC-V392-07 (REMOTE-WORLD998-SHIM): bootRemoteWebHost port routing, externalDynamic block, World 998 proto immunity, & 120/150/180B thin shim < 4096B', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0083', async (t) => {
   // 1. Real bootRemoteWebHost() End-to-End resolves ctx.net.resolvePort() & listPorts() through swappable bridge port
   const fakeWin = {
     location: { origin: 'https://antigravity.google.com', href: 'https://antigravity.google.com/' },
@@ -776,9 +778,9 @@ test('TC-V392-07 (REMOTE-WORLD998-SHIM): bootRemoteWebHost port routing, externa
     disableUpdateScheduler: true,
   });
   assert.equal(ctrl.getPortAllocatorStatus().allocationsFile, path.join(tmpData, 'port-allocations.json'));
-});
+}));
 
-test('TC-V392-08 (SDK-AST-DOCS): ag-addon AST+fallback parity, index.d.ts initialPortAllocations, & SECURITY* 3.9.x parity', () => {
+test('TC-V392-08 (SDK-AST-DOCS): ag-addon AST+fallback parity, index.d.ts initialPortAllocations, & SECURITY* 3.9.x parity', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0084', () => {
   const parityVectors = [
     'document.createElement`scr${"ipt"}`',
     '(0, document.createElement)`script`',
@@ -826,9 +828,9 @@ test('TC-V392-08 (SDK-AST-DOCS): ag-addon AST+fallback parity, index.d.ts initia
   assert.match(secEn, new RegExp(`\\|\\s*\`< ${unsupportedFloorEsc}\\.0\`\\s*\\|\\s*No\\s*\\|`));
   assert.match(secKo, new RegExp(`\\|\\s*\`(?:${activeLineEsc}|${maj})\\.x\`(?:\\s*\\(\`v${pkg.version.replace(/\./g, '\\.')}\`\\))?\\s*\\|\\s*(?:지원|지원 종료 \\(치명적 보안 결함만 예외 수정\\))\\s*\\|`));
   assert.match(secKo, new RegExp(`\\|\\s*\`< ${unsupportedFloorEsc}\\.0\`\\s*\\|\\s*미지원\\s*\\|`));
-});
+}));
 
-test('TC-V392-09 (ALLOC-AND-LOCK-BOUNDARIES): port allocator persistence rollback, post-dispose/exhausted guards, mainHook tamper, & fs-lock non-file rejection', async (t) => {
+test('TC-V392-09 (ALLOC-AND-LOCK-BOUNDARIES): port allocator persistence rollback, post-dispose/exhausted guards, mainHook tamper, & fs-lock non-file rejection', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0085', async (t) => {
   let nextPort = 46100;
   const okProbeFn = async (port) => ({ ok: true, port: port > 0 ? port : ++nextPort });
 
@@ -974,9 +976,9 @@ test('TC-V392-09 (ALLOC-AND-LOCK-BOUNDARIES): port allocator persistence rollbac
   fs.mkdirSync(lockPath, { recursive: true });
   const dirLockRes = acquireExclusiveLockDetailed(lockPath);
   assert.equal(dirLockRes.ok, false);
-});
+}));
 
-test('TC-V392-10 (SDK-REFLECT-CONSTRUCT): Reflect.construct/has, optional chaining, multi-declarator folding, & chained eval meta-calls', () => {
+test('TC-V392-10 (SDK-REFLECT-CONSTRUCT): Reflect.construct/has, optional chaining, multi-declarator folding, & chained eval meta-calls', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0086', () => {
   const dangerousVectors = [
     'Reflect.construct(Function, ["return 1"])',
     'Reflect["construct"](constructor, ["return 1"])',
@@ -1000,9 +1002,9 @@ test('TC-V392-10 (SDK-REFLECT-CONSTRUCT): Reflect.construct/has, optional chaini
   for (const code of benignVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
   }
-});
+}));
 
-test('TC-V392-11 (SDK-ASSIGN-REFLECT-CHAIN): assignment folding, Reflect assignment destructuring, & Reflect.apply chaining parity', () => {
+test('TC-V392-11 (SDK-ASSIGN-REFLECT-CHAIN): assignment folding, Reflect assignment destructuring, & Reflect.apply chaining parity', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0087', () => {
   const dangerousVectors = [
     'let k = "div"; k = "ev" + "al"; globalThis[k]("1");',
     'let k; k = "innerHTML"; el[k] = x;',
@@ -1031,9 +1033,9 @@ test('TC-V392-11 (SDK-ASSIGN-REFLECT-CHAIN): assignment folding, Reflect assignm
 
   assert.equal(acquireExclusiveLockDetailed('').ok, false);
   assert.throws(() => writeAtomicSync('CON', 'x'), /ERR_ATOMIC_WRITE_UNSAFE_PATH/);
-});
+}));
 
-test('TC-V392-12 (STAT-DISPOSED-FREEZE-AST): fail-closed stat errors, disposed/missing remote netBridge, freezePortResult edges, & AST/fallback boundaries', async (t) => {
+test('TC-V392-12 (STAT-DISPOSED-FREEZE-AST): fail-closed stat errors, disposed/missing remote netBridge, freezePortResult edges, & AST/fallback boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0088', async (t) => {
   const tmpDir = makeTmp('extenra-v392-edge12-');
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   const eaccesFs = {
@@ -1200,4 +1202,4 @@ test('TC-V392-12 (STAT-DISPOSED-FREEZE-AST): fail-closed stat errors, disposed/m
 
   const benignCallDoc = 'getDoc().write("ok")';
   assert.equal(scanUnsafeSinksAst(benignCallDoc).ok, true);
-});
+}));

@@ -1,133 +1,36 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const http = require('node:http');
-const { EventEmitter } = require('node:events');
-
-function extractHostCfgFromShimAst(shimSrc, shimDir = '') {
-  const ast = acorn.parse(shimSrc, { ecmaVersion: 'latest', sourceType: 'script' });
-  const env = new Map();
-  const evalNode = (node) => {
-    if (!node) return undefined;
-    switch (node.type) {
-      case 'Literal':
-        return node.value;
-      case 'Identifier':
-        if (node.name === 'undefined') return undefined;
-        if (node.name === '__dirname') return shimDir;
-        if (env.has(node.name)) return env.get(node.name);
-        throw new Error(`Unexpected identifier in shim AST: ${node.name}`);
-      case 'CallExpression':
-        if (
-          node.callee &&
-          node.callee.type === 'MemberExpression' &&
-          node.callee.property &&
-          (node.callee.property.name === 'join' || node.callee.property.name === 'resolve')
-        ) {
-          const fn = node.callee.property.name === 'resolve' ? path.resolve : path.join;
-          return fn(...node.arguments.map((a) => String(evalNode(a))));
-        }
-        if (node.callee && node.callee.type === 'Identifier' && node.callee.name === 'require') {
-          return null;
-        }
-        throw new Error(`Unexpected call expression in shim AST`);
-      case 'UnaryExpression':
-        if (node.operator === '!') return !evalNode(node.argument);
-        if (node.operator === '-') return -evalNode(node.argument);
-        if (node.operator === '+') return +evalNode(node.argument);
-        if (node.operator === 'void') {
-          evalNode(node.argument);
-          return undefined;
-        }
-        throw new Error(`Unexpected unary op in shim AST: ${node.operator}`);
-      case 'BinaryExpression':
-        if (node.operator === '+') return evalNode(node.left) + evalNode(node.right);
-        throw new Error(`Unexpected binary op in shim AST: ${node.operator}`);
-      case 'ArrayExpression':
-        return node.elements.map((el) => (el && el.type === 'SpreadElement' ? evalNode(el.argument) : evalNode(el))).flat();
-      case 'ObjectExpression': {
-        const obj = {};
-        for (const prop of node.properties) {
-          if (prop.type === 'SpreadElement') {
-            Object.assign(obj, evalNode(prop.argument));
-          } else {
-            const key = prop.computed
-              ? String(evalNode(prop.key))
-              : prop.key.type === 'Identifier'
-                ? prop.key.name
-                : String(prop.key.value);
-            obj[key] = evalNode(prop.value);
-          }
-        }
-        return obj;
-      }
-      default:
-        throw new Error(`Unexpected node type in shim AST: ${node.type}`);
-    }
-  };
-  for (const stmt of ast.body) {
-    if (stmt.type === 'VariableDeclaration') {
-      for (const decl of stmt.declarations) {
-        if (decl.id && decl.id.type === 'Identifier') {
-          if (decl.id.name === 'R') continue;
-          const val = evalNode(decl.init);
-          env.set(decl.id.name, val);
-          if (decl.id.name === 'H') return val;
-        }
-      }
-    }
-  }
-  return env.get('H');
-}
-
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
+  assert,
+  fs,
+  os,
+  path,
+  EventEmitter,
+  extractHostCfgFromShimAst,
   parseLoopbackBaseUrl,
   validatePostWriteRpcSpec,
   resolveCachedHostModule,
   deriveSiblingRpcSpec,
   invokePostWriteRpc,
   invokeLoopbackConnectRpcJson,
-} = require('../../src/runtime/main/config-post-write-rpc');
-const {
   WINDOW_ORIGIN,
   ANTIGRAVITY_HOST_PROFILE,
-} = require('../../src/profiles/antigravity');
-const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
-const {
-  reconcilePluginUpdateRecord,
+  buildHostLoaderScriptSource,
   createUpdateManager,
   DEFAULT_UPDATE_STATE_FILENAME,
-} = require('../../src/runtime/main/update-manager');
-const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
-const { buildDistRemote } = require('../../scripts/build-remote');
-const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
-const { analyzeModuleGraph } = require('../../packages/sdk/src/js-sink-analyzer');
-const acorn = require('acorn');
+  createHostAdminService,
+  buildDistRemote,
+  ANTIGRAVITY_REMOTE_WEB_PROFILE,
+  analyzeModuleGraph,
+  acorn,
+  makeTempDir,
+  startLoopbackHttpServer,
+} = require('./v602-loopback-rpc-and-update-cache.helpers');
+veridgerKind('UNIT');
 
-function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function startLoopbackHttpServer(handler) {
-  return new Promise((resolve, reject) => {
-    const server = http.createServer(handler);
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      resolve({
-        server,
-        port: addr.port,
-        close: () => new Promise((res) => server.close(() => res())),
-      });
-    });
-  });
-}
-
-test('TC-V602-01: parseLoopbackBaseUrl and validatePostWriteRpcSpec enforce strict loopback fail-closed boundaries', () => {
+test('TC-V602-01: parseLoopbackBaseUrl and validatePostWriteRpcSpec enforce strict loopback fail-closed boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0468', () => {
   // Valid loopback HTTP/HTTPS base URLs
   assert.deepEqual(parseLoopbackBaseUrl('http://127.0.0.1:63271'), {
     protocol: 'http:',
@@ -215,9 +118,9 @@ test('TC-V602-01: parseLoopbackBaseUrl and validatePostWriteRpcSpec enforce stri
   assert.equal(validatePostWriteRpcSpec({ ...baseValid, baseUrlFns: [42] }), null);
   assert.equal(validatePostWriteRpcSpec({ ...baseValid, baseUrlFns: null, portFns: ['getLsPort'] }), null);
   assert.equal(validatePostWriteRpcSpec({ ...baseValid, baseUrlFns: ['getLsBaseUrl'], portFns: [] }), null);
-});
+}));
 
-test('TC-V602-02: invokePostWriteRpc dynamically follows HTTP/HTTPS baseUrlFns, preserves fallback, and fails closed on untrusted URLs', async () => {
+test('TC-V602-02: invokePostWriteRpc dynamically follows HTTP/HTTPS baseUrlFns, preserves fallback, and fails closed on untrusted URLs', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0469', async () => {
   const seenRequests = [];
   const srv = await startLoopbackHttpServer((req, res) => {
     const chunks = [];
@@ -394,9 +297,9 @@ test('TC-V602-02: invokePostWriteRpc dynamically follows HTTP/HTTPS baseUrlFns, 
   } finally {
     await srv.close();
   }
-});
+}));
 
-test('TC-V602-03: ANTIGRAVITY_HOST_PROFILE aligns WINDOW_ORIGIN to http://127.0.0.1 and serializes postWriteRpc.baseUrlFns', () => {
+test('TC-V602-03: ANTIGRAVITY_HOST_PROFILE aligns WINDOW_ORIGIN to http://127.0.0.1 and serializes postWriteRpc.baseUrlFns', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0470', () => {
   assert.equal(WINDOW_ORIGIN, 'http://127.0.0.1');
   assert.equal(ANTIGRAVITY_HOST_PROFILE.windowOrigin, 'http://127.0.0.1');
   assert.ok(ANTIGRAVITY_HOST_PROFILE.allowedUrlProtocols.includes('http:'));
@@ -425,79 +328,9 @@ test('TC-V602-03: ANTIGRAVITY_HOST_PROFILE aligns WINDOW_ORIGIN to http://127.0.
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V602-04: reconcilePluginUpdateRecord enforces SemVer monotonicity across stale downgrade, equal, upgrade, and invalid caches', () => {
-  // 1. Stale downgrade cache (installed 6.0.0 vs cached latest 5.0.1) -> cleared completely
-  const downgraded = reconcilePluginUpdateRecord(
-    {
-      ok: true,
-      pluginId: 'antigravity-statusbar',
-      currentVersion: '5.0.0',
-      latestVersion: '5.0.1',
-      updateAvailable: true,
-      releaseTag: 'v5.0.1',
-      releaseUrl: 'https://github.com/jaeseongs95/antigravity-statusbar/releases/tag/v5.0.1',
-      publishedAt: '2026-12-10T00:00:00Z',
-    },
-    '6.0.0'
-  );
-  assert.equal(downgraded.changed, true);
-  assert.equal(downgraded.record.updateAvailable, false);
-  assert.equal(downgraded.record.currentVersion, '6.0.0');
-  assert.equal(downgraded.record.latestVersion, '6.0.0');
-  assert.equal(downgraded.record.releaseTag, null);
-  assert.equal(downgraded.record.releaseUrl, null);
-  assert.equal(downgraded.record.publishedAt, null);
-
-  // 2. Installed now equals cached latest -> updateAvailable cleared, release metadata preserved
-  const equalRes = reconcilePluginUpdateRecord(
-    {
-      currentVersion: '5.0.0',
-      latestVersion: '6.0.0',
-      updateAvailable: true,
-      releaseTag: 'v6.0.0',
-      releaseUrl: 'https://github.com/jaeseongs95/antigravity-statusbar/releases/tag/v6.0.0',
-    },
-    '6.0.0'
-  );
-  assert.equal(equalRes.changed, true);
-  assert.equal(equalRes.record.updateAvailable, false);
-  assert.equal(equalRes.record.currentVersion, '6.0.0');
-  assert.equal(equalRes.record.latestVersion, '6.0.0');
-  assert.equal(equalRes.record.releaseTag, 'v6.0.0');
-
-  // 3. Already reconciled equal record -> changed: false
-  const alreadyClean = reconcilePluginUpdateRecord(equalRes.record, '6.0.0');
-  assert.equal(alreadyClean.changed, false);
-
-  // 4. Genuine newer version available -> preserves updateAvailable: true and syncs currentVersion
-  const upgradeRes = reconcilePluginUpdateRecord(
-    { currentVersion: '5.0.0', latestVersion: '6.1.0', updateAvailable: true, releaseTag: 'v6.1.0' },
-    '6.0.0'
-  );
-  assert.equal(upgradeRes.changed, true);
-  assert.equal(upgradeRes.record.updateAvailable, true);
-  assert.equal(upgradeRes.record.currentVersion, '6.0.0');
-  assert.equal(upgradeRes.record.latestVersion, '6.1.0');
-  assert.equal(reconcilePluginUpdateRecord(upgradeRes.record, '6.0.0').changed, false);
-
-  // 5. Invalid/unparseable cached latestVersion -> fail-closed updateAvailable: false
-  const badSemver = reconcilePluginUpdateRecord(
-    { currentVersion: '5.0.0', latestVersion: 'not-semver', updateAvailable: true },
-    '6.0.0'
-  );
-  assert.equal(badSemver.changed, true);
-  assert.equal(badSemver.record.updateAvailable, false);
-
-  // 6. Null / non-object / empty installedVersion guards
-  assert.deepEqual(reconcilePluginUpdateRecord(null, '6.0.0'), { record: null, changed: false });
-  assert.deepEqual(reconcilePluginUpdateRecord([], '6.0.0'), { record: null, changed: false });
-  const rawRec = { currentVersion: '5.0.0', latestVersion: '5.0.1', updateAvailable: true };
-  assert.deepEqual(reconcilePluginUpdateRecord(rawRec, ''), { record: rawRec, changed: false });
-});
-
-test('TC-V602-05: createUpdateManager and createHostAdminService reconcile stale plugin caches on startup, source record, self-status, and admin state', async () => {
+test('TC-V602-05: createUpdateManager and createHostAdminService reconcile stale plugin caches on startup, source record, self-status, and admin state', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0471', async () => {
   const tmpDir = makeTempDir('extenra-v602-upd-');
   const addonsDir = path.join(tmpDir, 'addons.d');
   const pluginsRootDir = path.join(tmpDir, 'plugins');
@@ -711,9 +544,9 @@ test('TC-V602-05: createUpdateManager and createHostAdminService reconcile stale
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V602-06: buildDistRemote allows third-party addon strings without false hygiene blocks, still blocks sinks, and invalidates lexical scope cache on mutation', () => {
+test('TC-V602-06: buildDistRemote allows third-party addon strings without false hygiene blocks, still blocks sinks, and invalidates lexical scope cache on mutation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0472', () => {
   const tmpDir = makeTempDir('extenra-v602-remote-');
   const addonsDir = path.join(tmpDir, 'addons.d');
   const pluginsRootDir = path.join(tmpDir, 'plugins');
@@ -815,4 +648,4 @@ exports.activate = function activate() { return first; };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));

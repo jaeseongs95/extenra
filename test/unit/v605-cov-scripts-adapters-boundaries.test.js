@@ -36,6 +36,8 @@ const {
   releaseExclusiveLock,
   getLockDiagnostics,
 } = require('../../src/adapters/fs-lock-atomic');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function withTempDir(prefix, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -184,7 +186,7 @@ function backdateMtime(targetPath, ageMs = 120000) {
 
 // --- 1. bin/addon-host.js ---
 
-test('addon-host remote-web diagnoseHost rethrows non-ENOENT directory check errors', () => {
+test('addon-host remote-web diagnoseHost rethrows non-ENOENT directory check errors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0755', () => {
   return withTempDir('extenra-cov-host-', (dir) => {
     const port = createRemoteWebHostLifecyclePort();
     const ctx = port.resolveContext(undefined, process.env, {
@@ -211,16 +213,23 @@ test('addon-host remote-web diagnoseHost rethrows non-ENOENT directory check err
       }
     );
   });
-});
+}));
 
-test('addon-host ignores flags after double dash and forwards post-double-dash args to build-remote', async () => {
+test('addon-host ignores flags after double dash and forwards post-double-dash args to build-remote', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0756', async () => {
   const stdoutChunks = [];
+  const origStdoutWrite = process.stdout.write;
   await withPatchedProps(
     process.stdout,
     {
-      write(chunk) {
-        stdoutChunks.push(String(chunk));
-        return true;
+      write(chunk, encoding, cb) {
+        const text = String(chunk);
+        if (text.includes('--build-remote') || text.includes('Extenra')) {
+          stdoutChunks.push(text);
+          if (typeof encoding === 'function') encoding();
+          else if (typeof cb === 'function') cb();
+          return true;
+        }
+        return origStdoutWrite.call(process.stdout, chunk, encoding, cb);
       },
     },
     async () => {
@@ -253,9 +262,9 @@ test('addon-host ignores flags after double dash and forwards post-double-dash a
     childProcess.spawnSync = origSpawnSync;
     if (savedCache) require.cache[addonHostPath] = savedCache;
   }
-});
+}));
 
-test('addon-host --serve-remote rejects invalid flag values, bounds, positional args, and unknown flags', async () => {
+test('addon-host --serve-remote rejects invalid flag values, bounds, positional args, and unknown flags', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0757', async () => {
   const badArgLists = [
     { args: ['--serve-remote', '--out-dir'], match: /Missing value for --out-dir/ },
     { args: ['--serve-remote', '--bind', '--json'], match: /Invalid value for --bind/ },
@@ -271,9 +280,9 @@ test('addon-host --serve-remote rejects invalid flag values, bounds, positional 
       (err) => err && err.code === 'ERR_INVALID_CLI_OPTION' && item.match.test(err.message)
     );
   }
-});
+}));
 
-test('addon-host --serve-remote accepts bare trailing double dash and shuts down on signal', async () => {
+test('addon-host --serve-remote accepts bare trailing double dash and shuts down on signal', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0700', async () => {
   const remoteLanExports = require(remoteLanServerPath);
   const origStart = remoteLanExports.startRemoteLanServer;
   const origOnce = process.once;
@@ -310,12 +319,19 @@ test('addon-host --serve-remote accepts bare trailing double dash and shuts down
       return origOnce.call(process, event, handler);
     };
 
+    const origStdoutWrite = process.stdout.write;
     await withPatchedProps(
       process.stdout,
       {
-        write(chunk) {
-          outChunks.push(String(chunk));
-          return true;
+        write(chunk, encoding, cb) {
+          const text = String(chunk);
+          if (text.includes('installUrl') || text.includes('[serve-remote]')) {
+            outChunks.push(text);
+            if (typeof encoding === 'function') encoding();
+            else if (typeof cb === 'function') cb();
+            return true;
+          }
+          return origStdoutWrite.call(process.stdout, chunk, encoding, cb);
         },
       },
       async () => {
@@ -345,11 +361,11 @@ test('addon-host --serve-remote accepts bare trailing double dash and shuts down
     remoteLanExports.startRemoteLanServer = origStart;
     process.once = origOnce;
   }
-});
+}));
 
 // --- 2. scripts/build-hub.js ---
 
-test('buildHubFiles rejects non-string version and insecure releaseBaseUrl', () => {
+test('buildHubFiles rejects non-string version and insecure releaseBaseUrl', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0701', () => {
   assert.throws(
     () => buildHubFiles({ version: 123, hostLibSha256: 'a'.repeat(64) }),
     /ERR_INVALID_HOST_PACKAGE_VERSION/
@@ -366,9 +382,9 @@ test('buildHubFiles rejects non-string version and insecure releaseBaseUrl', () 
     () => buildHubFiles({ version: '6.0.5', releaseBaseUrl: 'javascript:void(0)', hostLibSha256: 'a'.repeat(64) }),
     /ERR_UPDATE_BASE_URL_MUST_BE_HTTPS/
   );
-});
+}));
 
-test('buildHubToDir rejects unsafe output targets and propagates non-ENOENT lstat errors', () => {
+test('buildHubToDir rejects unsafe output targets and propagates non-ENOENT lstat errors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0702', () => {
   return withTempDir('extenra-cov-hub-target-', (dir) => {
     const dirTarget = path.join(dir, 'dir-hub');
     fs.mkdirSync(path.join(dirTarget, 'index.html'), { recursive: true });
@@ -415,9 +431,9 @@ test('buildHubToDir rejects unsafe output targets and propagates non-ENOENT lsta
       (err) => Boolean(err && (err.code === 'EEXIST' || err.code === 'ENOTDIR' || err.message === 'ERR_UNSAFE_HUB_OUTPUT_PATH'))
     );
   });
-});
+}));
 
-test('buildHubToDir closes fd, cleans temp files, and emits warnings on cleanup failures', () => {
+test('buildHubToDir closes fd, cleans temp files, and emits warnings on cleanup failures', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0703', () => {
   return withTempDir('extenra-cov-hub-cleanup-', (dir) => {
     const origWriteFileSync = fs.writeFileSync;
     const origCloseSync = fs.closeSync;
@@ -543,11 +559,11 @@ test('buildHubToDir closes fd, cleans temp files, and emits warnings on cleanup 
       void origRenameSync;
     }
   });
-});
+}));
 
 // --- 3. scripts/build-runtime.js ---
 
-test('scanAstZeroDepFile folds array join, sequence exprs, computed keys, aliases, eval/getBuiltinModule, and class keys', () => {
+test('scanAstZeroDepFile folds array join, sequence exprs, computed keys, aliases, eval/getBuiltinModule, and class keys', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0704', () => {
   return withTempDir('extenra-cov-runtime-ast-', (dir) => {
     const scanFixture = (name, code) => {
       const fp = path.join(dir, name);
@@ -632,11 +648,11 @@ test('scanAstZeroDepFile folds array join, sequence exprs, computed keys, aliase
       'FORBIDDEN_CALL:getBuiltinModule',
     ]);
   });
-});
+}));
 
 // --- 4. src/adapters/electron/asar-patcher.js ---
 
-test('asar-patcher ring-buffer diagnostics and regular file/dir error catches fail closed', () => {
+test('asar-patcher ring-buffer diagnostics and regular file/dir error catches fail closed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0705', () => {
   return withTempDir('extenra-cov-asar-diag-', (dir) => {
     const asarPath = path.join(dir, 'app.asar');
     const origLstatSync = fs.lstatSync;
@@ -677,9 +693,9 @@ test('asar-patcher ring-buffer diagnostics and regular file/dir error catches fa
       }
     );
   });
-});
+}));
 
-test('readBackupIndex rejects invalid schemaVersion, bad nullable strings, oversized files, and empty error messages', () => {
+test('readBackupIndex rejects invalid schemaVersion, bad nullable strings, oversized files, and empty error messages', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0706', () => {
   return withTempDir('extenra-cov-asar-idx-', (dir) => {
     const idxPath = path.join(dir, 'index.json');
 
@@ -716,9 +732,9 @@ test('readBackupIndex rejects invalid schemaVersion, bad nullable strings, overs
       }
     );
   });
-});
+}));
 
-test('pruneBackups skips corrupted index and protects entries whose metadata stat fails', () => {
+test('pruneBackups skips corrupted index and protects entries whose metadata stat fails', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0707', () => {
   return withTempDir('extenra-cov-asar-prune-', (dir) => {
     const origFiles = [];
     for (let i = 0; i < 4; i += 1) {
@@ -768,9 +784,9 @@ test('pruneBackups skips corrupted index and protects entries whose metadata sta
     assert.equal(fs.existsSync(origFiles[1]), false);
     assert.equal(fs.existsSync(origFiles[0]), false);
   });
-});
+}));
 
-test('readAsarArchive supports numeric offsets and rejects malformed offsets, entries, and sizes', () => {
+test('readAsarArchive supports numeric offsets and rejects malformed offsets, entries, and sizes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0708', () => {
   return withTempDir('extenra-cov-asar-bounds-', (dir) => {
     const pkgJson = JSON.stringify({ version: '1.2.3' });
     const numericPath = path.join(dir, 'numeric.asar');
@@ -829,9 +845,9 @@ test('readAsarArchive supports numeric offsets and rejects malformed offsets, en
       assert.throws(() => readAsarArchive(fp), /ERR_ASAR_INVALID_ENTRY_BOUNDS/, tc.name);
     }
   });
-});
+}));
 
-test('install/rollback/diagnose reject corrupted backup index, unsafe ADDONS_DIR, and skip invalid candidate meta', () => {
+test('install/rollback/diagnose reject corrupted backup index, unsafe ADDONS_DIR, and skip invalid candidate meta', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0709', () => {
   return withTempDir('extenra-cov-asar-lifecycle-', (dir) => {
     const paths = buildDesktopPaths(dir);
     fs.mkdirSync(path.dirname(paths.ASAR_PATH), { recursive: true });
@@ -882,11 +898,11 @@ test('install/rollback/diagnose reject corrupted backup index, unsafe ADDONS_DIR
     assert.equal(diagValid.origBackupValid, true);
     assert.equal(path.resolve(diagValid.origBackupPath), path.resolve(goodCand));
   });
-});
+}));
 
 // --- 5. src/adapters/electron/update-reconciler.js ---
 
-test('readReconcileState rejects invalid schema variants', () => {
+test('readReconcileState rejects invalid schema variants', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0710', () => {
   return withTempDir('extenra-cov-reconcile-schema-', (dir) => {
     const sha64 = 'a'.repeat(64);
     const payloads = [
@@ -908,9 +924,9 @@ test('readReconcileState rejects invalid schema variants', () => {
       assert.equal(res.error, 'ERR_RECONCILE_STATE_SCHEMA_INVALID', `case ${i}`);
     }
   });
-});
+}));
 
-test('spawnAppDetached and spawnAppDetachedAsync reject directory and hardlink targets', async () => {
+test('spawnAppDetached and spawnAppDetachedAsync reject directory and hardlink targets', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0711', async () => {
   await withTempDir('extenra-cov-spawn-validate-', async (dir) => {
     const subDir = path.join(dir, 'app-dir');
     fs.mkdirSync(subDir, { recursive: true });
@@ -923,9 +939,9 @@ test('spawnAppDetached and spawnAppDetachedAsync reject directory and hardlink t
     assert.equal(spawnAppDetached(exeFile).reason, 'ERR_APP_EXECUTABLE_HARDLINK_FORBIDDEN');
     assert.equal((await spawnAppDetachedAsync(exeFile)).reason, 'ERR_APP_EXECUTABLE_HARDLINK_FORBIDDEN');
   });
-});
+}));
 
-test('runDetachedHandoffReconcile cancels after ACK and records signal cleanup warnings', async () => {
+test('runDetachedHandoffReconcile cancels after ACK and records signal cleanup warnings', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0712', async () => {
   await withTempDir('extenra-cov-handoff-cancel-', async (dir) => {
     const ackPath = path.join(dir, 'handoff.ack');
     const cancelPath = `${ackPath}.cancel`;
@@ -981,11 +997,11 @@ test('runDetachedHandoffReconcile cancels after ACK and records signal cleanup w
       }
     }
   });
-});
+}));
 
 // --- 6. src/adapters/fs-lock-atomic.js ---
 
-test('fs-lock-atomic sync release path matching, vanish retry, movedDir vanish, and orphan stale cleanup', () => {
+test('fs-lock-atomic sync release path matching, vanish retry, movedDir vanish, and orphan stale cleanup', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0713', () => {
   return withTempDir('extenra-cov-lock-sync-', (dir) => {
     // 1. Release via empty lockPath and canonical-equivalent dot segment path
     const lockA = path.join(dir, 'lock-a');
@@ -1124,9 +1140,9 @@ test('fs-lock-atomic sync release path matching, vanish retry, movedDir vanish, 
       if (fs.existsSync(lockOrphanErr)) origRmSync.call(fs, lockOrphanErr, { recursive: true, force: true });
     }
   });
-});
+}));
 
-test('fs-lock-atomic async vanish retry, movedDir vanish, and orphan stale cleanup', async () => {
+test('fs-lock-atomic async vanish retry, movedDir vanish, and orphan stale cleanup', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0714', async () => {
   await withTempDir('extenra-cov-lock-async-', async (dir) => {
     const deadPid = findDeadPid();
     const fspBase = fs.promises;
@@ -1247,4 +1263,4 @@ test('fs-lock-atomic async vanish retry, movedDir vanish, and orphan stale clean
       if (fs.existsSync(lockOrphanErr)) fs.rmSync(lockOrphanErr, { recursive: true, force: true });
     }
   });
-});
+}));

@@ -1,33 +1,35 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+const {
+  assert,
+  fs,
+  os,
+  path,
+  acorn,
+  analyzeEstreeProgram,
+  rootExports,
+  remoteWebExports,
+  MANIFEST_SCHEMA_V4,
+  createRemoteHostBridge,
+  createRendererKernel,
+  createStyleManager,
+  createSettingsTabCoordinator,
+  createSettingsPageCoordinator,
+  createSurfaceGeometry,
+  createPlacementEngine,
+  isNodeIgnored,
+  installAsarAddonHost,
+  rollbackAsarAddonHost,
+  acquirePluginSyncLock,
+  releasePluginSyncLock,
+  antigravityProfile,
+  makeTempDir,
+} = require('./v501-hardening-followup-regression.helpers');
+veridgerKind('UNIT');
 
-const acorn = require('../../packages/sdk/dist/acorn.cjs');
-const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
-const rootExports = require('../../src/index');
-const remoteWebExports = require('../../src/adapters/remote-web');
-const { MANIFEST_SCHEMA_V4 } = require('../../src/core/manifest-validator');
-const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
-const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
-const { createStyleManager } = require('../../src/runtime/renderer/style-manager');
-const { createSettingsTabCoordinator } = require('../../src/runtime/renderer/settings-tab-coordinator');
-const { createSettingsPageCoordinator } = require('../../src/runtime/renderer/settings-page-coordinator');
-const { createSurfaceGeometry } = require('../../src/runtime/renderer/surface-geometry');
-const { createPlacementEngine } = require('../../src/runtime/renderer/placement-engine');
-const { isNodeIgnored } = require('../../src/runtime/renderer/ignore-guard');
-const { installAsarAddonHost, rollbackAsarAddonHost } = require('../../src/adapters/electron/asar-patcher');
-const { acquirePluginSyncLock, releasePluginSyncLock } = require('../../src/runtime/main/github-addon-installer');
-const { ANTIGRAVITY_HOST_PROFILE: antigravityProfile } = require('../../src/profiles/antigravity');
-
-function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-test('js-sink-analyzer blocks all string-producing timer bypasses including bound vars, higher-order callees, TextDecoder ctor, and meta-bind', () => {
+test('js-sink-analyzer blocks all string-producing timer bypasses including bound vars, higher-order callees, TextDecoder ctor, and meta-bind', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0284', () => {
   const bypasses = [
     'setTimeout(atob.call(null, payload), 0);',
     'setTimeout(atob.apply(null, [payload]), 0);',
@@ -61,9 +63,9 @@ test('js-sink-analyzer blocks all string-producing timer bypasses including boun
   const safeRes = analyzeEstreeProgram(safeAst);
   assert.equal(safeRes.ok, true);
   assert.equal(safeRes.violations.length, 0);
-});
+}));
 
-test('js-sink-analyzer catches Map/Set proto meta-calls, expression super(), destructured this aliases, Object.assign/Reflect.set/defineProperty, and arrow IIFEs', () => {
+test('js-sink-analyzer catches Map/Set proto meta-calls, expression super(), destructured this aliases, Object.assign/Reflect.set/defineProperty, and arrow IIFEs', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0285', () => {
   const cases = [
     'const m = new Map(); m.set("a", "ev").set("b", "al"); globalThis[m.get("a") + m.get("b")]("1");',
     'const s = new Set(); s.add("ev").add("al"); const arr = [...s]; globalThis[arr[0] + arr[1]]("1");',
@@ -91,9 +93,9 @@ test('js-sink-analyzer catches Map/Set proto meta-calls, expression super(), des
     assert.equal(res.ok, false, `Expected obfuscated sink to be blocked: ${src}`);
     assert.ok(res.violations.length > 0, `Expected violations for: ${src}`);
   }
-});
+}));
 
-test('root and remote-web exports are frozen, preserve live getters, and POLICY_NAME_RE cannot be tampered via compile()', () => {
+test('root and remote-web exports are frozen, preserve live getters, and POLICY_NAME_RE cannot be tampered via compile()', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0286', () => {
   assert.equal(Object.isFrozen(rootExports), true);
   assert.equal(Object.isFrozen(remoteWebExports), true);
 
@@ -123,9 +125,9 @@ test('root and remote-web exports are frozen, preserve live getters, and POLICY_
   assert.throws(() => {
     MANIFEST_SCHEMA_V4.properties.pluginId.type = 'number';
   }, TypeError);
-});
+}));
 
-test('asar-patcher actually rejects hardlinked ASAR files (nlink > 1) and ancestor symlinks on install and rollback', () => {
+test('asar-patcher actually rejects hardlinked ASAR files (nlink > 1) and ancestor symlinks on install and rollback', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0287', () => {
   const tmp = makeTempDir('extenra-asar-hardlink-');
   try {
     const targetFile = path.join(tmp, 'orig.asar');
@@ -164,9 +166,9 @@ test('asar-patcher actually rejects hardlinked ASAR files (nlink > 1) and ancest
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
-test('github-addon-installer lock rejects ancestor symlinks on acquire and verifies inode equality on release', () => {
+test('github-addon-installer lock rejects ancestor symlinks on acquire and verifies inode equality on release', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0288', () => {
   const tmp = makeTempDir('extenra-sync-lock-');
   try {
     // 1. Ancestor symlink rejection on acquirePluginSyncLock
@@ -197,9 +199,9 @@ test('github-addon-installer lock rejects ancestor symlinks on acquire and verif
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
-test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kernel createPluginHandle resist Object.prototype pollution', async () => {
+test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kernel createPluginHandle resist Object.prototype pollution', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0289', async () => {
   const saved = {
     trustLevel: Object.prototype.trustLevel,
     hasSettingsBridge: Object.prototype.hasSettingsBridge,
@@ -263,9 +265,9 @@ test('style-manager injectStyle, remote-host-bridge bindSettingsPlugin, and kern
     if (kernel && typeof kernel.dispose === 'function') kernel.dispose(protoTok);
     if (bridge && typeof bridge.dispose === 'function') bridge.dispose();
   }
-});
+}));
 
-test('shared-world renderer and remote-web modules resist prototype iterator tampering', () => {
+test('shared-world renderer and remote-web modules resist prototype iterator tampering', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0290', () => {
   const origArrIter = Array.prototype[Symbol.iterator];
   const origMapEntries = Map.prototype.entries;
   const origSetValues = Set.prototype.values;
@@ -325,16 +327,16 @@ test('shared-world renderer and remote-web modules resist prototype iterator tam
   assert.equal(ignored, false);
   assert.ok(forbiddenTagsSize > 0);
   assert.ok(loopbackHostsSize > 0);
-});
+}));
 
-test('dead strictTrustPolicy param is removed from update-manager and electron-addon-store-port', () => {
+test('dead strictTrustPolicy param is removed from update-manager and electron-addon-store-port', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0291', () => {
   const updSrc = fs.readFileSync(path.join(__dirname, '../../src/runtime/main/update-manager.js'), 'utf8');
   assert.equal(updSrc.includes('strictTrustPolicy'), false);
   const storeSrc = fs.readFileSync(path.join(__dirname, '../../src/adapters/electron/electron-addon-store-port.js'), 'utf8');
   assert.equal(storeSrc.includes('strictTrustPolicy'), false);
-});
+}));
 
-test('js-sink-analyzer blocks Reflect.get serviceWorker, dynamic dangerous URI prefixes, and deep/branch/defineProperty fold overflows', () => {
+test('js-sink-analyzer blocks Reflect.get serviceWorker, dynamic dangerous URI prefixes, and deep/branch/defineProperty fold overflows', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0292', () => {
   const cases = [
     ["Reflect.get(navigator, 'serviceWorker').register('/sw.js')", 'Reflect.get(navigator, serviceWorker).register'],
     ["const x = getParam(); location.assign('javascript:' + x)", 'dynamic binary dangerous URI prefix'],
@@ -360,54 +362,9 @@ test('js-sink-analyzer blocks Reflect.get serviceWorker, dynamic dangerous URI p
     assert.equal(ok, false, `Expected ok=false for ${label}`);
     assert.ok(violations.length > 0, `Expected violation for ${label}`);
   }
-});
+}));
 
-test('github-addon-installer lock honors injected fsSync for ancestor symlink checks on acquire and release', () => {
-  const tmp = makeTempDir('extenra-sync-lock-inject-');
-  try {
-    const sub = path.join(tmp, 'virtual-link', 'plugins');
-    let lstatCalls = 0;
-    const fakeFs = {
-      ...fs,
-      lstatSync(p, opts) {
-        lstatCalls += 1;
-        if (path.resolve(String(p)) === path.resolve(path.join(tmp, 'virtual-link'))) {
-          return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false, nlink: 1, ino: 1 };
-        }
-        return fs.lstatSync(p, opts);
-      },
-    };
-    assert.throws(
-      () => acquirePluginSyncLock(sub, 'demo-plugin', { fsSync: fakeFs }),
-      /ERR_SYMLINK_NOT_ALLOWED/,
-      'acquirePluginSyncLock must pass { fsImpl: fsSync } to hasUnsafeAncestorDirectory'
-    );
-    assert.ok(lstatCalls > 0, 'injected fsSync.lstatSync must be invoked during acquire');
-
-    const realDir = path.join(tmp, 'real-dir');
-    fs.mkdirSync(realDir, { recursive: true });
-    const handle = acquirePluginSyncLock(realDir, 'demo-plugin');
-    let unlinkCalled = false;
-    const releaseFakeFs = {
-      ...fs,
-      lstatSync(p, opts) {
-        if (path.resolve(String(p)) === path.resolve(realDir)) {
-          return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false, nlink: 1, ino: 1 };
-        }
-        return fs.lstatSync(p, opts);
-      },
-      unlinkSync() {
-        unlinkCalled = true;
-      },
-    };
-    releasePluginSyncLock(handle, { fsSync: releaseFakeFs });
-    assert.equal(unlinkCalled, false, 'releasePluginSyncLock must abort before unlink when ancestor directory becomes symlink');
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('asar-patcher isRegularDirNoFollow rejects ancestor symlinks during rollback unpacked directory handling', () => {
+test('asar-patcher isRegularDirNoFollow rejects ancestor symlinks during rollback unpacked directory handling', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0293', () => {
   const tmp = makeTempDir('extenra-asar-unpacked-sym-');
   try {
     const realRoot = path.join(tmp, 'real-root');
@@ -431,9 +388,9 @@ test('asar-patcher isRegularDirNoFollow rejects ancestor symlinks during rollbac
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
-test('nested arrays at depth 10, 12, and 30 fail closed without exponential blowup', () => {
+test('nested arrays at depth 10, 12, and 30 fail closed without exponential blowup', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0294', () => {
   const acorn = require('acorn');
   const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
   for (const depth of [10, 12, 30]) {
@@ -443,9 +400,9 @@ test('nested arrays at depth 10, 12, and 30 fail closed without exponential blow
     assert.equal(res.ok, false, `depth ${depth} nested array should be blocked`);
     assert.ok(res.violations.length > 0);
   }
-});
+}));
 
-test('indirect propagation via prototype chain, Proxy, WeakMap, generators, and async/await is blocked', () => {
+test('indirect propagation via prototype chain, Proxy, WeakMap, generators, and async/await is blocked', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0295', () => {
   const acorn = require('acorn');
   const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
   const cases = [
@@ -481,9 +438,9 @@ test('indirect propagation via prototype chain, Proxy, WeakMap, generators, and 
     const res = analyzeEstreeProgram(ast);
     assert.equal(res.ok, true, `safe code should pass: ${code}`);
   }
-});
+}));
 
-test('dangerous URI sinks via Array.join, String.concat, Reflect.set, Object.assign, and defineProperty are blocked', () => {
+test('dangerous URI sinks via Array.join, String.concat, Reflect.set, Object.assign, and defineProperty are blocked', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0296', () => {
   const acorn = require('acorn');
   const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
   const cases = [
@@ -501,9 +458,9 @@ test('dangerous URI sinks via Array.join, String.concat, Reflect.set, Object.ass
     const res = analyzeEstreeProgram(ast);
     assert.equal(res.ok, false, `${label} should be blocked`);
   }
-});
+}));
 
-test('js-sink-analyzer handles generator step variables, bare yield, empty Object.create, empty setPrototypeOf, and empty map.get', () => {
+test('js-sink-analyzer handles generator step variables, bare yield, empty Object.create, empty setPrototypeOf, and empty map.get', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0297', () => {
   const acorn = require('acorn');
   const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
 
@@ -525,9 +482,9 @@ test('js-sink-analyzer handles generator step variables, bare yield, empty Objec
     const res = analyzeEstreeProgram(ast);
     assert.equal(res.ok, true, `safe code should pass: ${code}`);
   }
-});
+}));
 
-test('releasePluginSyncLock handles fallback readFileSync, ownership token/inode checks, and read failures', () => {
+test('releasePluginSyncLock handles fallback readFileSync, ownership token/inode checks, and read failures', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0298', () => {
   const { releasePluginSyncLock } = require('../../src/runtime/main/github-addon-installer');
   const os = require('node:os');
   const path = require('node:path');
@@ -582,9 +539,9 @@ test('releasePluginSyncLock handles fallback readFileSync, ownership token/inode
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('readRemoteBridgeConfigFile maps unreadable file errors to ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED', async (t) => {
+test('readRemoteBridgeConfigFile maps unreadable file errors to ERR_REMOTE_BRIDGE_CONFIG_READ_FAILED', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0299', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0403'], async (t) => {
   const { readRemoteBridgeConfigFile } = require('../../src/runtime/main/remote-bridge-server');
   const os = require('node:os');
   const path = require('node:path');
@@ -630,9 +587,9 @@ test('readRemoteBridgeConfigFile maps unreadable file errors to ERR_REMOTE_BRIDG
     try { fs.chmodSync(cfgPath, 0o600); } catch (chmodErr) { if (chmodErr && !['ENOENT', 'EPERM', 'EACCES'].includes(chmodErr.code)) throw chmodErr; }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('js-sink-analyzer blocks WeakMap alias/fn-key, setPrototypeOf return, __proto__ assign, nested yield, Promise combinators/.then, and descriptor getters', () => {
+test('js-sink-analyzer blocks WeakMap alias/fn-key, setPrototypeOf return, __proto__ assign, nested yield, Promise combinators/.then, and descriptor getters', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0300', () => {
   const blocked = [
     ['WeakMap alias key', `const wm = new WeakMap(); const k = {}; const k2 = k; wm.set(k, 'eval'); window[wm.get(k2)]('1');`],
     ['WeakMap function-returned key', `const wm = new WeakMap(); const k = {}; const getK = () => k; wm.set(k, 'eval'); window[wm.get(getK())]('1');`],
@@ -681,9 +638,9 @@ test('js-sink-analyzer blocks WeakMap alias/fn-key, setPrototypeOf return, __pro
     const res = analyzeEstreeProgram(ast);
     assert.equal(res.ok, true, `safe code should pass: ${code}`);
   }
-});
+}));
 
-test('ASAR_STATUSES lives in Electron adapter boundary and Core domain-enums stays format- and vendor-neutral', () => {
+test('ASAR_STATUSES lives in Electron adapter boundary and Core domain-enums stays format- and vendor-neutral', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0301', () => {
   const domainEnums = require('../../src/core/domain-enums');
   const { ASAR_STATUSES, RECONCILE_ACTIONS } = require('../../src/adapters/electron/asar-enums');
   const { ANTIGRAVITY_ANCHOR_KEYS } = require('../../src/profiles/antigravity');
@@ -706,4 +663,4 @@ test('ASAR_STATUSES lives in Electron adapter boundary and Core domain-enums sta
   const schemaSlots = manifestV4Schema.properties.uiSlots.items.properties.slot.enum.slice().sort();
   const enumSlots = Object.values(domainEnums.SLOT_KINDS).slice().sort();
   assert.deepEqual(enumSlots, schemaSlots);
-});
+}));

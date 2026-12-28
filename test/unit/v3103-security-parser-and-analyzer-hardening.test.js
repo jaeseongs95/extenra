@@ -15,6 +15,8 @@ const {
   cmdBuildOrPack,
 } = require('../../packages/sdk/bin/ag-addon');
 const { isLinearTimeSafeRegex } = require('../../packages/sdk/src/js-sink-analyzer');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('SEC');
 
 const LINK_DIR_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 
@@ -88,7 +90,7 @@ function createV8ProbeRunner() {
 // ============================================================================
 // TC-V3103-01: host-admin-service getState() pluginId path traversal & external hash confinement
 // ============================================================================
-test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe pluginId before reading files outside pluginsRootDir', () => {
+test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe pluginId before reading files outside pluginsRootDir', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0020', () => {
   const root = makeTmpDir('extenra-v3103-admin-');
   const origReadFile = fs.readFileSync;
   try {
@@ -277,13 +279,13 @@ test('TC-V3103-01: host-admin-service getState() rejects traversal/unsafe plugin
     fs.readFileSync = origReadFile;
     rmSafe(root);
   }
-});
+}));
 
 // ============================================================================
 // TC-V3103-02: ag-addon cmdInit() rejects internal NTFS junctions/symlinks/non-regular entries
 //              and README quickstart CLI path executes cleanly
 // ============================================================================
-test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and non-regular targets; README quickstart works', async (t) => {
+test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and non-regular targets; README quickstart works', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0021', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0181'], async (t) => {
   const root = makeTmpDir('extenra-v3103-sdkinit-');
   const outside = makeTmpDir('extenra-v3103-sdkout-');
   const origLstat = fs.lstatSync;
@@ -455,12 +457,12 @@ test('TC-V3103-02: ag-addon cmdInit rejects internal junctions, symlinks, and no
     rmSafe(root);
     rmSafe(outside);
   }
-});
+}));
 
 // ============================================================================
 // TC-V3103-03: Acorn AST yield/await context sensitivity & ES2019+/ES2022 syntax
 // ============================================================================
-test('TC-V3103-03: Acorn AST parser tracks inAsync/inGenerator contexts on ES2019+/ES2022 syntax', () => {
+test('TC-V3103-03: Acorn AST parser tracks inAsync/inGenerator contexts on ES2019+/ES2022 syntax', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0022', () => {
   const runProbe = createV8ProbeRunner();
   const contextVectors = [
     ['non-generator yield var', 'function f(){ let yield = "innerHTML"; el[yield] = x; } f();'],
@@ -514,12 +516,12 @@ test('TC-V3103-03: Acorn AST parser tracks inAsync/inGenerator contexts on ES201
   for (const [label, code] of invalidSyntax) {
     assertBothModes(code, false, `invalid syntax: ${label}`);
   }
-});
+}));
 
 // ============================================================================
 // TC-V3103-04: Linear-time regex safety guard prevents ReDoS while preserving safe replace folding
 // ============================================================================
-test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns rapidly while evaluating safe regexes', () => {
+test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns rapidly while evaluating safe regexes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0023', () => {
   const unsafeRegexes = [
     ['nested star-plus', '(a+)+$', ''],
     ['nested star-star', '(a*)*$', ''],
@@ -597,12 +599,12 @@ test('TC-V3103-04: evalStringReplaceLike blocks non-linear ReDoS patterns rapidl
   assertBothModes('const re = new RegExp("["); const s = "safe".replace(re, "");', true, 'invalid new RegExp benign expression handled safely');
   assertBothModes('const re = new RegExp("["); el["safe".replace(re, "")] = x;', false, 'invalid new RegExp in sink key fails closed');
   assertBothModes('el["ixxnerHTML".replaceAll(/xx/, "n")] = x;', true, 'non-global regex replaceAll ignored safely');
-});
+}));
 
 // ============================================================================
 // TC-V3103-05: Comprehensive parity & V8 reachability for REG/REG/REG/REG/REG/REG
 // ============================================================================
-test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, decoder, and descriptor bypasses via unified Acorn AST', () => {
+test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, decoder, and descriptor bypasses via unified Acorn AST', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0024', () => {
   const runProbe = createV8ProbeRunner();
   const mustBlockAndReach = [
     // REG: array indexing, member/array writes, in-place mutations, LabeledStatement
@@ -781,4 +783,4 @@ test('TC-V3103-05: unified analyzer closes all container, meta-call, deferred, d
   for (const code of benignControls) {
     assertBothModes(code, true, `benign control: ${code.slice(0, 50)}`);
   }
-});
+}));

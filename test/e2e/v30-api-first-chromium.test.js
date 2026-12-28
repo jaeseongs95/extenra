@@ -19,6 +19,8 @@ const { spawnSync } = require('node:child_process');
 const { CI_ELECTRON_FLAGS } = require('./electron-flags.cjs');
 
 const { buildRendererKernelBundleSource } = require('../../scripts/build-runtime');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UI');
 
 let ELECTRON_BIN = null;
 try {
@@ -30,7 +32,7 @@ try {
 test(
   'TC-V30-E2E (Real Chromium): AddonContextV3 Tier 1/2 UI, anchor flip/shift, mobile sheet, in-place focus patch & trusted clicks',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
-  () => {
+  veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0004', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-v30-e2e-'));
     try {
       const kernelPath = path.join(dir, 'kernel-bundle.cjs');
@@ -369,5 +371,5 @@ test(
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  }
+  })
 );

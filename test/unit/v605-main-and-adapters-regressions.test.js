@@ -26,6 +26,8 @@ const {
   ANTIGRAVITY_HOST_PROFILE,
   resolveAntigravityPaths,
 } = require('../../src/profiles/antigravity');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function makeTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -64,7 +66,7 @@ function buildMinimalPureAsar(version, mainContent) {
   return Buffer.concat([headerBuf, pkgBuf, mainBuf]);
 }
 
-test('sanitizeChildSpawnEnv strips required injection env keys case-insensitively', () => {
+test('sanitizeChildSpawnEnv strips required injection env keys case-insensitively', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0489', () => {
   const env = {
     PATH: '/usr/bin',
     HOME: '/home/demo',
@@ -102,9 +104,9 @@ test('sanitizeChildSpawnEnv strips required injection env keys case-insensitivel
     if (['PATH', 'HOME', 'SAFE_VAR'].includes(forbidden)) continue;
     assert.equal(Object.hasOwn(clean, forbidden), false, `expected ${forbidden} to be stripped`);
   }
-});
+}));
 
-test('host-loader-builder never hoists hostVersion or buildSha8 and keeps 120-200 char home paths under 4096B', (t) => {
+test('host-loader-builder never hoists hostVersion or buildSha8 and keeps 120-200 char home paths under 4096B', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0490', (t) => {
   const tmpDir = makeTmpDir('extenra-v605-loader-');
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
@@ -170,9 +172,9 @@ test('host-loader-builder never hoists hostVersion or buildSha8 and keeps 120-20
     assert.ok(bytes < 4096, `expected shim for ${len}-char home to be <4096B, got ${bytes}B`);
     assert.equal(longShim.includes('const RUNTIME_DIR='), true);
   }
-});
+}));
 
-test('patchLoaderShimVersionAndRuntime fails closed when hostVersion or buildSha8 cannot be patched', () => {
+test('patchLoaderShimVersionAndRuntime fails closed when hostVersion or buildSha8 cannot be patched', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0491', () => {
   const hoistedShim = [
     '// Auto-generated thin v6.0.4 entry shim.',
     `'use strict';const a="6.0.4",b="abcdef12",H={"hostVersion":a,buildSha8:b,profile:{patchMarker:"ADDON_HOST_LOADER_V2"}};const RUNTIME_DIR=require('node:path').resolve(__dirname,"./runtime/abcdef12"),R=require(RUNTIME_DIR+'/main/init-main.js');module.exports={HOST_CFG:H,RUNTIME_DIR,getBuildInfo:()=>({hostVersion:H.hostVersion,buildSha8:H.buildSha8})};`,
@@ -207,9 +209,9 @@ test('patchLoaderShimVersionAndRuntime fails closed when hostVersion or buildSha
   assert.equal(res3.ok, false);
   assert.equal(res3.reason, 'ERR_LOADER_SHIM_PATCH_FAILED');
   assert.equal(res3.source, null);
-});
+}));
 
-test('resolveBuildRemoteCommand with explicit pathEnv matches rebuildRemoteBundle priority and redacts raw stderr diagnostics', async (t) => {
+test('resolveBuildRemoteCommand with explicit pathEnv matches rebuildRemoteBundle priority and redacts raw stderr diagnostics', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0492', async (t) => {
   const tmpDir = makeTmpDir('extenra-v605-admin-');
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
@@ -296,9 +298,9 @@ test('resolveBuildRemoteCommand with explicit pathEnv matches rebuildRemoteBundl
   assert.ok(cliErrDiag, 'expected BUILD_REMOTE_CLI_ERR diagnostic');
   assert.equal(cliErrDiag.detail.includes('SECRET_TOKEN_SHOULD_NOT_LEAK'), false);
   assert.match(cliErrDiag.detail, /^ERR_BUILD_REMOTE_EXEC_FAILED(?::(?:EXIT_\d+|[A-Z0-9_]+))?$/);
-});
+}));
 
-test('rollbackStagedRuntimeSwap records diagnostics and returns failure when rollback rename throws', async () => {
+test('rollbackStagedRuntimeSwap records diagnostics and returns failure when rollback rename throws', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0493', async () => {
   const diags = [];
   const txState = {
     replacedExistingRuntime: true,
@@ -332,9 +334,9 @@ test('rollbackStagedRuntimeSwap records diagnostics and returns failure when rol
   assert.equal(txState.runtimeBackupDir, 'C:\\mock\\.bak.runtime', 'backup path must remain tracked on failed restore');
   assert.equal(Array.isArray(txState.rollbackFailures) && txState.rollbackFailures.length >= 1, true);
   assert.equal(diags.some((d) => d.code === 'HOST_SELF_UPDATE_ROLLBACK_ERR' && d.detail.includes('restore_backup:EXDEV')), true);
-});
+}));
 
-test('normalizeLoopbackHost rejects bracketed IPv4 and accepts only IPv6 ::1 brackets', () => {
+test('normalizeLoopbackHost rejects bracketed IPv4 and accepts only IPv6 ::1 brackets', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0494', () => {
   assert.equal(normalizeLoopbackHost('[127.0.0.1]'), '');
   assert.equal(normalizeLoopbackHost('[localhost]'), '');
   assert.equal(normalizeLoopbackHost('[::1]'), '::1');
@@ -346,9 +348,9 @@ test('normalizeLoopbackHost rejects bracketed IPv4 and accepts only IPv6 ::1 bra
     hostname: '::1',
     port: 8080,
   });
-});
+}));
 
-test('verifyOrigBackupStrict handles null and array JSON meta cleanly before property access', (t) => {
+test('verifyOrigBackupStrict handles null and array JSON meta cleanly before property access', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0495', (t) => {
   const tmpDir = makeTmpDir('extenra-v605-asar-');
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
@@ -366,9 +368,9 @@ test('verifyOrigBackupStrict handles null and array JSON meta cleanly before pro
   const arrRes = verifyOrigBackupStrict(backupPath, metaPath, '1.0.0', ANTIGRAVITY_HOST_PROFILE);
   assert.equal(arrRes.ok, false);
   assert.equal(arrRes.status, 'ERR_ORIG_META_CORRUPTED');
-});
+}));
 
-test('resolveAntigravityPaths uses LOCALAPPDATA capability without process.platform sniffing', () => {
+test('resolveAntigravityPaths uses LOCALAPPDATA capability without process.platform sniffing', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0496', () => {
   const acorn = require('../../packages/sdk/dist/acorn.cjs');
   const profileSrc = fs.readFileSync(path.resolve(__dirname, '..', '..', 'src', 'profiles', 'antigravity.js'), 'utf8');
   const ast = acorn.parse(profileSrc, { ecmaVersion: 'latest', sourceType: 'script' });
@@ -414,4 +416,4 @@ test('resolveAntigravityPaths uses LOCALAPPDATA capability without process.platf
   assert.ok(!posixPaths.ASAR_PATH.includes('AppData'), `POSIX ASAR_PATH must not contain AppData: ${posixPaths.ASAR_PATH}`);
   assert.ok(!normExec.includes('.exe') && normExec.includes('antigravity'), `Expected POSIX APP_EXECUTABLE_PATH, got ${posixPaths.APP_EXECUTABLE_PATH}`);
   assert.ok(normData.includes('/home/demo/'), `Expected HOST_DATA_DIR under /home/demo, got ${posixPaths.HOST_DATA_DIR}`);
-});
+}));

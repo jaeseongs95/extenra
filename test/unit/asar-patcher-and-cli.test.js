@@ -32,6 +32,8 @@ const {
   rollbackAsarAddonHost,
   diagnoseAsarState,
 } = require('../../src/adapters/electron/asar-patcher');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('CLI');
 
 function buildSyntheticAsar(
   filePath,
@@ -83,7 +85,7 @@ function buildSyntheticAsar(
   return full;
 }
 
-test('TC-009: synthetic ASAR exact-size install (with & without integrity), CRLF & template-literal // preservation, appVersion sanitization, lock error classification, and rollback', () => {
+test('TC-009: synthetic ASAR exact-size install (with & without integrity), CRLF & template-literal // preservation, appVersion sanitization, lock error classification, and rollback', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0002', () => {
   // appVersion filename sanitization
   assert.equal(sanitizeVersionForFilename('../../evil/1.0'), 'evil_1.0');
   assert.equal(sanitizeVersionForFilename('2.33.0'), '2.33.0');
@@ -192,9 +194,9 @@ test('TC-009: synthetic ASAR exact-size install (with & without integrity), CRLF
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-010: custom non-Antigravity HostProfile works across install, delta>0 comment stripping, .orig reinstall, and rollback (and rejects process.env anchor overrides)', () => {
+test('TC-010: custom non-Antigravity HostProfile works across install, delta>0 comment stripping, .orig reinstall, and rollback (and rejects process.env anchor overrides)', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0003', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-custom-'));
   try {
     // v2.0.0 security: custom profile using process.env.* in mainAnchorReplacement MUST fail closed
@@ -250,9 +252,9 @@ test('TC-010: custom non-Antigravity HostProfile works across install, delta>0 c
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-011 & TC-012: real bin/addon-host.js CLI process executes --version, --help, --profile, --validate, --register, --status, --doctor, and --unregister', () => {
+test('TC-011 & TC-012: real bin/addon-host.js CLI process executes --version, --help, --profile, --validate, --register, --status, --doctor, and --unregister', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0004', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-cli-proc-'));
   try {
     const asarPath = path.join(dir, 'app.asar');
@@ -370,9 +372,9 @@ test('TC-011 & TC-012: real bin/addon-host.js CLI process executes --version, --
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-014: SOLID ISP/DIP segregated ports, non-Electron CLI mock with zero ASAR fields, ADDONS_LOCK_PATH re-derivation, and non-canonical unregister', async () => {
+test('TC-014: SOLID ISP/DIP segregated ports, non-Electron CLI mock with zero ASAR fields, ADDONS_LOCK_PATH re-derivation, and non-canonical unregister', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0005', async () => {
   // 1) Core HostProfile port accepts minimal non-Electron profile without Electron/ASAR fields
   const minimalProfile = { id: 'minimal-non-electron', resolvePaths: () => ({}) };
   assert.equal(validateHostProfile(minimalProfile).ok, true);
@@ -564,9 +566,9 @@ test('TC-014: SOLID ISP/DIP segregated ports, non-Electron CLI mock with zero AS
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-019: same-version Build A vs Build B mismatch fails closed (ERR_ORIG_BUILD_MISMATCH), --refresh-orig archives previous .orig, and tampered patched ASAR blocks non-force rollback', () => {
+test('TC-019: same-version Build A vs Build B mismatch fails closed (ERR_ORIG_BUILD_MISMATCH), --refresh-orig archives previous .orig, and tampered patched ASAR blocks non-force rollback', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0006', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-tc019-'));
   try {
     const asarPath = path.join(dir, 'app.asar');
@@ -658,9 +660,9 @@ test('TC-019: same-version Build A vs Build B mismatch fails closed (ERR_ORIG_BU
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-020: transactional installHost stages loader first and auto-compensates on ASAR failure or lock contention', () => {
+test('TC-020: transactional installHost stages loader first and auto-compensates on ASAR failure or lock contention', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0007', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-tc020-'));
   try {
     const asarPath = path.join(dir, 'app.asar');
@@ -726,7 +728,7 @@ test('TC-020: transactional installHost stages loader first and auto-compensates
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));
 
 const defaultLocalOrig = process.env.LOCALAPPDATA
   ? path.join(process.env.LOCALAPPDATA, 'Programs', 'antigravity', 'resources', 'app.asar.v2.33.0.orig')
@@ -735,7 +737,7 @@ const HAS_REAL_ASAR = Boolean(defaultLocalOrig && fs.existsSync(defaultLocalOrig
 
 test(
   'TC-013: Real Antigravity app.asar copy exact-size patch and byte-identical rollback',
-  () => {
+  veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0008', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-real-asar-'));
     try {
       const asarPath = path.join(dir, 'app.asar');
@@ -784,5 +786,5 @@ test(
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  }
+  })
 );
