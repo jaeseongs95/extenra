@@ -3103,6 +3103,132 @@ function checkModuleFreeOuterLexicalCapture(fnNode, outerDeclaredNames, violatio
 
 const HOST_MODULE_AST_CACHE = new Map();
 const MAX_HOST_MODULE_AST_CACHE_ENTRIES = 128;
+const HOST_AST_VERIFIED_HASHES_REL = 'renderer/host-ast-verified-hashes.json';
+const ANALYZER_SCRIPT_REL = 'packages/sdk/src/js-sink-analyzer.js';
+let cachedPreverifiedHostModuleShas = undefined;
+
+function readSelfAnalyzerSha256() {
+  const analyzerPath = path.resolve(__dirname, '..', 'packages', 'sdk', 'src', 'js-sink-analyzer.js');
+  if (isUnsafePlatformPath(analyzerPath) || hasUnsafeAncestorDirectory(analyzerPath)) return null;
+  const readRes = readFileBoundedNoFollowSync(analyzerPath, { maxBytes: 16 * 1024 * 1024, encoding: null });
+  if (!readRes.ok || !readRes.buffer) return null;
+  return sha256Hex(readRes.buffer);
+}
+
+function tryLoadVerifiedHostHashesFromRoot(runtimeRoot, actualAnalyzerSha256) {
+  if (!runtimeRoot || !actualAnalyzerSha256 || isUnsafePlatformPath(runtimeRoot)) return null;
+  const manifestPath = path.join(runtimeRoot, 'build-manifest.json');
+  const hashesPath = path.join(runtimeRoot, ...HOST_AST_VERIFIED_HASHES_REL.split('/'));
+  if (hasUnsafeAncestorDirectory(manifestPath) || hasUnsafeAncestorDirectory(hashesPath)) return null;
+  const manifestRead = readFileBoundedNoFollowSync(manifestPath, { maxBytes: 1024 * 1024, encoding: 'utf8' });
+  const hashesRead = readFileBoundedNoFollowSync(hashesPath, { maxBytes: 512 * 1024, encoding: null });
+  if (!manifestRead.ok || typeof manifestRead.text !== 'string' || !hashesRead.ok || !hashesRead.buffer) return null;
+  try {
+    const manifest = parseSafeJson(manifestRead.text);
+    const files = manifest && manifest.files && typeof manifest.files === 'object' ? manifest.files : null;
+    if (!files || typeof manifest.buildSha256 !== 'string' || !HEX_SHA256_RE.test(manifest.buildSha256)) return null;
+    if (!Object.prototype.hasOwnProperty.call(files, ANALYZER_SCRIPT_REL)) return null;
+    if (!Object.prototype.hasOwnProperty.call(files, HOST_AST_VERIFIED_HASHES_REL)) return null;
+    const sortedKeys = Object.keys(files).sort((a, b) => (a < b ? -1 : Number(a > b)));
+    const rootHasher = crypto.createHash('sha256');
+    for (let i = 0; i < sortedKeys.length; i += 1) {
+      const k = sortedKeys[i];
+      const v = files[k];
+      if (typeof v !== 'string' || !HEX_SHA256_RE.test(v)) return null;
+      rootHasher.update(`${k}\0${v}\n`, 'utf8');
+    }
+    if (rootHasher.digest('hex') !== manifest.buildSha256.toLowerCase()) return null;
+    if (files[ANALYZER_SCRIPT_REL] !== actualAnalyzerSha256) return null;
+    if (files[HOST_AST_VERIFIED_HASHES_REL] !== sha256Hex(hashesRead.buffer)) return null;
+    const parsed = parseSafeJson(hashesRead.buffer.toString('utf8'));
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      parsed.schemaVersion !== 1 ||
+      parsed.policyVersion !== POLICY_VERSION ||
+      parsed.policyRevision !== POLICY_REVISION ||
+      parsed.analyzerSha256 !== actualAnalyzerSha256 ||
+      !Array.isArray(parsed.moduleSha256s) ||
+      parsed.moduleSha256s.length === 0
+    ) {
+      return null;
+    }
+    const shaSet = new Set();
+    for (let i = 0; i < parsed.moduleSha256s.length; i += 1) {
+      const h = parsed.moduleSha256s[i];
+      if (typeof h !== 'string' || !HEX_SHA256_RE.test(h)) return null;
+      shaSet.add(h.toLowerCase());
+    }
+    return shaSet;
+  } catch (_err) {
+    return null;
+  }
+}
+
+/**
+ * Loads the manifest-sealed pre-verified host CJS module SHA-256 set when all 5 integrity invariants hold.
+ * Returns `null` (fail-closed fallback to full cold AST analysis) on any mismatch or tampering.
+ *
+ * @param {{ forceReload?: boolean }} [options]
+ * @returns {Set<string> | null}
+ */
+function loadVerifiedHostModuleShaSet({ forceReload = false } = {}) {
+  if (!forceReload && cachedPreverifiedHostModuleShas !== undefined) {
+    return cachedPreverifiedHostModuleShas;
+  }
+  const actualAnalyzerSha256 = readSelfAnalyzerSha256();
+  const candidates = [
+    path.resolve(__dirname, '..'),
+    path.resolve(__dirname, '..', 'dist', 'runtime'),
+  ];
+  let resolved = null;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const loaded = tryLoadVerifiedHostHashesFromRoot(candidates[i], actualAnalyzerSha256);
+    if (loaded) {
+      resolved = loaded;
+      break;
+    }
+  }
+  cachedPreverifiedHostModuleShas = resolved;
+  return resolved;
+}
+
+/**
+ * Performs full cold AST verification on every host CJS module inside `hostLibSource` and emits
+ * the deterministic hash record sealed into `dist/runtime/renderer/host-ast-verified-hashes.json`.
+ *
+ * @param {string} hostLibSource
+ * @returns {{ schemaVersion: number, policyVersion: number, policyRevision: string, analyzerSha256: string, moduleSha256s: string[] }}
+ */
+function computeHostBundleVerifiedModuleHashes(hostLibSource) {
+  const actualAnalyzerSha256 = readSelfAnalyzerSha256();
+  if (!actualAnalyzerSha256) {
+    throw new Error('ERR_ANALYZER_SHA256_UNAVAILABLE');
+  }
+  const parsed = parseRemoteBundleAst(hostLibSource);
+  if (!parsed.ok) {
+    throw new Error(`HOST_LIB_AST_PARSE_FAILED:${parsed.violation}`);
+  }
+  const hostModuleFns = collectHostCjsModuleFunctions(parsed.ast);
+  const shaSet = new Set();
+  for (let i = 0; i < hostModuleFns.length; i += 1) {
+    const modFn = hostModuleFns[i];
+    const modViolations = analyzeHostModuleFunctionCached(hostLibSource, modFn, null);
+    if (modViolations.length > 0) {
+      throw new Error(`HOST_LIB_MODULE_AST_VIOLATIONS:${JSON.stringify(modViolations)}`);
+    }
+    if (typeof modFn.start === 'number' && typeof modFn.end === 'number') {
+      shaSet.add(sha256Hex(hostLibSource.slice(modFn.start, modFn.end)));
+    }
+  }
+  return {
+    schemaVersion: 1,
+    policyVersion: POLICY_VERSION,
+    policyRevision: POLICY_REVISION,
+    analyzerSha256: actualAnalyzerSha256,
+    moduleSha256s: Array.from(shaSet).sort((a, b) => (a < b ? -1 : Number(a > b))),
+  };
+}
 
 function isHostCjsModuleFn(node) {
   if (!node || node.type !== 'FunctionExpression' || !node.body || node.body.type !== 'BlockStatement') {
@@ -3153,12 +3279,15 @@ function collectHostCjsModuleFunctions(programAst) {
   return out;
 }
 
-function analyzeHostModuleFunctionCached(fullCode, modFn) {
+function analyzeHostModuleFunctionCached(fullCode, modFn, preVerifiedHostModuleShas = null) {
   const rawSrc =
     typeof fullCode === 'string' && typeof modFn.start === 'number' && typeof modFn.end === 'number'
       ? fullCode.slice(modFn.start, modFn.end)
       : null;
   const cacheKey = rawSrc ? sha256Hex(rawSrc) : null;
+  if (cacheKey && preVerifiedHostModuleShas instanceof Set && preVerifiedHostModuleShas.has(cacheKey)) {
+    return [];
+  }
   if (cacheKey && HOST_MODULE_AST_CACHE.has(cacheKey)) {
     return HOST_MODULE_AST_CACHE.get(cacheKey);
   }
@@ -3185,12 +3314,17 @@ function analyzeHostModuleFunctionCached(fullCode, modFn) {
  * indirect eval/constructor escapes, dynamic code execution, unmodeled DOM sinks, and cross-module smuggling.
  *
  * @param {string} code
- * @param {{ isHostBundle?: boolean, requireCanonicalWrapper?: boolean, preVerifiedRegisterModulesShas?: Set<string> | null }} [options]
+ * @param {{ isHostBundle?: boolean, requireCanonicalWrapper?: boolean, preVerifiedRegisterModulesShas?: Set<string> | null, bypassPreverifiedHostCache?: boolean }} [options]
  * @returns {{ ok: boolean, violations: string[] }}
  */
 function verifyRemoteBundleAst(
   code,
-  { isHostBundle = false, requireCanonicalWrapper = false, preVerifiedRegisterModulesShas = null } = {}
+  {
+    isHostBundle = false,
+    requireCanonicalWrapper = false,
+    preVerifiedRegisterModulesShas = null,
+    bypassPreverifiedHostCache = false,
+  } = {}
 ) {
   const parsed = parseRemoteBundleAst(code);
   if (!parsed.ok) return { ok: false, violations: [parsed.violation] };
@@ -3309,11 +3443,12 @@ function verifyRemoteBundleAst(
     for (const ext of ctx.extractedDescriptors) {
       hostAnalyzerPruned.add(ext.registerModulesNode);
     }
+    const preVerifiedHostModuleShas = bypassPreverifiedHostCache ? null : loadVerifiedHostModuleShaSet();
     const hostModuleFns = collectHostCjsModuleFunctions(parsed.ast);
     for (let i = 0; i < hostModuleFns.length; i += 1) {
       const modFn = hostModuleFns[i];
       hostAnalyzerPruned.add(modFn);
-      const modViolations = analyzeHostModuleFunctionCached(code, modFn);
+      const modViolations = analyzeHostModuleFunctionCached(code, modFn, preVerifiedHostModuleShas);
       if (modViolations.length > 0) violations.push(...modViolations);
     }
     const hostOuterRes = analyzeEstreeProgram(parsed.ast, {
@@ -3366,7 +3501,7 @@ function verifyRemoteBundleAst(
 /**
  * Builds the Remote Web Userscript, host library, metadata, and MV3 extension tree into `targetDir`.
  *
- * @param {{ targetDir?: string, profile?: Record<string, unknown>, noAddons?: boolean, addonsDir?: string, pluginsRootDir?: string, configJsonPath?: string, trustPolicyPath?: string, remotePrefsPath?: string, settingsDataDir?: string, strictTrustPolicy?: boolean, includeSettingsSnapshots?: boolean, includeOfflineConfigBridge?: boolean, updateBaseUrl?: string | null, hostVersion?: string | null, isEnabled?: Function | null, drawerShadowMode?: 'closed' | 'open', allowLoopbackHttp?: boolean }} [options]
+ * @param {{ targetDir?: string, profile?: Record<string, unknown>, noAddons?: boolean, addonsDir?: string, pluginsRootDir?: string, configJsonPath?: string, trustPolicyPath?: string, remotePrefsPath?: string, settingsDataDir?: string, strictTrustPolicy?: boolean, includeSettingsSnapshots?: boolean, includeOfflineConfigBridge?: boolean, updateBaseUrl?: string | null, hostVersion?: string | null, isEnabled?: Function | null, drawerShadowMode?: 'closed' | 'open', allowLoopbackHttp?: boolean, bypassPreverifiedHostCache?: boolean }} [options]
  * @returns {Record<string, unknown>}
  */
 function buildDistRemote({
@@ -3387,6 +3522,7 @@ function buildDistRemote({
   isEnabled = null,
   drawerShadowMode = SHADOW_MODES.CLOSED,
   allowLoopbackHttp = false,
+  bypassPreverifiedHostCache = false,
 } = {}) {
   const safeTargetDir = assertSafeLocalFilePath(targetDir, 'ERR_UNSAFE_OUT_DIR');
   const effectiveVersion = hostVersion || readPackageVersion();
@@ -3449,13 +3585,17 @@ function buildDistRemote({
   });
   const extensionContentScriptSource = buildExtensionContentScriptSource(runtimeSource);
 
-  const hostLibAst = verifyRemoteBundleAst(hostLibSource, { isHostBundle: true });
+  const hostLibAst = verifyRemoteBundleAst(hostLibSource, {
+    isHostBundle: true,
+    bypassPreverifiedHostCache,
+  });
   if (!hostLibAst.ok) {
     throw new Error(`REMOTE_HOST_LIB_AST_VIOLATIONS:${JSON.stringify(hostLibAst.violations)}`);
   }
   const extensionAst = verifyRemoteBundleAst(extensionContentScriptSource, {
     isHostBundle: true,
     preVerifiedRegisterModulesShas: verifiedRegisterModulesShas,
+    bypassPreverifiedHostCache,
   });
   if (!extensionAst.ok) {
     throw new Error(`REMOTE_EXTENSION_AST_VIOLATIONS:${JSON.stringify(extensionAst.violations)}`);
@@ -3730,7 +3870,7 @@ function main() {
     const tmpA = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-build-remote-a-'));
     const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-build-remote-b-'));
     try {
-      const resA = buildDistRemote({ ...opts, targetDir: tmpA });
+      const resA = buildDistRemote({ ...opts, targetDir: tmpA, bypassPreverifiedHostCache: true });
       const resB = buildDistRemote({ ...opts, targetDir: tmpB });
       if (resA.buildManifest.buildSha256 !== resB.buildManifest.buildSha256) {
         process.stderr.write(
@@ -3843,6 +3983,9 @@ module.exports = {
   buildUserscriptSource,
   buildExtensionContentScriptSource,
   verifyRemoteBundleAst,
+  computeHostBundleVerifiedModuleHashes,
+  loadVerifiedHostModuleShaSet,
+  tryLoadVerifiedHostHashesFromRoot,
   syncRemoteDistInPlace,
   buildDistRemote,
   buildAddonUserscript,

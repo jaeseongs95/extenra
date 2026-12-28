@@ -394,6 +394,12 @@ function buildDistRuntime(targetDistDir, sourceGenDir) {
     path.join(targetDistDir, 'tools', 'build-remote-cli.cjs'),
     `'use strict';\nconst { main } = require('../scripts/build-remote.js');\nmain();\n`
   );
+  const { buildHostLibrarySource, computeHostBundleVerifiedModuleHashes } = require('./build-remote');
+  const verifiedHostAst = computeHostBundleVerifiedModuleHashes(buildHostLibrarySource());
+  writeFileLf(
+    path.join(targetDistDir, 'renderer', 'host-ast-verified-hashes.json'),
+    JSON.stringify(verifiedHostAst, null, 2) + '\n'
+  );
 
   // 7. Emit canonical main entry facade (`dist/runtime/main/init-main.js`)
   writeFileLf(
@@ -1983,10 +1989,6 @@ function main() {
   }
 }
 
-if (require.main === module) {
-  main();
-}
-
 module.exports = {
   PUBLIC_HYGIENE_FORBIDDEN_RE,
   scanPublicHygiene,
@@ -1996,3 +1998,7 @@ module.exports = {
   scanAstZeroDepFile,
   verifyZeroDepTree,
 };
+
+if (require.main === module) {
+  main();
+}
