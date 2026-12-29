@@ -504,6 +504,39 @@ test('remote-bootstrap cloneSafeSvgIcon enforces maxNodes=24, sets aria-hidden=t
     deepParent = g;
   }
 
+  // Include every allowlisted SVG primitive shape so cloneSafeSvgIcon preserves all 8 safe tags
+  // while still stripping unsafe attributes from each cloned element.
+  const shapePolyline = makeEl('polyline', 'http://www.w3.org/2000/svg');
+  shapePolyline.setAttribute('points', '0,0 10,10');
+  shapePolyline.setAttribute('onclick', 'evil()');
+  srcSvg.appendChild(shapePolyline);
+
+  const shapePolygon = makeEl('polygon', 'http://www.w3.org/2000/svg');
+  shapePolygon.setAttribute('points', '0,0 10,0 5,10');
+  shapePolygon.setAttribute('href', 'javascript:void(0)');
+  srcSvg.appendChild(shapePolygon);
+
+  const shapeLine = makeEl('line', 'http://www.w3.org/2000/svg');
+  shapeLine.setAttribute('x1', '1');
+  shapeLine.setAttribute('y1', '2');
+  shapeLine.setAttribute('x2', '10');
+  shapeLine.setAttribute('y2', '12');
+  srcSvg.appendChild(shapeLine);
+
+  const shapeCircle = makeEl('circle', 'http://www.w3.org/2000/svg');
+  shapeCircle.setAttribute('cx', '12');
+  shapeCircle.setAttribute('cy', '12');
+  shapeCircle.setAttribute('r', '5');
+  srcSvg.appendChild(shapeCircle);
+
+  const shapeRect = makeEl('rect', 'http://www.w3.org/2000/svg');
+  shapeRect.setAttribute('x', '2');
+  shapeRect.setAttribute('y', '2');
+  shapeRect.setAttribute('width', '20');
+  shapeRect.setAttribute('height', '20');
+  shapeRect.setAttribute('rx', '3');
+  srcSvg.appendChild(shapeRect);
+
   // Add 30 valid path siblings so total allowed nodes exceed maxNodes=24.
   for (let i = 0; i < 30; i += 1) {
     const p = makeEl('path', 'http://www.w3.org/2000/svg');
@@ -564,6 +597,27 @@ test('remote-bootstrap cloneSafeSvgIcon enforces maxNodes=24, sets aria-hidden=t
   assert.equal(countTreeElements(clonedSvg), 24);
   assert.equal(clonedSvg.querySelector('script'), null);
   assert.equal(clonedSvg.querySelector('foreignObject'), null);
+
+  const clonedPolyline = clonedSvg.querySelector('polyline');
+  const clonedPolygon = clonedSvg.querySelector('polygon');
+  const clonedLine = clonedSvg.querySelector('line');
+  const clonedCircle = clonedSvg.querySelector('circle');
+  const clonedRect = clonedSvg.querySelector('rect');
+  assert.ok(clonedPolyline, 'allowlisted polyline should be cloned');
+  assert.equal(clonedPolyline.getAttribute('points'), '0,0 10,10');
+  assert.equal(clonedPolyline.getAttribute('onclick'), null);
+  assert.ok(clonedPolygon, 'allowlisted polygon should be cloned');
+  assert.equal(clonedPolygon.getAttribute('points'), '0,0 10,0 5,10');
+  assert.equal(clonedPolygon.getAttribute('href'), null);
+  assert.ok(clonedLine, 'allowlisted line should be cloned');
+  assert.equal(clonedLine.getAttribute('x1'), '1');
+  assert.equal(clonedLine.getAttribute('y2'), '12');
+  assert.ok(clonedCircle, 'allowlisted circle should be cloned');
+  assert.equal(clonedCircle.getAttribute('cx'), '12');
+  assert.equal(clonedCircle.getAttribute('r'), '5');
+  assert.ok(clonedRect, 'allowlisted rect should be cloned');
+  assert.equal(clonedRect.getAttribute('rx'), '3');
+  assert.equal(clonedRect.getAttribute('width'), '20');
 
   const allNodes = [clonedSvg];
   const walk = (n) => {
