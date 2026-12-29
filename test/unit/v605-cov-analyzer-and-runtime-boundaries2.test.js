@@ -37,6 +37,8 @@ const {
   readPluginFilesScopeSnapshotAsync,
   writeFileScopeSnapshot,
 } = require('../../src/runtime/main/config-bridge');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function parseScript(src) {
   return acorn.parse(src, {
@@ -325,7 +327,7 @@ function createRuntimeArchiveFixture(version) {
 // 1. src/runtime/renderer/primordials.js
 // =============================================================================
 
-test('primordials getOwnData reads only own non-accessor data properties without invoking getters', () => {
+test('primordials getOwnData reads only own non-accessor data properties without invoking getters', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0653', () => {
   assert.equal(primordials.getOwnData(null, 'a'), undefined);
   assert.equal(primordials.getOwnData(undefined, 'a'), undefined);
   assert.equal(primordials.getOwnData('str', 'length'), undefined);
@@ -359,9 +361,9 @@ test('primordials getOwnData reads only own non-accessor data properties without
   function sampleFn() {}
   sampleFn.tag = 'fn-data';
   assert.equal(primordials.getOwnData(sampleFn, 'tag'), 'fn-data');
-});
+}));
 
-test('primordials safeFormatErrorMessage, captureDomPrimordials, and reload fallbacks handle unserializable values and missing globals', () => {
+test('primordials safeFormatErrorMessage, captureDomPrimordials, and reload fallbacks handle unserializable values and missing globals', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0654', () => {
   assert.equal(primordials.safeFormatErrorMessage(null), 'null');
   assert.equal(primordials.safeFormatErrorMessage(undefined), 'undefined');
   assert.equal(primordials.safeFormatErrorMessage(42), '42');
@@ -424,9 +426,9 @@ test('primordials safeFormatErrorMessage, captureDomPrimordials, and reload fall
     if (origIsErrorDesc) Object.defineProperty(Error, 'isError', origIsErrorDesc);
     if (origWarnDesc) Object.defineProperty(console, 'warn', origWarnDesc);
   }
-});
+}));
 
-test('primordials isNativeTrustedEvent and isTrustedUiEvent enforce getter failure and native/non-native fallbacks', () => {
+test('primordials isNativeTrustedEvent and isTrustedUiEvent enforce getter failure and native/non-native fallbacks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0655', () => {
   const target = { id: 'btn' };
   const throwingTypePrims = {
     hasNativeDom: true,
@@ -494,13 +496,13 @@ test('primordials isNativeTrustedEvent and isTrustedUiEvent enforce getter failu
   assert.equal(primordials.isTrustedUiEvent({ isTrusted: false }), false);
   assert.equal(primordials.isNativeTrustedEvent(null, null, {}), false);
   assert.equal(primordials.isNativeTrustedEvent({}, null, {}), false);
-});
+}));
 
 // =============================================================================
 // 2. src/runtime/main/host-admin-service.js
 // =============================================================================
 
-test('host-admin-service resolves extensionless commands with empty PATHEXT and logs non-ENOENT lookup warnings', async () => {
+test('host-admin-service resolves extensionless commands with empty PATHEXT and logs non-ENOENT lookup warnings', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0656', async () => {
   const tmp = makeTempDir('extenra-has-path-');
   const savedPathExt = [];
   for (const k of Object.keys(process.env)) {
@@ -587,9 +589,9 @@ test('host-admin-service resolves extensionless commands with empty PATHEXT and 
     }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
-test('host-admin-service rebuildRemoteBundle rejects unsafe remoteDistDir and honors validated cliMeta nodeExecPath', async () => {
+test('host-admin-service rebuildRemoteBundle rejects unsafe remoteDistDir and honors validated cliMeta nodeExecPath', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0657', async () => {
   const tmp = makeTempDir('extenra-has-rebuild-');
   try {
     const hostDataDir = path.join(tmp, 'host-data');
@@ -630,13 +632,13 @@ test('host-admin-service rebuildRemoteBundle rejects unsafe remoteDistDir and ho
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // =============================================================================
 // 3. src/runtime/renderer/ui-schema-renderer.js
 // =============================================================================
 
-test('ui-schema-renderer handles huge object signature overflow, unselected tab roving tabindex, list focus throw, and label removal', () => {
+test('ui-schema-renderer handles huge object signature overflow, unselected tab roving tabindex, list focus throw, and label removal', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0658', () => {
   const warnings = [];
   const origWarnDesc = Object.getOwnPropertyDescriptor(console, 'warn');
   let failNextButtonFocus = false;
@@ -792,13 +794,13 @@ test('ui-schema-renderer handles huge object signature overflow, unselected tab 
     delete require.cache[require.resolve('../../src/runtime/renderer/ui-schema-renderer')];
     delete require.cache[PRIMORDIALS_PATH];
   }
-});
+}));
 
 // =============================================================================
 // 4. src/runtime/main/host-self-updater.js
 // =============================================================================
 
-test('host-self-updater reports lstat errors in sync/async tree integrity checks and rejects invalid currentHostVersion', async () => {
+test('host-self-updater reports lstat errors in sync/async tree integrity checks and rejects invalid currentHostVersion', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0659', async () => {
   const tmp = makeTempDir('extenra-hsu-b2-');
   const origLstatSync = fs.lstatSync;
   try {
@@ -927,13 +929,13 @@ test('host-self-updater reports lstat errors in sync/async tree integrity checks
     Reflect.set(fs, 'lstatSync', origLstatSync);
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // =============================================================================
 // 5. src/runtime/main/config-bridge.js
 // =============================================================================
 
-test('config-bridge skips unreadable plugin dirs in sync/async snapshots and reclaims corrupt stale advisory locks', async () => {
+test('config-bridge skips unreadable plugin dirs in sync/async snapshots and reclaims corrupt stale advisory locks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0660', async () => {
   const tmp = makeTempDir('extenra-cb-b2-');
   try {
     const pluginsRoot = path.join(tmp, 'plugins');
@@ -1098,13 +1100,13 @@ test('config-bridge skips unreadable plugin dirs in sync/async snapshots and rec
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
 // =============================================================================
 // 6. packages/sdk/src/js-sink-analyzer.js
 // =============================================================================
 
-test('js-sink-analyzer benign overflow drop catches short dangerous token and dedupeStrings enforces length/hard limits', () => {
+test('js-sink-analyzer benign overflow drop catches short dangerous token and dedupeStrings enforces length/hard limits', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0661', () => {
   // Long string (>64 chars) containing short exact dangerous token 'svg' (length 3, bypassed by >=4 substring scan)
   const longBenign = 'prefix_segment_value_alpha_beta_gamma_delta_epsilon_zeta_eta_theta_123456';
   const longShortTok = 'prefix_segment_value_alpha_beta_gamma_delta_epsilon_zeta svg theta_987';
@@ -1162,9 +1164,9 @@ test('js-sink-analyzer benign overflow drop catches short dangerous token and de
      }`,
     'overflow call arguments with benign overflow spread element'
   );
-});
+}));
 
-test('js-sink-analyzer handles cyclic/multi-primitive JSON values, this-alias forms, Object.defineProperties on this, and array .with overflow', () => {
+test('js-sink-analyzer handles cyclic/multi-primitive JSON values, this-alias forms, Object.defineProperties on this, and array .with overflow', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0662', () => {
   // recToConstJsonValues: cyclic object and >=4 primitives combined with props
   assertSafe(
     `function run(flag) {
@@ -1206,9 +1208,9 @@ test('js-sink-analyzer handles cyclic/multi-primitive JSON values, this-alias fo
      }`,
     'array.with on overflowed array feeding innerHTML'
   );
-});
+}));
 
-test('js-sink-analyzer handles matchAll capture overflow, merged benign candidate overflow, non-string computed keys, and prototype-chained proxy handler overflow', () => {
+test('js-sink-analyzer handles matchAll capture overflow, merged benign candidate overflow, non-string computed keys, and prototype-chained proxy handler overflow', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0663', () => {
   // matchAll with >48 capture groups
   const groups = '(a)'.repeat(50);
   const inputA = 'a'.repeat(50);
@@ -1259,9 +1261,9 @@ test('js-sink-analyzer handles matchAll capture overflow, merged benign candidat
      }`,
     'proxy handler inheriting overflowed prototype object'
   );
-});
+}));
 
-test('js-sink-analyzer tracks export origin overflows, global proto setters without bundleCtx, array push length variance, and safe Object.assign sources', () => {
+test('js-sink-analyzer tracks export origin overflows, global proto setters without bundleCtx, array push length variance, and safe Object.assign sources', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0664', () => {
   // Multi-module graph overflowing MAX_EXPORT_ORIGIN_PATHS (8) for both local export origins and alias origins
   const exportsList = Array.from({ length: 12 }, (_, i) => `exports.e${i} = shared;`).join('\n');
   const modRes = scanModules({
@@ -1314,9 +1316,9 @@ test('js-sink-analyzer tracks export origin overflows, global proto setters with
      }`,
     'Object.assign with proven-safe empty or primitive sources on privileged target'
   );
-});
+}));
 
-test('js-sink-analyzer resolves class super lexical fallback, deferred settler propagation, and throw/rethrow tracking', () => {
+test('js-sink-analyzer resolves class super lexical fallback, deferred settler propagation, and throw/rethrow tracking', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0665', () => {
   // resolveClassSuperTargets lexical fallback via Reflect.construct on subclass without constructor
   assertBlocked(
     `function make() {
@@ -1379,9 +1381,9 @@ test('js-sink-analyzer resolves class super lexical fallback, deferred settler p
      }`,
     'helper returning identifier argument directly alongside literal-returning helper'
   );
-});
+}));
 
-test('js-sink-analyzer covers class this-alias forms, Array.fromAsync callback, Reflect.apply push length variance, and named prototype setter', () => {
+test('js-sink-analyzer covers class this-alias forms, Array.fromAsync callback, Reflect.apply push length variance, and named prototype setter', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0666', () => {
   // Class constructor this-aliases (logical, conditional, sequence) and member-dispatched defineProperties/defineProperty
   assertBlocked(
     `class AliasBox {
@@ -1440,4 +1442,4 @@ test('js-sink-analyzer covers class this-alias forms, Array.fromAsync callback, 
      }`,
     'spread matchAll with 50 capture groups exceeding MAX_ARR_ITEMS'
   );
-});
+}));

@@ -53,6 +53,8 @@ const { createThemeAndI18n } = require('../../src/runtime/renderer/theme-i18n');
 const { scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
 const { IPC_CHANNELS } = require('../../src/runtime/shared/constants');
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('SEC');
 
 const LINK_DIR_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 
@@ -185,7 +187,7 @@ function installProtoSetterTraps(keys) {
 // ============================================================================
 // TC-V395-01 & TC-V395-02: storage-v3.js prototype isolation & write atomicity
 // ============================================================================
-test('TC-V395-01: storage-v3.js resists Object.prototype setter traps and Object.prototype.then across all methods', async () => {
+test('TC-V395-01: storage-v3.js resists Object.prototype setter traps and Object.prototype.then across all methods', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0091', async () => {
   let writtenJson = '{}';
   const storageApi = createStorageV3(null, {
     getHostBridge: () => ({
@@ -258,9 +260,9 @@ test('TC-V395-01: storage-v3.js resists Object.prototype setter traps and Object
   };
   const subOut = runIsolatedProbe(probeScript, 5000);
   assert.match(subOut, /OK:0/);
-});
+}));
 
-test('TC-V395-02: storage-v3.js uses UTF-8 byte quota, rolls back cleanly on write failure, defers onDidChange, and serializes concurrent writes', async () => {
+test('TC-V395-02: storage-v3.js uses UTF-8 byte quota, rolls back cleanly on write failure, defers onDidChange, and serializes concurrent writes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0092', async () => {
   let failNextWrite = false;
   let releaseWriteGate = null;
   const writes = [];
@@ -359,12 +361,12 @@ test('TC-V395-02: storage-v3.js uses UTF-8 byte quota, rolls back cleanly on wri
     fs.rmSync(fbDir, { recursive: true, force: true });
   }
   assert.match(fbOut, /OK:TE:\d+/);
-});
+}));
 
 // ============================================================================
 // TC-V395-03: context-v3.js ctx.secrets.* & dom/overlay prototype safety
 // ============================================================================
-test('TC-V395-03: context-v3.js ctx.secrets.* & overlay resist Array.prototype.slice/includes and Object.prototype.then poisoning', async () => {
+test('TC-V395-03: context-v3.js ctx.secrets.* & overlay resist Array.prototype.slice/includes and Object.prototype.then poisoning', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0093', async () => {
   const kernel = createRendererKernel();
   kernel.boot({
     docGenId: 1,
@@ -483,12 +485,12 @@ test('TC-V395-03: context-v3.js ctx.secrets.* & overlay resist Array.prototype.s
     fs.rmSync(thenDir, { recursive: true, force: true });
   }
   assert.match(thenOut, /OK:THEN:0/);
-});
+}));
 
 // ============================================================================
 // TC-V395-04: fs-safety.js & github-addon-installer.js NTFS ADS colon rejection
 // ============================================================================
-test('TC-V395-04: fs-safety & tar extractor reject Windows NTFS ADS colons while allowing normal drive paths', () => {
+test('TC-V395-04: fs-safety & tar extractor reject Windows NTFS ADS colons while allowing normal drive paths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0094', () => {
   const root = makeTmp('extenra-v395-ads-');
   try {
     assert.equal(isUnsafePlatformPath('C:\\temp\\CON:evil'), true);
@@ -506,12 +508,12 @@ test('TC-V395-04: fs-safety & tar extractor reject Windows NTFS ADS colons while
   } finally {
     rmDirSafe(root);
   }
-});
+}));
 
 // ============================================================================
 // TC-V395-05: trust-policy-store & trust-verifier junction/UNC confinement
 // ============================================================================
-test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPluginBundleInMemory fail-closed on UNC and junctions', async (t) => {
+test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPluginBundleInMemory fail-closed on UNC and junctions', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0095', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0096', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0185', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0186'], async (t) => {
   const root = makeTmp('extenra-v395-trust-');
   try {
     const addonsDir = path.join(root, 'addons.d');
@@ -728,12 +730,12 @@ test('TC-V395-05: trust-policy-store approvePlugin and trust-verifier snapshotPl
   } finally {
     rmDirSafe(root);
   }
-});
+}));
 
 // ============================================================================
 // TC-V395-06: update-reconciler & config-reader fs-safety enforcement
 // ============================================================================
-test('TC-V395-06: update-reconciler & config-reader block junctions, UNC, dangling symlinks and prevent pre-mkdirSync writes', async (t) => {
+test('TC-V395-06: update-reconciler & config-reader block junctions, UNC, dangling symlinks and prevent pre-mkdirSync writes', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0097', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0187'], async (t) => {
   const root = makeTmp('extenra-v395-rec-');
   try {
     const extTarget = path.join(root, 'external-bin');
@@ -789,12 +791,12 @@ test('TC-V395-06: update-reconciler & config-reader block junctions, UNC, dangli
   } finally {
     rmDirSafe(root);
   }
-});
+}));
 
 // ============================================================================
 // TC-V395-07: host-admin PATH UNC skip, 0o700/fsImpl consistency, net-fetch body cap & wcId abort
 // ============================================================================
-test('TC-V395-07: isCommandOnPath skips UNC entries, vault/settings/config enforce 0o700 & fsImpl, net-fetch enforces body cap & wcId abort scope', async () => {
+test('TC-V395-07: isCommandOnPath skips UNC entries, vault/settings/config enforce 0o700 & fsImpl, net-fetch enforces body cap & wcId abort scope', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0098', async () => {
   const root = makeTmp('extenra-v395-misc-');
   try {
     // 1. PATH UNC skip (mixed-slash & UNC)
@@ -1105,12 +1107,12 @@ test('TC-V395-07: isCommandOnPath skips UNC entries, vault/settings/config enfor
   } finally {
     rmDirSafe(root);
   }
-});
+}));
 
 // ============================================================================
 // TC-V395-08: loopback-port-allocator OS failure rollback, compensation & batching
 // ============================================================================
-test('TC-V395-08: loopback-port-allocator handles OS write errors in reconcileActiveAddons with compensating disk rollback and single-batch persist', async () => {
+test('TC-V395-08: loopback-port-allocator handles OS write errors in reconcileActiveAddons with compensating disk rollback and single-batch persist', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0099', async () => {
   const root = makeTmp('extenra-v395-port-');
   try {
     const addonsDir = path.join(root, 'addons.d');
@@ -1242,12 +1244,12 @@ test('TC-V395-08: loopback-port-allocator handles OS write errors in reconcileAc
   } finally {
     rmDirSafe(root);
   }
-});
+}));
 
 // ============================================================================
 // TC-V395-09: region-observer, section-action-registry & theme-i18n perf
 // ============================================================================
-test('TC-V395-09: region-observer shares MutationObserver & bounds streaming buffers; section-action & theme-i18n avoid redundant work', async () => {
+test('TC-V395-09: region-observer shares MutationObserver & bounds streaming buffers; section-action & theme-i18n avoid redundant work', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0100', async () => {
   const observerInstances = [];
   class MockMO {
     constructor(cb) {
@@ -1397,12 +1399,12 @@ test('TC-V395-09: region-observer shares MutationObserver & bounds streaming buf
     if (secReg) secReg.dispose();
   }
   assert.equal(proto0Hits, 0, 'section-action-registry must never trigger Object.prototype["0"] setter');
-});
+}));
 
 // ============================================================================
 // TC-V395-10: remote-bridge-server & secrets-vault metadata fingerprint caches
 // ============================================================================
-test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk reads and invalidate immediately on change', async () => {
+test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk reads and invalidate immediately on change', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0101', async () => {
   const root = makeTmp('extenra-v395-cache-');
   try {
     // 1. remote-bridge-server resolveVerifiedPlugin cache
@@ -1665,12 +1667,12 @@ test('TC-V395-10: remote-bridge-server and secrets-vault cache invariant disk re
   } finally {
     rmDirSafe(root);
   }
-});
+}));
 
 // ============================================================================
 // TC-V395-11: SDK AST & fallback parity + addon-release.yml leading slash
 // ============================================================================
-test('TC-V395-11: @extenra/sdk blocks multi-candidate reassignment, code-point construction, inline assign, Reflect aliases via unified Acorn AST without crashes, and workflow blocks leading /', () => {
+test('TC-V395-11: @extenra/sdk blocks multi-candidate reassignment, code-point construction, inline assign, Reflect aliases via unified Acorn AST without crashes, and workflow blocks leading /', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0102', () => {
   const bypassCases = [
     { label: 'reassign-sink-then-safe', code: 'let k = "innerHTML"; el[k] = x; k = "safe";' },
     { label: 'reassign-eval-then-ok', code: 'let f = "eval"; globalThis[f]("1"); f = "ok";' },
@@ -1701,4 +1703,4 @@ test('TC-V395-11: @extenra/sdk blocks multi-candidate reassignment, code-point c
   for (const line of usesLines) {
     assert.match(line, /@[a-f0-9]{40}$/, `Action ref must stay pinned to 40-char SHA: ${line}`);
   }
-});
+}));

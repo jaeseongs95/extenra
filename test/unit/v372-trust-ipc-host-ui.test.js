@@ -33,6 +33,8 @@ const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settin
 const { IPC_CHANNELS, MAIN_INIT_SYMBOL } = require('../../src/runtime/shared/constants');
 const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
 const { createTestHost } = require('../../packages/sdk/src');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UI');
 
 function sha256(bufOrStr) {
   return crypto.createHash('sha256').update(bufOrStr).digest('hex');
@@ -154,7 +156,7 @@ function mountSettingsUiHarness({ hostBridge, lang = 'en', winExtra = {} } = {})
 // 1. host-admin-service.js: Main Hook Trust Digests, TOCTOU, lstatSafeNoFollow
 // ============================================================================
 
-test('TC-V372-ADM-01: getState computes liveMainHookBundleSha256, detects ERR_TRUST_MAIN_HOOK_SHA_MISMATCH & ERR_MAIN_HOOK_SNAPSHOT_FAILED', async () => {
+test('TC-V372-ADM-01: getState computes liveMainHookBundleSha256, detects ERR_TRUST_MAIN_HOOK_SHA_MISMATCH & ERR_MAIN_HOOK_SNAPSHOT_FAILED', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0069', async () => {
   const root = makeTmpDir('extenra-v372-mh-');
   const outsideDir = makeTmpDir('extenra-v372-outside-');
   try {
@@ -290,9 +292,9 @@ test('TC-V372-ADM-01: getState computes liveMainHookBundleSha256, detects ERR_TR
     rmSafe(root);
     rmSafe(outsideDir);
   }
-});
+}));
 
-test('TC-V372-ADM-02: approveAddonTrust enforces requireExpectedHashes & TOCTOU guards and handles validation/revoke error paths', async () => {
+test('TC-V372-ADM-02: approveAddonTrust enforces requireExpectedHashes & TOCTOU guards and handles validation/revoke error paths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0070', async () => {
   const root = makeTmpDir('extenra-v372-approve-');
   try {
     const addonsDir = path.join(root, 'addons.d');
@@ -448,9 +450,9 @@ test('TC-V372-ADM-02: approveAddonTrust enforces requireExpectedHashes & TOCTOU 
   } finally {
     rmSafe(root);
   }
-});
+}));
 
-test('TC-V372-ADM-03: lstatSafeNoFollow & NTFS junction/non-regular file safety across preferences, CLI meta, bundle status, and trust approval', async () => {
+test('TC-V372-ADM-03: lstatSafeNoFollow & NTFS junction/non-regular file safety across preferences, CLI meta, bundle status, and trust approval', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0071', async () => {
   const root = makeTmpDir('extenra-v372-fs-');
   const outsideDir = makeTmpDir('extenra-v372-fs-out-');
   try {
@@ -601,9 +603,9 @@ test('TC-V372-ADM-03: lstatSafeNoFollow & NTFS junction/non-regular file safety 
     rmSafe(root);
     rmSafe(outsideDir);
   }
-});
+}));
 
-test('TC-V372-ADM-04: host preferences, net approvals, remote bridge, rebuild dedupe, GitHub install, and update manager forwarding', async () => {
+test('TC-V372-ADM-04: host preferences, net approvals, remote bridge, rebuild dedupe, GitHub install, and update manager forwarding', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0072', async () => {
   const root = makeTmpDir('extenra-v372-svc-');
   try {
     const addonsDir = path.join(root, 'addons.d');
@@ -819,13 +821,13 @@ test('TC-V372-ADM-04: host preferences, net approvals, remote bridge, rebuild de
   } finally {
     rmSafe(root);
   }
-});
+}));
 
 // ============================================================================
 // 2. preload-bridge.js: Complete Guards & Every Exposed IPC Method
 // ============================================================================
 
-test('TC-V372-PRELOAD-01: preload-bridge.js enforces all guards and forwards every hostAdmin, update, storage, clipboard, external, secrets, config, and net IPC method', async () => {
+test('TC-V372-PRELOAD-01: preload-bridge.js enforces all guards and forwards every hostAdmin, update, storage, clipboard, external, secrets, config, and net IPC method', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0073', async () => {
   const preloadPath = require.resolve('../../src/runtime/preload/preload-bridge.js');
   const origLoad = Module._load;
   const origIsMainFrame = Object.getOwnPropertyDescriptor(process, 'isMainFrame');
@@ -1055,13 +1057,13 @@ test('TC-V372-PRELOAD-01: preload-bridge.js enforces all guards and forwards eve
     if (origContextIsolated) Object.defineProperty(process, 'contextIsolated', origContextIsolated);
     else delete process.contextIsolated;
   }
-});
+}));
 
 // ============================================================================
 // 3. init-main.js: ALL HOST_ADMIN_*, UPDATE_*, CONFIG_*, STORAGE_*, SECRETS_*, etc. IPC Handlers
 // ============================================================================
 
-test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handlers enforce origin/payload checks, requireExpectedHashes: true, and forward expectedMainHookBundleSha256', async () => {
+test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handlers enforce origin/payload checks, requireExpectedHashes: true, and forward expectedMainHookBundleSha256', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0074', async () => {
   const root = makeTmpDir('extenra-v372-init1-');
   const prevGlobalInit = globalThis[MAIN_INIT_SYMBOL];
   delete globalThis[MAIN_INIT_SYMBOL];
@@ -1501,9 +1503,9 @@ test('TC-V372-INIT-01: init-main.js HOST_ADMIN_* and PLUGIN_UPDATES_* IPC handle
     else globalThis[MAIN_INIT_SYMBOL] = prevGlobalInit;
     rmSafe(root);
   }
-});
+}));
 
-test('TC-V372-INIT-02: init-main.js clipboard/openExternal unavailable & throw paths, loadRawManifestsFromDir edge cases, and initMain idempotency', async () => {
+test('TC-V372-INIT-02: init-main.js clipboard/openExternal unavailable & throw paths, loadRawManifestsFromDir edge cases, and initMain idempotency', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0075', async () => {
   const root = makeTmpDir('extenra-v372-init2-');
   const prevGlobalInit = globalThis[MAIN_INIT_SYMBOL];
   delete globalThis[MAIN_INIT_SYMBOL];
@@ -1632,13 +1634,13 @@ test('TC-V372-INIT-02: init-main.js clipboard/openExternal unavailable & throw p
     else globalThis[MAIN_INIT_SYMBOL] = prevGlobalInit;
     rmSafe(root);
   }
-});
+}));
 
 // ============================================================================
 // 4. host-settings-ui.js: Trust Review Strip, resolveActionErrorReason, Updates, Trusted Sources, Native Event Primordials
 // ============================================================================
 
-test('TC-V372-UI-01: buildTrustReviewStrip renders liveMainHookBundleSha256 & bilingual ko/en warning; handleApproveAddon sends both hashes and maps errors', async () => {
+test('TC-V372-UI-01: buildTrustReviewStrip renders liveMainHookBundleSha256 & bilingual ko/en warning; handleApproveAddon sends both hashes and maps errors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0076', async () => {
   const renSha = 'a'.repeat(64);
   const mhSha = 'b'.repeat(64);
 
@@ -1757,9 +1759,9 @@ test('TC-V372-UI-01: buildTrustReviewStrip renders liveMainHookBundleSha256 & bi
       harness.hs.dispose();
     }
   }
-});
+}));
 
-test('TC-V372-UI-02: resolveActionErrorReason maps every known error code in both en and ko and falls back to raw code', async () => {
+test('TC-V372-UI-02: resolveActionErrorReason maps every known error code in both en and ko and falls back to raw code', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0077', async () => {
   const errorExpectations = [
     ['ERR_INVALID_GITHUB_URL', 'Invalid GitHub repository URL', '올바른 GitHub 저장소 주소가 아닙니다'],
     ['ERR_GITHUB_NOT_EXTENRA_PLUGIN', 'valid Extenra manifest', '유효한 Extenra 매니페스트'],
@@ -1833,9 +1835,9 @@ test('TC-V372-UI-02: resolveActionErrorReason maps every known error code in bot
       harness.hs.dispose();
     }
   }
-});
+}));
 
-test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bind Source, Remote Bridge, Rebuild, and Clipboard UI handlers', async () => {
+test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bind Source, Remote Bridge, Rebuild, and Clipboard UI handlers', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0078', async () => {
   const calls = [];
   let autoEnabled = true;
   let owners = ['jaeseongs95'];
@@ -2253,9 +2255,9 @@ test('TC-V372-UI-03: Interactive Update Card, Trusted Sources, Plugin Update, Bi
   } finally {
     harness.hs.dispose();
   }
-});
+}));
 
-test('TC-V372-UI-04: Native DOM primordial isNativeTrustedEvent rejects forged events and accepts real non-configurable trusted events', async () => {
+test('TC-V372-UI-04: Native DOM primordial isNativeTrustedEvent rejects forged events and accepts real non-configurable trusted events', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0079', async () => {
   // Build a minimal native-like DOM class hierarchy on `win` so captureDomPrimordials(win) takes the hasNativeDom=true path
   const BRAND = Symbol('nativeEvent');
   class NativeEvent {
@@ -2625,9 +2627,9 @@ test('TC-V372-UI-04: Native DOM primordial isNativeTrustedEvent rejects forged e
   } finally {
     hs.dispose();
   }
-});
+}));
 
-test('TC-V398-UI-REBUILD: host-settings-ui keeps rebuild button visible (disabled) with actionable hint when canRebuildInApp is false', async () => {
+test('TC-V398-UI-REBUILD: host-settings-ui keeps rebuild button visible (disabled) with actionable hint when canRebuildInApp is false', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0080', async () => {
   let rebuildCalls = 0;
   let cliMetaError = 'ERR_HOST_CLI_ENTRY_MISSING';
   let canRebuild = false;
@@ -2701,4 +2703,4 @@ test('TC-V398-UI-REBUILD: host-settings-ui keeps rebuild button visible (disable
   } finally {
     harness.hs.dispose();
   }
-});
+}));

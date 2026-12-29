@@ -1679,16 +1679,28 @@ const PROTECTED_HOST_ATTR_MAP = freezeNullDict({
   'data-addon-host-no-translate': true,
 });
 
-const SAFE_SVG_TAGS = freezeNullDict({
-  svg: true,
-  path: true,
-  polyline: true,
-  polygon: true,
-  line: true,
-  circle: true,
-  rect: true,
-  g: true,
-});
+function resolveSafeSvgTagName(rawTag) {
+  switch (rawTag) {
+    case 'svg':
+      return 'svg';
+    case 'path':
+      return 'path';
+    case 'polyline':
+      return 'polyline';
+    case 'polygon':
+      return 'polygon';
+    case 'line':
+      return 'line';
+    case 'circle':
+      return 'circle';
+    case 'rect':
+      return 'rect';
+    case 'g':
+      return 'g';
+    default:
+      return null;
+  }
+}
 
 const SAFE_SVG_ATTRS = freezeNullDict({
   viewbox: true,
@@ -1735,8 +1747,8 @@ function cloneSafeSvgIcon(doc, srcSvg) {
 
   const copyNode = (srcNode, depth) => {
     if (!srcNode || srcNode.nodeType !== 1 || depth > maxDepth || nodeCount >= maxNodes) return null;
-    const tag = _StringToLowerCase(_String(srcNode.tagName || ''));
-    if (!_ObjectHasOwn(SAFE_SVG_TAGS, tag)) return null;
+    const tag = resolveSafeSvgTagName(_StringToLowerCase(_String(srcNode.tagName || '')));
+    if (!tag) return null;
     nodeCount += 1;
     const dest = makeSvgEl(tag);
     if (!dest) return null;

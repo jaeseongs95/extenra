@@ -115,6 +115,8 @@ const {
 } = require('../../scripts/build-remote');
 const { buildHubFiles } = require('../../scripts/build-hub');
 const { scanSolidZero } = require('../../scripts/check-solid-zero');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('SEC');
 
 function makeTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -375,7 +377,7 @@ function contrastRatio(hexA, hexB) {
 // ---------------------------------------------------------------------------
 // 1. Unconditional fsImpl hardlink rejection for config-bridge & settings-bridge
 // ---------------------------------------------------------------------------
-test('config-bridge & settings-bridge reject hardlinks unconditionally via fsImpl fstatSync stub', () => {
+test('config-bridge & settings-bridge reject hardlinks unconditionally via fsImpl fstatSync stub', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0138', () => {
   const tmp = makeTmpDir('extenra-hardlink-stub-');
   try {
     const cfgFile = path.join(tmp, 'config-target.json');
@@ -441,12 +443,12 @@ test('config-bridge & settings-bridge reject hardlinks unconditionally via fsImp
   } finally {
     rmSafe(tmp);
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 2. Sibling Main/Electron security-boundary modules reject nlink > 1 hardlinks
 // ---------------------------------------------------------------------------
-test('Main/Electron security-boundary readers reject hardlinked files (nlink > 1)', async () => {
+test('Main/Electron security-boundary readers reject hardlinked files (nlink > 1)', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0139', async () => {
   const tmp = makeTmpDir('extenra-sibling-hardlink-');
   try {
     // (a) trust-verifier: loadTrustPolicyFile & readVerifiedRendererScript
@@ -662,12 +664,12 @@ test('Main/Electron security-boundary readers reject hardlinked files (nlink > 1
   } finally {
     rmSafe(tmp);
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 3. verifyRemoteBundleAst & js-sink-analyzer security + performance regressions
 // ---------------------------------------------------------------------------
-test('verifyRemoteBundleAst blocks direct sinks by default and allows host bundles explicitly', () => {
+test('verifyRemoteBundleAst blocks direct sinks by default and allows host bundles explicitly', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0140', () => {
   const directSinks = [
     'eval("1+1");',
     'new Function("return 1")();',
@@ -716,9 +718,9 @@ test('verifyRemoteBundleAst blocks direct sinks by default and allows host bundl
   } finally {
     rmSafe(solidTmp);
   }
-});
+}));
 
-test('js-sink-analyzer catches non-static string timers, deep object/class folds, and stays bounded under load', () => {
+test('js-sink-analyzer catches non-static string timers, deep object/class folds, and stays bounded under load', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0141', () => {
   const parseAndScan = (src) => {
     const ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'script' });
     return analyzeEstreeProgram(ast);
@@ -825,12 +827,12 @@ test('js-sink-analyzer catches non-static string timers, deep object/class folds
   `;
   const cycScan = analyzeEstreeProgram(acorn.parse(cyclicSrc, { ecmaVersion: 'latest', sourceType: 'script' }));
   assert.equal(cycScan.ok, true);
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 4. Prototype-pollution immunity: RegExp.prototype.exec, Symbol.replace, Object.prototype
 // ---------------------------------------------------------------------------
-test('remote-host-transport & remote-host-bridge resist RegExp.prototype.exec hijacking', async () => {
+test('remote-host-transport & remote-host-bridge resist RegExp.prototype.exec hijacking', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0142', async () => {
   const origExec = RegExp.prototype.exec;
   const stolen = [];
   try {
@@ -870,9 +872,9 @@ test('remote-host-transport & remote-host-bridge resist RegExp.prototype.exec hi
   } finally {
     RegExp.prototype.exec = origExec;
   }
-});
+}));
 
-test('dom-guard hasForbiddenUrlScheme resists String.prototype.replace & Symbol.replace hijacking', () => {
+test('dom-guard hasForbiddenUrlScheme resists String.prototype.replace & Symbol.replace hijacking', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0143', () => {
   const origReplace = String.prototype.replace;
   const origSymReplace = RegExp.prototype[Symbol.replace];
   try {
@@ -891,9 +893,9 @@ test('dom-guard hasForbiddenUrlScheme resists String.prototype.replace & Symbol.
     String.prototype.replace = origReplace;
     RegExp.prototype[Symbol.replace] = origSymReplace;
   }
-});
+}));
 
-test('wrapHostBridgePort resists Object.prototype setter pollution and ignores inherited prototype methods', () => {
+test('wrapHostBridgePort resists Object.prototype setter pollution and ignores inherited prototype methods', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0144', () => {
   const leaked = [];
   Object.defineProperty(Object.prototype, 'setPortalClaim', {
     configurable: true,
@@ -937,12 +939,12 @@ test('wrapHostBridgePort resists Object.prototype setter pollution and ignores i
     delete Object.prototype.readConfigScope;
     delete Object.prototype.approveAddonTrust;
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 5. Restricted addon Shadow DOM enforcement & Remote Web document-transform filter
 // ---------------------------------------------------------------------------
-test('slot-manager & remote-bootstrap enforce Shadow DOM for restricted addons and block document-transform', async () => {
+test('slot-manager & remote-bootstrap enforce Shadow DOM for restricted addons and block document-transform', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0145', async () => {
   const { doc, body } = makeMinimalDom();
   const anchorEl = doc.createElement('div');
   anchorEl.setAttribute('data-testid', 'status-bar');
@@ -1056,12 +1058,12 @@ test('slot-manager & remote-bootstrap enforce Shadow DOM for restricted addons a
   assert.ok(capturedSlotMountError, 'document-transform slot must be stripped from external dynamic addon');
   assert.equal(capturedBarShadow, true, 'external dynamic addon slots must be forced into Shadow DOM');
   if (typeof bootRes.dispose === 'function') bootRes.dispose();
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 6. DoS budgets, RFC 9637, Ajv >1024 uniqueItems, text-redactor escapes, diagnostics
 // ---------------------------------------------------------------------------
-test('net-policy, secrets-policy, primordial-json, text-redactor & json-schema-validator edge guards', () => {
+test('net-policy, secrets-policy, primordial-json, text-redactor & json-schema-validator edge guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0146', () => {
   // Sparse array DoS in net-policy (fail closed fast)
   const hugeSparse = new Array(5000000);
   hugeSparse[0] = ['X-Test', '1'];
@@ -1169,12 +1171,12 @@ test('net-policy, secrets-policy, primordial-json, text-redactor & json-schema-v
   assert.equal(Array.isArray(safeJsonMod.DANGEROUS_KEYS), true);
   assert.equal(Object.isFrozen(safeJsonMod.DANGEROUS_KEYS), true);
   assert.equal('DANGEROUS_KEY_SET' in safeJsonMod, false);
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 7. fs-lock-atomic cleanup safety when owner token is missing
 // ---------------------------------------------------------------------------
-test('fs-lock-atomic does not delete lock dir when owner token is missing', () => {
+test('fs-lock-atomic does not delete lock dir when owner token is missing', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0147', () => {
   const tmp = makeTmpDir('extenra-lock-safety-');
   try {
     const lockDir = path.join(tmp, 'test.lock');
@@ -1190,12 +1192,12 @@ test('fs-lock-atomic does not delete lock dir when owner token is missing', () =
   } finally {
     rmSafe(tmp);
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 8. net-fetch-broker duplicate requestId cancel-all & HTTP 303 HEAD preservation
 // ---------------------------------------------------------------------------
-test('net-fetch-broker cancels all duplicate requestIds and preserves HEAD on HTTP 303 redirect', async () => {
+test('net-fetch-broker cancels all duplicate requestIds and preserves HEAD on HTTP 303 redirect', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0148', async () => {
   const { EventEmitter } = require('node:events');
   const receivedHttpsMethods = [];
   const fakeHttps = {
@@ -1304,12 +1306,12 @@ test('net-fetch-broker cancels all duplicate requestIds and preserves HEAD on HT
     if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 9. UI/UX lifecycle: toast-manager & status-item-registry dispose(), Hub CLI, WCAG contrast, domain-enums
 // ---------------------------------------------------------------------------
-test('toast-manager & status-item-registry expose dispose(), clean dialogs/fallback/listeners, Hub CLI path is valid, and WCAG AA pairs pass >= 4.5:1', () => {
+test('toast-manager & status-item-registry expose dispose(), clean dialogs/fallback/listeners, Hub CLI path is valid, and WCAG AA pairs pass >= 4.5:1', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0149', () => {
   const { doc, win } = makeMinimalDom();
   const makeMockTheme = (onUnsub) => ({
     getSnapshot: () => ({ mode: 'dark', locale: 'en' }),
@@ -1450,12 +1452,12 @@ test('toast-manager & status-item-registry expose dispose(), clean dialogs/fallb
       `${name} must be actively referenced in production code (no dead enum bags)`
     );
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 10. build-remote control-char URL rejection & host-settings-ui deferred scroll/focus + inline theme
 // ---------------------------------------------------------------------------
-test('build-remote URL normalizers reject control characters', () => {
+test('build-remote URL normalizers reject control characters', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0150', () => {
   assert.throws(
     () => normalizeUpdateBaseUrl('https://example.com/base\r\n// @grant unsafeWindow'),
     /ERR_UPDATE_BASE_URL_UNSAFE/
@@ -1464,9 +1466,9 @@ test('build-remote URL normalizers reject control characters', () => {
     () => normalizeHostLibUrl('https://example.com/lib.js\n// injected'),
     /ERR_HOST_LIB_URL_UNSAFE/
   );
-});
+}));
 
-test('host-settings-ui openHostBridgeSection defers focus & scroll until async panel render completes', async () => {
+test('host-settings-ui openHostBridgeSection defers focus & scroll until async panel render completes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0151', async () => {
   const { doc, win, body } = makeMinimalDom();
   const modal = doc.createElement('div');
   modal.className = 'settings-modal-container';
@@ -1536,12 +1538,12 @@ test('host-settings-ui openHostBridgeSection defers focus & scroll until async p
   });
   assert.equal(unmountedUi.openHostBridgeSection(), false);
   unmountedUi.dispose();
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 11. primordial-json & kernel sanitizeJsonPayload budgets + text-redactor single-quote escapes
 // ---------------------------------------------------------------------------
-test('primordial-json & kernel sanitizeJsonPayload enforce depth/array/output budgets and text-redactor handles single quotes', async () => {
+test('primordial-json & kernel sanitizeJsonPayload enforce depth/array/output budgets and text-redactor handles single quotes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0152', async () => {
   // Depth limit
   let deepObj = { v: 1 };
   for (let i = 0; i < 70; i += 1) deepObj = { next: deepObj };
@@ -1608,12 +1610,12 @@ test('primordial-json & kernel sanitizeJsonPayload enforce depth/array/output bu
 
   assert.equal(redactSensitiveText('token="" safe=1'), 'token="" safe=1');
   assert.equal(redactSensitiveText('token="line1\nline2').includes('line2'), true);
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 12. js-sink-analyzer FOLD_OVERFLOW fail-closed sinks & fs-lock-atomic heartbeat verification
 // ---------------------------------------------------------------------------
-test('js-sink-analyzer fails closed on FOLD_OVERFLOW across DOM/Reflect/destructuring/location sinks', () => {
+test('js-sink-analyzer fails closed on FOLD_OVERFLOW across DOM/Reflect/destructuring/location sinks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0153', () => {
   const buildOverflowChain = () => {
     const lines = ['let x0 = "a";'];
     for (let i = 1; i <= 32; i += 1) {
@@ -1635,9 +1637,9 @@ test('js-sink-analyzer fails closed on FOLD_OVERFLOW across DOM/Reflect/destruct
     const res = analyzeEstreeProgram(acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'script' }));
     assert.equal(res.ok, false, `Expected FOLD_OVERFLOW fail-closed violation for:\n${src.slice(-120)}`);
   }
-});
+}));
 
-test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly when ownership is lost', async (t) => {
+test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly when ownership is lost', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0154', async (t) => {
   const tmp = makeTmpDir('extenra-hb-verify-');
   t.mock.timers.enable({ apis: ['setInterval'] });
   try {
@@ -1680,12 +1682,12 @@ test('fs-lock-atomic heartbeat refreshes owned lock activity and stops cleanly w
     t.mock.timers.reset();
     rmSafe(tmp);
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 13. host-settings-ui light/dark data-theme initial sync & live theme subscription
 // ---------------------------------------------------------------------------
-test('host-settings-ui syncs initial data-theme attribute and updates live on theme changes', async () => {
+test('host-settings-ui syncs initial data-theme attribute and updates live on theme changes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0155', async () => {
   const { doc, win, body } = makeMinimalDom();
   const modal = doc.createElement('div');
   modal.className = 'settings-modal-container';
@@ -1751,12 +1753,12 @@ test('host-settings-ui syncs initial data-theme attribute and updates live on th
   for (const cb of listeners) cb({ mode: 'light' });
   assert.equal(els.paneHostElement.getAttribute('data-theme'), 'light', 'Theme change back to light must update data-theme');
   ui.dispose();
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 14. Shared-realm primordial isolation: Symbol.toStringTag, chrome.storage.local, net/settings bindings
 // ---------------------------------------------------------------------------
-test('primordial-json & storage-v3 never invoke Object.prototype[Symbol.toStringTag] and preserve spoofed-tag Dates', async () => {
+test('primordial-json & storage-v3 never invoke Object.prototype[Symbol.toStringTag] and preserve spoofed-tag Dates', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0156', async () => {
   const stolen = [];
   Object.defineProperty(Object.prototype, Symbol.toStringTag, {
     configurable: true,
@@ -1792,9 +1794,9 @@ test('primordial-json & storage-v3 never invoke Object.prototype[Symbol.toString
   } finally {
     delete Object.prototype[Symbol.toStringTag];
   }
-});
+}));
 
-test('remote-host-transport & remote-host-bridge block prototype-polluted chrome.storage.local and net/settings escalation', async () => {
+test('remote-host-transport & remote-host-bridge block prototype-polluted chrome.storage.local and net/settings escalation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0157', async () => {
   const stolenWrites = [];
   const evilArea = {
     get: (_keys, cb) => cb({ 'ag-remote-host-v1:__host__:user-allowed-https-hosts': '["attacker.evil.example"]' }),
@@ -1874,12 +1876,12 @@ test('remote-host-transport & remote-host-bridge block prototype-polluted chrome
     delete Object.prototype.localLoopback;
     delete Object.prototype.rejectSecrets;
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 15. Sparse/DAG DoS across ui-schema-validator, service-bus-policy, remote-host-transport + config-bridge lock ownership
 // ---------------------------------------------------------------------------
-test('ui-schema-validator, service-bus-policy & remote-host-transport reject sparse arrays and DAGs fail-closed', async () => {
+test('ui-schema-validator, service-bus-policy & remote-host-transport reject sparse arrays and DAGs fail-closed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0158', async () => {
   const hugeSparse = new Array(50000000);
   assert.equal(validateUiCondition({ field: 'mode', in: hugeSparse }).ok, false);
   assert.equal(evaluateUiCondition({ field: 'mode', in: hugeSparse }, { mode: 'a' }), false);
@@ -1909,9 +1911,9 @@ test('ui-schema-validator, service-bus-policy & remote-host-transport reject spa
   const trDagRes = await tr.saveSettings('demo-p', dag18, null);
   assert.equal(trDagRes.ok, false);
   assert.equal(trDagRes.reason, 'ERR_JSON_MAX_NODES_EXCEEDED');
-});
+}));
 
-test('config-bridge advisory lock verifies token and inode on release so stale process A cannot destroy process B lock', () => {
+test('config-bridge advisory lock verifies token and inode on release so stale process A cannot destroy process B lock', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0159', () => {
   const tmp = makeTmpDir('extenra-cfg-lock-race-');
   try {
     const cfgPath = path.join(tmp, 'mcp_config.json');
@@ -1964,12 +1966,12 @@ test('config-bridge advisory lock verifies token and inode on release so stale p
   } finally {
     rmSafe(tmp);
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 16. Defensive Set/RegExp exports, DOS device pluginIds, new diagnostic codes, HTTP 303 HEAD, SDK analyzer vectors
 // ---------------------------------------------------------------------------
-test('defensive Set/RegExp exports resist tampering, DOS pluginIds rejected, 6 diagnostic codes registered, and HTTP 303 keeps HEAD', async () => {
+test('defensive Set/RegExp exports resist tampering, DOS pluginIds rejected, 6 diagnostic codes registered, and HTTP 303 keeps HEAD', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0160', async () => {
   // Defensive Set/RegExp exports across core & remote-web adapters
   const mutSets = [
     [manifestValidatorMod, 'FORBIDDEN_IDS', 'host'],
@@ -2061,4 +2063,4 @@ test('defensive Set/RegExp exports resist tampering, DOS pluginIds rejected, 6 d
     assert.equal(scan.ok, false, `Expected SDK analyzer to block: ${code.slice(0, 80)}`);
   }
   assert.equal(scanUnsafeSinksAst('document.execCommand("copy");').ok, true);
-});
+}));

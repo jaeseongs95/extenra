@@ -44,6 +44,8 @@ const mainHookRunnerPath = require.resolve('../../src/runtime/main/main-hook-run
 const { snapshotPluginBundleInMemory } = require(trustVerifierPath);
 const { createMainHookRunner } = require(mainHookRunnerPath);
 const { LIFECYCLE_STATES } = require('../../src/runtime/shared/constants');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function withTempDir(prefix, fn) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -176,7 +178,7 @@ function makeFakeStat(overrides = {}) {
 // 1. packages/sdk/src/esm-cjs-transpiler.js
 // ---------------------------------------------------------------------------
 
-test('esm-cjs-transpiler tracks switch-case lexical shadowing and rejects var/unshadowed import mutation', () => {
+test('esm-cjs-transpiler tracks switch-case lexical shadowing and rejects var/unshadowed import mutation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0715', () => {
   const inputFiles = new Map([
     ['entry.mjs', {}],
     ['dep.mjs', {}],
@@ -244,9 +246,9 @@ test('esm-cjs-transpiler tracks switch-case lexical shadowing and rejects var/un
     () => transpileSingleEsmModule(mutatedDiscriminant, 'entry.mjs', inputFiles, acorn),
     /ERR_SDK_ESM_UNSUPPORTED_SYNTAX:mutated-import-binding:x/
   );
-});
+}));
 
-test('esm-cjs-transpiler normalizes excludeDirs and skips exact/nested excluded trees', () => {
+test('esm-cjs-transpiler normalizes excludeDirs and skips exact/nested excluded trees', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0716', () => {
   withTempDir('extenra-esm-excl-', (root) => {
     const src = path.join(root, 'esm');
     const out = path.join(root, 'out');
@@ -274,9 +276,9 @@ test('esm-cjs-transpiler normalizes excludeDirs and skips exact/nested excluded 
       /ERR_SDK_ESM_UNSUPPORTED_SYNTAX:import-meta-forbidden/
     );
   });
-});
+}));
 
-test('esm-cjs-transpiler validates JSON syntax, nesting depth, arrays, and dangerous keys', () => {
+test('esm-cjs-transpiler validates JSON syntax, nesting depth, arrays, and dangerous keys', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0717', () => {
   withTempDir('extenra-esm-json-', (root) => {
     const validSrc = path.join(root, 'valid');
     const validOut = path.join(root, 'valid-out');
@@ -307,9 +309,9 @@ test('esm-cjs-transpiler validates JSON syntax, nesting depth, arrays, and dange
       assert.throws(() => transpileEsmTreeToCjsDir(src, out, { acorn }), pattern);
     }
   });
-});
+}));
 
-test('esm-cjs-transpiler enforces sibling extension collisions and total size limits', () => {
+test('esm-cjs-transpiler enforces sibling extension collisions and total size limits', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0718', () => {
   withTempDir('extenra-esm-limits-', (root) => {
     const colSrc = path.join(root, 'collision');
     const colOut = path.join(root, 'collision-out');
@@ -370,9 +372,9 @@ test('esm-cjs-transpiler enforces sibling extension collisions and total size li
     );
     assert.ok(extraLstatCalls >= 2);
   });
-});
+}));
 
-test('esm-cjs-transpiler rejects TOCTOU file identity swaps, close failures, and unsafe atomic output swaps', () => {
+test('esm-cjs-transpiler rejects TOCTOU file identity swaps, close failures, and unsafe atomic output swaps', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0719', () => {
   withTempDir('extenra-esm-toctou-', (root) => {
     const src = path.join(root, 'src');
     const out = path.join(root, 'out');
@@ -509,13 +511,13 @@ test('esm-cjs-transpiler rejects TOCTOU file identity swaps, close failures, and
     assert.equal(closedAfterWriteFail, true);
     assert.deepEqual(fs.readdirSync(out), []);
   });
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 2. packages/sdk/bin/ag-addon.js
 // ---------------------------------------------------------------------------
 
-test('ag-addon rejects unsafe monorepo module entry on load', () => {
+test('ag-addon rejects unsafe monorepo module entry on load', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0720', () => {
   const savedAgAddon = require.cache[agAddonPath];
   const realLstat = fs.lstatSync;
   const domainEnumsPath = path.resolve(__dirname, '..', '..', 'src', 'core', 'domain-enums.js');
@@ -542,9 +544,9 @@ test('ag-addon rejects unsafe monorepo module entry on load', () => {
       Reflect.deleteProperty(require.cache, agAddonPath);
     }
   }
-});
+}));
 
-test('ag-addon readBoundedRegularFileNoFollow blocks junction ancestors, stat mismatches, open/close/hardlink faults', () => {
+test('ag-addon readBoundedRegularFileNoFollow blocks junction ancestors, stat mismatches, open/close/hardlink faults', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0721', () => {
   withTempDir('extenra-ag-read-', (root) => {
     const realSub = path.join(root, 'real');
     const junctionSub = path.join(root, 'junc');
@@ -651,9 +653,9 @@ test('ag-addon readBoundedRegularFileNoFollow blocks junction ancestors, stat mi
       }
     );
   });
-});
+}));
 
-test('ag-addon enforces path safety, case-sensitivity probe error propagation, acorn guard, and validator/build errors', () => {
+test('ag-addon enforces path safety, case-sensitivity probe error propagation, acorn guard, and validator/build errors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0722', () => {
   assert.equal(isUnsafeSdkPath('src/trailing.'), true);
   assert.equal(isUnsafeSdkPath('src/trailing '), true);
   assert.equal(isUnsafeSdkPath('src/ok.js'), false);
@@ -833,13 +835,13 @@ test('ag-addon enforces path safety, case-sensitivity probe error propagation, a
     assert.equal(bigBuildRes.reason, SDK_CLI_ERROR.INVALID_MANIFEST_PATH);
     assert.match(bigBuildRes.errors.join(' '), /manifest-too-large:big-manifest\.json/);
   });
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 3. packages/sdk/src/test-host.js
 // ---------------------------------------------------------------------------
 
-test('test-host rejects unsafe monorepo module entry on load', () => {
+test('test-host rejects unsafe monorepo module entry on load', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0723', () => {
   const savedTestHost = require.cache[testHostPath];
   const realLstat = fs.lstatSync;
   const domainEnumsPath = path.resolve(__dirname, '..', '..', 'src', 'core', 'domain-enums.js');
@@ -866,9 +868,9 @@ test('test-host rejects unsafe monorepo module entry on load', () => {
       Reflect.deleteProperty(require.cache, testHostPath);
     }
   }
-});
+}));
 
-test('test-host validates configBridge conflicts, reserved IDs, writeConfigScope edge states, and mountPluginDir guards', async () => {
+test('test-host validates configBridge conflicts, reserved IDs, writeConfigScope edge states, and mountPluginDir guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0724', async () => {
   const host = createTestHost({
     configScopes: {
       'scope-null': null,
@@ -1068,13 +1070,13 @@ test('test-host validates configBridge conflicts, reserved IDs, writeConfigScope
     if (origTestHostCache) require.cache[testHostPath] = origTestHostCache;
     else delete require.cache[testHostPath];
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 4. src/runtime/main/github-addon-installer.js
 // ---------------------------------------------------------------------------
 
-test('github-addon-installer validates dot-segment refs, incomplete/early-close HTTP responses, and archive target checks', async () => {
+test('github-addon-installer validates dot-segment refs, incomplete/early-close HTTP responses, and archive target checks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0725', async () => {
   // Dot segment in git ref rejected by isValidGitRef.
   assert.deepEqual(parseGitHubRepoUrl('owner/repo', 'v1/./patch'), {
     ok: false,
@@ -1170,9 +1172,9 @@ test('github-addon-installer validates dot-segment refs, incomplete/early-close 
       /ERR_ARCHIVE_UNSAFE_PATH/
     );
   });
-});
+}));
 
-test('github-addon-installer rejects mutating stale sync lock snapshots and detects configBridge action expansions', () => {
+test('github-addon-installer rejects mutating stale sync lock snapshots and detects configBridge action expansions', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0726', () => {
   const parentDir = path.join(os.tmpdir(), 'extenra-lock-snap-test');
   for (const [label, mutateSecond] of [
     ['non-file', () => ({ stat: makeFakeStat({ isFile: () => false }), text: null })],
@@ -1239,9 +1241,9 @@ test('github-addon-installer rejects mutating stale sync lock snapshots and dete
   assert.equal(exp.expanded, true);
   assert.equal(exp.details.includes('configBridge.actionScope:a1'), true);
   assert.equal(exp.details.includes('configBridge.action:a2'), true);
-});
+}));
 
-test('github-addon-installer deferred backup finalize/rollback covers idempotency, failure paths, and install rollback', async () => {
+test('github-addon-installer deferred backup finalize/rollback covers idempotency, failure paths, and install rollback', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0727', async () => {
   await withTempDir('extenra-gh-sync-', async (root) => {
     const pluginsRoot = path.join(root, 'plugins');
     const targetDir = path.join(pluginsRoot, 'demo');
@@ -1506,13 +1508,13 @@ test('github-addon-installer deferred backup finalize/rollback covers idempotenc
       }
     );
   });
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 5. src/runtime/main/net-fetch-broker.js
 // ---------------------------------------------------------------------------
 
-test('net-fetch-broker handles tuple/Headers inputs, option validation, forbidden secret headers, and abort/throw paths', async () => {
+test('net-fetch-broker handles tuple/Headers inputs, option validation, forbidden secret headers, and abort/throw paths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0728', async () => {
   const receivedHeaders = [];
   const server = http.createServer((req, res) => {
     receivedHeaders.push({ url: req.url, headers: req.headers });
@@ -1752,13 +1754,13 @@ test('net-fetch-broker handles tuple/Headers inputs, option validation, forbidde
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 6. src/runtime/main/main-hook-runner.js
 // ---------------------------------------------------------------------------
 
-test('main-hook-runner isolates port release errors and late async disposer rejections after timeout', async () => {
+test('main-hook-runner isolates port release errors and late async disposer rejections after timeout', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0729', async () => {
   await withTempDir('extenra-mh-real-', async (pluginsRoot) => {
     const pluginId = 'mh-timeout-addon';
     const pluginDir = path.join(pluginsRoot, pluginId);
@@ -1822,9 +1824,9 @@ test('main-hook-runner isolates port release errors and late async disposer reje
     assert.equal(diags.some((d) => d.code === 'MAIN_HOOK_LATE_DISPOSE_ERR' && d.msg.includes('ERR_LATE_ASYNC')), true);
     await runner.disposeAll();
   });
-});
+}));
 
-test('main-hook-runner handles cleanup failures during init/dispose and disposeAll errors', async () => {
+test('main-hook-runner handles cleanup failures during init/dispose and disposeAll errors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0730', async () => {
   const savedTv = require.cache[trustVerifierPath];
   const savedRunner = require.cache[mainHookRunnerPath];
   let stubResult = null;
@@ -1934,4 +1936,4 @@ test('main-hook-runner handles cleanup failures during init/dispose and disposeA
       Reflect.deleteProperty(require.cache, mainHookRunnerPath);
     }
   }
-});
+}));

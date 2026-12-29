@@ -28,6 +28,8 @@ const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/hos
 const { readDistRuntimeBuildInfo } = require('../../src/adapters/electron/electron-host-lifecycle-port');
 const { snapshotPluginBundleInMemory, sha256Hex } = require('../../src/runtime/main/trust-verifier');
 const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UI');
 
 let ELECTRON_BIN = null;
 try {
@@ -39,7 +41,7 @@ try {
 test(
   'TC-016 (v2 Real Electron E2E): BrowserWindow + initMain + World 998 + Option B2 ShadowRoot + CSS isolation + Escape LIFO + disable/reload dispose + about:blank abort',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
-  () => {
+  veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0001', () => {
     const buildInfo = readDistRuntimeBuildInfo();
     assert.ok(buildInfo, 'dist/runtime/build-manifest.json must exist (run npm run build:runtime)');
 
@@ -480,13 +482,13 @@ test(
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  }
+  })
 );
 
 test(
   'TC-GM-E2E (v2.5.3 Real Electron E2E): uiGridMerges merges split 2-column plugin grids (Swarm + GitHub) with pure CSS and zero DOM mutation',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
-  () => {
+  veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0002', () => {
     const buildInfo = readDistRuntimeBuildInfo();
     assert.ok(buildInfo, 'dist/runtime/build-manifest.json must exist (run npm run build:runtime)');
 
@@ -700,5 +702,5 @@ test(
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  }
+  })
 );

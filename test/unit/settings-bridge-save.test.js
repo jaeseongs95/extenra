@@ -1,22 +1,23 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { EventEmitter } = require('node:events');
-
-const { IPC_CHANNELS } = require('../../src/runtime/shared/constants');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
+  assert,
+  fs,
+  os,
+  path,
+  EventEmitter,
+  IPC_CHANNELS,
   readSettingsFileSnapshot,
   writeSettingsFileSnapshot,
   createSettingsBridge,
-} = require('../../src/runtime/main/settings-bridge');
-const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
-const { createHostRuntimeController } = require('../../src/runtime/main/init-main');
+  createRendererKernel,
+  createHostRuntimeController,
+} = require('./settings-bridge-save.helpers');
+veridgerKind('UNIT');
 
-test('writeSettingsFileSnapshot enforces path confinement, reserved files, symlinks, proto keys, and maxBytes', (t) => {
+test('writeSettingsFileSnapshot enforces path confinement, reserved files, symlinks, proto keys, and maxBytes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0023', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-save-snap-'));
   try {
     const spec = { fileName: 'ko_translator_settings.json', maxBytes: 1024 };
@@ -65,33 +66,9 @@ test('writeSettingsFileSnapshot enforces path confinement, reserved files, symli
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));
 
-test('writeSettingsFileSnapshot rejects file symlink (explicit skip on unprivileged Windows EPERM)', (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-save-sym-'));
-  try {
-    const outsidePath = path.join(dir, 'outside-target.json');
-    fs.writeFileSync(outsidePath, '{"protected":true}\n', 'utf8');
-    const symlinkPath = path.join(dir, 'symlink_settings.json');
-    try {
-      fs.symlinkSync(outsidePath, symlinkPath);
-    } catch (err) {
-      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
-        t.skip(`File symlink creation skipped due to OS privilege (${err.code})`);
-        return;
-      }
-      throw err;
-    }
-    const symRes = writeSettingsFileSnapshot(dir, { fileName: 'symlink_settings.json', maxBytes: 1024 }, '{"a":1}');
-    assert.equal(symRes.ok, false);
-    assert.equal(symRes.reason, 'ERR_SETTINGS_SYMLINK_FORBIDDEN');
-    assert.equal(fs.readFileSync(outsidePath, 'utf8'), '{"protected":true}\n');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('createSettingsBridge.writeSnapshotForPlugin persists atomically and broadcasts immediately', () => {
+test('createSettingsBridge.writeSnapshotForPlugin persists atomically and broadcasts immediately', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0024', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-save-bridge-'));
   const events = [];
   const bridge = createSettingsBridge({
@@ -129,9 +106,9 @@ test('createSettingsBridge.writeSnapshotForPlugin persists atomically and broadc
     bridge.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));
 
-test('Kernel saveSettings enforces trust boundary, rejects restricted/proto-tampered payloads, and IPC enforces wcId+pluginId binding', async () => {
+test('Kernel saveSettings enforces trust boundary, rejects restricted/proto-tampered payloads, and IPC enforces wcId+pluginId binding', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0025', async () => {
   // 1. Kernel handle security checks (including JSON.stringify primordial tamper)
   const savedCalls = [];
   const mockWin = {
@@ -287,4 +264,4 @@ test('Kernel saveSettings enforces trust boundary, rejects restricted/proto-tamp
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));

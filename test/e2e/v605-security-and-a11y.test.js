@@ -48,6 +48,8 @@ const {
 } = require('../../scripts/build-remote');
 const { collectRemoteWebAddons } = require('../../src/adapters/remote-web/addon-collector');
 const { startRemoteLanServer } = require('../../src/adapters/remote-web/remote-lan-server');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('E2E');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -113,7 +115,7 @@ function buildRendererModuleBundleSource(entryRelPaths) {
 test(
   'v6.0.5 (Real Chromium): clickjacking blocked, modal focus trap holds Tab, contrast/targets/wrapping/color-scheme on light & dark, and all Bridge .rah-net-input verified',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
-  async () => {
+  veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-E2E-0008', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-E2E-0010'], async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v605-e2e-'));
     let lanSrv = null;
     let attackerSrv = null;
@@ -791,13 +793,13 @@ app.whenReady().then(async () => {
       if (attackerSrv) await new Promise((r) => attackerSrv.close(r));
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  }
+  })
 );
 
 test(
   'v6.0.5 (Real Chromium): about:blank iframe cross-realm promise-safe blocks all 10 poisoned built-in prototypes with zero dynamic eval',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
-  async () => {
+  veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-E2E-0009', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-E2E-0011'], async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-t-'));
     try {
       const promiseSafeSrc = fs.readFileSync(
@@ -1011,13 +1013,13 @@ app.whenReady().then(async () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  }
+  })
 );
 
 test(
   'v6.0.5 (Real Chromium): host-settings-ui, ui-schema-renderer, and toast-manager isolation, contrast, targets, IME, port error clear, and list focus',
   { skip: ELECTRON_BIN ? false : 'electron devDependency not installed' },
-  async () => {
+  veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-E2E-0012', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-ui-e2e-'));
     try {
       const bundleSrc = buildRendererModuleBundleSource([
@@ -1522,5 +1524,5 @@ app.whenReady().then(async () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  }
+  })
 );

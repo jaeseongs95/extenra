@@ -50,6 +50,8 @@ const { createToastAndDialogManager } = require('../../src/runtime/renderer/toas
 const { createSchemaUiController } = require('../../src/runtime/renderer/ui-schema-renderer');
 const { createSettingsPageCoordinator } = require('../../src/runtime/renderer/settings-page-coordinator');
 const { createThemeAndI18n } = require('../../src/runtime/renderer/theme-i18n');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function makeTempDir(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -264,7 +266,7 @@ function makeFakeDom() {
 // 1. js-sink-analyzer key soundness & precision regressions
 // ============================================================================
 
-test('js-sink-analyzer handles 0/0, JSON.stringify truncation, dedupeStrings, long URI normalize, and control-char URI', () => {
+test('js-sink-analyzer handles 0/0, JSON.stringify truncation, dedupeStrings, long URI normalize, and control-char URI', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0736', () => {
   const zeroDivSafe = analyzeSingle('const x = String(0 / 0); if (x === "NaN") console.log(x);');
   assert.equal(zeroDivSafe.ok, true);
   const zeroDivDyn = analyzeSingle('const k = String(0 / 0); globalThis[k]("x");');
@@ -287,9 +289,9 @@ test('js-sink-analyzer handles 0/0, JSON.stringify truncation, dedupeStrings, lo
 
   const ctrlUri = analyzeSingle('const u = "java\\u0009script:alert(1)"; document.body.firstChild.href = u;');
   assert.equal(ctrlUri.ok, false);
-});
+}));
 
-test('js-sink-analyzer handles own-key ordering, Object.assign(dom, globalThis.x), 3-hop graph, Proxy traps, cross-module throw, entries non-FP, and async/generator filter', () => {
+test('js-sink-analyzer handles own-key ordering, Object.assign(dom, globalThis.x), 3-hop graph, Proxy traps, cross-module throw, entries non-FP, and async/generator filter', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0737', () => {
   const ownKeys = analyzeSingle('const o = { 1: "a", b: "ev", a: "al" }; const ks = Object.keys(o); globalThis[o[ks[1]] + o[ks[2]]]("1");');
   assert.equal(ownKeys.ok, false);
 
@@ -334,13 +336,13 @@ test('js-sink-analyzer handles own-key ordering, Object.assign(dom, globalThis.x
   assert.equal(asyncFilter.ok, false);
   const genFilter = analyzeSingle('const xs = ["ev" + "al"].filter(function*() { yield globalThis["ev"+"al"]("1"); }); console.log(xs.length);');
   assert.equal(genFilter.ok, false);
-});
+}));
 
 // ============================================================================
 // 2. build-runtime, build-hub, json-schema-validator, SDK & CLI
 // ============================================================================
 
-test('build-runtime scanAstZeroDepFile blocks indirect bypasses and scanPublicHygiene catches internal markers without false positives', (t) => {
+test('build-runtime scanAstZeroDepFile blocks indirect bypasses and scanPublicHygiene catches internal markers without false positives', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0738', (t) => {
   const dir = makeTempDir(t, 'extenra-ast-');
   const writeAndScan = (name, code) => {
     const p = path.join(dir, name);
@@ -392,9 +394,9 @@ test('build-runtime scanAstZeroDepFile blocks indirect bypasses and scanPublicHy
   assert.ok(hits.length >= 2, `Expected multiple hygiene violations, got ${JSON.stringify(hits)}`);
   const clean = buildRuntime.scanPublicHygiene('Uses SEC-FETCH-MODE header and follows ADR-0002 guidelines.', 'sample.md');
   assert.deepEqual(clean, []);
-});
+}));
 
-test('build-hub rejects javascript: releaseBaseUrl and emits CSP meta tag with script-src self and valid style-src SHA-256 hash', () => {
+test('build-hub rejects javascript: releaseBaseUrl and emits CSP meta tag with script-src self and valid style-src SHA-256 hash', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0739', () => {
   assert.throws(
     () => buildHub.buildHubFiles({ releaseBaseUrl: 'javascript:alert(1)' }),
     /releaseBaseUrl|https|protocol|URL/i
@@ -410,9 +412,9 @@ test('build-hub rejects javascript: releaseBaseUrl and emits CSP meta tag with s
   assert.ok(inlineStyleMatch && inlineStyleMatch[1].length > 0, 'Expected inline style block matching CSP hash');
   const styleDigest = crypto.createHash('sha256').update(inlineStyleMatch[1], 'utf8').digest('base64');
   assert.equal(styleShaMatch[1], styleDigest);
-});
+}));
 
-test('json-schema-validator handles 40-level DAG uniqueItems in bounded linear-like time', () => {
+test('json-schema-validator handles 40-level DAG uniqueItems in bounded linear-like time', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0740', () => {
   const leaf = { a: 1, b: 2 };
   let node = leaf;
   for (let i = 0; i < 40; i += 1) {
@@ -426,9 +428,9 @@ test('json-schema-validator handles 40-level DAG uniqueItems in bounded linear-l
   assert.equal(dupRes, false);
   assert.equal(uniqRes, true);
   assert.ok(elapsed < 2000, `DAG uniqueItems took too long: ${elapsed}ms`);
-});
+}));
 
-test('ag-addon rejects ././src entry segments, rejects overlapping --manifest, test-host rejects undeclared config scope, and bin/addon-host rejects unknown flags', (t) => {
+test('ag-addon rejects ././src entry segments, rejects overlapping --manifest, test-host rejects undeclared config scope, and bin/addon-host rejects unknown flags', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0741', (t) => {
   const dir = makeTempDir(t, 'extenra-sdk-');
   const resRel = agAddon.resolveContainedRelativePath(dir, '././src/index.js');
   assert.equal(resRel.ok, false);
@@ -484,13 +486,13 @@ test('ag-addon rejects ././src entry segments, rejects overlapping --manifest, t
       assert.equal(verRun.status, 0, verRun.stderr);
       assert.match(verRun.stdout, /\d+\.\d+\.\d+/);
     });
-});
+}));
 
 // ============================================================================
 // 3. Adapters: env-launcher-transport, host-loader-builder, fs-safety, fs-lock-atomic
 // ============================================================================
 
-test('adapters harden NODE_OPTIONS, hostVersion injection, UNC unlink, zero file identity, sibling env keys, and lock nesting', async (t) => {
+test('adapters harden NODE_OPTIONS, hostVersion injection, UNC unlink, zero file identity, sibling env keys, and lock nesting', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0742', async (t) => {
   assert.equal(filterSafeNodeOptions('--require /evil.cjs --no-deprecation').includes('--require'), false);
   assert.equal(filterSafeNodeOptions('node_options=--require /evil.cjs').includes('--require'), false);
   assert.equal(createEnvLauncherTransport().id, 'env-launcher-unpackaged');
@@ -558,7 +560,7 @@ test('adapters harden NODE_OPTIONS, hostVersion injection, UNC unlink, zero file
   fs.utimesSync(ownerFile, old, old);
   fs.utimesSync(lockA, old, old);
   assert.equal(fsLock.acquireExclusiveLockDetailed(lockA, 10, { retryDelaysMs: [1] }).ok, false);
-});
+}));
 
 // ============================================================================
 // 4. Main Runtime: github-addon-installer, config-bridge, host-admin-service,
@@ -566,7 +568,7 @@ test('adapters harden NODE_OPTIONS, hostVersion injection, UNC unlink, zero file
 //    remote-bridge-server, secrets-vault, trusted-asset-verifier
 // ============================================================================
 
-test('main runtime guards junctions, short writes, __proto__, cookies, storage proto, updater manifests, bridge Host/413, secrets, and Uint8Array sigs', async (t) => {
+test('main runtime guards junctions, short writes, __proto__, cookies, storage proto, updater manifests, bridge Host/413, secrets, and Uint8Array sigs', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0743', async (t) => {
   const dir = makeTempDir(t, 'extenra-main-');
 
   // 1. config-bridge short write returns ok: false
@@ -814,13 +816,13 @@ test('main runtime guards junctions, short writes, __proto__, cookies, storage p
     await assert.rejects(() => syncPluginDirectoryPreservingData(stagedDir, linkTarget), /ERR_PLUGIN_DIR_NON_REGULAR_OR_SYMLINK/);
     assert.equal(typeof installAddonFromGitHub, 'function');
   });
-});
+}));
 
 // ============================================================================
 // 5. Remote Web: dom-guard, remote-host-transport, remote-host-bridge
 // ============================================================================
 
-test('remote-web blocks javascript variants in href/srcset/ping and prevents GM/navigator prototype pollution', async () => {
+test('remote-web blocks javascript variants in href/srcset/ping and prevents GM/navigator prototype pollution', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0744', async () => {
   const { doc } = makeFakeDom();
   const variants = [
     'javascript:alert(1)',
@@ -891,14 +893,14 @@ test('remote-web blocks javascript variants in href/srcset/ping and prevents GM/
       assert.equal(protoWriteTextCalled, false, 'polluted Object.prototype.writeText must not be invoked');
     }
   );
-});
+}));
 
 // ============================================================================
 // 6. Renderer: style-manager, promise-safe, context-v3, slot-manager,
 //    toast-manager, ui-schema-renderer, settings-page-coordinator, theme-i18n
 // ============================================================================
 
-test('renderer guards image-set/image CSS, frozen proto then, nested headers, closed Light DOM, toast isTrusted, 10k list windowing, settings this binding, and {{en}} i18n', async () => {
+test('renderer guards image-set/image CSS, frozen proto then, nested headers, closed Light DOM, toast isTrusted, 10k list windowing, settings this binding, and {{en}} i18n', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0745', async () => {
   assert.equal(validateSafeCssText('.x { background: image-set("https://evil.example/a.png" 1x); }', { trustLevel: 'restricted' }).ok, false);
   assert.equal(validateSafeCssText('.x { background: image("https://evil.example/a.png"); }', { trustLevel: 'restricted' }).ok, false);
 
@@ -1015,4 +1017,4 @@ test('renderer guards image-set/image CSS, frozen proto then, nested headers, cl
   const msg = ti.t('{{en}}', { en: '{{en}}', ko: '안녕' });
   assert.equal(msg, '안녕');
   ti.dispose();
-});
+}));

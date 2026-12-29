@@ -50,6 +50,8 @@ const { createThemeAndI18n } = require('../../src/runtime/renderer/theme-i18n');
 const { buildRemoteRuntimeBundleSource, verifyAddonRendererAst } = require('../../scripts/build-remote');
 const { scanPublicHygiene } = require('../../scripts/build-runtime');
 const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('SEC');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
@@ -103,7 +105,7 @@ function scanJs(src) {
 // 1. Static Sink Analyzer — Callback Propagation, Exception Flows, Builtins,
 //    Container/Graph Overflow Containment, and Dynamic URI Sinks
 // ============================================================================
-test('js-sink-analyzer blocks callback propagation, throw/catch, ES2024/2025 builtins, overflow boundaries, and dynamic URI sinks with zero false positives', () => {
+test('js-sink-analyzer blocks callback propagation, throw/catch, ES2024/2025 builtins, overflow boundaries, and dynamic URI sinks with zero false positives', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0161', () => {
   const blockedVectors = [
     ['Array.forEach privileged sink', `['eval'].forEach(k => window[k]('alert(1)'));`],
     ['Array.forEach untyped element sink', `function run(el) { ['innerHTML'].forEach(k => { el[k] = '<b>1</b>'; }); }`],
@@ -262,12 +264,12 @@ test('js-sink-analyzer blocks callback propagation, throw/catch, ES2024/2025 bui
     assert.equal(res.ok, true, `False positive on [${label}]: ${JSON.stringify(res.violations)}`);
     assert.deepEqual(res.violations, []);
   }
-});
+}));
 
 // ============================================================================
 // 2. Shared-Realm (World 998) Live VM Primordial Immunity on Built Kernel Bundle
 // ============================================================================
-test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototype and global tampering across all shared-realm modules', async () => {
+test('rebuilt dist/runtime/renderer/kernel-bundle.cjs resists post-boot prototype and global tampering across all shared-realm modules', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0162', async () => {
   const kernelBundlePath = path.join(ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
   const result = await runIsolatedNodeCjs(
     `'use strict';
@@ -728,9 +730,9 @@ const kMod = require(payload.kernelBundlePath);
   assert.equal(result.pageCount, 1);
   assert.equal(result.itemCount, 1);
   assert.equal(result.actionCount, 1);
-});
+}));
 
-test('Remote Web runtime bundle resists post-boot Array/Map/Set/String/Promise tampering and preserves drawer addon counts', async () => {
+test('Remote Web runtime bundle resists post-boot Array/Map/Set/String/Promise tampering and preserves drawer addon counts', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0163', async () => {
   const remoteBundleSrc = buildRemoteRuntimeBundleSource();
   const kernelBundlePath = path.join(ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs');
   const bundleDir = makeTempDir('extenra-t-');
@@ -930,12 +932,12 @@ origPromThen.call(
   assert.equal(result.arrayFilterHits, 0, 'Remote Web runtime must not call uncaptured Array.prototype.filter');
   assert.equal(result.arrayPushHits, 0, 'Remote Web runtime must not call uncaptured Array.prototype.push');
   assert.equal(result.arrayIsArrayHits, 0, 'Remote Web runtime must not call uncaptured Array.isArray');
-});
+}));
 
 // ============================================================================
 // 3. Renderer Layout Performance (Zero Thrashing) & UI/UX Accessibility
 // ============================================================================
-test('host-settings-ui batches getComputedStyle reads before inline style writes (zero layout thrashing)', async () => {
+test('host-settings-ui batches getComputedStyle reads before inline style writes (zero layout thrashing)', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0164', async () => {
   const th = createTestHost({ surface: 'desktop', hostVersion: '5.0.1' });
   const { doc, win } = th;
   const ops = [];
@@ -1003,9 +1005,9 @@ test('host-settings-ui batches getComputedStyle reads before inline style writes
   } finally {
     hs.dispose();
   }
-});
+}));
 
-test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean aria-label, tablist keyboard navigation, and destructive focus safety', async () => {
+test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean aria-label, tablist keyboard navigation, and destructive focus safety', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0165', async () => {
   const th = createTestHost({ surface: 'desktop', hostVersion: '5.0.1', locale: 'ko' });
   const { doc, win } = th;
   let focusedEl = null;
@@ -1181,12 +1183,12 @@ test('status-item-registry, ui-schema-renderer, and toast-manager enforce Korean
   tmDanger.dispose();
   assert.equal(await dangerConfirmPromise, false);
   themeKo.dispose();
-});
+}));
 
 // ============================================================================
 // 4. Dangling Junction Fail-Closed, 64-bit NTFS BigInt Inode, and TOCTOU
 // ============================================================================
-test('dangling junctions fail closed across addon-collector, preload-registrar, and bin/addon-host.js', async (t) => {
+test('dangling junctions fail closed across addon-collector, preload-registrar, and bin/addon-host.js', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0166', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0192'], async (t) => {
   const tmpDir = makeTempDir('extenra-dangling-junc-');
   try {
     const missingTarget = path.join(tmpDir, 'nonexistent-target-dir');
@@ -1259,9 +1261,9 @@ test('dangling junctions fail closed across addon-collector, preload-registrar, 
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
-test('64-bit NTFS BigInt inode comparison rejects float64-colliding inode swaps across fs-safety, config-bridge, settings-bridge, and fs-lock-atomic', async () => {
+test('64-bit NTFS BigInt inode comparison rejects float64-colliding inode swaps across fs-safety, config-bridge, settings-bridge, and fs-lock-atomic', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0167', async () => {
   const tmpDir = makeTempDir('extenra-bigint-ino-');
   const filePath = path.join(tmpDir, 'data.json');
   fs.writeFileSync(filePath, '{"ok":true}', 'utf8');
@@ -1398,9 +1400,9 @@ test('64-bit NTFS BigInt inode comparison rejects float64-colliding inode swaps 
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
-test('asar-patcher, electron-host-lifecycle-port, and manifest-loader enforce TOCTOU and boundary guards', () => {
+test('asar-patcher, electron-host-lifecycle-port, and manifest-loader enforce TOCTOU and boundary guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0168', () => {
   const tmpDir = makeTempDir('extenra-toctou-guards-');
   try {
     // 1. asar-patcher rejects corrupted single-buffer ASAR headers & unsafe backup dirs without re-opening path
@@ -1544,12 +1546,12 @@ test('asar-patcher, electron-host-lifecycle-port, and manifest-loader enforce TO
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
 // ============================================================================
 // 5. Input Validation & SemVer Null-Comparison Guards
 // ============================================================================
-test('parseGitHubRepoUrl rejects malformed percent-encoding without throwing URIError and update-manager guards compareSemver null', () => {
+test('parseGitHubRepoUrl rejects malformed percent-encoding without throwing URIError and update-manager guards compareSemver null', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0169', () => {
   const badTree = parseGitHubRepoUrl('https://github.com/owner/repo/tree/%ZZ');
   assert.equal(badTree.ok, false);
   assert.equal(badTree.reason, 'ERR_INVALID_GITHUB_URL');
@@ -1591,12 +1593,12 @@ test('parseGitHubRepoUrl rejects malformed percent-encoding without throwing URI
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
 // ============================================================================
 // 6. SDK Boundary Coverage (test-host.js & ag-addon.js >= 95% Individual)
 // ============================================================================
-test('SDK createTestHost enforces remote-web port mutation/disconnect boundaries and restricted port guards', async () => {
+test('SDK createTestHost enforces remote-web port mutation/disconnect boundaries and restricted port guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0170', async () => {
   const desktopHost = createTestHost({ surface: 'desktop' });
   const remoteDiscHost = createTestHost({ surface: 'remote-web', remoteBridgeConnected: false });
   const remoteConnHost = createTestHost({ surface: 'remote-web', remoteBridgeConnected: true });
@@ -1974,9 +1976,9 @@ test('SDK createTestHost enforces remote-web port mutation/disconnect boundaries
     remoteDiscHost.disposePlugin('com.example.rem');
     remoteConnHost.disposePlugin('com.example.remconn');
   }
-});
+}));
 
-test('SDK ag-addon CLI enforces hardlink overwrite rejection, nested manifest + mainHookScript packaging, and error propagation', () => {
+test('SDK ag-addon CLI enforces hardlink overwrite rejection, nested manifest + mainHookScript packaging, and error propagation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0171', () => {
   const tmpDir = makeTempDir('extenra-ag-addon-edge-');
   try {
     // 1. cmdInit fails when target src exists as a regular file or manifest path is non-regular directory
@@ -2133,9 +2135,9 @@ test('SDK ag-addon CLI enforces hardlink overwrite rejection, nested manifest + 
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
-test('net-fetch-broker isolates throwing lease headers, DNS-phase aborts, and redirect-phase timeouts', async () => {
+test('net-fetch-broker isolates throwing lease headers, DNS-phase aborts, and redirect-phase timeouts', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0172', async () => {
   const http = require('node:http');
   const EventEmitter = require('node:events');
   const srv = http.createServer((req, res) => {
@@ -2218,12 +2220,12 @@ test('net-fetch-broker isolates throwing lease headers, DNS-phase aborts, and re
   } finally {
     await new Promise((r) => srv.close(r));
   }
-});
+}));
 
 // ============================================================================
 // 8. SDK CLI (ag-addon) & Test Host Fail-Closed Boundaries
 // ============================================================================
-test('ag-addon CLI enforces reserved pluginId rejection, non-dir ancestor checks, atomic temp cleanup, and Acorn fail-closed guard', () => {
+test('ag-addon CLI enforces reserved pluginId rejection, non-dir ancestor checks, atomic temp cleanup, and Acorn fail-closed guard', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0173', () => {
   const tmp = makeTempDir('extenra-sdk-cli-edge-');
   const Module = require('node:module');
   try {
@@ -2362,9 +2364,9 @@ test('ag-addon CLI enforces reserved pluginId rejection, non-dir ancestor checks
   } finally {
     rmSafe(tmp);
   }
-});
+}));
 
-test('SDK test-host enforces settings JSON validation, read-only config scopes, DOM getRootNode, and default update fallback via public AddonContextV3', async () => {
+test('SDK test-host enforces settings JSON validation, read-only config scopes, DOM getRootNode, and default update fallback via public AddonContextV3', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0174', async () => {
   const desktopHost = createTestHost({
     surface: 'desktop',
     hostVersion: '5.0.1',
@@ -2460,12 +2462,12 @@ test('SDK test-host enforces settings JSON validation, read-only config scopes, 
   nullInitHost.disposePlugin('com.example.nullnet');
 
   desktopHost.disposePlugin('com.example.ro');
-});
+}));
 
 // ============================================================================
 // 9. Primordials Spec Parity, CLI Pubkey Guards, Manifest & Analyzer Boundaries
 // ============================================================================
-test('primordials _StringReplace and _StringSplit preserve full ECMAScript semantics under RegExp/Array tampering', () => {
+test('primordials _StringReplace and _StringSplit preserve full ECMAScript semantics under RegExp/Array tampering', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0175', () => {
   const prim = require('../../src/runtime/renderer/primordials');
   const origReplace = RegExp.prototype[Symbol.replace];
   const origSplit = RegExp.prototype[Symbol.split];
@@ -2512,9 +2514,9 @@ test('primordials _StringReplace and _StringSplit preserve full ECMAScript seman
     RegExp.prototype[Symbol.split] = origSplit;
     RegExp.prototype.exec = origExec;
   }
-});
+}));
 
-test('CLI createCliApp enforces unsafe UNC/symlink guards on --profile and trust-source --pubkey files', async () => {
+test('CLI createCliApp enforces unsafe UNC/symlink guards on --profile and trust-source --pubkey files', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0176', async () => {
   const { createCliApp } = require('../../src/cli/main');
   const tmp = makeTempDir('extenra-cli-pubkey-');
   try {
@@ -2575,9 +2577,9 @@ test('CLI createCliApp enforces unsafe UNC/symlink guards on --profile and trust
   } finally {
     rmSafe(tmp);
   }
-});
+}));
 
-test('manifest-validator and js-sink-analyzer enforce surface, document-transform, Blob, BigInt, and DOM-list boundaries', () => {
+test('manifest-validator and js-sink-analyzer enforce surface, document-transform, Blob, BigInt, and DOM-list boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0177', () => {
   const { createManifestValidator } = require('../../src/core/manifest-validator');
   const customValidator = createManifestValidator({ validators: { 4: () => true } });
   const baseManifest = {
@@ -2652,9 +2654,9 @@ test('manifest-validator and js-sink-analyzer enforce surface, document-transfor
     { ecmaVersion: 'latest', sourceType: 'script' }
   );
   assert.equal(analyzeEstreeProgram(benignAst).ok, true);
-});
+}));
 
-test('renderer-injector handles stage errors, denied stage handles, mid-stage navigation aborts, and post-startup settings catchup', async () => {
+test('renderer-injector handles stage errors, denied stage handles, mid-stage navigation aborts, and post-startup settings catchup', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0178', async () => {
   const { createRendererInjector } = require('../../src/runtime/main/renderer-injector');
   const crypto = require('node:crypto');
   const tmp = makeTempDir('extenra-rinj-edge-');
@@ -2780,4 +2782,4 @@ test('renderer-injector handles stage errors, denied stage handles, mid-stage na
   } finally {
     rmSafe(tmp);
   }
-});
+}));

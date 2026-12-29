@@ -6,6 +6,7 @@ This index lists published Extenra release notes in reverse chronological order.
 
 | Version | Release Date | Summary |
 | --- | --- | --- |
+| [v6.1.1](RELEASE_NOTES_v6.1.1.md) | 2026-12-29 | Faster Remote Web bundle rebuilds via manifest-sealed pre-verified host AST hashes and static analyzer optimizations (~66% faster with addons, ~90% faster host-only), fixes for false-positive static truncation blocking multi-file addon rebuilds, explicit static SVG tag allowlist resolution in the Remote Web bootstrapper, and official test metadata adapter alignment |
 | [v6.1.0](RELEASE_NOTES_v6.1.0.md) | 2026-12-27 | Full interface contracts (`TestHarnessV1` public closed-Shadow test API & `AnalyzerPolicyV1` versioned `EXA-*` static verification contract), immediate trust-revocation cleanup, defense-in-depth filesystem/renderer/Remote Web isolation, and live Chromium UI/UX & WCAG AA accessibility verification |
 | [v6.0.4](RELEASE_NOTES_v6.0.4.md) | 2026-12-16 | In-app host self-update compatibility (`*Port`→`*BaseUrl` loopback HTTP/HTTPS auto-detection for legacy loader shims, self-contained zero-dependency `dist/runtime/tools/build-remote-cli.cjs`, 2.2× faster analyzer) and `@extenra/host` npm tarball `acorn.cjs` packaging fix (supersedes unreleased tag `v6.0.3`) |
 | [v6.0.3](RELEASE_NOTES_v6.0.3.md) | 2026-12-16 | Superseded prior to npm publishing by `v6.0.4` (`@extenra/host` tarball manifest fix) |

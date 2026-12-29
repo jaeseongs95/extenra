@@ -55,6 +55,8 @@ const { snapshotPluginBundleInMemory } = require('../../src/runtime/main/trust-v
 const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
 const { buildDeterministicTarGz } = require('../../scripts/pack-runtime-release');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('SEC');
 
 const LINK_TYPE_DIR = process.platform === 'win32' ? 'junction' : 'dir';
 const DESKTOP_PROFILE = {
@@ -255,7 +257,7 @@ function writeValidLoaderShim(hostDataDir, { hostVersion = '3.7.0', buildSha8 = 
 // =============================================================================
 // 1. detectManifestPermissionExpansion Security Tests
 // =============================================================================
-test('TC-V372-PERM-01: detectManifestPermissionExpansion detects every AddonManifest.v3 expansion vector and allows identical/shrinking manifests', () => {
+test('TC-V372-PERM-01: detectManifestPermissionExpansion detects every AddonManifest.v3 expansion vector and allows identical/shrinking manifests', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0059', () => {
   const base = {
     schemaVersion: 3,
     apiVersion: 3,
@@ -437,12 +439,12 @@ test('TC-V372-PERM-01: detectManifestPermissionExpansion detects every AddonMani
     'services.provide:perm-test.extra',
     'services.consume:third.svc',
   ]);
-});
+}));
 
 // =============================================================================
 // 2. installAddonFromGitHub Security Regressions & Truthful verifiedTier
 // =============================================================================
-test('TC-V372-INST-SECURITY: installAddonFromGitHub enforces anti-hijack, anti-downgrade, permission guard, symlink safety, checksum completeness, and truthful verifiedTier', async () => {
+test('TC-V372-INST-SECURITY: installAddonFromGitHub enforces anti-hijack, anti-downgrade, permission guard, symlink safety, checksum completeness, and truthful verifiedTier', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0060', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v372-inst-sec-'));
   try {
     const addonsDir = path.join(root, 'addons.d');
@@ -842,12 +844,12 @@ test('TC-V372-INST-SECURITY: installAddonFromGitHub enforces anti-hijack, anti-d
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
   }
-});
+}));
 
 // =============================================================================
 // 3. github-addon-installer.js Boundary, Extraction, Fetcher & FS Edge Cases
 // =============================================================================
-test('TC-V372-INST-EDGE-01: github-addon-installer URL/HTTP/tar/manifest/integrity/slot/FS error paths fail closed', async () => {
+test('TC-V372-INST-EDGE-01: github-addon-installer URL/HTTP/tar/manifest/integrity/slot/FS error paths fail closed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0061', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v372-inst-edge-'));
   try {
     // 1. parseGitHubRepoUrl edge cases
@@ -1271,12 +1273,12 @@ test('TC-V372-INST-EDGE-01: github-addon-installer URL/HTTP/tar/manifest/integri
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
   }
-});
+}));
 
 // =============================================================================
 // 4. update-manager.js Security Regressions (Per-Plugin Lock, Rate Limit, Policy, Scheduler)
 // =============================================================================
-test('TC-V372-UPDMGR-01: update-manager isolates per-plugin busy locks, enforces self-update policies/cooldown/expansion guards, and honors scheduler policy', async () => {
+test('TC-V372-UPDMGR-01: update-manager isolates per-plugin busy locks, enforces self-update policies/cooldown/expansion guards, and honors scheduler policy', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0062', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v372-mgr-sec-'));
   try {
     const addonsDir = path.join(root, 'addons.d');
@@ -1509,12 +1511,12 @@ test('TC-V372-UPDMGR-01: update-manager isolates per-plugin busy locks, enforces
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
   }
-});
+}));
 
 // =============================================================================
 // 5. update-manager.js Boundary & Error-Path Coverage
 // =============================================================================
-test('TC-V372-UPDMGR-02: update-manager handles corrupted stores, untrusted/failing plugin checks, host busy lock, callback errors, and deduplicated checks', async () => {
+test('TC-V372-UPDMGR-02: update-manager handles corrupted stores, untrusted/failing plugin checks, host busy lock, callback errors, and deduplicated checks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0063', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v372-mgr-edge-'));
   try {
     // 1. Unconfigured hostDataDir with in-memory policy
@@ -1696,12 +1698,12 @@ test('TC-V372-UPDMGR-02: update-manager handles corrupted stores, untrusted/fail
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
   }
-});
+}));
 
 // =============================================================================
 // 6. host-self-updater.js Security Regressions, Truthful Tiers & Error Paths
 // =============================================================================
-test('TC-V372-HOST-01: host-self-updater enforces checksum completeness, truthful verifiedTier, runtime integrity, shim patching, and rollback guards', async () => {
+test('TC-V372-HOST-01: host-self-updater enforces checksum completeness, truthful verifiedTier, runtime integrity, shim patching, and rollback guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0064', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v372-host-'));
   try {
     assert.equal(normalizeTagToSemver(null), null);
@@ -2207,12 +2209,12 @@ test('TC-V372-HOST-01: host-self-updater enforces checksum completeness, truthfu
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
   }
-});
+}));
 
 // =============================================================================
 // 7. trusted-asset-verifier.js Boundary & Cryptographic Edge Cases
 // =============================================================================
-test('TC-V372-TRUST-01: trusted-asset-verifier handles malformed inputs, key types, signature formats, checksum parsing, and policy mutations', async () => {
+test('TC-V372-TRUST-01: trusted-asset-verifier handles malformed inputs, key types, signature formats, checksum parsing, and policy mutations', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0065', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v372-trust-'));
   try {
     // 1. Owner & repo slug parsing
@@ -2431,4 +2433,4 @@ test('TC-V372-TRUST-01: trusted-asset-verifier handles malformed inputs, key typ
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
   }
-});
+}));

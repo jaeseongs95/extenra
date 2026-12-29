@@ -10,6 +10,8 @@ const {
 } = require('../../src/runtime/renderer/host-settings-ui');
 const { createSettingsPageCoordinator } = require('../../src/runtime/renderer/settings-page-coordinator');
 const { createThemeAndI18n } = require('../../src/runtime/renderer/theme-i18n');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function createSettingsDomFixture() {
   const shadowRoots = new WeakMap();
@@ -314,7 +316,7 @@ function createSettingsDomFixture() {
   return { doc, win, shell, sidebar, navList, contentPane, nativePanel, nativeButtons, shadowRoots };
 }
 
-test('v3.0.3: Desktop Settings renders Tier-2 schema and Tier-3 canvas plugin pages INLINE inside contentPane, switches cleanly, and falls back to modal when Settings is closed', () => {
+test('v3.0.3: Desktop Settings renders Tier-2 schema and Tier-3 canvas plugin pages INLINE inside contentPane, switches cleanly, and falls back to modal when Settings is closed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0076', () => {
   const { doc, win, shell, navList, contentPane, nativePanel, nativeButtons, shadowRoots } = createSettingsDomFixture();
   const themeAndI18n = createThemeAndI18n(doc, win);
 
@@ -466,4 +468,4 @@ test('v3.0.3: Desktop Settings renders Tier-2 schema and Tier-3 canvas plugin pa
   mcpPage.dispose();
   ui.dispose();
   themeAndI18n.dispose();
-});
+}));

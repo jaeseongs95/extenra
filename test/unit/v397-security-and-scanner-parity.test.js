@@ -15,6 +15,8 @@ const { createHostAdminService, resolveBuildRemoteCommand } = require('../../src
 const { createSectionActionRegistry } = require('../../src/runtime/renderer/section-action-registry');
 const { createPlacementEngine } = require('../../src/runtime/renderer/placement-engine');
 const { scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('SEC');
 
 const LINK_DIR_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 
@@ -32,7 +34,7 @@ function rmSafe(dirPath) {
 // TC-V397-01: loopback-port-allocator catches EACCES/EBUSY across all 4 lstat/ancestor/read paths
 //             and preserves existing port-allocations.json on pre-snapshot read failure
 // ============================================================================
-test('TC-V397-01: loopback-port-allocator fails closed, preserves existing allocations, and compensates across all 4 stat/read paths', async () => {
+test('TC-V397-01: loopback-port-allocator fails closed, preserves existing allocations, and compensates across all 4 stat/read paths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0105', async () => {
   const root = makeTmpDir('extenra-v397-alloc-');
   const origLstat = fs.promises.lstat;
   const origReadFile = fs.readFileSync;
@@ -218,12 +220,12 @@ test('TC-V397-01: loopback-port-allocator fails closed, preserves existing alloc
     if (allocator) await allocator.dispose();
     rmSafe(root);
   }
-});
+}));
 
 // ============================================================================
 // TC-V397-02: loadVerifiedMainHookModule blocks UNC, junction, and file symlink BEFORE fs.realpathSync
 // ============================================================================
-test('TC-V397-02: loadVerifiedMainHookModule validates entryPath before fs.realpathSync', async (t) => {
+test('TC-V397-02: loadVerifiedMainHookModule validates entryPath before fs.realpathSync', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0106', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0189'], async (t) => {
   const root = makeTmpDir('extenra-v397-mh-');
   const outside = makeTmpDir('extenra-v397-mh-out-');
   const origRealpath = fs.realpathSync;
@@ -301,12 +303,12 @@ test('TC-V397-02: loadVerifiedMainHookModule validates entryPath before fs.realp
     rmSafe(root);
     rmSafe(outside);
   }
-});
+}));
 
 // ============================================================================
 // TC-V397-03: renderer-injector removes fs.existsSync pre-check; UNC & dangling symlink fail closed
 // ============================================================================
-test('TC-V397-03: renderer-injector avoids fs.existsSync pre-check and rejects UNC and dangling symlink as FAILED/RENDERER_TRUST_REJECTED', async (t) => {
+test('TC-V397-03: renderer-injector avoids fs.existsSync pre-check and rejects UNC and dangling symlink as FAILED/RENDERER_TRUST_REJECTED', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0107', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0190'], async (t) => {
   const root = makeTmpDir('extenra-v397-inj-');
   const origExists = fs.existsSync;
   try {
@@ -411,12 +413,12 @@ test('TC-V397-03: renderer-injector avoids fs.existsSync pre-check and rejects U
     fs.existsSync = origExists;
     rmSafe(root);
   }
-});
+}));
 
 // ============================================================================
 // TC-V397-04: section-action-registry pushSafe immune to Object.prototype.get/set & ['0'] pollution
 // ============================================================================
-test('TC-V397-04: section-action-registry pushSafe uses null-prototype descriptor immune to Object.prototype.get/set pollution', () => {
+test('TC-V397-04: section-action-registry pushSafe uses null-prototype descriptor immune to Object.prototype.get/set pollution', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0108', () => {
   const safeAppend = (arr, item) => {
     Object.defineProperty(
       arr,
@@ -535,12 +537,12 @@ test('TC-V397-04: section-action-registry pushSafe uses null-prototype descripto
     delete Object.prototype.set;
     delete Object.prototype['0'];
   }
-});
+}));
 
 // ============================================================================
 // TC-V397-05: SDK scanner Acorn & fallback parity (TryStatement, arrows, methods, ASI, compound, String.fromCodePoint, scope isolation)
 // ============================================================================
-test('TC-V397-05: SDK scanner blocks TryStatement/arrow/method/ASI/compound/ternary/String.fromCodePoint bypasses and avoids minified scope false positives', () => {
+test('TC-V397-05: SDK scanner blocks TryStatement/arrow/method/ASI/compound/ternary/String.fromCodePoint bypasses and avoids minified scope false positives', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0109', () => {
   const dangerousVectors = [
     'let k = "eval"; try { maybeThrow(); k = "safe"; } catch {} globalThis[k]("1");',
     'let R = Reflect; try { maybeThrow(); R = null; } catch {} const { apply } = R;',
@@ -625,12 +627,12 @@ test('TC-V397-05: SDK scanner blocks TryStatement/arrow/method/ASI/compound/tern
   for (const code of benignMinifiedVectors) {
     assert.equal(scanUnsafeSinksAst(code).ok, true, `Acorn AST false positive: ${code}`);
   }
-});
+}));
 
 // ============================================================================
 // TC-V397-06: placement-engine surface-center re-converges on height growth without bottom overflow
 // ============================================================================
-test('TC-V397-06: placement-engine surface-center keeps dialogBottom <= safeBottom - margin after content growth', () => {
+test('TC-V397-06: placement-engine surface-center keeps dialogBottom <= safeBottom - margin after content growth', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0110', () => {
   const fakeWin = { innerWidth: 390, innerHeight: 844, visualViewport: { height: 844 } };
   const fakeDoc = {};
   const engine = createPlacementEngine(fakeDoc, fakeWin, {
@@ -672,12 +674,12 @@ test('TC-V397-06: placement-engine surface-center keeps dialogBottom <= safeBott
   assert.ok(finalTop + 763 <= 844 - 8, `finalBottom (${finalTop + 763}) must stay <= 836`);
   assert.ok(finalTop + finalMaxH <= 844 - 8, `top + maxHeight (${finalTop + finalMaxH}) must stay <= 836`);
   tracker.dispose();
-});
+}));
 
 // ============================================================================
 // TC-V397-07: update-manager dispose() awaits in-flight scheduler ticks and blocks post-dispose writes (REG)
 // ============================================================================
-test('TC-V397-07: update-manager dispose() awaits in-flight tick and never re-creates deleted state files', async () => {
+test('TC-V397-07: update-manager dispose() awaits in-flight tick and never re-creates deleted state files', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0111', async () => {
   const root = makeTmpDir('extenra-v397-um-dispose-');
   const hostDataDir = path.join(root, 'host-data');
   const addonsDir = path.join(hostDataDir, 'addons.d');
@@ -793,13 +795,13 @@ test('TC-V397-07: update-manager dispose() awaits in-flight tick and never re-cr
     await mgr.dispose();
     rmSafe(root);
   }
-});
+}));
 
 // ============================================================================
 // TC-V397-08: host-admin-service exposes cliMetaError on missing CLI entry,
 //             discovers extenra PATH alias, and recovers immediately when host-cli.json is updated
 // ============================================================================
-test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PATH alias, and recovers when host-cli.json is repaired', async () => {
+test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PATH alias, and recovers when host-cli.json is repaired', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0112', async () => {
   const root = makeTmpDir('extenra-v398-cli-meta-');
   const hostDataDir = path.join(root, 'host-data');
   const addonsDir = path.join(hostDataDir, 'addons.d');
@@ -906,4 +908,4 @@ test('TC-V397-08: host-admin-service reports cliMetaError, discovers extenra PAT
   } finally {
     rmSafe(root);
   }
-});
+}));

@@ -11,6 +11,8 @@ const pkgVersion = require('../../package.json').version;
 const { checkHostUpdate, applyHostUpdate } = require('../../src/runtime/main/host-self-updater');
 const { createTestHost } = require('../../packages/sdk/src');
 const { createHostSettingsUi } = require('../../src/runtime/renderer/host-settings-ui');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UI');
 
 function findByAttr(rootEl, attr, val) {
   const queue = [rootEl];
@@ -223,7 +225,7 @@ function createFakePageCoordinator() {
   };
 }
 
-test('TC-V374-SCROLL-01: trust approve and revoke preserve .ah-root DOM identity and scroll position across every render phase', async () => {
+test('TC-V374-SCROLL-01: trust approve and revoke preserve .ah-root DOM identity and scroll position across every render phase', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0081', async () => {
   let approvedB = false;
   let resolveApprove = null;
   let resolveRevoke = null;
@@ -311,9 +313,9 @@ test('TC-V374-SCROLL-01: trust approve and revoke preserve .ah-root DOM identity
   } finally {
     harness.hs.dispose();
   }
-});
+}));
 
-test('TC-V374-SCROLL-02: compensates scrollTop for banner layout shift when scrolled, and keeps scrollTop=0 at top', async () => {
+test('TC-V374-SCROLL-02: compensates scrollTop for banner layout shift when scrolled, and keeps scrollTop=0 at top', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0082', async () => {
   let approvedB = false;
   let stateMode = 'normal';
 
@@ -389,9 +391,9 @@ test('TC-V374-SCROLL-02: compensates scrollTop for banner layout shift when scro
   } finally {
     harness.hs.dispose();
   }
-});
+}));
 
-test('TC-V374-SCROLL-03: preserves ancestor scroll container offsets and compensates anchor shift on mountedContentPane', async () => {
+test('TC-V374-SCROLL-03: preserves ancestor scroll container offsets and compensates anchor shift on mountedContentPane', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0083', async () => {
   let approvedB = false;
   const harness = createLayoutHarness({
     lang: 'ko',
@@ -433,9 +435,9 @@ test('TC-V374-SCROLL-03: preserves ancestor scroll container offsets and compens
   } finally {
     harness.hs.dispose();
   }
-});
+}));
 
-test('TC-V374-SCROLL-04: native DOM primordial scrollTop/getBoundingClientRect, error resilience, and remount/dispose reset', async () => {
+test('TC-V374-SCROLL-04: native DOM primordial scrollTop/getBoundingClientRect, error resilience, and remount/dispose reset', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0084', async () => {
   class FakeEvent {
     constructor(type) {
       this._type = type;
@@ -765,9 +767,9 @@ test('TC-V374-SCROLL-04: native DOM primordial scrollTop/getBoundingClientRect, 
   } finally {
     hs.dispose();
   }
-});
+}));
 
-test('TC-V374-VERSION-FALLBACK-01: host-self-updater and host-settings-ui fall back to package version when version fields are omitted', async () => {
+test('TC-V374-VERSION-FALLBACK-01: host-self-updater and host-settings-ui fall back to package version when version fields are omitted', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0085', async () => {
   const userAgents = [];
   const httpsModule = {
     request(options, cb) {
@@ -851,4 +853,4 @@ test('TC-V374-VERSION-FALLBACK-01: host-self-updater and host-settings-ui fall b
   } finally {
     harness.hs.dispose();
   }
-});
+}));

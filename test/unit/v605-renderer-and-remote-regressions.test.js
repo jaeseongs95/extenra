@@ -20,6 +20,8 @@ const {
 const { createServiceBus } = require('../../src/runtime/renderer/service-bus');
 const { createStorageV3 } = require('../../src/runtime/renderer/storage-v3');
 const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function loadFreshModule(relPath) {
   const full = require.resolve(relPath);
@@ -353,7 +355,7 @@ function httpGet(url, method = 'GET') {
   });
 }
 
-test('remote-lan-server sends X-Frame-Options: DENY on all responses, frame-ancestors none on landing HTML, and Korean wrapping CSS', async () => {
+test('remote-lan-server sends X-Frame-Options: DENY on all responses, frame-ancestors none on landing HTML, and Korean wrapping CSS', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0497', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v605-lan-'));
   let srv = null;
   try {
@@ -396,7 +398,7 @@ test('remote-lan-server sends X-Frame-Options: DENY on all responses, frame-ance
     if (srv) await srv.close('test_done');
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
 function runIsolatedNodeCjs(scriptSource, payload = {}) {
   return new Promise((resolve, reject) => {
@@ -432,7 +434,7 @@ function runIsolatedNodeCjs(scriptSource, payload = {}) {
   });
 }
 
-test('promise-safe blocks foreign built-in prototype thenable hijacks (Array, Function, frozen Object, Date/Map/Set/RegExp/Error/Promise/TypedArray) while keeping own custom thenables working', async () => {
+test('promise-safe blocks foreign built-in prototype thenable hijacks (Array, Function, frozen Object, Date/Map/Set/RegExp/Error/Promise/TypedArray) while keeping own custom thenables working', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0498', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0598'], async () => {
   const hijacks = [];
   const record = (label) => {
     hijacks.push(label);
@@ -556,9 +558,9 @@ origPromThen.call(ps.makeResolvedPromise(sampleFn), (r1) => {
   );
   assert.equal(legitNull, 'LEGIT_NULL');
   assert.equal(await makeResolvedPromise(Promise.resolve('NATIVE_PROMISE_OK')), 'NATIVE_PROMISE_OK');
-});
+}));
 
-test('spoofed shadowless DOM + probe echo listener cannot hijack peerCoexist, abandon drawer, leak sync payloads, or receive invoke events', async () => {
+test('spoofed shadowless DOM + probe echo listener cannot hijack peerCoexist, abandon drawer, leak sync payloads, or receive invoke events', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0499', async () => {
   const { doc, win, makeEl } = makeFakeDom();
   const bootstrap = loadFreshRemoteBootstrapIsolated();
   doc.documentElement.setAttribute(bootstrap.ACTIVE_HOST_ATTR, ANTIGRAVITY_REMOTE_WEB_PROFILE.id);
@@ -643,9 +645,9 @@ test('spoofed shadowless DOM + probe echo listener cannot hijack peerCoexist, ab
   } finally {
     res.controller.dispose();
   }
-});
+}));
 
-test('dom-guard enforces real Element & native ShadowRoot.mode/shadowRoot checks in closed mode and guards sparse noTranslateAttrs', () => {
+test('dom-guard enforces real Element & native ShadowRoot.mode/shadowRoot checks in closed mode and guards sparse noTranslateAttrs', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0500', () => {
   const origElDesc = Object.getOwnPropertyDescriptor(globalThis, 'Element');
   const origSrDesc = Object.getOwnPropertyDescriptor(globalThis, 'ShadowRoot');
   const origArrIdx0 = Object.getOwnPropertyDescriptor(Array.prototype, '0');
@@ -747,9 +749,9 @@ test('dom-guard enforces real Element & native ShadowRoot.mode/shadowRoot checks
     if (origSrDesc) Object.defineProperty(globalThis, 'ShadowRoot', origSrDesc);
     else delete globalThis.ShadowRoot;
   }
-});
+}));
 
-test('service-bus whenReady rechecks aborted immediately after addEventListener, shadowThenableDeep returns Proxy for nested frozen value, and storage-v3/context-v3 return guarded values & ignore sparse anchors', async () => {
+test('service-bus whenReady rechecks aborted immediately after addEventListener, shadowThenableDeep returns Proxy for nested frozen value, and storage-v3/context-v3 return guarded values & ignore sparse anchors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0501', async () => {
   // 1. whenReady abort race
   const bus = createServiceBus();
   let abortedFlag = false;
@@ -861,9 +863,9 @@ test('service-bus whenReady rechecks aborted immediately after addEventListener,
     if (origArr0) Object.defineProperty(Array.prototype, '0', origArr0);
     else delete Array.prototype[0];
   }
-});
+}));
 
-test('captured crypto survives deletion of globalThis.crypto & win.crypto=null, profile reads ignore prototype pollution, kernel selectSettingsTab uses own props, and assertValidPolicyName returns string', async () => {
+test('captured crypto survives deletion of globalThis.crypto & win.crypto=null, profile reads ignore prototype pollution, kernel selectSettingsTab uses own props, and assertValidPolicyName returns string', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0502', async () => {
   // 1. assertValidPolicyName returns normalized string
   assert.equal(assertValidPolicyName('  my-safe-policy  '), 'my-safe-policy');
 
@@ -962,9 +964,9 @@ test('captured crypto survives deletion of globalThis.crypto & win.crypto=null, 
     if (origErr) Object.defineProperty(Object.prototype, 'error', origErr);
     else delete Object.prototype.error;
   }
-});
+}));
 
-test('Drawer focus trap skips hidden, inert, aria-hidden, and closed details descendants', async () => {
+test('Drawer focus trap skips hidden, inert, aria-hidden, and closed details descendants', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0503', async () => {
   const { doc, win, makeEl } = makeFakeDom();
   const bootstrap = loadFreshRemoteBootstrapIsolated();
   const res = await bootstrap.bootRemoteWebHost({
@@ -1104,4 +1106,4 @@ test('Drawer focus trap skips hidden, inert, aria-hidden, and closed details des
   } finally {
     res.controller.dispose();
   }
-});
+}));

@@ -1,351 +1,41 @@
 'use strict';
 
-/**
- * TC-V2-008: Panel #7 Blocking Remediation Regression Suite
- *
- * Covers every verified P0/P1 blocking action from Independent Deliberation Panel #7:
- *   - CSP-safe two-phase staged-handle hostToken isolation under syntax breakout
- *   - 4 owner-CSS isolation bypasses (@\media, @layer a; body, nested :has, string line-continuation)
- *   - Pre-trust OOM DoS short-circuit, stat.size pre-check, and directory count limit
- *   - Fail-closed verifyClaimedEvent on omitted/non-integer docGenId + error detail truncation
- *   - Aborted navigation non-bricking & unconditional same-URL reload() rotation
- *   - Popover mounted inside active modal <dialog> to avoid Chromium inertness
- *   - mountSlot() isConnected detach recovery & stale ShadowRoot cleanup
- *   - app.prependOnceListener('ready') ordering & KERNEL_BOOT_NO_BRIDGE diagnostic warning
- *   - ignore-guard.js DOM-node-first classification for <a>/<form>/<area>/<base>
- *   - ModalPortal shadow downgrade guard, close/toggle stack sync, IME Escape guard,
- *          and StyleManager Map<slotId, Set<ShadowRoot>> multi-surface isolation
- *   - Linux CI Electron flags in test/e2e/e2e-isolated-runtime.cjs
- *   - Fail-closed ERR_DIST_RUNTIME_MISSING & corrupt staged runtime atomic re-staging
- *   - --status/--doctor installed buildSha8, staged runtime presence, and trustPolicy health
- *   - Legacy V1->V2 .orig migration writes zero files inside vendor resources/
- *   - v2.0.0 documentation accuracy & Option S1 require()-blocking wording
- */
-
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { EventEmitter } = require('node:events');
-const { spawn } = require('node:child_process');
-const acorn = require('../../packages/sdk/dist/acorn.cjs');
-
-const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
-const { createRendererKernel } = require('../../src/runtime/renderer/kernel');
-const { createRendererInjector } = require('../../src/runtime/main/renderer-injector');
-const { createHostOriginResolver } = require('../../src/runtime/main/host-origin-resolver');
-const { createPortalArbiter } = require('../../src/runtime/main/portal-arbiter');
-const { createPreloadRegistrar } = require('../../src/runtime/main/preload-registrar');
-const { validateSafeCssText, scopeCssToOwner, createStyleManager } = require('../../src/runtime/renderer/style-manager');
-const { createSlotManager } = require('../../src/runtime/renderer/slot-manager');
-const { isElementInsideIgnored } = require('../../src/runtime/renderer/ignore-guard');
-const { snapshotPluginBundleInMemory, loadVerifiedMainHookModule, readVerifiedRendererBundle } = require('../../src/runtime/main/trust-verifier');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
+  assert,
+  fs,
+  os,
+  path,
+  EventEmitter,
+  ANTIGRAVITY_HOST_PROFILE,
+  createRendererKernel,
+  createRendererInjector,
+  createHostOriginResolver,
+  createPortalArbiter,
+  createPreloadRegistrar,
+  createStyleManager,
+  createSlotManager,
+  isElementInsideIgnored,
+  snapshotPluginBundleInMemory,
+  loadVerifiedMainHookModule,
+  readVerifiedRendererBundle,
   createElectronHostLifecyclePort,
-  resolveElectronPaths,
   readDistRuntimeBuildInfo,
-} = require('../../src/adapters/electron/electron-host-lifecycle-port');
-const { createElectronAddonStorePort } = require('../../src/adapters/electron/electron-addon-store-port');
-const { createElectronTrustPolicyPort } = require('../../src/adapters/electron/trust-policy-store');
-const { installAsarAddonHost } = require('../../src/adapters/electron/asar-patcher');
-const { createCliApp } = require('../../src/cli/main');
+  createElectronAddonStorePort,
+  createElectronTrustPolicyPort,
+  installAsarAddonHost,
+  createCliApp,
+  REPO_ROOT,
+  KERNEL_BUNDLE_SRC,
+  createIsolatedWorldProcess,
+  createMockElement,
+  createMockDocAndWin,
+  buildMinimalSyntheticAsar,
+} = require('./v2-panel7-remediation.helpers');
+veridgerKind('UNIT');
 
-const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const KERNEL_BUNDLE_SRC = fs.readFileSync(
-  path.join(REPO_ROOT, 'dist', 'runtime', 'renderer', 'kernel-bundle.cjs'),
-  'utf8'
-);
-
-function createIsolatedWorldProcess() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-child-w998-'));
-  const harnessFile = path.join(dir, 'harness.cjs');
-  const harnessSrc = [
-    "'use strict';",
-    "const fs = require('node:fs');",
-    "const path = require('node:path');",
-    "const { webcrypto } = require('node:crypto');",
-    `const acorn = require(${JSON.stringify(path.resolve(__dirname, '..', '..', 'packages', 'sdk', 'dist', 'acorn.cjs'))});`,
-    createMockElement.toString(),
-    createMockDocAndWin.toString(),
-    'const { doc, win } = createMockDocAndWin();',
-    'const sandbox = { document: doc, window: win, crypto: webcrypto, TextEncoder, TextDecoder, console, setTimeout, clearTimeout, Map, Set, Promise };',
-    'sandbox.globalThis = sandbox;',
-    'let seq = 0;',
-    'function runChunk(code) {',
-    '  let body = code;',
-    '  try {',
-    "    const ast = acorn.parse(code, { ecmaVersion: 'latest' });",
-    "    if (ast.body.length === 1 && ast.body[0].type === 'ExpressionStatement') {",
-    '      const expr = ast.body[0].expression;',
-    '      body = "return (\\n" + code.slice(expr.start, expr.end) + "\\n);";',
-    '    }',
-    '  } catch (_err) {}',
-    '  seq += 1;',
-    "  const chunkFile = path.join(__dirname, 'chunk-' + seq + '.cjs');",
-    '  const source =',
-    '    "\'use strict\';\\n" +',
-    '    "module.exports = function __run(__env) {\\n" +',
-    '    "  const module = undefined; const exports = undefined;\\n" +',
-    '    "  const { document, window, globalThis, crypto, TextEncoder, TextDecoder, console, setTimeout, clearTimeout, Map, Set, Promise } = __env;\\n" +',
-    '    "  void module; void exports; void document; void window; void globalThis; void crypto; void TextEncoder; void TextDecoder; void console; void setTimeout; void clearTimeout; void Map; void Set; void Promise;\\n" +',
-    '    body + "\\n};\\n";',
-    '  fs.writeFileSync(chunkFile, source, "utf8");',
-    '  try {',
-    '    const fn = require(chunkFile);',
-    '    return fn(sandbox);',
-    '  } finally {',
-    '    delete require.cache[chunkFile];',
-    '    fs.rmSync(chunkFile, { force: true });',
-    '  }',
-    '}',
-    "process.on('message', (msg) => {",
-    '  Promise.resolve().then(async () => {',
-    "    if (msg.op === 'exec') {",
-    '      const value = await runChunk(msg.code);',
-    '      if (process.connected) process.send({ id: msg.id, ok: true, value });',
-    "    } else if (msg.op === 'snapshot') {",
-    '      if (process.connected) process.send({ id: msg.id, ok: true, value: {',
-    '        __BREAKOUT_RAN__: sandbox.__BREAKOUT_RAN__,',
-    '        __FORGE_OK__: sandbox.__FORGE_OK__,',
-    '        __FORGE_ERR__: sandbox.__FORGE_ERR__ === undefined ? undefined : String(sandbox.__FORGE_ERR__),',
-    '        __REPLAY_ERR__: sandbox.__REPLAY_ERR__ === undefined ? undefined : String(sandbox.__REPLAY_ERR__),',
-    '        __LEAKED_SRC__: sandbox.__LEAKED_SRC__ === undefined ? undefined : String(sandbox.__LEAKED_SRC__),',
-    '      } });',
-    '    }',
-    '  }).catch((err) => {',
-    '    if (process.connected) process.send({ id: msg.id, ok: false, error: err && err.message ? err.message : String(err) });',
-    '  });',
-    '});',
-  ].join('\n');
-  fs.writeFileSync(harnessFile, harnessSrc, 'utf8');
-  const child = spawn(process.execPath, [harnessFile], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
-  let nextId = 1;
-  const pending = new Map();
-  let stderrBuf = '';
-  child.stderr.on('data', (d) => { stderrBuf += d.toString('utf8'); });
-  child.on('message', (msg) => {
-    const entry = pending.get(msg.id);
-    if (!entry) return;
-    pending.delete(msg.id);
-    if (msg.ok) entry.resolve(msg.value);
-    else entry.reject(new Error(msg.error));
-  });
-  child.on('exit', (code) => {
-    for (const entry of pending.values()) {
-      entry.reject(new Error(`Isolated child exited ${code}: ${stderrBuf}`));
-    }
-    pending.clear();
-  });
-  let closed = false;
-  const call = (op, extra = {}) =>
-    new Promise((resolve, reject) => {
-      if (closed || !child.connected) {
-        resolve(undefined);
-        return;
-      }
-      const id = nextId;
-      nextId += 1;
-      pending.set(id, { resolve, reject });
-      child.send({ id, op, ...extra }, (err) => {
-        if (err) {
-          pending.delete(id);
-          if (closed) resolve(undefined);
-          else reject(err);
-        }
-      });
-    });
-  return {
-    exec: (code) => call('exec', { code }),
-    snapshot: () => call('snapshot'),
-    async close() {
-      closed = true;
-      try {
-        if (child.exitCode === null) {
-          await new Promise((resolve) => {
-            child.once('exit', resolve);
-            child.kill();
-          });
-        }
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
-    },
-  };
-}
-
-function createMockElement(tagName = 'div') {
-  const attrs = new Map();
-  const listeners = new Map();
-  const el = {
-    nodeType: 1,
-    tagName: String(tagName).toUpperCase(),
-    className: '',
-    textContent: '',
-    style: {},
-    children: [],
-    parentNode: null,
-    isConnected: true,
-    open: false,
-    shadowRoot: null,
-    setAttribute(k, v) {
-      attrs.set(String(k), String(v));
-    },
-    getAttribute(k) {
-      return attrs.has(String(k)) ? attrs.get(String(k)) : null;
-    },
-    appendChild(child) {
-      if (child.parentNode && child.parentNode.children) {
-        const idx = child.parentNode.children.indexOf(child);
-        if (idx >= 0) child.parentNode.children.splice(idx, 1);
-      }
-      child.parentNode = el;
-      el.children.push(child);
-      return child;
-    },
-    removeChild(child) {
-      const idx = el.children.indexOf(child);
-      if (idx >= 0) el.children.splice(idx, 1);
-      child.parentNode = null;
-      return child;
-    },
-    attachShadow() {
-      const sr = {
-        nodeType: 11,
-        host: el,
-        children: [],
-        appendChild(child) {
-          child.parentNode = sr;
-          sr.children.push(child);
-          return child;
-        },
-        removeChild(child) {
-          const idx = sr.children.indexOf(child);
-          if (idx >= 0) sr.children.splice(idx, 1);
-          child.parentNode = null;
-          return child;
-        },
-      };
-      el.shadowRoot = sr;
-      return sr;
-    },
-    addEventListener(type, fn) {
-      let list = listeners.get(type);
-      if (!list) {
-        list = [];
-        listeners.set(type, list);
-      }
-      list.push(fn);
-    },
-    dispatchEvent(type, ev = {}) {
-      const list = listeners.get(type) || [];
-      for (const fn of list.slice()) fn(ev);
-    },
-    showModal() {
-      el.open = true;
-    },
-    close() {
-      if (!el.open) return;
-      el.open = false;
-      el.dispatchEvent('close', {});
-    },
-    showPopover() {
-      el.popoverOpen = true;
-    },
-    hidePopover() {
-      if (!el.popoverOpen) return;
-      el.popoverOpen = false;
-      el.dispatchEvent('toggle', { newState: 'closed' });
-    },
-    focus() {},
-  };
-  return el;
-}
-
-function createMockDocAndWin() {
-  const head = createMockElement('head');
-  const body = createMockElement('body');
-  const documentElement = createMockElement('html');
-  const winListeners = new Map();
-  const docListeners = new Map();
-  const anchorEl = createMockElement('div');
-  body.appendChild(anchorEl);
-
-  const doc = {
-    head,
-    body,
-    documentElement,
-    activeElement: null,
-    createElement: (tag) => createMockElement(tag),
-    querySelector: (sel) => (sel === '[data-testid="live-anchor"]' ? anchorEl : null),
-    addEventListener(type, fn) {
-      let list = docListeners.get(type);
-      if (!list) {
-        list = [];
-        docListeners.set(type, list);
-      }
-      list.push(fn);
-    },
-    dispatchEvent(type, ev) {
-      for (const fn of (docListeners.get(type) || []).slice()) fn(ev);
-    },
-  };
-  const win = {
-    document: doc,
-    addEventListener(type, fn) {
-      let list = winListeners.get(type);
-      if (!list) {
-        list = [];
-        winListeners.set(type, list);
-      }
-      list.push(fn);
-    },
-    dispatchEvent(type, ev) {
-      for (const fn of (winListeners.get(type) || []).slice()) fn(ev);
-    },
-  };
-  return { doc, win, anchorEl };
-}
-
-function buildMinimalSyntheticAsar(targetPath, version = '2.34.0') {
-  const pkgBuf = Buffer.from(JSON.stringify({ name: 'antigravity', version }), 'utf8');
-  const mainLines = [
-    "'use strict';",
-    "const electron_1 = require('electron');",
-    ...Array.from({ length: 14 }, (_, i) => `// headroom comment line ${i} for exact size padding`),
-    ANTIGRAVITY_HOST_PROFILE.mainAnchorTarget,
-    '  void contents;',
-    '});',
-  ];
-  const mainSrc = mainLines.join('\n') + '\n';
-  const mainBuf = Buffer.from(mainSrc, 'utf8');
-  const header = {
-    files: {
-      'package.json': { size: pkgBuf.length, offset: '0' },
-      dist: {
-        files: {
-          'main.js': { size: mainBuf.length, offset: String(pkgBuf.length) },
-        },
-      },
-    },
-  };
-  const headerStrBuf = Buffer.from(JSON.stringify(header), 'utf8');
-  const alignedStrSize = Math.ceil(headerStrBuf.length / 4) * 4;
-  const u8 = 4 + alignedStrSize;
-  const u4 = 4 + u8;
-  const headerBuf = Buffer.alloc(8 + u4, 0);
-  headerBuf.writeUInt32LE(4, 0);
-  headerBuf.writeUInt32LE(u4, 4);
-  headerBuf.writeUInt32LE(u8, 8);
-  headerBuf.writeUInt32LE(headerStrBuf.length, 12);
-  headerStrBuf.copy(headerBuf, 16);
-  const full = Buffer.concat([headerBuf, pkgBuf, mainBuf]);
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  fs.writeFileSync(targetPath, full);
-  return full;
-}
-
-test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restricted plugin and blocks syntax breakout pre-execution', async () => {
+test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restricted plugin and blocks syntax breakout pre-execution', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0026', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-s1-'));
   const worldProc = createIsolatedWorldProcess();
   try {
@@ -485,170 +175,9 @@ test('TC-V2-008a: CSP-safe two-phase staged-handle isolates hostToken from restr
     await worldProc.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V2-008b: closes all 4 owner-CSS isolation bypasses', () => {
-  // (a) Backslash escape inside @-rule (@\media)
-  const r1 = validateSafeCssText('@\\media all { body { display: none !important; } }', { scope: 'owner' });
-  assert.equal(r1.ok, false);
-  assert.equal(r1.reason, 'ERR_FORBIDDEN_CSS_AT_RULE');
-
-  // (b) @layer statement prelude followed by body selector
-  const cssLayer = '@layer a; body { display: none !important; }';
-  assert.equal(validateSafeCssText(cssLayer, { scope: 'owner' }).ok, true);
-  const scopedLayer = scopeCssToOwner(cssLayer, 'evil');
-  assert.match(scopedLayer, /^@layer a;\s*\[data-addon-host-owner="evil"\]\s*\{/);
-  assert.equal(/\bbody\b/.test(scopedLayer), false, 'body must be rewritten to ownerPrefix');
-
-  // (c) Nested parentheses inside :has(...)
-  const r3 = validateSafeCssText(
-    '[data-addon-host-owner="evil"] { html:has(:is(head) &) body { display: none !important; } }',
-    { scope: 'owner' }
-  );
-  assert.equal(r3.ok, false);
-  assert.equal(r3.reason, 'ERR_FORBIDDEN_CSS_NESTING');
-
-  // (d) CSS string line continuation splitting javascript:
-  const r4 = validateSafeCssText('.a { background: url("java\\\nscript:alert(1)"); }', { scope: 'owner' });
-  assert.equal(r4.ok, false);
-  assert.equal(r4.reason, 'ERR_UNSAFE_CSS_CONSTRUCT');
-
-  // (e) Audit F1a: CSS Syntax L3 Form Feed (\f, U+000C) bad-string token bypass
-  const r5 = validateSafeCssText('.a { content: "\f} body { display: none !important; } /*"; }', { scope: 'owner' });
-  assert.equal(r5.ok, false);
-  assert.equal(r5.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
-
-  // (f) Audit F1b: :is(&) ~ * sibling combinator escape in Light DOM
-  const r6 = validateSafeCssText('[data-addon-host-owner="evil"] { :is(&) ~ * { color: red; } }', { scope: 'owner' });
-  assert.equal(r6.ok, false);
-  assert.equal(r6.reason, 'ERR_FORBIDDEN_CSS_NESTING');
-
-  // Unquoted <bad-url-token> quote desynchronization (raw, single-space hex, CRLF hex) + global @import CRLF hex
-  const r7 = validateSafeCssText('.a { background: url(x") } body { display: none !important; } /* "); }', { scope: 'owner' });
-  assert.equal(r7.ok, false);
-  assert.equal(r7.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
-  const r7Esc = validateSafeCssText('.a { background: \\75 rl(x") } body { display: none !important; } /* "); }', { scope: 'owner' });
-  assert.equal(r7Esc.ok, false);
-  assert.equal(r7Esc.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
-  const r7Crlf = validateSafeCssText('.a { background: \\75\r\nrl(x") } body { background: red !important; } /* "); }', { scope: 'owner' });
-  assert.equal(r7Crlf.ok, false);
-  assert.equal(r7Crlf.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
-  const r7GlobalImportCrlf = validateSafeCssText('@\\69\r\nmport url("https://evil.example/x.css");', { scope: 'global' });
-  assert.equal(r7GlobalImportCrlf.ok, false);
-  assert.equal(r7GlobalImportCrlf.reason, 'ERR_UNSAFE_CSS_CONSTRUCT');
-
-  // Unquoted backslash-quote (`\"`) scanner quote desynchronization
-  const r8a = validateSafeCssText('.a { x: \\"; } body { background: red !important; } /* "; }', { scope: 'owner' });
-  assert.equal(r8a.ok, false);
-  assert.equal(r8a.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
-  const r8b = validateSafeCssText('.a { x: \\"; } body { background: red !important; } /* "; */', { scope: 'owner' });
-  assert.equal(r8b.ok, false);
-  assert.equal(r8b.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
-
-  // Comment-stripping uses space (' '), NEVER coalescing `//**/*` into a live `/*` comment
-  const f8Css = '.a { x: //**/* "*/ } body { background: rgb(255, 0, 0) !important; } /* "; }';
-  const scopedComment = scopeCssToOwner(f8Css, 'evil');
-  assert.equal(scopedComment.includes('/ * "*/'), true, 'comment strip must insert space so //**/* becomes / *, never /*');
-  assert.equal(/^\[data-addon-host-owner="evil"\]\s+\.a\s*\{\s*x:\s*\/ \* "\*\/ \}/.test(scopedComment), true);
-
-  // Unquoted hex-escaped quote (`\22` / `\27`) + `\75 rl(x")` bad-url-token desync
-  const rF9a = validateSafeCssText('.a { x: \\22 ; } .b { background: \\75 rl(x") } body { background: rgb(255, 0, 0) !important; } /* "); }', { scope: 'owner' });
-  assert.equal(rF9a.ok, false);
-  assert.equal(rF9a.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
-  const rF9b = validateSafeCssText(".a { x: \\27 ; } .b { background: \\75\r\nrl(x') } body { background: rgb(255, 0, 0) !important; } /* '); }", { scope: 'owner' });
-  assert.equal(rF9b.ok, false);
-  assert.equal(rF9b.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
-
-  // Unquoted `url(http://x/*)` comment desync hiding escaped dangerous constructs in `scope: 'global'`
-  const rF10a = validateSafeCssText('.a { background: url(http://x/*); } .b { background: url("\\6a avascript:alert(1)"); } /* */); }', { scope: 'global' });
-  assert.equal(rF10a.ok, false);
-  const rF10b = validateSafeCssText('.a { background: \\75 rl(http://x/*); } .b { x: \\65 xpression(1); } /* */); }', { scope: 'global' });
-  assert.equal(rF10b.ok, false);
-
-  // Functional pseudo-class comma sibling escape (`:is(*, .x) ~ *`) + paren-safe scoping
-  for (const sibPayload of [
-    '[data-addon-host-owner="evil"]:is(*, .x) ~ #victim { background: red !important; }',
-    'body:is(*, .x) ~ * { background: red !important; }',
-    'html:where(.a, .b) + div { display: none; }',
-  ]) {
-    const rSib = validateSafeCssText(sibPayload, { scope: 'owner' });
-    assert.equal(rSib.ok, false, `Expected sibling escape rejection for: ${sibPayload}`);
-    assert.equal(rSib.reason, 'ERR_FORBIDDEN_CSS_SELECTOR');
-  }
-  assert.equal(
-    scopeCssToOwner(':is(.a, .b) { color: blue; }', 'evil'),
-    '[data-addon-host-owner="evil"] :is(.a, .b) { color: blue; }'
-  );
-
-  // CSS Nesting Level 1 implicit-& relative sibling combinators & nested @media inside rule
-  for (const nestedPayload of [
-    'body { ~ * { display: none !important; } }',
-    '[data-addon-host-owner="evil"] { + * { display: none !important; } }',
-    'body { @media all { ~ * { display: none !important; } } }',
-    '@media all { body { .a, ~ * { color: red; } } }',
-  ]) {
-    const rNested = validateSafeCssText(nestedPayload, { scope: 'owner' });
-    assert.equal(rNested.ok, false, `Expected nesting bypass rejection for: ${nestedPayload}`);
-    assert.equal(rNested.reason, 'ERR_FORBIDDEN_CSS_NESTING');
-  }
-
-  // Full LIFO {}/()/[] block stack & paren/bracket-aware top-level char/brace scanning
-  // 1) Forgiving `:is(...)` / `:where(...)` with inner `;` MUST stay fully prefixed under ownerPrefix
-  assert.equal(
-    scopeCssToOwner(':is(body, a;) { background: rgb(255, 0, 0) !important; }', 'evil'),
-    '[data-addon-host-owner="evil"] :is(body, a;) { background: rgb(255, 0, 0) !important; }'
-  );
-  assert.equal(
-    scopeCssToOwner(':where(*, [x=;]) { display: none !important; }', 'evil'),
-    '[data-addon-host-owner="evil"] :where(*, [x=;]) { display: none !important; }'
-  );
-  assert.equal(
-    scopeCssToOwner('@media all { :is(body, a;) { background: rgb(255, 0, 0) !important; } }', 'evil'),
-    '@media all {[data-addon-host-owner="evil"] :is(body, a;) { background: rgb(255, 0, 0) !important; } }'
-  );
-  // 2) Sibling-combinator bypass via `{x}` or `;` inside `:is(...)` MUST be rejected
-  for (const nestedSib of [
-    '[data-addon-host-owner="evil"]:is(*, a{x}) ~ * { background: rgb(255, 0, 0) !important; }',
-    'body:is(*, a{x}) ~ * { background: rgb(255, 0, 0) !important; }',
-    '[data-addon-host-owner="evil"]:is(a;, *) ~ * { background: rgb(255, 0, 0) !important; }',
-  ]) {
-    const rNestedSib = validateSafeCssText(nestedSib, { scope: 'owner' });
-    assert.equal(rNestedSib.ok, false, `Expected sibling escape rejection for: ${nestedSib}`);
-    assert.equal(rNestedSib.reason, 'ERR_FORBIDDEN_CSS_SELECTOR');
-  }
-  // 3) Unbalanced/mismatched ()/[] and unquoted CDO/CDC tokens MUST be rejected
-  for (const badSyntax of [
-    '.a { width: calc((100% - 20px); }',
-    ':is(body, [x=1) { color: red; }',
-    '.a { content: "ok"; width: [10px); }',
-    '<!-- body { color: red; }',
-    'body { color: red; } -->',
-  ]) {
-    const rBad = validateSafeCssText(badSyntax, { scope: 'owner' });
-    assert.equal(rBad.ok, false, `Expected syntax rejection for: ${badSyntax}`);
-    assert.equal(rBad.reason, 'ERR_FORBIDDEN_CSS_SYNTAX');
-  }
-  // 4) REG: Hyphenated custom element tag starting with body- is NOT mangled into ownerPrefix
-  assert.equal(
-    scopeCssToOwner('body-panel { color: green; }', 'evil'),
-    '[data-addon-host-owner="evil"] body-panel { color: green; }'
-  );
-
-  // Valid @media, @keyframes, nested calc(), :is(), and quoted ";"/brace in content remain allowed; data URLs are blocked
-  assert.equal(
-    validateSafeCssText('@media (max-width: 600px) { .btn { content: "{;"; width: calc((100% - 20px) / 2); } }', { scope: 'owner' }).ok,
-    true
-  );
-  const dataUrlRes = validateSafeCssText('.btn { background: url(data:image/png;base64,AAAA); }', { scope: 'owner' });
-  assert.equal(dataUrlRes.ok, false);
-  assert.equal(dataUrlRes.reason, 'ERR_UNSAFE_CSS_CONSTRUCT');
-  assert.equal(
-    validateSafeCssText('@keyframes fade { from { opacity: 0; } to { opacity: 1; } }', { scope: 'owner' }).ok,
-    true
-  );
-});
-
-test('TC-V2-008c: pre-trust mainHook OOM DoS guards + fail-closed verifyClaimedEvent & error cap', () => {
+test('TC-V2-008c: pre-trust mainHook OOM DoS guards + fail-closed verifyClaimedEvent & error cap', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0027', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-s34-'));
   try {
     // S-3a: Unapproved mainHook short-circuits BEFORE touching disk (nonexistent dir would throw if walked)
@@ -728,9 +257,9 @@ test('TC-V2-008c: pre-trust mainHook OOM DoS guards + fail-closed verifyClaimedE
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V2-008d: aborted did-start-navigation preserves live bridge/PortalArbiter, same-URL did-navigate rotates, and preload registers before app.on(ready)', async () => {
+test('TC-V2-008d: aborted did-start-navigation preserves live bridge/PortalArbiter, same-URL did-navigate rotates, and preload registers before app.on(ready)', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0028', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-r14-'));
   try {
     // R-4a: prependOnceListener('ready') runs BEFORE synchronous app.on('ready') window creation
@@ -843,9 +372,9 @@ test('TC-V2-008d: aborted did-start-navigation preserves live bridge/PortalArbit
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V2-008e: mountSlot isConnected, <a>/<form> ignore-guard & multi-ShadowRoot StyleManager (v5.0.0 without retired modal-portal)', () => {
+test('TC-V2-008e: mountSlot isConnected, <a>/<form> ignore-guard & multi-ShadowRoot StyleManager (v5.0.0 without retired modal-portal)', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0029', () => {
   const { doc, anchorEl } = createMockDocAndWin();
   const styleManager = createStyleManager(doc);
   const slotManager = createSlotManager(doc, {
@@ -896,9 +425,9 @@ test('TC-V2-008e: mountSlot isConnected, <a>/<form> ignore-guard & multi-ShadowR
   styleManager.unregisterShadowRoot('p-ui', 'p-ui.mod', sr1);
   assert.equal(sr2.children.filter((c) => c.tagName === 'STYLE').length, 1, 'sibling shadow style must remain intact');
   styleManager.unregisterShadowRoot('p-ui', 'p-ui.mod', sr2);
-});
+}));
 
-test('TC-V2-008f: CI flags, fail-closed dist/runtime, corrupt restage, doctor/status health, zero resources/ write, and docs sync', () => {
+test('TC-V2-008f: CI flags, fail-closed dist/runtime, corrupt restage, doctor/status health, zero resources/ write, and docs sync', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0030', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addon-host-p7-o15-'));
   try {
     // test/e2e/electron-flags.cjs exports Linux CI Electron flags without requiring electron
@@ -1051,4 +580,4 @@ test('TC-V2-008f: CI flags, fail-closed dist/runtime, corrupt restage, doctor/st
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}));

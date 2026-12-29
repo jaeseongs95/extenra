@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const acorn = require('acorn');
 
 const { analyzeModuleGraph, analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function analyzeFiles(files, entryKey = 'index.js', options = {}) {
   const map = new Map();
@@ -37,7 +39,7 @@ function makeCallableOverflowDecls(fnName = 'fn', bodyExpr = "g('alert(1)', 0);"
   return `${defs}\nlet ${fnName} = f0;\n${branches}`;
 }
 
-test('string replace and replaceAll dollar tokens, empty-pattern expansion, regex zero-length loops, and length caps', () => {
+test('string replace and replaceAll dollar tokens, empty-pattern expansion, regex zero-length loops, and length caps', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0514', () => {
   const blockedCases = [
     ['dollar-ampersand', `const k = 'e'.replace('e', '$&val'); globalThis[k]('x');`],
     ['dollar-backtick-sliced', `const k = 'ex'.replace('x', '$\`val').slice(1); globalThis[k]('x');`],
@@ -97,9 +99,9 @@ test('string replace and replaceAll dollar tokens, empty-pattern expansion, rege
     true,
     'non-sink dollar and empty-pattern replacements rendered to textContent must stay allowed'
   );
-});
+}));
 
-test('BigInt binary operators, zero divisors, exponent and shift overflow caps, and candidate truncation', () => {
+test('BigInt binary operators, zero divisors, exponent and shift overflow caps, and candidate truncation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0515', () => {
   assert.equal(
     analyzeSingle(`
       const el = document.createElement('div');
@@ -161,9 +163,9 @@ test('BigInt binary operators, zero divisors, exponent and shift overflow caps, 
   for (const [label, code] of blockedCases) {
     assert.equal(analyzeSingle(code).ok, false, `BigInt ${label} must fail closed`);
   }
-});
+}));
 
-test('excess call arguments with spreads, dynamic spreads, and benign overflow arrays fail closed', () => {
+test('excess call arguments with spreads, dynamic spreads, and benign overflow arrays fail closed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0516', () => {
   const safe48 = Array.from({ length: 48 }, (_, i) => `'arg_${i}'`).join(', ');
   const benign52 = makeArrayLiteral(52, (i) => `'safe_item_${i}'`);
   const benignSplit50 = Array.from({ length: 50 }, (_, i) => `safe_${i}`).join(',');
@@ -182,9 +184,9 @@ test('excess call arguments with spreads, dynamic spreads, and benign overflow a
   for (const [label, code] of cases) {
     assert.equal(analyzeSingle(code).ok, false, `excess call arg case ${label} must fail closed`);
   }
-});
+}));
 
-test('bound Array.from and Array.fromAsync mapper variants cover function, bound, tag, overflow, and non-callable paths', () => {
+test('bound Array.from and Array.fromAsync mapper variants cover function, bound, tag, overflow, and non-callable paths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0517', () => {
   const arr50 = makeArrayLiteral(50, (i) => `'s${i}'`);
   const cases = [
     ['bound-fn-mapper', `const mk = Array.from.bind(null, ['eval']); const out = mk((x) => x); globalThis[out[0]]('x');`],
@@ -213,9 +215,9 @@ test('bound Array.from and Array.fromAsync mapper variants cover function, bound
     true,
     'safe bound Array.from mapper rendered to textContent must stay allowed'
   );
-});
+}));
 
-test('matchAll edge paths: 49+ matches, string pattern coercion, invalid regex syntax, non-regex input, and candidate caps', () => {
+test('matchAll edge paths: 49+ matches, string pattern coercion, invalid regex syntax, non-regex input, and candidate caps', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0518', () => {
   const cases = [
     ['match-count-overflow', `const m = [...'${'a'.repeat(55)}'.matchAll(/a/g)]; globalThis[m[0][0]]('x');`],
     ['string-pattern-coercion', `const m = [...'eval'.matchAll('eval')]; globalThis[m[0][0]]('x');`],
@@ -245,9 +247,9 @@ test('matchAll edge paths: 49+ matches, string pattern coercion, invalid regex s
     true,
     'safe literal string pattern matchAll assigned to textContent must stay allowed'
   );
-});
+}));
 
-test('Promise combinators on non-array iterables, thenables, and 49+ allSettled entries fail closed', () => {
+test('Promise combinators on non-array iterables, thenables, and 49+ allSettled entries fail closed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0519', () => {
   const arr50 = makeArrayLiteral(50, (i) => (i === 49 ? `'eval'` : `'safe'`));
   const cases = [
     ['all-set-iterable', `async function run() { const r = await Promise.all(new Set(['eval'])); globalThis[r[0]]('x'); } run();`],
@@ -262,9 +264,9 @@ test('Promise combinators on non-array iterables, thenables, and 49+ allSettled 
   for (const [label, code] of cases) {
     assert.equal(analyzeSingle(code).ok, false, `Promise combinator ${label} must fail closed`);
   }
-});
+}));
 
-test('Object.groupBy and Map.groupBy handle overflowing buckets, dynamic keys, and non-array iterables', () => {
+test('Object.groupBy and Map.groupBy handle overflowing buckets, dynamic keys, and non-array iterables', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0520', () => {
   const arr50 = makeArrayLiteral(50, (i) => (i === 49 ? `'eval'` : `'safe'`));
   const cases = [
     ['object-groupby-50-same-bucket', `const g = Object.groupBy(${arr50}, () => 'same'); globalThis[g.same[49]]('x');`],
@@ -278,9 +280,9 @@ test('Object.groupBy and Map.groupBy handle overflowing buckets, dynamic keys, a
   for (const [label, code] of cases) {
     assert.equal(analyzeSingle(code).ok, false, `groupBy ${label} must fail closed`);
   }
-});
+}));
 
-test('Reflect.construct Proxy handler traps, callable overflow class, and TypedArray factory overflow bounds', () => {
+test('Reflect.construct Proxy handler traps, callable overflow class, and TypedArray factory overflow bounds', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0521', () => {
   const nums50 = Array.from({ length: 50 }, (_, i) => String(i + 1)).join(', ');
   const cases = [
     ['reflect-construct-proxy-var-args', `const args = [{}, { set(t, k, v) { v('alert(1)', 0); return true; } }]; const p = Reflect.construct(Proxy, args); p.run = setTimeout;`],
@@ -304,9 +306,9 @@ test('Reflect.construct Proxy handler traps, callable overflow class, and TypedA
   for (const [label, code] of cases) {
     assert.equal(analyzeSingle(code).ok, false, `Proxy/TypedArray ${label} must fail closed`);
   }
-});
+}));
 
-test('cross-module export origin overflow, alias origin forms, and wrapperParams validation', () => {
+test('cross-module export origin overflow, alias origin forms, and wrapperParams validation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0522', () => {
   const exportOverflowFiles = {
     'origin.js': `
       const box = { s: 'safe' };
@@ -420,9 +422,9 @@ test('cross-module export origin overflow, alias origin forms, and wrapperParams
   const badWrapperIdent = analyzeSingle('const x = 1; void x;', { wrapperParams: ['exports', '1bad'] });
   assert.equal(badWrapperIdent.ok, false, 'invalid identifier in wrapperParams must fail closed');
   assert.ok(badWrapperIdent.violations.some((v) => v.includes('ERR_BUNDLE_SYNTAX_INVALID')));
-});
+}));
 
-test('Object.assign flag propagation, deep chained calls, conditional-length mutations, and merge array overflow', () => {
+test('Object.assign flag propagation, deep chained calls, conditional-length mutations, and merge array overflow', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0523', () => {
   const obj49 = makeObjectLiteral(49);
   const arr52 = makeArrayLiteral(52, (i) => (i === 51 ? `'eval'` : `'safe_${i}'`));
 
@@ -471,9 +473,9 @@ test('Object.assign flag propagation, deep chained calls, conditional-length mut
     false,
     'Object.assign in-place must propagate spread dynamic key and non-exact flags'
   );
-});
+}));
 
-test('nested meta call/apply spreads, class super constructor chains, and Array.from callback propagation', () => {
+test('nested meta call/apply spreads, class super constructor chains, and Array.from callback propagation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0524', () => {
   const cases = [
     ['setTimeout-call-literal-spread', `const c = setTimeout.call; const args = [setTimeout, null, 'alert(1)', 0]; c.call(...args);`],
     ['setTimeout-call-nested-spread', `const c = setTimeout.call; c.call(...[setTimeout, null, ...['alert(1)', 0]]);`],
@@ -517,9 +519,9 @@ test('nested meta call/apply spreads, class super constructor chains, and Array.
   for (const [label, code] of cases) {
     assert.equal(analyzeSingle(code).ok, false, `meta/class/container case ${label} must fail closed`);
   }
-});
+}));
 
-test('null-prototype computed write guards reject polluted receivers, prototypes, setters, blob URLs, and callable overflow', () => {
+test('null-prototype computed write guards reject polluted receivers, prototypes, setters, blob URLs, and callable overflow', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0525', () => {
   const rejected = [
     ['dom-reassigned', `function store(c) { let d = Object.create(null); if (c) d = document.createElement('div'); const k = 'x'.repeat(5000); d[k] = 'v'; return d; } store();`],
     ['array-reassigned', `function store(c) { let d = Object.create(null); if (c) d = []; const k = 'x'.repeat(5000); d[k] = 'v'; return d; } store();`],
@@ -547,9 +549,9 @@ test('null-prototype computed write guards reject polluted receivers, prototypes
     true,
     'unpolluted null-prototype local dict computed write must stay allowed'
   );
-});
+}));
 
-test('tuple slot safety, static block legacy accessors, generator yield overflow, and fixed-point widening', () => {
+test('tuple slot safety, static block legacy accessors, generator yield overflow, and fixed-point widening', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0526', () => {
   assert.equal(
     analyzeSingle(`
       const entries = Object.entries({ alpha: 'one', beta: 'two' });
@@ -612,9 +614,9 @@ test('tuple slot safety, static block legacy accessors, generator yield overflow
     true,
     'safe benign split overflow assigned to textContent must stay allowed'
   );
-});
+}));
 
-test('remaining meta-chain spreads, prototype setters, container overflow limits, and BigInt hex shifts', () => {
+test('remaining meta-chain spreads, prototype setters, container overflow limits, and BigInt hex shifts', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0527', () => {
   const obj49 = makeObjectLiteral(49);
   const safe48 = Array.from({ length: 48 }, (_, i) => `'arg_${i}'`).join(', ');
   const mapSetChain34 = 'm' + '.set(\'a\', \'eval\')'.repeat(33);
@@ -690,4 +692,4 @@ test('remaining meta-chain spreads, prototype setters, container overflow limits
     true,
     'computed write on clean null-prototype dict with folded long key must stay allowed'
   );
-});
+}));

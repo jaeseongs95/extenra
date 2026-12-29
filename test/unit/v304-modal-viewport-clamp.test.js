@@ -6,8 +6,10 @@ const assert = require('node:assert/strict');
 const { createTestHost } = require('../../packages/sdk/src/test-host');
 const { createPlacementEngine } = require('../../src/runtime/renderer/placement-engine');
 const { SCHEMA_UI_CSS } = require('../../src/runtime/renderer/ui-schema-renderer');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UI');
 
-test('v3.0.4: openModal propagates max-height through shadowHost into .ag-ui-shell so .ag-ui-body scrolls instead of clipping', async () => {
+test('v3.0.4: openModal propagates max-height through shadowHost into .ag-ui-shell so .ag-ui-body scrolls instead of clipping', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0035', async () => {
   const host = createTestHost({ surface: 'desktop', viewport: { width: 1024, height: 700 } });
   const ctx = await host.mountPlugin({
     schemaVersion: 3,
@@ -41,9 +43,9 @@ test('v3.0.4: openModal propagates max-height through shadowHost into .ag-ui-she
   assert.equal(SCHEMA_UI_CSS.includes('flex: 1 1 auto; min-height: 0;'), true);
 
   modal.close();
-});
+}));
 
-test('v3.0.4: placementEngine auto-recenters via ResizeObserver and post-mount rAF when modal height grows after open, preventing bottom viewport overflow', () => {
+test('v3.0.4: placementEngine auto-recenters via ResizeObserver and post-mount rAF when modal height grows after open, preventing bottom viewport overflow', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UI-0036', () => {
   let roCb = null;
   let roDisconnected = false;
   const observedTargets = [];
@@ -108,4 +110,4 @@ test('v3.0.4: placementEngine auto-recenters via ResizeObserver and post-mount r
   tracker.dispose();
   assert.equal(roDisconnected, true, 'dispose() must disconnect ResizeObserver cleanly');
   assert.equal(rafCancelled, false);
-});
+}));

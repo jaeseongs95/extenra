@@ -1,222 +1,45 @@
 'use strict';
 
-/**
- * High-coverage unit tests for Electron adapters, Core validators/net-policy,
- * CLI composition & factory, SDK test-host, and runtime/hub build scripts.
- *
- * Strictly isolated: uses `os.tmpdir()` with `finally` cleanup; zero writes to
- * live Antigravity `app.asar`, `~/.gemini`, or committed `dist/` / `docs/` trees.
- */
-
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const http = require('node:http');
-const crypto = require('node:crypto');
-const { spawnSync } = require('node:child_process');
-const acorn = require('acorn');
-
-const REPO_ROOT = path.resolve(__dirname, '..', '..');
-
-const netPolicy = require('../../src/core/net-policy');
-const manifestValidator = require('../../src/core/manifest-validator');
-const { createNodeFileSystemPort } = require('../../src/adapters/node-fs-port');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
+  assert,
+  fs,
+  path,
+  crypto,
+  spawnSync,
+  REPO_ROOT,
+  netPolicy,
+  manifestValidator,
+  createNodeFileSystemPort,
   acquireExclusiveLockDetailed,
   releaseExclusiveLock,
-} = require('../../src/adapters/fs-lock-atomic');
-const { createCliApp } = require('../../src/cli/main');
-const addonHostBin = require('../../bin/addon-host');
-const { createElectronAddonStorePort } = require('../../src/adapters/electron/electron-addon-store-port');
-const {
+  createCliApp,
+  addonHostBin,
+  createElectronAddonStorePort,
   resolveTrustPolicyPaths,
   createElectronTrustPolicyPort,
-} = require('../../src/adapters/electron/trust-policy-store');
-const hostLoaderBuilder = require('../../src/adapters/electron/host-loader-builder');
-const asarPatcher = require('../../src/adapters/electron/asar-patcher');
-const lifecyclePortMod = require('../../src/adapters/electron/electron-host-lifecycle-port');
-const updateReconciler = require('../../src/adapters/electron/update-reconciler');
-const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
-const { ANTIGRAVITY_REMOTE_WEB_PROFILE } = require('../../src/profiles/antigravity-remote-web');
-const { createTestHost } = require('../../packages/sdk/src/test-host');
-const buildRuntime = require('../../scripts/build-runtime');
-const buildHub = require('../../scripts/build-hub');
+  asarPatcher,
+  lifecyclePortMod,
+  updateReconciler,
+  ANTIGRAVITY_HOST_PROFILE,
+  ANTIGRAVITY_REMOTE_WEB_PROFILE,
+  createTestHost,
+  buildRuntime,
+  buildHub,
+  makeTmpDir,
+  rmSafe,
+  captureStdout,
+  createTempAsar,
+  makeTestProfile,
+  makeIsolatedPaths,
+  makePureMainJs,
+  makeValidV3Manifest,
+  httpGetText,
+} = require('./v339-cov95-electron-cli-scripts.helpers');
+veridgerKind('CLI');
 
-function makeTmpDir(prefix = 'extenra-v339-cov-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function rmSafe(dir) {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true });
-  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
-}
-
-function isNodeTestProtocolChunk(s) {
-  return /^(?:TAP version |# Subtest:|ok \d+|not ok \d+|\d+\.\.\d+|  ---|\.\.\.|# tests |# suites |# pass |# fail |# cancelled |# skipped |# todo |# duration_ms )/.test(s);
-}
-
-function captureStdout(fn) {
-  const chunks = [];
-  const origWrite = process.stdout.write;
-  process.stdout.write = function wrappedStdoutWrite(chunk, encoding, cb) {
-    const s = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-    if (isNodeTestProtocolChunk(s)) {
-      return origWrite.call(process.stdout, chunk, encoding, cb);
-    }
-    chunks.push(s);
-    if (typeof encoding === 'function') encoding();
-    else if (typeof cb === 'function') cb();
-    return true;
-  };
-  let result;
-  try {
-    result = fn();
-  } catch (err) {
-    process.stdout.write = origWrite;
-    throw err;
-  }
-  if (result && typeof result.then === 'function') {
-    return result.finally(() => {
-      process.stdout.write = origWrite;
-    }).then((value) => ({ value, output: chunks.join('') }));
-  }
-  process.stdout.write = origWrite;
-  return { value: result, output: chunks.join('') };
-}
-
-function createTempAsar(dir, filesObj, asarFilename = 'app.asar') {
-  const rootFiles = {};
-  const chunks = [];
-  let offset = 0;
-  for (const [rel, content] of Object.entries(filesObj)) {
-    const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
-    const hash = crypto.createHash('sha256').update(buf).digest('hex');
-    const entry = {
-      size: buf.length,
-      offset: String(offset),
-      integrity: {
-        algorithm: 'SHA256',
-        hash,
-        blockSize: 4 * 1024 * 1024,
-        blocks: [hash],
-      },
-    };
-    const parts = rel.split('/');
-    let node = rootFiles;
-    for (let i = 0; i < parts.length - 1; i += 1) {
-      if (!node[parts[i]]) node[parts[i]] = { files: {} };
-      node = node[parts[i]].files;
-    }
-    node[parts[parts.length - 1]] = entry;
-    chunks.push(buf);
-    offset += buf.length;
-  }
-  const headerStrBuf = Buffer.from(JSON.stringify({ files: rootFiles }), 'utf8');
-  const aligned = Math.ceil(headerStrBuf.length / 4) * 4;
-  const u8 = 4 + aligned;
-  const u4 = 4 + u8;
-  const hdr = Buffer.alloc(8 + u4, 0);
-  hdr.writeUInt32LE(4, 0);
-  hdr.writeUInt32LE(u4, 4);
-  hdr.writeUInt32LE(u8, 8);
-  hdr.writeUInt32LE(headerStrBuf.length, 12);
-  headerStrBuf.copy(hdr, 16);
-  const asarPath = path.join(dir, asarFilename);
-  fs.mkdirSync(path.dirname(asarPath), { recursive: true });
-  fs.writeFileSync(asarPath, Buffer.concat([hdr, ...chunks]));
-  return asarPath;
-}
-
-function makeTestProfile(overrides = {}) {
-  return Object.freeze({
-    ...ANTIGRAVITY_HOST_PROFILE,
-    ...overrides,
-  });
-}
-
-function makeIsolatedPaths(rootDir, overrides = {}) {
-  const hostDataDir = path.join(rootDir, 'host-data');
-  const pluginsRoot = path.join(rootDir, 'plugins');
-  const addonsDir = path.join(hostDataDir, 'addons.d');
-  const backupsDir = path.join(hostDataDir, 'backups');
-  const runtimeDir = path.join(hostDataDir, 'runtime');
-  const resDir = path.join(rootDir, 'app', 'resources');
-  fs.mkdirSync(hostDataDir, { recursive: true });
-  fs.mkdirSync(pluginsRoot, { recursive: true });
-  fs.mkdirSync(addonsDir, { recursive: true });
-  fs.mkdirSync(resDir, { recursive: true });
-  return {
-    HOME_DIR: rootDir,
-    HOST_DATA_DIR: hostDataDir,
-    PLUGINS_ROOT_DIR: pluginsRoot,
-    CONFIG_JSON_PATH: path.join(rootDir, 'config.json'),
-    ADDONS_DIR: addonsDir,
-    ADDONS_LOCK_PATH: path.join(hostDataDir, 'addon-host-addons.lock'),
-    LOADER_SCRIPT_PATH: path.join(hostDataDir, 'addon-host-loader.js'),
-    ASAR_PATH: path.join(resDir, 'app.asar'),
-    ASAR_LOCK_PATH: path.join(hostDataDir, 'addon-host-asar.lock'),
-    BACKUPS_DIR: backupsDir,
-    TRUST_POLICY_PATH: path.join(hostDataDir, 'trust-policy.json'),
-    RECONCILE_STATE_PATH: path.join(hostDataDir, 'reconcile-state.json'),
-    RUNTIME_DIR: runtimeDir,
-    APP_EXECUTABLE_PATH: path.join(rootDir, 'app', 'Antigravity.exe'),
-    ...overrides,
-  };
-}
-
-function makePureMainJs() {
-  return [
-    '"use strict";',
-    '// Header comment line 1 with plenty of ASCII padding for exact size headroom calculation',
-    '// Header comment line 2 with plenty of ASCII padding for exact size headroom calculation',
-    '// Header comment line 3 with plenty of ASCII padding for exact size headroom calculation',
-    '// Header comment line 4 with plenty of ASCII padding for exact size headroom calculation',
-    '// Header comment line 5 with plenty of ASCII padding for exact size headroom calculation',
-    `const electron_1 = { app: { on: function() {} } };`,
-    ANTIGRAVITY_HOST_PROFILE.mainAnchorTarget,
-    '  return _event || contents;',
-    '});',
-    '',
-  ].join('\n');
-}
-
-function makeValidV3Manifest(pluginId = 'demo-plugin', overrides = {}) {
-  return {
-    schemaVersion: 4,
-    pluginId,
-    displayName: 'Demo Plugin',
-    version: '1.0.0',
-    capabilities: ['renderer'],
-    entry: {
-      rendererBundle: {
-        rootDir: 'src',
-        entryFile: 'index.js',
-        format: 'cjs',
-      },
-    },
-    ...overrides,
-  };
-}
-
-function httpGetText(url) {
-  return new Promise((resolve, reject) => {
-    const req = http.get(url, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (c) => { body += c; });
-      res.on('end', () => resolve({ statusCode: res.statusCode, headers: res.headers, body }));
-    });
-    req.on('error', reject);
-  });
-}
-
-// ============================================================================
-// 1. src/core/net-policy.js
-// ============================================================================
-test('net-policy: covers IPv4/IPv6 special ranges, invalid encodings, FQDN & evaluateNetRequest edges', () => {
+test('net-policy: covers IPv4/IPv6 special ranges, invalid encodings, FQDN & evaluateNetRequest edges', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0022', () => {
   // normalizeHostName edges
   assert.equal(netPolicy.normalizeHostName(null), '');
   assert.equal(netPolicy.normalizeHostName(12345), '');
@@ -316,12 +139,9 @@ test('net-policy: covers IPv4/IPv6 special ranges, invalid encodings, FQDN & eva
   const allowed = netPolicy.evaluateNetRequest('https://api.example.com/v1', {}, { httpsHosts: ['', 'API.Example.com.'] });
   assert.equal(allowed.ok, true);
   assert.equal(allowed.hostname, 'api.example.com');
-});
+}));
 
-// ============================================================================
-// 2. src/core/manifest-validator.js
-// ============================================================================
-test('manifest-validator: covers SemVer prerelease edges, confined path fsPort edges, custom validators & v3 dom transform', () => {
+test('manifest-validator: covers SemVer prerelease edges, confined path fsPort edges, custom validators & v3 dom transform', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0023', () => {
   // compareSemver prerelease edges
   assert.equal(manifestValidator.compareSemver('1.0.0-01', '1.0.0'), null);
   assert.equal(manifestValidator.compareSemver('1.0.0', '1.0.0-01'), null);
@@ -507,12 +327,9 @@ test('manifest-validator: covers SemVer prerelease edges, confined path fsPort e
   );
   assert.equal(validXform.ok, true);
   assert.equal(validXform.hasDocumentTransformSlot, true);
-});
+}));
 
-// ============================================================================
-// 3. packages/sdk/src/test-host.js
-// ============================================================================
-test('sdk/test-host: covers mock DOM edges, secrets gating, configScopes missing & legacy configBridge', async () => {
+test('sdk/test-host: covers mock DOM edges, secrets gating, configScopes missing & legacy configBridge', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0024', async () => {
   const host = createTestHost({
     surface: 'desktop',
     configScopes: null,
@@ -683,12 +500,9 @@ test('sdk/test-host: covers mock DOM edges, secrets gating, configScopes missing
   });
   assert.equal(badSecretFetch.ok, false);
   assert.equal(badSecretFetch.reason, 'ERR_SECRETS_NOT_DECLARED');
-});
+}));
 
-// ============================================================================
-// 4. src/cli/main.js
-// ============================================================================
-test('cli/main: covers context profileId fallbacks, profile loaders, invalid JSON, trust errors & reconcile flags', async () => {
+test('cli/main: covers context profileId fallbacks, profile loaders, invalid JSON, trust errors & reconcile flags', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0025', async () => {
   const tmpDir = makeTmpDir('extenra-cli-');
   const prevExitCode = process.exitCode;
   try {
@@ -833,12 +647,9 @@ test('cli/main: covers context profileId fallbacks, profile loaders, invalid JSO
     process.exitCode = prevExitCode || 0;
     rmSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 5. src/adapters/electron/electron-addon-store-port.js
-// ============================================================================
-test('electron-addon-store-port: covers lock contention, validation fail, slot conflict, non-canonical cleanup & missing unregister', () => {
+test('electron-addon-store-port: covers lock contention, validation fail, slot conflict, non-canonical cleanup & missing unregister', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0026', () => {
   const tmpDir = makeTmpDir('extenra-store-');
   try {
     const paths = makeIsolatedPaths(tmpDir);
@@ -905,12 +716,9 @@ test('electron-addon-store-port: covers lock contention, validation fail, slot c
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 6. src/adapters/electron/trust-policy-store.js
-// ============================================================================
-test('trust-policy-store: covers path fallbacks, loadPolicy, escape guard, snapshot failure, lock busy & corrupt list', () => {
+test('trust-policy-store: covers path fallbacks, loadPolicy, escape guard, snapshot failure, lock busy & corrupt list', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0027', () => {
   const tmpDir = makeTmpDir('extenra-trust-');
   try {
     // resolveTrustPolicyPaths fallbacks
@@ -1017,153 +825,9 @@ test('trust-policy-store: covers path fallbacks, loadPolicy, escape guard, snaps
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 7. src/adapters/electron/host-loader-builder.js
-// ============================================================================
-test('host-loader-builder: covers directory/corrupt manifest entries, compactUiSurfaces & all shim options', () => {
-  const tmpDir = makeTmpDir('extenra-loader-');
-  try {
-    const addonsDir = path.join(tmpDir, 'addons.d');
-    fs.mkdirSync(addonsDir, { recursive: true });
-    fs.writeFileSync(path.join(addonsDir, 'z.json'), JSON.stringify({ pluginId: 'z' }), 'utf8');
-    fs.writeFileSync(path.join(addonsDir, 'a.json'), JSON.stringify({ pluginId: 'a' }), 'utf8');
-    fs.writeFileSync(path.join(addonsDir, 'm.json'), '{invalid-json', 'utf8');
-    fs.mkdirSync(path.join(addonsDir, 'subdir.json'));
-
-    const raw = hostLoaderBuilder.loadRawManifestsFromDir(addonsDir);
-    assert.equal(raw.length, 3);
-    assert.equal(path.basename(raw[0].source), 'a.json');
-    assert.equal(raw[1].manifest, null);
-    assert.ok(typeof raw[1].parseError === 'string' && raw[1].parseError.length > 0);
-    assert.equal(path.basename(raw[2].source), 'z.json');
-
-    // Minimal profile (triggers cfgDefs.length === 0, null paths, custom timeouts/worldId, strictWindowOrigin, etc.)
-    const minimalProfile = makeTestProfile({
-      compatibleHostProfiles: ['alt-host'],
-      isolatedWorldId: 500,
-      strictWindowOrigin: true,
-      defaultSessionOnly: false,
-      uiAnchors: {},
-      uiSurfaces: {
-        main: {
-          priority: 10,
-          selectors: ['.main-view'],
-          excludeTopSelectors: ['.top-bar'],
-          excludeLeftSelectors: ['.left-bar-selector-long-one', '.left-bar-selector-long-two'],
-          excludeRightSelectors: ['.right-bar-selector-long-one', '.right-bar-selector-long-two'],
-          excludeBottomSelectors: ['.bottom-bar-selector-long-one', '.bottom-bar-selector-long-two'],
-          safeInsets: { top: 20, right: 0 },
-        },
-      },
-      uiGridMerges: [],
-      uiSectionTargets: {},
-      settingsUi: null,
-      portalBridge: null,
-      updateSurvival: null,
-      forbiddenNetHosts: [],
-      namedLoopbackTargets: {},
-      resolveConfigScopes: () => ['not-an-object-map'],
-    });
-
-    const shimSrc = hostLoaderBuilder.buildHostLoaderScriptSource(
-      {
-        ADDONS_DIR: addonsDir,
-        PLUGINS_ROOT_DIR: path.join(tmpDir, 'plugins'),
-        CONFIG_JSON_PATH: null,
-        TRUST_POLICY_PATH: null,
-        LOADER_SCRIPT_PATH: null,
-        HOST_DATA_DIR: null,
-      },
-      minimalProfile,
-      {
-        strictTrustPolicy: false,
-        mainHookTimeoutMs: 7500,
-        rendererExecTimeoutMs: 15000,
-        runtimeEntryDir: path.join(tmpDir, 'rt'),
-        buildSha8: '12345678',
-      }
-    );
-    acorn.parse(shimSrc, { ecmaVersion: 'latest', sourceType: 'script' });
-    assert.match(shimSrc, /strictTrustPolicy:(?:false|!1)/);
-    assert.ok(shimSrc.includes('mainHookTimeoutMs:7500'));
-    assert.ok(shimSrc.includes('rendererExecTimeoutMs:15000'));
-    assert.ok(shimSrc.includes('isolatedWorldId:500'));
-    assert.ok(shimSrc.includes('excludeTopSelectors'));
-    assert.match(shimSrc, /strictWindowOrigin:(?:true|!0)/);
-    assert.match(shimSrc, /defaultSessionOnly:(?:false|!1)/);
-
-    // Also test invalid timeouts & default worldId=998 fallback and zero-def minimal profile
-    const bareProfile = makeTestProfile({
-      isolatedWorldId: undefined,
-      uiAnchors: {},
-      uiSurfaces: {},
-      uiGridMerges: [],
-      uiSectionTargets: {},
-      settingsUi: null,
-      portalBridge: null,
-      updateSurvival: null,
-      forbiddenNetHosts: [],
-      namedLoopbackTargets: {},
-      allowedUrlProtocols: ['https:'],
-      allowedUrlHosts: ['127.0.0.1'],
-      excludedUrlProtocols: undefined,
-      extraNoTranslateAttributes: [],
-      remoteProfileId: '',
-      remoteSupportedCapabilities: undefined,
-      remoteAllowedOrigins: [],
-      compatibleHostProfiles: undefined,
-      supportedCapabilities: undefined,
-      resolveConfigScopes: undefined,
-    });
-    const bareShim = hostLoaderBuilder.buildHostLoaderScriptSource(
-      {
-        ADDONS_DIR: '/a',
-        PLUGINS_ROOT_DIR: '/p',
-        HOST_DATA_DIR: '/d',
-      },
-      bareProfile,
-      {
-        mainHookTimeoutMs: 10,
-        rendererExecTimeoutMs: 10,
-        runtimeEntryDir: '/r',
-      }
-    );
-    acorn.parse(bareShim, { ecmaVersion: 'latest', sourceType: 'script' });
-    assert.ok(!bareShim.includes('isolatedWorldId:999'));
-
-    // Full ANTIGRAVITY_HOST_PROFILE with repeated long paths & repeated suffixes -> exercises all dedup passes (_A, _C, _B, _B1, _S, _P, _X)
-    const longBase = path.join(tmpDir, 'very-long-workspace-root-directory', 'nested-data-folder');
-    const richShim = hostLoaderBuilder.buildHostLoaderScriptSource(
-      {
-        HOME_DIR: longBase,
-        HOST_DATA_DIR: path.join(longBase, 'host-data'),
-        ADDONS_DIR: path.join(longBase, 'host-data', 'addons.d'),
-        PLUGINS_ROOT_DIR: path.join(longBase, 'config-area', 'plugins'),
-        CONFIG_JSON_PATH: path.join(longBase, 'config-area', 'config.json'),
-        TRUST_POLICY_PATH: path.join(longBase, 'host-data', 'trust-policy.json'),
-        LOADER_SCRIPT_PATH: path.join(longBase, 'host-data', 'addon-host-loader.js'),
-        REMOTE_PREFS_PATH: path.join(longBase, 'host-data', 'remote-prefs.json'),
-        REMOTE_DIST_DIR: path.join(longBase, 'host-data', 'remote-dist'),
-      },
-      ANTIGRAVITY_HOST_PROFILE,
-      {
-        runtimeEntryDir: path.join(longBase, 'host-data', 'runtime', 'deadbeef'),
-        buildSha8: 'deadbeef',
-      }
-    );
-    acorn.parse(richShim, { ecmaVersion: 'latest', sourceType: 'script' });
-    assert.ok(richShim.includes('HOST_CFG'));
-  } finally {
-    rmSafe(tmpDir);
-  }
-});
-
-// ============================================================================
-// 8. src/adapters/electron/asar-patcher.js
-// ============================================================================
-test('asar-patcher: covers backup index/pruning, exact-size errors, strict orig checks, install & rollback edges', async () => {
+test('asar-patcher: covers backup index/pruning, exact-size errors, strict orig checks, install & rollback edges', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0028', async () => {
   const tmpDir = makeTmpDir('extenra-asar-');
   try {
     // sanitizeVersionForFilename edges
@@ -1417,12 +1081,9 @@ test('asar-patcher: covers backup index/pruning, exact-size errors, strict orig 
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 9. src/adapters/electron/electron-host-lifecycle-port.js
-// ============================================================================
-test('electron-host-lifecycle-port: covers dist runtime errors, loader unreadable, stage failures, SKIPPED_NO_ASAR, reconcile & launch', async () => {
+test('electron-host-lifecycle-port: covers dist runtime errors, loader unreadable, stage failures, SKIPPED_NO_ASAR, reconcile & launch', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0029', async () => {
   const tmpDir = makeTmpDir('extenra-life-');
   try {
     // readDistRuntimeBuildInfo: invalid JSON & invalid buildSha8
@@ -1603,12 +1264,9 @@ test('electron-host-lifecycle-port: covers dist runtime errors, loader unreadabl
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 10. src/adapters/electron/update-reconciler.js
-// ============================================================================
-test('update-reconciler: covers external node resolution, state paths, failure extraction, ASAR readiness, handoff & launch edges', async () => {
+test('update-reconciler: covers external node resolution, state paths, failure extraction, ASAR readiness, handoff & launch edges', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0030', async () => {
   const tmpDir = makeTmpDir('extenra-rec-');
   try {
     // Path & binary basename helpers (win32 & linux)
@@ -2000,12 +1658,9 @@ test('update-reconciler: covers external node resolution, state paths, failure e
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 11. scripts/build-runtime.js
-// ============================================================================
-test('scripts/build-runtime: covers AST 0-dep violations, preloadStrict, kernel bundle variants & isolated build', () => {
+test('scripts/build-runtime: covers AST 0-dep violations, preloadStrict, kernel bundle variants & isolated build', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0031', () => {
   const tmpDir = makeTmpDir('extenra-brt-');
   try {
     // AST violations
@@ -2067,12 +1722,9 @@ test('scripts/build-runtime: covers AST 0-dep violations, preloadStrict, kernel 
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 12. scripts/build-hub.js
-// ============================================================================
-test('scripts/build-hub: covers curated userscript edges, AST violation guard, hub files/dir & --check', () => {
+test('scripts/build-hub: covers curated userscript edges, AST violation guard, hub files/dir & --check', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0032', () => {
   const tmpDir = makeTmpDir('extenra-hub-');
   try {
     // buildCuratedAllInOneUserscript with packedAddons: null, empty rendererSource, connectHosts, missing allowedOrigins
@@ -2138,12 +1790,9 @@ test('scripts/build-hub: covers curated userscript edges, AST violation guard, h
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// 13. bin/addon-host.js
-// ============================================================================
-test('bin/addon-host: covers remote-web lifecycle port edges, build-remote error exit, and serve-remote LAN delivery', async () => {
+test('bin/addon-host: covers remote-web lifecycle port edges, build-remote error exit, and serve-remote LAN delivery', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-CLI-0033', async () => {
   const tmpDir = makeTmpDir('extenra-bin-');
   const prevExitCode = process.exitCode;
   try {
@@ -2290,4 +1939,4 @@ test('bin/addon-host: covers remote-web lifecycle port edges, build-remote error
     process.exitCode = prevExitCode || 0;
     rmSafe(tmpDir);
   }
-});
+}));

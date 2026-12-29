@@ -16,12 +16,14 @@ const { createRemoteBridgeServer } = require('../../src/runtime/main/remote-brid
 const { createRemoteHostTransport } = require('../../src/adapters/remote-web/remote-host-transport');
 const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
 const { IPC_CHANNELS } = require('../../src/runtime/shared/constants');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test('TC-V35-CFG-01: config-bridge deriveScopeDisplayPath, sibling metaFileName, listBackupsForPlugin, restoreBackupForPlugin, and getStatus metadata', async () => {
+test('TC-V35-CFG-01: config-bridge deriveScopeDisplayPath, sibling metaFileName, listBackupsForPlugin, restoreBackupForPlugin, and getStatus metadata', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0171', async () => {
   const tmpDir = makeTempDir('extenra-v35-cfg-');
   try {
     const cfgPath = path.join(tmpDir, 'mcp_config.json');
@@ -195,9 +197,9 @@ test('TC-V35-CFG-01: config-bridge deriveScopeDisplayPath, sibling metaFileName,
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC handlers work end-to-end', async () => {
+test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC handlers work end-to-end', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0172', async () => {
   // 1. net-fetch-broker abortRequest
   let reqDestroyed = false;
   const fakeHttps = {
@@ -518,9 +520,9 @@ test('TC-V35-NET-01: net-fetch-broker abortRequest and init-main new v3.5.0 IPC 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V35-REMOTE-01: remote-bridge-server, remote-host-transport, and remote-host-bridge implement config backup parity, clipboard/openExternal, and AbortSignal', async () => {
+test('TC-V35-REMOTE-01: remote-bridge-server, remote-host-transport, and remote-host-bridge implement config backup parity, clipboard/openExternal, and AbortSignal', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0173', async () => {
   const tmpDir = makeTempDir('extenra-v35-rem-');
   const cfgPath = path.join(tmpDir, 'cfg.json');
   const backupDir = path.join(tmpDir, 'backups');
@@ -710,4 +712,4 @@ test('TC-V35-REMOTE-01: remote-bridge-server, remote-host-transport, and remote-
     await server.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));

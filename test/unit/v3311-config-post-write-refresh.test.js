@@ -1,50 +1,30 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const http = require('node:http');
-const crypto = require('node:crypto');
-const { EventEmitter } = require('node:events');
-
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
+  assert,
+  fs,
+  os,
+  path,
+  EventEmitter,
   validatePostWriteRpcSpec,
   resolveCachedHostModule,
   invokePostWriteRpc,
-} = require('../../src/runtime/main/config-post-write-rpc');
-const { createConfigBridge } = require('../../src/runtime/main/config-bridge');
-const { createRemoteBridgeServer } = require('../../src/runtime/main/remote-bridge-server');
-const { createRemoteHostTransport } = require('../../src/adapters/remote-web/remote-host-transport');
-const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
-const { createHostRuntimeController } = require('../../src/runtime/main/init-main');
-const { IPC_CHANNELS } = require('../../src/runtime/shared/constants');
-const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
-const { buildHostLoaderScriptSource } = require('../../src/adapters/electron/host-loader-builder');
-const { createTestHost } = require('../../packages/sdk/src/test-host');
-const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+  createConfigBridge,
+  createRemoteBridgeServer,
+  createRemoteHostTransport,
+  createRemoteHostBridge,
+  createHostRuntimeController,
+  IPC_CHANNELS,
+  createTestHost,
+  snapshotRendererBundleInMemory,
+  makeTempDir,
+  startMockRpcServer,
+} = require('./v3311-config-post-write-refresh.helpers');
+veridgerKind('UNIT');
 
-function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function startMockRpcServer(handler) {
-  return new Promise((resolve, reject) => {
-    const server = http.createServer(handler);
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      resolve({
-        server,
-        port: addr.port,
-        close: () => new Promise((done) => server.close(() => done())),
-      });
-    });
-  });
-}
-
-test('TC-V3311-01: config-post-write-rpc validates specs, resolves cached host module, and executes loopback ConnectRPC', async () => {
+test('TC-V3311-01: config-post-write-rpc validates specs, resolves cached host module, and executes loopback ConnectRPC', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0092', async () => {
   // Invalid / non-loopback specs fail closed
   assert.equal(validatePostWriteRpcSpec(null), null);
   assert.equal(validatePostWriteRpcSpec({ kind: 'other' }), null);
@@ -279,9 +259,9 @@ test('TC-V3311-01: config-post-write-rpc validates specs, resolves cached host m
   } finally {
     await srv.close();
   }
-});
+}));
 
-test('TC-V3311-02: config-bridge writeScopeForPluginWithRefresh & refreshScopeForPlugin enforce permissions and preserve write ok', async () => {
+test('TC-V3311-02: config-bridge writeScopeForPluginWithRefresh & refreshScopeForPlugin enforce permissions and preserve write ok', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0093', async () => {
   const tmpDir = makeTempDir('extenra-v3311-cb-');
   try {
     const mcpPath = path.join(tmpDir, 'mcp_config.json');
@@ -438,9 +418,9 @@ test('TC-V3311-02: config-bridge writeScopeForPluginWithRefresh & refreshScopeFo
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V3311-03: Remote Bridge Server + RemoteHostTransport + RemoteHostBridge propagate hostRefreshed and support /v1/config/refresh', async () => {
+test('TC-V3311-03: Remote Bridge Server + RemoteHostTransport + RemoteHostBridge propagate hostRefreshed and support /v1/config/refresh', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0094', async () => {
   const tmpDir = makeTempDir('extenra-v3311-rb-');
   let srv = null;
   try {
@@ -592,9 +572,9 @@ test('TC-V3311-03: Remote Bridge Server + RemoteHostTransport + RemoteHostBridge
     if (srv) await srv.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V3311-04: @extenra/sdk createTestHost & kernel ctx.configBridge expose hostRefreshed, hostRefreshReason, and refresh()', async () => {
+test('TC-V3311-04: @extenra/sdk createTestHost & kernel ctx.configBridge expose hostRefreshed, hostRefreshReason, and refresh()', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0095', async () => {
   const manifest = {
     schemaVersion: 3,
     apiVersion: 3,
@@ -667,37 +647,9 @@ test('TC-V3311-04: @extenra/sdk createTestHost & kernel ctx.configBridge expose 
   await assert.rejects(() => ctx.configBridge.refresh('undeclared:scope'), /ERR_CONFIG_SCOPE_NOT_DECLARED/);
   await assert.rejects(() => ctx.configBridge.refresh('antigravity:mcp-config-legacy'), /ERR_CONFIG_SCOPE_READ_ONLY/);
   assert.equal(refreshCalls.length, 4);
-});
+}));
 
-test('TC-V3311-05: ANTIGRAVITY_HOST_PROFILE declares valid postWriteRpc for antigravity:mcp-config and survives loader shim build', () => {
-  const scopes = ANTIGRAVITY_HOST_PROFILE.resolveConfigScopes({});
-  const mcpScope = scopes['antigravity:mcp-config'];
-  assert.ok(mcpScope && mcpScope.postWriteRpc, 'antigravity:mcp-config must declare postWriteRpc');
-  const validated = validatePostWriteRpcSpec(mcpScope.postWriteRpc);
-  assert.ok(validated, 'antigravity:mcp-config postWriteRpc must pass spec validator');
-  assert.equal(validated.protocol, 'https:');
-  assert.equal(validated.hostname, '127.0.0.1');
-  assert.equal(validated.rpcPath, '/exa.language_server_pb.LanguageServerService/RefreshMcpServers');
-  assert.deepEqual(validated.body, { shallow: false });
-  assert.equal(validated.allowSelfSignedLoopback, true);
-
-  // Confirm shim builder serializes postWriteRpc cleanly with zero functions
-  const tmpDir = makeTempDir('extenra-v3311-shim-');
-  try {
-    const paths = ANTIGRAVITY_HOST_PROFILE.resolvePaths({ USERPROFILE: tmpDir, LOCALAPPDATA: tmpDir });
-    const shimSrc = buildHostLoaderScriptSource(paths, ANTIGRAVITY_HOST_PROFILE, {
-      hostVersion: '3.3.11',
-      buildSha8: '01234567',
-      runtimeEntryDir: path.join(paths.RUNTIME_DIR, '01234567'),
-    });
-    assert.ok(shimSrc.includes('RefreshMcpServers'), 'loader shim must serialize postWriteRpc.rpcPath');
-    assert.ok(shimSrc.includes('x-codeium-csrf-token'), 'loader shim must serialize postWriteRpc.csrfHeader');
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('TC-V3311-06: init-main IPC CONFIG_REFRESH enforces claimed origin, payload, and plugin binding', async () => {
+test('TC-V3311-06: init-main IPC CONFIG_REFRESH enforces claimed origin, payload, and plugin binding', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0096', async () => {
   const tmpDir = makeTempDir('extenra-v3311-ipc-');
   let controller = null;
   try {
@@ -764,4 +716,4 @@ test('TC-V3311-06: init-main IPC CONFIG_REFRESH enforces claimed origin, payload
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));

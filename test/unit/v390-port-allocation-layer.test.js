@@ -59,6 +59,8 @@ const { createRemoteHostTransport } = require('../../src/adapters/remote-web/rem
 const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote-host-bridge');
 const { createTestHost } = require('../../packages/sdk/src/test-host');
 const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 const LINK_DIR_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 
@@ -144,7 +146,7 @@ function createTrustedLoopbackPluginFixture(rootDir, { pluginId = 'loopback-addo
   return { addonsDir, pluginsRootDir, pluginDir, rendererBundleRoot, dataDir, trustPolicyPath, configJsonPath, rendererPath, manifest, policy };
 }
 
-test('TC-V390-POLICY-01: port-allocation-policy & manifest-validator enforce boundaries and strip leaseToken', () => {
+test('TC-V390-POLICY-01: port-allocation-policy & manifest-validator enforce boundaries and strip leaseToken', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0204', () => {
   assert.equal(isValidPortNumber(1024), true);
   assert.equal(isValidPortNumber(65535), true);
   assert.equal(isValidPortNumber(1023), false);
@@ -211,9 +213,9 @@ test('TC-V390-POLICY-01: port-allocation-policy & manifest-validator enforce bou
     settingsBridge: { fileName: PORT_ALLOCATIONS_FILENAME },
   });
   assert.equal(mv.ok, false);
-});
+}));
 
-test('TC-V390-PROBE-01: acquireFreePort prefers idle preferredPort, falls back when busy or denied, and fails closed when exhausted', async (t) => {
+test('TC-V390-PROBE-01: acquireFreePort prefers idle preferredPort, falls back when busy or denied, and fails closed when exhausted', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0205', async (t) => {
   const occupied = await listenLoopbackServer();
   t.after(() => occupied.server.close());
 
@@ -254,9 +256,9 @@ test('TC-V390-PROBE-01: acquireFreePort prefers idle preferredPort, falls back w
   });
   assert.equal(alwaysDeniedEphemeral.ok, false);
   assert.equal(alwaysDeniedEphemeral.reason, 'ERR_PORT_ALLOCATION_EXHAUSTED');
-});
+}));
 
-test('TC-V390-ALLOC-01: allocator handles busy preferred port, token separation on disk, quotas, rotate cooldown, mutex, reconcile, & dispose', async (t) => {
+test('TC-V390-ALLOC-01: allocator handles busy preferred port, token separation on disk, quotas, rotate cooldown, mutex, reconcile, & dispose', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0206', async (t) => {
   const tmpDir = makeTmp('extenra-v390-alloc-');
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
@@ -420,9 +422,9 @@ test('TC-V390-ALLOC-01: allocator handles busy preferred port, token separation 
   const afterDispose = await allocator.resolveForPlugin(bindingB, 'worker-c');
   assert.equal(afterDispose.ok, false);
   assert.equal(afterDispose.reason, 'ERR_PORT_ALLOCATOR_DISPOSED');
-});
+}));
 
-test('TC-V390-ALLOC-FS: allocator refuses junction/symlinked port-leases directory via fs-safety & rolls back memory', async (t) => {
+test('TC-V390-ALLOC-FS: allocator refuses junction/symlinked port-leases directory via fs-safety & rolls back memory', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0207', async (t) => {
   const tmpDir = makeTmp('extenra-v390-junc-');
   const outsideDir = makeTmp('extenra-v390-out-');
   t.after(() => {
@@ -444,9 +446,9 @@ test('TC-V390-ALLOC-FS: allocator refuses junction/symlinked port-leases directo
   assert.equal(allocator.peekForPlugin(juncBinding, 'antigravity-sidecar').ok, false);
   assert.deepEqual(fs.readdirSync(outsideDir), []);
   await allocator.dispose();
-});
+}));
 
-test('TC-V390-BROKER-01: netFetchBroker routes via allocated fallback port and injects host-owned lease headers while stripping spoofed headers', async (t) => {
+test('TC-V390-BROKER-01: netFetchBroker routes via allocated fallback port and injects host-owned lease headers while stripping spoofed headers', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0208', async (t) => {
   let receivedHeaders = null;
   const sidecarSrv = await listenHttpServer((req, res) => {
     receivedHeaders = req.headers;
@@ -514,9 +516,9 @@ test('TC-V390-BROKER-01: netFetchBroker routes via allocated fallback port and i
   assert.equal(receivedHeaders['x-addon-host-port-target'], 'antigravity-sidecar');
   assert.equal(receivedHeaders['x-addon-host-lease-id'], lease.leaseId);
   assert.equal(receivedHeaders['x-addon-host-lease-token'], lease.leaseToken);
-});
+}));
 
-test('TC-V390-MAINHOOK-01: main-hook-runner exposes scoped broker.ports (with token) and auto-releases leases on unload', async (t) => {
+test('TC-V390-MAINHOOK-01: main-hook-runner exposes scoped broker.ports (with token) and auto-releases leases on unload', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0209', async (t) => {
   const tmpDir = makeTmp('extenra-v390-hook-');
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
@@ -577,9 +579,9 @@ test('TC-V390-MAINHOOK-01: main-hook-runner exposes scoped broker.ports (with to
 
   await runner.disposeAll();
   assert.equal(allocator.getStatus().leaseCount, 0);
-});
+}));
 
-test('TC-V390-INITMAIN-IPC-01: init-main wires portAllocator, IPC port channels without leaking leaseToken, reconcile, and dispose', async (t) => {
+test('TC-V390-INITMAIN-IPC-01: init-main wires portAllocator, IPC port channels without leaking leaseToken, reconcile, and dispose', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0210', async (t) => {
   const rootDir = makeTmp('extenra-v390-init-');
   t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
 
@@ -670,9 +672,9 @@ test('TC-V390-INITMAIN-IPC-01: init-main wires portAllocator, IPC port channels 
   if (willQuitFn) willQuitFn();
   await controller.dispose();
   assert.equal(controller.getPortAllocatorStatus().leaseCount, 0);
-});
+}));
 
-test('TC-V390-REMOTE-01: remote-bridge-server, remote-host-transport, and remote-host-bridge expose read-only port APIs without leaseToken', async (t) => {
+test('TC-V390-REMOTE-01: remote-bridge-server, remote-host-transport, and remote-host-bridge expose read-only port APIs without leaseToken', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0211', async (t) => {
   const rootDir = makeTmp('extenra-v390-remote-');
   t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
 
@@ -766,9 +768,9 @@ test('TC-V390-REMOTE-01: remote-bridge-server, remote-host-transport, and remote
   const offlineList = await remoteBridge.port.listNetPorts('loopback-addon');
   assert.equal(offlineList.ok, false);
   assert.equal(offlineList.reason, 'ERR_REMOTE_HOST_NOT_CONNECTED');
-});
+}));
 
-test('TC-V390-RENDERER-SDK-01: host-bridge-port, context-v3, and @extenra/sdk test-host enforce Desktop vs Remote Web port API', async () => {
+test('TC-V390-RENDERER-SDK-01: host-bridge-port, context-v3, and @extenra/sdk test-host enforce Desktop vs Remote Web port API', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0212', async () => {
   // 1. Desktop test-host
   const desktopHost = createTestHost({
     surface: 'desktop',
@@ -901,9 +903,9 @@ test('TC-V390-RENDERER-SDK-01: host-bridge-port, context-v3, and @extenra/sdk te
   assert.equal((await unavailCtx.net.allocatePort('antigravity-sidecar')).reason, 'ERR_PORT_ALLOCATOR_UNAVAILABLE');
   assert.equal((await unavailCtx.net.releasePort('antigravity-sidecar')).reason, 'ERR_PORT_ALLOCATOR_UNAVAILABLE');
   assert.equal((await unavailCtx.net.listPorts()).reason, 'ERR_PORT_ALLOCATOR_UNAVAILABLE');
-});
+}));
 
-test('TC-V390-PRELOAD-01: preload-bridge forwards NET_PORT_* channels with docGenId and strips unexpected args', async () => {
+test('TC-V390-PRELOAD-01: preload-bridge forwards NET_PORT_* channels with docGenId and strips unexpected args', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0213', async () => {
   const preloadPath = require.resolve('../../src/runtime/preload/preload-bridge.js');
   const origLoad = Module._load;
   const origMain = Object.getOwnPropertyDescriptor(process, 'isMainFrame');
@@ -968,9 +970,9 @@ test('TC-V390-PRELOAD-01: preload-bridge forwards NET_PORT_* channels with docGe
     if (origMain) Object.defineProperty(process, 'isMainFrame', origMain);
     if (origIso) Object.defineProperty(process, 'contextIsolated', origIso);
   }
-});
+}));
 
-test('TC-V390-EDGE-02: SDK test-host offline/unallocated remote edges & remote-host-bridge validation branches', async () => {
+test('TC-V390-EDGE-02: SDK test-host offline/unallocated remote edges & remote-host-bridge validation branches', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0214', async () => {
   // Desktop test-host auto-allocates when target has no initialPortAllocations entry
   const desktopHost = createTestHost({ surface: 'desktop', hostVersion: '3.9.0' });
   const dCtx = await desktopHost.mountPlugin({
@@ -1016,4 +1018,4 @@ test('TC-V390-EDGE-02: SDK test-host offline/unallocated remote edges & remote-h
   assert.equal((await br.port.listNetPorts('BAD ID!')).reason, 'ERR_INVALID_PLUGIN_ID');
   assert.equal((await br.port.resolveNetPort('valid-id', 'antigravity-sidecar')).reason, 'ERR_PORT_ALLOC_NOT_DECLARED');
   assert.equal((await br.port.listNetPorts('valid-id')).reason, 'ERR_PORT_ALLOC_NOT_DECLARED');
-});
+}));

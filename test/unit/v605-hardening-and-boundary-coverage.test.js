@@ -118,6 +118,8 @@ const {
 } = require('../../src/adapters/remote-web/remote-host-transport');
 const { createScopedTrustedTypesGuard } = require('../../src/adapters/remote-web/trusted-types-guard');
 const { encodeQrMatrix, renderQrAscii } = require('../../src/adapters/remote-web/qr-ascii');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function makeTempDir(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -343,7 +345,7 @@ function createFakeDomDocument() {
 // Track B: SDK / Core / Build Scripts
 // ============================================================================
 
-test('ag-addon enforces 512 KiB manifest bound, splits read vs JSON errors, rejects unsafe segment chars, fails closed on throwing validator, and stages single-read output', (t) => {
+test('ag-addon enforces 512 KiB manifest bound, splits read vs JSON errors, rejects unsafe segment chars, fails closed on throwing validator, and stages single-read output', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0550', (t) => {
   const dir = makeTempDir(t, 'extenra-ag-bound-');
 
   // 512 KiB + 1 manifest rejection
@@ -413,9 +415,9 @@ test('ag-addon enforces 512 KiB manifest bound, splits read vs JSON errors, reje
   assert.equal(stagedManifest.integrity.mainHookBundleSha256, actualHookSha);
   const sumsText = fs.readFileSync(path.join(buildRes.distDir, 'SHA256SUMS.txt'), 'utf8');
   assert.equal(sumsText.includes(`${actualHookSha}  main/hook.js`), true);
-});
+}));
 
-test('test-host generates 20 unique backup names/hashes, avoids ghost actions leak, and rejects undeclared scopes', async () => {
+test('test-host generates 20 unique backup names/hashes, avoids ghost actions leak, and rejects undeclared scopes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0551', async () => {
   const manifest = baseManifest({
     pluginId: 'com.example.testhost',
     trustLevel: 'trusted',
@@ -464,9 +466,9 @@ test('test-host generates 20 unique backup names/hashes, avoids ghost actions le
   ]) {
     await assert.rejects(async () => call(), /ERR_CONFIG_SCOPE_NOT_DECLARED/);
   }
-});
+}));
 
-test('esm-cjs-transpiler preserves ASI after import hoisting, emits strict directive, and enforces 512 KiB file cap', (t) => {
+test('esm-cjs-transpiler preserves ASI after import hoisting, emits strict directive, and enforces 512 KiB file cap', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0552', (t) => {
   const inputFiles = new Map([
     ['index.mjs', 'import { a } from "./dep.mjs";\nconst x = 1\nexport { x }\n(a)\n'],
     ['dep.mjs', 'export const a = 42;\n'],
@@ -485,9 +487,9 @@ test('esm-cjs-transpiler preserves ASI after import hoisting, emits strict direc
     () => transpileEsmTreeToCjsDir(esmDir, outDir, acorn),
     (err) => err && /file-too-large/.test(err.message)
   );
-});
+}));
 
-test('manifest validator and normalizer allow ..foo.js while rejecting traversal and conflicting dual configBridge declarations', () => {
+test('manifest validator and normalizer allow ..foo.js while rejecting traversal and conflicting dual configBridge declarations', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0553', () => {
   const validDotDotPrefix = baseManifest({
     entry: {
       rendererBundle: {
@@ -528,9 +530,9 @@ test('manifest validator and normalizer allow ..foo.js while rejecting traversal
   assert.equal(valRes.ok, false);
   assert.equal(valRes.errors.some((e) => /Conflicting configBridge/.test(e)), true);
   assert.throws(() => normalizeManifest(conflictingDual));
-});
+}));
 
-test('json-schema-validator checks items before uniqueItems and bounds cyclic/DAG uniqueItems comparisons', () => {
+test('json-schema-validator checks items before uniqueItems and bounds cyclic/DAG uniqueItems comparisons', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0554', () => {
   const schema = {
     type: 'array',
     items: { type: 'string' },
@@ -559,16 +561,16 @@ test('json-schema-validator checks items before uniqueItems and bounds cyclic/DA
   const cyc = {};
   cyc.self = cyc;
   assert.equal(validateDag([cyc, cyc]), false);
-});
+}));
 
-test('ui-schema-validator rejects mutually exclusive all/any/leaf condition keys', () => {
+test('ui-schema-validator rejects mutually exclusive all/any/leaf condition keys', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0555', () => {
   assert.equal(validateUiCondition({ all: [], any: [] }).ok, false);
   assert.equal(validateUiCondition({ all: [], field: 'a', eq: 1 }).ok, false);
   assert.equal(validateUiCondition({ any: [], truthy: true }).ok, false);
   assert.equal(validateUiCondition({ all: [{ field: 'mode', eq: 'on' }] }).ok, true);
-});
+}));
 
-test('net-policy blocks hop-by-hop/framing headers and ignores Object.prototype.method pollution', () => {
+test('net-policy blocks hop-by-hop/framing headers and ignores Object.prototype.method pollution', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0556', () => {
   const blocked = [
     'transfer-encoding',
     'content-length',
@@ -596,9 +598,9 @@ test('net-policy blocks hop-by-hop/framing headers and ignores Object.prototype.
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(res.method, 'GET');
   });
-});
+}));
 
-test('pack-runtime-release parseCliArgs rejects unknown flags and missing or option-like values', () => {
+test('pack-runtime-release parseCliArgs rejects unknown flags and missing or option-like values', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0557', () => {
   assert.throws(
     () => packRuntimeRelease.parseCliArgs(['--unknown-bogus-flag']),
     (err) => err && err.code === 'ERR_UNKNOWN_CLI_FLAG'
@@ -611,9 +613,9 @@ test('pack-runtime-release parseCliArgs rejects unknown flags and missing or opt
     () => packRuntimeRelease.parseCliArgs(['--out-dir', '--sign-key']),
     (err) => err && err.code === 'ERR_MISSING_CLI_FLAG_VALUE'
   );
-});
+}));
 
-test('build-hub strictly validates SemVer and rejects HTML injection version strings', () => {
+test('build-hub strictly validates SemVer and rejects HTML injection version strings', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0558', () => {
   assert.throws(
     () => buildHub.buildHubFiles({ version: '6.0.4</title><script>alert(1)</script>' }),
     /ERR_INVALID_HOST_PACKAGE_VERSION/
@@ -624,9 +626,9 @@ test('build-hub strictly validates SemVer and rejects HTML injection version str
   const okHub = buildHub.buildHubFiles({ version: '6.0.4-rc.1+build.1' });
   const parsedHubManifest = JSON.parse(okHub['hub-manifest.json']);
   assert.equal(parsedHubManifest.hostVersion, '6.0.4-rc.1+build.1');
-});
+}));
 
-test('build-runtime hygiene regex distinguishes standalone tags from valid header names and createRequire allowlist is scoped', (t) => {
+test('build-runtime hygiene regex distinguishes standalone tags from valid header names and createRequire allowlist is scoped', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0559', (t) => {
   const tagA = 'R' + '20';
   const tagB = 'SEC-' + 'FOO';
   assert.equal(buildRuntime.PUBLIC_HYGIENE_FORBIDDEN_RE.test(`note ${tagA} item`), true);
@@ -645,9 +647,9 @@ test('build-runtime hygiene regex distinguishes standalone tags from valid heade
   assert.deepEqual(buildRuntime.scanAstZeroDepFile(allowedPath, { rootDir: root }), []);
   const deniedViolations = buildRuntime.scanAstZeroDepFile(deniedPath, { rootDir: root });
   assert.equal(deniedViolations.includes('FORBIDDEN_MEMBER:createRequire'), true);
-});
+}));
 
-test('build-remote rejects option-like --out-dir, non-regular pkgPath, and bounds static string expansion', async (t) => {
+test('build-remote rejects option-like --out-dir, non-regular pkgPath, and bounds static string expansion', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0560', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0731'], async (t) => {
   assert.throws(() => buildRemote.parseCliArgs(['--out-dir', '--no-addons']));
 
   const dir = makeTempDir(t, 'extenra-brem-');
@@ -680,13 +682,13 @@ module.exports = function () { return s; };
   const astRes = buildRemote.verifyAddonRendererAst(src, 'bounded.js');
   assert.equal(astRes.ok, true, `Expected safe literal string replace chain to stay bounded and return ok:true, got ${JSON.stringify(astRes)}`);
   assert.deepEqual(astRes.violations, []);
-});
+}));
 
 // ============================================================================
 // Track C: Main Runtime
 // ============================================================================
 
-test('trust-verifier avoids dynamic sandbox modules and main-hook-runner cleans temp dir and rejects port alloc during dispose', async (t) => {
+test('trust-verifier avoids dynamic sandbox modules and main-hook-runner cleans temp dir and rejects port alloc during dispose', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0561', async (t) => {
   const tvSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'runtime', 'main', 'trust-verifier.js'), 'utf8');
   assert.equal(tvSrc.includes('node:' + 'vm'), false);
   assert.equal(tvSrc.includes('compileFunction'), false);
@@ -772,9 +774,9 @@ test('trust-verifier avoids dynamic sandbox modules and main-hook-runner cleans 
   assert.ok(createdMhDirs.length >= 2, `Expected >=2 materialized main-hook dirs, got ${createdMhDirs.length}`);
   const leftoverDirs = createdMhDirs.filter((d) => fs.existsSync(d));
   assert.deepEqual(leftoverDirs, []);
-});
+}));
 
-test('config-bridge isolates sibling backups, rejects drive-relative backupDir, loops short writes, and verifies stale lock ownership', async (t) => {
+test('config-bridge isolates sibling backups, rejects drive-relative backupDir, loops short writes, and verifies stale lock ownership', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0562', async (t) => {
   const dir = makeTempDir(t, 'extenra-cb-');
   const targetA = path.join(dir, 'foo.json');
   const backupDir = path.join(dir, 'backups');
@@ -868,9 +870,9 @@ test('config-bridge isolates sibling backups, rejects drive-relative backupDir, 
   assert.equal(blocked.reason, 'ERR_CONFIG_LOCK_BUSY');
   assert.ok(fs.existsSync(lockPath));
   fs.unlinkSync(lockPath);
-});
+}));
 
-test('config-post-write-rpc fails closed on blank baseUrl and rejects reserved csrfHeader names', async () => {
+test('config-post-write-rpc fails closed on blank baseUrl and rejects reserved csrfHeader names', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0563', async () => {
   for (const header of ['Transfer-Encoding', 'Content-Length', 'Host', 'Connection', 'Upgrade', 'Te', 'Trailer']) {
     const spec = validatePostWriteRpcSpec({
       rpcPath: '/api/refresh',
@@ -909,9 +911,9 @@ test('config-post-write-rpc fails closed on blank baseUrl and rejects reserved c
   const rpcRes = await invokePostWriteRpc(spec, { cache: fakeCache, mainFilename: '/app/main/index.js' });
   assert.equal(rpcRes.ok, false);
   assert.equal(portFnCalled, false);
-});
+}));
 
-test('config-scope-actions rejects unknown access modes and reports ERR_OPEN_EXTERNAL_FAILED on throw', async () => {
+test('config-scope-actions rejects unknown access modes and reports ERR_OPEN_EXTERNAL_FAILED on throw', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0564', async () => {
   assert.equal(normalizeScopeActionSpec({ kind: 'server-refresh', method: 'Refresh', access: 'admin' }), null);
   assert.equal(normalizeScopeActionSpec('admin:server-refresh:Refresh'), null);
   assert.equal(normalizeScopeActionSpec({ kind: 'server-refresh', method: 'Refresh', access: 'ro' }).access, 'ro');
@@ -941,9 +943,9 @@ test('config-scope-actions rejects unknown access modes and reports ERR_OPEN_EXT
   });
   assert.equal(res.ok, false);
   assert.equal(res.reason, 'ERR_OPEN_EXTERNAL_FAILED');
-});
+}));
 
-test('host-self-updater patchLoaderShimVersionAndRuntime rejects forged comment or template-literal shims via AST', () => {
+test('host-self-updater patchLoaderShimVersionAndRuntime rejects forged comment or template-literal shims via AST', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0565', () => {
   const commentOnly = `// hostVersion: "6.0.4", buildSha8: "11111111"\nconst x = 1;\n`;
   const templateShim = 'const s = `hostVersion:"6.0.4",buildSha8:"11111111"`;\n';
   const forgedString = 'const H = { note: "hostVersion:\\"6.0.4\\",buildSha8:\\"11111111\\"" };\n';
@@ -952,9 +954,9 @@ test('host-self-updater patchLoaderShimVersionAndRuntime rejects forged comment 
     assert.equal(res.ok, false);
     assert.equal(res.source, null);
   }
-});
+}));
 
-test('host-admin-service rejects .cmd traversal, ignores relative PATH entries, and handles synchronous execFile throw', async (t) => {
+test('host-admin-service rejects .cmd traversal, ignores relative PATH entries, and handles synchronous execFile throw', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0566', async (t) => {
   const dir = makeTempDir(t, 'extenra-adm-');
   const relBin = 'rel-bin-dir';
   const hit = isCommandOnPath('node', {
@@ -992,9 +994,9 @@ test('host-admin-service rejects .cmd traversal, ignores relative PATH entries, 
   } finally {
     cp.execFile = origExecFile;
   }
-});
+}));
 
-test('remote-bridge-server enforces Host checks, framing headers, bundle origin rules, separate rate-limit buckets, 413 body limit, and rotateToken epoch CAS', async (t) => {
+test('remote-bridge-server enforces Host checks, framing headers, bundle origin rules, separate rate-limit buckets, 413 body limit, and rotateToken epoch CAS', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0567', async (t) => {
   const dir = makeTempDir(t, 'extenra-rbs-');
   const configPath = path.join(dir, 'remote-bridge.json');
   const remoteDist = path.join(dir, 'remote-dist');
@@ -1141,9 +1143,9 @@ test('remote-bridge-server enforces Host checks, framing headers, bundle origin 
   assert.equal(latestCfg.bundleToken, syncRotate.status.bundleToken);
   assert.equal(asyncRes.status.token, syncRotate.status.token);
   assert.equal(asyncRes.status.bundleToken, syncRotate.status.bundleToken);
-});
+}));
 
-test('remote-bridge-server validates Host when configured for wildcard bind host', async (t) => {
+test('remote-bridge-server validates Host when configured for wildcard bind host', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0568', async (t) => {
   const dir = makeTempDir(t, 'extenra-rbs-wild-');
   let capturedHandler = null;
   const fakeHttp = {
@@ -1179,9 +1181,9 @@ test('remote-bridge-server validates Host when configured for wildcard bind host
   };
   await capturedHandler(req, res);
   assert.equal(res.statusCode, 403);
-});
+}));
 
-test('net-fetch-broker strips framing/hop-by-hop headers and ignores Object.prototype.method pollution', async () => {
+test('net-fetch-broker strips framing/hop-by-hop headers and ignores Object.prototype.method pollution', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0569', async () => {
   const captured = [];
   const fakeHttps = {
     request(opts, cb) {
@@ -1234,9 +1236,9 @@ test('net-fetch-broker strips framing/hop-by-hop headers and ignores Object.prot
   for (const h of ['transfer-encoding', 'content-length', 'connection', 'keep-alive', 'proxy-connection', 'te', 'trailer', 'upgrade']) {
     assert.equal(captured[0].headers[h], undefined, `expected ${h} omitted`);
   }
-});
+}));
 
-test('update-manager round-trips 728 KB state file and guards concurrent checks with epoch', async (t) => {
+test('update-manager round-trips 728 KB state file and guards concurrent checks with epoch', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0570', async (t) => {
   const dir = makeTempDir(t, 'extenra-um-');
   const statePath = path.join(dir, 'update-state.json');
   const bigPlugins = {};
@@ -1296,9 +1298,9 @@ test('update-manager round-trips 728 KB state file and guards concurrent checks 
   assert.equal(fetchCount, 1);
   assert.deepEqual(um.getCachedState().plugins, {});
   um.dispose();
-});
+}));
 
-test('secrets-vault fails closed on corrupted entries and setSecretAsync performs zero sync fs calls', async (t) => {
+test('secrets-vault fails closed on corrupted entries and setSecretAsync performs zero sync fs calls', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0571', async (t) => {
   const dir = makeTempDir(t, 'extenra-sv-');
   const vaultPath = path.join(dir, 'secrets-vault.json');
   fs.writeFileSync(
@@ -1347,9 +1349,9 @@ test('secrets-vault fails closed on corrupted entries and setSecretAsync perform
   } finally {
     for (const [name, orig] of savedSyncs) fs[name] = orig;
   }
-});
+}));
 
-test('trusted-asset-verifier rejects conflicting duplicate sums, non-string PEM, non-sha256 digest, and accepts Uint8Array', () => {
+test('trusted-asset-verifier rejects conflicting duplicate sums, non-string PEM, non-sha256 digest, and accepts Uint8Array', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0572', () => {
   const sumA = 'a'.repeat(64);
   const sumB = 'b'.repeat(64);
   const sumsMap = parseSha256SumsText(`${sumA}  app.tgz\n${sumB}  app.tgz\n`);
@@ -1364,9 +1366,9 @@ test('trusted-asset-verifier rejects conflicting duplicate sums, non-string PEM,
 
   const md5Check = checkGitHubAssetDigest(payload, { digest: 'md5:d41d8cd98f00b204e9800998ecf8427e' });
   assert.equal(md5Check.ok, false);
-});
+}));
 
-test('update-survival-hook omits invalid prevAsarSha and restores _load only when still current', (t) => {
+test('update-survival-hook omits invalid prevAsarSha and restores _load only when still current', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0573', (t) => {
   const dir = makeTempDir(t, 'extenra-ush-');
   const cliEntry = path.join(dir, 'addon-host.js');
   const metaPath = path.join(dir, 'host-cli.json');
@@ -1417,9 +1419,9 @@ test('update-survival-hook omits invalid prevAsarSha and restores _load only whe
   if (ackIdx >= 0 && spawned[0].args[ackIdx + 1]) {
     fs.rmSync(spawned[0].args[ackIdx + 1], { force: true });
   }
-});
+}));
 
-test('renderer-injector deduplicates attachWebContents listeners and cleans up on dispose', () => {
+test('renderer-injector deduplicates attachWebContents listeners and cleans up on dispose', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0574', () => {
   const wc = new EventEmitter();
   wc.id = 42;
   wc.isDestroyed = () => false;
@@ -1452,13 +1454,13 @@ test('renderer-injector deduplicates attachWebContents listeners and cleans up o
   inj.dispose();
   assert.equal(wc.listenerCount('did-finish-load'), 0);
   assert.equal(wc.listenerCount('destroyed'), 0);
-});
+}));
 
 // ============================================================================
 // Track D: Adapters / Profiles
 // ============================================================================
 
-test('fs-safety sanitizeChildSpawnEnv strips loader/cert/python vars case-insensitively and rename retry survives Atomics.wait throw', (t) => {
+test('fs-safety sanitizeChildSpawnEnv strips loader/cert/python vars case-insensitively and rename retry survives Atomics.wait throw', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0575', (t) => {
   const clean = sanitizeChildSpawnEnv({
     PATH: '/usr/bin',
     LD_AUDIT: '/tmp/a.so',
@@ -1511,9 +1513,9 @@ test('fs-safety sanitizeChildSpawnEnv strips loader/cert/python vars case-insens
   }
   assert.equal(attempts, 2);
   assert.equal(fs.readFileSync(dst, 'utf8'), 'data');
-});
+}));
 
-test('fs-lock-atomic releases non-normalized paths, runs enqueueLockPathOp async-only, guards stale reclaim identity, and records diagnostics', async (t) => {
+test('fs-lock-atomic releases non-normalized paths, runs enqueueLockPathOp async-only, guards stale reclaim identity, and records diagnostics', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0576', async (t) => {
   const dir = makeTempDir(t, 'extenra-lock-');
   const lockPath = path.join(dir, 'sample.lock');
   const nonNormPath = path.join(dir, '.', 'sub', '..', 'sample.lock');
@@ -1558,9 +1560,9 @@ test('fs-lock-atomic releases non-normalized paths, runs enqueueLockPathOp async
   const badRes = acquireExclusiveLockDetailed('C:relative.lock', 1000);
   assert.equal(badRes.ok, false);
   assert.equal(Array.isArray(getLockDiagnostics()), true);
-});
+}));
 
-test('host-loader-builder keeps long Korean and ASCII home paths under 4096 bytes and fails closed when exceeded', () => {
+test('host-loader-builder keeps long Korean and ASCII home paths under 4096 bytes and fails closed when exceeded', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0577', () => {
   const fsRoot = path.parse(process.cwd()).root;
   const makeShim = (homeDir) =>
     buildHostLoaderScriptSource(
@@ -1607,9 +1609,9 @@ test('host-loader-builder keeps long Korean and ASCII home paths under 4096 byte
       ),
     (err) => err && err.code === 'ERR_LOADER_SHIM_SIZE_EXCEEDED'
   );
-});
+}));
 
-test('electron-host-lifecycle-port parses relative custom-rt/buildSha RUNTIME_DIR loader shims', (t) => {
+test('electron-host-lifecycle-port parses relative custom-rt/buildSha RUNTIME_DIR loader shims', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0578', (t) => {
   const dir = makeTempDir(t, 'extenra-ehl-');
   const stubContent = "'use strict';\n";
   const stubSha = crypto.createHash('sha256').update(stubContent, 'utf8').digest('hex');
@@ -1653,9 +1655,9 @@ test('electron-host-lifecycle-port parses relative custom-rt/buildSha RUNTIME_DI
   assert.equal(diag.installedBuildSha8, buildSha8);
   assert.equal(diag.loaderScriptPresent, true);
   assert.equal(diag.stagedRuntimePresent, true);
-});
+}));
 
-test('asar-patcher rejects empty/MD5 integrity, fails closed on null index.json, and does not unlink hardlinked orig metadata', async (t) => {
+test('asar-patcher rejects empty/MD5 integrity, fails closed on null index.json, and does not unlink hardlinked orig metadata', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0579', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0732'], async (t) => {
   const emptyCheck = verifyAllAsarIntegrity({
     integrityMap: new Map([['a.js', {}]]),
     fileMap: new Map([['a.js', Buffer.from('abc')]]),
@@ -1697,9 +1699,9 @@ test('asar-patcher rejects empty/MD5 integrity, fails closed on null index.json,
     pruneBackups(backupsDir, { pinnedShas: [], activeOrigSha256: null, activeBackupPath: null }, 1);
     assert.equal(fs.existsSync(origMeta), true);
   });
-});
+}));
 
-test('update-reconciler rejects hardlinked node binary, fails closed on corrupt state, and stays decoupled from concrete profile', async (t) => {
+test('update-reconciler rejects hardlinked node binary, fails closed on corrupt state, and stays decoupled from concrete profile', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0580', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0733'], async (t) => {
   const dir = makeTempDir(t, 'extenra-ur-');
   await t.test('rejects hardlinked preferredNodePath', (st) => {
     const nodeBin = path.join(dir, 'node.exe');
@@ -1743,9 +1745,9 @@ test('update-reconciler rejects hardlinked node binary, fails closed on corrupt 
 
   const urSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'adapters', 'electron', 'update-reconciler.js'), 'utf8');
   assert.equal(urSrc.includes('ANTIGRAVITY_HOST_PROFILE'), false);
-});
+}));
 
-test('env-launcher-transport sanitizes dangerous vars from spawned child environment', async (t) => {
+test('env-launcher-transport sanitizes dangerous vars from spawned child environment', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0581', async (t) => {
   const dir = makeTempDir(t, 'extenra-elt-');
   const echoScript = path.join(dir, 'echo-env.cjs');
   const bootScript = path.join(dir, 'boot.cjs');
@@ -1780,22 +1782,22 @@ test('env-launcher-transport sanitizes dangerous vars from spawned child environ
   assert.equal(childEnv.COMSPEC, undefined);
   assert.equal(String(childEnv.NODE_OPTIONS || '').includes('/tmp/evil.cjs'), false);
   assert.equal(String(childEnv.NODE_OPTIONS || '').includes('--no-deprecation'), true);
-});
+}));
 
-test('antigravity profile anchor fits byte headroom without existsSync or empty catch blocks', () => {
+test('antigravity profile anchor fits byte headroom without existsSync or empty catch blocks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0582', () => {
   const delta = Buffer.byteLength(antigravityProfile.MAIN_ANCHOR_REPLACEMENT, 'utf8') -
     Buffer.byteLength(antigravityProfile.MAIN_ANCHOR_TARGET, 'utf8');
   assert.ok(delta > 0 && delta < 4096);
   const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'profiles', 'antigravity.js'), 'utf8');
   assert.equal(src.includes('existsSync'), false);
   assert.equal(/catch\s*(?:\([^)]*\))?\s*\{\s*}/.test(src), false);
-});
+}));
 
 // ============================================================================
 // Track E: Renderer
 // ============================================================================
 
-test('promise-safe shadowThenableDeep handles cycles, enforces depth > 32, and defends frozen/Proxy objects', () => {
+test('promise-safe shadowThenableDeep handles cycles, enforces depth > 32, and defends frozen/Proxy objects', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0583', () => {
   const cyc = { name: 'root' };
   cyc.self = cyc;
   const shadowed = shadowThenableDeep(cyc);
@@ -1826,9 +1828,9 @@ test('promise-safe shadowThenableDeep handles cycles, enforces depth > 32, and d
   });
   const masked = shadowThenableOnResolvedValue(lyingProxy);
   assert.equal(masked.then, undefined);
-});
+}));
 
-test('style-manager blocks escape selectors and external/data URLs while allowing local #url and suffixing keyframes', () => {
+test('style-manager blocks escape selectors and external/data URLs while allowing local #url and suffixing keyframes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0584', () => {
   for (const badCss of [
     ':host + div { color: red; }',
     ':host ~ div { color: red; }',
@@ -1845,9 +1847,9 @@ test('style-manager blocks escape selectors and external/data URLs while allowin
 
   const scoped = scopeCssToOwner('@keyframes pulse { from { opacity: 0; } to { opacity: 1; } } .x { animation: pulse 1s; }', 'com.example.ui');
   assert.equal(/@keyframes\s+pulse-[a-z0-9_-]+/i.test(scoped), true, scoped);
-});
+}));
 
-test('primordials reportSafeWarn uses boot-captured console.warn even after live replacement', () => {
+test('primordials reportSafeWarn uses boot-captured console.warn even after live replacement', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0585', () => {
   const origWarn = console.warn;
   const capturedBoot = [];
   const capturedLive = [];
@@ -1870,9 +1872,9 @@ test('primordials reportSafeWarn uses boot-captured console.warn even after live
   } finally {
     console.warn = origWarn;
   }
-});
+}));
 
-test('storage-v3 treats NaN expiry entries as expired during hydrateBucket', async () => {
+test('storage-v3 treats NaN expiry entries as expired during hydrateBucket', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0586', async () => {
   const storage = createStorageV3();
   storage.hydrateBucket('com.example.st', {
     badKey: { v: 'stale', exp: Number.NaN },
@@ -1881,9 +1883,9 @@ test('storage-v3 treats NaN expiry entries as expired during hydrateBucket', asy
   const handle = storage.createPluginStorage('com.example.st', {}, () => {});
   assert.equal(await handle.get('badKey'), undefined);
   assert.equal(await handle.get('goodKey'), 'fresh');
-});
+}));
 
-test('context-v3 lifecycle.setTimeout avoids null IDs and handles synchronous timer callback throw safely', () => {
+test('context-v3 lifecycle.setTimeout avoids null IDs and handles synchronous timer callback throw safely', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0587', () => {
   const timers = {
     setTimeout(fn) {
       fn();
@@ -1924,9 +1926,9 @@ test('context-v3 lifecycle.setTimeout avoids null IDs and handles synchronous ti
     }, 0);
     assert.notEqual(id, null);
   });
-});
+}));
 
-test('event-bus absorbs exceptions thrown by reportPluginError without unhandledRejection', async () => {
+test('event-bus absorbs exceptions thrown by reportPluginError without unhandledRejection', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0588', async () => {
   const unhandled = [];
   const onUnhandled = (e) => unhandled.push(e);
   process.on('unhandledRejection', onUnhandled);
@@ -1943,9 +1945,9 @@ test('event-bus absorbs exceptions thrown by reportPluginError without unhandled
   } finally {
     process.off('unhandledRejection', onUnhandled);
   }
-});
+}));
 
-test('toast-manager clamps huge durationMs, caps visible toasts at 5, and ignores Object.prototype pollution', () => {
+test('toast-manager clamps huge durationMs, caps visible toasts at 5, and ignores Object.prototype pollution', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0589', () => {
   const doc = createFakeDomDocument();
   const capturedDelays = [];
   const win = {
@@ -1965,9 +1967,9 @@ test('toast-manager clamps huge durationMs, caps visible toasts at 5, and ignore
   const toastNodes = doc.body.querySelectorAll('[role="status"]');
   assert.ok(toastNodes.length <= 5, `expected <= 5 visible toasts, got ${toastNodes.length}`);
   mgr.dispose();
-});
+}));
 
-test('browser-io ignores Object.prototype.reason pollution and defers revokeObjectURL', async () => {
+test('browser-io ignores Object.prototype.reason pollution and defers revokeObjectURL', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0590', async () => {
   const doc = createFakeDomDocument();
   const revoked = [];
   const fakeUrl = {
@@ -1986,9 +1988,9 @@ test('browser-io ignores Object.prototype.reason pollution and defers revokeObje
   const okRes = await io.exportText({ filename: 'notes.txt', content: 'hello', mimeType: 'text/plain' });
   assert.equal(okRes.ok, true);
   assert.equal(revoked.length, 0);
-});
+}));
 
-test('host-settings-ui exposes read-only attributionBadge facade and rejects out-of-range bridge port', async () => {
+test('host-settings-ui exposes read-only attributionBadge facade and rejects out-of-range bridge port', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0591', async () => {
   const doc = createFakeDomDocument();
   const settingsRoot = doc.createElement('div');
   settingsRoot.getBoundingClientRect = () => ({ left: 0, top: 0, width: 960, height: 640, right: 960, bottom: 640 });
@@ -2106,13 +2108,13 @@ test('host-settings-ui exposes read-only attributionBadge facade and rejects out
   saveBtn.click();
   assert.equal(configured, null);
   ui.dispose();
-});
+}));
 
 // ============================================================================
 // Track F: Remote Web
 // ============================================================================
 
-test('addon-collector ignores Object.prototype.strictTrustPolicy pollution', (t) => {
+test('addon-collector ignores Object.prototype.strictTrustPolicy pollution', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0592', (t) => {
   const dir = makeTempDir(t, 'extenra-ac-');
   const pluginsRootDir = path.join(dir, 'plugins');
   const addonsDir = path.join(dir, 'addons.d');
@@ -2147,9 +2149,9 @@ test('addon-collector ignores Object.prototype.strictTrustPolicy pollution', (t)
   assert.equal(res.addons.length, 0);
   assert.equal(res.rejected.length, 1);
   assert.equal(res.rejected[0].reason, 'ERR_TRUST_POLICY_NOT_APPROVED');
-});
+}));
 
-test('dom-guard blocks unsafe URLs on media/link attrs and rejects foreign shadowRoot in clearChildrenSafe', () => {
+test('dom-guard blocks unsafe URLs on media/link attrs and rejects foreign shadowRoot in clearChildrenSafe', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0593', () => {
   const doc = createFakeDomDocument();
   const badAttrs = {
     poster: 'javascript:alert(1)',
@@ -2190,9 +2192,9 @@ test('dom-guard blocks unsafe URLs on media/link attrs and rejects foreign shado
     if (prevShadow === undefined) delete globalThis.ShadowRoot;
     else globalThis.ShadowRoot = prevShadow;
   }
-});
+}));
 
-test('remote-lan-server sets framing protection headers on JS 200, 404, 405, and 410 responses', { timeout: 10000 }, async (t) => {
+test('remote-lan-server sets framing protection headers on JS 200, 404, 405, and 410 responses', { timeout: 10000 }, veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0594', async (t) => {
   const dir = makeTempDir(t, 'extenra-lan-');
   const distDir = path.join(dir, 'remote-dist');
   fs.mkdirSync(distDir, { recursive: true });
@@ -2254,9 +2256,9 @@ test('remote-lan-server sets framing protection headers on JS 200, 404, 405, and
   assert.equal(goneRes.statusCode, 410);
   assert.equal(goneRes.headers['x-frame-options'], 'DENY');
   assert.equal(goneRes.headers['content-security-policy'], "frame-ancestors 'none'");
-});
+}));
 
-test('remote-host-transport rejects invalid JSON 200 OK, trailing garbage pairing code, and redirects', async () => {
+test('remote-host-transport rejects invalid JSON 200 OK, trailing garbage pairing code, and redirects', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0595', async () => {
   const validPayload = JSON.stringify({
     v: 1,
     url: 'http://127.0.0.1:19384',
@@ -2291,9 +2293,9 @@ test('remote-host-transport rejects invalid JSON 200 OK, trailing garbage pairin
   const redirRes = await redirectTransport.connect({ baseUrl: 'http://127.0.0.1:19384', token: 'a'.repeat(48), allowLoopbackHttp: true });
   assert.equal(redirRes.ok, false);
   assert.equal(redirRes.reason, 'ERR_REMOTE_BRIDGE_REDIRECT_BLOCKED');
-});
+}));
 
-test('trusted-types-guard cache key separates policies by origin and allowLoopbackHttp', () => {
+test('trusted-types-guard cache key separates policies by origin and allowLoopbackHttp', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0596', () => {
   const calls = [];
   const win = {
     location: { origin: 'https://one.example.com' },
@@ -2309,13 +2311,13 @@ test('trusted-types-guard cache key separates policies by origin and allowLoopba
   createScopedTrustedTypesGuard(win, { policyName: 'extenra-cache-test', allowedOrigin: 'https://one.example.com', allowLoopbackHttp: true });
   createScopedTrustedTypesGuard(win, { policyName: 'extenra-cache-test', allowedOrigin: 'https://one.example.com', allowLoopbackHttp: false });
   assert.equal(calls.length, 3);
-});
+}));
 
-test('qr-ascii uses default quietZone of 4 and produces deterministic matrix', () => {
+test('qr-ascii uses default quietZone of 4 and produces deterministic matrix', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0597', () => {
   const qr = encodeQrMatrix('https://example.com/pair');
   const renderedDefault = renderQrAscii(qr);
   const renderedExplicit = renderQrAscii(qr, { quietZone: 4 });
   assert.equal(renderedDefault, renderedExplicit);
   const expectedTotal = qr.modules.length + 8;
   assert.equal(renderedDefault.split('\n')[0].length, expectedTotal);
-});
+}));

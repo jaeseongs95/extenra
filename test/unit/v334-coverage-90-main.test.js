@@ -63,8 +63,10 @@ const {
 } = require('../../src/adapters/electron/asar-patcher');
 const { IPC_CHANNELS } = require('../../src/runtime/shared/constants');
 const { ANTIGRAVITY_HOST_PROFILE } = require('../../src/profiles/antigravity');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
-test('TC-COV90-M01: config-bridge readFileScopeSnapshot, readPluginFilesScopeSnapshot, writeFileScopeSnapshot error/boundary paths', () => {
+test('TC-COV90-M01: config-bridge readFileScopeSnapshot, readPluginFilesScopeSnapshot, writeFileScopeSnapshot error/boundary paths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0116', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-cov90-cb-'));
   try {
     const validFile = path.join(tmpDir, 'valid.json');
@@ -286,9 +288,9 @@ test('TC-COV90-M01: config-bridge readFileScopeSnapshot, readPluginFilesScopeSna
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and renderer-injector full lifecycle/error paths', async () => {
+test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and renderer-injector full lifecycle/error paths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0117', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-cov90-init-'));
   try {
     const addonsDir = path.join(tmpDir, 'addons.d');
@@ -783,9 +785,9 @@ test('TC-COV90-M02: init-main IPC handlers, dynamic net settings extraction, and
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-COV90-M03: remote-bridge-server, host-admin-service, secrets-vault, and settings-bridge error & recovery paths', async () => {
+test('TC-COV90-M03: remote-bridge-server, host-admin-service, secrets-vault, and settings-bridge error & recovery paths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0118', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-cov90-m03-'));
   try {
     // 1. remote-bridge-server config read/write edge cases
@@ -1150,9 +1152,9 @@ test('TC-COV90-M03: remote-bridge-server, host-admin-service, secrets-vault, and
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-COV90-M04: trust-verifier, secrets-vault, and settings-bridge edge & failure paths', () => {
+test('TC-COV90-M04: trust-verifier, secrets-vault, and settings-bridge edge & failure paths', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0119', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-cov90-m04-'));
   try {
     // 1. trust-verifier loadTrustPolicyFile
@@ -1293,9 +1295,9 @@ test('TC-COV90-M04: trust-verifier, secrets-vault, and settings-bridge edge & fa
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-COV90-M05: asar-patcher missing/blocked rollback, renderer-injector missing/untrusted/dispose, and remote-bridge startup/500 errors', async () => {
+test('TC-COV90-M05: asar-patcher missing/blocked rollback, renderer-injector missing/untrusted/dispose, and remote-bridge startup/500 errors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0120', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-cov90-m05-'));
   try {
     // 1. asar-patcher missing ASAR diagnose & rollback & upgrade
@@ -1411,9 +1413,9 @@ test('TC-COV90-M05: asar-patcher missing/blocked rollback, renderer-injector mis
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-COV90-M06: host-admin-service helpers, settings-bridge writeSettingsFileSnapshot guards, and electron-host-lifecycle-port compensation', () => {
+test('TC-COV90-M06: host-admin-service helpers, settings-bridge writeSettingsFileSnapshot guards, and electron-host-lifecycle-port compensation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0121', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-cov90-m06-'));
   try {
     // 1. host-admin-service exported file/PATH helpers
@@ -1503,9 +1505,9 @@ test('TC-COV90-M06: host-admin-service helpers, settings-bridge writeSettingsFil
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-COV90-M07: trust-policy-store, portal-arbiter, host-origin-resolver, and electron-host-profile-port full branch coverage', () => {
+test('TC-COV90-M07: trust-policy-store, portal-arbiter, host-origin-resolver, and electron-host-profile-port full branch coverage', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0122', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-cov90-m07-'));
   try {
     // 1. trust-policy-store full error & happy paths
@@ -1739,9 +1741,9 @@ test('TC-COV90-M07: trust-policy-store, portal-arbiter, host-origin-resolver, an
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-COV90-M08: preload-registrar full lifecycle/error paths and manifest-validator edge branches', async () => {
+test('TC-COV90-M08: preload-registrar full lifecycle/error paths and manifest-validator edge branches', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0123', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-cov90-m08-'));
   try {
     const preloadFile = path.join(tmpDir, 'preload.cjs');
@@ -1809,4 +1811,4 @@ test('TC-COV90-M08: preload-registrar full lifecycle/error paths and manifest-va
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));

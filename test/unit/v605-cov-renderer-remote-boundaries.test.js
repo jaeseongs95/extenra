@@ -41,6 +41,8 @@ const {
 const {
   ANTIGRAVITY_REMOTE_WEB_PROFILE,
 } = require('../../src/profiles/antigravity-remote-web');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function reloadModuleWithoutCache(resolvedPath, setupFn) {
   const prevEntry = require.cache[resolvedPath];
@@ -584,7 +586,7 @@ function waitMicrotasks(count = 6) {
 // 1. src/runtime/renderer/promise-safe.js
 // ---------------------------------------------------------------------------
 
-test('promise-safe: handles missing console.warn cleanly when pinning non-extensible promise', () => {
+test('promise-safe: handles missing console.warn cleanly when pinning non-extensible promise', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0687', () => {
   const origWarn = console.warn;
   console.warn = undefined;
   try {
@@ -614,9 +616,9 @@ test('promise-safe: handles missing console.warn cleanly when pinning non-extens
   } finally {
     console.warn = origWarn;
   }
-});
+}));
 
-test('promise-safe: proxy function in prototype chain triggers getNativeCodeString catch without crashing', () => {
+test('promise-safe: proxy function in prototype chain triggers getNativeCodeString catch without crashing', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0688', () => {
   const fnProxy = new Proxy(function fakeNative() {}, {});
   const customProto = Object.create(Object.prototype);
   Object.defineProperty(customProto, 'constructor', { value: fnProxy, configurable: true });
@@ -644,9 +646,9 @@ test('promise-safe: proxy function in prototype chain triggers getNativeCodeStri
     assert.equal(thenInvoked, true);
     assert.equal(val, 'from-custom');
   });
-});
+}));
 
-test('promise-safe: prototype-chain checks distinguish plain object, stripped error, array proto, and Function.prototype', () => {
+test('promise-safe: prototype-chain checks distinguish plain object, stripped error, array proto, and Function.prototype', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0689', () => {
   const strippedProto = Object.create(Object.prototype);
   Object.defineProperty(strippedProto, 'message', {
     value: '',
@@ -711,9 +713,9 @@ test('promise-safe: prototype-chain checks distinguish plain object, stripped er
       );
     }
   );
-});
+}));
 
-test('promise-safe: shadowThenableDeep clones frozen trees, preserves safe data then & accessors, masks function then', () => {
+test('promise-safe: shadowThenableDeep clones frozen trees, preserves safe data then & accessors, masks function then', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0690', () => {
   let getterHits = 0;
   const frozenNested = Object.freeze({ leaf: 'safe' });
   const frozenObj = {
@@ -786,9 +788,9 @@ test('promise-safe: shadowThenableDeep clones frozen trees, preserves safe data 
   assert.equal(shadowedFn.then, undefined);
   assert.equal(shadowedFn.meta.safe, true);
   assert.equal(Object.getOwnPropertyDescriptor(fnVal.meta, 'then').value, undefined);
-});
+}));
 
-test('promise-safe: shadowThenableDeep handles non-configurable nested props and throwing Proxy traps', () => {
+test('promise-safe: shadowThenableDeep handles non-configurable nested props and throwing Proxy traps', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0691', () => {
   const objWithNonConfigChild = {};
   Object.defineProperty(objWithNonConfigChild, 'fixed', {
     value: Object.freeze({ a: 1 }),
@@ -868,13 +870,13 @@ test('promise-safe: shadowThenableDeep handles non-configurable nested props and
   assert.equal(Object.getOwnPropertyDescriptor(extArrShadowed[0], 'then').value, undefined);
   assert.equal(Object.getOwnPropertyDescriptor(extArrShadowed[1], 'then').value, undefined);
   assert.equal(Object.getOwnPropertyDescriptor(extArrShadowed, 'then').value, undefined);
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 2. src/runtime/renderer/style-manager.js
 // ---------------------------------------------------------------------------
 
-test('style-manager: validates unquoted/escaped URL tokens, image-set type() rules, and escapeAttrValue boundaries', () => {
+test('style-manager: validates unquoted/escaped URL tokens, image-set type() rules, and escapeAttrValue boundaries', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0692', () => {
   // Empty / whitespace-only unquoted url(   and unclosed url(#foo
   assert.equal(validateSafeCssText('.a{background:url(   }', { scope: 'owner' }).ok, false);
   assert.equal(validateSafeCssText('.a{background:url(#a\\b)}', { scope: 'owner' }).ok, false);
@@ -946,13 +948,13 @@ test('style-manager: validates unquoted/escaped URL tokens, image-set type() rul
 
   const emptyIdScoped = scopeCssToOwner('@keyframes Spin{from{opacity:0}to{opacity:1}}.y{animation:Spin 1s}', '');
   assert.match(emptyIdScoped, /Spin--ag-owner/);
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 3. src/runtime/renderer/settings-page-coordinator.js
 // ---------------------------------------------------------------------------
 
-test('settings-page-coordinator: rolls back tier3 render errors including self-closed handle with failing close()', () => {
+test('settings-page-coordinator: rolls back tier3 render errors including self-closed handle with failing close()', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0693', () => {
   const warnRec = createWarningRecorder();
   try {
     let closeCalls = 0;
@@ -999,9 +1001,9 @@ test('settings-page-coordinator: rolls back tier3 render errors including self-c
   } finally {
     warnRec.restore();
   }
-});
+}));
 
-test('settings-page-coordinator: replacing active page, stale handle update, tie-break sort, and disposePlugin error isolation', () => {
+test('settings-page-coordinator: replacing active page, stale handle update, tie-break sort, and disposePlugin error isolation', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0694', () => {
   const warnRec = createWarningRecorder();
   try {
     const unregistered = [];
@@ -1091,13 +1093,13 @@ test('settings-page-coordinator: replacing active page, stale handle update, tie
   } finally {
     warnRec.restore();
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 4. src/runtime/renderer/host-settings-ui.js
 // ---------------------------------------------------------------------------
 
-test('host-settings-ui: defers re-render during IME/editable focus, flushes on compositioncancel/end/focusout, and preserves bridge draft', async () => {
+test('host-settings-ui: defers re-render during IME/editable focus, flushes on compositioncancel/end/focusout, and preserves bridge draft', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0624', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0695'], async () => {
   const env = createFakeEnvironment();
   mountSettingsScaffold(env);
   let removeErrShouldThrow = true;
@@ -1246,9 +1248,9 @@ test('host-settings-ui: defers re-render during IME/editable focus, flushes on c
   const failRes = await ui2.refresh();
   assert.deepEqual(failRes, { ok: false, reason: 'ERR_HOST_ADMIN_REFRESH_FAILED' });
   ui2.dispose();
-});
+}));
 
-test('host-settings-ui: inline page shadow isolation rollback, fallback without attachShadow, theme CSS sync, and nav guards', () => {
+test('host-settings-ui: inline page shadow isolation rollback, fallback without attachShadow, theme CSS sync, and nav guards', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0696', () => {
   const warnRec = createWarningRecorder();
   const makeInlineHarness = (envOpts) => {
     const env = createFakeEnvironment(envOpts);
@@ -1486,7 +1488,7 @@ test('host-settings-ui: inline page shadow isolation rollback, fallback without 
   } finally {
     warnRec.restore();
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 5. src/adapters/remote-web/remote-bootstrap.js
@@ -1527,7 +1529,7 @@ function makeFakeKernel(addonsStateRef) {
   };
 }
 
-test('remote-bootstrap: drawer handles detachPrimary and focus trap fallback with slotted dock & throwing DOM APIs', async () => {
+test('remote-bootstrap: drawer handles detachPrimary and focus trap fallback with slotted dock & throwing DOM APIs', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0697', async () => {
   const env = createFakeEnvironment({
     throwOnMatches: true,
     throwOnClosest: true,
@@ -1638,9 +1640,9 @@ test('remote-bootstrap: drawer handles detachPrimary and focus trap fallback wit
   assert.doesNotMatch(shadow.textContent, /Two/);
 
   ctrl.dispose();
-});
+}));
 
-test('remote-bootstrap: focus trap falls back to querySelectorAll when drawer.children is absent', async () => {
+test('remote-bootstrap: focus trap falls back to querySelectorAll when drawer.children is absent', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0698', async () => {
   const env = createFakeEnvironment({ omitDrawerChildren: true });
   const addonsRef = { addons: [] };
   const kernel = makeFakeKernel(addonsRef);
@@ -1667,9 +1669,9 @@ test('remote-bootstrap: focus trap falls back to querySelectorAll when drawer.ch
   assert.equal(ev.defaultPrevented, true);
   assert.ok(shadow.activeElement);
   ctrl.dispose();
-});
+}));
 
-test('remote-bootstrap: abortDisposedMount cleans bridge map and returns ERR_REMOTE_HOST_DISPOSED when disposed during async settings hydration', async () => {
+test('remote-bootstrap: abortDisposedMount cleans bridge map and returns ERR_REMOTE_HOST_DISPOSED when disposed during async settings hydration', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0699', async () => {
   const env = createFakeEnvironment();
   let finishHydrate;
   const pendingHydrate = new Promise((resolve) => {
@@ -1724,4 +1726,4 @@ test('remote-bootstrap: abortDisposedMount cleans bridge map and returns ERR_REM
   assert.equal(mountResult.status, REMOTE_ADDON_STATUSES.FAILED);
   assert.equal(mountResult.reason, 'ERR_REMOTE_HOST_DISPOSED');
   assert.equal(mountResult.error, 'ERR_REMOTE_HOST_DISPOSED');
-});
+}));

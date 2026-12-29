@@ -490,7 +490,7 @@ test('INV-2 & INV-3: TestHarnessV1 DTO parity, password masking, trusted/untrust
   assert.equal(host.disposePlugin('harness-demo'), true);
 }));
 
-test('mock DOM nodes keep cyclic graph links non-enumerable so AssertionError strictEqual fails fast without OOM', () => {
+test('mock DOM nodes keep cyclic graph links non-enumerable so AssertionError strictEqual fails fast without OOM', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0758', () => {
   const host = createTestHost({ surface: 'desktop' });
   const nodes = Array.from({ length: 25 }, (_, i) => {
     const n = host.doc.createElement('div');
@@ -516,4 +516,4 @@ test('mock DOM nodes keep cyclic graph links non-enumerable so AssertionError st
   assert.match(caught.message, /boom/);
   assert.equal(elapsedMs < 500, true, `Expected fast AssertionError (<500ms), got ${elapsedMs}ms`);
   assert.equal(caught.message.length < 4096, true, `Expected compact diff (<4096 chars), got ${caught.message.length}`);
-});
+}));

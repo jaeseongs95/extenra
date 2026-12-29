@@ -22,12 +22,14 @@ const { loadTrustPolicyFile } = require('../../src/runtime/main/trust-verifier')
 const { readRemoteBridgeConfigFile, writeRemoteBridgeConfigFileAtomic } = require('../../src/runtime/main/remote-bridge-server');
 const { estimateUtf8Length, createBrowserIo } = require('../../src/runtime/renderer/browser-io');
 const { scanUnsafeSinksAst } = require('../../packages/sdk/bin/ag-addon');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('SEC');
 
 function createTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test('TC-V383-01: detectManifestPermissionExpansion catches isolation, compatibility, and uiSlots vectors', () => {
+test('TC-V383-01: detectManifestPermissionExpansion catches isolation, compatibility, and uiSlots vectors', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0071', () => {
   const base = {
     schemaVersion: 4,
     pluginId: 'plug-a',
@@ -91,9 +93,9 @@ test('TC-V383-01: detectManifestPermissionExpansion catches isolation, compatibi
     assert.equal(res.expanded, true, `Expected expansion for ${label}`);
     assert.ok(res.details.length > 0, `Expected details for ${label}`);
   }
-});
+}));
 
-test('TC-V383-02: estimateUtf8Length & exportText size limits remain immune to TextEncoder poisoning', async () => {
+test('TC-V383-02: estimateUtf8Length & exportText size limits remain immune to TextEncoder poisoning', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0072', async () => {
   const sample = 'Aé한😀'; // 1 + 2 + 3 + 4 = 10 UTF-8 bytes
   assert.equal(estimateUtf8Length(sample), 10);
 
@@ -122,9 +124,9 @@ test('TC-V383-02: estimateUtf8Length & exportText size limits remain immune to T
   } finally {
     globalThis.TextEncoder = origTextEncoder;
   }
-});
+}));
 
-test('TC-V383-03: unified Acorn AST detects string-key/array destructuring, .call/.apply/.bind, Reflect.apply, timer aliases, and .constructor escapes', () => {
+test('TC-V383-03: unified Acorn AST detects string-key/array destructuring, .call/.apply/.bind, Reflect.apply, timer aliases, and .constructor escapes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0073', () => {
   const badSnippets = [
     'const { "eval": e } = globalThis; e("1+1");',
     'const { "Function": F } = globalThis; F("return 1")();',
@@ -168,9 +170,9 @@ test('TC-V383-03: unified Acorn AST detects string-key/array destructuring, .cal
     assert.deepEqual(astRes.diagnostics, [], `AST diagnostics: ${code}`);
     assert.equal(astRes.policyVersion, 1);
   }
-});
+}));
 
-test('TC-V383-04: loadTrustPolicyFile and remote-bridge config reject symlink / NTFS junction ancestor directories', () => {
+test('TC-V383-04: loadTrustPolicyFile and remote-bridge config reject symlink / NTFS junction ancestor directories', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0074', () => {
   const root = createTmpDir('extenra-v383-ancestor-');
   try {
     const outsideDir = path.join(root, 'outside-real');
@@ -203,9 +205,9 @@ test('TC-V383-04: loadTrustPolicyFile and remote-bridge config reject symlink / 
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V383-NATIVE-PRIMORDIALS: browser-io resists Navigator/Blob/Element/Node/HTMLElement/Window/ArrayIterator tampering in native mode', async () => {
+test('TC-V383-NATIVE-PRIMORDIALS: browser-io resists Navigator/Blob/Element/Node/HTMLElement/Window/ArrayIterator tampering in native mode', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0075', async () => {
   const bioPath = require.resolve('../../src/runtime/renderer/browser-io');
   const origCacheEntry = require.cache[bioPath];
   const origArrIter = Array.prototype[Symbol.iterator];
@@ -433,4 +435,4 @@ test('TC-V383-NATIVE-PRIMORDIALS: browser-io resists Navigator/Blob/Element/Node
     delete require.cache[bioPath];
     if (origCacheEntry) require.cache[bioPath] = origCacheEntry;
   }
-});
+}));

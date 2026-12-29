@@ -22,6 +22,8 @@ const { createRemoteHostBridge } = require('../../src/adapters/remote-web/remote
 const { createRemoteHostTransport } = require('../../src/adapters/remote-web/remote-host-transport');
 const { createTestHost } = require('../../packages/sdk/src/index');
 const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 function createMockSafeStorage({ available = true } = {}) {
   const prefix = 'ENC_V1:';
@@ -54,7 +56,7 @@ function makeTrustedSecretsManifest(overrides = {}) {
   };
 }
 
-test('TC-V330-01: secrets-policy validates keys, values, permissions, and secretHeaders strictly', () => {
+test('TC-V330-01: secrets-policy validates keys, values, permissions, and secretHeaders strictly', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0085', () => {
   assert.equal(validateSecretKey('openai_api_key').ok, true);
   assert.equal(validateSecretKey('__proto__').ok, false);
   assert.equal(validateSecretKey('bad key!').ok, false);
@@ -85,9 +87,9 @@ test('TC-V330-01: secrets-policy validates keys, values, permissions, and secret
   assert.equal(resolved.headers.Authorization, 'Bearer sk-openai-xyz');
   assert.equal(resolved.headers['x-api-key'], 'sk-ant-abc');
   assert.deepEqual(resolved.injectedHeaderNames, ['authorization', 'x-api-key']);
-});
+}));
 
-test('TC-V330-02: manifest-validator enforces trusted-only secrets & reserves secrets-vault.json', () => {
+test('TC-V330-02: manifest-validator enforces trusted-only secrets & reserves secrets-vault.json', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0086', () => {
   const restrictedManifest = makeTrustedSecretsManifest({ trustLevel: 'restricted' });
   const r1 = validateAddonManifest(restrictedManifest);
   assert.equal(r1.ok, false);
@@ -106,9 +108,9 @@ test('TC-V330-02: manifest-validator enforces trusted-only secrets & reserves se
   const r3 = validateAddonManifest(reservedSettingsManifest);
   assert.equal(r3.ok, false);
   assert.equal(r3.reason, 'ERR_RESERVED_SETTINGS_BRIDGE_FILE');
-});
+}));
 
-test('TC-V330-03: secrets-vault encrypts at rest, fails closed when unavailable, and gates allowRead', () => {
+test('TC-V330-03: secrets-vault encrypts at rest, fails closed when unavailable, and gates allowRead', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0087', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v330-vault-'));
   try {
     const vaultPath = path.join(tmpDir, 'secrets-vault.json');
@@ -163,9 +165,9 @@ test('TC-V330-03: secrets-vault encrypts at rest, fails closed when unavailable,
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V330-04: netFetchBroker injects secretHeaders after URL allowlist and strips them on cross-host redirect', async () => {
+test('TC-V330-04: netFetchBroker injects secretHeaders after URL allowlist and strips them on cross-host redirect', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0088', async () => {
   let secretLookups = 0;
   const capturedRequests = [];
 
@@ -255,9 +257,9 @@ test('TC-V330-04: netFetchBroker injects secretHeaders after URL allowlist and s
   assert.equal(capturedRequests[0].headers['x-api-key'], 'sk-injected-secret');
   assert.equal(capturedRequests[1].headers.Authorization, undefined);
   assert.equal(capturedRequests[1].headers['x-api-key'], undefined);
-});
+}));
 
-test('TC-V330-05: Remote Web standalone keeps secrets strictly in session-memory (zero localStorage writes) and clears on dispose', async () => {
+test('TC-V330-05: Remote Web standalone keeps secrets strictly in session-memory (zero localStorage writes) and clears on dispose', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0089', async () => {
   const persistedCalls = [];
   const mockStore = {
     getItem: () => null,
@@ -293,9 +295,9 @@ test('TC-V330-05: Remote Web standalone keeps secrets strictly in session-memory
 
   bridge.dispose();
   assert.equal((await bridge.port.secretsHas('demo-secrets-addon', 'openai_api_key')).exists, false);
-});
+}));
 
-test('TC-V330-06: Remote Bridge server routes /v1/secrets/* and injects secretHeaders on Desktop vault', async () => {
+test('TC-V330-06: Remote Bridge server routes /v1/secrets/* and injects secretHeaders on Desktop vault', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0090', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'extenra-v330-bridge-'));
   const pluginDir = path.join(tmpDir, 'plugin');
   const bundleRoot = path.join(pluginDir, 'dist');
@@ -395,9 +397,9 @@ test('TC-V330-06: Remote Bridge server routes /v1/secrets/* and injects secretHe
     bridgeServer.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V330-07: AddonContextV3 & @extenra/sdk createTestHost enforce ISP gating for ctx.secrets and secretHeaders', async () => {
+test('TC-V330-07: AddonContextV3 & @extenra/sdk createTestHost enforce ISP gating for ctx.secrets and secretHeaders', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0091', async () => {
   let seenHeaders = null;
   const host = createTestHost({
     surface: 'desktop',
@@ -451,4 +453,4 @@ test('TC-V330-07: AddonContextV3 & @extenra/sdk createTestHost enforce ISP gatin
   assert.equal(ctxPlain.env.capabilities.hasSecrets, false);
   assert.equal(ctxPlain.env.capabilities.secretsPersistence, 'none');
   assert.equal(ctxPlain.secrets, undefined);
-});
+}));

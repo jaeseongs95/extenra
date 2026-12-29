@@ -77,13 +77,15 @@ const {
   bootRemoteWebHost,
 } = require('../../src/adapters/remote-web/remote-bootstrap');
 const { snapshotRendererBundleInMemory } = require('../../src/runtime/shared/renderer-bundle-snapshot');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('SEC');
 
 const V4_BUNDLE_SPEC = { rootDir: 'src', entryFile: 'index.js', format: 'cjs' };
 
 const SAMPLE_SHA_A = 'a'.repeat(64);
 const SAMPLE_SHA_B = 'b'.repeat(64);
 
-test('TC-V29-01: UpdateSurvival eligibility preserves intentional rollback, trips per-SHA256 circuit breaker after 1 failure, resets on new SHA256, and keeps macOS detect-only', () => {
+test('TC-V29-01: UpdateSurvival eligibility preserves intentional rollback, trips per-SHA256 circuit breaker after 1 failure, resets on new SHA256, and keeps macOS detect-only', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0010', () => {
   const cfg = assertValidUpdateSurvivalConfig({
     updaterModule: 'electron-updater',
     method: 'quitAndInstall',
@@ -209,9 +211,9 @@ test('TC-V29-01: UpdateSurvival eligibility preserves intentional rollback, trip
     platform: 'win32',
   });
   assert.equal(afterTransientLock.eligible, true);
-});
+}));
 
-test('TC-V29-02: External Node resolver strictly rejects binaries inside $INSTDIR (including app exe) and prefers staged external node', () => {
+test('TC-V29-02: External Node resolver strictly rejects binaries inside $INSTDIR (including app exe) and prefers staged external node', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0011', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v29-extnode-'));
   try {
     const installDir = path.join(tmp, 'Programs', 'MyApp');
@@ -290,9 +292,9 @@ test('TC-V29-02: External Node resolver strictly rejects binaries inside $INSTDI
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V29-03: Layer-1 Module._load hook fails open verbatim on ACK timeout / missing node, and arms isForceRunAfter=false ONLY after READY ACK', () => {
+test('TC-V29-03: Layer-1 Module._load hook fails open verbatim on ACK timeout / missing node, and arms isForceRunAfter=false ONLY after READY ACK', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0012', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v29-hook-'));
   try {
     const installDir = path.join(tmp, 'app-install');
@@ -503,9 +505,9 @@ test('TC-V29-03: Layer-1 Module._load hook fails open verbatim on ACK timeout / 
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V29-04: Detached handoff reconciler emits startup ACK and UNCONDITIONALLY relaunches target app even if repatch throws', async () => {
+test('TC-V29-04: Detached handoff reconciler emits startup ACK and UNCONDITIONALLY relaunches target app even if repatch throws', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0013', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v29-handoff-'));
   try {
     const ackFile = path.join(tmp, 'ack.tmp');
@@ -683,9 +685,9 @@ test('TC-V29-04: Detached handoff reconciler emits startup ACK and UNCONDITIONAL
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V29-05: Remote Web Phase-0 security fixes — CONNECT_HOST_RE bans localhost/IPs/auth origins, @require supports #sha256 SRI, hasSettingsBridge requires trust pinning', () => {
+test('TC-V29-05: Remote Web Phase-0 security fixes — CONNECT_HOST_RE bans localhost/IPs/auth origins, @require supports #sha256 SRI, hasSettingsBridge requires trust pinning', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0014', () => {
   // 1. CONNECT_HOST_RE SSRF & auth-origin hard rejection
   assert.deepEqual(normalizeConnectHosts(['translate.googleapis.com', 'api.example.com']), [
     'translate.googleapis.com',
@@ -832,9 +834,9 @@ test('TC-V29-05: Remote Web Phase-0 security fixes — CONNECT_HOST_RE bans loca
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
+}));
 
-test('TC-V29-06: Remote Web drawer click handlers ignore synthetic untrusted clicks (ev.isTrusted === false) while allowing trusted user clicks', async () => {
+test('TC-V29-06: Remote Web drawer click handlers ignore synthetic untrusted clicks (ev.isTrusted === false) while allowing trusted user clicks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0015', async () => {
   function makeNode(tag) {
     const attrs = new Map();
     const listeners = new Map();
@@ -992,9 +994,9 @@ test('TC-V29-06: Remote Web drawer click handlers ignore synthetic untrusted cli
   assert.equal(tabCalls, 1);
 
   boot.controller.dispose();
-});
+}));
 
-test('TC-V29-07: SOLID #0 zero-vendor-literal invariant holds for new core and runtime update-survival modules', () => {
+test('TC-V29-07: SOLID #0 zero-vendor-literal invariant holds for new core and runtime update-survival modules', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0016', () => {
   const files = [
     path.resolve(__dirname, '..', '..', 'src', 'core', 'update-survival-port.js'),
     path.resolve(__dirname, '..', '..', 'src', 'runtime', 'main', 'update-survival-hook.js'),
@@ -1006,4 +1008,4 @@ test('TC-V29-07: SOLID #0 zero-vendor-literal invariant holds for new core and r
       assert.equal(re.test(src), false, `Vendor literal ${re} leaked into ${path.basename(f)}`);
     }
   }
-});
+}));

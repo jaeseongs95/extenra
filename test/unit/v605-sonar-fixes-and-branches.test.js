@@ -28,6 +28,8 @@ const {
   registerAddon,
   bootRemoteWebHost,
 } = require('../../src/adapters/remote-web/remote-bootstrap');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
+veridgerKind('UNIT');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const BUILD_RUNTIME_SCRIPT = path.join(REPO_ROOT, 'scripts', 'build-runtime.js');
@@ -403,7 +405,7 @@ function makeUpdateFixture(root) {
 // 1. update-manager: recordPluginSourceAsync allowWhenDisposed contract
 // =============================================================================
 
-test('update-manager recordPluginSourceAsync refuses after dispose by default and persists when allowWhenDisposed is true', async (t) => {
+test('update-manager recordPluginSourceAsync refuses after dispose by default and persists when allowWhenDisposed is true', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0643', async (t) => {
   const root = makeTempDir('extenra-upd-disposed-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const fx = makeUpdateFixture(root);
@@ -460,13 +462,13 @@ test('update-manager recordPluginSourceAsync refuses after dispose by default an
   assert.equal(persisted.plugins['sample-plugin'].owner, 'acme');
   assert.equal(persisted.plugins['sample-plugin'].repo, 'sample-plugin');
   assert.equal(persisted.plugins['sample-plugin'].releaseTag, 'v1.2.3');
-});
+}));
 
 // =============================================================================
 // 2. remote-bootstrap: cloneSafeSvgIcon caps at 24 nodes, sets aria-hidden, strips unsafe tags/attrs
 // =============================================================================
 
-test('remote-bootstrap cloneSafeSvgIcon enforces maxNodes=24, sets aria-hidden=true, and strips unsafe tags and attributes', async (t) => {
+test('remote-bootstrap cloneSafeSvgIcon enforces maxNodes=24, sets aria-hidden=true, and strips unsafe tags and attributes', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0644', async (t) => {
   const { doc, win, makeEl } = makeFakeDom();
   const dialog = makeEl('div');
   dialog.setAttribute('role', 'dialog');
@@ -501,6 +503,39 @@ test('remote-bootstrap cloneSafeSvgIcon enforces maxNodes=24, sets aria-hidden=t
     deepParent.appendChild(g);
     deepParent = g;
   }
+
+  // Include every allowlisted SVG primitive shape so cloneSafeSvgIcon preserves all 8 safe tags
+  // while still stripping unsafe attributes from each cloned element.
+  const shapePolyline = makeEl('polyline', 'http://www.w3.org/2000/svg');
+  shapePolyline.setAttribute('points', '0,0 10,10');
+  shapePolyline.setAttribute('onclick', 'evil()');
+  srcSvg.appendChild(shapePolyline);
+
+  const shapePolygon = makeEl('polygon', 'http://www.w3.org/2000/svg');
+  shapePolygon.setAttribute('points', '0,0 10,0 5,10');
+  shapePolygon.setAttribute('href', 'javascript:void(0)');
+  srcSvg.appendChild(shapePolygon);
+
+  const shapeLine = makeEl('line', 'http://www.w3.org/2000/svg');
+  shapeLine.setAttribute('x1', '1');
+  shapeLine.setAttribute('y1', '2');
+  shapeLine.setAttribute('x2', '10');
+  shapeLine.setAttribute('y2', '12');
+  srcSvg.appendChild(shapeLine);
+
+  const shapeCircle = makeEl('circle', 'http://www.w3.org/2000/svg');
+  shapeCircle.setAttribute('cx', '12');
+  shapeCircle.setAttribute('cy', '12');
+  shapeCircle.setAttribute('r', '5');
+  srcSvg.appendChild(shapeCircle);
+
+  const shapeRect = makeEl('rect', 'http://www.w3.org/2000/svg');
+  shapeRect.setAttribute('x', '2');
+  shapeRect.setAttribute('y', '2');
+  shapeRect.setAttribute('width', '20');
+  shapeRect.setAttribute('height', '20');
+  shapeRect.setAttribute('rx', '3');
+  srcSvg.appendChild(shapeRect);
 
   // Add 30 valid path siblings so total allowed nodes exceed maxNodes=24.
   for (let i = 0; i < 30; i += 1) {
@@ -563,6 +598,27 @@ test('remote-bootstrap cloneSafeSvgIcon enforces maxNodes=24, sets aria-hidden=t
   assert.equal(clonedSvg.querySelector('script'), null);
   assert.equal(clonedSvg.querySelector('foreignObject'), null);
 
+  const clonedPolyline = clonedSvg.querySelector('polyline');
+  const clonedPolygon = clonedSvg.querySelector('polygon');
+  const clonedLine = clonedSvg.querySelector('line');
+  const clonedCircle = clonedSvg.querySelector('circle');
+  const clonedRect = clonedSvg.querySelector('rect');
+  assert.ok(clonedPolyline, 'allowlisted polyline should be cloned');
+  assert.equal(clonedPolyline.getAttribute('points'), '0,0 10,10');
+  assert.equal(clonedPolyline.getAttribute('onclick'), null);
+  assert.ok(clonedPolygon, 'allowlisted polygon should be cloned');
+  assert.equal(clonedPolygon.getAttribute('points'), '0,0 10,0 5,10');
+  assert.equal(clonedPolygon.getAttribute('href'), null);
+  assert.ok(clonedLine, 'allowlisted line should be cloned');
+  assert.equal(clonedLine.getAttribute('x1'), '1');
+  assert.equal(clonedLine.getAttribute('y2'), '12');
+  assert.ok(clonedCircle, 'allowlisted circle should be cloned');
+  assert.equal(clonedCircle.getAttribute('cx'), '12');
+  assert.equal(clonedCircle.getAttribute('r'), '5');
+  assert.ok(clonedRect, 'allowlisted rect should be cloned');
+  assert.equal(clonedRect.getAttribute('rx'), '3');
+  assert.equal(clonedRect.getAttribute('width'), '20');
+
   const allNodes = [clonedSvg];
   const walk = (n) => {
     for (const ch of n.children || []) {
@@ -575,13 +631,13 @@ test('remote-bootstrap cloneSafeSvgIcon enforces maxNodes=24, sets aria-hidden=t
   assert.ok(allNodes.every((n) => n.getAttribute('onmouseover') === null));
   assert.ok(allNodes.every((n) => n.getAttribute('href') === null));
   assert.ok(allNodes.every((n) => n.getAttribute('data-depth') === null));
-});
+}));
 
 // =============================================================================
 // 3. main-hook-runner: timed-out activation late cleanup and late rejection
 // =============================================================================
 
-test('main-hook-runner handles timed-out late cleanup functions, late dispose objects, and late rejections without crashing', async (t) => {
+test('main-hook-runner handles timed-out late cleanup functions, late dispose objects, and late rejections without crashing', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0645', async (t) => {
   const pluginsRootDir = makeTempDir('extenra-mh-late-');
   t.after(() => fs.rmSync(pluginsRootDir, { recursive: true, force: true }));
 
@@ -650,13 +706,13 @@ test('main-hook-runner handles timed-out late cleanup functions, late dispose ob
   assert.ok(diags.some((d) => d.code === 'MAIN_HOOK_LATE_REJECT_ERR' && d.detail.includes('late-rej-coded: E_LATE_REJ_CODE')));
   assert.ok(diags.some((d) => d.code === 'MAIN_HOOK_LATE_REJECT_ERR' && d.detail.includes('late-rej-uncoded: ERR_LATE_REJECT')));
   assert.equal(unhandled.length, 0);
-});
+}));
 
 // =============================================================================
 // 4. style-manager: owner url() guard loop edge cases
 // =============================================================================
 
-test('style-manager owner url() guard handles escaped quotes, outside escapes, identifier prefixes, mixed local/external urls, and unclosed url(', () => {
+test('style-manager owner url() guard handles escaped quotes, outside escapes, identifier prefixes, mixed local/external urls, and unclosed url(', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0646', () => {
   // Escaped quotes inside a quoted string must be skipped cleanly without corrupting subsequent url(#clip).
   assert.deepEqual(
     validateSafeCssText('.a { content: "hi \\"quote\\""; clip-path: url(#clip); }', { scope: 'owner' }),
@@ -697,13 +753,13 @@ test('style-manager owner url() guard handles escaped quotes, outside escapes, i
   assert.equal(unclosedExt.ok, false);
   const unclosedFrag = validateSafeCssText('.a { clip-path: url(#clip', { scope: 'owner' });
   assert.equal(unclosedFrag.ok, false);
-});
+}));
 
 // =============================================================================
 // 5. scripts/build-runtime.js: atomic swap, rollback, unsafe target, cleanup warnings, lstatOrNull
 // =============================================================================
 
-test('build-runtime main swaps atomically, rejects symlink targets, rolls back on rename failure, and warns on cleanup errors in isolated temp dir', (t) => {
+test('build-runtime main swaps atomically, rejects symlink targets, rolls back on rename failure, and warns on cleanup errors in isolated temp dir', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0647', (t) => {
   const repoManifestPath = path.join(REPO_ROOT, 'dist', 'runtime', 'build-manifest.json');
   const beforeRepoManifest = fs.readFileSync(repoManifestPath);
   const beforeRepoStat = fs.statSync(repoManifestPath);
@@ -841,13 +897,13 @@ fs.copyFileSync = (a, b, m) => origCopyFileSync(remap(a), remap(b), m);
   const afterRepoStat = fs.statSync(repoManifestPath);
   assert.deepEqual(afterRepoManifest, beforeRepoManifest);
   assert.equal(afterRepoStat.mtimeMs, beforeRepoStat.mtimeMs);
-});
+}));
 
 // =============================================================================
 // 6. scripts/build-remote.js: static replace / replaceAll expansion caps
 // =============================================================================
 
-test('build-remote verifyRemoteBundleAst enforces static replace and replaceAll expansion caps while catching in-bounds sinks', () => {
+test('build-remote verifyRemoteBundleAst enforces static replace and replaceAll expansion caps while catching in-bounds sinks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0648', () => {
   // In-bounds replaceAll producing a forbidden sink is rejected.
   const inBoundsReplaceAll = verifyRemoteBundleAst(
     "const k = 'iXXaHTML'.replaceAll('X', 'n').replace('a', 'er'); el[k] = 'x';",
@@ -882,13 +938,13 @@ test('build-remote verifyRemoteBundleAst enforces static replace and replaceAll 
     { requireCanonicalWrapper: false }
   );
   assert.equal(noMatchReplace.ok, false);
-});
+}));
 
 // =============================================================================
 // 7. remote-bootstrap: composite readPluginStorage, net consent UI updates, stale card removal, abortDisposedMount
 // =============================================================================
 
-test('remote-bootstrap routes readPluginStorage, updates net consent UI for persistent storage/errors, removes stale primary cards, and cleans bridgeByPluginId on disposed mount', async (t) => {
+test('remote-bootstrap routes readPluginStorage, updates net consent UI for persistent storage/errors, removes stale primary cards, and cleans bridgeByPluginId on disposed mount', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0649', async (t) => {
   const { doc, win } = makeFakeDom();
   const winPeer = { ...win };
   const readCalls = [];
@@ -1043,13 +1099,13 @@ test('remote-bootstrap routes readPluginStorage, updates net consent UI for pers
   assert.equal(abortRes.ok, false);
   assert.equal(abortRes.reason, 'ERR_REMOTE_HOST_DISPOSED');
   assert.equal(doc2.documentElement.getAttribute(MOUNTED_PLUGINS_ATTR), null);
-});
+}));
 
 // =============================================================================
 // 8. fs-lock-atomic: heartbeat warnings, release catch warnings, async reclaim race
 // =============================================================================
 
-test('fs-lock-atomic logs heartbeat lutimes/close failures, release failures, and aborts async stale reclaim on recheck freshness', async (t) => {
+test('fs-lock-atomic logs heartbeat lutimes/close failures, release failures, and aborts async stale reclaim on recheck freshness', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0650', async (t) => {
   const tmp = makeTempDir('extenra-lock-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -1157,13 +1213,13 @@ test('fs-lock-atomic logs heartbeat lutimes/close failures, release failures, an
   );
   const tailDiag = getLockDiagnostics().slice(beforeLen - 1);
   assert.ok(tailDiag.some((d) => d.op === 'LOCK_RELEASE_FAILED' && d.code === 'E_ASYNC_REL'));
-});
+}));
 
 // =============================================================================
 // 9. promise-safe: warning sink failure and revoked callable Proxy signature check
 // =============================================================================
 
-test('promise-safe tolerates throwing console.warn and revoked callable Proxy constructors without throwing', () => {
+test('promise-safe tolerates throwing console.warn and revoked callable Proxy constructors without throwing', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0651', () => {
   // Line 30: throwing console.warn captured at module load must be swallowed safely.
   const freshPs = withPatchedProps(
     console,
@@ -1193,13 +1249,13 @@ test('promise-safe tolerates throwing console.warn and revoked callable Proxy co
   objWithRevoked.then = (resolve) => resolve(42);
   const obs = freshPs.observeAsyncValue(objWithRevoked);
   assert.equal(obs.isAsync, true);
-});
+}));
 
 // =============================================================================
 // 10. update-manager: fallback manifest errors, stale host epoch skip, scheduler tick catch
 // =============================================================================
 
-test('update-manager fallback manifest readers survive readdir/lstat/JSON errors, skips stale host update check, and logs scheduler tick rejections', async (t) => {
+test('update-manager fallback manifest readers survive readdir/lstat/JSON errors, skips stale host update check, and logs scheduler tick rejections', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0652', async (t) => {
   const root = makeTempDir('extenra-upd-edge-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const fx = makeUpdateFixture(root);
@@ -1466,4 +1522,4 @@ test('update-manager fallback manifest readers survive readdir/lstat/JSON errors
   await mgrSched.dispose();
   const tickErrs = schedDiags.filter((d) => d.code === 'UPDATE_SCHEDULER_TICK_ERR' && d.detail === 'E_TICK_FAIL');
   assert.equal(tickErrs.length, 2, `expected 2 tick errors, got ${JSON.stringify(schedDiags)}`);
-});
+}));

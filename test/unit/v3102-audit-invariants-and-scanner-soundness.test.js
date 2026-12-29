@@ -1,80 +1,24 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { spawnSync } = require('node:child_process');
-
-const { createLoopbackPortAllocator } = require('../../src/runtime/main/loopback-port-allocator');
-const { createHostAdminService } = require('../../src/runtime/main/host-admin-service');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
-  isUnsafeSdkPath,
-  resolveContainedRelativePath,
+  assert,
+  fs,
+  path,
+  createLoopbackPortAllocator,
+  createHostAdminService,
   scanUnsafeSinksAst,
-  cmdInit,
-  cmdCheck,
-  cmdBuildOrPack,
-} = require('../../packages/sdk/bin/ag-addon');
-const bundledAcorn = require('../../packages/sdk/dist/acorn.cjs');
+  bundledAcorn,
+  LINK_DIR_TYPE,
+  makeTmpDir,
+  rmSafe,
+  runProbeInIsolatedProcess,
+  assertBothModes,
+} = require('./v3102-audit-invariants-and-scanner-soundness.helpers');
+veridgerKind('UNIT');
 
-const LINK_DIR_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
-
-function makeTmpDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function rmSafe(dirPath) {
-  try {
-    fs.rmSync(dirPath, { recursive: true, force: true });
-  } catch (_err) {
-    // best-effort cleanup
-  }
-}
-
-function runProbeInIsolatedProcess(code) {
-  const dir = makeTmpDir('extenra-probe-');
-  const file = path.join(dir, 'probe.cjs');
-  const source = [
-    "'use strict';",
-    'let hit = false;',
-    'const el = {',
-    "  setAttribute(name) { const n = String(name).toLowerCase(); if (n.startsWith('on') || n === 'srcdoc') hit = true; },",
-    '};',
-    "Object.defineProperty(el, 'innerHTML', { configurable: true, set() { hit = true; } });",
-    'const p = "<b>x</b>";',
-    'const x = "<b>x</b>";',
-    'const y = "<b>x</b>";',
-    'const atob = (s) => Buffer.from(s, "base64").toString("latin1");',
-    'const setTimeout = (cb) => { if (typeof cb === "string") hit = true; };',
-    'const document = { write() { hit = true; }, createElement(t) { if (String(t).toLowerCase() === "script") hit = true; return el; } };',
-    '{',
-    code,
-    '}',
-    'process.stdout.write(JSON.stringify({ hit }));',
-  ].join('\n');
-  try {
-    fs.writeFileSync(file, source, 'utf8');
-    const res = spawnSync(process.execPath, [file], { encoding: 'utf8', timeout: 5000 });
-    if (res.status !== 0) throw new Error(`Probe exited ${res.status}: ${res.stderr}`);
-    return Boolean(JSON.parse(res.stdout).hit);
-  } finally {
-    rmSafe(dir);
-  }
-}
-
-function assertBothModes(code, expectedOk, label) {
-  const ac = scanUnsafeSinksAst(code);
-  assert.equal(ac.ok, expectedOk, `Acorn expected ok=${expectedOk} for ${label}: ${JSON.stringify(ac.violations)}`);
-  return { ac };
-}
-
-// ============================================================================
-// TC-V3102-01: Loopback port allocator transactional stale-lease removal,
-//              multi-file compensation, and post-dispose releaseAllForPlugin guard
-// ============================================================================
-test('TC-V3102-01: loopback-port-allocator fails closed and compensates on stale lease unlink/readdir failures and post-dispose releaseAllForPlugin', async () => {
+test('TC-V3102-01: loopback-port-allocator fails closed and compensates on stale lease unlink/readdir failures and post-dispose releaseAllForPlugin', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0081', async () => {
   const root = makeTmpDir('extenra-v3102-alloc-');
   const origUnlink = fs.promises.unlink;
   const origReaddir = fs.promises.readdir;
@@ -178,13 +122,9 @@ test('TC-V3102-01: loopback-port-allocator fails closed and compensates on stale
     if (allocator) await allocator.dispose();
     rmSafe(root);
   }
-});
+}));
 
-// ============================================================================
-// TC-V3102-02: host-admin-service isRegularNonSymlinkDir blocks UNC paths
-//              before fs.lstatSync and rejects ancestor junctions in approveAddonTrust
-// ============================================================================
-test('TC-V3102-02: host-admin-service rejects UNC pluginsRootDir before lstatSync and blocks ancestor junction trust approval', async () => {
+test('TC-V3102-02: host-admin-service rejects UNC pluginsRootDir before lstatSync and blocks ancestor junction trust approval', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0082', async () => {
   const root = makeTmpDir('extenra-v3102-admin-');
   const origLstat = fs.lstatSync;
   try {
@@ -264,132 +204,9 @@ test('TC-V3102-02: host-admin-service rejects UNC pluginsRootDir before lstatSyn
     Reflect.set(fs, 'lstatSync', origLstat);
     rmSafe(root);
   }
-});
+}));
 
-// ============================================================================
-// TC-V3102-03: @extenra/sdk CLI blocks UNC/unsafe paths before fs.* and rejects
-//              dangling symlink addon-manifest.json as symlink forbidden
-// ============================================================================
-test('TC-V3102-03: ag-addon CLI rejects UNC/reserved paths before fs.* and classifies dangling manifest symlinks as symlink forbidden', async (t) => {
-  const root = makeTmpDir('extenra-v3102-sdkcli-');
-  const origExists = fs.existsSync;
-  const origLstat = fs.lstatSync;
-  try {
-    let uncReachedFs = false;
-    fs.existsSync = (p, ...rest) => {
-      if (typeof p === 'string' && /evil\.example/i.test(p)) uncReachedFs = true;
-      return origExists.call(fs, p, ...rest);
-    };
-    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
-      if (typeof p === 'string' && /evil\.example/i.test(p)) uncReachedFs = true;
-      return origLstat.call(fs, p, ...rest);
-    });
-
-    const unsafePaths = [
-      '\\\\evil.example\\share\\addon',
-      '\\/evil.example/share/addon',
-      '//evil.example/share/addon',
-      'C:relative-drive',
-      'CON',
-      path.join(root, 'NUL.txt'),
-      `${root}\0bad`,
-    ];
-    for (const bad of unsafePaths) {
-      assert.equal(isUnsafeSdkPath(bad), true, `isUnsafeSdkPath must reject: ${bad}`);
-      assert.equal(cmdCheck(bad).ok, false);
-      assert.equal(cmdInit(bad, 'bad-id').ok, false);
-      assert.equal(cmdBuildOrPack(bad, 'build').ok, false);
-      assert.equal(resolveContainedRelativePath(bad, 'addon-manifest.json').ok, false);
-    }
-    fs.existsSync = origExists;
-    Reflect.set(fs, 'lstatSync', origLstat);
-    assert.equal(uncReachedFs, false, 'UNC paths must NEVER reach fs.existsSync or fs.lstatSync');
-
-    // Ancestor junction rejected in cmdInit & cmdCheck
-    const outsideTarget = makeTmpDir('extenra-v3102-sdk-out-');
-    try {
-      const juncDir = path.join(root, 'junc-parent');
-      fs.symlinkSync(outsideTarget, juncDir, LINK_DIR_TYPE);
-      const nestedUnderJunc = path.join(juncDir, 'addon');
-      assert.equal(cmdInit(nestedUnderJunc, 'junc-addon').ok, false);
-      assert.equal(cmdCheck(nestedUnderJunc).ok, false);
-    } finally {
-      rmSafe(outsideTarget);
-    }
-
-    // cmdInit targeting an existing regular file or hitting EACCES must fail closed
-    const existingFile = path.join(root, 'not-a-dir.txt');
-    fs.writeFileSync(existingFile, 'x', 'utf8');
-    const initOnFile = cmdInit(existingFile, 'bad-file-dir');
-    assert.equal(initOnFile.ok, false);
-    assert.match(initOnFile.errors[0], /non-symlink directory/i);
-
-    const eaccesDir = path.join(root, 'eacces-dir');
-    fs.mkdirSync(eaccesDir, { recursive: true });
-    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
-      if (typeof p === 'string' && path.resolve(p).toLowerCase() === eaccesDir.toLowerCase()) {
-        const err = new Error('EACCES root inspect');
-        err.code = 'EACCES';
-        throw err;
-      }
-      return origLstat.call(fs, p, ...rest);
-    });
-    const eaccesInit = cmdInit(eaccesDir, 'bad-eacces');
-    const eaccesCheck = cmdCheck(eaccesDir);
-    Reflect.set(fs, 'lstatSync', origLstat);
-    assert.equal(eaccesInit.ok, false);
-    assert.equal(eaccesCheck.ok, false);
-
-    // Dangling symlink addon-manifest.json via lstatSync stub (works on unprivileged Windows)
-    const addonDir = path.join(root, 'dangling-stub');
-    fs.mkdirSync(addonDir, { recursive: true });
-    const manifestPath = path.join(addonDir, 'addon-manifest.json');
-    const realManifestPath = path.join(fs.realpathSync(addonDir), 'addon-manifest.json');
-    Reflect.set(fs, 'lstatSync', (p, ...rest) => {
-      if (
-        typeof p === 'string' &&
-        (path.resolve(p).toLowerCase() === manifestPath.toLowerCase() ||
-          path.resolve(p).toLowerCase() === realManifestPath.toLowerCase())
-      ) {
-        return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
-      }
-      return origLstat.call(fs, p, ...rest);
-    });
-    const stubRes = cmdCheck(addonDir);
-    Reflect.set(fs, 'lstatSync', origLstat);
-    assert.equal(stubRes.ok, false);
-    assert.match(stubRes.errors[0], /Symlink forbidden/i, 'dangling manifest symlink must NOT be misclassified as Missing');
-
-    // Real OS dangling file symlink subtest (explicit skip only on unprivileged Windows EPERM)
-    await t.test('real OS dangling file symlink at addon-manifest.json is rejected as Symlink forbidden', (st) => {
-      const realDir = path.join(root, 'dangling-real');
-      fs.mkdirSync(realDir, { recursive: true });
-      const realManifest = path.join(realDir, 'addon-manifest.json');
-      try {
-        fs.symlinkSync(path.join(root, 'does-not-exist.json'), realManifest, 'file');
-      } catch (err) {
-        if (process.platform === 'win32' && err && (err.code === 'EPERM' || err.code === 'EACCES')) {
-          st.skip('File symlink creation requires elevated privilege on Windows (EPERM)');
-          return;
-        }
-        throw err;
-      }
-      const res = cmdCheck(realDir);
-      assert.equal(res.ok, false);
-      assert.match(res.errors[0], /Symlink forbidden/i);
-    });
-  } finally {
-    fs.existsSync = origExists;
-    Reflect.set(fs, 'lstatSync', origLstat);
-    rmSafe(root);
-  }
-});
-
-// ============================================================================
-// TC-V3102-04: Fixed-point loops, structured destructuring/iterators, StaticBlock,
-//              deferred PropertyDefinition, and ES2022 class false-positive 0 parity
-// ============================================================================
-test('TC-V3102-04: scanner enforces fixed-point loops, structured destructuring/iterators, StaticBlock, deferred PropertyDefinition, and zero ES2022 class false positives', () => {
+test('TC-V3102-04: scanner enforces fixed-point loops, structured destructuring/iterators, StaticBlock, deferred PropertyDefinition, and zero ES2022 class false positives', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0083', () => {
   // Runtime cross-check helper confirming payloads actually reach innerHTML / eval sink in V8
   const runSinkProbe = (code) => runProbeInIsolatedProcess(code);
 
@@ -478,14 +295,9 @@ test('TC-V3102-04: scanner enforces fixed-point loops, structured destructuring/
   for (const code of benignClassesAndScopes) {
     assertBothModes(code, true, `benign class/scope: ${code}`);
   }
-});
+}));
 
-// ============================================================================
-// TC-V3102-05: ToUint16, numeric separators, escapes, atob & String/Array folding,
-//              with ban, multi-descriptor/Object.assign, branching/aliased sinks,
-//              and ES2023+ parser syntax coverage
-// ============================================================================
-test('TC-V3102-05: scanner blocks ToUint16, escapes, atob/String/Array transforms, with, Object.assign/defineProperties/getOwnPropertyDescriptors, and branching/aliased sinks via unified Acorn AST', () => {
+test('TC-V3102-05: scanner blocks ToUint16, escapes, atob/String/Array transforms, with, Object.assign/defineProperties/getOwnPropertyDescriptors, and branching/aliased sinks via unified Acorn AST', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0084', () => {
   const mustBlock = [
     // REG
     ['ToUint16 overflow', 'globalThis[String.fromCharCode(0x10065, 118, 97, 108)]("1");'],
@@ -616,4 +428,4 @@ test('TC-V3102-05: scanner blocks ToUint16, escapes, atob/String/Array transform
 
   // Standalone bundled Acorn sanity check
   assert.equal(bundledAcorn.parse('const ok = 1;', { ecmaVersion: 'latest', sourceType: 'script' }).type, 'Program');
-});
+}));

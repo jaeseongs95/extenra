@@ -527,7 +527,7 @@ function createMockDocumentAndWindow({
  */
 function createTestHost({
   surface = TEST_HOST_SURFACE.DESKTOP,
-  hostVersion = '6.1.0',
+  hostVersion = '6.1.1',
   viewport = { width: 1280, height: 800 },
   locale = 'en',
   themeMode = TEST_HOST_THEME_MODES.DARK,

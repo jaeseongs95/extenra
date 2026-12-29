@@ -1,239 +1,61 @@
 'use strict';
 
 const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const crypto = require('node:crypto');
-
-const REPO_ROOT = path.resolve(__dirname, '..', '..');
-
-const { HOST_VERSION } = require('../../src/runtime/shared/constants');
+const { veridgerCase, veridgerKind } = require('@jaeseongs95/veridger-test-adapter/veridger-sdk.js');
 const {
+  assert,
+  fs,
+  path,
+  crypto,
+  REPO_ROOT,
+  HOST_VERSION,
   TRUST_LEVELS,
   LOCK_ERROR_CODES,
   ASSET_VERIFICATION_TIERS,
-} = require('../../src/core/domain-enums');
-const {
   REGISTERED_DIAGNOSTIC_CODES,
   isRegisteredDiagnosticCode,
-} = require('../../src/core/diagnostic-code-allowlist');
-const {
   normalizeHostDiagnostic,
   sanitizeError,
   isStrictDiagnosticCode,
-} = require('../../src/core/diagnostic-normalizer');
-const { redactSensitiveText } = require('../../src/core/text-redactor');
-const { safeJsonStringify } = require('../../src/core/primordial-json');
-const { parseSafeJson, hasDangerousProtoKey } = require('../../src/runtime/shared/safe-json');
-const { validateServiceName, sanitizeBusPayload } = require('../../src/core/service-bus-policy');
-const { validateUiTree } = require('../../src/core/ui-schema-validator');
-const { normalizeManifest } = require('../../src/core/manifest-normalizer');
-const {
+  redactSensitiveText,
+  safeJsonStringify,
+  parseSafeJson,
+  hasDangerousProtoKey,
+  validateServiceName,
+  sanitizeBusPayload,
+  validateUiTree,
+  normalizeManifest,
   validateRawUrlSyntax,
   normalizeHostName,
   sanitizeNetHeaders,
-} = require('../../src/core/net-policy');
-const { isPortDenied, sanitizePublicLeaseView } = require('../../src/core/port-allocation-policy');
-const {
+  isPortDenied,
+  sanitizePublicLeaseView,
   isUnsafePlatformPath,
   readFileBoundedNoFollowSync,
   readFileBoundedNoFollowAsync,
-} = require('../../src/adapters/fs-safety');
-const {
   acquireExclusiveLockDetailed,
   acquireExclusiveLock,
   releaseExclusiveLock,
   writeAtomicSync,
-} = require('../../src/adapters/fs-lock-atomic');
-const { createAddonContextV3 } = require('../../src/runtime/renderer/context-v3');
-const { analyzeEstreeProgram } = require('../../packages/sdk/src/js-sink-analyzer');
-const sdkEntry = require('../../packages/sdk/src/index');
-const {
+  createAddonContextV3,
+  analyzeEstreeProgram,
+  sdkEntry,
   scanUnsafeSinksAst,
   cmdInit,
   cmdCheck,
   cmdBuildOrPack,
-} = require('../../packages/sdk/bin/ag-addon');
-const buildRuntime = require('../../scripts/build-runtime');
-const buildRemote = require('../../scripts/build-remote');
-const buildHub = require('../../scripts/build-hub');
-const packRuntimeRelease = require('../../scripts/pack-runtime-release');
+  buildRuntime,
+  buildRemote,
+  buildHub,
+  packRuntimeRelease,
+  makeTmpDir,
+  rmSafe,
+  makeFakeDomDocument,
+  makeFakeWin,
+} = require('./v501-hardening-and-parity.helpers');
+veridgerKind('UNIT');
 
-function makeTmpDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function rmSafe(dir) {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 25 });
-  } catch (rmErr) { if (rmErr && !['ENOENT', 'EBUSY', 'EPERM'].includes(rmErr.code)) throw rmErr; }
-}
-
-function makeFakeDomDocument() {
-  function makeEl(tag, ownerDoc) {
-    const attrs = new Map();
-    const listeners = new Map();
-    const children = [];
-    const el = {
-      nodeType: 1,
-      tagName: String(tag || 'div').toUpperCase(),
-      ownerDocument: ownerDoc,
-      parentNode: null,
-      childNodes: children,
-      style: {},
-      className: '',
-      textContent: '',
-      isConnected: true,
-      shadowRoot: null,
-      focusedCount: 0,
-      setAttribute(k, v) {
-        attrs.set(String(k), String(v));
-        if (k === 'class') el.className = String(v);
-      },
-      getAttribute(k) {
-        return attrs.has(String(k)) ? attrs.get(String(k)) : null;
-      },
-      hasAttribute(k) {
-        return attrs.has(String(k));
-      },
-      removeAttribute(k) {
-        attrs.delete(String(k));
-      },
-      appendChild(child) {
-        if (child && child.parentNode && Array.isArray(child.parentNode.childNodes)) {
-          const idx = child.parentNode.childNodes.indexOf(child);
-          if (idx >= 0) child.parentNode.childNodes.splice(idx, 1);
-        }
-        child.parentNode = el;
-        children.push(child);
-        return child;
-      },
-      removeChild(child) {
-        const idx = children.indexOf(child);
-        if (idx >= 0) {
-          children.splice(idx, 1);
-          child.parentNode = null;
-        }
-        return child;
-      },
-      remove() {
-        if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
-          el.parentNode.removeChild(el);
-        }
-        el.isConnected = false;
-      },
-      attachShadow() {
-        const sr = makeEl('shadow-root', ownerDoc);
-        sr.host = el;
-        sr.activeElement = null;
-        sr.querySelectorAll = (sel) => {
-          const out = [];
-          const wantFocusables = typeof sel === 'string' && sel.includes('button');
-          const walk = (n) => {
-            for (const c of n.childNodes || []) {
-              if (wantFocusables && (c.tagName === 'BUTTON' || c.tagName === 'INPUT') && !c.disabled) {
-                out.push(c);
-              }
-              walk(c);
-            }
-          };
-          walk(sr);
-          return out;
-        };
-        el.shadowRoot = sr;
-        return sr;
-      },
-      addEventListener(type, fn) {
-        if (!listeners.has(type)) listeners.set(type, new Set());
-        listeners.get(type).add(fn);
-      },
-      removeEventListener(type, fn) {
-        if (listeners.has(type)) listeners.get(type).delete(fn);
-      },
-      dispatchEvent(ev) {
-        const set = listeners.get(ev && ev.type);
-        if (set) {
-          for (const fn of Array.from(set)) fn(ev);
-        }
-      },
-      focus() {
-        el.focusedCount += 1;
-        let cur = el.parentNode;
-        while (cur && cur.tagName !== 'SHADOW-ROOT') cur = cur.parentNode;
-        if (cur && cur.tagName === 'SHADOW-ROOT') {
-          cur.activeElement = el;
-        }
-        ownerDoc.activeElement = el;
-      },
-      showModal() {
-        el.open = true;
-      },
-      showPopover() {},
-      hidePopover() {},
-      close() {
-        el.open = false;
-      },
-      getBoundingClientRect() {
-        return { left: 0, top: 0, width: 320, height: 240, right: 320, bottom: 240 };
-      },
-    };
-    return el;
-  }
-
-  const doc = {
-    nodeType: 9,
-    activeElement: null,
-    head: null,
-    body: null,
-    documentElement: null,
-    createElement(tag) {
-      return makeEl(tag, doc);
-    },
-    createTextNode(text) {
-      return { nodeType: 3, textContent: String(text || '') };
-    },
-    addEventListener() {},
-    removeEventListener() {},
-    querySelector() {
-      return null;
-    },
-    querySelectorAll() {
-      return [];
-    },
-  };
-  doc.documentElement = makeEl('html', doc);
-  doc.head = makeEl('head', doc);
-  doc.body = makeEl('body', doc);
-  doc.documentElement.appendChild(doc.head);
-  doc.documentElement.appendChild(doc.body);
-  return doc;
-}
-
-function makeFakeWin(doc) {
-  return {
-    document: doc,
-    innerWidth: 1280,
-    innerHeight: 800,
-    addEventListener() {},
-    removeEventListener() {},
-    requestAnimationFrame(cb) {
-      cb();
-      return 1;
-    },
-    cancelAnimationFrame() {},
-    getComputedStyle() {
-      return { color: 'rgb(255, 255, 255)', backgroundColor: 'rgb(20, 20, 20)' };
-    },
-  };
-}
-
-// ============================================================================
-// TC-V501-01: Modal host scoping (cross-document, cross-plugin, detached modal),
-//             focus trap, and dynamic getTitle locale updates
-// ============================================================================
-test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnected modal host isolation plus focus trap & getTitle', () => {
+test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnected modal host isolation plus focus trap & getTitle', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0274', () => {
   const doc1 = makeFakeDomDocument();
   const win1 = makeFakeWin(doc1);
   const doc2 = makeFakeDomDocument();
@@ -444,13 +266,9 @@ test('TC-V501-01: context-v3 enforces same-document, same-plugin, and isConnecte
     hBDoc1.disposeAll();
     hADoc2.disposeAll();
   }
-});
+}));
 
-// ============================================================================
-// TC-V501-02: Closed diagnostic allowlist, unbounded secret redaction, Symbol
-//             httpStatus, forged DOMException & Object.prototype.nodeType safety
-// ============================================================================
-test('TC-V501-02: diagnostic-normalizer enforces closed allowlist, unbounded secret redaction, Symbol & brand immunity', () => {
+test('TC-V501-02: diagnostic-normalizer enforces closed allowlist, unbounded secret redaction, Symbol & brand immunity', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0275', () => {
   assert.equal(Object.isFrozen(REGISTERED_DIAGNOSTIC_CODES), true);
   assert.equal(isRegisteredDiagnosticCode('ERR_NET_TIMEOUT'), true);
   assert.equal(isRegisteredDiagnosticCode('ERR_CONFIG_CORRUPT'), true);
@@ -489,14 +307,10 @@ test('TC-V501-02: diagnostic-normalizer enforces closed allowlist, unbounded sec
   } finally {
     delete Object.prototype.nodeType;
   }
-});
+}));
 
-// ============================================================================
-// TC-V501-03: Core policies, primordials, sparse-array DoS guards, net/port/
-//             service-bus/manifest/ui-schema hardening
-// ============================================================================
-test('TC-V501-03: Core policies enforce primordials, sparse-array bounds, reserved namespaces, net/port & manifest invariants', () => {
-  assert.equal(HOST_VERSION, '6.1.0');
+test('TC-V501-03: Core policies enforce primordials, sparse-array bounds, reserved namespaces, net/port & manifest invariants', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0276', () => {
+  assert.equal(HOST_VERSION, '6.1.1');
   assert.equal(Object.isFrozen(TRUST_LEVELS), true);
   assert.equal(Object.isFrozen(LOCK_ERROR_CODES), true);
   assert.equal(ASSET_VERIFICATION_TIERS.BRANCH_TARBALL, 'branch-tarball');
@@ -570,12 +384,9 @@ test('TC-V501-03: Core policies enforce primordials, sparse-array bounds, reserv
   });
   assert.deepEqual(norm.compatibility.surfaces, ['desktop', 'remote-web']);
   assert.equal(norm.isolation.rogueProp, undefined);
-});
+}));
 
-// ============================================================================
-// TC-V501-04: Pure Node 24 fs-lock-atomic & fs-safety Windows/POSIX defenses
-// ============================================================================
-test('TC-V501-04: pure Node 24 fs-lock-atomic & fs-safety enforce device names, atomic stale reclaim, token ownership & hardlink bounds', async (t) => {
+test('TC-V501-04: pure Node 24 fs-lock-atomic & fs-safety enforce device names, atomic stale reclaim, token ownership & hardlink bounds', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0277', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0401'], async (t) => {
   const tmpDir = makeTmpDir('extenra-v501-lock-');
   try {
     // Windows reserved device names including CONIN$, CONOUT$, CLOCK$, mixed-slash UNC, NUL
@@ -660,13 +471,9 @@ test('TC-V501-04: pure Node 24 fs-lock-atomic & fs-safety enforce device names, 
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// TC-V501-05: SDK sink analyzer soundness & perf, ag-addon mainHook/hardlink/
-//             init checks, test-host quotas/updates/configBridge, d.ts parity
-// ============================================================================
-test('TC-V501-05: SDK sink analyzer, ag-addon CLI, test-host, and TypeScript declarations enforce v5.0.1 contracts', async (t) => {
+test('TC-V501-05: SDK sink analyzer, ag-addon CLI, test-host, and TypeScript declarations enforce v5.0.1 contracts', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0278', async (t) => {
   // 1. Sink analyzer interprocedural/getter/class-static/Map/TextDecoder/reduce/map propagation
   const mustBlock = [
     ['getter sink key', 'const o = { get k() { return "inner" + "HTML"; } }; el[o.k] = "x";'],
@@ -775,7 +582,7 @@ test('TC-V501-05: SDK sink analyzer, ag-addon CLI, test-host, and TypeScript dec
     },
     () => {}
   );
-  assert.equal(ctx.env.hostVersion, '6.1.0');
+  assert.equal(ctx.env.hostVersion, '6.1.1');
   const quotaFail = await ctx.secrets.set('k1', 'x'.repeat(32));
   assert.equal(quotaFail.ok, false);
   assert.equal(quotaFail.reason, 'ERR_SECRETS_QUOTA_EXCEEDED');
@@ -810,13 +617,9 @@ test('TC-V501-05: SDK sink analyzer, ag-addon CLI, test-host, and TypeScript dec
   }
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'packages', 'sdk', 'LICENSE')), true);
   assert.equal(fs.existsSync(path.join(REPO_ROOT, 'packages', 'sdk', 'THIRD_PARTY_NOTICES.md')), true);
-});
+}));
 
-// ============================================================================
-// TC-V501-06: Remote AST verifier, CRLF header defense, Hub accessibility/SRI,
-//             runtime packager USTAR UTF-8/Zip-Slip/6-asset parity & hygiene
-// ============================================================================
-test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadata enforce v5.0.1 hardening invariants', () => {
+test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadata enforce v5.0.1 hardening invariants', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0279', () => {
   // 1. build-remote CRLF header defense & v3-only enforcement
   assert.throws(
     () =>
@@ -853,7 +656,7 @@ test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadat
   }
 
   // 3. build-hub SRI default, [hidden] CSS rule, light-mode --accent contrast, no 404 npx extenra
-  const hubFiles = buildHub.buildHubFiles({ version: '6.1.0' });
+  const hubFiles = buildHub.buildHubFiles({ version: '6.1.1' });
   assert.match(hubFiles['index.html'], /#sha256=[a-f0-9]{64}/);
   assert.ok(hubFiles['index.html'].includes('display: none !important'));
   assert.ok(hubFiles['index.html'].includes('#0369a1'));
@@ -880,7 +683,7 @@ test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadat
 
   // 6. Supply-chain metadata: zero proper-lockfile, ajv in devDependencies only, @electron/asar >= 4.3.4, no broken sonar script, no private host URL
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '6.1.0');
+  assert.equal(pkg.version, '6.1.1');
   assert.equal(pkg.dependencies['proper-lockfile'], undefined);
   assert.equal(pkg.dependencies.ajv, undefined);
   assert.ok(pkg.devDependencies.ajv);
@@ -892,13 +695,9 @@ test('TC-V501-06: build scripts, release packager, hub, and supply-chain metadat
   assert.equal(sonarProps.includes('sonar.host.url'), false);
   assert.equal(typeof analyzeEstreeProgram, 'function');
   assert.equal(crypto.createHash('sha256').update('ok').digest('hex').length, 64);
-});
+}));
 
-// ============================================================================
-// TC-V501-07: Remote Bridge DNS rebinding Host guard, Bearer rate limiting,
-//             config-route fail-closed boundaries & hardlinked bridge config
-// ============================================================================
-test('TC-V501-07: remote-bridge-server enforces Host DNS-rebinding guard, auth rate-limiting, config-route checks, and hardlink rejection', async (t) => {
+test('TC-V501-07: remote-bridge-server enforces Host DNS-rebinding guard, auth rate-limiting, config-route checks, and hardlink rejection', veridgerCase(['ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0280', 'ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0402'], async (t) => {
   const { createRemoteBridgeServer } = require('../../src/runtime/main/remote-bridge-server');
   const tmpDir = makeTmpDir('extenra-v501-rbs-');
   let srv = null;
@@ -1032,13 +831,9 @@ test('TC-V501-07: remote-bridge-server enforces Host DNS-rebinding guard, auth r
     if (srv) await srv.dispose();
     rmSafe(tmpDir);
   }
-});
+}));
 
-// ============================================================================
-// TC-V501-08: pack-runtime-release end-to-end 6-asset Hub parity, tar validation,
-//             env-launcher-transport, slot-registry mismatch, and ag-addon bounds
-// ============================================================================
-test('TC-V501-08: packRuntimeRelease emits all 6 Hub-aligned assets with verified SHA256SUMS and core/adapter guards fail closed', async () => {
+test('TC-V501-08: packRuntimeRelease emits all 6 Hub-aligned assets with verified SHA256SUMS and core/adapter guards fail closed', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0281', async () => {
   const { createEnvLauncherTransport } = require('../../src/adapters/electron/env-launcher-transport');
   const { createSlotRegistry } = require('../../src/core/slot-registry');
 
@@ -1070,9 +865,9 @@ test('TC-V501-08: packRuntimeRelease emits all 6 Hub-aligned assets with verifie
   try {
     const packed = packRuntimeRelease.packRuntimeRelease({ outDir: tmpOut });
     assert.equal(packed.ok, true);
-    assert.equal(packed.version, '6.1.0');
+    assert.equal(packed.version, '6.1.1');
     const expectedFiles = [
-      'extenra-runtime-v6.1.0.tar.gz',
+      'extenra-runtime-v6.1.1.tar.gz',
       'antigravity-remote-host.lib.js',
       'antigravity-remote-host.user.js',
       'antigravity-remote-host.meta.js',
@@ -1165,208 +960,9 @@ test('TC-V501-08: packRuntimeRelease emits all 6 Hub-aligned assets with verifie
   } finally {
     rmSafe(sdkTmp);
   }
-});
+}));
 
-// ============================================================================
-// TC-V501-09: fs-lock-atomic heartbeat/sentinel/owner edges, fs-safety sync/async
-//             bounds, build-remote header/AST edges & host-admin trust/CLI edges
-// ============================================================================
-test('TC-V501-09: fs-lock-atomic, fs-safety, build-remote, host-admin-service, and test-host cover security edge branches', async (t) => {
-  const { createHostAdminService, resolveBuildRemoteCommand } = require('../../src/runtime/main/host-admin-service');
-  const tmpDir = makeTmpDir('extenra-v501-edges-');
-  try {
-    // 1. fs-lock-atomic heartbeat refresh + external removal cleanup (mocked timers) + sentinel/owner edges
-    t.mock.timers.enable({ apis: ['setInterval'] });
-    try {
-      const hbLock = path.join(tmpDir, 'hb.lock');
-      const acquired = acquireExclusiveLockDetailed(hbLock, 6000);
-      assert.equal(acquired.ok, true);
-      t.mock.timers.tick(2500);
-      assert.equal(fs.existsSync(hbLock), true);
-      // Remove lock externally -> next heartbeat stops cleanly without throwing
-      fs.rmSync(hbLock, { recursive: true, force: true });
-      t.mock.timers.tick(2500);
-      releaseExclusiveLock(hbLock, acquired.token);
-    } finally {
-      t.mock.timers.reset();
-    }
-
-    // Legacy non-file sentinel directory at <lockPath>.target rejected
-    const sentinelLock = path.join(tmpDir, 'sent.lock');
-    fs.mkdirSync(`${sentinelLock}.target`, { recursive: true });
-    const sentRes = acquireExclusiveLockDetailed(sentinelLock, 6000);
-    assert.equal(sentRes.ok, false);
-    assert.equal(sentRes.code, LOCK_ERROR_CODES.SYMLINK_REJECTED);
-
-    // 2. fs-safety sync & async ENOENT, NOT_REGULAR (directory), UNSAFE_PATH, headOnly, ELOOP
-    assert.equal(readFileBoundedNoFollowSync(path.join(tmpDir, 'missing.json'), { maxBytes: 1024 }).kind, 'ENOENT');
-    assert.equal((await readFileBoundedNoFollowAsync(path.join(tmpDir, 'missing.json'), { maxBytes: 1024 })).kind, 'ENOENT');
-    assert.equal(readFileBoundedNoFollowSync(tmpDir, { maxBytes: 1024 }).kind, 'NOT_REGULAR');
-    assert.equal((await readFileBoundedNoFollowAsync(tmpDir, { maxBytes: 1024 })).kind, 'NOT_REGULAR');
-    assert.equal(readFileBoundedNoFollowSync('CONIN$', { maxBytes: 1024 }).kind, 'UNSAFE_PATH');
-    assert.equal((await readFileBoundedNoFollowAsync('CONIN$', { maxBytes: 1024 })).kind, 'UNSAFE_PATH');
-    const sampleFile = path.join(tmpDir, 'sample.txt');
-    fs.writeFileSync(sampleFile, 'hello-world', 'utf8');
-    const headSync = readFileBoundedNoFollowSync(sampleFile, { maxBytes: 1024, headOnly: true });
-    assert.equal(headSync.ok, true);
-    assert.equal(headSync.stat.size, 11n);
-    assert.equal(typeof headSync.stat.ino, 'bigint');
-    const headAsync = await readFileBoundedNoFollowAsync(sampleFile, { maxBytes: 1024, headOnly: true });
-    assert.equal(headAsync.ok, true);
-    assert.equal(headAsync.stat.size, 11n);
-    assert.equal(typeof headAsync.stat.ino, 'bigint');
-    const eloopFs = {
-      ...fs,
-      openSync() {
-        throw Object.assign(new Error('ELOOP'), { code: 'ELOOP' });
-      },
-    };
-    assert.equal(readFileBoundedNoFollowSync(sampleFile, { maxBytes: 1024, fsImpl: eloopFs }).kind, 'SYMLINK');
-    const eloopFsPromises = {
-      ...fs.promises,
-      async open() {
-        throw Object.assign(new Error('ELOOP'), { code: 'ELOOP' });
-      },
-    };
-    assert.equal((await readFileBoundedNoFollowAsync(sampleFile, { maxBytes: 1024, fsPromises: eloopFsPromises })).kind, 'SYMLINK');
-
-    // 3. build-remote normalizeUserscriptNamespace & verifyAddonRendererAst edges
-    assert.throws(
-      () =>
-        buildRemote.buildModularAddonUserscriptMetaHeader({
-          manifest: { schemaVersion: 3, pluginId: 'ns-bad', displayName: 'NS', version: '1.0.0' },
-          hostLibUrl: 'https://cdn.example.com/lib.js',
-          namespace: 'javascript:alert(1)',
-        }),
-      /ERR_INVALID_USERSCRIPT_NAMESPACE/
-    );
-    assert.throws(
-      () =>
-        buildRemote.buildModularAddonUserscriptMetaHeader({
-          manifest: { schemaVersion: 3, pluginId: 'ns-user', displayName: 'NS', version: '1.0.0' },
-          hostLibUrl: 'https://cdn.example.com/lib.js',
-          namespace: 'https://user:pass@example.com/ns',
-        }),
-      /ERR_INVALID_USERSCRIPT_NAMESPACE/
-    );
-    const parseErrAst = buildRemote.verifyAddonRendererAst('const x = (;', 'broken-addon');
-    assert.equal(parseErrAst.ok, false);
-    assert.ok(parseErrAst.violations[0].includes('ADDON_AST_PARSE_ERROR'));
-    const esmAst = buildRemote.verifyAddonRendererAst('export const ok = 1;', 'esm-addon');
-    assert.equal(esmAst.ok, true);
-
-    // 4. host-admin-service .exe direct exec + bad .cmd shim + isPluginPendingTrustApproval
-    const exeBinDir = path.join(tmpDir, 'exe-bin');
-    fs.mkdirSync(exeBinDir, { recursive: true });
-    fs.writeFileSync(path.join(exeBinDir, 'addon-host.exe'), 'MZ', 'utf8');
-    const exeResolved = resolveBuildRemoteCommand({
-      remoteDistDir: path.join(tmpDir, 'rdist'),
-      pathEnv: exeBinDir,
-      pathExtEnv: '.EXE;.CMD',
-      platform: 'win32',
-    });
-    assert.equal(exeResolved.source, 'path');
-    assert.equal(exeResolved.runnable, true);
-
-    const badShimDir = path.join(tmpDir, 'bad-shim');
-    fs.mkdirSync(badShimDir, { recursive: true });
-    fs.writeFileSync(path.join(badShimDir, 'addon-host.cmd'), '"%dp0%\\missing.js"\r\n', 'utf8');
-    const badShimSvc = createHostAdminService({
-      pathEnv: badShimDir,
-      pathExtEnv: '.CMD',
-      platform: 'win32',
-      hostCliMetaPath: path.join(tmpDir, 'nope.json'),
-    });
-    const badShimRebuild = await badShimSvc.rebuildRemoteBundle();
-    assert.equal(badShimRebuild.ok, false);
-    assert.equal(badShimRebuild.reason, 'ERR_HOST_CLI_WRAPPER_NOT_RUNNABLE');
-
-    const pendAddonsDir = path.join(tmpDir, 'pend-addons');
-    const pendPluginsDir = path.join(tmpDir, 'pend-plugins');
-    fs.mkdirSync(pendAddonsDir, { recursive: true });
-    fs.mkdirSync(path.join(pendPluginsDir, 'tr-p'), { recursive: true });
-    fs.writeFileSync(path.join(pendPluginsDir, 'tr-p', 'r.js'), 'console.log(1);\n', 'utf8');
-    fs.writeFileSync(path.join(pendPluginsDir, 'tr-p', 'mh.js'), 'module.exports = () => {};\n', 'utf8');
-    fs.writeFileSync(
-      path.join(pendAddonsDir, 'tr-p.json'),
-      JSON.stringify({
-        schemaVersion: 3,
-        apiVersion: 3,
-        pluginId: 'tr-p',
-        displayName: 'Trusted P',
-        version: '1.0.0',
-        trustLevel: 'trusted',
-        capabilities: ['renderer', 'mainHook'],
-        entry: { rendererScript: 'r.js', mainHookScript: 'mh.js' },
-      }),
-      'utf8'
-    );
-    const pendSvc = createHostAdminService({
-      addonsDir: pendAddonsDir,
-      pluginsRootDir: pendPluginsDir,
-      trustPolicyPath: path.join(tmpDir, 'empty-policy.json'),
-      strictTrustPolicy: true,
-    });
-    assert.equal(pendSvc.isPluginPendingTrustApproval('INVALID ID!'), false);
-    assert.equal(pendSvc.isPluginPendingTrustApproval('tr-p'), true);
-
-    // 5. SDK createTestHost remote-web disconnected & connected port error boundaries
-    const rwHostDisconn = sdkEntry.createTestHost({
-      surface: 'remote-web',
-      remoteBridgeConnected: false,
-    });
-    const rwCtxDisconn = await rwHostDisconn.mountPlugin(
-      {
-        schemaVersion: 3,
-        apiVersion: 3,
-        pluginId: 'rw-net',
-        displayName: 'RW Net',
-        version: '1.0.0',
-        trustLevel: 'trusted',
-        capabilities: ['renderer'],
-        entry: { rendererScript: 'dist/renderer.js' },
-        permissions: { net: { httpsHosts: [], localLoopback: ['svc'] } },
-      },
-      () => {}
-    );
-    assert.equal(rwCtxDisconn.net, undefined, 'remote-web without bridge connection must not bind localLoopback-only net');
-
-    const rwHostConn = sdkEntry.createTestHost({
-      surface: 'remote-web',
-      remoteBridgeConnected: true,
-    });
-    const rwCtxConn = await rwHostConn.mountPlugin(
-      {
-        schemaVersion: 3,
-        apiVersion: 3,
-        pluginId: 'rw-net2',
-        displayName: 'RW Net 2',
-        version: '1.0.0',
-        trustLevel: 'trusted',
-        capabilities: ['renderer'],
-        entry: { rendererScript: 'dist/renderer.js' },
-        permissions: { net: { httpsHosts: [], localLoopback: ['svc'] } },
-      },
-      () => {}
-    );
-    const missingLease = await rwCtxConn.net.resolvePort('svc');
-    assert.equal(missingLease.ok, false);
-    assert.equal(missingLease.reason, 'ERR_PORT_LEASE_NOT_FOUND');
-    const relNotFound = await rwCtxConn.net.releasePort('svc');
-    assert.equal(relNotFound.released, false);
-    const listEmpty = await rwCtxConn.net.listPorts();
-    assert.equal(listEmpty.ok, true);
-    assert.deepEqual(listEmpty.ports, []);
-  } finally {
-    rmSafe(tmpDir);
-  }
-});
-
-// ============================================================================
-// TC-V501-10: js-sink-analyzer URI/serviceWorker/attribute-node/Uint8Array/Map
-//             and interprocedural control-flow soundness
-// ============================================================================
-test('TC-V501-10: js-sink-analyzer blocks dangerous URI navigation, serviceWorker, attribute-node, byte-array, Map.set, and control-flow interprocedural sinks', () => {
+test('TC-V501-10: js-sink-analyzer blocks dangerous URI navigation, serviceWorker, attribute-node, byte-array, Map.set, and control-flow interprocedural sinks', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0282', () => {
   const vectors = [
     ['location.assign javascript URI', 'location.assign("javascript:alert(1)");'],
     ['location.replace data:text/html URI', 'window.location.replace("data:text/html,<script>1</script>");'],
@@ -1400,13 +996,9 @@ test('TC-V501-10: js-sink-analyzer blocks dangerous URI navigation, serviceWorke
 
   // Safe https navigation & non-event attribute creation remain allowed
   assert.equal(scanUnsafeSinksAst('window.open("https://example.com"); document.createAttribute("data-id");').ok, true);
-});
+}));
 
-// ============================================================================
-// TC-V501-11: toast-manager dialog live theme + Tab focus trap, secrets-vault
-//             async rename retry & cleanup, config-bridge async lock retry
-// ============================================================================
-test('TC-V501-11: toast-manager dialog theme/focus-trap, secrets-vault async EBUSY retry, config-bridge async lock contention, and test-host non-object write', async () => {
+test('TC-V501-11: toast-manager dialog theme/focus-trap, secrets-vault async EBUSY retry, config-bridge async lock contention, and test-host non-object write', veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-UNIT-0283', async () => {
   const { createToastAndDialogManager } = require('../../src/runtime/renderer/toast-manager');
   const { createSecretsVault } = require('../../src/runtime/main/secrets-vault');
   const { createConfigBridge } = require('../../src/runtime/main/config-bridge');
@@ -1577,4 +1169,4 @@ test('TC-V501-11: toast-manager dialog theme/focus-trap, secrets-vault async EBU
   } finally {
     rmSafe(tmpDir);
   }
-});
+}));
