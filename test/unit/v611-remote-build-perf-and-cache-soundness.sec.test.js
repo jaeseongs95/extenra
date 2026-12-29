@@ -224,3 +224,49 @@ test(
     assert.equal(r6.ok, false, 'cross-module closure mutation must invalidate cached helper return');
   })
 );
+
+test(
+  'coercion-method objects fail closed past depth 8, computed empty getter avoids read-only mutation crash, and .bind sinks stay blocked',
+  veridgerCase('ANTIGRAVITY_NATIVE_ADDON_HOST-TC-SEC-0217', () => {
+    // 1. Object WITH custom toString()/Symbol.toPrimitive() passing through deep wrapper calls (> depth 8)
+    //    must still fail closed when used as a computed property sink on a privileged object.
+    const deepCoerceCode = `
+      function w1(x) { return w2(x); }
+      function w2(x) { return w3(x); }
+      function w3(x) { return w4(x); }
+      function w4(x) { return w5(x); }
+      function w5(x) { return w6(x); }
+      function w6(x) { return w7(x); }
+      function w7(x) { return w8(x); }
+      function w8(x) { return w9(x); }
+      function w9(x) { return x; }
+      const evilKey = w1({ toString() { return 'innerHTML'; } });
+      document.body[evilKey] = '<b>x</b>';
+    `;
+    const rCoerce = analyzeEstreeProgram(parseScript(deepCoerceCode));
+    assert.equal(rCoerce.ok, false, 'deep custom toString() object reaching DOM computed property must be blocked');
+
+    // 2. Dynamic computed getter whose function body returns nothing (triggers EMPTY_REC_READONLY)
+    //    must not throw TypeError on read-only singleton mutation and must still fail closed on sink access.
+    const emptyDynGetterCode = `
+      function build(dynKey) {
+        const obj = {
+          get [dynKey]() {}
+        };
+        return obj;
+      }
+      const x = build(Math.random() > 0.5 ? 'a' : 'b');
+      document.body[x.a] = '1';
+    `;
+    const rGetter = analyzeEstreeProgram(parseScript(emptyDynGetterCode));
+    assert.equal(rGetter.ok, false, 'empty dynamic computed getter must fail closed without crashing on EMPTY_REC_READONLY');
+
+    // 3. Genuine .bind() sink forwarding must stay blocked after lazy expandMetaOpArgs guard
+    const boundSinkCode = `
+      const makeScript = document.createElement.bind(document, 'script');
+      makeScript();
+    `;
+    const rBind = analyzeEstreeProgram(parseScript(boundSinkCode));
+    assert.equal(rBind.ok, false, 'bound createElement(script) sink must remain blocked');
+  })
+);
