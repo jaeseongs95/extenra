@@ -3691,13 +3691,14 @@ function collectBindCallFromCallExpr(callNode, state, depth, out) {
   if (resolveAstSpecialFnTags(callNode.callee, state, depth + 1).includes(SPECIAL_TAG.REFLECT_APPLY)) {
     collectReflectApplyMetaBind(rawArgs, state, depth, out);
   }
-  const exp = expandMetaOpArgs(rawArgs, 1, state, depth);
-  const thisArgRec = exp.leading[0] || null;
-  const bindArgRecs = exp.rest;
+  let exp = null;
   for (const cc of expandAstCandidates(callNode.callee, 0, state)) {
     if (cc.type !== 'MemberExpression') continue;
     const props = extractMemberPropertyCandidates(cc, state);
     if (props.includes('bind')) {
+      if (!exp) exp = expandMetaOpArgs(rawArgs, 1, state, depth);
+      const thisArgRec = exp.leading[0] || null;
+      const bindArgRecs = exp.rest;
       pushBoundTargetsForNode(
         cc.object,
         thisArgRec,
@@ -10071,7 +10072,7 @@ function collectObjectGetterOrSetter(p, keys, merged, state, depth, deferredGett
     if (keys.length === 0) {
       getterRec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
       mergeIntoMetaMap(merged, `${INTERNAL_SENTINEL_KEYS.GETTER_PREFIX}*`, getterRec);
-      const ovVal = evalUserFnCallReturnRec(p.value, [], state, depth + 1);
+      const ovVal = cloneRecIfNonEmpty(evalUserFnCallReturnRec(p.value, [], state, depth + 1));
       ovVal.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
       mergeObjPropKeyPreserving(merged, OBJ_OVERFLOW_KEY, ovVal);
       markFoldOverflow(state);
@@ -14216,6 +14217,15 @@ function populateCoercedStringsFromMethodRec(methodRec, thisRec, state, depth, o
 
 function populateCoercedObjectStrings(rec, state, depth) {
   if (!rec || (rec.objProps.size === 0 && (!rec.metaProps || rec.metaProps.size === 0))) return;
+  let hasAnyCoerceMethod = false;
+  for (const key of COERCE_METHOD_KEYS) {
+    const methodRec = key === INTERNAL_SENTINEL_KEYS.TO_PRIMITIVE ? getMetaProp(rec, key) : rec.objProps.get(key);
+    if (methodRec) {
+      hasAnyCoerceMethod = true;
+      break;
+    }
+  }
+  if (!hasAnyCoerceMethod) return;
   if (depth > 8) {
     rec.flags.add(OBJ_FLAG.FOLD_OVERFLOW);
     markFoldOverflow(state);

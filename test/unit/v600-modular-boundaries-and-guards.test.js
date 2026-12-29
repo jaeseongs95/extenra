@@ -3699,7 +3699,7 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
     assert.match(indexDts, new RegExp(`readonly\\s+${errKey}:`), `index.d.ts must declare TEST_HOST_ERROR.${errKey}`);
   }
 
-  // Verify public v6.0.0..v6.1.0 release notes pass public hygiene (no internal audit IDs)
+  // Verify public v6.0.0..v6.1.1 release notes pass public hygiene (no internal audit IDs)
   for (const relFile of [
     'RELEASE_NOTES_v6.0.0.md',
     'RELEASE_NOTES_v6.0.1.md',
@@ -3707,6 +3707,7 @@ test('TC-V600-45: npm OIDC Trusted Publishing workflow and root/SDK package.json
     'RELEASE_NOTES_v6.0.3.md',
     'RELEASE_NOTES_v6.0.4.md',
     'RELEASE_NOTES_v6.1.0.md',
+    'RELEASE_NOTES_v6.1.1.md',
   ]) {
     const relNotes = fs.readFileSync(path.join(repoRoot, 'docs', 'releases', relFile), 'utf8');
     assert.doesNotMatch(relNotes, /\b(?:I-\d{4}|S-\d{4}|T-\d{4}|SEC-\d+|Wave\s+\d+|R1[0-9])\b/);

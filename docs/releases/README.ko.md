@@ -6,6 +6,7 @@
 
 | 버전 | 배포일 | 핵심 요약 |
 | --- | --- | --- |
+| [v6.1.1](RELEASE_NOTES_v6.1.1.md) | 2026-12-29 | 매니페스트 봉인 사전 검증 호스트 AST 해시 및 정적 분석기 최적화로 원격 웹 번들 재빌드 고속화(애드온 포함 약 66%·호스트 단독 약 90% 단축), 다중 파일 애드온 재빌드 오탐 차단 수정, 원격 웹 부트스트래퍼 SVG 태그 정적 허용 목록 명시 및 공식 테스트 메타데이터 어댑터 정렬 |
 | [v6.1.0](RELEASE_NOTES_v6.1.0.md) | 2026-12-27 | 완전 인터페이스 계약(`TestHarnessV1` 공개 닫힌 Shadow DOM 테스트 API·`AnalyzerPolicyV1` 버전화 `EXA-*` 정적 분석 계약), 신뢰 철회 즉시 회수, 파일시스템·렌더러·원격 웹 심층 격리 강화 및 실브라우저 Chromium UI/UX·WCAG AA 접근성 검증 |
 | [v6.0.4](RELEASE_NOTES_v6.0.4.md) | 2026-12-16 | 인앱 호스트 자가 업데이트 호환 완결(구형 로더 심 `*Port`→`*BaseUrl` 루프백 HTTP/HTTPS 자동 탐지, 스테이징 런타임 내장 무의존 `dist/runtime/tools/build-remote-cli.cjs`, 분석 2.2배 고속화) 및 `@extenra/host` npm 타르볼 `acorn.cjs` 패키징 수정(미발행 태그 `v6.0.3` 대체) |
 | [v6.0.3](RELEASE_NOTES_v6.0.3.md) | 2026-12-16 | npm 배포 전 `@extenra/host` 타르볼 패키징 보완으로 `v6.0.4`에 대체된 미발행 태그 |
